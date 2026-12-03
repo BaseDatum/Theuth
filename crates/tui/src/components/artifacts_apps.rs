@@ -256,11 +256,7 @@ impl Component for ArtifactsApps {
                 use iocraft::prelude::{View as BoxView, *};
                 let card = self.cards.get(key)?; let a = &card.artifact; let expanded = &card.expanded;
                 let result = cx.core.entries.iter().find_map(|entry| match entry { Entry::Tool { call_id, result, .. } if call_id == key => Some(result), _ => None })?;
-                let mut header = format!("▣ {}", a.name);
-                if a.version > 1 { header.push_str(&format!(" · v{}", a.version)); }
-                if a.kind == artifact::Kind::Archive && let Some((output, false)) = result && let Some(files) = output.split(" · ").map(|part| part.trim_end_matches(')')).find(|part| part.ends_with(" files")) { header.push_str(&format!(" · {files}")); }
-                header.push_str(&format!(" · {}", artifact_size(a)));
-                if a.kind == artifact::Kind::App { header.push_str(&format!(" · {APP_WHERE}")); }
+                let header = artifact_card_header(a, result.as_ref());
                 let error = match result { Some((output, true)) => Some(format!("✗ {}", result_line(output))), _ => None };
                 let hint = if expanded.is_some() || card.opening { "ctrl+o collapses" } else { "o open · ctrl+o" };
                 let path = a.path.display().to_string();
@@ -425,15 +421,72 @@ fn md_cell(s: &str) -> String {
 }
 
 
-/// The file an expanded card reads (35 §6.1): the blob for text-like kinds,
-/// the listing sidecar for an archive, nothing for pictures and downloads.
+/// Build the one-line card header for an artifact (35 §6.1, 236 §7.3–§7.4).
+pub(crate) fn artifact_card_header(
+    a: &artifact::Artifact,
+    result: Option<&(String, bool)>,
+) -> String {
+    let mut header = format!("▣ {}", a.name);
+    if a.version > 1 {
+        header.push_str(&format!(" · v{}", a.version));
+    }
+    if let Some((output, false)) = result {
+        let segs = || {
+            output
+                .split(" · ")
+                .map(|part| part.trim_end_matches(')').trim())
+        };
+        match a.kind {
+            artifact::Kind::Archive => {
+                if let Some(files) = segs().find(|part| part.ends_with(" files")) {
+                    header.push_str(&format!(" · {files}"));
+                }
+            }
+            artifact::Kind::Model => {
+                if let Some(parts) =
+                    segs().find(|part| part.ends_with(" part") || part.ends_with(" parts"))
+                {
+                    header.push_str(&format!(" · {parts}"));
+                }
+                if let Some(faces) = segs().find(|part| part.ends_with(" faces")) {
+                    header.push_str(&format!(" · {faces}"));
+                }
+            }
+            artifact::Kind::Scene => {
+                if let Some(layers) =
+                    segs().find(|part| part.ends_with(" layer") || part.ends_with(" layers"))
+                {
+                    header.push_str(&format!(" · {layers}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    header.push_str(&format!(" · {}", artifact_size(a)));
+    if a.kind == artifact::Kind::Model && a.preview.is_some() {
+        header.push_str(" · preview: artifact");
+    }
+    if a.kind == artifact::Kind::App {
+        header.push_str(&format!(" · {APP_WHERE}"));
+    }
+    header
+}
+
+/// The file an expanded card reads (35 §6.1, 236 §7.4): the blob for text-like kinds
+/// and `.scene3d` specs, the preview sidecar for 3D models, the listing sidecar for
+/// an archive, nothing for pictures and downloads.
 pub(crate) fn artifact_read_path(a: &artifact::Artifact) -> Option<std::path::PathBuf> {
     use artifact::Kind;
     match a.kind {
-        Kind::Markdown | Kind::Text | Kind::Html | Kind::Csv | Kind::App | Kind::Mermaid => {
-            Some(a.path.clone())
-        }
+        Kind::Markdown
+        | Kind::Text
+        | Kind::Html
+        | Kind::Csv
+        | Kind::App
+        | Kind::Mermaid
+        | Kind::Scene => Some(a.path.clone()),
         Kind::Archive => Some(artifact::archive::sidecar(&a.path)),
+        Kind::Model => a.preview.clone(),
         Kind::Image | Kind::Svg | Kind::Pdf | Kind::File => None,
     }
 }
@@ -539,6 +592,32 @@ pub(crate) fn artifact_text(
                 out
             }
         },
+        Kind::Model => match &a.preview {
+            Some(preview) => format!(
+                "[3d model] {} · preview: {}",
+                artifact_size(a),
+                preview.display()
+            ),
+            None => format!("[3d model] {} · {path}", artifact_size(a)),
+        },
+        Kind::Scene => match bytes {
+            Err(e) => unreadable(&e),
+            Ok(b) => {
+                let s = String::from_utf8_lossy(b);
+                let layers = serde_json::from_slice::<serde_json::Value>(b)
+                    .ok()
+                    .and_then(|v| v.get("layers")?.as_array().map(Vec::len));
+                let (body, cut) = cap_lines(&s);
+                let mut out = match layers {
+                    Some(n) => format!("▦ scene · {n} layers\n\n{}", fenced("json", &body)),
+                    None => fenced("json", &body),
+                };
+                if cut > 0 {
+                    out.push_str(&format!("\n\n… (+{cut} lines, o opens)"));
+                }
+                out
+            }
+        },
         Kind::Image => format!("[image] {path}"),
         Kind::Svg => format!("[svg] {path}"),
         Kind::Pdf => format!("{} · {path}", artifact_size(a)),
@@ -562,4 +641,49 @@ pub(crate) async fn export_artifact(api: &rpc::client::Engine, id: String, name:
     let dest = std::env::home_dir().ok_or_else(|| "no home directory".to_owned())?.join("Downloads").join(name);
     let path = api.export_artifact(id, dest, session).await.map_err(crate::reason)?;
     Ok(format!("exported → {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn sample_artifact(kind: artifact::Kind, name: &str, preview: Option<PathBuf>) -> artifact::Artifact {
+        artifact::Artifact {
+            id: "0123456789abcdef".into(),
+            session: runtime::SessionId::new(),
+            call_id: "c1".into(),
+            name: name.into(),
+            title: name.into(),
+            kind,
+            mime: artifact::kind::mime(kind, name),
+            bytes: 36_700,
+            version: 1,
+            path: PathBuf::from(format!("/tmp/{name}")),
+            source: None,
+            preview,
+            pages: None,
+            origin: None,
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn model_and_scene_tui_card_and_read_path() {
+        let preview = PathBuf::from("/tmp/0123456789abcdef.preview.png");
+        let model = sample_artifact(artifact::Kind::Model, "flange.glb", Some(preview.clone()));
+        assert_eq!(artifact_read_path(&model), Some(preview));
+        let receipt = (
+            "model_eval ok · flange.glb · 4 parts · 36.7 kB · 3.4 ms · preview attached".to_owned(),
+            false,
+        );
+        let header = artifact_card_header(&model, Some(&receipt));
+        assert!(header.contains("flange.glb"), "{header}");
+        assert!(header.contains("4 parts"), "{header}");
+        assert!(header.contains("36.7 kB"), "{header}");
+        assert!(header.contains("preview: artifact"), "{header}");
+
+        let scene = sample_artifact(artifact::Kind::Scene, "plot.scene3d", None);
+        assert_eq!(artifact_read_path(&scene), Some(PathBuf::from("/tmp/plot.scene3d")));
+    }
 }

@@ -234,6 +234,9 @@ async fn extract(
         }
         (Kind::Html | Kind::Svg | Kind::App, _) => utf8(&a.path, "source").await,
         (Kind::Pdf, Some(source)) => utf8(source, "source").await,
+        (Kind::Model, Some(source)) => utf8(source, "source").await,
+        (Kind::Model, None) => Body::Metadata("3d model: metadata only"),
+        (Kind::Scene, _) => utf8(&a.path, "source").await,
         (Kind::Pdf | Kind::File, _) => return convert(a, pending).await,
         // The member paths, one per line: a file name inside is findable;
         // member contents are never extracted (35 §3.2).
