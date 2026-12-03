@@ -219,18 +219,14 @@ impl EmailCtx {
             return;
         }
         let base = self.images.len();
-        let remapped = if child.images.is_empty() {
-            child.markdown
-        } else {
-            let mut added = 0usize;
-            for img in child.images {
-                if self.images.len() < MAX_IMAGES {
-                    self.images.push(img);
-                    added += 1;
-                }
+        let mut added = 0usize;
+        for img in child.images {
+            if self.images.len() < MAX_IMAGES {
+                self.images.push(img);
+                added += 1;
             }
-            remap_image_placeholders(&child.markdown, base, added)
-        };
+        }
+        let remapped = remap_image_placeholders(&child.markdown, base, added);
         self.push_str(&remapped);
     }
 }
@@ -246,13 +242,44 @@ fn floor_char_boundary(s: &str, max: usize) -> usize {
     i
 }
 
-/// Offset every `(theuth-image:<k>)` placeholder in `md` by `offset` in a
-/// single pass so indices never collide during remapping.
+/// Strip the trailing `![alt]` (or `[label]`) markdown link wrapper from `out`,
+/// leaving only the plain alt/label text.
+fn strip_trailing_markdown_link_wrapper(out: &mut String) {
+    if !out.ends_with(']') {
+        return;
+    }
+    let line_start = out.rfind('\n').map_or(0, |n| n + 1);
+    let tail = &out[line_start..out.len() - 1];
+    if let Some(rel) = tail.rfind("![") {
+        let open = line_start + rel;
+        let inner = &out[open + 2..out.len() - 1];
+        if !inner.contains(']') {
+            let alt = inner.to_owned();
+            out.truncate(open);
+            out.push_str(&alt);
+            return;
+        }
+    }
+    if let Some(rel) = tail.rfind('[') {
+        let open = line_start + rel;
+        let inner = &out[open + 1..out.len() - 1];
+        if !inner.contains(']') {
+            let label = inner.to_owned();
+            out.truncate(open);
+            out.push_str(&label);
+        }
+    }
+}
+
+/// Rewrite every `(theuth-image:<k>)` placeholder in `md` in a single pass:
+/// - `k < count` -> `(theuth-image:<offset + k>)`
+/// - `k >= count` -> neutralized to plain alt text with no image link so it can
+///   never resolve to an unrelated parent image.
 fn remap_image_placeholders(md: &str, offset: usize, count: usize) -> String {
-    if offset == 0 || count == 0 {
+    const PREFIX: &str = "(theuth-image:";
+    if !md.contains(PREFIX) {
         return md.to_owned();
     }
-    const PREFIX: &str = "(theuth-image:";
     let mut out = String::with_capacity(md.len() + 16);
     let mut rest = md;
     while let Some(pos) = rest.find(PREFIX) {
@@ -263,9 +290,12 @@ fn remap_image_placeholders(md: &str, offset: usize, count: usize) -> String {
             if !digits.is_empty()
                 && digits.bytes().all(|b| b.is_ascii_digit())
                 && let Ok(idx) = digits.parse::<usize>()
-                && idx < count
             {
-                let _ = write!(out, "(theuth-image:{})", offset + idx);
+                if idx < count {
+                    let _ = write!(out, "(theuth-image:{})", offset + idx);
+                } else {
+                    strip_trailing_markdown_link_wrapper(&mut out);
+                }
                 rest = &after_prefix[close + 1..];
                 continue;
             }
@@ -1449,5 +1479,59 @@ mod tests {
         assert!(ctx.cfb_bytes_read <= 4096, "read {} bytes", ctx.cfb_bytes_read);
         assert!(ctx.cfb_budget_exceeded, "expected budget exceeded flag");
         assert!(ctx.out.contains("attachments not shown"), "{}", ctx.out);
+    }
+
+    #[test]
+    fn merge_child_converted_neutralizes_placeholders_at_max_images_saturation() {
+        fn dummy_img(i: usize) -> Image {
+            Image {
+                name: format!("img-{i}.png"),
+                mime: "image/png".to_owned(),
+                bytes: vec![1, 2, 3],
+            }
+        }
+
+        // Case 1: Parent is partially capped (MAX_IMAGES - 1 already present), child has 2 images.
+        let mut partial = EmailCtx::default();
+        for i in 0..(MAX_IMAGES - 1) {
+            partial.images.push(dummy_img(i));
+        }
+        partial.merge_child_converted(Converted {
+            markdown: "First ![Child Zero](theuth-image:0) and ![Child One](theuth-image:1).\n"
+                .to_owned(),
+            images: vec![dummy_img(1000), dummy_img(1001)],
+        });
+        assert_eq!(partial.images.len(), MAX_IMAGES);
+        assert!(
+            partial
+                .out
+                .contains(&format!("![Child Zero](theuth-image:{})", MAX_IMAGES - 1)),
+            "{}",
+            partial.out
+        );
+        assert!(
+            partial.out.contains("and Child One."),
+            "dropped child image should become plain alt text: {}",
+            partial.out
+        );
+        assert!(
+            !partial.out.contains("(theuth-image:0)") && !partial.out.contains("(theuth-image:1)"),
+            "no un-remapped child placeholders may remain: {}",
+            partial.out
+        );
+
+        // Case 2: Parent is completely saturated (MAX_IMAGES already present, added == 0).
+        let mut full = EmailCtx::default();
+        for i in 0..MAX_IMAGES {
+            full.images.push(dummy_img(i));
+        }
+        full.merge_child_converted(Converted {
+            markdown: "See ![Chart A](theuth-image:0) and ![Chart B](theuth-image:1)!\n"
+                .to_owned(),
+            images: vec![dummy_img(2000), dummy_img(2001)],
+        });
+        assert_eq!(full.images.len(), MAX_IMAGES);
+        assert_eq!(full.out, "See Chart A and Chart B!\n");
+        assert!(!full.out.contains("theuth-image:"), "{}", full.out);
     }
 }
