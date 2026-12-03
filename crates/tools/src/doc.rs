@@ -459,7 +459,7 @@ fn sanitize_filename(raw: &str) -> String {
         })
         .collect();
     let trimmed = cleaned.trim_matches('.');
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+    if trimmed.is_empty() {
         String::new()
     } else {
         trimmed.chars().take(120).collect()

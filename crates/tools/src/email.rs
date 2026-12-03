@@ -616,7 +616,7 @@ fn rewrite_cid_urls(html: &str, cid_map: &HashMap<String, usize>) -> String {
         let id_start = start + 4;
         // Content-ID ends at quote, whitespace, angle bracket, or HTML attr delimiter.
         let id_end = lower[id_start..]
-            .find(|c: char| matches!(c, '"' | '\'' | ' ' | '\t' | '\r' | '\n' | '>' | '<' | ')'))
+            .find(['"', '\'', ' ', '\t', '\r', '\n', '>', '<', ')'])
             .map_or(html.len(), |off| id_start + off);
         let cid_candidate = &lower[id_start..id_end];
         if let Some(&idx) = cid_map.get(cid_candidate) {
@@ -1080,7 +1080,7 @@ fn extract_recip_type(
     let bytes = read_cfb_stream(cfb, &prop_child.path)?;
     // Recipient storage `__properties_version1.0` has an 8-byte header.
     let body = bytes.get(8..)?;
-    for chunk in body.chunks_exact(16) {
+    for chunk in body.as_chunks::<16>().0 {
         let ptype = u16::from_le_bytes([chunk[0], chunk[1]]);
         let pid = u16::from_le_bytes([chunk[2], chunk[3]]);
         if ptype == 0x0003 && pid == 0x0C15 {
@@ -1103,7 +1103,7 @@ fn extract_msg_filetime(
     let body = bytes.get(header_len..)?;
     let mut submit_time: Option<u64> = None;
     let mut delivery_time: Option<u64> = None;
-    for chunk in body.chunks_exact(16) {
+    for chunk in body.as_chunks::<16>().0 {
         let ptype = u16::from_le_bytes([chunk[0], chunk[1]]);
         let pid = u16::from_le_bytes([chunk[2], chunk[3]]);
         if ptype == 0x0040 {
@@ -1134,8 +1134,10 @@ fn filetime_to_rfc3339(ticks: u64) -> Option<String> {
 
 fn decode_utf16le(bytes: &[u8]) -> String {
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
         .collect();
     String::from_utf16_lossy(&units)
         .trim_end_matches('\0')
