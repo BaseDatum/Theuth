@@ -19,7 +19,7 @@ import {
   SquareCheck,
   TriangleAlert,
 } from 'lucide-react'
-import { Children, type ComponentProps, isValidElement, type ReactNode } from 'react'
+import { Children, type ComponentProps, isValidElement, lazy, type ReactNode, Suspense } from 'react'
 import { copyText, copyToClipboard } from '@/lib/code-copy'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -60,6 +60,13 @@ import { GraphView } from './Graph'
 import { SequenceView } from './Sequence'
 import { Tag } from './Tag'
 import { useDisclosed, useScopeKey, useScopedDisclosure } from '../disclosure'
+import type { ViewPreset } from '@/components/model3d/camera'
+import { sceneSummaryLine, validateScene3dSpec } from '../Model3dFence'
+
+const LazyModel3DView = lazy(() =>
+  import('@/components/model3d/Model3DView').then((m) => ({ default: m.Model3DView })),
+)
+const LazyScene3DView = lazy(() => import('@/components/model3d/Scene3DView'))
 
 // Every string is a React text node — no `dangerouslySetInnerHTML` (design 30 §11). Text, lists and headings are
 // `div`s with ARIA roles because the Streamdown wrapper styles `p`/`li`/`h1-h4` descendants for prose.
@@ -580,6 +587,8 @@ const components: Components<typeof catalog> = {
     </div>
   ),
   Heatmap: ({ props }) => <Heatmap props={props} />,
+  Model3D: ({ props }) => <SurfaceModel3DView props={props} />,
+  Scene3D: ({ props }) => <SurfaceScene3DView props={props} />,
   Person: ({ props }) => (
     <div className="flex items-center gap-3 text-sm">
       <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-layer-2 text-xs font-semibold" aria-hidden>
@@ -919,6 +928,107 @@ function DeckResultBannerView({
           {result.error || 'Action failed'}
         </div>
       )}
+    </div>
+  )
+}
+
+function SurfaceModel3DView({
+  props,
+}: {
+  props: { artifact: string; view?: string; height?: number; caption?: string; wireframe?: boolean; measure?: boolean }
+}) {
+  const snap = useSnapshot()
+  const name = props.artifact.split(/[/\\]/).filter(Boolean).pop() || 'model'
+  const view = (props.view as ViewPreset | undefined) ?? 'iso'
+  const summary = `▣ ${name} · ${view}`
+  if (snap) {
+    return (
+      <figure data-surface-model3d="snapshot" className="rounded-xl border border-border-subtle bg-layer-1 px-4 py-3 text-sm">
+        <div className="font-medium text-fg-primary">{summary}</div>
+        {props.caption && <figcaption className="mt-1 text-xs text-fg-tertiary">{props.caption}</figcaption>}
+      </figure>
+    )
+  }
+  const height = props.height ?? 420
+  return (
+    <div data-surface-model3d="live">
+      <span className="sr-only">
+        {summary}
+        {props.caption ? `. ${props.caption}` : ''}
+      </span>
+      <Suspense
+        fallback={
+          <div
+            style={{ height }}
+            className="flex items-center justify-center rounded-xl border border-border-subtle bg-layer-1 text-xs text-fg-tertiary"
+          >
+            Loading 3D viewer…
+          </div>
+        }
+      >
+        <LazyModel3DView
+          artifact={props.artifact}
+          view={view}
+          height={height}
+          caption={props.caption}
+          wireframe={props.wireframe}
+          measure={props.measure}
+          name={name}
+        />
+      </Suspense>
+    </div>
+  )
+}
+
+function SurfaceScene3DView({
+  props,
+}: {
+  props: { spec?: unknown; height?: number; caption?: string }
+}) {
+  const snap = useSnapshot()
+  const validated = validateScene3dSpec(props.spec)
+  if (!validated.ok) {
+    return (
+      <div
+        role="alert"
+        data-surface-scene3d="error"
+        className="rounded-xl border border-danger-border bg-danger-bg px-4 py-3 text-xs text-danger"
+      >
+        <div className="font-medium">Invalid 3D scene</div>
+        <div className="mt-0.5 font-mono">{validated.at ? `${validated.at}: ${validated.msg}` : validated.msg}</div>
+      </div>
+    )
+  }
+  const summary = sceneSummaryLine(validated.spec)
+  const caption = props.caption ?? validated.spec.caption
+  if (snap) {
+    return (
+      <figure data-surface-scene3d="snapshot" className="rounded-xl border border-border-subtle bg-layer-1 px-4 py-3 text-sm">
+        <div className="font-medium text-fg-primary">{summary}</div>
+        {caption && <figcaption className="mt-1 text-xs text-fg-tertiary">{caption}</figcaption>}
+      </figure>
+    )
+  }
+  const height = props.height ?? 420
+  return (
+    <div data-surface-scene3d="live">
+      <span className="sr-only">
+        {validated.spec.title ? `${validated.spec.title} — ` : ''}
+        {summary}
+        {caption ? `. ${caption}` : ''}
+      </span>
+      <Suspense
+        fallback={
+          <div
+            style={{ height }}
+            className="flex items-center justify-center rounded-xl border border-border-subtle bg-layer-1 text-xs text-fg-tertiary"
+          >
+            Loading 3D scene…
+          </div>
+        }
+      >
+        <LazyScene3DView spec={validated.spec} height={height} caption={props.caption} />
+      </Suspense>
     </div>
   )
 }

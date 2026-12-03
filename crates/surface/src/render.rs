@@ -827,6 +827,39 @@ fn element(spec: &Spec, id: &str, width: usize, text_only: bool) -> Vec<Line> {
             out.extend(markdown::layout_table(rows, &[]));
             out
         }
+        Component::Model3D(p) => {
+            let name = p
+                .artifact
+                .rsplit(['/', '\\'])
+                .find(|s| !s.is_empty())
+                .unwrap_or("model");
+            let view = p.view.as_deref().unwrap_or("iso");
+            let summary = format!("▣ {name} · {view}");
+            let mut out: Vec<Line> = wrap(&summary, width)
+                .into_iter()
+                .map(|l| vec![span(l, BOLD)])
+                .collect();
+            if let Some(c) = p.caption.as_deref().filter(|c| !c.trim().is_empty()) {
+                out.extend(wrap(c, width).into_iter().map(|l| vec![span(l, DIM)]));
+            }
+            out
+        }
+        Component::Scene3D(p) => {
+            let summary = p.spec.summary_line();
+            let mut out: Vec<Line> = wrap(&summary, width)
+                .into_iter()
+                .map(|l| vec![span(l, BOLD)])
+                .collect();
+            let caption = p
+                .caption
+                .as_deref()
+                .or(p.spec.caption.as_deref())
+                .filter(|c| !c.trim().is_empty());
+            if let Some(c) = caption {
+                out.extend(wrap(c, width).into_iter().map(|l| vec![span(l, DIM)]));
+            }
+            out
+        }
         Component::Person(p) => {
             let initials: String = p
                 .name
@@ -1911,5 +1944,34 @@ mod tests {
             "deck controls must wrap within 60 cols:\n{rendered}"
         );
         assert!(rendered.contains("Latest Failover Action Result:"));
+    }
+
+    #[test]
+    fn model3d_and_scene3d_render_tui_one_liners() {
+        let body = r##"{
+            "root": "s",
+            "elements": {
+                "s": { "type": "Stack", "children": ["m", "v"] },
+                "m": { "type": "Model3D", "props": { "artifact": "artifacts/flange.glb", "view": "hero", "caption": "Four M4 holes" } },
+                "v": { "type": "Scene3D", "props": {
+                    "spec": {
+                        "v": 1,
+                        "camera": { "mode": "perspective", "target": [0, 0, 0], "distance": 4.0, "yaw": 35, "pitch": 18, "fov": 42 },
+                        "layers": [{ "kind": "points", "points": [[0, 0, 0], [1, 1, 1]], "color": "#7fb2ff" }]
+                    },
+                    "caption": "Station residuals"
+                } }
+            }
+        }"##;
+        let spec = parse(body).unwrap().spec;
+        let lines = spec_lines(&spec, 80).expect("must fit 80 cols");
+        let rendered = plain_text(&lines);
+        assert!(rendered.contains("▣ flange.glb · hero"), "{rendered}");
+        assert!(rendered.contains("Four M4 holes"), "{rendered}");
+        assert!(
+            rendered.contains("▦ scene · 1 layers · 2 points"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("Station residuals"), "{rendered}");
     }
 }

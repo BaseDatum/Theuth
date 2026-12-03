@@ -65,6 +65,25 @@ function element(id: string, raw: unknown): Element {
       if (row.length !== cols.length) throw new SpecError(`${at}/props/cells/${i}`, `${row.length} cells, ${cols.length} columns`)
     })
   }
+  if (type === 'Model3D') {
+    const { artifact, view, caption } = props as { artifact: string; view?: string; caption?: string }
+    if (!artifact.trim()) throw new SpecError(`${at}/props/artifact`, 'artifact must not be empty')
+    if ([...artifact].length > 512) throw new SpecError(`${at}/props/artifact`, `${[...artifact].length} characters, limit 512`)
+    const views = ['iso', 'front', 'back', 'left', 'right', 'top', 'hero']
+    if (view !== undefined && !views.includes(view)) {
+      throw new SpecError(`${at}/props/view`, `expected one of ${views.join(', ')}`)
+    }
+    if (caption !== undefined && [...caption].length > 400) {
+      throw new SpecError(`${at}/props/caption`, `${[...caption].length} characters, limit 400`)
+    }
+  }
+  if (type === 'Scene3D') {
+    const { spec, caption } = props as { spec: unknown; caption?: string }
+    if (!isObj(spec)) throw new SpecError(`${at}/props/spec`, 'expected object')
+    if (caption !== undefined && [...caption].length > 400) {
+      throw new SpecError(`${at}/props/caption`, `${[...caption].length} characters, limit 400`)
+    }
+  }
   if (type === 'Image' && !/^(https?:\/\/|data:image\/)/.test(props.src as string)) {
     throw new SpecError(`${at}/props/src`, 'src must be http(s) or data:image')
   }

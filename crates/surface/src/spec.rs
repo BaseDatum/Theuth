@@ -30,7 +30,7 @@ pub struct Element {
     pub children: Vec<String>,
 }
 
-/// Catalog v1: sixty components, adjacently tagged as `{"type": Name, "props": {...}}`.
+/// Catalog v1: sixty-two components, adjacently tagged as `{"type": Name, "props": {...}}`.
 ///
 /// Declaration order is the catalog order shown to the model.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -105,6 +105,10 @@ pub enum Component {
     Sparkline(SparklineProps),
     /// Rows × columns of cells shaded by value.
     Heatmap(HeatmapProps),
+    /// A 3D model artifact, turned by the reader (design 236 §8.2).
+    Model3D(Model3DProps),
+    /// A 3D data scene: points, lines, surfaces, graphs (design 236 §8.2).
+    Scene3D(Scene3DProps),
     /// A person: name, role, contact, initials avatar.
     Person(PersonProps),
     /// Files with kind and size.
@@ -2241,4 +2245,477 @@ pub struct ResultBannerProps {
     pub empty_text: Option<String>,
     /// Optional declared action name to filter displayed results.
     pub action_filter: Option<String>,
+}
+
+// ---- 236 Native 3D layer (Model3D, Scene3D) ----
+
+/// `Model3D` props (design 236 §8.2, contract §7): references a model artifact, never raw bytes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct Model3DProps {
+    /// Artifact id or path; never raw bytes.
+    pub artifact: String,
+    /// Camera preset (`iso`, `front`, `back`, `left`, `right`, `top`, `hero`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
+    /// Viewer height in CSS px (`160..=1200`, default 420).
+    #[schemars(range(min = 160, max = 1200))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// Caption shown beneath the viewer (≤ 400 chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    /// Render meshes in wireframe mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wireframe: Option<bool>,
+    /// Enable surface measurement tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measure: Option<bool>,
+}
+
+/// `Scene3D` props (design 236 §8.2, contract §7): inline `.scene3d` specification.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct Scene3DProps {
+    /// Inline `.scene3d` specification (≤ 256 KiB).
+    pub spec: Scene3d,
+    /// Viewer height in CSS px (`160..=1200`, default 420).
+    #[schemars(range(min = 160, max = 1200))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// Caption shown beneath the viewer (≤ 400 chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+}
+
+// 236-MIRROR(P3): Local mirror of `theuth_3d::scene::Scene3d` (contract §2).
+// `crates/theuth-3d` depends on `artifact -> surface`, so `surface` cannot depend on `theuth-3d`
+// without a crate cycle. Field names, serde tags, and caps match `theuth-3d` verbatim.
+
+/// Current `.scene3d` schema version.
+pub const SCENE3D_VERSION: u32 = 1;
+/// Inline `.scene3d` spec byte ceiling (256 KiB, contract §2).
+pub const MAX_SCENE3D_BYTES: usize = 262_144;
+
+/// A self-contained 3D data visualization scene (`.scene3d`, contract §2).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct Scene3d {
+    /// Schema version; must equal [`SCENE3D_VERSION`] (`1`).
+    pub v: u32,
+    /// Optional title (≤ 120 chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Camera specification shared by the viewer and offscreen renderers.
+    pub camera: SceneCamera,
+    /// Optional 3-axis frame and grid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axes: Option<SceneAxes>,
+    /// Ordered data layers (`1..=8`).
+    pub layers: Vec<SceneLayer>,
+    /// Optional legend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legend: Option<SceneLegend>,
+    /// Optional caption (≤ 400 chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+}
+
+impl Scene3d {
+    /// Total points / primary items across all layers for compact summaries.
+    pub fn summary_point_count(&self) -> usize {
+        self.layers.iter().map(SceneLayer::item_count).sum()
+    }
+
+    /// Compact one-line summary for TUI, Slack, and alt text (contract §7).
+    pub fn summary_line(&self) -> String {
+        format!(
+            "▦ scene · {} layers · {} points",
+            self.layers.len(),
+            self.summary_point_count()
+        )
+    }
+}
+
+/// Orbit camera (`Scene3d.camera`, contract §2).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct SceneCamera {
+    /// Projection mode (`perspective` or `ortho`).
+    pub mode: SceneCameraMode,
+    /// World-space orbit target (`|x| <= 1e6`).
+    pub target: [f64; 3],
+    /// Orbit distance (`0.01..=1e5`).
+    pub distance: f64,
+    /// Azimuth in degrees (`-360..=360`).
+    pub yaw: f64,
+    /// Elevation in degrees (`-89..=89`).
+    pub pitch: f64,
+    /// Vertical field of view in degrees (`10..=100`, perspective only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fov: Option<f64>,
+}
+
+/// Camera projection mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum SceneCameraMode {
+    /// Perspective projection.
+    Perspective,
+    /// Orthographic projection.
+    Ortho,
+}
+
+/// Optional 3-axis coordinate frame.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct SceneAxes {
+    /// X-axis label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<SceneAxisLabel>,
+    /// Y-axis label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<SceneAxisLabel>,
+    /// Z-axis label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z: Option<SceneAxisLabel>,
+    /// Draw reference grid on ground plane (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<bool>,
+    /// Tick count per axis (default 5, max 20).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticks: Option<u32>,
+}
+
+/// Axis label (≤ 40 chars).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct SceneAxisLabel {
+    /// Axis title text.
+    pub label: String,
+}
+
+/// Scene legend.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct SceneLegend {
+    /// Legend entries.
+    pub items: Vec<SceneLegendItem>,
+}
+
+/// One legend item.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct SceneLegendItem {
+    /// Label text.
+    pub label: String,
+    /// Swatch colour (`#rrggbb`).
+    pub color: String,
+}
+
+/// One layer in a [`Scene3d`] (contract §2).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SceneLayer {
+    /// 3D point cloud.
+    Points(ScenePointsLayer),
+    /// 3D line segments.
+    Lines(SceneLinesLayer),
+    /// Indexed triangle mesh.
+    Mesh(SceneMeshLayer),
+    /// Regular heightfield surface.
+    Surface(SceneSurfaceLayer),
+    /// 3D node-link graph.
+    Graph(SceneGraphLayer),
+    /// 3D vertical bars.
+    Bars(SceneBarsLayer),
+    /// Anchored text labels.
+    Labels(SceneLabelsLayer),
+}
+
+impl SceneLayer {
+    /// Wire kind string.
+    pub fn kind_str(&self) -> &'static str {
+        match self {
+            Self::Points(_) => "points",
+            Self::Lines(_) => "lines",
+            Self::Mesh(_) => "mesh",
+            Self::Surface(_) => "surface",
+            Self::Graph(_) => "graph",
+            Self::Bars(_) => "bars",
+            Self::Labels(_) => "labels",
+        }
+    }
+
+    /// Primary primitive count for summaries.
+    pub fn item_count(&self) -> usize {
+        match self {
+            Self::Points(l) => l.points.len(),
+            Self::Lines(l) => l.segments.len(),
+            Self::Mesh(l) => l.indices.len() / 3,
+            Self::Surface(l) => (l.grid.nx as usize).saturating_mul(l.grid.ny as usize),
+            Self::Graph(l) => l.nodes.len(),
+            Self::Bars(l) => l.items.len(),
+            Self::Labels(l) => l.items.len(),
+        }
+    }
+}
+
+/// 3D point cloud layer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct ScenePointsLayer {
+    /// 3D coordinates (≤ 20,000).
+    pub points: Vec<[f64; 3]>,
+    /// Solid hex or ramp colour.
+    pub color: SceneColor,
+    /// Point size in px (`1..=24`, default 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    /// Optional layer label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Optional opacity (`0.05..=1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
+}
+
+/// 3D line segments layer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct SceneLinesLayer {
+    /// Pairs of 3D endpoints (≤ 20,000).
+    pub segments: Vec<[[f64; 3]; 2]>,
+    /// Solid hex or ramp colour.
+    pub color: SceneColor,
+    /// Line width in px (`1..=8`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    /// Optional layer label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Optional opacity (`0.05..=1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
+}
+
+/// Indexed triangle mesh layer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct SceneMeshLayer {
+    /// Vertex positions.
+    pub vertices: Vec<[f64; 3]>,
+    /// Triangle indices (multiple of 3, ≤ 50,000 triangles).
+    pub indices: Vec<u32>,
+    /// Surface colour.
+    pub color: SceneColor,
+    /// Optional opacity (`0.05..=1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
+    /// Render as wireframe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wireframe: Option<bool>,
+}
+
+/// Grid dimensions for [`SceneSurfaceLayer`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct SceneGrid {
+    /// Samples along X (`1..=256`).
+    pub nx: u32,
+    /// Samples along Y (`1..=256`).
+    pub ny: u32,
+}
+
+/// Heightfield surface layer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct SceneSurfaceLayer {
+    /// Grid dimensions (`nx` × `ny`).
+    pub grid: SceneGrid,
+    /// Height matrix (`nx` rows of `ny` values).
+    pub heights: Vec<Vec<f64>>,
+    /// Base or mapped surface colour.
+    pub color: SceneColor,
+    /// Optional opacity (`0.05..=1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
+    /// Optional height colour ramp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ramp: Option<SceneRamp>,
+}
+
+/// 3D node-link graph layer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct SceneGraphLayer {
+    /// Graph nodes (≤ 2,000).
+    pub nodes: Vec<SceneGraphNode>,
+    /// Graph edges (≤ 8,000).
+    pub edges: Vec<SceneGraphEdge>,
+}
+
+/// One node in a [`SceneGraphLayer`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct SceneGraphNode {
+    /// Unique node id.
+    pub id: String,
+    /// Optional label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Optional explicit 3D position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pos: Option<[f64; 3]>,
+    /// Optional radius/size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    /// Optional hex colour (`#rrggbb`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// One edge in a [`SceneGraphLayer`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct SceneGraphEdge {
+    /// Source node id.
+    pub from: String,
+    /// Target node id.
+    pub to: String,
+    /// Optional hex colour (`#rrggbb`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// Optional edge width in px (`1..=8`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    /// Draw arrow towards `to`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrow: Option<bool>,
+}
+
+/// 3D vertical bars layer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct SceneBarsLayer {
+    /// Bar entries (≤ 5,000).
+    pub items: Vec<SceneBarItem>,
+}
+
+/// One bar in a [`SceneBarsLayer`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct SceneBarItem {
+    /// X coordinate.
+    pub x: f64,
+    /// Z coordinate.
+    pub z: f64,
+    /// Height along Y.
+    pub height: f64,
+    /// Optional hex colour (`#rrggbb`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// Optional label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// Anchored text labels layer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct SceneLabelsLayer {
+    /// Label items (≤ 200).
+    pub items: Vec<SceneLabelItem>,
+}
+
+/// One anchored text label.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct SceneLabelItem {
+    /// Text to render.
+    pub text: String,
+    /// Anchor position.
+    pub at: [f64; 3],
+}
+
+/// Solid hex colour or ramp mapped by a value field.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(untagged)]
+pub enum SceneColor {
+    /// Six-digit hex colour (`#rrggbb`).
+    Hex(String),
+    /// Ramp-mapped scalar field.
+    ByValue {
+        /// Scalar field.
+        by: SceneValueField,
+        /// Named colour ramp.
+        ramp: SceneRamp,
+    },
+}
+
+/// Scalar field used to colour data points or surfaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum SceneValueField {
+    /// X coordinate.
+    X,
+    /// Y coordinate.
+    Y,
+    /// Z coordinate.
+    Z,
+    /// Surface or bar height.
+    Height,
+    /// Residual value.
+    Residual,
+}
+
+/// Named colour ramp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum SceneRamp {
+    /// Perceptually uniform Viridis ramp.
+    Viridis,
+    /// Perceptually uniform Magma ramp.
+    Magma,
+    /// Diverging blue-white-red Coolwarm ramp.
+    Coolwarm,
+    /// Sequential Blues ramp.
+    Blues,
+    /// Sequential Greys ramp.
+    Greys,
+}
+
+/// Validate a [`Scene3d`] against contract §2 caps and legality rules (236-MIRROR(P3)).
+pub fn validate_scene3d(scene: &Scene3d) -> Result<(), crate::SpecError> {
+    crate::validate::validate_scene3d(scene)
+}
+
+/// Parse and validate inline `.scene3d` JSON bytes (≤ 256 KiB, contract §2, 236-MIRROR(P3)).
+pub fn parse_and_validate_scene3d(raw: &str) -> Result<Scene3d, crate::SpecError> {
+    crate::validate::parse_and_validate_scene3d(raw)
 }

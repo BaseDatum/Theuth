@@ -18,11 +18,12 @@ pub const DRAWING: &str = "_drawing…_";
 /// Longest `export::lower` fallback, in bytes; a longer lowering becomes the placeholder.
 const MAX_LOWERED: usize = 3500;
 /// What a fallback must never contain: a picture fence opener or a spec object (D7).
-const FORBIDDEN: [&str; 5] = [
+const FORBIDDEN: [&str; 6] = [
     "```json-render",
     "```jsonrender",
     "```mermaid",
     "```openui",
+    "```model3d",
     "{\"root\"",
 ];
 
@@ -35,6 +36,8 @@ pub enum PictureLang {
     Mermaid,
     /// `openui`.
     Openui,
+    /// `model3d` (design 236 §8.5, contract §9; no alias).
+    Model3d,
 }
 
 impl PictureLang {
@@ -47,6 +50,7 @@ impl PictureLang {
             ("mermaid", Self::Mermaid),
             ("mmd", Self::Mermaid),
             ("openui", Self::Openui),
+            ("model3d", Self::Model3d),
         ]
         .into_iter()
         .find_map(|(name, lang)| word.eq_ignore_ascii_case(name).then_some(lang))
@@ -58,6 +62,7 @@ impl PictureLang {
             Self::JsonRender => "json-render",
             Self::Mermaid => "mermaid",
             Self::Openui => "openui",
+            Self::Model3d => "model3d",
         }
     }
 
@@ -66,6 +71,7 @@ impl PictureLang {
         match self {
             Self::JsonRender | Self::Mermaid => "diagram",
             Self::Openui => "interactive panel",
+            Self::Model3d => "3D scene",
         }
     }
 }
@@ -95,17 +101,40 @@ impl PictureFence<'_> {
         }
     }
 
-    /// The picture's caption (D6): the root json-render element's `title` prop, if any.
+    /// The picture's caption (D6): the root json-render element's `title` prop or a `model3d` scene's `title`, if any.
     pub fn title(&self) -> Option<String> {
-        if self.lang != PictureLang::JsonRender || !self.closed {
+        if !self.closed {
             return None;
         }
-        parse(self.body).ok().and_then(|p| root_title(&p.spec))
+        match self.lang {
+            PictureLang::JsonRender => parse(self.body).ok().and_then(|p| root_title(&p.spec)),
+            PictureLang::Model3d => crate::parse_and_validate_scene3d(self.body)
+                .ok()
+                .and_then(|s| s.title)
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty()),
+            PictureLang::Mermaid | PictureLang::Openui => None,
+        }
     }
 
     /// Alt text for the picture (D6): the first line of the json-render lowering, else the
-    /// title or caption, else `diagram` / `interactive panel`. Never a fence body.
+    /// title or caption, else `diagram` / `interactive panel` / `3D scene`. Never a fence body.
     pub fn alt(&self) -> String {
+        if self.lang == PictureLang::Model3d && self.closed {
+            if let Ok(s) = crate::parse_and_validate_scene3d(self.body) {
+                let alt = s
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(|t| format!("{t} ({})", s.summary_line()))
+                    .unwrap_or_else(|| s.summary_line());
+                if is_clean(&alt) {
+                    return alt.chars().take(1000).collect();
+                }
+            }
+            return self.lang.noun().to_owned();
+        }
         let spec = (self.lang == PictureLang::JsonRender && self.closed)
             .then(|| parse(self.body).ok())
             .flatten()
@@ -193,6 +222,16 @@ pub fn picture_fallback(lang: PictureLang, body: &str, width: usize) -> String {
             _ => None,
         },
         PictureLang::Openui => None,
+        PictureLang::Model3d => crate::parse_and_validate_scene3d(body).ok().map(|s| {
+            let mut line = s.summary_line();
+            if let Some(t) = s.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                line = format!("{t} · {line}");
+            }
+            if let Some(c) = s.caption.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+                line.push_str(&format!("\n{c}"));
+            }
+            line
+        }),
     };
     text.filter(|t| is_clean(t))
         .unwrap_or_else(|| placeholder(noun))
@@ -256,7 +295,7 @@ pub fn flatten(text: &str, width: usize) -> String {
 fn is_lang_prefix(info: &str) -> bool {
     !info.is_empty()
         && !info.contains(char::is_whitespace)
-        && ["json-render", "jsonrender", "mermaid", "openui"]
+        && ["json-render", "jsonrender", "mermaid", "openui", "model3d"]
             .iter()
             .any(|l| l.len() >= info.len() && l[..info.len()].eq_ignore_ascii_case(info))
 }
@@ -581,5 +620,33 @@ mod tests {
         assert_eq!(picture_preview("Before.\n```mer"), "Before.\n_drawing…_");
         assert_eq!(picture_preview("x\n```rs\ny"), "x\n```rs\ny");
         assert!(matches!(picture_preview("plain"), Cow::Borrowed("plain")));
+    }
+
+    #[test]
+    fn model3d_fence_has_no_alias_and_falls_back_cleanly() {
+        assert_eq!(PictureLang::of("model3d"), Some(PictureLang::Model3d));
+        assert_eq!(PictureLang::of("MODEL3D"), Some(PictureLang::Model3d));
+        assert_eq!(PictureLang::of("scene3d"), None);
+        assert_eq!(PictureLang::Model3d.as_str(), "model3d");
+
+        let body = r##"{"v":1,"title":"Residuals","camera":{"mode":"perspective","target":[0,0,0],"distance":4,"yaw":35,"pitch":18},"layers":[{"kind":"points","points":[[0,0,0],[1,1,1]],"color":"#7fb2ff"}]}
+"##;
+        let text = format!("Intro\n\n{}\n\nOutro", fence("model3d", body));
+        let parts = picture_parts(&text);
+        assert_eq!(parts.len(), 3);
+        let PicturePart::Picture(f) = &parts[1] else {
+            panic!("expected model3d picture part");
+        };
+        assert_eq!(f.lang, PictureLang::Model3d);
+        assert_eq!(f.title().as_deref(), Some("Residuals"));
+        assert!(f.alt().contains("Residuals"), "{}", f.alt());
+        let fb = f.fallback(60);
+        assert_clean(&fb);
+        assert!(fb.contains("▦ scene · 1 layers · 2 points"), "{fb}");
+        assert_eq!(
+            picture_fallback(PictureLang::Model3d, "{bad json", 60),
+            "[3D scene — open theuth to see it]"
+        );
+        assert_eq!(picture_preview("Before.\n```mod"), "Before.\n_drawing…_");
     }
 }

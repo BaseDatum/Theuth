@@ -39,7 +39,9 @@ pub fn diagram_fences(text: &str) -> Vec<DiagramFence> {
             continue;
         };
         let wanted = match lang {
-            PictureLang::Mermaid | PictureLang::Openui => !f.body.trim().is_empty(),
+            PictureLang::Mermaid | PictureLang::Openui | PictureLang::Model3d => {
+                !f.body.trim().is_empty()
+            }
             PictureLang::JsonRender => parse(f.body).is_ok_and(|p| has_diagram(&p.spec)),
         };
         if wanted {
@@ -76,7 +78,7 @@ pub fn print_markdown(text: &str, images: &BTreeMap<String, impl AsRef<Path>>) -
             .or_else(|| images.get(&format!("__fence_{idx}")))
             .map(AsRef::as_ref);
         match PictureLang::of(f.lang) {
-            Some(PictureLang::Mermaid | PictureLang::Openui) => match image {
+            Some(PictureLang::Mermaid | PictureLang::Openui | PictureLang::Model3d) => match image {
                 Some(path) => {
                     let _ = write!(out, "![]({})", path.display());
                 }
@@ -410,6 +412,29 @@ fn element(spec: &Spec, id: &str, out: &mut String, depth: usize) {
             }
             out.push_str(p.empty_text.as_deref().unwrap_or("No action result yet."));
             out.push_str("\n\n");
+        }
+        Component::Model3D(p) => {
+            let name = p
+                .artifact
+                .rsplit(['/', '\\'])
+                .find(|s| !s.is_empty())
+                .unwrap_or("model");
+            let view = p.view.as_deref().unwrap_or("iso");
+            out.push_str(&format!("▣ {name} · {view}\n\n"));
+            if let Some(c) = p.caption.as_deref().filter(|c| !c.trim().is_empty()) {
+                out.push_str(&format!("*{c}*\n\n"));
+            }
+        }
+        Component::Scene3D(p) => {
+            out.push_str(&format!("{}\n\n", p.spec.summary_line()));
+            if let Some(c) = p
+                .caption
+                .as_deref()
+                .or(p.spec.caption.as_deref())
+                .filter(|c| !c.trim().is_empty())
+            {
+                out.push_str(&format!("*{c}*\n\n"));
+            }
         }
         // ---- 123 ELK family (W1) ----
         Component::StateMachine(p) => crate::elk_family::state_machine_md(p, out),
@@ -996,6 +1021,8 @@ fn type_name(c: &Component) -> &'static str {
         Component::Gauge(_) => "Gauge",
         Component::Sparkline(_) => "Sparkline",
         Component::Heatmap(_) => "Heatmap",
+        Component::Model3D(_) => "Model3D",
+        Component::Scene3D(_) => "Scene3D",
         Component::Person(_) => "Person",
         Component::FileList(_) => "FileList",
         Component::Kanban(_) => "Kanban",

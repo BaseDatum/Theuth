@@ -170,6 +170,21 @@ export const journeyProps = z.strictObject({
   title,
 })
 export const fishboneProps = z.strictObject({ effect: str, causes: z.array(z.strictObject({ category: str, items: z.array(str) })), title })
+/** `Model3D` props (design 236 §8.2, contract §7): references a model artifact, never bytes. */
+export const model3DProps = z.strictObject({
+  artifact: str,
+  view: str.optional(),
+  height: z.number().int().min(160).max(1200).optional(),
+  caption: str.optional(),
+  wireframe: z.boolean().optional(),
+  measure: z.boolean().optional(),
+})
+/** `Scene3D` props (design 236 §8.2, contract §7): inline `.scene3d` validated at runtime by `validateScene3dSpec`. */
+export const scene3DProps = z.strictObject({
+  spec: z.unknown(),
+  height: z.number().int().min(160).max(1200).optional(),
+  caption: str.optional(),
+})
 /** `Excerpt` props (71 §2.5): quoted lines pinned to `path` from `start`; `mark` pairs are line numbers, `symbol` names the definition. */
 export const excerptProps = z.strictObject({
   path: str,
@@ -181,7 +196,7 @@ export const excerptProps = z.strictObject({
   symbol: str.optional(),
 })
 
-/** The 60 components (v0 + 123's 19 + 229's 3 Deck interactive) with their zod prop schemas; containers declare `slots: ['default']`. */
+/** The 62 components (v0 + 123's 19 + 229's 3 Deck interactive + 236's 2 3D) with their zod prop schemas; containers declare `slots: ['default']`. */
 export const catalog = defineCatalog(schema, {
   components: {
     Card: { props: z.strictObject({ title: str.optional(), description: str.optional() }), slots: ['default'] },
@@ -265,6 +280,8 @@ export const catalog = defineCatalog(schema, {
         title,
       }),
     },
+    Model3D: { props: model3DProps },
+    Scene3D: { props: scene3DProps },
     Person: { props: z.strictObject({ name: str, role: str.optional(), contact: str.optional() }) },
     FileList: { props: z.strictObject({ items: z.array(z.strictObject({ path: str, kind: str.optional(), size: str.optional() })) }) },
     Kanban: {
@@ -341,7 +358,7 @@ export const COMPONENTS: Record<string, z.ZodType> = Object.fromEntries(
   Object.entries(catalog.data.components).map(([name, def]) => [name, def.props]),
 )
 
-/** The 60 component names, catalog order. */
+/** The 62 component names, catalog order. */
 export const COMPONENT_NAMES = Object.keys(COMPONENTS)
 
 /** True for the five containers (the ones declaring a default slot); only they may have `children`. */

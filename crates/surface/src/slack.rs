@@ -256,6 +256,36 @@ impl Render<'_> {
             Component::Graph(_) => return Err(SlackBlocksError::Unsupported("Graph")),
             Component::Sequence(_) => return Err(SlackBlocksError::Unsupported("Sequence")),
             Component::Heatmap(_) => return Err(SlackBlocksError::Unsupported("Heatmap")),
+            // 236 contract §7: same one-liner as TUI in a `rich_text` block; no `image` block.
+            Component::Model3D(p) => {
+                let name = p
+                    .artifact
+                    .rsplit(['/', '\\'])
+                    .find(|s| !s.is_empty())
+                    .unwrap_or("model");
+                let view = p.view.as_deref().unwrap_or("iso");
+                let mut els = vec![text(&format!("▣ {name} · {view}"))];
+                if let Some(c) = p.caption.as_deref().filter(|c| !c.trim().is_empty()) {
+                    els.push(text(&format!("\n{}", clip(c, SECTION))));
+                }
+                out.push(rich_text(vec![
+                    json!({"type": "rich_text_section", "elements": els}),
+                ]));
+            }
+            Component::Scene3D(p) => {
+                let mut els = vec![text(&p.spec.summary_line())];
+                let caption = p
+                    .caption
+                    .as_deref()
+                    .or(p.spec.caption.as_deref())
+                    .filter(|c| !c.trim().is_empty());
+                if let Some(c) = caption {
+                    els.push(text(&format!("\n{}", clip(c, SECTION))));
+                }
+                out.push(rich_text(vec![
+                    json!({"type": "rich_text_section", "elements": els}),
+                ]));
+            }
             Component::Kanban(_) => return Err(SlackBlocksError::Unsupported("Kanban")),
             Component::Calendar(_) => return Err(SlackBlocksError::Unsupported("Calendar")),
             Component::Gauge(_) => return Err(SlackBlocksError::Unsupported("Gauge")),
@@ -778,5 +808,28 @@ mod tests {
             slack_blocks("{"),
             Err(SlackBlocksError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn model3d_and_scene3d_render_as_rich_text_without_images() {
+        let body = doc(
+            "s",
+            r##""s":{"type":"Stack","children":["m","v"]},
+               "m":{"type":"Model3D","props":{"artifact":"artifacts/flange.glb","view":"iso","caption":"Flange"}},
+               "v":{"type":"Scene3D","props":{"spec":{"v":1,"camera":{"mode":"perspective","target":[0,0,0],"distance":4,"yaw":35,"pitch":18},"layers":[{"kind":"points","points":[[0,0,0],[1,2,3]],"color":"#7fb2ff"}]}}}"##,
+        );
+        let out = blocks(&body);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0]["type"], "rich_text");
+        assert_eq!(
+            out[0]["elements"][0]["elements"][0]["text"],
+            "▣ flange.glb · iso"
+        );
+        assert_eq!(out[1]["type"], "rich_text");
+        assert_eq!(
+            out[1]["elements"][0]["elements"][0]["text"],
+            "▦ scene · 1 layers · 2 points"
+        );
+        assert!(out.iter().all(|b| b["type"] != "image"));
     }
 }

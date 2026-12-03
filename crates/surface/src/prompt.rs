@@ -12,7 +12,7 @@ const SKILL: &str = include_str!("../visualize.md");
 
 /// One minimal element per component, in catalog order; the `### Name` example in the skill.
 /// Containers reference children `a`/`b`, which the example leaves to the reader.
-const EXAMPLES: [(&str, &str); 60] = [
+const EXAMPLES: [(&str, &str); 62] = [
     (
         "Card",
         r#"{"type": "Card", "props": {"title": "Release readiness"}, "children": ["a", "b"]}"#,
@@ -145,6 +145,14 @@ const EXAMPLES: [(&str, &str); 60] = [
     (
         "Heatmap",
         r#"{"type": "Heatmap", "props": {"rows": ["Mon", "Tue"], "cols": ["build", "test", "deploy"], "cells": [[3, 12, 1], [0, 8, 2]]}}"#,
+    ),
+    (
+        "Model3D",
+        r#"{"type": "Model3D", "props": {"artifact": "flange.glb", "view": "iso", "caption": "Flange"}}"#,
+    ),
+    (
+        "Scene3D",
+        r##"{"type": "Scene3D", "props": {"spec": {"v": 1, "camera": {"mode": "perspective", "target": [0, 0, 0], "distance": 4, "yaw": 35, "pitch": 18}, "layers": [{"kind": "points", "points": [[0, 0, 0]], "color": "#7fb2ff"}]}}}"##,
     ),
     (
         "Person",

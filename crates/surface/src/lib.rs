@@ -315,7 +315,7 @@ mod tests {
         };
     }
 
-    const VALID: [(&str, &str); 60] = [
+    const VALID: [(&str, &str); 61] = [
         fixture!("valid-release-readiness"),
         fixture!("valid-status-board"),
         fixture!("valid-stack-text"),
@@ -377,6 +377,7 @@ mod tests {
         fixture!("valid-kanban-rows"),
         fixture!("valid-heatmap-diverging"),
         fixture!("valid-deck-controls"),
+        fixture!("valid-3d"),
     ];
 
     const REPAIRABLE: [(&str, &str); 4] = [
