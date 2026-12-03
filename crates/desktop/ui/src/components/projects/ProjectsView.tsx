@@ -1,5 +1,5 @@
 import { Link, useNavigate } from '@tanstack/react-router'
-import { ListChecks, MoreHorizontal, Plus, Trash2 } from 'lucide-react'
+import { Hourglass, MoreHorizontal, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { SectionBand } from '@/components/nav/SectionBand'
 import { SectionRow } from '@/components/nav/SectionRow'
@@ -81,7 +81,7 @@ function Row({ project: p, counts }: { project: Project; counts: ProjectCounts }
         <DropdownMenuContent align="end">
           <DropdownMenuItem asChild>
             <Link to="/tasks" search={{ project: p.name }}>
-              <ListChecks /> Task board
+              <Hourglass /> Task board
             </Link>
           </DropdownMenuItem>
           <DropdownMenuItem variant="destructive" onSelect={() => setDeleting(true)}>

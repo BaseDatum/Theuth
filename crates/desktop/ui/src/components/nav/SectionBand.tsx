@@ -5,7 +5,7 @@
 // page window (`page` popout), whose tabs are how it moves between the section's pages.
 
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { ArrowLeft, Lock, type LucideIcon, PanelLeft } from 'lucide-react'
+import { ArrowLeft, type LucideIcon, PanelLeft, Vault } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useViewDrag } from '@/components/chat/Panes'
 import { SearchTrigger } from '@/components/sidebar/SearchTrigger'
@@ -87,7 +87,7 @@ function VaultBand() {
     >
       {!insideTile && <SidebarLead />}
       <span className="inline-flex min-w-0 items-center gap-1.5 text-sm font-semibold text-foreground">
-        <Lock className="size-4 shrink-0 text-fg-tertiary" aria-hidden />
+        <Vault className="size-4 shrink-0 text-fg-tertiary" aria-hidden />
         <span className="truncate">Vault</span>
       </span>
     </header>

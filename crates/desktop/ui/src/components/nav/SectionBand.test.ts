@@ -51,6 +51,8 @@ test('223 projects group: Projects then Tasks; Tasks active under /tasks/abc, Pr
   expect(tabs(html)).toBe(2)
   expect(active(html)).toEqual(['Tasks'])
   expect(html.indexOf('title="Projects"')).toBeLessThan(html.indexOf('title="Tasks"'))
+  expect(html).toContain('lucide-hourglass')
+  expect(html).not.toContain('lucide-list-checks')
   env.pathname = '/projects/theuth'
   expect(active(render('projects'))).toEqual(['Projects'])
 })
@@ -76,6 +78,8 @@ test('vault routes (/secrets and /vault) render a top-level Vault header without
     expect(html).not.toContain('data-library-back-band')
     expect(html).not.toContain('href="/library"')
     expect(html).toContain('Vault')
+    expect(html).toContain('lucide-vault')
+    expect(html).not.toContain('lucide-lock')
   }
 
   env.pathname = '/secrets'

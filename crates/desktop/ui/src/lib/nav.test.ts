@@ -1,4 +1,4 @@
-import { Feather, Pyramid } from 'lucide-react'
+import { Feather, Hourglass, Pyramid } from 'lucide-react'
 import { expect, test } from 'vitest'
 import { GROUPS, groupOf, pageTitle, projectsLandingTab, sectionOf, tabOf } from './nav'
 
@@ -91,6 +91,7 @@ test('223: Agents keeps Agents, Routines and Autoresearch; Projects holds the pr
   expect(GROUPS.agents.find((t) => t.to === '/agents')?.icon).toBe(Feather)
   expect(GROUPS.projects.map((t) => t.to)).toEqual(['/projects', '/tasks'])
   expect(GROUPS.projects.find((t) => t.to === '/projects')?.icon).toBe(Pyramid)
+  expect(GROUPS.projects.find((t) => t.to === '/tasks')?.icon).toBe(Hourglass)
   expect(GROUPS.library.find((t) => t.to === '/whiteboards')?.label).toBe('Boards')
   expect(GROUPS.library.find((t) => t.to === '/terminals')?.label).toBe('Terminals')
   expect(GROUPS.library.find((t) => t.to === '/secrets' as string)).toBeUndefined()

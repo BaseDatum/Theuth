@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { Archive, ArchiveRestore, ListChecks, MessageSquare, Network, Palette, StickyNote, Trash2 } from 'lucide-react'
+import { Archive, ArchiveRestore, Hourglass, MessageSquare, Network, Palette, StickyNote, Trash2 } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { SectionBand } from '@/components/nav/SectionBand'
 import { SectionRow } from '@/components/nav/SectionRow'
@@ -77,14 +77,14 @@ export function ProjectDetail({ name }: { name: string }) {
               <Metadata key={JSON.stringify(project.metadata)} project={project} />
             </>
           )}
-          <Section icon={<ListChecks />} title="Tasks" count={tasks.length}>
+          <Section icon={<Hourglass />} title="Tasks" count={tasks.length}>
             <p className="text-sm text-fg-secondary">
               {tasks.filter((t) => t.state !== 'done' && t.state !== 'cancelled').length} open of {tasks.length}.
             </p>
             <div className="flex gap-2">
               <Button asChild variant="outline" size="sm">
                 <Link to="/tasks" search={{ project: name }}>
-                  <ListChecks /> Task board
+                  <Hourglass /> Task board
                 </Link>
               </Button>
               <Button asChild variant="ghost" size="sm">
