@@ -460,15 +460,80 @@ html[data-glass="on"] .wb-glass [data-composer]::before {
  * 7. Floating popovers, menus, selects, slash/path pickers & tooltips
  * -------------------------------------------------------------------------- */
 
-html[data-glass="on"] [data-composer] > .bg-popover,
+/* Paint the glass backdrop on `::before` for menus, popovers, selects, commands, and hover cards so the element
+ * itself never sets `backdrop-filter` — `backdrop-filter` establishes a containing block for `position: fixed`
+ * descendants and a CSS Backdrop Root, which clips non-portaled nested poppers (e.g. submenus) inside overflowing
+ * parent menus and blocks descendant blurs. `isolation: isolate` bounds `::before { z-index: -1 }` without creating
+ * a containing block. */
 html[data-glass="on"] [data-slot="popover-content"],
 html[data-glass="on"] [data-slot="dropdown-menu-content"],
 html[data-glass="on"] [data-slot="dropdown-menu-sub-content"],
 html[data-glass="on"] [data-slot="select-content"],
 html[data-glass="on"] [data-slot="context-menu-content"],
 html[data-glass="on"] [data-slot="context-menu-sub-content"],
+html[data-glass="on"] [data-slot="menubar-content"],
+html[data-glass="on"] [data-slot="menubar-sub-content"],
 html[data-glass="on"] [data-slot="hover-card-content"],
 html[data-glass="on"] [data-slot="command"] {
+  isolation: isolate;
+  border-radius: 12px;
+  background-color: transparent;
+  border-color: var(--lg-hairline);
+  box-shadow: var(--lg-shadow-overlay);
+}
+
+/* Non-scrolling overlays (plus `command`, whose inner list scrolls) establish their own abspos frame for `::before`
+ * (`select-content` already sets `relative` / inline `fixed`). Scrolling Radix poppers stay statically positioned
+ * inside `[data-radix-popper-content-wrapper]` so `::before` anchors to the wrapper and never scrolls away. */
+html[data-glass="on"] [data-slot="popover-content"]:not(.overflow-y-auto),
+html[data-glass="on"] [data-slot="dropdown-menu-content"]:not(.overflow-y-auto),
+html[data-glass="on"] [data-slot="dropdown-menu-sub-content"]:not(.overflow-y-auto),
+html[data-glass="on"] [data-slot="context-menu-content"]:not(.overflow-y-auto),
+html[data-glass="on"] [data-slot="context-menu-sub-content"]:not(.overflow-y-auto),
+html[data-glass="on"] [data-slot="menubar-content"]:not(.overflow-y-auto),
+html[data-glass="on"] [data-slot="menubar-sub-content"]:not(.overflow-y-auto),
+html[data-glass="on"] [data-slot="hover-card-content"]:not(.overflow-y-auto),
+html[data-glass="on"] [data-slot="command"] {
+  position: relative;
+}
+
+html[data-glass="on"] [data-slot="popover-content"]::before,
+html[data-glass="on"] [data-slot="dropdown-menu-content"]::before,
+html[data-glass="on"] [data-slot="dropdown-menu-sub-content"]::before,
+html[data-glass="on"] [data-slot="select-content"]::before,
+html[data-glass="on"] [data-slot="context-menu-content"]::before,
+html[data-glass="on"] [data-slot="context-menu-sub-content"]::before,
+html[data-glass="on"] [data-slot="menubar-content"]::before,
+html[data-glass="on"] [data-slot="menubar-sub-content"]::before,
+html[data-glass="on"] [data-slot="hover-card-content"]::before,
+html[data-glass="on"] [data-slot="command"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background-color: color-mix(in oklab, var(--lg-overlay-base) var(--lg-alpha-overlay), transparent);
+  -webkit-backdrop-filter: blur(var(--lg-blur-overlay)) saturate(1.25);
+  backdrop-filter: blur(var(--lg-blur-overlay)) saturate(1.25);
+}
+
+/* Statically positioned scrolling poppers size `::before` against `[data-radix-popper-content-wrapper]` (the border
+ * box), so inset by 1 px to keep the host's 1 px hairline border crisp above `::before` unless `.border-0` is set. */
+html[data-glass="on"] [data-slot="popover-content"].overflow-y-auto:not(.relative):not(.border-0)::before,
+html[data-glass="on"] [data-slot="dropdown-menu-content"].overflow-y-auto:not(.relative):not(.border-0)::before,
+html[data-glass="on"] [data-slot="dropdown-menu-sub-content"].overflow-y-auto:not(.relative):not(.border-0)::before,
+html[data-glass="on"] [data-slot="context-menu-content"].overflow-y-auto:not(.relative):not(.border-0)::before,
+html[data-glass="on"] [data-slot="context-menu-sub-content"].overflow-y-auto:not(.relative):not(.border-0)::before,
+html[data-glass="on"] [data-slot="menubar-content"].overflow-y-auto:not(.relative):not(.border-0)::before,
+html[data-glass="on"] [data-slot="menubar-sub-content"].overflow-y-auto:not(.relative):not(.border-0)::before,
+html[data-glass="on"] [data-slot="hover-card-content"].overflow-y-auto:not(.relative):not(.border-0)::before {
+  inset: 1px;
+  border-radius: 11px;
+}
+
+/* Composer slash/path popups (`SlashList` / `PathList`) are `position: absolute` scroll containers with flat items. */
+html[data-glass="on"] [data-composer] > .bg-popover {
   border-radius: 12px;
   background-color: color-mix(in oklab, var(--lg-overlay-base) var(--lg-alpha-overlay), transparent);
   -webkit-backdrop-filter: blur(var(--lg-blur-overlay)) saturate(1.25);
@@ -478,11 +543,6 @@ html[data-glass="on"] [data-slot="command"] {
 }
 
 /* Subtle directional specular rim on non-scrolling floating popovers & hover cards (matches composer light direction). */
-html[data-glass="on"] [data-slot="popover-content"]:not(.overflow-y-auto):not(.overflow-hidden),
-html[data-glass="on"] [data-slot="hover-card-content"]:not(.overflow-y-auto):not(.overflow-hidden) {
-  position: relative;
-}
-
 html[data-glass="on"] [data-slot="popover-content"]:not(.overflow-y-auto):not(.overflow-hidden)::after,
 html[data-glass="on"] [data-slot="hover-card-content"]:not(.overflow-y-auto):not(.overflow-hidden)::after {
   content: "";
@@ -507,6 +567,10 @@ html[data-glass="on"] :is([data-slot="dialog-content"], [data-slot="popover-cont
   background: transparent;
   border-color: transparent;
   box-shadow: none;
+}
+
+html[data-glass="on"] :is([data-slot="dialog-content"], [data-slot="popover-content"]) [data-slot="command"]::before {
+  display: none;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
@@ -581,20 +645,22 @@ html[data-glass="on"] [data-slot="sheet-overlay"] {
     background-color: var(--sidebar);
   }
 
+  html[data-glass="on"] [data-composer]::before,
+  html[data-glass="on"] [data-slot="popover-content"]::before,
+  html[data-glass="on"] [data-slot="dropdown-menu-content"]::before,
+  html[data-glass="on"] [data-slot="dropdown-menu-sub-content"]::before,
+  html[data-glass="on"] [data-slot="select-content"]::before,
+  html[data-glass="on"] [data-slot="context-menu-content"]::before,
+  html[data-glass="on"] [data-slot="context-menu-sub-content"]::before,
+  html[data-glass="on"] [data-slot="menubar-content"]::before,
+  html[data-glass="on"] [data-slot="menubar-sub-content"]::before,
+  html[data-glass="on"] [data-slot="hover-card-content"]::before,
+  html[data-glass="on"] [data-slot="command"]::before,
   html[data-glass="on"] :is(
     [data-slot="sidebar"][data-mobile="true"],
     .trellis [data-trellis-part="menu"],
-    [data-composer]::before,
     .tray-float,
     [data-composer] > .bg-popover,
-    [data-slot="popover-content"],
-    [data-slot="dropdown-menu-content"],
-    [data-slot="dropdown-menu-sub-content"],
-    [data-slot="select-content"],
-    [data-slot="context-menu-content"],
-    [data-slot="context-menu-sub-content"],
-    [data-slot="hover-card-content"],
-    [data-slot="command"],
     [data-slot="tooltip-content"],
     [data-slot="dialog-content"],
     [data-slot="alert-dialog-content"],
@@ -635,20 +701,22 @@ html[data-glass="on"] [data-slot="sheet-overlay"] {
     background-color: var(--sidebar);
   }
 
+  html[data-glass="on"] [data-composer]::before,
+  html[data-glass="on"] [data-slot="popover-content"]::before,
+  html[data-glass="on"] [data-slot="dropdown-menu-content"]::before,
+  html[data-glass="on"] [data-slot="dropdown-menu-sub-content"]::before,
+  html[data-glass="on"] [data-slot="select-content"]::before,
+  html[data-glass="on"] [data-slot="context-menu-content"]::before,
+  html[data-glass="on"] [data-slot="context-menu-sub-content"]::before,
+  html[data-glass="on"] [data-slot="menubar-content"]::before,
+  html[data-glass="on"] [data-slot="menubar-sub-content"]::before,
+  html[data-glass="on"] [data-slot="hover-card-content"]::before,
+  html[data-glass="on"] [data-slot="command"]::before,
   html[data-glass="on"] :is(
     [data-slot="sidebar"][data-mobile="true"],
     .trellis [data-trellis-part="menu"],
-    [data-composer]::before,
     .tray-float,
     [data-composer] > .bg-popover,
-    [data-slot="popover-content"],
-    [data-slot="dropdown-menu-content"],
-    [data-slot="dropdown-menu-sub-content"],
-    [data-slot="select-content"],
-    [data-slot="context-menu-content"],
-    [data-slot="context-menu-sub-content"],
-    [data-slot="hover-card-content"],
-    [data-slot="command"],
     [data-slot="tooltip-content"],
     [data-slot="dialog-content"],
     [data-slot="alert-dialog-content"],
