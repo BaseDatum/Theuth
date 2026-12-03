@@ -539,10 +539,11 @@ pub fn termios_echo_off(fd: std::os::unix::io::RawFd) -> Option<bool> {
     }
 }
 
-/// Fallback heuristic used only when `tcgetattr` is unavailable (non-Unix /
-/// failed ioctl) to suppress password-prompt keystrokes (232 §2.4).
+/// Fallback heuristic used when `tcgetattr` is unavailable (non-Unix / failed ioctl)
+/// or in non-canonical raw mode (`!ICANON && !ECHO`) to suppress password-prompt
+/// keystrokes (234 §2.4). Handles trailing `*`/`•` mask echoes (`pwfeedback`).
 pub fn looks_like_password_prompt(line: &str) -> bool {
-    let trimmed = line.trim();
+    let trimmed = line.trim().trim_end_matches(['*', '•', ' ', '\t']);
     if trimmed.is_empty() {
         return false;
     }
@@ -819,10 +820,21 @@ struct WriterFinal {
     segmenter: CommandSegmenter,
 }
 
+/// Buffered printable keystrokes accumulated for one actor until line submit,
+/// special key, actor switch, mark, or finalize so secrets typed 1 char at a time
+/// are scrubbed as a complete line before hitting `events.jsonl` (234 SHOULD-FIX 3).
+struct PendingInputLine {
+    at_ms: i64,
+    actor: Actor,
+    raw_offset: u64,
+    text: String,
+}
+
 /// Exclusive state owned by the dedicated background writer task (zero mutex
 /// contention with PTY ingest or the `Jobs` actor).
 struct WriterState {
     id: TerminalRecordId,
+    kind: TerminalKind,
     raw_path: PathBuf,
     config: TerminalHistoryConfig,
     journal: Arc<dyn crate::Journal>,
@@ -840,6 +852,12 @@ struct WriterState {
     has_shell_integration: bool,
     /// Rolling stripped tail (last 512 bytes) used for the password-prompt fallback heuristic.
     prompt_tail: String,
+    /// Latched when the password-prompt fallback heuristic triggers in raw mode (e.g.
+    /// `*`-echoing `sudo pwfeedback` / `gh auth` / `bw unlock`) and held until newline,
+    /// Enter, Ctrl-C/D, Esc, explicit `echo_off == Some(false)`, or `OSC 133 ; A`.
+    suppressed_until_newline: bool,
+    /// Pending printable input line buffered for per-line secret scrubbing before journaling.
+    pending_input: Option<PendingInputLine>,
     /// Latest requested PTY dimensions (rows, cols).
     dims: (u16, u16),
     /// Best-effort OSC 133/7 command segmenter (234 §4.1).
@@ -900,6 +918,7 @@ impl WriterState {
                     ended_ms,
                     reply,
                 } => {
+                    self.flush_pending_input();
                     self.handle_flush_carry();
                     if let Some(exit_str) = exit {
                         let ev = TerminalEvent::Exit {
@@ -925,6 +944,7 @@ impl WriterState {
                 }
             }
         }
+        self.flush_pending_input();
         self.close_files();
     }
 
@@ -1034,6 +1054,26 @@ impl WriterState {
         }
     }
 
+    fn flush_pending_input(&mut self) {
+        let Some(pending) = self.pending_input.take() else {
+            return;
+        };
+        if pending.text.is_empty() {
+            return;
+        }
+        let clean = crate::secrets::redact(&pending.text).into_owned();
+        let ev = TerminalEvent::Input {
+            at_ms: pending.at_ms,
+            actor: pending.actor,
+            text: Some(clean.clone()),
+            keys: Vec::new(),
+            suppressed_echo_off: false,
+            raw_offset: pending.raw_offset,
+        };
+        self.append_event(&ev);
+        self.segmenter.on_input(pending.at_ms, Some(&clean), false);
+    }
+
     fn handle_input(
         &mut self,
         at_ms: i64,
@@ -1042,43 +1082,187 @@ impl WriterState {
         keys: &[Key],
         echo_off: Option<bool>,
     ) {
+        let has_line_end = text.is_some_and(|t| {
+            t.contains('\r') || t.contains('\n') || t.contains('\x03') || t.contains('\x04')
+        }) || keys.iter().any(|k| {
+            matches!(
+                k,
+                Key::Enter | Key::Escape | Key::CtrlC | Key::CtrlD | Key::Ctrl('c' | 'C' | 'd' | 'D')
+            )
+        });
+
         let suppressed_echo_off = match echo_off {
-            Some(off) => off,
-            None => last_non_empty_line(&self.prompt_tail).is_some_and(looks_like_password_prompt),
+            Some(true) => true,
+            Some(false) => {
+                self.suppressed_until_newline = false;
+                false
+            }
+            None => {
+                if self.suppressed_until_newline {
+                    true
+                } else if last_non_empty_line(&self.prompt_tail)
+                    .is_some_and(looks_like_password_prompt)
+                {
+                    self.suppressed_until_newline = true;
+                    true
+                } else {
+                    false
+                }
+            }
         };
+
         let raw_offset = self.total_raw_bytes;
-        let seg_text = if suppressed_echo_off {
-            None
-        } else {
-            text.filter(|t| !t.is_empty())
-                .map(|t| crate::secrets::redact(t).into_owned())
-        };
-        let ev = if suppressed_echo_off {
-            TerminalEvent::Input {
+        if suppressed_echo_off {
+            self.flush_pending_input();
+            let ev = TerminalEvent::Input {
                 at_ms,
                 actor,
                 text: None,
                 keys: Vec::new(),
                 suppressed_echo_off: true,
                 raw_offset,
+            };
+            self.append_event(&ev);
+            self.segmenter.on_input(at_ms, None, true);
+            if has_line_end {
+                self.suppressed_until_newline = false;
             }
-        } else {
+            return;
+        }
+
+        // ShellJob records its whole command once at spawn time — no line buffering needed.
+        if self.kind == TerminalKind::ShellJob {
+            let clean_text = text
+                .filter(|t| !t.is_empty())
+                .map(|t| crate::secrets::redact(t).into_owned());
             let clean_keys = scrub_keys(keys);
-            TerminalEvent::Input {
+            let ev = TerminalEvent::Input {
                 at_ms,
                 actor,
-                text: seg_text.clone(),
+                text: clean_text.clone(),
                 keys: clean_keys,
                 suppressed_echo_off: false,
                 raw_offset,
+            };
+            self.append_event(&ev);
+            self.segmenter.on_input(at_ms, clean_text.as_deref(), false);
+            return;
+        }
+
+        // Flush buffered line if actor changed.
+        if self
+            .pending_input
+            .as_ref()
+            .is_some_and(|p| p.actor != actor)
+        {
+            self.flush_pending_input();
+        }
+
+        // Keystroke-by-keystroke printable / backspace editing: accumulate in a per-line
+        // buffer so vault secrets typed one character at a time are scrubbed as a complete
+        // line before hitting `events.jsonl`.
+        if text.is_none_or(str::is_empty)
+            && keys == [Key::Backspace]
+            && let Some(pending) = self.pending_input.as_mut()
+            && !pending.text.is_empty()
+        {
+            pending.text.pop();
+            return;
+        }
+
+        let is_printable_fragment = keys.is_empty()
+            && !has_line_end
+            && text.is_some_and(|t| {
+                !t.is_empty()
+                    && t.chars()
+                        .all(|c| !c.is_control() || matches!(c, '\t' | '\x08' | '\x7f'))
+            });
+        if is_printable_fragment && let Some(t) = text {
+            let pending = self.pending_input.get_or_insert_with(|| PendingInputLine {
+                at_ms,
+                actor,
+                raw_offset,
+                text: String::new(),
+            });
+            for ch in t.chars() {
+                if matches!(ch, '\x08' | '\x7f') {
+                    pending.text.pop();
+                } else {
+                    pending.text.push(ch);
+                }
             }
+            if pending.text.len() >= 4096 {
+                self.flush_pending_input();
+            }
+            return;
+        }
+
+        // Paste inside an in-progress typed line (without newline): merge into the line
+        // buffer so secrets split between typing and pasting are also scrubbed whole.
+        if text.is_none_or(str::is_empty)
+            && keys.len() == 1
+            && let Key::Paste(pasted) = &keys[0]
+            && !pasted.contains('\r')
+            && !pasted.contains('\n')
+            && let Some(pending) = self.pending_input.as_mut()
+        {
+            pending.text.push_str(pasted);
+            if pending.text.len() >= 4096 {
+                self.flush_pending_input();
+            }
+            return;
+        }
+
+        // Line-terminating submit (`\r`/`\n` or `Key::Enter`): coalesce with any pending
+        // line for this actor, scrub the complete line, and write a single event.
+        if has_line_end && (keys.is_empty() || keys == [Key::Enter]) {
+            let (ev_at_ms, ev_raw_offset, combined) = match self.pending_input.take() {
+                Some(mut pending) => {
+                    if let Some(t) = text {
+                        pending.text.push_str(t);
+                    }
+                    (pending.at_ms, pending.raw_offset, Some(pending.text))
+                }
+                None => (at_ms, raw_offset, text.map(str::to_owned)),
+            };
+            let clean_text = combined
+                .filter(|t| !t.is_empty())
+                .map(|t| crate::secrets::redact(&t).into_owned());
+            let clean_keys = scrub_keys(keys);
+            let ev = TerminalEvent::Input {
+                at_ms: ev_at_ms,
+                actor,
+                text: clean_text.clone(),
+                keys: clean_keys,
+                suppressed_echo_off: false,
+                raw_offset: ev_raw_offset,
+            };
+            self.append_event(&ev);
+            self.segmenter
+                .on_input(ev_at_ms, clean_text.as_deref(), false);
+            if keys.contains(&Key::Enter) {
+                self.segmenter.on_input(at_ms, Some("\n"), false);
+            }
+            return;
+        }
+
+        // Any other special key (Tab, Arrow, Ctrl, standalone Key::Paste, etc.): flush
+        // pending typed text first, then emit scrubbed text and scrubbed keys.
+        self.flush_pending_input();
+        let clean_text = text
+            .filter(|t| !t.is_empty())
+            .map(|t| crate::secrets::redact(t).into_owned());
+        let clean_keys = scrub_keys(keys);
+        let ev = TerminalEvent::Input {
+            at_ms,
+            actor,
+            text: clean_text.clone(),
+            keys: clean_keys,
+            suppressed_echo_off: false,
+            raw_offset,
         };
         self.append_event(&ev);
-        self.segmenter
-            .on_input(at_ms, seg_text.as_deref(), suppressed_echo_off);
-        if !suppressed_echo_off && keys.contains(&Key::Enter) {
-            self.segmenter.on_input(at_ms, Some("\n"), false);
-        }
+        self.segmenter.on_input(at_ms, clean_text.as_deref(), false);
     }
 
     fn handle_resize(&mut self, at_ms: i64, rows: u16, cols: u16) {
@@ -1093,6 +1277,10 @@ impl WriterState {
     }
 
     fn handle_mark(&mut self, at_ms: i64, mark: &Mark) -> Option<crate::terminal_history::TerminalCommand> {
+        self.flush_pending_input();
+        if mark.kind == MarkKind::Ready {
+            self.suppressed_until_newline = false;
+        }
         let ev = match mark.kind {
             MarkKind::Ready => TerminalEvent::Mark {
                 at_ms,
@@ -1303,6 +1491,7 @@ impl TerminalRecorder {
 
         let writer = WriterState {
             id: id.clone(),
+            kind: init.kind,
             raw_path: raw_path.clone(),
             config: init.config.clone(),
             journal: Arc::clone(&init.journal),
@@ -1319,6 +1508,8 @@ impl TerminalRecorder {
             last_cwd: None,
             has_shell_integration: false,
             prompt_tail: String::new(),
+            suppressed_until_newline: false,
+            pending_input: None,
             dims,
             segmenter,
             approx_plain_bytes: 0,
@@ -2321,8 +2512,11 @@ mod tests {
         assert!(text.starts_with("prefix {{secret:TEST}} suffix"), "{text:?}");
     }
 
+    static TEST_VAULT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn post_render_scrub_catches_ansi_split_secret_and_compresses_zst() {
+        let _vault_lock = TEST_VAULT_LOCK.lock().await;
         let secret = "sk-live-9876543210";
         let _guard = test_override(Arc::new(FakeVault {
             secret: secret.into(),
@@ -3253,5 +3447,97 @@ mod tests {
         );
         assert!(text.contains("\x1b[32m"), "SGR sequence preserved: {text:?}");
         assert!(text.contains("\x1b[0m"), "SGR reset preserved: {text:?}");
+    }
+
+    /// 234 SHOULD-FIX 3 (tools parts):
+    /// 1. `Key::Paste` is scrubbed on write to `events.jsonl`.
+    /// 2. Raw-mode `*`-echoing password prompts latch suppression until newline/Enter.
+    /// 3. Keystroke-by-keystroke interactive input is buffered and scrubbed per line.
+    #[tokio::test]
+    async fn input_journal_scrubs_paste_star_echo_prompts_and_char_by_char_secrets() {
+        let _vault_lock = TEST_VAULT_LOCK.lock().await;
+        let secret = "sk-live-9876543210";
+        let _guard = test_override(Arc::new(FakeVault {
+            secret: secret.into(),
+        }));
+        let dir = crate::test_dir("tlog-sf3-input");
+        let rec = TerminalRecorder::create(make_init(
+            dir.path(),
+            TerminalKind::OwnerPty,
+            TerminalHistoryConfig::default(),
+        ))
+        .unwrap();
+
+        // 1. Standalone Key::Paste with a vault secret must be scrubbed on write.
+        rec.record_input(
+            Actor::Owner,
+            None,
+            &[Key::Paste(format!("export API_KEY={secret}"))],
+            Some(false),
+        );
+
+        // 2. Raw-mode `*`-echoing password prompt (`echo_off == None` + `*` echoed after each char).
+        assert!(looks_like_password_prompt("Password: ***"));
+        assert!(!looks_like_password_prompt("echo password ***"));
+        rec.push_raw(b"Password: ");
+        for ch in ["p", "a", "s", "s", "w", "o", "r", "d", "9", "9"] {
+            rec.record_input(Actor::Owner, Some(ch), &[], None);
+            rec.push_raw(b"*");
+        }
+        rec.record_input(Actor::Owner, None, &[Key::Enter], None);
+        rec.push_raw(b"\r\n$ ");
+
+        // 3. After Enter resets the latch, normal keystroke-by-keystroke typing of a vault secret
+        //    (including a backspace typo) is buffered and scrubbed as a complete line.
+        let typed = "echo sk-live-9876x\x7f543210";
+        for ch in typed.chars() {
+            let s = ch.to_string();
+            rec.record_input(Actor::Owner, Some(&s), &[], None);
+        }
+        rec.record_input(Actor::Owner, None, &[Key::Enter], None);
+
+        rec.finalize(TerminalState::Settled, Some("exited 0".into()), Some(0))
+            .await;
+
+        let raw_events = std::fs::read_to_string(rec.events_path()).unwrap();
+        assert!(
+            !raw_events.contains(secret),
+            "vault secret leaked into events.jsonl: {raw_events}"
+        );
+        assert!(
+            !raw_events.contains("password99") && !raw_events.contains("\"text\":\"a\""),
+            "raw-mode *-echo password leaked into events.jsonl: {raw_events}"
+        );
+        let events: Vec<TerminalEvent> = raw_events
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+
+        // Check Paste event scrubbed.
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                TerminalEvent::Input { keys, suppressed_echo_off: false, .. }
+                if keys == &[Key::Paste("export API_KEY={{secret:TEST}}".into())]
+            )),
+            "expected scrubbed Key::Paste event: {events:?}"
+        );
+
+        // Check char-by-char line buffered & scrubbed as one line.
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                TerminalEvent::Input { text: Some(t), keys, suppressed_echo_off: false, .. }
+                if t == "echo {{secret:TEST}}" && keys == &[Key::Enter]
+            )),
+            "expected coalesced scrubbed typed line: {events:?}"
+        );
+
+        // Check every password keystroke was suppressed.
+        let suppressed_count = events
+            .iter()
+            .filter(|e| matches!(e, TerminalEvent::Input { suppressed_echo_off: true, text: None, keys, .. } if keys.is_empty()))
+            .count();
+        assert_eq!(suppressed_count, 11, "10 password chars + Enter must all be suppressed: {events:?}");
     }
 }
