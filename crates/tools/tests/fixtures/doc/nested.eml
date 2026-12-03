@@ -1,0 +1,28 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.com>
+Date: Fri, 16 Jan 2026 14:00:00 +0000
+Message-ID: <outer-nested@example.com>
+Subject: Fwd: Budget Approval
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="nested-bound"
+
+--nested-bound
+Content-Type: text/plain; charset="utf-8"
+
+Forwarding the original approval thread below.
+
+--nested-bound
+Content-Type: message/rfc822; name="original.eml"
+Content-Disposition: attachment; filename="original.eml"
+
+From: Carol Finance <carol@example.com>
+To: Alice Example <alice@example.com>
+Date: Thu, 15 Jan 2026 09:00:00 +0000
+Message-ID: <inner-nested@example.com>
+Subject: Budget Approval
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+
+The Q1 budget of $50k is approved.
+
+--nested-bound--

@@ -156,7 +156,7 @@ impl Tool for ReadFile {
     type Args = ReadFileArgs;
 
     fn description(&self) -> String {
-        "Read a text file, an image (returned as a picture you can see) or a document (PDF, Office, ODF, RTF, EPUB) as Markdown. Paths are relative to the working directory, `~` is not expanded. An image (PNG, JPEG, GIF or WebP, detected from its bytes) comes back as a picture you can look at, with the one-line header `[read_file <path>: image/png W×H, N kB]` (`; scaled to W×H` when it was downscaled to fit); `offset`/`limit`/`tail`/`ranges`/`outline` are refused for an image. A text-only model gets a description from the vision fallback model instead, or a note that nobody has looked at it. A document is rendered from PDF / Word / PowerPoint / Excel / ODF / RTF / EPUB. For text, line 1 is always a header `[read_file <path>: N lines, B bytes, @<id>; showing lines a–b]`, then each line as `N<tab>text` (`cat -n`) — strip the `N<tab>` prefix before reusing text in `edit`/`write_file`, or pass `numbers=false` for raw text. `@<id>` names this read's snapshot: line refs take it (`path#L40-L52@<id>` in move_text, copy_text, clip; `L40-L52@<id>` in edit's `range` and indent), and they keep pointing at the same lines after your own later edits elsewhere in the file (documents and files over 4 MiB get no id). By default the first 2000 lines are shown and a `[read_file: N more lines …]` footer names the rest; select with `offset`/`limit` (1-based line window), `tail=N` (last N lines), `ranges=[[a,b],…]` (several windows, each under an `@@ lines a–b @@` line), or `outline=true` for the code_outline symbol view of an indexed source file. Lines over 2000 chars are cut with ` …[+K chars]` and output is hard-capped at 64 KiB; both are noted in the header. Never write a read result back as file content: the header, numbers and cut markers are not the file's text.".into()
+        "Read a text file, an image (returned as a picture you can see) or a document (PDF, Office, ODF, RTF, EPUB, email .eml/.mbox/.msg) as Markdown. Paths are relative to the working directory, `~` is not expanded. An image (PNG, JPEG, GIF or WebP, detected from its bytes) comes back as a picture you can look at, with the one-line header `[read_file <path>: image/png W×H, N kB]` (`; scaled to W×H` when it was downscaled to fit); `offset`/`limit`/`tail`/`ranges`/`outline` are refused for an image. A text-only model gets a description from the vision fallback model instead, or a note that nobody has looked at it. A document is rendered from PDF / Word / PowerPoint / Excel / ODF / RTF / EPUB / email (.eml, .mbox, .msg), with embedded images saved to paths you can read with `read_file`. For text, line 1 is always a header `[read_file <path>: N lines, B bytes, @<id>; showing lines a–b]`, then each line as `N<tab>text` (`cat -n`) — strip the `N<tab>` prefix before reusing text in `edit`/`write_file`, or pass `numbers=false` for raw text. `@<id>` names this read's snapshot: line refs take it (`path#L40-L52@<id>` in move_text, copy_text, clip; `L40-L52@<id>` in edit's `range` and indent), and they keep pointing at the same lines after your own later edits elsewhere in the file (documents and files over 4 MiB get no id). By default the first 2000 lines are shown and a `[read_file: N more lines …]` footer names the rest; select with `offset`/`limit` (1-based line window), `tail=N` (last N lines), `ranges=[[a,b],…]` (several windows, each under an `@@ lines a–b @@` line), or `outline=true` for the code_outline symbol view of an indexed source file. Lines over 2000 chars are cut with ` …[+K chars]` and output is hard-capped at 64 KiB; both are noted in the header. Never write a read result back as file content: the header, numbers and cut markers are not the file's text.".into()
     }
 
     async fn call(&self, a: ReadFileArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
@@ -173,12 +173,13 @@ impl Tool for ReadFile {
             );
         }
         // 193 §2: a plain UTF-8 text read is a snapshot line refs can name.
-        let snap = if crate::doc::format(&bytes).is_none() {
+        let snap = if crate::doc::detect(&bytes, Some(&path)).is_none() {
             crate::textref::record_bytes(cx.session, &path, &bytes)
         } else {
             None
         };
-        let (note, text) = text_of(bytes, &shown).await?;
+        let cache_dir = doc_image_cache_dir(Some(&cx.resources.root));
+        let (note, text) = text_of_in(bytes, &shown, Some(&path), &cache_dir).await?;
         let mut notes = Vec::new();
         if a.outline {
             exclusive(&a)?;
@@ -240,18 +241,44 @@ async fn read_image(
     .await?
 }
 
-/// `bytes` as text: a detected document (PDF, Office, …) rendered as
-/// Markdown with a note saying so — a document that fails to convert is an
-/// error the model can act on, never 64 KiB of object streams; undetected
-/// bytes are lossy UTF-8.
+/// Cache root for images extracted by `read_file` / [`text_of`]: prefers the
+/// session resource root (the theuth data dir in production), then the engine
+/// data dir / `$THEUTH_DATA_DIR`, falling back to `<temp>/theuth-doc-images`.
+fn doc_image_cache_dir(session_root: Option<&Path>) -> PathBuf {
+    if let Some(root) = session_root.filter(|p| !p.as_os_str().is_empty()) {
+        return root.to_path_buf();
+    }
+    if let Some(dir) = crate::seat::engine_data_dir() {
+        return dir;
+    }
+    if let Some(dir) = std::env::var_os("THEUTH_DATA_DIR").filter(|s| !s.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    std::env::temp_dir().join("theuth-doc-images")
+}
+
+/// `bytes` as text: a detected document or email (PDF, Office, ODF, RTF, EPUB,
+/// `.eml`, `.mbox`, `.msg`, encrypted Office) rendered as Markdown with a note
+/// saying so — a document that fails to convert is an error the model can act
+/// on, never 64 KiB of binary streams; undetected bytes are lossy UTF-8.
 pub async fn text_of(bytes: Vec<u8>, shown: &str) -> anyhow::Result<(Option<String>, String)> {
-    Ok(match crate::doc::format(&bytes) {
-        Some(fmt) => {
-            let md = crate::doc::to_markdown(bytes, fmt)
+    let cache_dir = doc_image_cache_dir(None);
+    text_of_in(bytes, shown, Some(Path::new(shown)), &cache_dir).await
+}
+
+async fn text_of_in(
+    bytes: Vec<u8>,
+    shown: &str,
+    path: Option<&Path>,
+    cache_dir: &Path,
+) -> anyhow::Result<(Option<String>, String)> {
+    Ok(match crate::doc::detect(&bytes, path) {
+        Some(kind) => {
+            let md = crate::doc::to_markdown_with_images(bytes, kind, cache_dir)
                 .await
                 .map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
             let note = format!(
-                "[{shown}: {fmt:?} rendered as Markdown; offset/limit count Markdown lines]"
+                "[{shown}: {kind} rendered as Markdown; offset/limit count Markdown lines]"
             );
             (Some(note), md)
         }

@@ -1,0 +1,49 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.com>
+Cc: Carol Example <carol@example.com>
+Date: Thu, 15 Jan 2026 10:30:00 +0000
+Message-ID: <sample-001@example.com>
+Subject: Q1 Architecture Review
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="outer-bound"
+
+--outer-bound
+Content-Type: multipart/related; boundary="rel-bound"
+
+--rel-bound
+Content-Type: multipart/alternative; boundary="alt-bound"
+
+--alt-bound
+Content-Type: text/plain; charset="utf-8"
+
+Plain text fallback: please review the Q1 architecture deck.
+
+--alt-bound
+Content-Type: text/html; charset="utf-8"
+
+<html>
+<body>
+<h1>Q1 Review</h1>
+<p>Please see the <strong>architecture diagram</strong> below:</p>
+<p><img src="cid:diagram@example.com" alt="Architecture Diagram" /></p>
+</body>
+</html>
+
+--alt-bound--
+--rel-bound
+Content-Type: image/png; name="diagram.png"
+Content-Transfer-Encoding: base64
+Content-Disposition: inline; filename="diagram.png"
+Content-ID: <diagram@example.com>
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==
+
+--rel-bound--
+--outer-bound
+Content-Type: application/rtf; name="notes.rtf"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="notes.rtf"
+
+e1xydGYxXGFuc2kgUmV2aWV3IG5vdGVzIGZyb20gUlRGIGF0dGFjaG1lbnQufQ==
+
+--outer-bound--
