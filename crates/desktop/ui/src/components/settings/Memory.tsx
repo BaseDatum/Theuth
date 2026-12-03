@@ -83,6 +83,7 @@ export function Memory({ focus = null }: { focus?: string | null }) {
   const canQuery1 = useQuerySupport(["endless_settings_get"])
   const canQuery1_2 = useQuerySupport(["list_models"])
   const canQuery1_3 = useQuerySupport(["title_model"])
+  const canLog = useQuerySupport(['log_settings_get', 'log_index_status'])
   const api = useApi()
   const info = useConnection((s) => s.info)
   const settings = useQuery({ enabled: canQuery1, queryKey: queryKeys.endlessSettings, queryFn: () => api.endless_settings_get() })
@@ -419,7 +420,7 @@ export function Memory({ focus = null }: { focus?: string | null }) {
           <Switch aria-label="Keep zoomed lines unmerged" checked={s?.age_by_use ?? ENDLESS_DEFAULTS.age_by_use} disabled={busy} onCheckedChange={(v) => patch({ age_by_use: v })} />
         </Row>
       </Section>
-      <LogSection />
+      {canLog && <LogSection />}
     </>
   )
 }

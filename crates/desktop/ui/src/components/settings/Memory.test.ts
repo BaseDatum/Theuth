@@ -15,6 +15,7 @@ import type { EndlessConfig } from "@/rpc/bindings/method.agent.output"
 import type { ModelInfo } from "@/rpc/bindings/method.agent.output"
 import { LOG_DEFAULTS, type LogConfig, type LogIndexStatus } from '@/lib/logIndex'
 import { tokenEstimate } from '@/lib/endless'
+import { supports, type Discovery } from '@/rpc/discovery'
 import { bounded } from './shared'
 import { Memory } from './Memory'
 import { agent } from './categories/agent'
@@ -66,15 +67,33 @@ const logIndex: LogIndexStatus = {
 let logStatusServed: LogIndexStatus = logIndex
 let listed: ModelInfo[] = []
 
-// The connection info the page reads (a server render only sees zustand's initial state, so the test overrides `info` here).
-const conn = vi.hoisted(() => ({ info: null as object | null }))
+// The connection info and discovery state the page reads (a server render only sees zustand's initial state, so the test overrides them here).
+const conn = vi.hoisted(() => ({ info: null as object | null, discovery: null as Discovery | null }))
 vi.mock('@/store/connection', async (original) => {
   const m = await original<typeof Connection>()
   const live = m.useConnection
-  const hook = (selector: (s: object) => unknown = (s) => s) => selector(conn.info ? { ...live.getState(), info: conn.info } : live.getState())
+  const hook = (selector: (s: object) => unknown = (s) => s) => {
+    const state = live.getState()
+    return selector({ ...state, ...(conn.info ? { info: conn.info } : {}), ...(conn.discovery ? { discovery: conn.discovery } : {}) })
+  }
   for (const k of ['getState', 'getInitialState', 'setState', 'subscribe'] as const) Object.defineProperty(hook, k, { get: () => live[k] })
   return { ...m, useConnection: hook }
 })
+
+function discoveryWith(methods: readonly string[]): Discovery {
+  return {
+    phase: 'ready',
+    capabilities: null,
+    document: {
+      openrpc: '1.3.2',
+      info: { title: 'theuth-test', version: '1.0.0' },
+      methods: methods.map((name) => ({ name, params: [], result: { schema: true, 'x-theuth-receiverSchema': true } })),
+      components: { schemas: {} },
+      'x-theuth': { protocolVersion: { major: 1, minor: 0 }, plugins: [], events: [], subscriptions: [] },
+    },
+    unavailable: new Set(),
+  }
+}
 vi.mock('@/lib/rpc', async (original) => ({
   ...(await original<typeof Rpc>()),
   useApi: () => ({
@@ -304,40 +323,69 @@ test('201: Automatic names what it resolves to for the summary model; the ledger
 })
 
 test('232 §8–§9: Settings › Context › Log renders status, Rebuild/Delete buttons, and all ten LogConfig keys that patch log_settings_set', async () => {
-  const html = await render()
-  expect(html).toContain('>Log</h3>')
-  expect(html).toContain('Ready · 42,500 rows · 128 sessions')
-  expect(html).toContain('Rebuild index (≈1 min)')
-  expect(html).toContain('Delete index file')
-  expect(html).toContain('/Users/sky/.theuth/log.sqlite')
-  expect(agent.tabs.find((t) => t.id === 'memory')?.required?.methods).toEqual(
-    expect.arrayContaining(['log_settings_get', 'log_settings_set', 'log_index_status', 'log_index_rebuild', 'log_index_delete']),
-  )
+  conn.discovery = discoveryWith(['endless_settings_get', 'log_settings_get', 'log_index_status'])
+  try {
+    const html = await render()
+    expect(html).toContain('>Log</h3>')
+    expect(html).toContain('Ready · 42,500 rows · 128 sessions')
+    expect(html).toContain('Rebuild index (≈1 min)')
+    expect(html).toContain('Delete index file')
+    expect(html).toContain('/Users/sky/.theuth/log.sqlite')
 
-  const writeLog = async (fire: () => void): Promise<LogConfig> => {
-    logSaved.mockClear()
-    fire()
-    await vi.waitFor(() => expect(logSaved).toHaveBeenCalledTimes(1))
-    return logSaved.mock.calls[0]![0]
+    const writeLog = async (fire: () => void): Promise<LogConfig> => {
+      logSaved.mockClear()
+      fire()
+      await vi.waitFor(() => expect(logSaved).toHaveBeenCalledTimes(1))
+      return logSaved.mock.calls[0]![0]
+    }
+    const c = (label: string) => controls[label] ?? expect.fail(`no control "${label}"`)
+    const cases: [keyof LogConfig, () => void, unknown][] = [
+      ['index', () => c('Build log index').onCheckedChange?.(false), false],
+      ['trigram', () => c('Trigram substring index').onCheckedChange?.(false), false],
+      ['index_cap_chars', () => c('Indexed text cap (chars)').action?.mutate(32_768), 32_768],
+      ['marker_turns', () => c('Turns per marker').action?.mutate(12), 12],
+      ['marker_bytes', () => c('Marker size limit (bytes)').action?.mutate(400), 400],
+      ['view_bytes', () => c('Marker view budget (bytes)').action?.mutate(24_000), 24_000],
+      ['prefetch_bytes', () => c('Log prefetch size (bytes)').action?.mutate(1_000), 1_000],
+      ['query_ms', () => c('Query time limit (ms)').action?.mutate(5_000), 5_000],
+      ['query_rows', () => c('Query row cap').action?.mutate(500), 500],
+      ['query_bytes', () => c('Query result cap (bytes)').action?.mutate(32_000), 32_000],
+    ]
+    for (const [key, fire, value] of cases) expect((await writeLog(fire))[key], key).toBe(value)
+
+    logStatusServed = { ...logIndex, state: 'building', percent: 42 }
+    const building = await render()
+    expect(building).toContain('Building (42 %)')
+    expect(building).toMatch(/role="progressbar"[^>]*aria-valuenow="42"/)
+  } finally {
+    logStatusServed = logIndex
+    conn.discovery = null
   }
-  const c = (label: string) => controls[label] ?? expect.fail(`no control "${label}"`)
-  const cases: [keyof LogConfig, () => void, unknown][] = [
-    ['index', () => c('Build log index').onCheckedChange?.(false), false],
-    ['trigram', () => c('Trigram substring index').onCheckedChange?.(false), false],
-    ['index_cap_chars', () => c('Indexed text cap (chars)').action?.mutate(32_768), 32_768],
-    ['marker_turns', () => c('Turns per marker').action?.mutate(12), 12],
-    ['marker_bytes', () => c('Marker size limit (bytes)').action?.mutate(400), 400],
-    ['view_bytes', () => c('Marker view budget (bytes)').action?.mutate(24_000), 24_000],
-    ['prefetch_bytes', () => c('Log prefetch size (bytes)').action?.mutate(1_000), 1_000],
-    ['query_ms', () => c('Query time limit (ms)').action?.mutate(5_000), 5_000],
-    ['query_rows', () => c('Query row cap').action?.mutate(500), 500],
-    ['query_bytes', () => c('Query result cap (bytes)').action?.mutate(32_000), 32_000],
-  ]
-  for (const [key, fire, value] of cases) expect((await writeLog(fire))[key], key).toBe(value)
+})
 
-  logStatusServed = { ...logIndex, state: 'building', percent: 42 }
-  const building = await render()
-  logStatusServed = logIndex
-  expect(building).toContain('Building (42 %)')
-  expect(building).toMatch(/role="progressbar"[^>]*aria-valuenow="42"/)
+test('232 #16: Context tab stays available on older engines without log_* RPCs and hides the Log section', async () => {
+  const memoryTab = agent.tabs.find((t) => t.id === 'memory')
+  const methods = memoryTab?.required?.methods ?? []
+  for (const logMethod of ['log_settings_get', 'log_settings_set', 'log_index_status', 'log_index_rebuild', 'log_index_delete']) {
+    expect(methods).not.toContain(logMethod)
+  }
+  const older = discoveryWith(['endless_settings_get', 'endless_settings_set', 'list_models', 'set_compact_style', 'set_model_favorite', 'test_summary_call', 'title_model'])
+  expect(supports(older, memoryTab!.required!)).toBe(true)
+
+  conn.discovery = older
+  try {
+    const html = await render()
+    expect(html).toContain('>Defaults</h3>')
+    expect(html).toContain('>View</h3>')
+    expect(html).not.toContain('>Log</h3>')
+    expect(html).not.toContain('Rebuild index')
+    expect(html).not.toContain('Build log index')
+
+    // Partial log support also keeps the Log section hidden until both queries exist.
+    conn.discovery = discoveryWith(['endless_settings_get', 'log_settings_get'])
+    const partial = await render()
+    expect(partial).not.toContain('>Log</h3>')
+  } finally {
+    conn.discovery = null
+  }
 })
