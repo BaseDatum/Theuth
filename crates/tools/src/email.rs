@@ -68,7 +68,13 @@ pub(crate) fn sniff_email_text(bytes: &[u8]) -> Option<EmailKind> {
     if sample.contains(&0) {
         return None;
     }
-    let text = std::str::from_utf8(sample).ok()?;
+    let text = match std::str::from_utf8(sample) {
+        Ok(s) => s,
+        Err(e) if sample_len < bytes.len() && e.error_len().is_none() => {
+            std::str::from_utf8(&sample[..e.valid_up_to()]).ok()?
+        }
+        Err(_) => return None,
+    };
     let mut lines = text.lines();
     let first = lines.next()?;
 
@@ -1533,5 +1539,29 @@ mod tests {
         assert_eq!(full.images.len(), MAX_IMAGES);
         assert_eq!(full.out, "See Chart A and Chart B!\n");
         assert!(!full.out.contains("theuth-image:"), "{}", full.out);
+    }
+
+    #[test]
+    fn sniff_email_text_handles_multibyte_char_straddling_8192() {
+        let mut eml =
+            b"From: alice@example.com\r\nTo: bob@example.com\r\nSubject: UTF-8 Test\r\n\r\n"
+                .to_vec();
+        // Pad so a 4-byte emoji starts at byte 8190 (straddling the 8192-byte window).
+        while eml.len() < 8190 {
+            eml.push(b'a');
+        }
+        eml.extend_from_slice("🎉 trailing text\n".as_bytes());
+        assert_eq!(sniff_email_text(&eml), Some(EmailKind::Eml));
+
+        // Genuinely invalid UTF-8 inside the sample must still be rejected.
+        let mut bad = eml.clone();
+        bad[100] = 0xFF;
+        assert_eq!(sniff_email_text(&bad), None);
+
+        // Truncated invalid UTF-8 at EOF (< 8192 bytes) must still be rejected.
+        let mut short_trunc =
+            b"From: alice@example.com\r\nSubject: Short\r\n\r\n".to_vec();
+        short_trunc.extend_from_slice(&[0xF0, 0x9F]); // incomplete 4-byte char at EOF
+        assert_eq!(sniff_email_text(&short_trunc), None);
     }
 }
