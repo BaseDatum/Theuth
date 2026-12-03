@@ -194,6 +194,7 @@ typst-layout = "0.15"
 # is ever inflated); `bzip2` streams `.tar.bz2` headers.
 zip = { version = "9", default-features = false }
 bzip2 = "0.6"
+zstd = "0.13"  # 232: terminal history raw.log.zst compression/decompression
 typst-pdf = "0.15"
 typst-render = "0.15"
 resvg = "0.47"  # held at 0.47: typst-render/krilla-svg (typst 0.15, latest) require ^0.47; 0.49 would add a second resvg+usvg

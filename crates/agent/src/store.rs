@@ -71,11 +71,13 @@ mod knowledge_harvester;
 mod moved;
 pub mod projects;
 pub mod suffixes;
+pub mod terminals;
 pub mod title_guard;
 pub mod turn_usage;
 pub mod whiteboards;
 pub use capture::ATTACHED;
 pub use durability::Scope;
+pub use terminals::TERMINAL_REPLICA_TABLES;
 
 /// Handle to `<data_dir>/sessions.sqlite`. Cheap to clone.
 #[derive(Clone, kameo::Reply)]
@@ -1237,15 +1239,44 @@ impl Store {
         let mut tables = vec!["projects", "cost_owners"];
         tables.extend(contacts::RECORD_TABLES);
         tables.extend(suffixes::SUFFIX_TABLES);
+        tables.extend(TERMINAL_REPLICA_TABLES);
         let handle = replica::attach(&self.write, &tables).await?;
         let mut rx = handle.subscribe();
         let cost_gen = self.cost_gen.clone();
+        let store = self.clone();
         tokio::spawn(async move {
             loop {
                 match rx.recv().await {
                     Ok(batch) => {
                         if batch.changes.iter().any(|c| c.table == "cost_owners") {
                             cost_gen.fetch_add(1, Ordering::Release);
+                        }
+                        let mut affected_ids: Vec<String> = Vec::new();
+                        let mut cmd_pks: Vec<String> = Vec::new();
+                        for c in &batch.changes {
+                            if c.table == "terminal_records" {
+                                affected_ids.push(c.pk.clone());
+                            } else if c.table == "terminal_commands" {
+                                cmd_pks.push(c.pk.clone());
+                            }
+                        }
+                        if !cmd_pks.is_empty() {
+                            match store.terminal_ids_for_command_pks(&cmd_pks).await {
+                                Ok(tids) => affected_ids.extend(tids),
+                                Err(e) => {
+                                    tracing::warn!(
+                                        "232 replica: resolve terminal_commands parents: {e:#}"
+                                    );
+                                }
+                            }
+                        }
+                        if !affected_ids.is_empty()
+                            && let Err(e) =
+                                store.terminal_reindex_from_replicated(&affected_ids).await
+                        {
+                            tracing::warn!(
+                                "232 replica: terminal_reindex_from_replicated: {e:#}"
+                            );
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {

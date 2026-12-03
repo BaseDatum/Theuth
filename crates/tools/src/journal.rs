@@ -16,6 +16,10 @@ use serde_json::Value;
 use crate::ToolOutput;
 use crate::jobs::{JobExit, JobId};
 
+// 232-MIRROR(L1): expose terminal_history from journal until L2 adds `pub mod terminal_history;` to crates/tools/src/lib.rs.
+#[path = "terminal_history.rs"]
+pub mod terminal_history;
+
 /// What the agent's store records on behalf of this crate (§10.2). Every
 /// method is fire-and-forget from the caller's point of view: a failed write
 /// is logged by the implementation, never surfaced to the tool.
@@ -61,6 +65,55 @@ pub trait Journal: Send + Sync {
         _names: Vec<String>,
     ) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async { Ok(()) })
+    }
+
+    /// 232 §2: upsert a durable terminal history metadata row (`terminal_records`).
+    fn terminal_upsert(
+        &self,
+        _record: terminal_history::TerminalRecord,
+    ) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    /// 232 §2: mark an owner terminal as agent-visible and record the touching session.
+    fn terminal_mark_visible(
+        &self,
+        _id: terminal_history::TerminalRecordId,
+        _session: SessionId,
+    ) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    /// 232 §2: persist a segmented OSC 133 command row (`terminal_commands`).
+    fn terminal_command(
+        &self,
+        _cmd: terminal_history::TerminalCommand,
+    ) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    /// 232 §2: persist a periodic plain-text render checkpoint and reindex engine-local FTS5.
+    #[allow(clippy::too_many_arguments)]
+    fn terminal_checkpoint(
+        &self,
+        _id: terminal_history::TerminalRecordId,
+        _plain_summary: String,
+        _total_raw_bytes: u64,
+        _total_plain_bytes: u64,
+        _raw_truncated_bytes: u64,
+        _raw_head_bytes: u64,
+        _last_cwd: Option<String>,
+        _plain_path: PathBuf,
+    ) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    /// 232 §2: persist terminal settlement metadata, compression/disk stats, and final FTS5 index.
+    fn terminal_finalize(
+        &self,
+        _fin: terminal_history::TerminalFinalize,
+    ) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
     }
 }
 
