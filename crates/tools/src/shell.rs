@@ -626,4 +626,26 @@ printf ' %s' "$(ps -o pgid= -p $$)""#,
             );
         }
     }
+
+    #[tokio::test]
+    async fn shell_tool_records_history_unless_quiet() {
+        let (fx, tool, mut cx) = harness(10, 60).await;
+        cx.quiet = true;
+        let out = run(&tool, &cx, args("echo quiet-only")).await.unwrap();
+        assert_eq!(out.content, "quiet-only\nexit code: 0");
+        assert!(
+            !fx.dir.join("terminals").exists(),
+            "quiet shell() must not create terminal history"
+        );
+
+        cx.quiet = false;
+        let out = run(&tool, &cx, args("echo recorded-shell")).await.unwrap();
+        assert_eq!(out.content, "recorded-shell\nexit code: 0");
+        let v = crate::jobs::tests::settled(&fx, Duration::from_secs(5)).await;
+        let tid = crate::TerminalRecordId::parse(v.terminal_id.as_deref().unwrap()).unwrap();
+        assert!(crate::terminal_history::raw_zst_path(&fx.dir, &tid).is_file());
+        let plain =
+            std::fs::read_to_string(crate::terminal_history::plain_txt_path(&fx.dir, &tid)).unwrap();
+        assert!(plain.contains("recorded-shell"), "{plain:?}");
+    }
 }

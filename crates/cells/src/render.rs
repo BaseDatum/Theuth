@@ -2,11 +2,8 @@
 //! render-only `vt100::Parser` over the log range `[C, D)`.
 
 use std::borrow::Cow;
-use std::num::NonZeroU16;
 use std::path::Path;
 use std::sync::LazyLock;
-
-use vt100::capture::{BasicFormattedCaptureState, RowContents, basic_formatted_to_plain};
 
 use crate::types::ShellKind;
 
@@ -24,29 +21,6 @@ pub struct Rendered {
     pub text: String,
     /// Rows past the 8 MiB head that are only in `term.log` ("N more lines are in term.log").
     pub dropped_lines: u64,
-}
-
-/// The normal-screen rows the emulator scrolls off the top of its scrollback
-/// (`Callbacks::on_scroll`), streamed into one basic-formatted capture (one state, so wrapped
-/// rows join and attributes carry); past `cap` bytes only counted.
-struct Head {
-    buf: String,
-    state: BasicFormattedCaptureState,
-    cap: usize,
-    more: u64,
-}
-
-impl vt100::Callbacks for Head {
-    fn on_scroll(&mut self, row: RowContents<'_>, alternate_screen: bool) {
-        if alternate_screen {
-            return;
-        }
-        if self.buf.len() >= self.cap {
-            self.more += 1;
-            return;
-        }
-        let _ = row.write_formatted_basic(&mut self.buf, &mut self.state);
-    }
 }
 
 /// theuth's own text the PTY echoes inside `[C, D)` after a Stop (171F B14): the probe line
@@ -92,102 +66,21 @@ pub fn render(bytes: &[u8], cols: u16, rows: u16, scrollback: usize) -> Rendered
 }
 
 fn render_capped(bytes: &[u8], cols: u16, rows: u16, scrollback: usize, cap: usize) -> Rendered {
-    let nz = |n: u16| NonZeroU16::new(n).unwrap_or(NonZeroU16::MIN);
-    let head = Head {
-        buf: String::new(),
-        state: BasicFormattedCaptureState::new(),
-        cap,
-        more: 0,
-    };
-    let mut parser = vt100::Parser::new_with_callbacks(nz(rows), nz(cols), scrollback, head);
-    parser.process(bytes);
-    let dropped_lines = parser.callbacks().more;
-    let head = std::mem::take(&mut parser.callbacks_mut().buf);
-    let screen = parser.screen_mut();
-    let mut ansi = String::new();
-    let mut lines: Vec<String> = Vec::new();
-    // The scrolled-out head, one capture line per text line. Attributes carry across its
-    // lines, so only the head's end carries the reset.
-    // ponytail: a wide line split exactly at the head/scrollback boundary shows as two lines.
-    if !head.is_empty() {
-        for line in head.split('\n') {
-            let (formatted, plain) = unecho(
-                Cow::Borrowed(line),
-                basic_formatted_to_plain(line).collect(),
-            );
-            ansi.push_str(&formatted);
-            ansi.push_str("\r\n");
-            lines.push(plain);
-        }
-        ansi.truncate(ansi.len() - 2);
-        ansi.push_str("\x1b[m\r\n");
-        if dropped_lines > 0 {
-            let note = format!("… {dropped_lines} more lines are in term.log");
-            ansi.push_str(&note);
-            ansi.push_str("\r\n");
-            lines.push(note);
-        }
-    }
-    // On the alternate screen `set_scrollback` is a no-op and `scrollback()` is 0, so only
-    // what is visible is rendered — what the user saw when the program left it on.
-    screen.set_scrollback(usize::MAX);
-    let retained = screen.scrollback();
-    // (formatted, plain) per text line: a wrapped row continues the previous line so a wide
-    // line stays one line; its rows join at a reset (each row's SGR starts from default).
-    let mut kept: Vec<(String, String)> = Vec::with_capacity(retained + usize::from(rows));
-    let mut wrapping = false;
-    let mut take = |formatted: String, plain: String, wrapped: bool| {
-        match kept.last_mut() {
-            Some((f, p)) if wrapping => {
-                f.push_str("\x1b[m");
-                f.push_str(&formatted);
-                p.push_str(&plain);
-            }
-            _ => kept.push((formatted, plain)),
-        }
-        wrapping = wrapped;
-    };
-    for off in (1..=retained).rev() {
-        screen.set_scrollback(off);
-        let formatted = screen.rows_formatted(0, cols).next().unwrap_or_default();
-        let plain = screen.rows(0, cols).next().unwrap_or_default();
-        take(formatted, plain, screen.row_wrapped(0));
-    }
-    screen.set_scrollback(0);
-    let visible: Vec<(String, String)> = screen
-        .rows_formatted(0, cols)
-        .zip(screen.rows(0, cols))
-        .collect();
-    for (r, (formatted, plain)) in (0u16..).zip(visible) {
-        take(formatted, plain, screen.row_wrapped(r));
-    }
-    let mut kept: Vec<(Cow<'_, str>, String)> = kept
-        .into_iter()
-        .map(|(f, p)| unecho(Cow::Owned(f), p))
-        .collect();
-    // The screen's unused rows are not output (171F B3).
-    while kept.last().is_some_and(|(_, p)| p.trim_end().is_empty()) {
-        kept.pop();
-    }
-    // Each ansi line ends with a reset so attributes never leak across lines.
-    for (formatted, plain) in kept {
-        ansi.push_str(&formatted);
-        ansi.push_str("\x1b[m\r\n");
-        lines.push(plain);
-    }
-    // Lines end with `ESC[m CR LF`; drop the last CRLF so the render ends with the reset.
-    ansi.truncate(ansi.len().saturating_sub(2));
-    for line in &mut lines {
-        let end = line.trim_end().len();
-        line.truncate(end);
-    }
-    while lines.last().is_some_and(String::is_empty) {
-        lines.pop();
-    }
+    let out = tools::render::render_with(
+        bytes,
+        &tools::render::RenderOptions {
+            cols,
+            rows,
+            scrollback,
+            head_cap: cap,
+            drop_alt_screen: false,
+        },
+        unecho,
+    );
     Rendered {
-        ansi,
-        text: lines.join("\n"),
-        dropped_lines,
+        ansi: out.ansi,
+        text: out.text,
+        dropped_lines: out.dropped_lines,
     }
 }
 

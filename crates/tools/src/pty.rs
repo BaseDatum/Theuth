@@ -784,6 +784,8 @@ pub(crate) struct PtyHandle {
     /// 171 user-cell kernel: its screen is the user's terminal, never stored for a
     /// reader that could hand it to the model (171F4 T2-7).
     cell: bool,
+    /// 232: durable terminal history recorder (`None` for cell kernels or disabled history).
+    recorder: Option<Arc<crate::terminal_log::TerminalRecorder>>,
 }
 
 /// One item of [`PtyHandle::stream`].
@@ -911,7 +913,11 @@ impl PtyHandle {
                 pixel_width: 0,
                 pixel_height: 0,
             })
-            .map_err(|e| format!("resize pty: {e:#}"))
+            .map_err(|e| format!("resize pty: {e:#}"))?;
+        if let Some(rec) = &self.recorder {
+            rec.record_resize(rows, cols);
+        }
+        Ok(())
     }
 
     /// Subscribe and snapshot under one lock: the replay plus every byte
@@ -1294,8 +1300,10 @@ pub struct Mark {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum MarkKind {
-    /// `OSC 133;A`: the kernel's rc finished.
+    /// `OSC 133;A`: the kernel's rc finished / prompt start.
     Ready,
+    /// `OSC 133;B`: prompt end / command input start (232 §4.1).
+    PromptEnd,
     /// `OSC 133;C`: a run's output starts.
     Start,
     /// `OSC 133;D[;n]`: a run ended with exit `n`.
@@ -1497,6 +1505,7 @@ struct OwnerTerminalFinished {
     pid: u32,
     exit: JobExit,
     secs: u64,
+    final_log_path: Option<PathBuf>,
 }
 
 /// Sessionless owner-opened terminal stored inside [`Jobs`].
@@ -1514,9 +1523,12 @@ pub(crate) struct OwnerTerminal {
     pub(crate) ended_ms: Option<i64>,
     pub(crate) pty: Arc<PtyHandle>,
     pub(crate) log: Arc<Mutex<Log>>,
+    pub(crate) log_path: PathBuf,
     pub(crate) cancel: Arc<Cancel>,
     pub(crate) task: tokio::task::AbortHandle,
     pub(crate) watchers: Arc<Mutex<Vec<TerminalWatch>>>,
+    pub(crate) terminal_id: Option<crate::terminal_history::TerminalRecordId>,
+    pub(crate) recorder: Option<Arc<crate::terminal_log::TerminalRecorder>>,
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -1544,7 +1556,7 @@ impl OwnerTerminal {
             command: self.command.clone(),
             state: self.state(),
             secs: self.secs(),
-            log: PathBuf::new(),
+            log: self.log_path.clone(),
             tail: self.pty.screen().0.join("\n"),
             name: self.name.clone(),
             pty: true,
@@ -1556,7 +1568,8 @@ impl OwnerTerminal {
             ended_ms: self.ended_ms,
             kind: Some(JobKind::Pty.as_str().to_owned()),
             call_id: None,
-            log_bytes: None,
+            log_bytes: std::fs::metadata(&self.log_path).ok().map(|m| m.len()),
+            terminal_id: self.terminal_id.as_ref().map(|id| id.0.clone()),
         }
     }
 
@@ -1673,10 +1686,13 @@ pub enum PtyChunk {
 #[cfg(not(target_os = "ios"))]
 struct Live {
     session: SessionId,
+    /// Acting session that invoked `send`/`wait`/`screen` (may differ from `session` on shared terminals).
+    caller_session: SessionId,
+    /// Engine hosting `caller_session` (`""` on a lone engine).
+    caller_engine: String,
     id: JobId,
     name: Option<String>,
-    /// `Some` for agent PTY jobs (disk log file); `None` for owner terminals
-    /// (in-memory scrubbed rolling wait ring on `log`).
+    /// `Some` when backed by a disk log file.
     log_path: Option<PathBuf>,
     log: Arc<Mutex<Log>>,
     started: Instant,
@@ -1685,6 +1701,8 @@ struct Live {
     journal: Arc<dyn Journal>,
     /// True for sessionless owner terminals: never writes `pty_screens` rows.
     is_owner: bool,
+    /// 232 §2.3: when `is_owner`, the owner terminal's recorder so touchpoints mark it agent-visible.
+    owner_recorder: Option<Arc<crate::terminal_log::TerminalRecorder>>,
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -1697,6 +1715,13 @@ impl Live {
         self.pty
             .snapshot_to_store(&*self.journal, self.session, &self.id)
             .await;
+    }
+
+    /// 232 §2.3: if this is an owner terminal, mark it agent-visible for `caller_session`.
+    async fn mark_owner_visible(&self) {
+        if let Some(rec) = &self.owner_recorder {
+            rec.mark_visible(self.caller_session).await;
+        }
     }
 }
 
@@ -1805,6 +1830,10 @@ impl Jobs {
         id: &str,
         attach_as: Option<Option<String>>,
     ) -> Result<Live, String> {
+        let caller_engine = attach_as
+            .as_ref()
+            .and_then(|o| o.clone())
+            .unwrap_or_else(|| self.local_engine());
         let own_jobs = self
             .sessions
             .get(&session)
@@ -1837,6 +1866,8 @@ impl Jobs {
             };
             return Ok(Live {
                 session,
+                caller_session: session,
+                caller_engine,
                 id: job.id.clone(),
                 name: job.name.clone(),
                 log_path: Some(job.log_path.clone()),
@@ -1845,6 +1876,7 @@ impl Jobs {
                 pty: Arc::clone(pty),
                 journal: Arc::clone(&self.journal),
                 is_owner: false,
+                owner_recorder: None,
             });
         }
 
@@ -1887,7 +1919,7 @@ impl Jobs {
                         id: JobId(term.id.clone()),
                         command: term.command.clone(),
                         call_id: String::new(),
-                        log: PathBuf::new(),
+                        log: term.log_path.clone(),
                         name: term.name.clone(),
                         pty: true,
                         kind: JobKind::Pty,
@@ -1899,14 +1931,17 @@ impl Jobs {
             }
             return Ok(Live {
                 session,
+                caller_session: session,
+                caller_engine,
                 id: JobId(term.id.clone()),
                 name: term.name.clone(),
-                log_path: None,
+                log_path: (!term.log_path.as_os_str().is_empty()).then(|| term.log_path.clone()),
                 log: Arc::clone(&term.log),
                 started: term.started,
                 pty: Arc::clone(&term.pty),
                 journal: Arc::clone(&self.journal),
                 is_owner: true,
+                owner_recorder: term.recorder.clone(),
             });
         }
 
@@ -1962,6 +1997,8 @@ impl Jobs {
                 }
                 return Ok(Live {
                     session: owner_session,
+                    caller_session: session,
+                    caller_engine,
                     id: job.id.clone(),
                     name: job.name.clone(),
                     log_path: Some(job.log_path.clone()),
@@ -1970,6 +2007,7 @@ impl Jobs {
                     pty: Arc::clone(pty),
                     journal: Arc::clone(&self.journal),
                     is_owner: false,
+                    owner_recorder: None,
                 });
             }
         }
@@ -2317,11 +2355,6 @@ impl Message<Launch<StartPty>> for Jobs {
             ));
         }
         let dir = m.root.join("jobs").join(m.session.to_string());
-        let log_path = if m.cell.is_some() {
-            dir.join(format!("{id}{}", jobs::CELL_LOG))
-        } else {
-            dir.join(format!("{id}.log"))
-        };
         // 51 §7.4: the retained-terminal budget admits before anything spawns;
         // exited terminals go first, oldest across every session.
         self.make_room(RESERVE);
@@ -2331,10 +2364,50 @@ impl Message<Launch<StartPty>> for Jobs {
                 jobs::PTY_BUDGET >> 20
             ));
         }
-        let cell = m.cell.is_some();
+        // 171 §12.1 + 232 §0.3: strict cell kernel exclusion at every layer.
+        let cell = m.cell.is_some()
+            || jobs::is_cell(m.args.name.as_deref())
+            || m.args.command.ends_with(jobs::CELL_COMMAND);
+        let started = Instant::now();
+        let started_ms = chrono::Utc::now().timestamp_millis();
+        // 37 §3.4: `spawn` below runs the real command; every stored/published
+        // copy is scrubbed.
+        let shown = crate::secrets::redact(&m.args.command).into_owned();
+        let recorder = if !cell && self.history_config.enabled {
+            let rec = crate::terminal_log::TerminalRecorder::create(
+                crate::terminal_log::RecorderInit {
+                    data_dir: self.rt.data_dir.clone(),
+                    kind: crate::terminal_history::TerminalKind::AgentPty,
+                    engine: self.local_engine(),
+                    session_id: Some(m.session),
+                    job_id: Some(id.0.clone()),
+                    call_id: (!m.call_id.is_empty()).then(|| m.call_id.clone()),
+                    name: m.args.name.clone(),
+                    command: shown.clone(),
+                    cwd: m.cwd.to_string_lossy().into_owned(),
+                    started_ms,
+                    rows: Some(ROWS),
+                    cols: Some(COLS),
+                    config: self.history_config.clone(),
+                    journal: Arc::clone(&self.journal),
+                },
+            )
+            .map_err(|e| format!("create terminal recorder: {e:#}"))?;
+            Some(rec)
+        } else {
+            None
+        };
+        let log_path = if let Some(rec) = &recorder {
+            rec.raw_path().to_path_buf()
+        } else if cell {
+            dir.join(format!("{id}{}", jobs::CELL_LOG))
+        } else {
+            dir.join(format!("{id}.log"))
+        };
+        let legacy_log = recorder.is_none().then_some(log_path.as_path());
         let s = spawn(
             &dir,
-            &log_path,
+            legacy_log,
             &m.args,
             &m.cwd,
             m.pty_shell.as_deref(),
@@ -2362,8 +2435,12 @@ impl Message<Launch<StartPty>> for Jobs {
             snapshotted: AtomicU64::new(u64::MAX),
             sent_at: Mutex::new(None),
             cell,
+            recorder: recorder.clone(),
         });
-        let mut log = Log::new(Some(s.file));
+        let mut log = match &recorder {
+            Some(rec) => Log::new_recorded(Arc::clone(rec), true),
+            None => Log::new(s.file),
+        };
         if let Some(tx) = m.cell {
             log.scan_marks_to(tx);
         }
@@ -2373,16 +2450,12 @@ impl Message<Launch<StartPty>> for Jobs {
         let (done_tx, done) = oneshot::channel();
         // Same claim protocol as the pipes path (14): first swap owns the result.
         let claimable = Arc::new(AtomicBool::new(true));
-        let started = Instant::now();
-        let started_ms = chrono::Utc::now().timestamp_millis();
-        // 37 §3.4: `spawn` above ran the real command; every stored/published
-        // copy is scrubbed.
-        let shown = crate::secrets::redact(&m.args.command).into_owned();
         let (chunk_tx, rx) = mpsc::channel(64);
         std::thread::spawn(move || read_loop(s.reader, &chunk_tx));
         self.track(&activity);
         let op = activity.id();
         let call_id = m.call_id;
+        let terminal_id = recorder.as_ref().map(|r| r.id().clone());
         let task = tokio::spawn(run(Run {
             rt: self.rt.clone(),
             me: ctx.actor_ref().clone(),
@@ -2411,6 +2484,7 @@ impl Message<Launch<StartPty>> for Jobs {
             watchers: Arc::clone(&watchers),
             activity_cell: Arc::clone(&self.activity_cell),
             mesh_cell: Arc::clone(&self.mesh_cell),
+            recorder: recorder.clone(),
         }))
         .abort_handle();
         self.push(
@@ -2437,6 +2511,8 @@ impl Message<Launch<StartPty>> for Jobs {
                 kind: JobKind::Pty,
                 cwd: m.cwd,
                 watchers,
+                terminal_id,
+                recorder,
             },
         );
         Ok(Running {
@@ -2520,6 +2596,7 @@ impl Message<SendInput> for Jobs {
                     activity: m.activity,
                 };
                 tokio::spawn(tracked.scope(|args| async move {
+                    live.mark_owner_visible().await;
                     let out = send(&live, args).await;
                     live.snapshot().await;
                     tx.send(out);
@@ -2569,9 +2646,12 @@ impl Message<Screen> for Jobs {
         match self.resolve_live(m.session, &term_id, None) {
             Ok(live) => {
                 let out = reply(&live, None, None);
-                // Off the mailbox: the row is a store write.
-                tokio::spawn(async move { live.snapshot().await });
-                tx.send(Ok(out));
+                // Off the mailbox: mark owner terminal visible (232 §2.3) and snapshot.
+                tokio::spawn(async move {
+                    live.mark_owner_visible().await;
+                    live.snapshot().await;
+                    tx.send(Ok(out));
+                });
             }
             Err(e) => tx.send(Err(e)),
         }
@@ -2627,6 +2707,7 @@ impl Message<Wait> for Jobs {
                 };
                 let call_id = m.call_id;
                 tokio::spawn(tracked.scope(move |args| async move {
+                    live.mark_owner_visible().await;
                     // 109 §4.4: a `pty_wait` row while the call blocks.
                     let waits = !call_id.is_empty();
                     if waits {
@@ -2725,8 +2806,42 @@ impl Message<OpenOwnerTerminal> for Jobs {
             format!("{} {}", program.display(), argv.join(" "))
         };
         let command = crate::secrets::redact(&command).into_owned();
+        let started = Instant::now();
+        let started_ms = chrono::Utc::now().timestamp_millis();
+        // 232 §2.2: record owner terminals under `<data_dir>/terminals/<ulid>/` with `agent_visible: false`.
+        let recorder = if self.history_config.enabled {
+            let rec = crate::terminal_log::TerminalRecorder::create(
+                crate::terminal_log::RecorderInit {
+                    data_dir: self.rt.data_dir.clone(),
+                    kind: crate::terminal_history::TerminalKind::OwnerPty,
+                    engine: self.local_engine(),
+                    session_id: None,
+                    job_id: Some(id.clone()),
+                    call_id: None,
+                    name: m.name.clone(),
+                    command: command.clone(),
+                    cwd: cwd.to_string_lossy().into_owned(),
+                    started_ms,
+                    rows: Some(m.rows),
+                    cols: Some(m.cols),
+                    config: self.history_config.clone(),
+                    journal: Arc::clone(&self.journal),
+                },
+            )
+            .map_err(|e| format!("create terminal recorder: {e:#}"))?;
+            Some(rec)
+        } else {
+            None
+        };
+        let log_path = recorder
+            .as_ref()
+            .map(|r| r.raw_path().to_path_buf())
+            .unwrap_or_default();
         let s = spawn_owner(&program, &argv, &cwd, m.rows, m.cols)
             .map_err(|e| format!("open terminal: {e:#}"))?;
+        if let Some(rec) = &recorder {
+            rec.upsert_initial().await;
+        }
         self.pty_bytes += RESERVE;
         let pty = Arc::new(PtyHandle {
             writer: Mutex::new(Some(s.writer)),
@@ -2747,17 +2862,20 @@ impl Message<OpenOwnerTerminal> for Jobs {
             snapshotted: AtomicU64::new(u64::MAX),
             sent_at: Mutex::new(None),
             cell: false,
+            recorder: recorder.clone(),
         });
-        let log = Arc::new(Mutex::new(Log::new(None)));
+        let log = match &recorder {
+            Some(rec) => Arc::new(Mutex::new(Log::new_recorded(Arc::clone(rec), true))),
+            None => Arc::new(Mutex::new(Log::new(None))),
+        };
         let cancel = Arc::new(Cancel::default());
         let watchers: Arc<Mutex<Vec<TerminalWatch>>> = Arc::default();
-        let started = Instant::now();
-        let started_ms = chrono::Utc::now().timestamp_millis();
         let (chunk_tx, rx) = mpsc::channel(64);
         std::thread::spawn(move || read_loop(s.reader, &chunk_tx));
         let idle_after = (!self.owner_idle.is_zero()).then_some(self.owner_idle);
         self.owner_gen = self.owner_gen.wrapping_add(1);
         let generation = self.owner_gen;
+        let terminal_id = recorder.as_ref().map(|r| r.id().clone());
         let task = tokio::spawn(run_owner(OwnerRun {
             rt: self.rt.clone(),
             me: ctx.actor_ref().clone(),
@@ -2776,6 +2894,7 @@ impl Message<OpenOwnerTerminal> for Jobs {
             watchers: Arc::clone(&watchers),
             activity_cell: Arc::clone(&self.activity_cell),
             mesh_cell: Arc::clone(&self.mesh_cell),
+            recorder: recorder.clone(),
         }))
         .abort_handle();
         self.owner_terminals.insert(
@@ -2793,9 +2912,12 @@ impl Message<OpenOwnerTerminal> for Jobs {
                 ended_ms: None,
                 pty,
                 log,
+                log_path,
                 cancel,
                 task,
                 watchers,
+                terminal_id,
+                recorder,
             },
         );
         self.record_owner(&id, TerminalOpener::Owner);
@@ -2815,6 +2937,9 @@ impl Message<OwnerTerminalFinished> for Jobs {
             term.exit = Some(m.exit);
             term.secs = m.secs;
             term.ended_ms = Some(chrono::Utc::now().timestamp_millis());
+            if let Some(final_log) = m.final_log_path {
+                term.log_path = final_log;
+            }
         }
     }
 }
@@ -2923,7 +3048,15 @@ impl Message<OwnerTerminalInput> for Jobs {
             },
         };
         tokio::spawn(async move {
-            tx.send(write(&pty, m.text.as_deref(), &m.keys, true).await);
+            tx.send(
+                write(
+                    &pty,
+                    m.text.as_deref(),
+                    &m.keys,
+                    crate::terminal_history::Actor::Owner,
+                )
+                .await,
+            );
         });
         reply
     }
@@ -3123,11 +3256,25 @@ impl Message<AttachWatcher> for Jobs {
             }
         }
         let local_engine = self.local_engine();
-        if let Some(term) = self.owner_terminals.get(&term_id).or_else(|| {
-            self.owner_terminals
-                .values()
-                .find(|t| t.exit.is_none() && t.name.as_deref() == Some(term_id.as_str()))
-        }) {
+        if let Some(term) = self
+            .owner_terminals
+            .get(&term_id)
+            .or_else(|| {
+                self.owner_terminals
+                    .values()
+                    .find(|t| t.exit.is_none() && t.name.as_deref() == Some(term_id.as_str()))
+            })
+            .or_else(|| {
+                self.owner_terminals
+                    .values()
+                    .find(|t| t.name.as_deref() == Some(term_id.as_str()))
+            })
+        {
+            // 232 §2.3: attaching (or show_pty on) an owner terminal makes it agent-visible,
+            // even if the terminal already finished.
+            if let Some(rec) = &term.recorder {
+                rec.mark_visible(m.session).await;
+            }
             let (added, is_local) = register_watcher(
                 &term.watchers,
                 m.session,
@@ -3144,7 +3291,7 @@ impl Message<AttachWatcher> for Jobs {
                         id: JobId(term.id.clone()),
                         command: term.command.clone(),
                         call_id: String::new(),
-                        log: PathBuf::new(),
+                        log: term.log_path.clone(),
                         name: term.name.clone(),
                         pty: true,
                         kind: JobKind::Pty,
@@ -3486,7 +3633,15 @@ impl Message<PtyInput> for Jobs {
             Err(e) => tx.send(Err(e)),
             Ok(pty) => {
                 tokio::spawn(async move {
-                    tx.send(write(&pty, m.text.as_deref(), &m.keys, true).await)
+                    tx.send(
+                        write(
+                            &pty,
+                            m.text.as_deref(),
+                            &m.keys,
+                            crate::terminal_history::Actor::Owner,
+                        )
+                        .await,
+                    )
                 });
             }
         }
@@ -3542,19 +3697,38 @@ impl Message<PtyResize> for Jobs {
 }
 
 /// Encode and write to the master off the runtime (a full kernel buffer
-/// blocks). `human` stamps [`PtyHandle::user_input`] and restarts the idle
-/// timer without counting as the model's interaction (61 §1.3).
+/// blocks). `Actor::Owner` stamps [`PtyHandle::user_input`] and restarts the
+/// idle timer without counting as the model's interaction (61 §1.3).
+/// 232 §2.4/§2.6: checks termios `ECHO` BEFORE writing so password entry is
+/// suppressed in `events.jsonl` while normal inputs carry full actor attribution.
 #[cfg(not(target_os = "ios"))]
 async fn write(
     pty: &Arc<PtyHandle>,
     text: Option<&str>,
     keys: &[Key],
-    human: bool,
+    actor: crate::terminal_history::Actor,
 ) -> Result<(), String> {
     let data = encode(pty, text, keys)?;
     if data.is_empty() {
         return Ok(());
     }
+    let echo_off: Option<bool> = {
+        #[cfg(unix)]
+        {
+            lock(&pty.master)
+                .as_ref()
+                .and_then(|m| m.as_raw_fd())
+                .and_then(crate::terminal_log::termios_echo_off)
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    };
+    if let Some(rec) = &pty.recorder {
+        rec.record_input(actor.clone(), text, keys, echo_off);
+    }
+    let human = matches!(actor, crate::terminal_history::Actor::Owner);
     if human {
         *lock(&pty.user_input) = Some(Instant::now());
         pty.touch(false);
@@ -3575,7 +3749,7 @@ async fn write(
 /// What the spawn hands the job task and the handle.
 #[cfg(not(target_os = "ios"))]
 struct Spawned {
-    file: std::fs::File,
+    file: Option<std::fs::File>,
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
     reader: Box<dyn Read + Send>,
@@ -3587,24 +3761,32 @@ struct Spawned {
 /// 22 §4.1: [`platform::pty_command`] (`$SHELL -lc <command>` on Unix) — or
 /// `program` verbatim (171 §5.2) — on a fresh pty (initially `COLS×ROWS`,
 /// resized to the viewer; `setsid` + `TIOCSCTTY` in the child; ConPTY on
-/// Windows), log file created, the child's tree adopted. A `cell` job inherits
+/// Windows), log file created when `log_path` is `Some` (cell kernels or
+/// disabled history), the child's tree adopted. A `cell` job inherits
 /// nothing: `args.env` is the whole kernel environment (171 §5.4).
 #[cfg(not(target_os = "ios"))]
 fn spawn(
     dir: &Path,
-    log_path: &Path,
+    log_path: Option<&Path>,
     args: &StartArgs,
     cwd: &Path,
     pty_shell: Option<&Path>,
     program: Option<&(PathBuf, Vec<String>)>,
     cell: bool,
 ) -> anyhow::Result<Spawned> {
-    std::fs::create_dir_all(dir)?;
-    // 171F3 R2: never truncate an existing log (the id skips them).
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(log_path)?;
+    let file = match log_path {
+        Some(path) => {
+            std::fs::create_dir_all(dir)?;
+            // 171F3 R2: never truncate an existing log (the id skips them).
+            Some(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)?,
+            )
+        }
+        None => None,
+    };
     let pair = native_pty_system().openpty(PtySize {
         rows: ROWS,
         cols: COLS,
@@ -3769,6 +3951,8 @@ struct Run {
     activity_cell: Arc<Mutex<Option<crate::ActivitySink>>>,
     /// Shared mesh transport for delivering wake-ups to remote watchers.
     mesh_cell: Arc<Mutex<Option<Arc<dyn TerminalMesh>>>>,
+    /// 232: durable terminal history recorder (`None` for cell kernels or disabled history).
+    recorder: Option<Arc<crate::terminal_log::TerminalRecorder>>,
 }
 
 /// The reader still draining a lingering slave, and the log its bytes reach.
@@ -4251,6 +4435,7 @@ struct OwnerRun {
     watchers: Arc<Mutex<Vec<TerminalWatch>>>,
     activity_cell: Arc<Mutex<Option<crate::ActivitySink>>>,
     mesh_cell: Arc<Mutex<Option<Arc<dyn TerminalMesh>>>>,
+    recorder: Option<Arc<crate::terminal_log::TerminalRecorder>>,
 }
 
 /// Graceful shutdown for an owner terminal: SIGHUP (200ms) → SIGTERM (500ms) →
@@ -4293,6 +4478,13 @@ async fn run_owner(mut o: OwnerRun) {
     let mut carry = Vec::new();
     let mut dirty = false;
     let mut tick = tokio::time::interval(jobs::OUTPUT_EVERY);
+    let checkpoint_every = o
+        .recorder
+        .as_ref()
+        .map_or(Duration::from_secs(30), |r| r.checkpoint_interval());
+    let mut checkpoint_tick = tokio::time::interval(checkpoint_every);
+    checkpoint_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_chunk_at: Option<Instant> = None;
     let mut idle = o.idle_after.map(|base| Idle::new(base, o.started));
     let mut quiet = TreeQuiet::new(o.thresholds);
     let mut tree_tick = tokio::time::interval(Duration::from_secs(1));
@@ -4351,6 +4543,7 @@ async fn run_owner(mut o: OwnerRun) {
                 Some(c) => {
                     ingest(&o.pty, &o.log, &mut carry, &c);
                     dirty = true;
+                    last_chunk_at = Some(Instant::now());
                 }
                 None => break match tokio::time::timeout(Duration::from_secs(1), &mut waited).await {
                     Ok(r) => (exit_of(r), None),
@@ -4361,22 +4554,44 @@ async fn run_owner(mut o: OwnerRun) {
                 },
             },
             () = o.pty.idle_wake.notified(), if idle.is_some() => {}
-            _ = tick.tick(), if dirty => {
-                let (rows, cursor) = o.pty.screen();
-                if let Some(i) = &mut idle {
-                    i.saw(&rows);
+            _ = tick.tick(), if dirty || o.recorder.is_some() => {
+                if let Some(rec) = &o.recorder {
+                    rec.flush_carry_if_idle(crate::terminal_log::CARRY_IDLE_FLUSH);
+                    if let Some(at) = last_chunk_at
+                        && at.elapsed() >= crate::terminal_log::RENDER_IDLE_DELAY
+                    {
+                        last_chunk_at = None;
+                        let rec = Arc::clone(rec);
+                        tokio::spawn(async move {
+                            rec.checkpoint_if_dirty().await;
+                        });
+                    }
                 }
-                publish_screen_to_watchers(
-                    &o.rt,
-                    &o.watchers,
-                    &o.mesh_cell,
-                    &[],
-                    &JobId(o.id.clone()),
-                    &rows,
-                    cursor,
-                )
-                .await;
-                dirty = false;
+                if dirty {
+                    let (rows, cursor) = o.pty.screen();
+                    if let Some(i) = &mut idle {
+                        i.saw(&rows);
+                    }
+                    publish_screen_to_watchers(
+                        &o.rt,
+                        &o.watchers,
+                        &o.mesh_cell,
+                        &[],
+                        &JobId(o.id.clone()),
+                        &rows,
+                        cursor,
+                    )
+                    .await;
+                    dirty = false;
+                }
+            }
+            _ = checkpoint_tick.tick(), if o.recorder.is_some() => {
+                if let Some(rec) = &o.recorder {
+                    let rec = Arc::clone(rec);
+                    tokio::spawn(async move {
+                        rec.checkpoint_if_dirty().await;
+                    });
+                }
             }
             _ = tree_tick.tick(), if watched && idle.is_some() && !dirty => {
                 quiet.saw(Instant::now(), tree.sample(), foreground_is_leader(&o.pty));
@@ -4430,6 +4645,23 @@ async fn run_owner(mut o: OwnerRun) {
     o.pty.release();
     lock(&o.log).close();
 
+    let final_log_path = if let Some(rec) = &o.recorder {
+        let exit_code = match exit {
+            JobExit::Exited(code) => Some(i32::from(code)),
+            _ => None,
+        };
+        let outcome = rec
+            .finalize(
+                crate::terminal_history::TerminalState::Settled,
+                Some(exit.to_string()),
+                exit_code,
+            )
+            .await;
+        Some(outcome.final_log_path)
+    } else {
+        None
+    };
+
     let (rows, cursor) = o.pty.screen();
     let screen = rows.join("\n");
     let secs = o.started.elapsed().as_secs();
@@ -4448,6 +4680,7 @@ async fn run_owner(mut o: OwnerRun) {
             pid: o.pty.pid,
             exit: exit.clone(),
             secs,
+            final_log_path,
         })
         .await;
 
@@ -4568,6 +4801,9 @@ async fn run(mut j: Run) {
         settled_ms: None,
         engine: String::new(),
     };
+    if let Some(rec) = &j.recorder {
+        rec.upsert_initial().await;
+    }
     j.journal.job(row.clone()).await;
     j.rt.publish(JobEvent::Started {
         session: j.session,
@@ -4587,6 +4823,13 @@ async fn run(mut j: Run) {
     let mut carry = Vec::new();
     let mut dirty = false;
     let mut tick = tokio::time::interval(jobs::OUTPUT_EVERY);
+    let checkpoint_every = j
+        .recorder
+        .as_ref()
+        .map_or(Duration::from_secs(30), |r| r.checkpoint_interval());
+    let mut checkpoint_tick = tokio::time::interval(checkpoint_every);
+    checkpoint_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_chunk_at: Option<Instant> = None;
     let mut snap = tokio::time::interval(j.snapshot_every);
     snap.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut idle = j.idle_after.map(|base| Idle::new(base, j.started));
@@ -4618,6 +4861,7 @@ async fn run(mut j: Run) {
                 Some(c) => {
                     ingest(&j.pty, &j.log, &mut carry, &c);
                     dirty = true;
+                    last_chunk_at = Some(Instant::now());
                 }
                 // EOF: every slave closed (or the tty revoked, on platforms
                 // that do so once its leader is gone). A leader that closed
@@ -4632,25 +4876,47 @@ async fn run(mut j: Run) {
             },
             // A touch moved the idle deadline: loop to recompute `due`.
             () = j.pty.idle_wake.notified(), if idle.is_some() => {}
-            _ = tick.tick(), if dirty => {
-                let (rows, cursor) = j.pty.screen();
-                if let Some(i) = &mut idle {
-                    i.saw(&rows);
+            _ = tick.tick(), if dirty || j.recorder.is_some() => {
+                if let Some(rec) = &j.recorder {
+                    rec.flush_carry_if_idle(crate::terminal_log::CARRY_IDLE_FLUSH);
+                    if let Some(at) = last_chunk_at
+                        && at.elapsed() >= crate::terminal_log::RENDER_IDLE_DELAY
+                    {
+                        last_chunk_at = None;
+                        let rec = Arc::clone(rec);
+                        tokio::spawn(async move {
+                            rec.checkpoint_if_dirty().await;
+                        });
+                    }
                 }
-                if !j.cell {
-                    publish_screen_to_watchers(
-                        &j.rt,
-                        &j.watchers,
-                        &j.mesh_cell,
-                        &[j.session],
-                        &j.id,
-                        &rows,
-                        cursor,
-                    )
-                    .await;
+                if dirty {
+                    let (rows, cursor) = j.pty.screen();
+                    if let Some(i) = &mut idle {
+                        i.saw(&rows);
+                    }
+                    if !j.cell {
+                        publish_screen_to_watchers(
+                            &j.rt,
+                            &j.watchers,
+                            &j.mesh_cell,
+                            &[j.session],
+                            &j.id,
+                            &rows,
+                            cursor,
+                        )
+                        .await;
+                    }
+                    j.rt.publish(JobEvent::Screen { session: j.session, id: j.id.clone(), rows, cursor }).await;
+                    dirty = false;
                 }
-                j.rt.publish(JobEvent::Screen { session: j.session, id: j.id.clone(), rows, cursor }).await;
-                dirty = false;
+            }
+            _ = checkpoint_tick.tick(), if j.recorder.is_some() => {
+                if let Some(rec) = &j.recorder {
+                    let rec = Arc::clone(rec);
+                    tokio::spawn(async move {
+                        rec.checkpoint_if_dirty().await;
+                    });
+                }
             }
             // 109 §5.3: bounds the loss for a busy screen nobody reads;
             // an unchanged revision writes nothing.
@@ -4732,6 +4998,25 @@ async fn run(mut j: Run) {
     j.pty.output.notify_waiters();
     // 109 §5.3 / §5.1: the final screen, then the settled row.
     j.pty.snapshot_to_store(&*j.journal, j.session, &j.id).await;
+    let final_log_path = if let Some(rec) = &j.recorder {
+        let exit_code = match exit {
+            JobExit::Exited(code) => Some(i32::from(code)),
+            _ => None,
+        };
+        let outcome = rec
+            .finalize(
+                crate::terminal_history::TerminalState::Settled,
+                Some(exit.to_string()),
+                exit_code,
+            )
+            .await;
+        Some(outcome.final_log_path)
+    } else {
+        None
+    };
+    if let Some(ref p) = final_log_path {
+        row.log = Some(p.clone());
+    }
     row.state = JobState::Settled;
     row.exit = Some(exit.clone());
     row.settled_ms = Some(chrono::Utc::now().timestamp_millis());
@@ -4782,6 +5067,7 @@ async fn run(mut j: Run) {
             op: j.activity.id(),
             row: Some((j.session, j.id.clone(), exit.clone(), secs)),
             result: (!inline).then(|| event.clone()),
+            final_log_path,
         })
         .await;
     j.rt.publish(event).await;
@@ -4990,6 +5276,11 @@ fn raw_end(bytes: &[u8], kept: usize) -> usize {
 
 #[cfg(not(target_os = "ios"))]
 fn live_log_len(log_path: Option<&Path>, log: &Mutex<Log>) -> u64 {
+    let l = lock(log);
+    if l.uses_ring() {
+        return l.written();
+    }
+    drop(l);
     match log_path {
         Some(path) => std::fs::metadata(path).map_or_else(|_| lock(log).written(), |m| m.len()),
         None => lock(log).written(),
@@ -4998,8 +5289,8 @@ fn live_log_len(log_path: Option<&Path>, log: &Mutex<Log>) -> u64 {
 
 /// First `re` match in the log bytes appended since offset `from`, with the
 /// log offset just past it. Both disk logs (agent PTY) and in-memory ring
-/// buffers (owner terminals) are scrubbed before regex matching so vault
-/// values never leak through `wait` match text even across ANSI escape codes.
+/// buffers (owner terminals / recorded PTYs) are scrubbed before regex matching
+/// so vault values never leak through `wait` match text even across ANSI escape codes.
 #[cfg(not(target_os = "ios"))]
 fn find_since_live(
     log_path: Option<&Path>,
@@ -5007,17 +5298,37 @@ fn find_since_live(
     from: u64,
     re: &Regex,
 ) -> Option<(String, u64)> {
-    let (buf, base) = match log_path {
-        Some(path) => {
-            let mut f = std::fs::File::open(path).ok()?;
-            f.seek(SeekFrom::Start(from)).ok()?;
-            let mut buf = Vec::new();
-            f.read_to_end(&mut buf).ok()?;
-            (buf, from)
-        }
-        None => {
-            let (base, buf) = lock(log).read_since(from);
-            (buf, base)
+    let (buf, base) = {
+        let l = lock(log);
+        if l.uses_ring() {
+            let (ring_from, ring_bytes) = l.read_since(from);
+            if ring_from <= from || log_path.is_none() {
+                (ring_bytes, ring_from)
+            } else if let Some(path) = log_path {
+                drop(l);
+                let mut f = std::fs::File::open(path).ok()?;
+                f.seek(SeekFrom::Start(from)).ok()?;
+                let mut buf = Vec::new();
+                f.read_to_end(&mut buf).ok()?;
+                (buf, from)
+            } else {
+                (ring_bytes, ring_from)
+            }
+        } else {
+            drop(l);
+            match log_path {
+                Some(path) => {
+                    let mut f = std::fs::File::open(path).ok()?;
+                    f.seek(SeekFrom::Start(from)).ok()?;
+                    let mut buf = Vec::new();
+                    f.read_to_end(&mut buf).ok()?;
+                    (buf, from)
+                }
+                None => {
+                    let (base, buf) = lock(log).read_since(from);
+                    (buf, base)
+                }
+            }
         }
     };
     let stripped = strip(&buf);
@@ -5151,7 +5462,10 @@ async fn send(live: &Live, args: SendArgs) -> Result<ToolOutput, String> {
         &live.pty,
         Some(&text),
         args.keys.as_deref().unwrap_or_default(),
-        false,
+        crate::terminal_history::Actor::Session {
+            id: live.caller_session,
+            engine: live.caller_engine.clone(),
+        },
     )
     .await?;
     // 155 §6.4: the reaction clock starts at the write (`reaction_due` in `run`).
@@ -6391,6 +6705,7 @@ mod tests {
             snapshotted: AtomicU64::new(u64::MAX),
             sent_at: Mutex::new(None),
             cell: false,
+            recorder: None,
         }
     }
 
@@ -6623,6 +6938,17 @@ mod tests {
         assert!(v.pty && v.state == "exited 0", "{v:?}");
     }
 
+    fn read_log_maybe_zst(path: &Path) -> Vec<u8> {
+        if path.extension().and_then(|e| e.to_str()) == Some("zst") {
+            crate::terminal_log::decompress_zst(path).unwrap()
+        } else if path.exists() {
+            std::fs::read(path).unwrap()
+        } else {
+            let zst = path.with_extension("log.zst");
+            crate::terminal_log::decompress_zst(&zst).unwrap()
+        }
+    }
+
     #[tokio::test]
     async fn screen_is_rendered_not_bytes() {
         let fx = fixture(Duration::from_secs(3), Duration::from_secs(60)).await;
@@ -6636,7 +6962,7 @@ mod tests {
         assert_eq!(exit, JobExit::Exited(0));
         assert!(inline);
         assert!(screen.lines().any(|l| l == "Xbc"), "{screen:?}");
-        let log = std::fs::read(&list(&fx).await[0].log).unwrap();
+        let log = read_log_maybe_zst(&list(&fx).await[0].log);
         assert!(log.windows(5).any(|w| w == b"abc\rX"), "{log:?}");
     }
 
@@ -6657,7 +6983,7 @@ mod tests {
         .unwrap();
         let (_, screen, _) = finished(&fx).await;
         assert!(screen.lines().any(|l| l == "1;1"), "{}", out.content);
-        let log = std::fs::read_to_string(&list(&fx).await[0].log).unwrap();
+        let log = String::from_utf8_lossy(&read_log_maybe_zst(&list(&fx).await[0].log)).into_owned();
         assert!(!log.contains("1;1R"), "{log:?}");
     }
 
@@ -7558,12 +7884,13 @@ mod tests {
         assert_eq!(rows[0].tail, "pipe 0\n");
         assert!(rows[6].tail.starts_with("pty 0"), "{:?}", rows[6].tail);
         nothing_held(&fx, Duration::from_secs(5)).await;
-        // D4: the logs on disk stay.
-        assert_eq!(std::fs::read_to_string(&rows[3].log).unwrap(), "pipe 3\n");
+        // D4: the logs on disk stay (232: compressed to raw.log.zst under terminals/<ulid>/).
+        assert_eq!(
+            String::from_utf8_lossy(&read_log_maybe_zst(&rows[3].log)),
+            "pipe 3\n"
+        );
         assert!(
-            std::fs::read_to_string(&rows[8].log)
-                .unwrap()
-                .contains("pty 2")
+            String::from_utf8_lossy(&read_log_maybe_zst(&rows[8].log)).contains("pty 2")
         );
     }
 

@@ -24751,6 +24751,7 @@ dependencies = [
  "vt100",
  "wire",
  "zeroize",
+ "zstd 0.13.4",
 ]
 
 [[package]]

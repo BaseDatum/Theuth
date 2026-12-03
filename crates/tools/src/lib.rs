@@ -56,6 +56,7 @@ pub mod proctree;
 pub mod pty;
 pub mod registry;
 pub mod reminder;
+pub mod render;
 pub mod resources;
 mod schema;
 pub mod seat;
@@ -63,6 +64,10 @@ pub mod secrets;
 #[cfg(not(target_os = "ios"))]
 pub mod shell;
 pub mod shell_registry;
+// 232-MIRROR(L2): replace with `pub mod terminal_history;` once L1 merges.
+pub mod terminal_history_mirror;
+pub use terminal_history_mirror as terminal_history;
+pub mod terminal_log;
 #[cfg(all(test, not(target_os = "ios")))]
 mod terminal_parity_tests;
 pub mod text;
@@ -147,6 +152,10 @@ pub use reminder::{
 pub use resources::{CloseAck, CloseTree, TreeOpened};
 pub use resources::{Retention, SessionResources};
 pub use seat::Seat;
+pub use terminal_history::{
+    Actor, OscMarkKind, TerminalCommand, TerminalEvent, TerminalFinalize, TerminalHistoryConfig,
+    TerminalKind, TerminalRecord, TerminalRecordId, TerminalState, TerminalsConfig,
+};
 /// 145 §0.5: the cancellation token every [`ToolCx`] carries, re-exported so
 /// crates that build a `ToolCx` need no `tokio-util` dependency of their own.
 pub use tokio_util::sync::CancellationToken;
