@@ -401,4 +401,124 @@ struct FixtureTests {
         #expect(try json([AnyEncodable("t"), AnyEncodable(Destination.anyApp(app: "com.apple.Notes")), AnyEncodable(String?.none)])
                 == #"["t",{"app":"com.apple.Notes","kind":"any_app"},null]"#)
     }
+
+    @Test func loadSessionDecodesExtendedAndLegacyHistoryEntries() throws {
+        let extendedJSON = #"""
+        {
+          "running": true,
+          "history": [
+            {
+              "role": "user",
+              "text": "hello from slack",
+              "turn": 10,
+              "context": {
+                "removed": false,
+                "at": "2026-10-09T11:40:00Z",
+                "attachments": [
+                  { "name": "shot.png", "mime": "image/png", "path": "/tmp/shot.png", "removed": false }
+                ]
+              },
+              "channel": { "via": "slack", "chat": "group", "title": "eng", "from": "Alice" }
+            },
+            {
+              "role": "user",
+              "text": "<message from=\"peer:bob\">hi</message>",
+              "peer": { "id": "0192c5e0-7a1b-7c2d-9e3f-4a5b6c7d8e01", "from": "peer:bob", "contact_mode": "cautious" }
+            },
+            {
+              "role": "user",
+              "text": "<vision_observation>diagram</vision_observation>",
+              "vision": { "version": 1, "question_model": "m1", "vision_model": "claude-sonnet", "observations": [{ "status": "ok" }] }
+            },
+            {
+              "role": "reasoning",
+              "text": "pondering",
+              "thinking_ms": 2400
+            },
+            {
+              "role": "tool",
+              "call_id": "c1",
+              "name": "shell",
+              "args": { "command": "ls" },
+              "result": ["file.txt\n", false]
+            },
+            {
+              "role": "compacted",
+              "epoch": 2,
+              "style": "summary",
+              "summary": "Folded earlier turns."
+            },
+            {
+              "role": "advisory",
+              "advisory": {
+                "advisor": "0192c5e0-7a1b-7c2d-9e3f-4a5b6c7d8e02",
+                "step": 3,
+                "turn": 10,
+                "at_ms": 1791448800000,
+                "kind": "consultation",
+                "question": "Safe to deploy?",
+                "notes": [{ "severity": "advice", "note": "Yes, green." }]
+              }
+            },
+            {
+              "role": "moved",
+              "moved": {
+                "to": "xeus",
+                "from": "MacBook",
+                "to_id": "e2",
+                "from_id": "e1",
+                "os": "linux",
+                "os_name": "Arch Linux",
+                "arch": "x86_64",
+                "host": "xeus",
+                "cwd": "/home/sky/dev",
+                "cwd_missing": false,
+                "at": "2026-10-09T11:42:07Z",
+                "reason": "moved",
+                "jobs_left": 1,
+                "runtime": "reset",
+                "approvals": "ask",
+                "messaging": true,
+                "pending": false
+              }
+            }
+          ]
+        }
+        """#
+        let loaded = try TheuthJSON.decoder.decode(Loaded.self, from: Data(extendedJSON.utf8))
+        #expect(loaded.running == true)
+        #expect(loaded.history.count == 8)
+        #expect(loaded.history[0].context?.removed == false)
+        #expect(loaded.history[0].context?.at == "2026-10-09T11:40:00Z")
+        #expect(loaded.history[0].context?.attachments?.first?.name == "shot.png")
+        #expect(loaded.history[0].channel == HistoryChannel(via: "slack", chat: "group", title: "eng", from: "Alice"))
+        #expect(loaded.history[1].peer == HistoryPeer(from: "peer:bob", contactMode: "cautious"))
+        #expect(loaded.history[2].vision?.visionModel == "claude-sonnet")
+        #expect(loaded.history[2].vision?.observations?.count == 1)
+        #expect(loaded.history[3].thinkingMs == 2400)
+        #expect(loaded.history[4].resultOutput == "file.txt\n")
+        #expect(loaded.history[4].resultIsError == false)
+        #expect(loaded.history[5].epoch == 2 && loaded.history[5].style == "summary" && loaded.history[5].summary == "Folded earlier turns.")
+        #expect(loaded.history[6].advisory?.kind == "consultation" && loaded.history[6].advisory?.question == "Safe to deploy?")
+        #expect(loaded.history[6].advisory?.notes == [HistoryAdvisoryNote(severity: "advice", note: "Yes, green.")])
+        #expect(loaded.history[7].moved?.to == "xeus" && loaded.history[7].moved?.osName == "Arch Linux" && loaded.history[7].moved?.jobsLeft == 1)
+
+        // Legacy engine payload: only role/text/turn/name/args.
+        let legacyJSON = #"""
+        {
+          "running": false,
+          "history": [
+            { "role": "user", "text": "ping", "turn": 1 },
+            { "role": "tool", "name": "shell", "args": { "command": "pwd" } },
+            { "role": "assistant", "text": "pong", "turn": 1 }
+          ]
+        }
+        """#
+        let legacy = try TheuthJSON.decoder.decode(Loaded.self, from: Data(legacyJSON.utf8))
+        #expect(legacy.running == false)
+        #expect(legacy.history.count == 3)
+        #expect(legacy.history[0].text == "ping" && legacy.history[0].context == nil && legacy.history[0].peer == nil && legacy.history[0].vision == nil)
+        #expect(legacy.history[1].name == "shell" && legacy.history[1].result == nil)
+        #expect(legacy.history[2].text == "pong" && legacy.history[2].turn == 1)
+    }
 }

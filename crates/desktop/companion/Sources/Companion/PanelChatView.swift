@@ -23,8 +23,10 @@ struct PanelChatView: View {
     @State private var loading = true
     @State private var sending = false
     @State private var sendError: String?
+    @State private var recentSendUntil: Date = .distantPast
 
-    private static let maxShownEntries = 6
+    private static let fetchLimit: UInt32 = 60
+    private static let maxShownRows = 12
 
     private var session: SessionSummary? {
         store.sessions.first { $0.id == sessionId }
@@ -96,18 +98,9 @@ struct PanelChatView: View {
         return parts.joined(separator: " · ")
     }
 
-    private var displayedEntries: [HistoryEntry] {
-        let filtered = entries.filter { entry in
-            switch entry.role {
-            case "user", "assistant", "error":
-                return !(entry.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            case "tool":
-                return true
-            default:
-                return false
-            }
-        }
-        return Array(filtered.suffix(Self.maxShownEntries))
+    private var displayedRows: [CompanionCore.TranscriptRow] {
+        let filtered = TranscriptFilter.rows(from: entries, showNudges: false)
+        return Array(filtered.suffix(Self.maxShownRows))
     }
 
     var body: some View {
@@ -135,13 +128,27 @@ struct PanelChatView: View {
         }
         .frame(width: PanelController.wideWidth)
         .task(id: sessionId) {
+            entries = []
+            loadedRunning = false
+            recentSendUntil = .distantPast
             loading = true
             await reload()
             loading = false
+            var idleTicks = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
                 guard !Task.isCancelled else { break }
-                await reload()
+                let fast = sending || status == .running || Date() < recentSendUntil
+                if fast {
+                    idleTicks = 0
+                    await reload()
+                } else {
+                    idleTicks += 1
+                    if idleTicks >= 5 { // 10 s while idle; 2 s while running or right after sending
+                        idleTicks = 0
+                        await reload()
+                    }
+                }
             }
         }
     }
@@ -204,7 +211,7 @@ struct PanelChatView: View {
 
     @ViewBuilder
     private var transcriptBody: some View {
-        let shown = displayedEntries
+        let shown = displayedRows
         if loading && shown.isEmpty {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
@@ -226,8 +233,8 @@ struct PanelChatView: View {
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 8) {
-                        ForEach(Array(shown.enumerated()), id: \.offset) { idx, entry in
-                            entryView(entry, isLast: idx == shown.count - 1)
+                        ForEach(Array(shown.enumerated()), id: \.offset) { idx, row in
+                            rowView(row, isLast: idx == shown.count - 1)
                                 .id(idx)
                         }
                     }
@@ -246,40 +253,176 @@ struct PanelChatView: View {
     }
 
     @ViewBuilder
-    private func entryView(_ entry: HistoryEntry, isLast: Bool) -> some View {
-        switch entry.role {
-        case "user":
+    private func rowView(_ row: CompanionCore.TranscriptRow, isLast: Bool) -> some View {
+        switch row {
+        case .user(let text, let chips, let caption):
             HStack {
                 Spacer(minLength: 48)
-                Text(entry.text ?? "")
-                    .font(.system(size: 12.5))
-                    .foregroundColor(.primary)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.08)))
+                VStack(alignment: .trailing, spacing: 4) {
+                    if !chips.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 4) {
+                                ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in
+                                    transcriptChipView(chip)
+                                }
+                            }
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let caption, !caption.isEmpty {
+                        Text(caption)
+                            .font(.system(size: 10.5))
+                            .foregroundColor(.tertiary)
+                    }
+                    if !text.isEmpty {
+                        Text(text)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(.primary)
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.08)))
+                    }
+                }
             }
-        case "assistant":
+        case .assistant(let text):
             AnswerBody(
-                text: entry.text ?? "",
+                text: text,
                 finished: !(status == .running && isLast),
                 onOpen: openInTheuth
             )
             .frame(maxWidth: .infinity, alignment: .leading)
-        case "tool":
-            Text(Self.toolSummary(entry))
+        case .tool(_, let summary, let isError):
+            Text(summary)
                 .font(Type.mono)
-                .foregroundColor(.secondary)
+                .foregroundColor(isError == true ? .failed : .secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
-        case "error":
-            Text(entry.text ?? "Error")
+        case .card(let kind, let title, let subtitle, let body):
+            transcriptCardView(kind: kind, title: title, subtitle: subtitle, body: body)
+        case .info(let title, let detail):
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Rectangle().fill(Color.primary.opacity(0.1)).frame(height: 1)
+                    Text(title)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(.tertiary)
+                        .lineLimit(1)
+                    Rectangle().fill(Color.primary.opacity(0.1)).frame(height: 1)
+                }
+                if let detail, !detail.isEmpty {
+                    Text(detail)
+                        .font(.system(size: 11))
+                        .foregroundColor(.tertiary)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 2)
+        case .error(let text):
+            Text(text)
                 .font(Type.meta)
                 .foregroundColor(.failed)
                 .frame(maxWidth: .infinity, alignment: .leading)
-        default:
-            EmptyView()
+        }
+    }
+
+    private func transcriptChipView(_ chip: TranscriptChip) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: Self.chipSymbol(for: chip.kind))
+                .font(.system(size: 9.5))
+                .foregroundColor(.secondary)
+            Text(chip.label)
+                .font(Type.caps)
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+            if let detail = chip.detail, !detail.isEmpty {
+                Text("· \(detail)")
+                    .font(.system(size: 10))
+                    .foregroundColor(.tertiary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2.5)
+        .background(Capsule().fill(Color.primary.opacity(0.06)))
+        .overlay(Capsule().stroke(Color.primary.opacity(0.1), lineWidth: 0.75))
+    }
+
+    private func transcriptCardView(kind: TranscriptCardKind, title: String, subtitle: String?, body: String?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                Image(systemName: Self.cardSymbol(for: kind))
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.secondary)
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(.primary)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+            }
+            if let subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.tertiary)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+            }
+            if let body, !body.isEmpty {
+                Text(body)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.secondary)
+                    .lineLimit(4)
+                    .truncationMode(.tail)
+                    .textSelection(.enabled)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.045)))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color.primary.opacity(0.08), lineWidth: 1))
+    }
+
+    private static func chipSymbol(for kind: TranscriptChip.Kind) -> String {
+        switch kind {
+        case .skill: return "sparkles"
+        case .attachment: return "paperclip"
+        case .screen: return "macwindow"
+        case .image: return "photo"
+        case .document: return "doc.text"
+        case .channel: return "bubble.left"
+        }
+    }
+
+    private static func cardSymbol(for kind: TranscriptCardKind) -> String {
+        switch kind {
+        case .peer, .contactMessage: return "arrow.down.left.circle"
+        case .contactInbox: return "tray"
+        case .subagent: return "arrow.triangle.branch"
+        case .job, .jobIdle: return "terminal"
+        case .schedule: return "calendar"
+        case .reminder: return "bell"
+        case .desk: return "desktopcomputer"
+        case .wake: return "bolt"
+        case .advisory: return "exclamationmark.triangle"
+        case .engineNotice: return "info.circle"
+        case .resume, .engineRestart: return "arrow.clockwise"
+        case .childLost: return "exclamationmark.circle"
+        case .childState: return "hourglass"
+        case .autoresearch: return "flask"
+        case .cellResult: return "play.rectangle"
+        case .moved: return "arrow.left.arrow.right"
+        case .file: return "doc"
+        case .vision: return "eye"
+        case .parentView: return "text.alignleft"
+        case .meeting: return "person.2"
+        case .broadcast: return "megaphone"
+        case .appInput: return "app.badge"
+        case .boardAsk: return "quote.bubble"
+        case .sharedMessage: return "arrowshape.turn.up.right"
         }
     }
 
@@ -316,7 +459,7 @@ struct PanelChatView: View {
     }
 
     private func reload() async {
-        guard let loaded = await store.loadTranscript(sessionId) else { return }
+        guard let loaded = await store.loadTranscript(sessionId, limit: Self.fetchLimit) else { return }
         if entries != loaded.history || loadedRunning != loaded.running {
             entries = loaded.history
             loadedRunning = loaded.running
@@ -342,6 +485,7 @@ struct PanelChatView: View {
             sending = false
             switch res {
             case .success:
+                recentSendUntil = Date().addingTimeInterval(15)
                 await reload()
             case .failure(let err):
                 sendError = err.localizedDescription
@@ -353,29 +497,7 @@ struct PanelChatView: View {
     }
 
     static func toolSummary(_ entry: HistoryEntry) -> String {
-        let toolName = entry.name ?? "tool"
-        var detail = ""
-        if case .object(let dict) = entry.args {
-            let priorityKeys = ["command", "cmd", "path", "file_path", "query", "pattern", "url", "title", "name"]
-            for key in priorityKeys {
-                if let s = dict[key]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
-                    detail = s.replacingOccurrences(of: "\n", with: " ")
-                    break
-                }
-            }
-            if detail.isEmpty {
-                for (_, val) in dict.sorted(by: { $0.key < $1.key }) {
-                    if let s = val.string?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
-                        detail = s.replacingOccurrences(of: "\n", with: " ")
-                        break
-                    }
-                }
-            }
-        }
-        if detail.count > 64 {
-            detail = String(detail.prefix(63)) + "…"
-        }
-        return detail.isEmpty ? "▸ \(toolName)" : "▸ \(toolName)  \(detail)"
+        TranscriptFilter.toolSummary(name: entry.name, args: entry.args)
     }
 }
 

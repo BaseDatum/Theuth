@@ -157,10 +157,10 @@ final class Store: ObservableObject {
         }
     }
 
-    /// 189 D2: the desk's last `AskReply.catchUpLimit` rows; `nil` when the read failed (logged).
-    func loadTranscript(_ session: String) async -> Loaded? {
+    /// 189 D2: the session's last `limit` history rows (default `AskReply.catchUpLimit`); `nil` when the read failed (logged).
+    func loadTranscript(_ session: String, limit: UInt32 = AskReply.catchUpLimit) async -> Loaded? {
         guard let client else { return nil }
-        do { return try await client.loadSession(session: session, limit: AskReply.catchUpLimit) }
+        do { return try await client.loadSession(session: session, limit: limit) }
         catch { Log.write("load_session(\(session.prefix(8))) failed: \(error)"); return nil }
     }
 

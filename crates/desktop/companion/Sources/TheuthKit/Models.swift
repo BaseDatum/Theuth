@@ -497,16 +497,148 @@ public struct Loaded: Codable, Equatable, Sendable {
     public init(history: [HistoryEntry], running: Bool) { self.history = history; self.running = running }
 }
 
-/// One `HistoryEntry` row, tagged by `role` (`user`, `assistant`, `reasoning`, `tool`, …); only what the catch-up and chat view read.
+/// One binary occurrence on a history row (`ContextAttachment` in `crates/agent/src/context.rs`).
+public struct HistoryAttachment: Codable, Equatable, Sendable {
+    public var name: String?
+    public var mime: String?
+    public var path: String?
+    public var removed: Bool?
+    public init(name: String? = nil, mime: String? = nil, path: String? = nil, removed: Bool? = nil) {
+        self.name = name; self.mime = mime; self.path = path; self.removed = removed
+    }
+}
+
+/// Vision consultation metadata (`VisionNote` in `crates/agent/src/vision.rs`).
+public struct HistoryVision: Codable, Equatable, Sendable {
+    public var visionModel: String
+    public var observations: [JSONValue]?
+    public init(visionModel: String, observations: [JSONValue]? = nil) {
+        self.visionModel = visionModel; self.observations = observations
+    }
+}
+
+/// Context membership of a history row (`ContextEntry` in `crates/agent/src/context.rs`).
+public struct HistoryContext: Codable, Equatable, Sendable {
+    public var removed: Bool?
+    public var at: String?
+    public var attachments: [HistoryAttachment]?
+    public var vision: HistoryVision?
+    public init(removed: Bool? = nil, at: String? = nil, attachments: [HistoryAttachment]? = nil, vision: HistoryVision? = nil) {
+        self.removed = removed; self.at = at; self.attachments = attachments; self.vision = vision
+    }
+}
+
+/// Peer provenance (`PeerOrigin` in `crates/agent/src/communication.rs`).
+public struct HistoryPeer: Codable, Equatable, Sendable {
+    public var from: String
+    public var contactMode: String?
+    public init(from: String, contactMode: String? = nil) {
+        self.from = from; self.contactMode = contactMode
+    }
+}
+
+/// Messaging channel origin (`ChannelOrigin` in `crates/agent/src/communication.rs`).
+public struct HistoryChannel: Codable, Equatable, Sendable {
+    public var via: String
+    public var chat: String
+    public var title: String?
+    public var from: String?
+    public init(via: String, chat: String, title: String? = nil, from: String? = nil) {
+        self.via = via; self.chat = chat; self.title = title; self.from = from
+    }
+}
+
+/// One advisor note (`AdvisoryNote` in `crates/agent/src/lib.rs`).
+public struct HistoryAdvisoryNote: Codable, Equatable, Sendable {
+    public var severity: String
+    public var note: String
+    public init(severity: String, note: String) {
+        self.severity = severity; self.note = note
+    }
+}
+
+/// Typed advisor card (`Advisory` in `crates/agent/src/lib.rs`).
+public struct HistoryAdvisory: Codable, Equatable, Sendable {
+    public var notes: [HistoryAdvisoryNote]?
+    public var kind: String?
+    public var question: String?
+    public var atMs: Int64?
+    public init(notes: [HistoryAdvisoryNote]? = nil, kind: String? = nil, question: String? = nil, atMs: Int64? = nil) {
+        self.notes = notes; self.kind = kind; self.question = question; self.atMs = atMs
+    }
+}
+
+/// Typed session move record (`SessionMoved` in `crates/agent/src/lib.rs`).
+public struct HistoryMoved: Codable, Equatable, Sendable {
+    public var to: String?
+    public var from: String?
+    public var os: String?
+    public var osName: String?
+    public var arch: String?
+    public var host: String?
+    public var cwd: String?
+    public var cwdMissing: Bool?
+    public var cwdWas: String?
+    public var at: String?
+    public var reason: String?
+    public var jobsLeft: UInt32?
+    public var runtime: String?
+    public var approvals: String?
+    public var messaging: Bool?
+    public var pending: Bool?
+    public init(to: String? = nil, from: String? = nil, os: String? = nil, osName: String? = nil,
+                arch: String? = nil, host: String? = nil, cwd: String? = nil, cwdMissing: Bool? = nil,
+                cwdWas: String? = nil, at: String? = nil, reason: String? = nil, jobsLeft: UInt32? = nil,
+                runtime: String? = nil, approvals: String? = nil, messaging: Bool? = nil, pending: Bool? = nil) {
+        self.to = to; self.from = from; self.os = os; self.osName = osName
+        self.arch = arch; self.host = host; self.cwd = cwd; self.cwdMissing = cwdMissing
+        self.cwdWas = cwdWas; self.at = at; self.reason = reason; self.jobsLeft = jobsLeft
+        self.runtime = runtime; self.approvals = approvals; self.messaging = messaging; self.pending = pending
+    }
+}
+
+/// One `HistoryEntry` row, tagged by `role` (`user`, `assistant`, `reasoning`, `tool`, `compacted`, `error`, `interrupted`, `advisory`, `moved`).
 /// `turn`: a user row's own seq when it opens a turn (`nil` for a steer), an assistant row's opening user seq.
+/// All extended fields are optional so older engines decode cleanly.
 public struct HistoryEntry: Codable, Equatable, Sendable {
     public var role: String
     public var text: String?
     public var turn: Int64?
     public var name: String?
     public var args: JSONValue?
-    public init(role: String, text: String? = nil, turn: Int64? = nil, name: String? = nil, args: JSONValue? = nil) {
+    public var context: HistoryContext?
+    public var peer: HistoryPeer?
+    public var vision: HistoryVision?
+    public var channel: HistoryChannel?
+    /// Tool result tuple `(output, is_error)` decoded tolerantly as a heterogeneous JSON array.
+    public var result: [JSONValue]?
+    public var thinkingMs: UInt64?
+    public var epoch: UInt32?
+    public var style: String?
+    public var summary: String?
+    public var advisory: HistoryAdvisory?
+    public var moved: HistoryMoved?
+
+    public init(role: String, text: String? = nil, turn: Int64? = nil, name: String? = nil, args: JSONValue? = nil,
+                context: HistoryContext? = nil, peer: HistoryPeer? = nil, vision: HistoryVision? = nil,
+                channel: HistoryChannel? = nil, result: [JSONValue]? = nil, thinkingMs: UInt64? = nil,
+                epoch: UInt32? = nil, style: String? = nil, summary: String? = nil,
+                advisory: HistoryAdvisory? = nil, moved: HistoryMoved? = nil) {
         self.role = role; self.text = text; self.turn = turn; self.name = name; self.args = args
+        self.context = context; self.peer = peer; self.vision = vision; self.channel = channel
+        self.result = result; self.thinkingMs = thinkingMs; self.epoch = epoch; self.style = style
+        self.summary = summary; self.advisory = advisory; self.moved = moved
+    }
+
+    /// The tool result's output string (`result[0]`), when present.
+    public var resultOutput: String? {
+        result?.first?.string
+    }
+
+    /// The tool result's error flag (`result[1]`), when present.
+    public var resultIsError: Bool? {
+        guard let result, result.count >= 2, case .bool(let flag) = result[1] else { return nil }
+        return flag
     }
 }
 
