@@ -16,9 +16,9 @@ import { FenceFallback } from './surface/FenceContext'
 
 const LazyScene3DView = lazy(() => import('@/components/model3d/Scene3DView'))
 
-// 236-MIRROR(P3): zero-three runtime mirror of `theuth_3d::spec::validate` / `useScene.validateScene3d`
+// 236-SPEC-MIRROR: zero-three runtime mirror of `theuth_3d_spec::spec::validate` / `useScene.validateScene3d`
 // so `registry.tsx`, `Model3dFence.tsx`, and Decks can validate `.scene3d` specs without pulling
-// `three` or `d3-force-3d` into the main bundle.
+// `three` or `d3-force-3d` into the main bundle. Parity is asserted in `model3d/scene.test.ts`.
 export const MAX_SCENE3D_BYTES = 262_144
 const SCENE_VERSION = 1
 const MAX_LAYERS = 8

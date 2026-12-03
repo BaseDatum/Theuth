@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import * as THREE from 'three'
 import { describe, expect, test } from 'vitest'
+import { validateScene3dSpec } from '../chat/Model3dFence'
 import { disposeObject3D } from './dispose'
 import {
   RAMP_NAMES,
@@ -85,6 +86,19 @@ describe('Scene3D conformance fixtures and camera framing parity', () => {
     expect(res.ok).toBe(false)
     if (!res.ok) {
       expect(res.at).toBe('/layers/0/indices/2')
+    }
+  })
+
+  test('Model3dFence zero-three validator agrees with useScene.validateScene3d on all 9 fixtures', () => {
+    const allFixtures = [...VALID_FIXTURES, 'invalid'] as const
+    for (const name of allFixtures) {
+      const raw = loadJson<unknown>(`${name}.scene3d.json`)
+      const a = validateScene3d(raw)
+      const b = validateScene3dSpec(raw)
+      expect(b.ok, `parity mismatch on ${name}`).toBe(a.ok)
+      if (!a.ok && !b.ok) {
+        expect(b.at, `pointer mismatch on ${name}`).toBe(a.at)
+      }
     }
   })
 })
