@@ -21,30 +21,48 @@ const PREFETCH_MAX_TERMS: usize = 6;
 /// Maximum hits fetched for `prefetch`.
 const PREFETCH_MAX_HITS: usize = 6;
 
+/// Session scope for [`search`].
 #[derive(Clone, Debug)]
 pub enum Scope {
+    /// Restrict search to one session.
     Session(SessionId),
+    /// Restrict search to an explicit allowlist of sessions (isolated memory).
     Sessions(Vec<SessionId>),
+    /// Search across all indexed sessions.
     All,
 }
 
+/// Optional structured filters applied alongside a [`search`] query.
 #[derive(Clone, Debug, Default)]
 pub struct SearchFilter {
+    /// Match only events with this `kind` (`text | call | result | thinking | binary`).
     pub kind: Option<String>,
+    /// Match only events for this tool name.
     pub tool: Option<String>,
+    /// Inclusive lower bound on `events.at` (unix ms).
     pub since_ms: Option<i64>,
+    /// Inclusive upper bound on `events.at` (unix ms).
     pub until_ms: Option<i64>,
 }
 
+/// One ranked match returned by [`search`].
 #[derive(Clone, Debug, Serialize)]
 pub struct Hit {
+    /// Session UUID string.
     pub session: String,
+    /// `messages.seq` address for `log_read`.
     pub seq: i64,
+    /// Content part index within the message.
     pub part: i64,
+    /// RFC 3339 UTC timestamp when available.
     pub at: Option<String>,
+    /// Message role (`user | assistant | tool | system`).
     pub role: &'static str,
+    /// Extracted event kind.
     pub kind: String,
+    /// Associated tool name for calls and results.
     pub tool: Option<String>,
+    /// Highlighted snippet with `[` and `]` around matches.
     pub snippet: String,
 }
 
@@ -509,6 +527,7 @@ pub fn render_hits(hits: &[Hit], max_bytes: usize) -> String {
     out
 }
 
+/// Describe the queryable views, per-kind counts, seq/date ranges, and example queries.
 pub fn describe(conn: &Connection, session: SessionId) -> anyhow::Result<String> {
     let sess_uuid = session.to_string();
     let (sess_min, sess_max, sess_total): (Option<i64>, Option<i64>, i64) = conn.query_row(

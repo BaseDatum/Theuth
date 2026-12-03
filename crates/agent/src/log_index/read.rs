@@ -9,9 +9,13 @@ use genai::chat::{Binary, BinarySource, ChatMessage, ChatRole, ContentPart};
 use runtime::SessionId;
 use rusqlite::{Connection, ToSql, types::Value};
 
+/// Result of reading a verbatim `messages` range from `sessions.sqlite`.
 pub struct ReadOut {
+    /// Rendered transcript text for the included rows.
     pub text: String,
+    /// Next unread `seq` when output hit the byte cap; `None` at end of range.
     pub next_seq: Option<i64>,
+    /// Decoded binaries `(name, mime, bytes)` from the included rows.
     pub binaries: Vec<(String /*name*/, String /*mime*/, Vec<u8>)>,
 }
 

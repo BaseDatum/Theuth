@@ -10,9 +10,13 @@ use tools::{Risk, ToolOutput, ToolSpec};
 
 use crate::log_index::{LogIndex, guard, read, search};
 
+/// Tool name for `log_describe`.
 pub const LOG_DESCRIBE: &str = "log_describe";
+/// Tool name for `log_search`.
 pub const LOG_SEARCH: &str = "log_search";
+/// Tool name for `log_read`.
 pub const LOG_READ: &str = "log_read";
+/// Tool name for `log_query`.
 pub const LOG_QUERY: &str = "log_query";
 
 const SEARCH_DEFAULT_LIMIT: usize = 10;

@@ -152,14 +152,25 @@ fn authorize(ctx: AuthContext<'_>, isolated: bool) -> Authorization {
                 Authorization::Deny
             }
         }
+        // FTS5 internally runs `PRAGMA main.data_version` on first read to detect
+        // concurrent changes; allow only that read-only pragma when FTS is enabled.
+        AuthAction::Pragma {
+            pragma_name,
+            pragma_value: None,
+        } if !isolated && pragma_name.eq_ignore_ascii_case("data_version") => Authorization::Allow,
         AuthAction::Read { table_name, .. } => {
+            // CTEs and subqueries have no schema (`database_name == None`); real
+            // tables and views always carry a schema name (`"main"`, `"temp"`, ...).
+            if ctx.database_name.is_none() {
+                return Authorization::Allow;
+            }
             if ctx.database_name == Some("temp") && matches!(table_name, "events" | "sessions") {
                 return Authorization::Allow;
             }
             if matches!(table_name, "json_each" | "json_tree") {
                 return Authorization::Allow;
             }
-            if matches!(ctx.database_name, Some("main") | None) {
+            if ctx.database_name == Some("main") {
                 if matches!(table_name, "events" | "sessions") {
                     if isolated {
                         // In isolated-memory desks, base tables may only be read

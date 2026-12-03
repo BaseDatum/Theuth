@@ -17,25 +17,42 @@ const TOP_ERROR_TOOLS: usize = 5;
 const USER_SNIPPET_CHARS: usize = 80;
 const COARSEN_MAX_USERS: usize = 4;
 
+/// Deterministic summary marker for a trimmed turn range (232 §4.2).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Marker {
+    /// First `messages.seq` covered by this marker.
     pub from_seq: i64,
+    /// Last `messages.seq` covered by this marker.
     pub to_seq: i64,
+    /// Earliest timestamp in RFC 3339 UTC, if known.
     pub from_at: Option<String>,
+    /// Latest timestamp in RFC 3339 UTC, if known.
     pub to_at: Option<String>,
+    /// Number of turns covered by this marker.
     pub turns: u32,
+    /// Top tool-call histogram `(tool_name, count)`.
     pub tools: Vec<(String, u32)>,
+    /// Top files touched across tool calls in this range.
     pub files: Vec<String>,
+    /// Count of tool errors in this range.
     pub errors: u32,
+    /// Failing tool names in this range.
     pub error_tools: Vec<String>,
+    /// Truncated first-line user prompts (≤ 80 chars each, harness blocks excluded).
     pub users: Vec<String>,
 }
 
+/// Borrowed turn slice handed to [`build`] at a trim boundary.
 pub struct MarkerTurn<'a> {
+    /// First `messages.seq` in this turn.
     pub from_seq: i64,
+    /// Last `messages.seq` in this turn.
     pub to_seq: i64,
+    /// Earliest timestamp in this turn.
     pub from_at: Option<DateTime<Utc>>,
+    /// Latest timestamp in this turn.
     pub to_at: Option<DateTime<Utc>>,
+    /// Verbatim messages belonging to this turn.
     pub messages: &'a [ChatMessage],
 }
 
