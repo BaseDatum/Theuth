@@ -494,6 +494,7 @@ export function DraftMemoryBody({ className }: { className?: string }) {
   return (
     <div className={cn('flex flex-col items-start gap-4 px-4', className)}>
       <ModePicker
+        variant="segmented"
         value={mode}
         onChange={(memory) => useDrafts.getState().setCreate({ memory })}
         disabledModes={{

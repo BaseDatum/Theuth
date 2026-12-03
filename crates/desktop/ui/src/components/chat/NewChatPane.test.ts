@@ -14,8 +14,9 @@ import type { EngineStats } from "@/rpc/bindings/method.nodes.output"
 import type { Peer } from "@/rpc/bindings/method.nodes.output"
 import type { PeerSync } from '@/rpc/bindings/method.sessionsync.receiver'
 import { peerSyncById } from '@/lib/peer-sync'
+import { keys as taskKeys } from '@/components/tasks/queries'
 import { PLAIN_DRAFT, createOptions } from './Composer'
-import { CreateOptions, HarnessBar, MeshBar, harnessRows, machineRows, meshChoiceRequired, pairedMeshesOf, pickHarness, pickMachine, syncingTargetNote, vanishedTarget } from './NewChatPane'
+import { CreateOptions, HarnessBar, MachineBar, MeshBar, harnessRows, machineRows, meshChoiceRequired, pairedMeshesOf, pickHarness, pickMachine, syncingTargetNote, vanishedTarget } from './NewChatPane'
 import { type Engine, LOCAL, useEngines } from '@/link/engines'
 
 vi.mock('@/lib/rpc', async (original) => ({
@@ -48,13 +49,21 @@ const render = (props: Partial<Parameters<typeof CreateOptions>[0]>) =>
     }),
   )
 
-test('the 3-way ModePicker sits in the options row after Private and before Project; Epochs shows no notice', () => {
+test('the flat 3-way ModePicker sits in the options row after Private and before the icon-only Project picker; Epochs shows no notice', () => {
   const html = render({})
-  expect(html).toMatch(/aria-label="Private session".*aria-label="Context mode".*>Epochs<\/button>.*>Fractal<\/button>.*>Log<\/button>.*>Project</s)
+  expect(html).toMatch(
+    /aria-label="Private session".*data-variant="flat"[^>]*aria-label="Context mode".*>Epochs<\/button>.*>Fractal<\/button>.*>Log<\/button>.*data-variant="ghost"[^>]*aria-label="Project: None"[^>]*>.*lucide-pyramid.*lucide-chevron-down/s,
+  )
   expect(html).toMatch(/data-state="on"[^>]*aria-checked="true"[^>]*>Epochs<\/button>/)
+  expect(html).not.toMatch(/>Project</)
+  expect(html).not.toMatch(/>None</)
   expect(html).not.toContain('∞')
   expect(html).not.toContain('Every turn starts from a compressed view')
   expect(html).not.toContain('Log mode')
+
+  const picked = render({ project: 'theuth' })
+  expect(picked).toContain('aria-label="Project: theuth"')
+  expect(picked).not.toMatch(/>theuth</)
 })
 
 test('the Private switch is icon-only: the incognito hat-and-glasses glyph, no visible word', () => {
@@ -356,15 +365,15 @@ test('CreateOptions hides Private and Context mode picker and notices when a har
   expect(html).not.toContain('aria-label="Context mode"')
   expect(html).not.toContain('Every turn starts from a compressed view')
   expect(html).not.toContain('Not stored on this machine')
-  expect(html).toContain('Project')
+  expect(html).toContain('aria-label="Project: None"')
 })
 
-test('HarnessBar renders the selected harness when entries exist and hides when none are configured', () => {
+test('HarnessBar renders a borderless Plug + selected glyph icon button in new-chat and keeps the compact pill when compact', () => {
   const renderBar = (props: Parameters<typeof HarnessBar>[0]) =>
     renderToStaticMarkup(
       createElement(QueryClientProvider, {
         client: new QueryClient(),
-        children: createElement(HarnessBar, props) as ReactNode,
+        children: createElement(TooltipProvider, null, createElement(HarnessBar, props) as ReactNode),
       }),
     )
   expect(renderBar({ harness: null, entries: [] })).toBe('')
@@ -372,17 +381,55 @@ test('HarnessBar renders the selected harness when entries exist and hides when 
     { name: 'omp', description: 'Oh My Pi', command: 'omp', args: [], auth_methods: [], reports: REPORTS, status: 'ok' },
   ]
   const theuthHtml = renderBar({ harness: null, entries })
+  expect(theuthHtml).toContain('data-variant="ghost"')
   expect(theuthHtml).toContain('aria-label="Harness: theuth"')
+  expect(theuthHtml).toContain('lucide-plug')
   expect(theuthHtml).toContain('theta-glyph-rest')
+  expect(theuthHtml).toContain('lucide-chevron-down')
   expect(theuthHtml).not.toContain('theta-glyph-eclipse')
   expect(theuthHtml).not.toContain('lucide-bot')
+  expect(theuthHtml).not.toMatch(/>Harness</)
+  expect(theuthHtml).not.toMatch(/>theuth</)
+
   const compactTheuth = renderBar({ harness: null, entries, compact: true })
   expect(compactTheuth).toContain('aria-label="Harness: theuth"')
   expect(compactTheuth).toContain('theta-glyph-rest')
+  expect(compactTheuth).toContain('>theuth<')
   expect(compactTheuth).not.toContain('lucide-bot')
+
   const ompHtml = renderBar({ harness: 'omp', entries })
   expect(ompHtml).toContain('aria-label="Harness: omp"')
+  expect(ompHtml).toContain('lucide-plug')
   expect(ompHtml).not.toContain('theta-glyph')
+  expect(ompHtml).not.toMatch(/>omp</)
+})
+
+test('MachineBar renders borderless icon-only Node (Box + chevron) and Folder (Folder + chevron) buttons', () => {
+  const renderMachine = (props: Parameters<typeof MachineBar>[0]) => {
+    const qc = new QueryClient()
+    qc.setQueryData(taskKeys.mesh, MESH)
+    return renderToStaticMarkup(
+      createElement(QueryClientProvider, {
+        client: qc,
+        children: createElement(TooltipProvider, null, createElement(MachineBar, props) as ReactNode),
+      }),
+    )
+  }
+  const html = renderMachine({ priv: false, engine: null, cwd: null })
+  expect(html).toMatch(/data-variant="ghost"[^>]*aria-label="Node: Sky&#x27;s MacBook"[^>]*>.*lucide-box.*lucide-chevron-down/s)
+  expect(html).toMatch(/data-variant="ghost"[^>]*aria-label="Folder: default folder"[^>]*>.*lucide-folder.*lucide-chevron-down/s)
+  expect(html).not.toMatch(/>Node</)
+  expect(html).not.toMatch(/>Sky&#x27;s MacBook</)
+  expect(html).not.toMatch(/>default folder</)
+
+  const picked = renderMachine({ priv: false, engine: 'xeus', cwd: '/Users/sky/x' })
+  expect(picked).toContain('aria-label="Node: xeus"')
+  expect(picked).toContain('aria-label="Folder: ~/x"')
+  expect(picked).not.toMatch(/>xeus</)
+  expect(picked).not.toMatch(/>~\/x</)
+
+  const privHtml = renderMachine({ priv: true, engine: 'xeus', cwd: null })
+  expect(privHtml).toMatch(/disabled=""[^>]*aria-label="Node: xeus"/)
 })
 
 test('235 §D: CreateOptions shows Log mode notice when log is selected, disables Log and falls back to Epochs when private', () => {

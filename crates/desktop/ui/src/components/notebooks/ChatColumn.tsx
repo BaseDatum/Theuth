@@ -130,6 +130,7 @@ export function ChatColumn({ notebook, title, notes, composerOnly = false }: { n
         ) : (
           canEndless && (
             <ModePicker
+              variant="segmented"
               value={mode}
               onChange={(m) => setMode(notebook, m)}
               disabledModes={{

@@ -183,6 +183,7 @@ export function StartForm() {
           description={MEETING_MODE_DESC[memory]}
         >
           <ModePicker
+            variant="segmented"
             aria-label="Context mode"
             value={memory}
             onChange={setPickedMemory}
