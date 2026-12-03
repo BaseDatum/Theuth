@@ -66,6 +66,20 @@ export function CameraRig({
       camera.near = framed.near
       camera.far = framed.far
       camera.updateProjectionMatrix()
+    } else if (camera instanceof THREE.OrthographicCamera) {
+      const halfH = Math.max(
+        spec.distance * Math.tan(((DEFAULT_FOV * Math.PI) / 180) * 0.5),
+        1e-6,
+      )
+      const halfW = halfH * Math.max(aspect, 0.05)
+      camera.left = -halfW
+      camera.right = halfW
+      camera.top = halfH
+      camera.bottom = -halfH
+      camera.near = -Math.max(framed.far, spec.distance * 4)
+      camera.far = Math.max(framed.far, spec.distance * 4)
+      camera.zoom = 1
+      camera.updateProjectionMatrix()
     }
     camera.lookAt(spec.target[0], spec.target[1], spec.target[2])
 
@@ -194,8 +208,12 @@ export function StageCanvas({
     }
   }, [])
 
+  const isOrtho = cameraSpec?.mode === 'ortho'
+
   return (
     <Canvas
+      key={isOrtho ? 'ortho' : 'persp'}
+      orthographic={isOrtho}
       dpr={[1, 2]}
       gl={{
         antialias: true,
@@ -203,7 +221,11 @@ export function StageCanvas({
         powerPreference: 'default',
         preserveDrawingBuffer: false,
       }}
-      camera={{ fov: cameraSpec?.fov ?? DEFAULT_FOV, near: 0.01, far: 1000 }}
+      camera={
+        isOrtho
+          ? { near: -1000, far: 1000, zoom: 1 }
+          : { fov: cameraSpec?.fov ?? DEFAULT_FOV, near: 0.01, far: 1000 }
+      }
       onCreated={({ gl }) => {
         cleanupListenersRef.current?.()
         glRef.current = gl
