@@ -8,6 +8,7 @@ use std::fmt;
 use std::fmt::Write as _;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -32,6 +33,9 @@ const IMAGE_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Minimum interval between best-effort cache prune passes per process.
 const IMAGE_CACHE_PRUNE_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+/// Monotonic counter for unique temp filenames during atomic image cache writes.
+static TMP_IMAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Tracks the last prune time per `<cache>/doc-images` root in this process.
 static LAST_IMAGE_CACHE_PRUNE: LazyLock<Mutex<HashMap<PathBuf, Instant>>> =
@@ -486,12 +490,75 @@ fn sanitize_filename(raw: &str) -> String {
             }
         })
         .collect();
-    let trimmed = cleaned.trim_matches('.');
-    if trimmed.is_empty() {
+    let truncated: String = cleaned.trim_matches('.').chars().take(120).collect();
+    let final_name = truncated.trim_matches('.');
+    if final_name.is_empty() {
         String::new()
     } else {
-        trimmed.chars().take(120).collect()
+        final_name.to_owned()
     }
+}
+
+fn unique_image_filename(
+    raw_name: &str,
+    mime: &str,
+    idx: usize,
+    used: &mut HashSet<String>,
+) -> String {
+    let mut base = sanitize_filename(raw_name);
+    if base.is_empty() {
+        base = format!("image-{}.{}", idx + 1, mime_extension(mime));
+    } else if !base.contains('.') {
+        base = format!("{base}.{}", mime_extension(mime));
+    }
+    if used.insert(base.to_ascii_lowercase()) {
+        return base;
+    }
+    let first = format!("{idx}-{base}");
+    if used.insert(first.to_ascii_lowercase()) {
+        return first;
+    }
+    let mut suffix = 1usize;
+    loop {
+        let candidate = format!("{idx}-{suffix}-{base}");
+        if used.insert(candidate.to_ascii_lowercase()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+async fn write_file_atomic(dir: &Path, dest: &Path, bytes: &[u8]) -> Result<(), DocError> {
+    let seq = TMP_IMAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let tmp_path = dir.join(format!(".tmp-{pid}-{seq}"));
+    if let Err(e) = tokio::fs::write(&tmp_path, bytes).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(DocError::Failed(format!(
+            "failed to save extracted image: {e}"
+        )));
+    }
+    if let Err(e) = tokio::fs::rename(&tmp_path, dest).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(DocError::Failed(format!(
+            "failed to finalize extracted image: {e}"
+        )));
+    }
+    Ok(())
+}
+
+async fn save_extracted_images(dir: &Path, images: &[Image]) -> Result<Vec<String>, DocError> {
+    let mut used_names: HashSet<String> = HashSet::new();
+    let mut paths: Vec<String> = Vec::with_capacity(images.len());
+
+    for (idx, img) in images.iter().enumerate() {
+        let fname = unique_image_filename(&img.name, &img.mime, idx, &mut used_names);
+        let path = dir.join(&fname);
+        write_file_atomic(dir, &path, &img.bytes).await?;
+        paths.push(path.to_string_lossy().into_owned());
+    }
+
+    Ok(paths)
 }
 
 /// Convert `bytes`, save any extracted images under
@@ -543,26 +610,7 @@ pub async fn to_markdown_with_images(
 
     maybe_prune_image_cache(&doc_images_root, &sha16);
 
-    let mut used_names: HashSet<String> = HashSet::new();
-    let mut paths: Vec<String> = Vec::with_capacity(converted.images.len());
-
-    for (idx, img) in converted.images.iter().enumerate() {
-        let mut fname = sanitize_filename(&img.name);
-        if fname.is_empty() {
-            fname = format!("image-{}.{}", idx + 1, mime_extension(&img.mime));
-        } else if !fname.contains('.') {
-            fname = format!("{fname}.{}", mime_extension(&img.mime));
-        }
-        if !used_names.insert(fname.to_ascii_lowercase()) {
-            fname = format!("{idx}-{fname}");
-            used_names.insert(fname.to_ascii_lowercase());
-        }
-        let path = dir.join(&fname);
-        tokio::fs::write(&path, &img.bytes)
-            .await
-            .map_err(|e| DocError::Failed(format!("failed to save extracted image: {e}")))?;
-        paths.push(path.to_string_lossy().into_owned());
-    }
+    let paths = save_extracted_images(&dir, &converted.images).await?;
 
     Ok(rewrite_image_placeholders(&converted.markdown, &paths))
 }
@@ -823,5 +871,79 @@ mod tests {
             !tmp.path().join("doc-images").exists(),
             "cache dir must not be created for rejected oversized input"
         );
+    }
+
+    #[tokio::test]
+    async fn save_extracted_images_dedups_sanitizes_and_writes_atomically() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("doc-images").join("deadbeef00000001");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let images = vec![
+            Image {
+                name: "../x.png".to_owned(),
+                mime: "image/png".to_owned(),
+                bytes: b"img0".to_vec(),
+            },
+            Image {
+                name: "a/b.png".to_owned(),
+                mime: "image/png".to_owned(),
+                bytes: b"img1".to_vec(),
+            },
+            Image {
+                name: String::new(),
+                mime: "image/png".to_owned(),
+                bytes: b"img2".to_vec(),
+            },
+            // Intentional collision with `{idx}-{name}` scheme:
+            // idx 3 = "5-dup.png", idx 4 = "dup.png", idx 5 = "dup.png" (would collide with "5-dup.png"!)
+            Image {
+                name: "5-dup.png".to_owned(),
+                mime: "image/png".to_owned(),
+                bytes: b"img3".to_vec(),
+            },
+            Image {
+                name: "dup.png".to_owned(),
+                mime: "image/png".to_owned(),
+                bytes: b"img4".to_vec(),
+            },
+            Image {
+                name: "dup.png".to_owned(),
+                mime: "image/png".to_owned(),
+                bytes: b"img5".to_vec(),
+            },
+            Image {
+                name: "..".to_owned(),
+                mime: "image/jpeg".to_owned(),
+                bytes: b"img6".to_vec(),
+            },
+        ];
+
+        let paths = save_extracted_images(&dir, &images).await.unwrap();
+        assert_eq!(paths.len(), images.len());
+
+        // Every saved file must live directly inside `dir`, have a unique path, and keep its exact bytes.
+        let mut unique_paths = HashSet::new();
+        for (p, img) in paths.iter().zip(images.iter()) {
+            let path = Path::new(p);
+            assert_eq!(path.parent(), Some(dir.as_path()), "path escaped dir: {p}");
+            assert!(
+                unique_paths.insert(p.to_ascii_lowercase()),
+                "duplicate output path: {p}"
+            );
+            assert_eq!(std::fs::read(path).unwrap(), img.bytes);
+        }
+
+        // No stray `.tmp-*` files left behind, and nothing written into parent `doc-images/`.
+        assert!(!tmp.path().join("doc-images").join("x.png").exists());
+        let dir_entries: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            dir_entries.iter().all(|n| !n.starts_with(".tmp-")),
+            "stray temp files: {dir_entries:?}"
+        );
+        assert_eq!(dir_entries.len(), images.len());
     }
 }
