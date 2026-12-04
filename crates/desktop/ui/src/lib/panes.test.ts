@@ -11,6 +11,7 @@ import {
   placeOrQueuePayload,
   placePayload,
   prepareStored,
+  resetPanes,
   shown,
   STORAGE_KEY,
   tileLeaf,
@@ -120,14 +121,31 @@ test('a draft carries the project preset of "New chat in <project>"', () => {
   expect(draftProject(newDraft(null))).toBeUndefined()
 })
 
-test('a phone shows one leaf: the focused chat pane (a draft included), else the first chat, else the route chat', () => {
+test('a phone shows the route chat whenever routed to one, regardless of stale/persisted leaves; without a route session it falls back to focused or first chat', () => {
   expect(shown([], null, 'a')).toBe('a')
   expect(shown([], 'stale', 'a')).toBe('a')
   const d = newDraft()
-  expect(shown(['b', 'c', tileLeaf('x')], 'c', 'a')).toBe('c')
-  expect(shown(['b', d], d, 'a')).toBe(d)
-  expect(shown(['b', 'c'], 'gone', 'a')).toBe('b')
+  // Routed to 'a' (/c/a): always shows 'a' even when persisted leaves hold other panes/tabs or a draft is focused.
+  expect(shown(['b', 'c', tileLeaf('x')], 'c', 'a')).toBe('a')
+  expect(shown(['b', d], d, 'a')).toBe('a')
+  expect(shown(['b', 'c'], 'a', 'a')).toBe('a')
+  expect(shown(['b', 'c'], 'gone', 'a')).toBe('a')
   expect(shown([tileLeaf('x')], tileLeaf('x'), 'a')).toBe('a')
+  // Without a route session (/workspace): falls back to focused chat in leaves, else first chat leaf, else ''.
+  expect(shown(['b', 'c', tileLeaf('x')], 'c', '')).toBe('c')
+  expect(shown(['b', d], d, '')).toBe(d)
+  expect(shown(['b', 'c'], 'gone', '')).toBe('b')
+  expect(shown([tileLeaf('x')], tileLeaf('x'), '')).toBe('')
+})
+
+test('when no workspace is mounted (phone), fresh() returns null even with a stale draft leaf and resetPanes() clears mirrored leaves', () => {
+  const d = newDraft()
+  usePanes.setState({ ws: null, leaves: ['a', d], focused: d, selected: d })
+  expect(usePanes.getState().fresh()).toBeNull()
+  resetPanes()
+  expect(usePanes.getState().leaves).toEqual([])
+  expect(usePanes.getState().focused).toBeNull()
+  expect(usePanes.getState().selected).toBeNull()
 })
 
 test('focused never holds a tile or web id: picking one only selects it; the URL stays on the chat', () => {

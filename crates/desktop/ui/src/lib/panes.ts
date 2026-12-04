@@ -68,11 +68,12 @@ export const isFrame = (leaf: string | null | undefined): leaf is string => isWe
 /** `leaves` without web frames and tiles: the chat panes (drafts included), for whatever expects a session id. */
 export const chatLeaves = (leaves: readonly string[]): string[] => leaves.filter((l) => !isFrame(l))
 
-/** The one leaf a phone shows (it does not tile, 25 §12.3): the focused pane while it is a chat of the layout, else its
- * first chat leaf, else the route's `session`. */
+/** The one leaf a phone shows (it does not tile, 25 §12.3): the route's `session` whenever there is one, else the
+ * focused chat of the layout, else its first chat leaf. */
 export const shown = (leaves: readonly string[], focused: string | null, session: string): string => {
+  if (session) return session
   const all = chatLeaves(leaves)
-  return focused !== null && all.includes(focused) ? focused : (all[0] ?? session)
+  return focused !== null && all.includes(focused) ? focused : (all[0] ?? '')
 }
 
 /** Trellis view types: one per leaf kind; a tile's is `tile:<kind>`. */
@@ -789,10 +790,11 @@ export const usePanes = create<PanesStore>()((set, get) => ({
   },
   fresh(project) {
     const { ws, leaves, focused } = get()
+    if (!ws) return null
     const all = chatLeaves(leaves)
     const target = focused && all.includes(focused) ? focused : all[0]
     if (target && isDraft(target)) return target
-    if (!ws || all.length < 2 || !target) return null
+    if (all.length < 2 || !target) return null
     const draft = newDraft(project)
     op(() => replace(ws, target, draft, chatSpec(draft)))
     set({ focused: draft })
@@ -1311,7 +1313,14 @@ export function resetPanes(): void {
   pendingDrop = null
   used.clear()
   unrecorded.clear()
-  usePanes.setState({ focused: null, selected: null, closed: [], drag: null })
+  const { ws } = usePanes.getState()
+  usePanes.setState({
+    focused: null,
+    selected: null,
+    closed: [],
+    drag: null,
+    ...(ws === null ? { leaves: [], views: {}, first: null } : {}),
+  })
 }
 
 /** `fn` applied to the persisted document; a garbled one is removed. */

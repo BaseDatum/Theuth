@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { TileFrame } from '@/components/tiles/TileFrame'
 import { SidebarProvider } from '@/components/ui/sidebar'
-import { hydrateWorkspaces, isDraft, placePayload, STORAGE_KEY, tileLeaf, usePanes, WORKSPACES_STORAGE_KEY } from '@/lib/panes'
+import { hydrateWorkspaces, isDraft, newDraft, placePayload, STORAGE_KEY, tileLeaf, usePanes, useRoutedPane, WORKSPACES_STORAGE_KEY } from '@/lib/panes'
 import { untile } from '@/lib/panes.testing'
 import { closeTile, openTile, tileId } from '@/lib/tiles'
 import { Panes } from './Panes'
@@ -207,4 +207,78 @@ test('EmptyWorkspace "+ New chat" places a draft pane when a Trellis workspace i
   expect(isDraft(usePanes.getState().leaves[0])).toBe(true)
   expect(navigate).not.toHaveBeenCalled()
   await act(async () => root.unmount())
+})
+
+function stubPhoneMatchMedia() {
+  const prev = window.matchMedia
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes('max-width: 767px') || query.includes('pointer: coarse'),
+    media: query,
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia
+  return () => {
+    window.matchMedia = prev
+  }
+}
+
+test('on phone (isMobile): switching chats always renders the routed chat full screen even when persisted/mirrored layout holds other panes or tabs', async () => {
+  // Seed a persisted multi-pane/tabbed desktop/landscape layout: ['a', 'b'] with 'a' focused,
+  // then unmount (crossing into phone portrait leaves ws === null while leaves keeps ['a', 'b']).
+  const desktop = await mount('a')
+  await act(async () => usePanes.getState().place('a', 'b', 'tab'))
+  await act(async () => usePanes.getState().focus('a'))
+  expect(usePanes.getState().leaves).toEqual(['a', 'b'])
+  await act(async () => desktop.root.unmount())
+  expect(usePanes.getState().ws).toBeNull()
+  expect(usePanes.getState().leaves).toEqual(['a', 'b'])
+
+  const restoreMedia = stubPhoneMatchMedia()
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const qc = new QueryClient()
+  function RoutedPhonePanes({ session }: { session: string }) {
+    useRoutedPane(session)
+    return h(Panes, { session, kinds: ['jobs', 'prompt', 'view'], render: (id: string) => h(Probe, { id }) })
+  }
+  const renderPhone = (session: string) =>
+    act(async () =>
+      root.render(
+        h(QueryClientProvider, { client: qc }, h(SidebarProvider, null, h(RoutedPhonePanes, { session }))),
+      ),
+    )
+
+  try {
+    await renderPhone('a')
+    expect(host.querySelector('[data-pane="a"]')).not.toBeNull()
+
+    // Tap chat 'b' (already in a non-visible tab of the persisted layout) -> visible pane shows 'b'.
+    await renderPhone('b')
+    expect(host.querySelector('[data-pane="b"]')).not.toBeNull()
+    expect(host.querySelector('[data-pane="a"]')).toBeNull()
+
+    // Tap chat 'c' (not in the persisted layout's leaves at all) -> visible pane must switch to 'c',
+    // NOT stay stuck on or snap back to 'a' (all[0]).
+    await renderPhone('c')
+    expect(host.querySelector('[data-pane="c"]')).not.toBeNull()
+    expect(host.querySelector('[data-pane="a"]')).toBeNull()
+    expect(host.querySelector('[data-pane="b"]')).toBeNull()
+
+    // Even if a draft or other pane was focused while the route stayed on 'a', phone renders 'a'.
+    const draft = newDraft()
+    await act(async () => {
+      usePanes.setState({ leaves: ['a', draft], focused: draft, selected: draft })
+    })
+    await renderPhone('a')
+    expect(host.querySelector('[data-pane="a"]')).not.toBeNull()
+    expect(host.querySelector(`[data-pane="${draft}"]`)).toBeNull()
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    restoreMedia()
+  }
 })
