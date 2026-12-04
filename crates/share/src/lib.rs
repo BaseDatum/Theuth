@@ -18,6 +18,7 @@ pub mod family;
 pub mod gate;
 pub mod holder;
 pub mod keys;
+pub mod mcp;
 pub mod model;
 pub mod names;
 pub mod page;

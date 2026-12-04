@@ -331,6 +331,8 @@ pub struct Engine {
     admit: tokio::sync::Mutex<()>,
     /// Serializes `receiver::ensure` on this engine so concurrent calls stay idempotent.
     pub(crate) receiver_lock: tokio::sync::Mutex<()>,
+    /// Serializes `mcp::enable` / `mcp::disable` so at most one MCP share exists per engine.
+    pub(crate) mcp_lock: tokio::sync::Mutex<()>,
     /// `<name>.D` → the welcome's `(not_after, spki)` of the installed chain (B2).
     installed: Mutex<HashMap<String, NameInfo>>,
     /// Generated passwords of this run, for the owner's `share_password` (M9); never logged.
@@ -402,6 +404,7 @@ impl Engine {
             reserved: AtomicU32::new(0),
             admit: tokio::sync::Mutex::new(()),
             receiver_lock: tokio::sync::Mutex::new(()),
+            mcp_lock: tokio::sync::Mutex::new(()),
             installed: Mutex::new(HashMap::new()),
             passwords: Mutex::new(HashMap::new()),
             unmounted: Mutex::new(std::collections::BTreeSet::new()),
@@ -777,9 +780,10 @@ impl Engine {
         };
         let receiver_disabled = self.store.receiver_disabled().await.unwrap_or(false);
         for s in mine {
-            let resumes = (s.source == Source::Receiver && !receiver_disabled)
-                || (matches!(s.created_by, CreatedBy::Settings(_))
-                    && reserved.contains(&name_host_of(&s.host, &s.domain)));
+            let resumes = s.source != Source::Mcp
+                && ((s.source == Source::Receiver && !receiver_disabled)
+                    || (matches!(s.created_by, CreatedBy::Settings(_))
+                        && reserved.contains(&name_host_of(&s.host, &s.domain))));
             if !resumes {
                 tracing::info!("share: {} stopped with the engine's last run (§7.4)", s.id);
                 let _ = self.stop(&s.id, StoppedBy::User).await;
@@ -898,9 +902,18 @@ impl Engine {
             "receiver shares cannot be published with share_publish"
         );
         anyhow::ensure!(
+            plan.source != Source::Mcp,
+            "MCP shares cannot be published with share_publish"
+        );
+        anyhow::ensure!(
             plan.label.as_deref() != Some(crate::receiver::RECEIVER_LABEL),
             "label \"{}\" is reserved for webhook event endpoints",
             crate::receiver::RECEIVER_LABEL
+        );
+        anyhow::ensure!(
+            plan.label.as_deref() != Some(crate::mcp::MCP_LABEL),
+            "label \"{}\" is reserved for the public MCP server",
+            crate::mcp::MCP_LABEL
         );
         self.publish_with(plan, origin, consent, None).await
     }
@@ -920,9 +933,18 @@ impl Engine {
             "receiver shares cannot be published with share_publish"
         );
         anyhow::ensure!(
+            plan.source != Source::Mcp,
+            "MCP shares cannot be published with share_publish"
+        );
+        anyhow::ensure!(
             plan.label.as_deref() != Some(crate::receiver::RECEIVER_LABEL),
             "label \"{}\" is reserved for webhook event endpoints",
             crate::receiver::RECEIVER_LABEL
+        );
+        anyhow::ensure!(
+            plan.label.as_deref() != Some(crate::mcp::MCP_LABEL),
+            "label \"{}\" is reserved for the public MCP server",
+            crate::mcp::MCP_LABEL
         );
         let candidate = if preview.drawn {
             Some(preview.name)
@@ -952,6 +974,34 @@ impl Engine {
             created_by: CreatedBy::Settings(via),
             require_held_name: true,
             bypass_max_live: true,
+        };
+        let res = self.publish_spec(spec, consent, None).await;
+        if res.is_err() {
+            self.refresh_need().await;
+        }
+        res
+    }
+
+    /// Publish an edge MCP server share (design 237). Only callable from
+    /// [`crate::mcp::enable`] under an [`crate::receiver::OwnerPress`].
+    pub(crate) async fn publish_mcp(
+        &self,
+        expiry: crate::config::Expiry,
+        name: Option<String>,
+        via: String,
+        consent: Consent,
+    ) -> anyhow::Result<Published> {
+        let spec = PublishSpec {
+            source: Source::Mcp,
+            label: Some(crate::mcp::MCP_LABEL.into()),
+            name,
+            path: "/".into(),
+            expiry_ms: Some(expiry.duration().as_millis() as u64),
+            access: Access::Public,
+            interstitial: false,
+            created_by: CreatedBy::Settings(via),
+            require_held_name: false,
+            bypass_max_live: false,
         };
         let res = self.publish_spec(spec, consent, None).await;
         if res.is_err() {
@@ -1010,7 +1060,7 @@ impl Engine {
                 &self.data_dir,
                 std::env::home_dir().as_deref(),
             )?),
-            Source::Receiver => None,
+            Source::Receiver | Source::Mcp => None,
         };
         let bypass_max_live = spec.bypass_max_live;
         if !bypass_max_live {
@@ -1076,7 +1126,10 @@ impl Engine {
             name: claimed.then(|| name.clone()),
         };
         let host = names::host(&name, spec.label.as_deref(), &domain);
-        let url = names::share_url(&host, &spec.path);
+        let url = match spec.source {
+            Source::Mcp => format!("https://{host}/mcp"),
+            _ => names::share_url(&host, &spec.path),
+        };
         let prefix = if spec.path == "/" {
             ""
         } else {
@@ -1403,6 +1456,11 @@ impl Engine {
             "label \"{}\" is reserved for webhook event endpoints",
             crate::receiver::RECEIVER_LABEL
         );
+        anyhow::ensure!(
+            plan.label.as_deref() != Some(crate::mcp::MCP_LABEL),
+            "label \"{}\" is reserved for the public MCP server",
+            crate::mcp::MCP_LABEL
+        );
         let link = self.wait_attached().await?;
         let (name, drawn) = match self.held_pick(&link, plan.name.as_deref()).await? {
             Some(n) => (n, false),
@@ -1583,6 +1641,11 @@ impl Engine {
             let _ = self.store.delete_approval(id).await;
             if self.table.remove(id) {
                 self.push_routes().await;
+            }
+            if s.source == Source::Mcp
+                && let Some(h) = crate::mcp::handler()
+            {
+                h.on_stopped();
             }
             self.release_cert_if_unused(&s.host, &s.domain).await;
             self.emit(&s).await;
@@ -4329,5 +4392,100 @@ mod tests {
             ShareState::Live
         );
         assert!(e.table.routes(&new_id));
+    }
+
+    /// 237: Source::Mcp is stopped by stop_all, switch-off, expiry, and stop_at_start
+    /// (even under a held reserved name), and Engine::publish refuses Source::Mcp and label "mcp".
+    #[tokio::test]
+    async fn mcp_share_stopped_by_stop_all_switch_off_and_restart_and_refused_in_publish() {
+        let (_d, e) = engine(8).await;
+        // Hold a reserved name so we prove stop_at_start does NOT resume Source::Mcp even under it.
+        e.store
+            .put_name("edge", "tun.zip", "sky", NameKind::Reserved)
+            .await
+            .unwrap();
+
+        let mk_mcp = |id: &str| Share {
+            id: id.into(),
+            host: "mcp.sky.tun.zip".into(),
+            path: "/".into(),
+            url: "https://mcp.sky.tun.zip/mcp".into(),
+            source: Source::Mcp,
+            access: Access::Public,
+            interstitial: false,
+            expires_ms: Some(platform::time::now_ms() + 3_600_000),
+            ..share(id, 1, ShareState::Live, Access::Public)
+        };
+
+        // stop_all stops Source::Mcp (unlike Source::Receiver).
+        let m1 = mk_mcp("mcp-stop-all");
+        put_approved(&e, &m1).await;
+        e.table.insert(Mount::of(&m1, None));
+        let out = e.stop_all().await.unwrap();
+        assert_eq!(out.stopped, 1);
+        let row1 = e.store.get("mcp-stop-all").await.unwrap().unwrap();
+        assert_eq!(row1.state, ShareState::Stopped);
+        assert_eq!(row1.stopped_by, Some(StoppedBy::User));
+        assert!(!e.table.routes("mcp-stop-all"));
+
+        // Switch-off stops Source::Mcp.
+        let m2 = mk_mcp("mcp-switch-off");
+        put_approved(&e, &m2).await;
+        e.table.insert(Mount::of(&m2, None));
+        e.disable().await.unwrap();
+        let row2 = e.store.get("mcp-switch-off").await.unwrap().unwrap();
+        assert_eq!(row2.state, ShareState::Stopped);
+        assert_eq!(row2.stopped_by, Some(StoppedBy::SwitchOff));
+        assert!(!e.table.routes("mcp-switch-off"));
+
+        // stop_at_start stops Source::Mcp even when created_by=Settings under a reserved name.
+        e.store.set_enabled(true).await.unwrap();
+        let m3 = mk_mcp("mcp-restart");
+        put_approved(&e, &m3).await;
+        e.table.insert(Mount::of(&m3, None));
+        e.start().await.unwrap();
+        let row3 = e.store.get("mcp-restart").await.unwrap().unwrap();
+        assert_eq!(row3.state, ShareState::Stopped);
+        assert!(!e.table.routes("mcp-restart"));
+
+        // Engine::publish refuses Source::Mcp and reserved label "mcp".
+        let mcp_plan = Plan {
+            source: Source::Mcp,
+            label: Some("mcp".into()),
+            name: Some("sky".into()),
+            path: "/".into(),
+            expiry: Expiry::H8,
+            access: Access::Public,
+        };
+        let err = e
+            .publish(mcp_plan, CallOrigin::Settings, Consent::test())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("share_publish"), "{err}");
+
+        let reserved_plan = Plan {
+            source: Source::Port(5173),
+            label: Some("mcp".into()),
+            name: Some("sky".into()),
+            path: "/".into(),
+            expiry: Expiry::H8,
+            access: Access::Public,
+        };
+        let err = e
+            .publish(reserved_plan.clone(), CallOrigin::Settings, Consent::test())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("mcp") && err.contains("reserved"), "{err}");
+        let preview_err = e
+            .publish_preview(&reserved_plan)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            preview_err.contains("mcp") && preview_err.contains("reserved"),
+            "{preview_err}"
+        );
     }
 }

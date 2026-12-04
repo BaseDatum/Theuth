@@ -185,16 +185,39 @@ impl Proxy {
         B: hyper::body::Body<Data = Bytes> + Send + 'static,
         B::Error: Into<BoxError>,
     {
-        self.handle_with_receiver(req, visitor, sni, crate::receiver::handler())
-            .await
+        self.handle_with_handlers(
+            req,
+            visitor,
+            sni,
+            crate::receiver::handler(),
+            crate::mcp::handler(),
+        )
+        .await
     }
 
+    #[cfg(test)]
     async fn handle_with_receiver<B>(
         &self,
         req: Request<B>,
         visitor: SocketAddr,
         sni: &str,
         receiver: Option<Arc<dyn crate::receiver::ReceiverHandler>>,
+    ) -> Response<Body>
+    where
+        B: hyper::body::Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<BoxError>,
+    {
+        self.handle_with_handlers(req, visitor, sni, receiver, None)
+            .await
+    }
+
+    async fn handle_with_handlers<B>(
+        &self,
+        req: Request<B>,
+        visitor: SocketAddr,
+        sni: &str,
+        receiver: Option<Arc<dyn crate::receiver::ReceiverHandler>>,
+        mcp: Option<Arc<dyn crate::mcp::McpHandler>>,
     ) -> Response<Body>
     where
         B: hyper::body::Body<Data = Bytes> + Send + 'static,
@@ -252,6 +275,18 @@ impl Proxy {
             };
             return resp.map(|b| until_stopped(b, stop));
         }
+        if matches!(m.source, Source::Mcp) {
+            let rest = match req.uri().query() {
+                Some(q) => format!("{rest}?{q}"),
+                None => rest,
+            };
+            let req = req.map(|b| b.map_err(Into::into).boxed_unsync());
+            let resp = match mcp {
+                Some(h) => h.handle(req, &rest, visitor).await,
+                None => text(StatusCode::SERVICE_UNAVAILABLE, "MCP server not ready"),
+            };
+            return resp.map(|b| until_stopped(b, stop));
+        }
         let resp = match self.gate.step(&m, &rest, req.method(), req.headers()) {
             Step::Pass => match &m.source {
                 Source::Port(port) => {
@@ -260,6 +295,7 @@ impl Proxy {
                 }
                 Source::Dir(_) => serve_dir(&m, &rest, req.method(), req.headers()).await,
                 Source::Receiver => unreachable!("receiver mounts return before the gate"),
+                Source::Mcp => unreachable!("MCP mounts return before the gate"),
             },
             Step::Respond(r) => r,
             Step::Continue => self.gate.proceed(&m, req.headers()),
@@ -485,7 +521,7 @@ mod tests {
             Source::Dir(d) => {
                 crate::sources::pin_root(d, std::path::Path::new("/nonexistent"), None).ok()
             }
-            Source::Port(_) | Source::Receiver => None,
+            Source::Port(_) | Source::Receiver | Source::Mcp => None,
         };
         Mount {
             share: "s1".into(),
@@ -787,6 +823,83 @@ mod tests {
             )
             .await;
         assert!(table.remove("rx"));
+        assert!(r.into_body().collect().await.is_err());
+    }
+
+    struct EchoMcp;
+
+    #[async_trait::async_trait]
+    impl crate::mcp::McpHandler for EchoMcp {
+        async fn handle(
+            &self,
+            req: Request<crate::mcp::ReqBody>,
+            rest: &str,
+            visitor: SocketAddr,
+        ) -> Response<crate::mcp::RespBody> {
+            let method = req.method().clone();
+            let body = req.into_body().collect().await.unwrap().to_bytes();
+            let msg = format!(
+                "{method}|{rest}|{visitor}|{}",
+                String::from_utf8_lossy(&body)
+            );
+            text(StatusCode::OK, &msg)
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_routes_to_handler_bypasses_gate_returns_503_when_missing_and_stops_body() {
+        let table = Arc::new(Table::default());
+        table.insert(Mount {
+            share: "mcp1".into(),
+            host: "mcp.sky.tun.zip".into(),
+            prefix: String::new(),
+            source: Source::Mcp,
+            access: Access::Password,
+            interstitial: true,
+            domain: "tun.zip".into(),
+            dir: None,
+        });
+        let p = proxy(table.clone());
+        let v: SocketAddr = "198.51.100.42:54321".parse().unwrap();
+
+        let post = |path: &str, body: &'static str| {
+            Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header("host", "mcp.sky.tun.zip")
+                .header("accept", "text/html")
+                .body(Full::new(Bytes::from_static(body.as_bytes())))
+                .unwrap()
+        };
+
+        // No handler installed -> 503.
+        let r = p
+            .handle_with_handlers(post("/mcp", "hi"), v, "mcp.sky.tun.zip", None, None)
+            .await;
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // Installed handler receives request directly, bypassing gate.
+        let h: Arc<dyn crate::mcp::McpHandler> = Arc::new(EchoMcp);
+        let r = p
+            .handle_with_handlers(
+                post("/mcp?a=1", "{\"jsonrpc\":\"2.0\"}"),
+                v,
+                "mcp.sky.tun.zip",
+                None,
+                Some(h.clone()),
+            )
+            .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(
+            r.into_body().collect().await.unwrap().to_bytes(),
+            "POST|/mcp?a=1|198.51.100.42:54321|{\"jsonrpc\":\"2.0\"}"
+        );
+
+        // Stopping the share cancels in-flight response bodies via until_stopped.
+        let r = p
+            .handle_with_handlers(post("/mcp", "hi"), v, "mcp.sky.tun.zip", None, Some(h))
+            .await;
+        assert!(table.remove("mcp1"));
         assert!(r.into_body().collect().await.is_err());
     }
 }

@@ -14,6 +14,8 @@ pub enum Source {
     Dir(String),
     /// In-process webhook receiver (design 231).
     Receiver,
+    /// In-process MCP server over the edge (design 237).
+    Mcp,
 }
 
 /// Who may open a share.

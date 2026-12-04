@@ -88,12 +88,18 @@ pub fn plan(
                     crate::receiver::RECEIVER_LABEL
                 ));
             }
+            if l == crate::mcp::MCP_LABEL {
+                return Err(format!(
+                    "label \"{}\" is reserved for the public MCP server",
+                    crate::mcp::MCP_LABEL
+                ));
+            }
             Some(l)
         }
         (Source::Port(_), None) => {
-            let mut drawn = names::random_name(random);
-            if drawn == crate::receiver::RECEIVER_LABEL {
-                let mut alt = random;
+            let mut alt = random;
+            let mut drawn = names::random_name(alt);
+            while drawn == crate::receiver::RECEIVER_LABEL || drawn == crate::mcp::MCP_LABEL {
                 alt[0] = alt[0].wrapping_add(1);
                 drawn = names::random_name(alt);
             }
@@ -102,6 +108,9 @@ pub fn plan(
         (Source::Dir(_), None) => None,
         (Source::Receiver, None) => {
             return Err("receiver shares cannot be published with share_publish".into());
+        }
+        (Source::Mcp, None) => {
+            return Err("MCP shares cannot be published with share_publish".into());
         }
     };
     if matches!(source, Source::Port(_)) && path != "/" {
@@ -428,6 +437,19 @@ mod tests {
         assert!(ev_port.contains("events") && ev_port.contains("reserved"), "{ev_port}");
         let ev_dir = bad(serde_json::json!({"source": {"dir": "/srv/site"}, "label": "events"}));
         assert!(ev_dir.contains("events") && ev_dir.contains("reserved"), "{ev_dir}");
+
+        assert!(
+            args(serde_json::json!({"source": "mcp"})).is_err(),
+            "share_publish refuses mcp string"
+        );
+        assert!(
+            args(serde_json::json!({"source": {"mcp": true}})).is_err(),
+            "share_publish refuses mcp object"
+        );
+        let mcp_port = bad(serde_json::json!({"source": {"port": 5173}, "label": "mcp"}));
+        assert!(mcp_port.contains("mcp") && mcp_port.contains("reserved"), "{mcp_port}");
+        let mcp_dir = bad(serde_json::json!({"source": {"dir": "/srv/site"}, "label": "mcp"}));
+        assert!(mcp_dir.contains("mcp") && mcp_dir.contains("reserved"), "{mcp_dir}");
 
         // Even if the 6 random bytes spell "events", port default label avoids colliding with it.
         let events_bytes = [4u8, 21, 4, 13, 19, 18];

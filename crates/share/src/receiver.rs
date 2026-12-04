@@ -63,8 +63,8 @@ pub(crate) fn handler() -> Option<Arc<dyn ReceiverHandler>> {
 /// records a local `share_approvals` row and passes `may_mount` across restarts.
 #[derive(Clone, Debug)]
 pub struct OwnerPress {
-    consent: Consent,
-    via: String,
+    pub(crate) consent: Consent,
+    pub(crate) via: String,
 }
 
 impl OwnerPress {

@@ -551,4 +551,40 @@ mod tests {
             Some(Some(3_600_000))
         );
     }
+
+    #[tokio::test]
+    async fn mcp_source_serde_and_store_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = Store::open(&dir.path().join("share.sqlite")).await.unwrap();
+        assert_eq!(serde_json::to_string(&Source::Mcp).unwrap(), "\"mcp\"");
+        assert_eq!(
+            serde_json::from_str::<Source>("\"mcp\"").unwrap(),
+            Source::Mcp
+        );
+        let s = Share {
+            id: "mcp1".into(),
+            engine: "e".into(),
+            edge: "x".into(),
+            domain: "tun.zip".into(),
+            host: "mcp.sky.tun.zip".into(),
+            path: "/".into(),
+            url: "https://mcp.sky.tun.zip/mcp".into(),
+            source: Source::Mcp,
+            access: Access::Public,
+            interstitial: false,
+            created_ms: 5,
+            live_ms: Some(10),
+            expires_ms: Some(28_800_010),
+            created_by: CreatedBy::Settings("settings".into()),
+            approved_by: ApprovedBy {
+                approval_id: "a".into(),
+                surface: "press".into(),
+            },
+            state: ShareState::Live,
+            stopped_ms: None,
+            stopped_by: None,
+        };
+        st.put(&s).await.unwrap();
+        assert_eq!(st.get("mcp1").await.unwrap().unwrap(), s);
+    }
 }
