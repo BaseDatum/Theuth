@@ -313,6 +313,7 @@ export function useInvalidateOn(): void {
         search()
       }),
       on("agent.events@1", 'SubagentSpawned', sessions),
+      on("agent.events@1", 'StreamForked', sessions),
       on("agent.events@1", 'ObservedChildChanged', sessions),
       on("agent.events@1", 'TitleChanged', () => {
         sessions()

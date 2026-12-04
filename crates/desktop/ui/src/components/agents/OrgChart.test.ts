@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
 import type { ObservedMeta } from "@/rpc/bindings/method.agent.output"
 import type { AgentInfo } from '@/store/ui-events'
-import { StripDot } from './OrgChart'
+import { StripDot, stripSummary } from './OrgChart'
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children }: { children: unknown }) => createElement('a', null, children as never),
@@ -34,7 +34,7 @@ const observed = (state: ObservedMeta['state']): ObservedMeta => (receiveCompone
   tool_call: 'toolu_1',
   detail: null,
 }))
-const dot = (r: AgentInfo) => renderToStaticMarkup(createElement(StripDot, { row: r, leaving: false }))
+const dot = (r: AgentInfo, taskLabel?: string) => renderToStaticMarkup(createElement(StripDot, { row: r, leaving: false, taskLabel }))
 
 test('a native strip dot is the malachite/warning circle titled by its state', () => {
   const html = dot(row({ beat: 3 }))
@@ -64,4 +64,22 @@ test('an observed strip dot is the WatchDot in the harness state’s colour, tit
   const done = dot(row({ kind: 'observed', observed: observed('completed') }))
   expect(done).toContain('watching · finished')
   expect(done).toContain('✓')
+})
+
+test('238: a stream strip dot renders a mineral fork pill titled with stream, task, and state; stripSummary distinguishes streams', () => {
+  const s1 = row({ id: 'st-1', name: 's1', kind: 'stream', beat: 2 })
+  const html = dot(s1, 'T-412 cert expiry')
+  expect(html).toContain('title="stream s1 · T-412 cert expiry · running"')
+  expect(html).toContain('data-stream-dot="s1"')
+  expect(html).toContain('lucide-git-fork')
+  expect(html).toContain('var(--chart-1)')
+  expect(html).toContain('subagent-blink')
+  expect(dot(row({ id: 'st-2', name: 's2', kind: 'stream' }))).toContain('title="stream s2 · running"')
+
+  const sub = row({ id: 'c1', name: 'cert-check', kind: 'chat' })
+  expect(stripSummary(null, [])).toBe('no desk')
+  expect(stripSummary('desk', [])).toBe('idle')
+  expect(stripSummary('desk', [sub])).toBe('1 live')
+  expect(stripSummary('desk', [s1])).toBe('1 stream')
+  expect(stripSummary('desk', [s1, sub])).toBe('1 stream · 2 live')
 })

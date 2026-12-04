@@ -16,6 +16,33 @@ export const live = (state: AgentState['state']): boolean => state === 'running'
 /** 125 §8.5: the hidden advisor child is never a tree row, a strip dot or a live session — the engine hides it; this is the belt. */
 export const notAdvisor = (r: { kind?: SessionKind }): boolean => r.kind !== 'advisor'
 
+/** 238: parallel stream forked from a desk (`sessions.kind = 'stream'`). */
+export const isStream = (r: { kind?: SessionKind }): boolean => r.kind === 'stream'
+
+/** 238: any session row that is not a parallel desk stream. */
+export const notStream = (r: { kind?: SessionKind }): boolean => r.kind !== 'stream'
+
+/** 238: deterministic mineral accent for a stream label (`s0` → `--fg-accent`, `sN` → `--chart-1..8`, never carnelian). */
+export function streamColor(label: string | null | undefined): string {
+  if (!label) return 'var(--chart-1)'
+  const m = /^s(\d+)$/.exec(label.trim())
+  if (m) {
+    const n = Number(m[1])
+    if (n === 0) return 'var(--fg-accent)'
+    return `var(--chart-${((n - 1) % 8) + 1})`
+  }
+  return 'var(--chart-1)'
+}
+
+/** 238: title of the task currently checked out by `streamId`, if any. */
+export function streamTaskLabel(
+  streamId: string,
+  tasks: readonly { title: string; checkout?: { session: string } | null }[] | undefined,
+): string | undefined {
+  const t = tasks?.find((x) => x.checkout?.session === streamId)
+  return t?.title || undefined
+}
+
 /**
  * 140 §13 Revision 2: an autoresearch study session (the schedule's session, titled with the schedule name
  * `autoresearch-<slug>`) is reached from the Study view, never listed among the chats; its wave children hang under it.

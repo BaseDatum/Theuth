@@ -898,6 +898,7 @@ mod tests {
             cap: None,
             kind: Default::default(),
             observed: None,
+            stream_fork_seq: None,
         };
         let rows = vec![
             mk("grep", AgentState::Running),

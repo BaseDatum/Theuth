@@ -295,11 +295,11 @@ pub use supervisor::{
     ActivityOf, Agents, Broadcast, Identity, IdentitySource, InboxPersona, InstallIdentitySource,
     ListActivity, SuspendForBackground, ThawFromBackground, suspend_engine, suspended, thaw_engine,
 };
-pub use terminal_search::{SearchTerminals, TerminalSearchHit};
 #[cfg(not(target_os = "ios"))]
 pub use supervisor::{RegisterNode, UnregisterNode};
 #[cfg(feature = "test-support")]
 pub use supervisor::{spawn_engine_agents, spawn_test_agents};
+pub use terminal_search::{SearchTerminals, TerminalSearchHit};
 pub use tools::Retention;
 pub use user::{
     Deliver, MessageUserTool, Outbound, OutboundFile, RegisterUserSink, USER_ACTOR,
@@ -513,7 +513,52 @@ pub struct CellPromote {
     pub body: String,
 }
 
-/// `ask` → `Result<SessionId, String>`: new session with a copy of the
+/// `ask` → `Result<SessionId, String>`: fork `desk` (a log-mode desk session)
+/// into a parallel stream session (`SessionKind::Stream`, `parent = desk`,
+/// `stream_of = desk`, `name = label`, `desk = NULL`) through the desk's last
+/// committed safe message boundary (design doc 238 §3.1).
+/// `Err("no such session" | "cannot fork an external harness session" | "cannot fork stream from private session" | "streams cannot fork" | "desk streams require log memory mode")`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ForkStream {
+    /// Desk session (stream 0) to fork from.
+    pub desk: SessionId,
+    /// Episode stream label (`"s1"`, `"s2"`, …).
+    pub label: String,
+}
+
+/// `ask` → `Result<(), String>`: deliver a passive one-line sibling or
+/// stream-end note into `session`'s tail via [`loop_::QuietInput`] (design
+/// doc 238 §3.4 / §3.5). Never opens a turn on its own and never rewrites
+/// messages above the tail, preserving the provider prompt cache.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DeliverNote {
+    /// Target stream or desk session.
+    pub session: SessionId,
+    /// Single-line note body (e.g. `<sibling s2> …` or `<stream s2 done> …`).
+    pub text: String,
+}
+
+/// `ask` → `Result<String, String>`: append one item directly to the
+/// desk-level ledger keyed by `desk` (design doc 238 §3.3). Used when a
+/// stream finishes instead of writing `journal/<name>.md`. Returns the new
+/// entry id (`L<n>`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AppendDeskLedger {
+    /// Desk session id (stream 0) that owns the shared ledger.
+    pub desk: SessionId,
+    /// Target section (`Goals`, `Decisions`, or `Constraints`).
+    pub section: crate::endless::ledger::Section,
+    /// Entry text (capped to `ENTRY_CHARS`).
+    pub text: String,
+    /// Stream label (`"s1"`, `"s2"`, …) that produced this entry, if any.
+    pub stream: Option<String>,
+    /// Whether to record the entry as `Closed` (e.g. a completed stream summary)
+    /// rather than `Open`.
+    #[serde(default)]
+    pub closed: bool,
+}
+
+/// `ask` → `Result<SessionId, String>`: fork `session`, copying its
 /// conversation through the turn opened at `through` (all visible turns when
 /// `None`); the source is only read (design doc 29 §4.3).
 /// `Err("cannot fork an external harness session" | "nothing to fork" | "not a turn start")`.
@@ -2022,6 +2067,10 @@ pub struct AgentInfo {
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub observed: Option<ObservedMeta>,
+    /// 238: highest desk `messages.seq` copied when this stream forked (`None` for non-streams or empty desk).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub stream_fork_seq: Option<i64>,
 }
 
 /// Live facts about one session, computed on `Agents` (62 §0.5, §3.2).
@@ -3532,6 +3581,19 @@ pub enum SessionKind {
     /// branched answer the engine wrote; the user keeps asking in it.
     /// Listed by `notebook_ask_list`, otherwise a chat.
     Ask,
+    /// A parallel stream forked from a log-mode desk (238 §3.1): `parent = desk`,
+    /// `stream_of = desk`, `desk = NULL`, `name = "s1"|"s2"|…`. Speaks with the
+    /// desk's identity, shares the desk's log/ledger/knowledge, and keeps its
+    /// own conversation.
+    Stream,
+}
+
+impl SessionKind {
+    /// Whether this session runs a normal interactive/desk conversation loop
+    /// (eligible for log mode, ledger, and normal tools — unlike `Advisor` and `Observed`).
+    pub fn is_conversational(self) -> bool {
+        matches!(self, Self::Chat | Self::Stream)
+    }
 }
 
 cost::str_enum! {
@@ -3761,6 +3823,14 @@ pub struct SessionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub mesh_id: Option<String>,
+    /// 238: desk session id (stream 0) when this row is a parallel stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub stream_of: Option<SessionId>,
+    /// 238: highest desk `messages.seq` copied at fork time (`None` if forked from empty desk).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub stream_fork_seq: Option<i64>,
 }
 
 fn one() -> u32 {
@@ -4602,6 +4672,32 @@ pub enum AgentEvent {
         /// Its stored pick.
         harvester: SessionKnowledgeHarvester,
     },
+    /// 238 P4: a parallel desk stream was forked (`parent = desk`, `kind = Stream`).
+    StreamForked {
+        /// The desk session (`s0`) that forked this stream.
+        desk: SessionId,
+        /// The newly forked stream session (`s1`, `s2`, …).
+        stream: SessionId,
+        /// Stream label (`"s1"`, `"s2"`, …).
+        label: String,
+        /// Highest desk `messages.seq` copied when this stream forked (`None` if desk was empty).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        fork_seq: Option<i64>,
+        /// Effective model of the desk/stream.
+        model: String,
+    },
+    /// 238 P4: a passive sibling (`<sibling sN> …`) or stream-end (`<stream sN done> …`)
+    /// note was persisted to `session`'s transcript without opening a turn.
+    StreamNote {
+        /// Session whose transcript received the note.
+        session: SessionId,
+        /// Persisted `messages.seq` of the note row.
+        #[cfg_attr(feature = "ts", ts(type = "number"))]
+        seq: i64,
+        /// Verbatim note text.
+        text: String,
+    },
 }
 
 impl wire::WireEvent for AgentEvent {
@@ -4635,6 +4731,17 @@ impl wire::WireEvent for AgentEvent {
         let mut policy = wire::EventPolicy::legacy_fields(json);
         match json.get("type").and_then(serde_json::Value::as_str) {
             Some("SubagentSpawned" | "ObservedChildChanged") => policy.announces_child = true,
+            Some("StreamForked") => {
+                policy.announces_child = true;
+                policy.parent = json
+                    .get("desk")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                policy.child = json
+                    .get("stream")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+            }
             Some("TextDelta" | "ReasoningDelta") => policy.delta = wire::Delta::AppendText,
             Some("ToolCallProgress" | "VisionProgress" | "StatusChanged") => {
                 policy.delta = wire::Delta::Replace
@@ -4694,10 +4801,12 @@ impl AgentEvent {
             | Self::AdvisorChanged { session, .. }
             | Self::KnowledgeHarvesterChanged { session, .. }
             | Self::AdvisoryAdded { session, .. }
-            | Self::ContactFileChanged { session, .. } => Some(*session),
+            | Self::ContactFileChanged { session, .. }
+            | Self::StreamNote { session, .. } => Some(*session),
             Self::SubagentSpawned { child, .. } | Self::ObservedChildChanged { child, .. } => {
                 Some(*child)
             }
+            Self::StreamForked { stream, .. } => Some(*stream),
             Self::DefaultModelChanged { .. }
             | Self::DefaultEffortChanged { .. }
             | Self::FavoriteModelsChanged { .. } => None,

@@ -1,7 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import { AppWindow, BellRing, ChevronRight, Trash2, UserRound } from 'lucide-react'
 import { HarnessGlyph } from '@/components/sidebar/harnessGlyph'
-import { memo, type ReactNode } from 'react'
+import { createContext, memo, type ReactNode, useContext } from 'react'
 import { type AppInput, parseAppInput } from '@/components/apps/lifecycle'
 import { ENGINE_NOTICES, parseBroadcast, parseFileNotice } from '@/lib/injected'
 import { parseMeetingLine } from '@/lib/meeting-line'
@@ -25,7 +25,11 @@ import { MeetingCard } from './MeetingCard'
 import { MessageUser } from './MessageUser'
 import { MessageVision } from './MessageVision'
 import { SendCard } from './SendCard'
+import { StreamNoteRow } from './StreamNoteRow'
 import { SecretRequestCard, eventFields } from './SecretRequestCard'
+
+/** Propagates read-only transcript mode (e.g. `StreamDrawer`) into nested `Message` cards, including inside `ToolRunCard`. */
+export const ReadOnlyContext = createContext(false)
 import { Details, DisclosureScope, useScopedDisclosure } from './disclosure'
 import { ResultCard } from '@/components/cells/ResultCard'
 import { resolveSender, useDirectory } from './peer-identity'
@@ -126,6 +130,9 @@ function body(entry: Entry, session: string, readOnly?: boolean) {
       return <MessageInterrupted text={entry.text} />
     case 'advisory':
       return <AdvisorNoteCard notes={entry.notes} at={entry.at} question={entry.question} />
+    case 'sibling_note':
+    case 'stream_done':
+      return <StreamNoteRow entry={entry} />
   }
 }
 
@@ -230,6 +237,10 @@ function describe(entry: Entry): string {
       return `vision observation · ${entry.model}`
     case 'advisory':
       return entry.question === undefined ? 'advisor note' : 'consultation'
+    case 'sibling_note':
+      return `sibling note · ${entry.stream}`
+    case 'stream_done':
+      return `stream ${entry.stream} done`
     default:
       return 'message'
   }
@@ -373,17 +384,19 @@ export const Message = memo(function Message({
   readOnly?: boolean
   reveal?: boolean
 }) {
+  const inheritedReadOnly = useContext(ReadOnlyContext)
+  const effectiveReadOnly = Boolean(readOnly || inheritedReadOnly)
   // 183 §5.3: a move during an open turn writes its `moved` row outside the context (the model reads `<engine_restart/>`);
   // it is still the card that says where the chat went, never a "Removed from context" tombstone.
   const card =
     entry.context?.removed && entry.kind !== 'moved' ? (
-      <Tombstone entry={entry} session={session} readOnly={readOnly} reveal={reveal} />
-    ) : !readOnly && (entry.kind === 'tool' || entry.kind === 'peer' || entry.kind === 'engine' || entry.kind === 'vision' || entry.kind === 'desk' || entry.kind === 'wake' || entry.kind === 'advisory' || entry.kind === 'resume' || entry.kind === 'lost' || entry.kind === 'child' || entry.kind === 'autoresearch' || entry.kind === 'parentView' || entry.kind === 'file') ? (
+      <Tombstone entry={entry} session={session} readOnly={effectiveReadOnly} reveal={reveal} />
+    ) : !effectiveReadOnly && (entry.kind === 'tool' || entry.kind === 'peer' || entry.kind === 'engine' || entry.kind === 'vision' || entry.kind === 'desk' || entry.kind === 'wake' || entry.kind === 'advisory' || entry.kind === 'resume' || entry.kind === 'lost' || entry.kind === 'child' || entry.kind === 'autoresearch' || entry.kind === 'parentView' || entry.kind === 'file') ? (
       <Card entry={entry} session={session}>
         {body(entry, session)}
       </Card>
     ) : (
-      body(entry, session, readOnly)
+      body(entry, session, effectiveReadOnly)
     )
   return (
     <DisclosureScope value={entry.id}>

@@ -37,7 +37,7 @@ struct LogDescribeArgs {}
 struct LogSearchArgs {
     /// Words, FTS5 phrase/boolean/prefix query, or a single punctuated token / `backticked` substring.
     q: String,
-    /// Scope: `"session"` (default), `"all"`, or a session UUID.
+    /// Scope: `"session"` (default), `"desk"` (desk + all its streams), `"all"`, or a session UUID.
     #[serde(default)]
     scope: Option<String>,
     /// Optional event kind filter (`text`, `call`, `result`, `thinking`, `binary`).
@@ -99,7 +99,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             LOG_SEARCH,
-            "Search the raw event log by FTS5 words/phrases/prefix or exact substring (punctuated single token or `backticked`). Returns seq addresses you can pass to log_read.",
+            "Search the raw event log by FTS5 words/phrases/prefix or exact substring (punctuated single token or `backticked`). Scope may be \"session\" (default), \"desk\" (desk and all its streams), \"all\", or a session UUID. Returns seq addresses you can pass to log_read.",
             serde_json::to_value(schemars::schema_for!(LogSearchArgs)).unwrap_or_default(),
         ),
         spec(
@@ -138,24 +138,56 @@ fn parse_time_ms(raw: &str, end_of_day: bool) -> Result<i64, String> {
     ))
 }
 
+fn desk_family_scope(
+    log: &LogIndex,
+    session: SessionId,
+    allowed: Option<&[SessionId]>,
+) -> anyhow::Result<search::Scope> {
+    let sconn = log.sessions_reader()?;
+    let sid = session.to_string();
+    let desk_id: String = sconn.query_row(
+        "SELECT COALESCE((SELECT stream_of FROM sessions WHERE id = ?1), ?1)",
+        [&sid],
+        |r| r.get(0),
+    )?;
+    let mut stmt = sconn.prepare("SELECT id FROM sessions WHERE id = ?1 OR stream_of = ?1")?;
+    let rows = stmt.query_map([&desk_id], |r| r.get::<_, String>(0))?;
+    let mut family: Vec<SessionId> = Vec::new();
+    for row in rows {
+        if let Ok(id) = row?.parse::<SessionId>() {
+            family.push(id);
+        }
+    }
+    if family.is_empty() {
+        family.push(session);
+    }
+    if let Some(allow) = allowed {
+        family.retain(|id| allow.contains(id));
+    }
+    Ok(search::Scope::Sessions(family))
+}
+
 fn resolve_scope(
     raw: Option<&str>,
     session: SessionId,
     allowed: Option<&[SessionId]>,
-) -> Result<search::Scope, String> {
+) -> Result<Option<search::Scope>, String> {
     match raw.map(str::trim).filter(|s| !s.is_empty()) {
         None | Some("session") => match allowed {
-            Some(allow) if !allow.contains(&session) => Ok(search::Scope::Sessions(Vec::new())),
-            _ => Ok(search::Scope::Session(session)),
+            Some(allow) if !allow.contains(&session) => {
+                Ok(Some(search::Scope::Sessions(Vec::new())))
+            }
+            _ => Ok(Some(search::Scope::Session(session))),
         },
+        Some("desk") => Ok(None),
         Some("all") => match allowed {
-            Some(allow) => Ok(search::Scope::Sessions(allow.to_vec())),
-            None => Ok(search::Scope::All),
+            Some(allow) => Ok(Some(search::Scope::Sessions(allow.to_vec()))),
+            None => Ok(Some(search::Scope::All)),
         },
         Some(other) => {
             let target: SessionId = other.parse().map_err(|_| {
                 format!(
-                    "invalid scope `{other}` (expected \"session\", \"all\", or a session UUID)"
+                    "invalid scope `{other}` (expected \"session\", \"desk\", \"all\", or a session UUID)"
                 )
             })?;
             if let Some(allow) = allowed
@@ -163,7 +195,7 @@ fn resolve_scope(
             {
                 return Err(format!("session {target} is outside allowed memory scope"));
             }
-            Ok(search::Scope::Session(target))
+            Ok(Some(search::Scope::Session(target)))
         }
     }
 }
@@ -240,7 +272,7 @@ pub async fn run(
             if let Err(pct) = log.session_ready(session) {
                 return building_refusal(pct);
             }
-            let scope = match resolve_scope(parsed.scope.as_deref(), session, allowed.as_deref()) {
+            let pre_scope = match resolve_scope(parsed.scope.as_deref(), session, allowed.as_deref()) {
                 Ok(s) => s,
                 Err(e) => return ToolOutput::err(format!("log_search: {e}")),
             };
@@ -273,6 +305,10 @@ pub async fn run(
             let log = log.clone();
             let q = parsed.q;
             match tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+                let scope = match pre_scope {
+                    Some(s) => s,
+                    None => desk_family_scope(&log, session, allowed.as_deref())?,
+                };
                 let conn = log.reader()?;
                 let hits = search::search(&conn, &q, &scope, &filter, limit)?;
                 Ok(search::render_hits(&hits, max_bytes))
@@ -441,13 +477,13 @@ mod tests {
         // Unrestricted "all" -> Scope::All
         assert!(matches!(
             resolve_scope(Some("all"), s1, None).unwrap(),
-            search::Scope::All
+            Some(search::Scope::All)
         ));
 
         // Restricted "all" -> Scope::Sessions([s1, s2])
         match resolve_scope(Some("all"), s1, Some(&[s1, s2])).unwrap() {
-            search::Scope::Sessions(ids) => assert_eq!(ids, vec![s1, s2]),
-            other => panic!("expected Scope::Sessions, got {other:?}"),
+            Some(search::Scope::Sessions(ids)) => assert_eq!(ids, vec![s1, s2]),
+            other => panic!("expected Some(Scope::Sessions), got {other:?}"),
         }
 
         // Restricted explicit disallowed UUID -> Err
@@ -789,5 +825,149 @@ mod tests {
             "{}",
             page2.content
         );
+    }
+
+    #[tokio::test]
+    async fn log_search_scope_desk_returns_all_streams_and_respects_isolation() {
+        use genai::chat::ChatMessage;
+
+        let dir = tempfile::tempdir().unwrap();
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let log_path = dir.path().join("log.sqlite");
+        let scratch = tempfile::tempdir().unwrap();
+
+        let store = crate::store::Store::open(&sessions_path, None).await.unwrap();
+        let desk = SessionId::new();
+        let other = SessionId::new();
+        store
+            .create_session(desk, "m", None, None, None)
+            .await
+            .unwrap();
+        store.set_desk(desk, Some("ops")).await.unwrap();
+        store
+            .set_session_memory(desk, crate::MemoryMode::Log)
+            .await
+            .unwrap();
+        store
+            .append(desk, &ChatMessage::user("cert_rotation_probe from desk s0"))
+            .await
+            .unwrap();
+
+        let (s1, _) = store.fork_stream(desk, "s1").await.unwrap();
+        let (s2, _) = store.fork_stream(desk, "s2").await.unwrap();
+        store
+            .append(s1, &ChatMessage::user("cert_rotation_probe from stream s1"))
+            .await
+            .unwrap();
+        store
+            .append(s2, &ChatMessage::user("cert_rotation_probe from stream s2"))
+            .await
+            .unwrap();
+
+        store
+            .create_session(other, "m", None, None, None)
+            .await
+            .unwrap();
+        store
+            .append(
+                other,
+                &ChatMessage::user("cert_rotation_probe from unrelated chat"),
+            )
+            .await
+            .unwrap();
+
+        let idx = LogIndex::open(
+            log_path,
+            sessions_path,
+            crate::log_index::LogConfig::default(),
+        )
+        .await
+        .unwrap();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while idx.session_ready(desk).is_err()
+            || idx.session_ready(s1).is_err()
+            || idx.session_ready(s2).is_err()
+            || idx.session_ready(other).is_err()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "index did not become ready"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        // Wait briefly for all newly appended messages across the 4 sessions to be indexed.
+        let hit = loop {
+            let out = run(
+                &idx,
+                s1,
+                None,
+                LOG_SEARCH,
+                serde_json::json!({"q": "cert_rotation_probe", "scope": "desk", "limit": 20}),
+                scratch.path(),
+            )
+            .await;
+            assert!(!out.is_error, "{}", out.content);
+            if out.content.contains("stream=s0")
+                && out.content.contains("stream=s1")
+                && out.content.contains("stream=s2")
+            {
+                break out;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for all desk streams to be indexed: {}",
+                out.content
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        };
+
+        assert!(hit.content.contains(&desk.to_string()), "{}", hit.content);
+        assert!(hit.content.contains(&s1.to_string()), "{}", hit.content);
+        assert!(hit.content.contains(&s2.to_string()), "{}", hit.content);
+        assert!(
+            !hit.content.contains(&other.to_string()),
+            "unrelated session must be excluded from scope=desk: {}",
+            hit.content
+        );
+
+        // Isolated-memory clamping: allowed = [desk, s1] excludes s2 even inside the desk family.
+        let isolated = run(
+            &idx,
+            s1,
+            Some(vec![desk, s1]),
+            LOG_SEARCH,
+            serde_json::json!({"q": "cert_rotation_probe", "scope": "desk", "limit": 20}),
+            scratch.path(),
+        )
+        .await;
+        assert!(!isolated.is_error, "{}", isolated.content);
+        assert!(
+            isolated.content.contains(&desk.to_string())
+                && isolated.content.contains(&s1.to_string()),
+            "{}",
+            isolated.content
+        );
+        assert!(
+            !isolated.content.contains(&s2.to_string())
+                && !isolated.content.contains(&other.to_string()),
+            "isolated scope must clamp desk family: {}",
+            isolated.content
+        );
+
+        // Plain non-desk session with scope="desk" searches only itself.
+        let solo = run(
+            &idx,
+            other,
+            None,
+            LOG_SEARCH,
+            serde_json::json!({"q": "cert_rotation_probe", "scope": "desk", "limit": 20}),
+            scratch.path(),
+        )
+        .await;
+        assert!(!solo.is_error, "{}", solo.content);
+        assert!(solo.content.contains(&other.to_string()), "{}", solo.content);
+        assert!(!solo.content.contains(&desk.to_string()), "{}", solo.content);
     }
 }

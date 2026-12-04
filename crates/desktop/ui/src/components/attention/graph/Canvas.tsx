@@ -261,7 +261,7 @@ function Flow(p: CanvasProps) {
     () =>
       els.edges.map((e) =>
         e.type === 'tree'
-          ? { id: e.id, type: 'tree', source: e.source, target: e.target, sourceHandle: 'b', targetHandle: 't', selectable: false, focusable: false, zIndex: e.onPath ? 1 : 0, data: { onPath: e.onPath, dim: e.dim, pulse: running.get(e.id) ?? null } }
+          ? { id: e.id, type: 'tree', source: e.source, target: e.target, sourceHandle: 'b', targetHandle: 't', selectable: false, focusable: false, zIndex: e.onPath ? 1 : 0, data: { onPath: e.onPath, dim: e.dim, variant: e.variant, pulse: running.get(e.id) ?? null } }
           : {
               id: e.id,
               type: 'message',

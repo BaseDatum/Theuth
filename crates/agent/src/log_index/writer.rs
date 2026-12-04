@@ -288,6 +288,8 @@ struct SessionMeta {
     title: Option<String>,
     kind: Option<String>,
     created: Option<i64>,
+    stream_of: Option<String>,
+    stream_label: Option<String>,
 }
 
 struct PreparedMessage {
@@ -319,6 +321,8 @@ struct LocalSessionStats {
     sid: i64,
     uuid: String,
     title: Option<String>,
+    stream_of: Option<String>,
+    stream_label: Option<String>,
     max_seq: Option<i64>,
     distinct_seqs: i64,
 }
@@ -972,18 +976,44 @@ impl WriterWorker {
             return Ok(());
         }
 
+        type LiveSessionMeta = (Option<String>, Option<String>, Option<String>);
+        type SessionMetaUpdate = (i64, Option<String>, Option<String>, Option<String>);
+
         // 1. Read live sessions and per-session message summaries from sessions.sqlite.
         let (live_sessions, src_stats) = {
             let sconn = self.sessions_conn.as_ref().expect("sessions_conn");
-            let mut live: HashMap<String, Option<String>> = HashMap::new();
-            match sconn.prepare_cached("SELECT id, title FROM sessions") {
+            let mut live: HashMap<String, LiveSessionMeta> = HashMap::new();
+            match sconn.prepare_cached("SELECT id, title, stream_of, name, desk FROM sessions") {
                 Ok(mut stmt) => {
                     let rows = stmt.query_map([], |r| {
-                        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+                        let id: String = r.get(0)?;
+                        let title: Option<String> = r.get(1)?;
+                        let stream_of: Option<String> = r.get(2)?;
+                        let name: Option<String> = r.get(3)?;
+                        let desk: Option<String> = r.get(4)?;
+                        let stream_label = compute_stream_label(
+                            stream_of.as_deref(),
+                            name.as_deref(),
+                            desk.as_deref(),
+                        );
+                        Ok((id, title, stream_of, stream_label))
                     })?;
                     for row in rows {
-                        let (id, title) = row?;
-                        live.insert(id, title);
+                        let (id, title, stream_of, stream_label) = row?;
+                        live.insert(id, (title, stream_of, stream_label));
+                    }
+                }
+                Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
+                    if msg.contains("no such column") =>
+                {
+                    if let Ok(mut stmt) = sconn.prepare_cached("SELECT id, title FROM sessions") {
+                        let rows = stmt.query_map([], |r| {
+                            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+                        })?;
+                        for row in rows {
+                            let (id, title) = row?;
+                            live.insert(id, (title, None, None));
+                        }
                     }
                 }
                 Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
@@ -1022,7 +1052,7 @@ impl WriterWorker {
         let local_by_uuid: HashMap<String, LocalSessionStats> = {
             let conn = self.log_conn.as_ref().expect("log_conn");
             let mut stmt = conn.prepare_cached(
-                "SELECT s.sid, s.uuid, s.title, MAX(e.seq), COUNT(DISTINCT e.seq) \
+                "SELECT s.sid, s.uuid, s.title, s.stream_of, s.stream_label, MAX(e.seq), COUNT(DISTINCT e.seq) \
                  FROM sessions s \
                  LEFT JOIN events e ON e.sid = s.sid \
                  GROUP BY s.sid",
@@ -1032,8 +1062,10 @@ impl WriterWorker {
                     sid: r.get(0)?,
                     uuid: r.get(1)?,
                     title: r.get(2)?,
-                    max_seq: r.get(3)?,
-                    distinct_seqs: r.get(4)?,
+                    stream_of: r.get(3)?,
+                    stream_label: r.get(4)?,
+                    max_seq: r.get(5)?,
+                    distinct_seqs: r.get(6)?,
                 })
             })?;
             let mut map = HashMap::new();
@@ -1056,26 +1088,39 @@ impl WriterWorker {
             changed_anything = true;
         }
 
-        // 4. Sync updated non-empty session titles.
-        let title_updates: Vec<(i64, String)> = local_by_uuid
+        // 4. Sync updated non-empty session titles and stream labels.
+        let meta_updates: Vec<SessionMetaUpdate> = local_by_uuid
             .values()
             .filter_map(|local| {
-                let src_title = live_sessions.get(&local.uuid)?.as_deref()?;
-                if src_title.is_empty() || local.title.as_deref() == Some(src_title) {
+                let (src_title, src_stream_of, src_stream_label) = live_sessions.get(&local.uuid)?;
+                let next_title = match src_title.as_deref() {
+                    Some(t) if !t.is_empty() => Some(t.to_owned()),
+                    _ => local.title.clone(),
+                };
+                if next_title == local.title
+                    && *src_stream_of == local.stream_of
+                    && *src_stream_label == local.stream_label
+                {
                     return None;
                 }
-                Some((local.sid, src_title.to_owned()))
+                Some((
+                    local.sid,
+                    next_title,
+                    src_stream_of.clone(),
+                    src_stream_label.clone(),
+                ))
             })
             .collect();
-        if !title_updates.is_empty()
+        if !meta_updates.is_empty()
             && let Some(ref mut conn) = self.log_conn
         {
             let tx = conn.transaction()?;
             {
-                let mut stmt =
-                    tx.prepare_cached("UPDATE sessions SET title = ?1 WHERE sid = ?2")?;
-                for (sid, title) in title_updates {
-                    stmt.execute(params![title, sid])?;
+                let mut stmt = tx.prepare_cached(
+                    "UPDATE sessions SET title = ?1, stream_of = ?2, stream_label = ?3 WHERE sid = ?4",
+                )?;
+                for (sid, title, stream_of, stream_label) in meta_updates {
+                    stmt.execute(params![title, stream_of, stream_label, sid])?;
                 }
             }
             tx.commit()?;
@@ -1912,20 +1957,87 @@ fn calc_percent(cursor: i64, max_rowid: i64, in_progress: bool) -> u8 {
     ((c * 99) / m).min(99) as u8
 }
 
+fn compute_stream_label(
+    stream_of: Option<&str>,
+    name: Option<&str>,
+    desk: Option<&str>,
+) -> Option<String> {
+    if stream_of.is_some() {
+        name.filter(|s| !s.is_empty()).map(str::to_owned)
+    } else if desk.is_some() {
+        Some("s0".to_owned())
+    } else {
+        None
+    }
+}
+
 fn lookup_session_meta(sconn: &Connection, uuid: &str) -> Result<SessionMeta> {
-    let mut stmt = match sconn
-        .prepare_cached("SELECT title, kind, created_at FROM sessions WHERE id = ?1")
-    {
-        Ok(stmt) => stmt,
+    match sconn.prepare_cached(
+        "SELECT title, kind, created_at, stream_of, name, desk FROM sessions WHERE id = ?1",
+    ) {
+        Ok(mut stmt) => {
+            type MetaRow = (
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            );
+            let row: Option<MetaRow> = stmt
+                .query_row([uuid], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                })
+                .optional()
+                .context("query sessions metadata")?;
+            return Ok(match row {
+                Some((title, kind, created_at, stream_of, name, desk)) => {
+                    let stream_label = compute_stream_label(
+                        stream_of.as_deref(),
+                        name.as_deref(),
+                        desk.as_deref(),
+                    );
+                    SessionMeta {
+                        title,
+                        kind,
+                        created: parse_timestamp_ms(created_at.as_deref()),
+                        stream_of,
+                        stream_label,
+                    }
+                }
+                None => SessionMeta {
+                    title: None,
+                    kind: None,
+                    created: None,
+                    stream_of: None,
+                    stream_label: None,
+                },
+            });
+        }
         Err(rusqlite::Error::SqliteFailure(_, Some(ref msg))) if msg.contains("no such table") => {
             return Ok(SessionMeta {
                 title: None,
                 kind: None,
                 created: None,
+                stream_of: None,
+                stream_label: None,
             });
         }
+        Err(rusqlite::Error::SqliteFailure(_, Some(ref msg))) if msg.contains("no such column") => {
+            // Fall back for synthetic test databases without 238 columns.
+        }
         Err(e) => return Err(e).context("prepare sessions metadata lookup"),
-    };
+    }
+    let mut stmt = sconn
+        .prepare_cached("SELECT title, kind, created_at FROM sessions WHERE id = ?1")
+        .context("prepare sessions metadata lookup (fallback)")?;
     let row: Option<(Option<String>, Option<String>, Option<String>)> = stmt
         .query_row([uuid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()
@@ -1935,11 +2047,15 @@ fn lookup_session_meta(sconn: &Connection, uuid: &str) -> Result<SessionMeta> {
             title,
             kind,
             created: parse_timestamp_ms(created_at.as_deref()),
+            stream_of: None,
+            stream_label: None,
         },
         None => SessionMeta {
             title: None,
             kind: None,
             created: None,
+            stream_of: None,
+            stream_label: None,
         },
     })
 }
@@ -1962,12 +2078,21 @@ fn ensure_sid_in_tx(
         sid_cache.insert(uuid.to_owned(), sid);
         return Ok(sid);
     }
-    let (title, kind, created) = meta
-        .map(|m| (m.title.as_deref(), m.kind.as_deref(), m.created))
-        .unwrap_or((None, None, None));
+    let (title, kind, created, stream_of, stream_label) = meta
+        .map(|m| {
+            (
+                m.title.as_deref(),
+                m.kind.as_deref(),
+                m.created,
+                m.stream_of.as_deref(),
+                m.stream_label.as_deref(),
+            )
+        })
+        .unwrap_or((None, None, None, None, None));
     tx.execute(
-        "INSERT INTO sessions(uuid, title, kind, created) VALUES (?1, ?2, ?3, ?4)",
-        params![uuid, title, kind, created],
+        "INSERT INTO sessions(uuid, title, kind, created, stream_of, stream_label) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![uuid, title, kind, created, stream_of, stream_label],
     )?;
     let sid = tx.last_insert_rowid();
     sid_cache.insert(uuid.to_owned(), sid);

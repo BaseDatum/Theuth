@@ -21,6 +21,7 @@ pub(super) fn kind_str(kind: SessionKind) -> &'static str {
         SessionKind::Advisor => "advisor",
         SessionKind::Observed => "observed",
         SessionKind::Ask => "ask",
+        SessionKind::Stream => "stream",
     }
 }
 
@@ -30,6 +31,7 @@ pub(super) fn kind_of(raw: &str) -> SessionKind {
         "advisor" => SessionKind::Advisor,
         "observed" => SessionKind::Observed,
         "ask" => SessionKind::Ask,
+        "stream" => SessionKind::Stream,
         _ => SessionKind::Chat,
     }
 }

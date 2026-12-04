@@ -512,6 +512,8 @@ struct SessionRow {
     observed_cost_rule: Option<String>,
     finished_at: Option<String>,
     mesh_id: Option<String>,
+    stream_of: Option<String>,
+    stream_fork_seq: Option<i64>,
 }
 
 /// Scalar subquery: column `$col` of the root above the outer `sessions` row
@@ -540,9 +542,9 @@ macro_rules! session_cols {
         concat!(
             "sessions.id, sessions.created_at, sessions.updated_at, sessions.title, sessions.tags, sessions.model, \
              sessions.parent, sessions.name, sessions.effort, sessions.agent, sessions.cwd, sessions.harness_model, \
-             sessions.context_size, sessions.desk, sessions.pinned, ",
+             sessions.context_size, sessions.desk, sessions.pinned, CASE WHEN sessions.kind = 'stream' THEN sessions.archived ELSE COALESCE(",
             root_col!("archived"),
-            " AS archived, ",
+            ", sessions.archived) END AS archived, ",
             root_col!("project"),
             " AS project, ",
             root_col!("notebook"),
@@ -551,7 +553,7 @@ macro_rules! session_cols {
              sessions.observed_cancel, sessions.observed_description, sessions.observed_tool_call, \
              sessions.observed_detail, sessions.observed_cost_rule, sessions.finished_at, ",
             root_col!("mesh_id"),
-            " AS mesh_id"
+            " AS mesh_id, sessions.stream_of, sessions.stream_fork_seq"
         )
     };
 }
@@ -565,13 +567,13 @@ macro_rules! session_cols_with_root {
         "sessions.id, sessions.created_at, sessions.updated_at, sessions.title, sessions.tags, sessions.model, \
          sessions.parent, sessions.name, sessions.effort, sessions.agent, sessions.cwd, sessions.harness_model, \
          sessions.context_size, sessions.desk, sessions.pinned, \
-         COALESCE(r.archived, sessions.archived) AS archived, \
+         CASE WHEN sessions.kind = 'stream' THEN sessions.archived ELSE COALESCE(r.archived, sessions.archived) END AS archived, \
          r.project AS project, \
          r.notebook AS notebook, sessions.owner, sessions.epoch, sessions.kind, sessions.memory, \
          sessions.acp_session, sessions.observed_source, sessions.observed_state, sessions.observed_stop, \
          sessions.observed_cancel, sessions.observed_description, sessions.observed_tool_call, \
          sessions.observed_detail, sessions.observed_cost_rule, sessions.finished_at, \
-         r.mesh_id AS mesh_id"
+         r.mesh_id AS mesh_id, sessions.stream_of, sessions.stream_fork_seq"
     };
 }
 
@@ -625,6 +627,13 @@ impl SessionRow {
             memory: r.memory.parse().unwrap_or_default(),
             observed,
             mesh_id: r.mesh_id,
+            stream_of: r
+                .stream_of
+                .as_deref()
+                .map(str::parse)
+                .transpose()
+                .context("bad stream_of id")?,
+            stream_fork_seq: r.stream_fork_seq,
         })
     }
 
@@ -800,8 +809,9 @@ const ROOT_HOPS: usize = 32;
 /// per-session tail override columns to `sessions`. **70 (201 P1):**
 /// `0070_endless_quality` adds `endless_nodes.quality`. **78 (219):**
 /// `0078_session_always_ask` adds `sessions.always_ask`. **80:**
-/// `0080_session_mesh_id` adds `sessions.mesh_id`.
-pub const SESSIONS_WIRE_SCHEMA: u32 = 80;
+/// `0080_session_mesh_id` adds `sessions.mesh_id`. **91 (238):**
+/// `0091_desk_streams` adds `sessions.stream_of` and `sessions.stream_fork_seq`.
+pub const SESSIONS_WIRE_SCHEMA: u32 = 91;
 
 impl Store {
     /// Open (creating) the database in WAL mode and run migrations. Two
@@ -1309,16 +1319,12 @@ impl Store {
                             && let Err(e) =
                                 store.terminal_reindex_from_replicated(&affected_ids).await
                         {
-                            tracing::warn!(
-                                "234 replica: terminal_reindex_from_replicated: {e:#}"
-                            );
+                            tracing::warn!("234 replica: terminal_reindex_from_replicated: {e:#}");
                         }
                         if has_cmd_delete
                             && let Err(e) = store.terminal_reconcile_command_fts().await
                         {
-                            tracing::warn!(
-                                "234 replica: terminal_reconcile_command_fts: {e:#}"
-                            );
+                            tracing::warn!("234 replica: terminal_reconcile_command_fts: {e:#}");
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
@@ -3458,6 +3464,7 @@ impl Store {
             &new,
             eff_end,
             stripped.as_ref().map(|(seq, _, _)| *seq),
+            true,
         )
         .await?;
         sqlx::query(
@@ -3526,6 +3533,209 @@ impl Store {
         .await?;
         tx.commit().await?;
         Ok(id)
+    }
+
+    /// 238 §3.1: fork log-mode `desk` into a `SessionKind::Stream` child session.
+    /// Returns `(new_stream_id, last_copied_seq)`.
+    pub async fn fork_stream(
+        &self,
+        desk: SessionId,
+        label: &str,
+    ) -> anyhow::Result<(SessionId, Option<i64>)> {
+        self.fork_stream_before(desk, label, None).await
+    }
+
+    /// 238 §3.1 / D2: like [`Self::fork_stream`], additionally excluding any rows
+    /// at `seq >= before_seq` (the trunk's active in-flight turn start, when known).
+    pub(crate) async fn fork_stream_before(
+        &self,
+        desk: SessionId,
+        label: &str,
+        before_seq: Option<i64>,
+    ) -> anyhow::Result<(SessionId, Option<i64>)> {
+        let mut tx = self.begin_write().await?;
+        let old = desk.to_string();
+        type ForkStreamSrc = (
+            String,
+            Option<String>,
+            String,
+            Option<String>,
+            String,
+            Option<i64>,
+        );
+        let src: Option<ForkStreamSrc> = sqlx::query_as(
+            "SELECT title, agent, kind, stream_of, memory, cut_at FROM sessions WHERE id = ?",
+        )
+            .bind(&old)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let Some((desk_title, agent, kind_raw, stream_of, memory_raw, src_cut_at)) = src else {
+            anyhow::bail!("no such session");
+        };
+        if agent.is_some() {
+            anyhow::bail!("cannot fork an external harness session");
+        }
+        if advisor::kind_of(&kind_raw) == SessionKind::Stream || stream_of.is_some() {
+            anyhow::bail!("streams cannot fork");
+        }
+        let memory: crate::MemoryMode = memory_raw.parse().unwrap_or_default();
+        if memory != crate::MemoryMode::Log {
+            anyhow::bail!("desk streams require log memory mode");
+        }
+
+        let rows = rows_in(&mut tx, desk, 0).await?;
+        let cap = match (src_cut_at, before_seq) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let eff_end = safe_stream_cut_end(&rows, cap);
+        let last_copied_seq = rows.iter().rev().find(|r| r.seq < eff_end).map(|r| r.seq);
+
+        let id = SessionId::new();
+        let new = id.to_string();
+        let now = chrono::Utc::now().to_rfc3339();
+        let title = format!("{desk_title} · {label}");
+        sqlx::query(concat!(
+            "INSERT INTO sessions (id, created_at, updated_at, title, tags, model, parent, name, effort, cwd, context_revision, project, owner, epoch, knowledge_identity, kind, desk, stream_of, stream_fork_seq, \
+             hidden_tools, unattended, \
+             memory, endless_base, endless_filter, endless_view_bytes, endless_paused, endless_spend_override, endless_model, endless_agent_model, endless_effort, endless_agent_effort, endless_tail_mode, endless_tail_low, endless_tail_high) \
+             SELECT ?1, ?2, ?2, ?3, tags, model, ?4, ?5, effort, cwd, context_revision, ",
+            root_col!("project"),
+            ", ?6, 1, ",
+            root_col!("knowledge_identity"),
+            ", 'stream', NULL, ?4, ?7, \
+             hidden_tools, unattended, \
+             memory, endless_base, endless_filter, endless_view_bytes, endless_paused, endless_spend_override, endless_model, endless_agent_model, endless_effort, endless_agent_effort, endless_tail_mode, endless_tail_low, endless_tail_high \
+             FROM sessions WHERE id = ?4"
+        ))
+        .bind(&new)
+        .bind(&now)
+        .bind(&title)
+        .bind(&old)
+        .bind(label)
+        .bind(&*self.me)
+        .bind(last_copied_seq)
+        .execute(&mut *tx)
+        .await?;
+
+        accounting::ensure_owner_in(&mut tx, id, Some(desk)).await?;
+
+        sqlx::query(
+            "INSERT INTO messages (session_id, seq, body, excluded, vision, at, advisory, moved, channel, peer) \
+             SELECT ?1, seq, body, excluded, vision, at, advisory, moved, channel, peer FROM messages \
+             WHERE session_id = ?2 AND seq < ?3",
+        )
+        .bind(&new)
+        .bind(&old)
+        .bind(eff_end)
+        .execute(&mut *tx)
+        .await?;
+
+        endless::fork_endless_in(&mut tx, &old, &new, eff_end, None, false).await?;
+
+        sqlx::query(
+            "INSERT INTO todo_snapshots (session_id, at_seq, k, source, items) \
+             SELECT ?1, at_seq, k, source, items FROM todo_snapshots \
+             WHERE session_id = ?2 AND at_seq < ?3",
+        )
+        .bind(&new)
+        .bind(&old)
+        .bind(eff_end)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO errors (id, session_id, at_seq, text) \
+             SELECT id || ':' || ?1, ?1, at_seq, text FROM errors \
+             WHERE session_id = ?2 AND at_seq < ?3 \
+             ORDER BY at_seq, id",
+        )
+        .bind(&new)
+        .bind(&old)
+        .bind(eff_end)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO inner_calls (session_id, parent_id, n, at_seq, name, args, output, is_error, files, at) \
+             SELECT ?1, parent_id, n, at_seq, name, args, output, is_error, files, at FROM inner_calls \
+             WHERE session_id = ?2 AND at_seq < ?3",
+        )
+        .bind(&new)
+        .bind(&old)
+        .bind(eff_end)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "UPDATE sessions SET todo_version = \
+             (SELECT COUNT(*) FROM todo_snapshots WHERE session_id = ?1) WHERE id = ?1",
+        )
+        .bind(&new)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "INSERT OR IGNORE INTO image_refusals (session, model) \
+             SELECT ?1, model FROM image_refusals WHERE session = ?2",
+        )
+        .bind(&new)
+        .bind(&old)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok((id, last_copied_seq))
+    }
+
+    /// 238 §3.3: all session ids in `session`'s desk family (`[desk, s1, s2, ...]`),
+    /// or `[session]` if `session` is neither a desk nor a stream.
+    pub async fn desk_stream_family(&self, session: SessionId) -> anyhow::Result<Vec<SessionId>> {
+        let sid = session.to_string();
+        let desk_id: String = sqlx::query_scalar(
+            "SELECT COALESCE((SELECT stream_of FROM sessions WHERE id = ?1), ?1)",
+        )
+        .bind(&sid)
+        .fetch_one(&self.read)
+        .await?;
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM sessions WHERE id = ?1 OR stream_of = ?1 \
+             ORDER BY CASE WHEN id = ?1 THEN 0 ELSE 1 END, created_at ASC, id ASC",
+        )
+        .bind(&desk_id)
+        .fetch_all(&self.read)
+        .await?;
+        if rows.is_empty() {
+            return Ok(vec![session]);
+        }
+        rows.into_iter()
+            .map(|s| s.parse().context("bad session id"))
+            .collect()
+    }
+
+    /// 238: unarchived parallel streams belonging to `desk` on this engine, oldest first.
+    /// Returns `(stream_id, label)` for each live stream row (`stream_of = desk AND archived = 0`).
+    pub async fn live_streams_of_desk(
+        &self,
+        desk: SessionId,
+    ) -> anyhow::Result<Vec<(SessionId, String)>> {
+        let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT id, name FROM sessions \
+             WHERE stream_of = ?1 AND kind = 'stream' AND archived = 0 \
+             AND (owner = '' OR owner = ?2) \
+             ORDER BY created_at ASC, id ASC",
+        )
+        .bind(desk.to_string())
+        .bind(&*self.me)
+        .fetch_all(&self.read)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (id, name) in rows {
+            let sid: SessionId = id.parse().context("bad stream session id")?;
+            let label = name.unwrap_or_else(|| "s?".to_owned());
+            out.push((sid, label));
+        }
+        Ok(out)
     }
 
     /// Highest visible `messages.seq` of `id`, or `None` when it has no visible messages.
@@ -4677,25 +4887,27 @@ impl Store {
     /// Pending reminders for one session, ordered by fire time (uses the
     /// `(session, id)` primary-key prefix).
     pub async fn reminders_for(&self, session: SessionId) -> anyhow::Result<Vec<ReminderRow>> {
-        Ok(sqlx::query_as::<_, (String, String, String, i64, i64, i64)>(
-            "SELECT id, session, message, set_at, fires_at, seconds \
+        Ok(
+            sqlx::query_as::<_, (String, String, String, i64, i64, i64)>(
+                "SELECT id, session, message, set_at, fires_at, seconds \
              FROM reminders WHERE session = ? ORDER BY fires_at, id",
-        )
-        .bind(session.to_string())
-        .fetch_all(&self.read)
-        .await?
-        .into_iter()
-        .filter_map(|(id, session, message, set_at, fires_at, seconds)| {
-            Some(ReminderRow {
-                id,
-                session: session.parse().ok()?,
-                message,
-                set_at,
-                fires_at,
-                seconds: u64::try_from(seconds).unwrap_or(0),
+            )
+            .bind(session.to_string())
+            .fetch_all(&self.read)
+            .await?
+            .into_iter()
+            .filter_map(|(id, session, message, set_at, fires_at, seconds)| {
+                Some(ReminderRow {
+                    id,
+                    session: session.parse().ok()?,
+                    message,
+                    set_at,
+                    fires_at,
+                    seconds: u64::try_from(seconds).unwrap_or(0),
+                })
             })
-        })
-        .collect())
+            .collect(),
+        )
     }
 }
 
@@ -4968,6 +5180,38 @@ async fn revision_in(conn: &mut SqliteConnection, sid: &str) -> anyhow::Result<i
 
 /// Visible rows from `from` with their masks and raw vision/advisory
 /// metadata, seq ascending (see [`decode_masked`] for the decoding rules).
+/// 238 D2: compute the exclusive `seq` upper bound for `Store::fork_stream`.
+/// Cuts through the end of the trunk's last FINISHED turn so the stream never
+/// inherits the input(s) or partial steps of the trunk's current in-flight turn.
+/// A finished turn ends with a non-note `Assistant` row carrying no tool calls.
+/// If the trunk has no finished turn within `cap`, returns `0` so the stream
+/// starts with no copied messages (only the frame and shared ledger).
+fn safe_stream_cut_end(rows: &[Row], cap: Option<i64>) -> i64 {
+    let cap = cap.unwrap_or(i64::MAX);
+    let mut last_non_note: Option<&Row> = None;
+    let mut last_finished_assistant_seq: Option<i64> = None;
+    for r in rows {
+        if r.seq >= cap {
+            break;
+        }
+        if r.is_note() {
+            continue;
+        }
+        last_non_note = Some(r);
+        if r.message.role == ChatRole::Assistant && r.message.content.tool_calls().is_empty() {
+            last_finished_assistant_seq = Some(r.seq);
+        }
+    }
+    let Some(last) = last_non_note else {
+        return 0;
+    };
+    if last.message.role == ChatRole::Assistant && last.message.content.tool_calls().is_empty() {
+        cap
+    } else {
+        last_finished_assistant_seq.map_or(0, |s| s.saturating_add(1))
+    }
+}
+
 async fn rows_in(
     conn: &mut SqliteConnection,
     id: SessionId,
@@ -5379,8 +5623,8 @@ mod tests {
     #[tokio::test]
     async fn sessions_wire_schema_tracks_the_replicated_columns() {
         const SNAPSHOT: (u32, &str) = (
-            80,
-            "sessions: id,created_at,title,model,parent,name,effort,cut_at,agent,acp_session,cwd,updated_at,pinned,todo_version,context_revision,scope,alias,project,archived,tags,harness_model,unattended,owner,epoch,desk,harness_commands,context_size,acp_skills,last_stop,finished_at,kind,memory,endless_base,endless_filter,endless_view_bytes,budget,observed_source,observed_state,observed_stop,observed_cancel,observed_description,observed_tool_call,observed_detail,observed_cursor,observed_cost_rule,notebook,acp_previous,endless_paused,endless_spend_override,endless_model,endless_agent_model,approvals,communication,contact_inbox,hidden_tools,endless_effort,endless_agent_effort,knowledge_identity,endless_tail_mode,endless_tail_low,endless_tail_high,always_ask,mesh_id
+            91,
+            "sessions: id,created_at,title,model,parent,name,effort,cut_at,agent,acp_session,cwd,updated_at,pinned,todo_version,context_revision,scope,alias,project,archived,tags,harness_model,unattended,owner,epoch,desk,harness_commands,context_size,acp_skills,last_stop,finished_at,kind,memory,endless_base,endless_filter,endless_view_bytes,budget,observed_source,observed_state,observed_stop,observed_cancel,observed_description,observed_tool_call,observed_detail,observed_cursor,observed_cost_rule,notebook,acp_previous,endless_paused,endless_spend_override,endless_model,endless_agent_model,approvals,communication,contact_inbox,hidden_tools,endless_effort,endless_agent_effort,knowledge_identity,endless_tail_mode,endless_tail_low,endless_tail_high,always_ask,mesh_id,stream_of,stream_fork_seq
 messages: session_id,seq,body,excluded,vision,at,thinking_ms,advisory,channel,moved,peer
 epochs: session_id,n,at_seq,tail_from,head,created_at,excluded
 todo_snapshots: session_id,at_seq,k,source,items
@@ -6913,7 +7157,10 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
         store.endless_ledger_put(src, &ledger_json).await.unwrap();
 
         let fork = store.fork(src, None, None).await.unwrap();
-        assert_eq!(store.session_memory(fork).await.unwrap(), MemoryMode::Endless);
+        assert_eq!(
+            store.session_memory(fork).await.unwrap(),
+            MemoryMode::Endless
+        );
         assert_eq!(
             store.endless_meta(fork).await.unwrap(),
             EndlessMeta {
@@ -6939,8 +7186,20 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
         );
         let fork_gen = store.endless_generation(fork).await.unwrap().unwrap();
         assert_eq!(
-            (fork_gen.n, fork_gen.t_cut, fork_gen.first_seq, fork_gen.blocks, fork_gen.ledger),
-            (gen_row.n, gen_row.t_cut, gen_row.first_seq, gen_row.blocks, gen_row.ledger)
+            (
+                fork_gen.n,
+                fork_gen.t_cut,
+                fork_gen.first_seq,
+                fork_gen.blocks,
+                fork_gen.ledger
+            ),
+            (
+                gen_row.n,
+                gen_row.t_cut,
+                gen_row.first_seq,
+                gen_row.blocks,
+                gen_row.ledger
+            )
         );
         assert_eq!(
             store.endless_ledger(fork).await.unwrap().as_deref(),
@@ -6957,7 +7216,12 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
         append_all(
             &store,
             src,
-            [ChatMessage::user("u1"), asst("a1"), ChatMessage::user("u2"), asst("a2")],
+            [
+                ChatMessage::user("u1"),
+                asst("a1"),
+                ChatMessage::user("u2"),
+                asst("a2"),
+            ],
         )
         .await;
         store
@@ -6971,7 +7235,10 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
         };
         store.set_endless_tail(src, Some(tail)).await.unwrap();
         store
-            .endless_ledger_put(src, r#"{"next":1,"entries":[],"suggested":[],"artefacts":[],"notes":[],"scanned":0}"#)
+            .endless_ledger_put(
+                src,
+                r#"{"next":1,"entries":[],"suggested":[],"artefacts":[],"notes":[],"scanned":0}"#,
+            )
             .await
             .unwrap();
 
@@ -6992,9 +7259,9 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
 
     #[tokio::test]
     async fn fork_mid_history_drops_endless_state_beyond_cut() {
+        use crate::endless::MemoryMode;
         use crate::endless::ledger::{Ledger, Section, Suggestion};
         use crate::endless::tree::{Kind, Node};
-        use crate::endless::MemoryMode;
         use crate::store::endless::{GenerationRow, UnitRow};
 
         let (store, src, _dir) = fresh().await;
@@ -7015,10 +7282,38 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
             .unwrap();
 
         let units = vec![
-            UnitRow { i: 0, seq: 0, part: 0, kind: Kind::User, size: 8, turn: 1 },
-            UnitRow { i: 1, seq: 1, part: 0, kind: Kind::Talk, size: 8, turn: 1 },
-            UnitRow { i: 2, seq: 2, part: 0, kind: Kind::User, size: 8, turn: 2 },
-            UnitRow { i: 3, seq: 3, part: 0, kind: Kind::Talk, size: 8, turn: 2 },
+            UnitRow {
+                i: 0,
+                seq: 0,
+                part: 0,
+                kind: Kind::User,
+                size: 8,
+                turn: 1,
+            },
+            UnitRow {
+                i: 1,
+                seq: 1,
+                part: 0,
+                kind: Kind::Talk,
+                size: 8,
+                turn: 1,
+            },
+            UnitRow {
+                i: 2,
+                seq: 2,
+                part: 0,
+                kind: Kind::User,
+                size: 8,
+                turn: 2,
+            },
+            UnitRow {
+                i: 3,
+                seq: 3,
+                part: 0,
+                kind: Kind::Talk,
+                size: 8,
+                turn: 2,
+            },
         ];
         store.endless_units_put(src, &units).await.unwrap();
 
@@ -7094,7 +7389,10 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
 
         // Fork through turn 1 (seq 0): keeps seq 0, 1 only (end = 2).
         let fork = store.fork(src, Some(0), None).await.unwrap();
-        assert_eq!(store.session_memory(fork).await.unwrap(), MemoryMode::Endless);
+        assert_eq!(
+            store.session_memory(fork).await.unwrap(),
+            MemoryMode::Endless
+        );
         assert_eq!(store.endless_units(fork).await.unwrap(), units[..2]);
         let fork_nodes = store.endless_nodes(fork).await.unwrap();
         let node_coords: Vec<(u8, u64)> = fork_nodes.iter().map(|n| (n.l, n.i)).collect();
@@ -7104,7 +7402,11 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
             "level-0 units >= 2 and higher-level merges spanning >= 2 must be dropped"
         );
         assert_eq!(
-            store.endless_recall(fork, "kept_one", 8).await.unwrap().len(),
+            store
+                .endless_recall(fork, "kept_one", 8)
+                .await
+                .unwrap()
+                .len(),
             1
         );
         assert!(
@@ -7186,13 +7488,62 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
             .await
             .unwrap();
         let units = vec![
-            UnitRow { i: 0, seq: 0, part: 0, kind: Kind::User, size: 8, turn: 1 },
-            UnitRow { i: 1, seq: 1, part: 0, kind: Kind::Talk, size: 14, turn: 1 },
-            UnitRow { i: 2, seq: 1, part: 1, kind: Kind::Tool, size: 20, turn: 1 },
-            UnitRow { i: 3, seq: 2, part: 0, kind: Kind::Echo, size: 8, turn: 1 },
-            UnitRow { i: 4, seq: 3, part: 0, kind: Kind::Talk, size: 10, turn: 1 },
-            UnitRow { i: 5, seq: 4, part: 0, kind: Kind::User, size: 8, turn: 2 },
-            UnitRow { i: 6, seq: 5, part: 0, kind: Kind::Talk, size: 8, turn: 2 },
+            UnitRow {
+                i: 0,
+                seq: 0,
+                part: 0,
+                kind: Kind::User,
+                size: 8,
+                turn: 1,
+            },
+            UnitRow {
+                i: 1,
+                seq: 1,
+                part: 0,
+                kind: Kind::Talk,
+                size: 14,
+                turn: 1,
+            },
+            UnitRow {
+                i: 2,
+                seq: 1,
+                part: 1,
+                kind: Kind::Tool,
+                size: 20,
+                turn: 1,
+            },
+            UnitRow {
+                i: 3,
+                seq: 2,
+                part: 0,
+                kind: Kind::Echo,
+                size: 8,
+                turn: 1,
+            },
+            UnitRow {
+                i: 4,
+                seq: 3,
+                part: 0,
+                kind: Kind::Talk,
+                size: 10,
+                turn: 1,
+            },
+            UnitRow {
+                i: 5,
+                seq: 4,
+                part: 0,
+                kind: Kind::User,
+                size: 8,
+                turn: 2,
+            },
+            UnitRow {
+                i: 6,
+                seq: 5,
+                part: 0,
+                kind: Kind::Talk,
+                size: 8,
+                turn: 2,
+            },
         ];
         store.endless_units_put(src, &units).await.unwrap();
         let mk = |l: u8, i: u64, text: &str| Node {
@@ -7240,7 +7591,10 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
 
         // Mid-turn fork strips tool call from seq 1 => units/nodes/generation covering seq 1 are dropped.
         let mid = store.fork(src, Some(0), Some(0)).await.unwrap();
-        assert_eq!(store.session_memory(mid).await.unwrap(), MemoryMode::Endless);
+        assert_eq!(
+            store.session_memory(mid).await.unwrap(),
+            MemoryMode::Endless
+        );
         assert_eq!(store.endless_units(mid).await.unwrap(), units[..1]);
         let mid_coords: Vec<(u8, u64)> = store
             .endless_nodes(mid)
@@ -7265,7 +7619,16 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
             .collect();
         assert_eq!(
             cut_coords,
-            vec![(0, 0), (0, 1), (0, 2), (0, 3), (0, 4), (1, 0), (1, 1), (2, 0)]
+            vec![
+                (0, 0),
+                (0, 1),
+                (0, 2),
+                (0, 3),
+                (0, 4),
+                (1, 0),
+                (1, 1),
+                (2, 0)
+            ]
         );
         let g = store
             .endless_generation(cut)
@@ -8587,7 +8950,13 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
             store.reminders_for(b).await.unwrap(),
             [row(b, 1_000_000_000)]
         );
-        assert!(store.reminders_for(SessionId::new()).await.unwrap().is_empty());
+        assert!(
+            store
+                .reminders_for(SessionId::new())
+                .await
+                .unwrap()
+                .is_empty()
+        );
         store.delete_reminder(a, "r2").await.unwrap();
         store.delete_reminder(b, "r1").await.unwrap();
         assert_eq!(store.reminders().await.unwrap(), [row(a, 2_000_000_000)]);
@@ -10174,5 +10543,324 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
                 .unwrap(),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn fork_stream_copies_log_mode_and_sets_columns() {
+        let (store, desk, _dir) = fresh().await;
+        store.set_desk(desk, Some("ops")).await.unwrap();
+        store.set_title(desk, "Ops Desk").await.unwrap();
+        store
+            .set_session_memory(desk, crate::MemoryMode::Log)
+            .await
+            .unwrap();
+        let s0 = store.append(desk, &ChatMessage::user("hello desk")).await.unwrap();
+        let s1 = store
+            .append(desk, &ChatMessage::assistant("desk reply"))
+            .await
+            .unwrap();
+        store
+            .endless_generation_put(
+                desk,
+                &crate::store::endless::GenerationRow {
+                    n: 2,
+                    t_cut: 0,
+                    first_seq: s0,
+                    blocks: vec![("marker block".into(), true)],
+                    ledger: Some("<ledger_snapshot/>".into()),
+                    created_at: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let (stream_id, last_seq) = store.fork_stream(desk, "s1").await.unwrap();
+        assert_eq!(last_seq, Some(s1));
+
+        let row = store.session(stream_id).await.unwrap().unwrap();
+        assert_eq!(row.kind, SessionKind::Stream);
+        assert_eq!(row.parent, Some(desk));
+        assert_eq!(row.desk, None);
+        assert_eq!(row.stream_of, Some(desk));
+        assert_eq!(row.stream_fork_seq, Some(s1));
+        assert_eq!(row.name.as_deref(), Some("s1"));
+        assert_eq!(row.title, "Ops Desk · s1");
+        assert_eq!(row.memory, crate::MemoryMode::Log);
+
+        let cost_parent: Option<String> =
+            sqlx::query_scalar("SELECT parent_id FROM cost_owners WHERE id = ?")
+                .bind(stream_id.to_string())
+                .fetch_one(&store.read)
+                .await
+                .unwrap();
+        assert_eq!(cost_parent.as_deref(), Some(desk.to_string().as_str()));
+
+        let (_, _, history) = store.frame(stream_id).await.unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].0, s0);
+        assert_eq!(history[1].0, s1);
+
+        let gen_row = store
+            .endless_generation(stream_id)
+            .await
+            .unwrap()
+            .expect("latest generation copied");
+        assert_eq!(gen_row.n, 2);
+        assert_eq!(gen_row.first_seq, s0);
+
+        let family = store.desk_stream_family(stream_id).await.unwrap();
+        assert_eq!(family, vec![desk, stream_id]);
+        assert_eq!(store.desk_stream_family(desk).await.unwrap(), vec![desk, stream_id]);
+    }
+
+    #[tokio::test]
+    async fn fork_stream_allows_empty_desk() {
+        let (store, desk, _dir) = fresh().await;
+        store.set_desk(desk, Some("ops")).await.unwrap();
+        store
+            .set_session_memory(desk, crate::MemoryMode::Log)
+            .await
+            .unwrap();
+
+        let (stream_id, last_seq) = store.fork_stream(desk, "s1").await.unwrap();
+        assert_eq!(last_seq, None);
+        let row = store.session(stream_id).await.unwrap().unwrap();
+        assert_eq!(row.kind, SessionKind::Stream);
+        assert_eq!(row.stream_of, Some(desk));
+        assert_eq!(row.stream_fork_seq, None);
+        assert_eq!(row.memory, crate::MemoryMode::Log);
+        let (_, _, history) = store.frame(stream_id).await.unwrap();
+        assert!(history.is_empty());
+    }
+
+    #[tokio::test]
+    async fn fork_stream_trims_dangling_tool_call() {
+        let (store, desk, _dir) = fresh().await;
+        store.set_desk(desk, Some("ops")).await.unwrap();
+        store
+            .set_session_memory(desk, crate::MemoryMode::Log)
+            .await
+            .unwrap();
+        let _u0 = store.append(desk, &ChatMessage::user("start")).await.unwrap();
+        let _a0 = store
+            .append(
+                desk,
+                &ChatMessage::assistant(MessageContent::from_parts(vec![ContentPart::ToolCall(
+                    genai::chat::ToolCall {
+                        call_id: "c_done".into(),
+                        fn_name: "read_file".into(),
+                        fn_arguments: serde_json::json!({"path": "a.txt"}),
+                        thought_signatures: None,
+                    },
+                )])),
+            )
+            .await
+            .unwrap();
+        let _t0 = store
+            .append(
+                desk,
+                &ChatMessage::from(genai::chat::ToolResponse::new("c_done", "contents")),
+            )
+            .await
+            .unwrap();
+        // Mid-turn unclosed batch: two tool calls, only one response landed.
+        let _a_unclosed = store
+            .append(
+                desk,
+                &ChatMessage::assistant(MessageContent::from_parts(vec![
+                    ContentPart::ToolCall(genai::chat::ToolCall {
+                        call_id: "c_partial_1".into(),
+                        fn_name: "edit".into(),
+                        fn_arguments: serde_json::json!({"path": "b.txt"}),
+                        thought_signatures: None,
+                    }),
+                    ContentPart::ToolCall(genai::chat::ToolCall {
+                        call_id: "c_partial_2".into(),
+                        fn_name: "edit".into(),
+                        fn_arguments: serde_json::json!({"path": "c.txt"}),
+                        thought_signatures: None,
+                    }),
+                ])),
+            )
+            .await
+            .unwrap();
+        let _t_partial = store
+            .append(
+                desk,
+                &ChatMessage::from(genai::chat::ToolResponse::new("c_partial_1", "ok")),
+            )
+            .await
+            .unwrap();
+
+        let (stream_id, last_seq) = store.fork_stream(desk, "s1").await.unwrap();
+        // The desk has no finished turn (its only turn is still in-flight with
+        // an unclosed tool batch), so the stream starts with no copied messages.
+        assert_eq!(last_seq, None);
+        let (_, _, history) = store.frame(stream_id).await.unwrap();
+        assert!(history.is_empty(), "in-flight first turn excluded cleanly");
+    }
+
+    #[tokio::test]
+    async fn fork_stream_excludes_trunk_in_flight_turn() {
+        let (store, desk, _dir) = fresh().await;
+        store.set_desk(desk, Some("ops")).await.unwrap();
+        store
+            .set_session_memory(desk, crate::MemoryMode::Log)
+            .await
+            .unwrap();
+
+        // Case 1: trunk in its very first turn (only wake input, no finished turn) -> 0 messages.
+        let wake0 = store
+            .append(desk, &ChatMessage::user("Wake: task 1"))
+            .await
+            .unwrap();
+        let (empty_stream, empty_last) = store.fork_stream(desk, "s0-empty").await.unwrap();
+        assert_eq!(empty_last, None);
+        let (_, _, empty_hist) = store.frame(empty_stream).await.unwrap();
+        assert!(empty_hist.is_empty());
+
+        // Finish turn 1: tool call -> tool response -> final assistant reply.
+        let a0 = store
+            .append(
+                desk,
+                &ChatMessage::assistant(MessageContent::from_parts(vec![ContentPart::ToolCall(
+                    genai::chat::ToolCall {
+                        call_id: "c_turn1".into(),
+                        fn_name: "read_file".into(),
+                        fn_arguments: serde_json::json!({"path": "a.txt"}),
+                        thought_signatures: None,
+                    },
+                )])),
+            )
+            .await
+            .unwrap();
+        let t0 = store
+            .append(
+                desk,
+                &ChatMessage::from(genai::chat::ToolResponse::new("c_turn1", "ok")),
+            )
+            .await
+            .unwrap();
+        let r0 = store
+            .append(desk, &ChatMessage::assistant("Finished turn 1."))
+            .await
+            .unwrap();
+
+        // Case 2: second turn in-flight with ONLY its opening wake input.
+        let wake1 = store
+            .append(desk, &ChatMessage::user("Wake: task 2 (in-flight)"))
+            .await
+            .unwrap();
+        let (s1, last1) = store.fork_stream(desk, "s1").await.unwrap();
+        assert_eq!(last1, Some(r0));
+        let (_, _, h1) = store.frame(s1).await.unwrap();
+        assert_eq!(
+            h1.iter().map(|(s, _)| *s).collect::<Vec<_>>(),
+            vec![wake0, a0, t0, r0]
+        );
+
+        // Case 3: second turn progresses into partial assistant/tool calls.
+        let _a1 = store
+            .append(
+                desk,
+                &ChatMessage::assistant(MessageContent::from_parts(vec![ContentPart::ToolCall(
+                    genai::chat::ToolCall {
+                        call_id: "c_turn2_a".into(),
+                        fn_name: "write_file".into(),
+                        fn_arguments: serde_json::json!({"path": "alpha.txt"}),
+                        thought_signatures: None,
+                    },
+                )])),
+            )
+            .await
+            .unwrap();
+        let _t1 = store
+            .append(
+                desk,
+                &ChatMessage::from(genai::chat::ToolResponse::new("c_turn2_a", "written")),
+            )
+            .await
+            .unwrap();
+        let _a2_unclosed = store
+            .append(
+                desk,
+                &ChatMessage::assistant(MessageContent::from_parts(vec![ContentPart::ToolCall(
+                    genai::chat::ToolCall {
+                        call_id: "c_turn2_b".into(),
+                        fn_name: "read_file".into(),
+                        fn_arguments: serde_json::json!({"path": "alpha.txt"}),
+                        thought_signatures: None,
+                    },
+                )])),
+            )
+            .await
+            .unwrap();
+
+        let (s2, last2) = store.fork_stream(desk, "s2").await.unwrap();
+        assert_eq!(last2, Some(r0));
+        let row2 = store.session(s2).await.unwrap().unwrap();
+        assert_eq!(row2.stream_fork_seq, Some(r0));
+        let (_, _, h2) = store.frame(s2).await.unwrap();
+        assert_eq!(
+            h2.iter().map(|(s, _)| *s).collect::<Vec<_>>(),
+            vec![wake0, a0, t0, r0]
+        );
+
+        // Case 4: explicit `before_seq` (from live TurnStarted.turn_seq) excludes
+        // turn 2 even if turn 2 emitted a mid-turn text-only assistant reply.
+        let _t2 = store
+            .append(
+                desk,
+                &ChatMessage::from(genai::chat::ToolResponse::new("c_turn2_b", "contents")),
+            )
+            .await
+            .unwrap();
+        let _mid_text = store
+            .append(desk, &ChatMessage::assistant("Mid-turn text before steer"))
+            .await
+            .unwrap();
+        let (s3, last3) = store
+            .fork_stream_before(desk, "s3", Some(wake1))
+            .await
+            .unwrap();
+        assert_eq!(last3, Some(r0));
+        let (_, _, h3) = store.frame(s3).await.unwrap();
+        assert_eq!(
+            h3.iter().map(|(s, _)| *s).collect::<Vec<_>>(),
+            vec![wake0, a0, t0, r0]
+        );
+    }
+
+    #[tokio::test]
+    async fn fork_stream_refuses_non_log_and_nested_stream() {
+        let (store, desk, _dir) = fresh().await;
+        // Epochs desk refused (S7)
+        let err = store.fork_stream(desk, "s1").await.unwrap_err().to_string();
+        assert_eq!(err, "desk streams require log memory mode");
+
+        // Endless desk refused (S7)
+        store
+            .set_session_memory(desk, crate::MemoryMode::Endless)
+            .await
+            .unwrap();
+        let err = store.fork_stream(desk, "s1").await.unwrap_err().to_string();
+        assert_eq!(err, "desk streams require log memory mode");
+
+        // Missing session refused
+        let err = store
+            .fork_stream(SessionId::new(), "s1")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "no such session");
+
+        // Log desk succeeds; forking the resulting stream is refused (S8 depth 1)
+        store
+            .set_session_memory(desk, crate::MemoryMode::Log)
+            .await
+            .unwrap();
+        let (s1, _) = store.fork_stream(desk, "s1").await.unwrap();
+        let err = store.fork_stream(s1, "s2").await.unwrap_err().to_string();
+        assert_eq!(err, "streams cannot fork");
     }
 }

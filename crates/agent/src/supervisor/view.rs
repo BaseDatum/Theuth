@@ -428,6 +428,7 @@ impl View {
             cap: self.caps.get(&id).copied(),
             kind: row.kind,
             observed: row.observed.clone(),
+            stream_fork_seq: row.stream_fork_seq,
         }
     }
 

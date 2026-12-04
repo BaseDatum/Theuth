@@ -467,6 +467,7 @@ mod tests {
             cap: None,
             kind: Default::default(),
             observed: None,
+            stream_fork_seq: None,
         };
         r.seed(&info);
         assert_eq!(
@@ -555,6 +556,7 @@ mod tests {
                 source: ObservedSource::OpencodeExt,
                 ..meta(ObservedState::Running, None)
             }),
+            stream_fork_seq: None,
         };
         r.seed(&info);
         assert_eq!(

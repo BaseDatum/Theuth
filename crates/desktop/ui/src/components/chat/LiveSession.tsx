@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useSidebarIsMobile } from '@/components/ui/sidebar'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { useLiveTasks } from '@/components/tasks/queries'
 import { AdvisorPill } from '@/components/chat/AdvisorPill'
 import { useAdvisor } from '@/components/chat/advisor'
 import { Composer } from '@/components/chat/Composer'
@@ -21,8 +22,12 @@ import { ResumeBanner } from '@/components/chat/ResumeBanner'
 import { BackgroundArea } from '@/components/chat/BackgroundArea'
 import { relistReminders, relistTerminals } from '@/components/chat/background'
 import { Transcript } from '@/components/chat/Transcript'
+import { STREAM_DRAWER_DOCK_PX, StreamDrawer } from '@/components/chat/StreamDrawer'
+import { StreamInspectContext } from '@/components/chat/StreamNoteRow'
+import { StreamRail } from '@/components/chat/StreamRail'
 import { SearchReturn } from '@/components/sidebar/SearchReturn'
 import { chatName } from '@/lib/attach'
+import { streamTaskLabel, useDeskStreams } from '@/lib/streams'
 import { chatLeaves, usePanes } from '@/lib/panes'
 import { WebPill } from '@/components/chat/WebPill'
 import { reportLoadError, useRemoteStart } from '@/lib/remote-start'
@@ -72,6 +77,79 @@ export function LiveSession({ session, first, aboveComposer }: { session: string
   // Same fallback as the header: the list row until `TitleChanged` fills the slice (the query is shared with it).
   const sessions = useQuery({ enabled: canQuery1, queryKey: queryKeys.sessions, queryFn: () => api.list_sessions() })
   const row = sessions.data?.find((s) => s.id === session)
+  const deskStreams = useDeskStreams(session)
+  const hasLiveStreams = deskStreams.liveStreams.length > 0
+  const [openStreamId, setOpenStreamId] = useState<string | null>(null)
+  const [rowOffsets, setRowOffsetsRaw] = useState<Map<string, number> | null>(null)
+  const stageRowRef = useRef<HTMLDivElement>(null)
+  const [canDockDrawer, setCanDockDrawer] = useState(true)
+
+  useEffect(() => {
+    setOpenStreamId(null)
+    setRowOffsetsRaw(null)
+  }, [session])
+
+  useLayoutEffect(() => {
+    const el = stageRowRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const update = () => {
+      const w = el.clientWidth
+      if (w > 0) setCanDockDrawer(w >= STREAM_DRAWER_DOCK_PX)
+    }
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  const setRowOffsets = useCallback((next: Map<string, number>) => {
+    setRowOffsetsRaw((prev) => {
+      if (prev && prev.size === next.size) {
+        let same = true
+        for (const [k, v] of next) {
+          const old = prev.get(k)
+          if (old === undefined || Math.abs(old - v) > 2) {
+            same = false
+            break
+          }
+        }
+        if (same) return prev
+      }
+      return next
+    })
+  }, [])
+
+  const openStream = useMemo(
+    () => (openStreamId ? deskStreams.allStreams.find((s) => s.id === openStreamId) ?? null : null),
+    [openStreamId, deskStreams.allStreams],
+  )
+
+  const inspectByLabel = useCallback(
+    (label: string) => {
+      const hit = deskStreams.allStreams.find((s) => s.label === label)
+      if (hit) setOpenStreamId(hit.id)
+    },
+    [deskStreams.allStreams],
+  )
+
+  const deskTaskLabel = useMemo(
+    () => streamTaskLabel(deskStreams.deskTask, ''),
+    [deskStreams.deskTask],
+  )
+
+  const headerStreams = useMemo(
+    () =>
+      hasLiveStreams
+        ? {
+            deskRunning: deskStreams.deskRunning,
+            deskTaskLabel,
+            streams: deskStreams.liveStreams,
+            selectedId: openStreamId,
+            onSelect: (id: string | null) => setOpenStreamId(id),
+          }
+        : null,
+    [hasLiveStreams, deskStreams.deskRunning, deskTaskLabel, deskStreams.liveStreams, openStreamId],
+  )
   useEffect(() => {
     if (focused) document.title = `${title || (row ? chatName(row) : '')}${running ? ' ·' : ''}`
   }, [title, row, running, focused])
@@ -114,33 +192,71 @@ export function LiveSession({ session, first, aboveComposer }: { session: string
   // Keyed so refs/drafts reset per session; the keys must differ between siblings.
   return (
     <>
-      <Header session={session} first={first} onClose={split ? close : undefined} />
+      {hasLiveStreams && <DeskStreamsLiveTasks />}
+      <Header session={session} first={first} onClose={split ? close : undefined} streams={headerStreams} />
       <LinkBanner />
       <PrivateStrip session={session} />
       <OrphansBanner session={session} />
       <ResumeBanner session={session} />
-      {fromSearch && (
-        <div className="mx-auto flex w-full shrink-0 justify-end md:max-w-[768px] px-4">
-          <SearchReturn />
-        </div>
-      )}
-      {/* `next`: the "Next:" suggestions scroll with the chat as its last item; a pick is sent by the composer below. */}
-      <Transcript key={`t:${session}`} session={session} next={!watching} />
-      <div data-composer-dock="" className="relative flex w-full shrink-0 flex-col">
-        {lost && <UnreachableCard session={session} machine={lost} />}
-        <BackgroundArea key={`d:${session}`} session={session} trailing={advised ? <AdvisorPill session={session} /> : undefined} />
-        <WebPill session={session} />
-        {aboveComposer}
-        <ComposerRow session={session}>
-          {watching ? (
-            <ObservedBar session={session} />
-          ) : (
-            <Composer key={`c:${session}`} session={session} strip={<ContactAllowStrip session={session} embedded />} />
+      <div ref={stageRowRef} className="flex min-h-0 min-w-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {fromSearch && (
+            <div className="mx-auto flex w-full shrink-0 justify-end md:max-w-[768px] px-4">
+              <SearchReturn />
+            </div>
           )}
-        </ComposerRow>
+          <StreamInspectContext value={deskStreams.isDesk ? inspectByLabel : null}>
+            <div className="flex min-h-0 min-w-0 flex-1">
+              {hasLiveStreams && (
+                <StreamRail
+                  deskId={session}
+                  deskRunning={deskStreams.deskRunning}
+                  streams={deskStreams.allStreams}
+                  entries={deskStreams.entries}
+                  rowOffsets={rowOffsets}
+                  selectedId={openStreamId}
+                  onSelect={(id) => setOpenStreamId(id)}
+                />
+              )}
+              {/* `next`: the "Next:" suggestions scroll with the chat as its last item; a pick is sent by the composer below. */}
+              <Transcript
+                key={`t:${session}`}
+                session={session}
+                next={!watching}
+                onRowOffsets={hasLiveStreams ? setRowOffsets : undefined}
+              />
+            </div>
+          </StreamInspectContext>
+          <div data-composer-dock="" className="relative flex w-full shrink-0 flex-col">
+            {lost && <UnreachableCard session={session} machine={lost} />}
+            <BackgroundArea key={`d:${session}`} session={session} trailing={advised ? <AdvisorPill session={session} /> : undefined} />
+            <WebPill session={session} />
+            {aboveComposer}
+            <ComposerRow session={session}>
+              {watching ? (
+                <ObservedBar session={session} />
+              ) : (
+                <Composer key={`c:${session}`} session={session} strip={<ContactAllowStrip session={session} embedded />} />
+              )}
+            </ComposerRow>
+          </div>
+        </div>
+        {openStream && (
+          <StreamDrawer
+            stream={openStream}
+            docked={!isMobile && canDockDrawer}
+            onClose={() => setOpenStreamId(null)}
+          />
+        )}
       </div>
     </>
   )
+}
+
+/** Mounted only while a desk has ≥ 1 live stream so task checkout updates land within 250 ms (`liveTasksRegistry`). */
+function DeskStreamsLiveTasks() {
+  useLiveTasks()
+  return null
 }
 
 /** Minimum pane width (px) where widening past `TRANSCRIPT_MAX_WIDTH` makes a difference. */

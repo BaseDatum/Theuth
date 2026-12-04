@@ -29,9 +29,22 @@ export type Draft = Omit<AgentFile, 'paused' | 'proposed_by'> & Required<Pick<Ag
 export const NAME_RE = /^[a-z0-9-]{1,32}$/
 export const TOOLS = ['read_only', 'mutating', 'destructive'] as const
 export const EFFORTS = ['low', 'medium', 'high', 'max'] as const
+export const STREAMS_MIN = 1
+export const STREAMS_MAX = 8
+export const STREAMS_DEFAULT = 1
+export const STREAMS_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8] as const
+
+/** 238 S8: maximum concurrent streams must be an integer in `1..=8` (`undefined` = default `1`). */
+export function streamsError(streams: number | null | undefined): string | null {
+  if (streams == null) return null
+  if (!Number.isInteger(streams) || streams < STREAMS_MIN || streams > STREAMS_MAX) {
+    return `Parallel streams must be a whole number from ${STREAMS_MIN} to ${STREAMS_MAX}.`
+  }
+  return null
+}
 
 export function emptyDraft(): Draft {
-  return { name: '', title: '', reports_to: THEUTH, model: null, effort: null, tools: null, mcp: null, budget: { type: 'none' }, capabilities: null, runs_in: 'any', isolated_memory: false, body: '' }
+  return { name: '', title: '', reports_to: THEUTH, model: null, effort: null, tools: null, mcp: null, budget: { type: 'none' }, capabilities: null, runs_in: 'any', isolated_memory: false, streams: STREAMS_DEFAULT, body: '' }
 }
 
 /** The charter the editor opens with; the agent fills in the blanks. */
@@ -85,6 +98,8 @@ export function validate(step: Step, d: Draft, taken: readonly string[], tails?:
     case 'runtime': {
       const tail = tailError(d, tails)
       if (tail) e.tail_mode = tail
+      const streams = streamsError(d.streams)
+      if (streams) e.streams = streams
       break
     }
     case 'charter':
@@ -132,6 +147,7 @@ export function toFile(d: Draft, paused: boolean): AgentFile {
     model: d.model || null,
     effort: d.effort || null,
     tools: d.tools || null,
+    streams: d.streams ?? STREAMS_DEFAULT,
     paused,
     proposed_by: null,
   }

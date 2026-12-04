@@ -3,7 +3,7 @@ import { expect, test } from 'vitest'
 import { ATTENTION_FIXTURE } from '@/components/settings/attention-fixtures'
 import type { GraphNode } from '@/rpc/bindings/method.agent.output'
 import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
-import { GRAPH_FIXTURE, GRAPH_FIXTURE_ATTENTION as ATT, GRAPH_FIXTURE_NOW as T0 } from './fixture'
+import { GRAPH_FIXTURE, GRAPH_FIXTURE_ATTENTION as ATT, GRAPH_FIXTURE_NOW as T0, GRAPH_STREAM_FIXTURE } from './fixture'
 import { fromSnapshot } from './reducer'
 import { attentionBySession, includeSessions, nodeLabel, pathToRoot, statusText, stripCounts, stripText, subtreeIds } from './selectors'
 import { TTL_DEFAULTS, visibleGraph } from './ttl'
@@ -39,11 +39,15 @@ test('attentionBySession skips expired items and items without a session; includ
   expect(inc[199]).toBe('s199')
 })
 
-test('nodeLabel: titles for roots, desks and peers; names for children', () => {
+test('nodeLabel: titles for roots, desks and peers; names for children and streams', () => {
   expect(nodeLabel(node('r1'))).toBe('Ship 2.5 release')
   expect(nodeLabel(node('r3'))).toBe('ops desk')
   expect(nodeLabel(node('peer:alice'))).toBe('alice')
   expect(nodeLabel({ ...node('r1.claude'), title: 'Some title' })).toBe('impl')
+  const s1 = GRAPH_STREAM_FIXTURE.nodes.find((n) => n.id === 'd1.s1') as GraphNode
+  expect(nodeLabel({ ...s1, title: 'ops · s1' })).toBe('s1')
+  const streamCounts = stripCounts(visibleGraph(fromSnapshot(GRAPH_STREAM_FIXTURE), new Map(), TTL_DEFAULTS, T0))
+  expect(streamCounts).toEqual({ needYou: 0, working: 3, finished: 1 })
 })
 
 test('statusText for each state, wait and outcome', () => {

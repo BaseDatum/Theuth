@@ -11,7 +11,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { usePanes } from '@/lib/panes'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { canPopout, openPopout } from '@/lib/popout'
-import { live, subtrees } from '@/lib/session-tree'
+import { isStream, live, notStream, subtrees } from '@/lib/session-tree'
 import { cn } from '@/lib/utils'
 import { type Desk, deskList } from '@/lib/desks'
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
@@ -92,13 +92,22 @@ function DeskTree({ id, name, active, tick }: { id: string; name: string; active
   const sidebar = useOptionalSidebar()
   const drag = useSessionDrag(id, name)
   const rows = Object.values(useSessionField(id, 'children') ?? {})
-  const n = rows.filter((r) => live(r.state.state)).length
+  const liveStreams = rows.filter((r) => isStream(r) && live(r.state.state)).length
+  const liveOthers = rows.filter((r) => notStream(r) && live(r.state.state)).length
+  const n = liveStreams + liveOthers
+  const finished = rows.length - n
+  const hasAnyStream = rows.some(isStream)
+  const summary = hasAnyStream
+    ? liveStreams > 0 && liveOthers > 0
+      ? `${liveStreams} stream${liveStreams === 1 ? '' : 's'} · ${liveOthers} subagent${liveOthers === 1 ? '' : 's'}${finished > 0 ? ` · ${finished} done` : ''}`
+      : liveStreams > 0
+        ? `${liveStreams} stream${liveStreams === 1 ? '' : 's'}${finished > 0 ? ` · ${finished} done` : ''}`
+        : `${n} live · ${finished} done`
+    : `${n} live · ${finished} finished`
   const header = (
     <>
       <span className="truncate font-semibold">{name}</span>
-      <span className="shrink-0 text-fg-tertiary">
-        {n} live · {rows.length - n} finished
-      </span>
+      <span className="shrink-0 tabular-nums text-fg-tertiary">{summary}</span>
     </>
   )
   return (
@@ -166,6 +175,8 @@ function DeskTile({
   // Spread only on the session Link: a desk without a session opens via `desk_open` and has nothing to drag.
   const drag = useSessionDrag(id, name)
   const subRunning = useSessions((s) => runningSubagents(subagents, s.sessions))
+  const streamRunning = useSessions((s) => runningSubagents(subagents.filter(isStream), s.sessions))
+  const otherRunning = subRunning - streamRunning
   // `popout`: the tile's "Open in new window" — the same `desk_open`, then the desk's chat in its own window.
   const open = useMutation({
     mutationFn: (_popout: boolean) => api.desk_open(name),
@@ -186,7 +197,8 @@ function DeskTile({
   const busy = working || running
   const state = [
     open.isPending ? 'opening' : busy ? 'working' : 'idle',
-    subRunning > 0 && `${subRunning} subagent${subRunning === 1 ? '' : 's'} running`,
+    streamRunning > 0 && `${streamRunning} stream${streamRunning === 1 ? '' : 's'} live`,
+    otherRunning > 0 && `${otherRunning} subagent${otherRunning === 1 ? '' : 's'} running`,
   ]
     .filter(Boolean)
     .join(', ')

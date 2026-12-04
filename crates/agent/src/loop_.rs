@@ -209,6 +209,11 @@ pub struct Input {
     /// steer but never opens a turn on its own (`next_batch` appends
     /// passive-only leftovers without one).
     pub passive: bool,
+    /// 238 Round-3 fix A: passive note delivered via `DeliverNote` / stream note
+    /// that must persist immediately to `messages` when the session is idle (or
+    /// when a running turn ends before draining it) instead of parking in
+    /// memory-only `Session.quiet`.
+    pub persist_when_idle: bool,
 }
 
 /// `tell` (137 R1-D1): the blocks the next opener of this session carries
@@ -541,6 +546,12 @@ pub struct ContextItemsNow;
 /// tokens go, from the live state. `None` while a turn owns the state; the
 /// supervisor then answers from the store.
 pub struct ContextBreakdownNow;
+
+/// `tell`: 238 fix 4 — update a live session's stream label when `MarkDesk` marks
+/// or clears `sessions.desk` after the actor was spawned (so stream 0 writes `"s0"`
+/// instead of `None` to `desk_ledger_items`).
+#[derive(Clone, Debug)]
+pub(crate) struct SetStreamLabel(pub Option<String>);
 
 /// `ask` → `LogLiveSnapshot` (235 §9): live log-mode counters, tail bytes and
 /// per-marker coarsening levels for `SessionMemoryQuery`. Answers even while a
@@ -892,6 +903,12 @@ pub struct LogLiveSnapshot {
     pub tail_bytes: u32,
     /// Coarsening level per `(from_seq, to_seq)` marker range.
     pub marker_levels: HashMap<(i64, i64), u8>,
+    /// 238: number of markers in `marker_blocks` (for exact fork-prefix match).
+    pub marker_count: usize,
+    /// 238: frozen marker blocks for byte-identical stream fork prefixes.
+    pub marker_blocks: Vec<crate::endless::ViewBlock>,
+    /// 238: frozen ledger snapshot for byte-identical stream fork prefixes.
+    pub ledger: Option<String>,
 }
 
 impl LogLiveSnapshot {
@@ -907,6 +924,9 @@ impl LogLiveSnapshot {
                 .zip(ls.marker_levels.iter().copied())
                 .map(|(m, lvl)| ((m.from_seq, m.to_seq), lvl))
                 .collect(),
+            marker_count: ls.markers.len(),
+            marker_blocks: ls.marker_blocks.clone(),
+            ledger: ls.ledger.clone(),
         }
     }
 }
@@ -1003,6 +1023,10 @@ impl Actor for Session {
         Ok(())
     }
 }
+/// 238: initial frozen log frame `(marker_count, marker_blocks, ledger)` inherited from
+/// the desk at stream fork so the stream's first call keeps a byte-identical cache prefix.
+type ForkedLogFrame = (usize, Vec<crate::endless::ViewBlock>, Option<String>);
+
 #[derive(Clone)]
 struct Shared {
     id: SessionId,
@@ -1113,6 +1137,13 @@ struct Shared {
     /// 125 §4.1: the session's kind — an advisor skips knowledge/todo rows
     /// and compaction, gets `advise` and the advisor baseline.
     kind: SessionKind,
+    /// 238 D3: desk session id (stream 0) when this session is a parallel stream.
+    stream_of: Option<SessionId>,
+    /// 238 D3: stream label (`"s0"` for a desk, `"s1"`, `"s2"`, … for a stream, `None` for plain chats).
+    stream_label: Arc<parking_lot::RwLock<Option<String>>>,
+    /// 238 D3: per-session queued `<ledger>` change notes (never stored in the shared
+    /// desk ledger table so sibling streams never steal each other's notes).
+    pending_ledger_notes: Arc<parking_lot::Mutex<Vec<String>>>,
     /// 125 §4.1 item 4: an advisor is linked to this session; the two step
     /// hooks cost one atomic load when it is not.
     advisor: Arc<std::sync::atomic::AtomicBool>,
@@ -1126,6 +1157,9 @@ struct Shared {
     log: Option<crate::log_index::LogIndex>,
     /// 235 §9: live log-mode counters/levels mirrored from `LogState` for `SessionMemoryQuery`.
     log_live: Arc<parking_lot::RwLock<LogLiveSnapshot>>,
+    /// 238: initial frozen log frame `(marker_count, marker_blocks, ledger)` inherited from
+    /// the desk at stream fork so the stream's first call keeps a byte-identical cache prefix.
+    forked_log_frame: Arc<parking_lot::Mutex<Option<ForkedLogFrame>>>,
     /// 137 R1-D1: a theuth-native child whose parent is endless — its first
     /// message opened with the parent's view, its prompt says so.
     parent_view: bool,
@@ -1143,6 +1177,16 @@ struct Shared {
 }
 
 impl Shared {
+    /// 238 D3: canonical desk ledger key (`stream_of.unwrap_or(id)`).
+    fn ledger_desk_id(&self) -> SessionId {
+        self.stream_of.unwrap_or(self.id)
+    }
+
+    /// 238 D3: stream label attributed to ledger writes (`"s0"`, `"s1"`, …), or `None`.
+    fn ledger_stream_label(&self) -> Option<String> {
+        self.stream_label.read().clone()
+    }
+
     /// The title model leaves this session's title alone (06 §1.7, 212 §11): pinned,
     /// named by the agent with `set_status`, or renamed by the user.
     fn title_held(&self) -> bool {
@@ -1307,6 +1351,9 @@ impl Session {
                 keep: Arc::default(),
                 draining: Arc::default(),
                 kind: SessionKind::Chat,
+                stream_of: None,
+                stream_label: Arc::default(),
+                pending_ledger_notes: Arc::default(),
                 advisor: Arc::default(),
                 consults: Arc::default(),
                 catalog,
@@ -1315,6 +1362,7 @@ impl Session {
                 endless: None,
                 log: None,
                 log_live: Arc::default(),
+                forked_log_frame: Arc::default(),
                 parent_view: false,
                 meeting_filter: Arc::default(),
                 window_noted: Arc::default(),
@@ -1341,6 +1389,17 @@ impl Session {
         self
     }
 
+    /// 238 D3: set stream lineage (`stream_of`) and label (`"s0"`, `"s1"`, …) for desk-level ledger keying.
+    pub(crate) fn with_stream(
+        mut self,
+        stream_of: Option<SessionId>,
+        stream_label: Option<String>,
+    ) -> Self {
+        self.shared.stream_of = stream_of;
+        *self.shared.stream_label.write() = stream_label;
+        self
+    }
+
     /// 137: the endless service this session's turns consult (the supervisor).
     pub(crate) fn with_endless(mut self, endless: Endless) -> Self {
         self.shared.endless = Some(endless);
@@ -1350,6 +1409,18 @@ impl Session {
     /// 235: the log index this session's turns consult (the supervisor).
     pub(crate) fn with_log(mut self, log: crate::log_index::LogIndex) -> Self {
         self.shared.log = Some(log);
+        self
+    }
+
+    /// 238: seed a freshly forked stream with the desk's frozen marker blocks and
+    /// ledger snapshot so its first model call shares the desk's exact prompt-cache prefix.
+    pub(crate) fn with_forked_log_frame(
+        self,
+        marker_count: usize,
+        marker_blocks: Vec<crate::endless::ViewBlock>,
+        ledger: Option<String>,
+    ) -> Self {
+        *self.shared.forked_log_frame.lock() = Some((marker_count, marker_blocks, ledger));
         self
     }
 
@@ -1585,6 +1656,72 @@ impl Session {
             }
             Err(e) => tracing::warn!(session = %id, "append_advisory: {e:#}"),
         }
+    }
+
+    /// 238 Round-3 fix A: persist a passive note immediately as a user-role
+    /// `messages` row without opening a turn or leaving a duplicate copy in
+    /// `self.quiet` / `shared.steer`.
+    async fn append_passive_note_idle(&mut self, text: String) {
+        let id = self.shared.id;
+        if let Err(e) = self.shared.store.commit_cut(id).await {
+            tracing::warn!(session = %id, "passive note commit_cut: {e:#}");
+        }
+        let msg = ChatMessage::user(text.clone());
+        match self.shared.store.append(id, &msg).await {
+            Ok(seq) => {
+                if let Some(state) = self.state.as_mut() {
+                    state.history.push((seq, msg));
+                    if let Some(ls) = state.log_state.as_ref() {
+                        *self.shared.log_live.write() =
+                            LogLiveSnapshot::from_state(ls, &state.history);
+                    }
+                }
+                if let Some(endless) = &self.shared.endless {
+                    endless.on_rows_committed(id);
+                }
+                self.shared
+                    .rt
+                    .publish(AgentEvent::StreamNote {
+                        session: id,
+                        seq,
+                        text,
+                    })
+                    .await;
+            }
+            Err(e) => tracing::warn!(session = %id, "append passive note: {e:#}"),
+        }
+    }
+
+    /// 238 Round-3 fix A: deliver a passive note to this session.
+    /// - Idle (`self.idle()`): persisted immediately to `messages` and `state.history`
+    ///   (tail) without waking a turn or parking in `self.quiet`.
+    /// - Mid-turn: pushed onto `shared.steer` with `passive: true, persist_when_idle: true`
+    ///   so it lands at the next tool-batch boundary without busting the cached prefix,
+    ///   or persists immediately on `TurnDone` if the turn finishes before draining it.
+    async fn deliver_passive_note(&mut self, text: String) {
+        if self.idle() {
+            self.append_passive_note_idle(text).await;
+            return;
+        }
+        let input = Input {
+            text,
+            channel: None,
+            files: Vec::new(),
+            context: Vec::new(),
+            replay: None,
+            ticket: None,
+            scope: None,
+            peer: None,
+            defer: false,
+            advisory: None,
+            passive: true,
+            persist_when_idle: true,
+        };
+        self.shared
+            .steer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((None, input));
     }
 
     /// The next turn's inputs (50 §6.3): the oldest queued input and every
@@ -1828,7 +1965,20 @@ impl Session {
         let mut joined = if private {
             std::mem::take(&mut self.quiet)
         } else {
-            Vec::new()
+            // 238 D4: sibling/stream notes always drain ahead of any turn opener
+            // (including peer-opened turns), while non-note quiet cell results stay
+            // private-only per 50 §6.3.
+            let mut notes = Vec::new();
+            let mut keep = Vec::new();
+            for q in std::mem::take(&mut self.quiet) {
+                if is_stream_note(&q.1.text) {
+                    notes.push(q);
+                } else {
+                    keep.push(q);
+                }
+            }
+            self.quiet = keep;
+            notes
         };
         joined.extend(inputs);
         let owed: HashSet<String> = joined
@@ -1858,6 +2008,14 @@ impl Session {
             .unwrap_or_else(|p| p.into_inner())
             .retain(|(_, i)| !(i.passive && parked(i)));
     }
+}
+
+/// 238 D4 / Round-3 fix A: whether `text` is a desk-stream passive note
+/// (`<sibling …>` or `<stream …>`), as opposed to a quiet `<cell_result …>`
+/// harness result (171 §9.3, which stays in `Session.quiet` for repeat-folding).
+fn is_stream_note(text: &str) -> bool {
+    let t = text.trim_start();
+    t.starts_with("<sibling ") || t.starts_with("<stream ")
 }
 
 /// The run id of a `<cell_result run="…">` input (171 §9.1: `run` is its first attribute).
@@ -2004,6 +2162,7 @@ impl Message<UserInput> for Session {
             defer,
             advisory: None,
             passive: false,
+            persist_when_idle: false,
         };
         if self.inflight.is_none() {
             let me = ctx.actor_ref().clone();
@@ -2033,12 +2192,20 @@ impl Message<UserInput> for Session {
 /// of the opener ([`Session::join_quiet`]). Running: it lands at the turn's next batch
 /// boundary like a steer, but never opens a turn on its own (left over, it parks again).
 /// Carries no ledger ticket: nothing is owed until a turn takes it.
+///
+/// 238 Round-3 fix A: desk-stream passive notes (`<sibling …>` / `<stream …>`) delegate
+/// to [`Session::deliver_passive_note`] so they persist immediately when idle instead of
+/// sitting in memory-only `self.quiet`.
 pub struct QuietInput(pub String);
 
 impl Message<QuietInput> for Session {
     type Reply = ();
 
     async fn handle(&mut self, QuietInput(text): QuietInput, _: &mut Context<Self, Self::Reply>) {
+        if is_stream_note(&text) {
+            self.deliver_passive_note(text).await;
+            return;
+        }
         let input = Input {
             text,
             channel: None,
@@ -2051,6 +2218,7 @@ impl Message<QuietInput> for Session {
             defer: false,
             advisory: None,
             passive: self.inflight.is_some(),
+            persist_when_idle: false,
         };
         if input.passive {
             self.shared
@@ -2061,6 +2229,22 @@ impl Message<QuietInput> for Session {
         } else {
             self.quiet.push((None, input));
         }
+    }
+}
+
+/// `ask` (238 D4 / Round-3 fix A): deliver a passive sibling or stream-end note
+/// (`DeliverNote`). Persists immediately as a user-role `messages` row when the
+/// session is idle (surviving engine restart without starting a turn); while
+/// mid-turn, queues as a passive steer (`persist_when_idle = true`) so it lands
+/// in the tail at the next tool-batch boundary without busting the cached prefix,
+/// or persists immediately on `TurnDone` if the turn finishes before draining it.
+pub struct PassiveNote(pub String);
+
+impl Message<PassiveNote> for Session {
+    type Reply = ();
+
+    async fn handle(&mut self, PassiveNote(text): PassiveNote, _: &mut Context<Self, Self::Reply>) {
+        self.deliver_passive_note(text).await;
     }
 }
 
@@ -2187,6 +2371,7 @@ impl Message<PeerInput> for Session {
             defer: false,
             advisory: None,
             passive: false,
+            persist_when_idle: false,
         };
         if self.inflight.is_none() {
             let me = ctx.actor_ref().clone();
@@ -2648,6 +2833,7 @@ impl Message<RestartTurn> for Session {
                 defer: false,
                 advisory: None,
                 passive: false,
+                persist_when_idle: false,
             },
             None => {
                 let opener = store
@@ -2674,6 +2860,7 @@ impl Message<RestartTurn> for Session {
                     defer: false,
                     advisory: None,
                     passive: false,
+                    persist_when_idle: false,
                 }
             }
         };
@@ -2825,6 +3012,7 @@ fn advisory_input(
         defer: false,
         advisory: Some(advisory),
         passive,
+        persist_when_idle: false,
     }
 }
 
@@ -3423,18 +3611,37 @@ impl Message<TurnDone> for Session {
             // 125 §4.10: passive-only leftovers (asides, preserved steers)
             // are appended without a turn; anything else starts the batch.
             // 171 §9.3: a quiet result the turn did not take waits for the next one.
+            // 238 Round-3 fix A: undrained passive notes persist immediately
+            // without opening a turn and are dropped from in-memory queues.
             if batch.iter().all(|(_, i)| i.passive) {
                 for (id, input) in batch {
                     match input.advisory {
                         Some(advisory) => {
                             self.append_advisory_idle(advisory, input.text, true).await;
                         }
+                        None if input.persist_when_idle || is_stream_note(&input.text) => {
+                            self.append_passive_note_idle(input.text).await;
+                        }
                         None => self.quiet.push((id, input)),
                     }
                 }
                 continue;
             }
-            if self.start_turn(batch, &me).await {
+            let mut remaining = Vec::with_capacity(batch.len());
+            for (id, input) in batch {
+                if input.passive
+                    && input.advisory.is_none()
+                    && (input.persist_when_idle || is_stream_note(&input.text))
+                {
+                    self.append_passive_note_idle(input.text).await;
+                } else {
+                    remaining.push((id, input));
+                }
+            }
+            if remaining.is_empty() {
+                continue;
+            }
+            if self.start_turn(remaining, &me).await {
                 return;
             }
         }
@@ -3490,6 +3697,14 @@ impl Message<ContextBreakdownNow> for Session {
         );
         b.live = true;
         Some(b)
+    }
+}
+
+impl Message<SetStreamLabel> for Session {
+    type Reply = ();
+
+    async fn handle(&mut self, m: SetStreamLabel, _: &mut Context<Self, Self::Reply>) {
+        *self.shared.stream_label.write() = m.0;
     }
 }
 
@@ -4919,7 +5134,7 @@ impl Turn {
     /// waits at most [`advisor::CATCH_UP_WAIT`] — the actor replies at once
     /// unless `advisor.sync_backlog` parks it.
     async fn advisor_step(&self, will_continue: bool) {
-        if self.shared.kind != SessionKind::Chat || !self.shared.advisor.load(Ordering::Relaxed) {
+        if !self.shared.kind.is_conversational() || !self.shared.advisor.load(Ordering::Relaxed) {
             return;
         }
         let Some(advisors) = ActorRef::<Advisors>::lookup(ADVISORS_ACTOR).ok().flatten() else {
@@ -6128,11 +6343,11 @@ impl Turn {
     }
 
     /// 235: returns the `LogIndex` when this session is eligible for log mode
-    /// (on-disk, non-private, chat, not meeting-filtered).
+    /// (on-disk, non-private, chat or desk stream, not meeting-filtered).
     fn log_enabled(&self) -> Option<crate::log_index::LogIndex> {
         if self.shared.store.is_private()
             || self.shared.resources.is_private()
-            || self.shared.kind != SessionKind::Chat
+            || !self.shared.kind.is_conversational()
             || self.shared.meeting_filter.load(Ordering::Relaxed)
         {
             return None;
@@ -6177,8 +6392,31 @@ impl Turn {
         }
     }
 
-    /// 235 §8 / 201 §9: update and render the ledger snapshot at a log-mode trim
-    /// (or initial generation), with `ledger_suggestions` forced off.
+    /// 238 fix 4: resolve the stream label for desk ledger writes. If the session
+    /// was marked as a desk after its actor spawned (e.g. `CreateSession` then
+    /// `MarkDesk`), lazily promote `None` to `"s0"` and cache it on `Shared`.
+    async fn resolve_stream_label(&self) -> Option<String> {
+        if let Some(lbl) = self.shared.ledger_stream_label() {
+            return Some(lbl);
+        }
+        if self.shared.stream_of.is_none()
+            && self
+                .shared
+                .store
+                .session(self.shared.id)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|r| r.desk.is_some())
+        {
+            *self.shared.stream_label.write() = Some("s0".to_owned());
+            return Some("s0".to_owned());
+        }
+        None
+    }
+
+    /// 235 §8 / 201 §9 / 238 D3: update and render the desk-level ledger snapshot
+    /// at a log-mode trim (or initial generation), with `ledger_suggestions` forced off.
     async fn log_ledger_snapshot(
         &self,
         cut_spans: &[&[(i64, ChatMessage)]],
@@ -6189,14 +6427,8 @@ impl Turn {
             return None;
         }
         let id = self.shared.id;
-        let mut ledger = match self.shared.store.endless_ledger(id).await {
-            Ok(Some(body)) => crate::endless::ledger::Ledger::from_json(&body),
-            Ok(None) => crate::endless::ledger::Ledger::default(),
-            Err(e) => {
-                tracing::warn!(session = %id, "log ledger load: {e:#}");
-                return None;
-            }
-        };
+        let desk_id = self.shared.ledger_desk_id();
+        let stream = self.resolve_stream_label().await;
         let todos: Vec<(String, bool)> = match self.shared.store.todos(id).await {
             Ok(snap) => snap
                 .items
@@ -6214,79 +6446,85 @@ impl Turn {
                 Vec::new()
             }
         };
-        let mut scanned: Vec<(u64, String)> = Vec::new();
+        let mut artefacts: Vec<crate::endless::ledger::Artefact> = Vec::new();
         for span in cut_spans {
-            for (seq, msg) in *span {
+            for (_, msg) in *span {
                 for call in msg.content.tool_calls() {
-                    scanned.push((
-                        u64::try_from(*seq).unwrap_or(0),
-                        format!("{}({})", call.fn_name, call.fn_arguments),
-                    ));
+                    let line = format!("{} {}", call.fn_name, call.fn_arguments);
+                    if let Some((action, path)) = crate::endless::ledger::artefact_of(&line) {
+                        artefacts.retain(|a| a.path != path);
+                        artefacts.push(crate::endless::ledger::Artefact {
+                            path,
+                            action,
+                            generation,
+                        });
+                    }
                 }
             }
         }
-        let scans: Vec<crate::endless::ledger::Scan<'_>> = scanned
-            .iter()
-            .map(|(i, text)| crate::endless::ledger::Scan {
-                i: *i,
-                kind: crate::endless::tree::Kind::Tool,
-                text,
-            })
-            .collect();
-        // 235 §8: ledger_suggestions is always off in log mode (no summary model).
-        ledger.trim(&scans, generation, false);
-        ledger.mirror_todos(&todos, generation);
+        if !artefacts.is_empty()
+            && let Err(e) = self
+                .shared
+                .store
+                .ledger_merge_artefacts(desk_id, &artefacts)
+                .await
+        {
+            tracing::warn!(session = %id, desk = %desk_id, "log ledger artefacts: {e:#}");
+        }
         if let Err(e) = self
             .shared
             .store
-            .endless_ledger_put(id, &ledger.to_json())
+            .ledger_mirror_todos(desk_id, stream.as_deref(), &todos, generation)
             .await
         {
-            tracing::warn!(session = %id, "log ledger save: {e:#}");
+            tracing::warn!(session = %id, desk = %desk_id, "log ledger mirror todos: {e:#}");
         }
+        // Snapshot about to be rendered holds every change; clear this session's
+        // pending change notes without touching sibling streams.
+        self.shared.pending_ledger_notes.lock().clear();
+        let ledger = match self.shared.store.ledger_load(desk_id).await {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::warn!(session = %id, desk = %desk_id, "log ledger load: {e:#}");
+                return None;
+            }
+        };
         Some(ledger.render(cfg.ledger_bytes as usize))
     }
 
-    /// 235 / 201 §9: apply one `ledger` tool op directly for a log-mode session.
+    /// 235 / 201 §9 / 238 D3: apply one `ledger` tool op atomically against
+    /// this session's desk-level item ledger.
     async fn log_ledger_op(&self, op: &crate::endless::ledger::Op) -> Result<String, String> {
         let cfg = self.endless_cfg().clamped();
         if !cfg.ledger {
             return Err("ledger: the state ledger is off in this session".to_owned());
         }
-        let id = self.shared.id;
+        let desk_id = self.shared.ledger_desk_id();
+        let stream = self.resolve_stream_label().await;
         let gen_ = self.state.log_state.as_ref().map_or(1, |s| s.generation);
-        let mut ledger = self
+        let res = self
             .shared
             .store
-            .endless_ledger(id)
-            .await
-            .map_err(|e| format!("ledger: {e:#}"))?
-            .map(|b| crate::endless::ledger::Ledger::from_json(&b))
-            .unwrap_or_default();
-        let note = ledger.apply(op, gen_)?;
-        self.shared
-            .store
-            .endless_ledger_put(id, &ledger.to_json())
-            .await
-            .map_err(|e| format!("ledger: {e:#}"))?;
-        Ok(note)
+            .ledger_apply_op(desk_id, op, gen_, stream.as_deref())
+            .await?;
+        if op.op.trim() != "list" {
+            self.shared
+                .pending_ledger_notes
+                .lock()
+                .push(res.tool_output.clone());
+        }
+        Ok(res.tool_output)
     }
 
-    /// 235 / 201 §9: take queued `<ledger>` change notes for a log-mode session.
+    /// 235 / 201 §9 / 238 D3: take this session's own queued `<ledger>` change notes.
     async fn take_log_ledger_notes(&self) -> Option<String> {
-        let id = self.shared.id;
-        let body = self.shared.store.endless_ledger(id).await.ok()??;
-        let mut ledger = crate::endless::ledger::Ledger::from_json(&body);
-        let notes = ledger.take_notes()?;
-        if let Err(e) = self
-            .shared
-            .store
-            .endless_ledger_put(id, &ledger.to_json())
-            .await
-        {
-            tracing::warn!(session = %id, "log ledger notes save: {e:#}");
+        let mut guard = self.shared.pending_ledger_notes.lock();
+        if guard.is_empty() {
+            return None;
         }
-        Some(notes)
+        let notes = std::mem::take(&mut *guard);
+        drop(guard);
+        Some(crate::endless_ext::quoted(&notes.join("\n")))
     }
 
     /// 235 B4: build deterministic markers from cut `(seq, ChatMessage)` spans in memory.
@@ -6394,17 +6632,26 @@ impl Turn {
             let trims = u32::from(!markers.is_empty());
             let coarsenings =
                 u32::try_from(marker_levels.iter().filter(|&&l| l > 0).count()).unwrap_or(u32::MAX);
-            let marker_blocks = if markers.is_empty() {
-                Vec::new()
-            } else {
-                vec![crate::endless::ViewBlock {
-                    text: render_marker_batch(&markers, &log_cfg),
-                    mark: true,
-                }]
+            let forked = self.shared.forked_log_frame.lock().take();
+            let (marker_blocks, ledger) = match forked {
+                Some((desk_count, desk_blocks, desk_ledger)) if desk_count == markers.len() => {
+                    (desk_blocks, desk_ledger)
+                }
+                _ => {
+                    let blocks = if markers.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![crate::endless::ViewBlock {
+                            text: render_marker_batch(&markers, &log_cfg),
+                            mark: true,
+                        }]
+                    };
+                    let ledger = self.log_ledger_snapshot(&[], 1).await;
+                    (blocks, ledger)
+                }
             };
             self.state.head = None;
             self.state.history.retain(|(seq, _)| *seq >= first_seq);
-            let ledger = self.log_ledger_snapshot(&[], 1).await;
             self.state.log_state = Some(LogState {
                 generation: 1,
                 first_seq,
@@ -6796,7 +7043,7 @@ impl Turn {
         if self.shared.test_view.lock().is_some() {
             return false;
         }
-        if self.shared.kind != SessionKind::Chat
+        if !self.shared.kind.is_conversational()
             || self.state.head.is_some()
             || self.shared.meeting_filter.load(Ordering::Relaxed)
         {
@@ -7202,18 +7449,26 @@ impl Turn {
         // 109 §3.3 step 5: `tool_calls.risk` comes from the registry's spec.
         self.risks = specs.iter().map(|s| (s.name.clone(), s.risk)).collect();
         let toolset = self.shared.toolset.read().clone();
+        // 238: a desk stream shares its desk's effective depth (0) and attended/notebook
+        // flags so the system prompt and tool list stay byte-identical for prompt caching.
+        let effective_depth = if self.shared.kind == SessionKind::Stream {
+            self.shared.depth.saturating_sub(1)
+        } else {
+            self.shared.depth
+        };
+        let prompt_subject = self.shared.stream_of.unwrap_or(self.shared.id);
         // Nobody reads a subagent (depth > 0) or a scheduler-opened root directly.
-        let attended = self.shared.depth == 0
+        let attended = effective_depth == 0
             && !self
                 .shared
                 .store
-                .unattended(self.shared.id)
+                .unattended(prompt_subject)
                 .await
                 .unwrap_or(false);
         // 144 §5.3: the `notebooks` contract block only in a bound session; a (un)binding mid-session
         // changes the baseline like any other block.
         let bound = matches!(
-            self.shared.store.effective_notebook(self.shared.id).await,
+            self.shared.store.effective_notebook(prompt_subject).await,
             Ok(Some(_))
         );
         let mut prompts = registry.ask(ListPrompts).await.unwrap_or_default();
@@ -7261,8 +7516,8 @@ impl Turn {
         // link turned on mid-run reaches a subagent at its next turn) — and
         // the live cap allows it. The advisor itself consults no one.
         self.consult = None;
-        if self.shared.kind == SessionKind::Chat
-            && (self.shared.depth > 0 || self.shared.advisor.load(Ordering::Relaxed))
+        if self.shared.kind.is_conversational()
+            && (effective_depth > 0 || self.shared.advisor.load(Ordering::Relaxed))
             && let Some(advisors) = ActorRef::<Advisors>::lookup(ADVISORS_ACTOR).ok().flatten()
             && let Ok(Some(src)) = advisors.ask(advisor::ConsultSource(self.shared.id)).await
             && src.cap > 0
@@ -7432,7 +7687,7 @@ impl Turn {
             // Without `python` (a contact session) the admitted tools are direct.
             self.shared.pool.is_some() && local_ok(repl::NAME),
             self.shared.cfg.runtime_only,
-            self.shared.depth < self.shared.cfg.subagents.max_depth,
+            effective_depth < self.shared.cfg.subagents.max_depth,
             toolset.as_ref(),
             self.shared.cfg.status_tool,
         );
@@ -7939,6 +8194,7 @@ impl Turn {
             && input.channel.is_none()
             && input.advisory.is_none()
             && input.replay.is_none()
+            && !input.passive
         {
             crate::attach::terminal_ids(&input.text)
         } else {
@@ -7987,10 +8243,25 @@ impl Turn {
         {
             return self.take_notice(n, ticket).await;
         }
+        let stream_note_text = if !replayed
+            && advisory.is_none()
+            && peer.is_none()
+            && input.passive
+            && (input.persist_when_idle || is_stream_note(&input.text))
+        {
+            Some(input.text.clone())
+        } else {
+            None
+        };
         let msg = match input.replay.take() {
             Some(m) => m,
-            // 125 §5.4: an advisory row is the card text verbatim — no clock stamp.
-            None if advisory.is_some() => ChatMessage::user(std::mem::take(&mut input.text)),
+            // 125 §5.4 / 238 Round-3 fix A: an advisory row or passive stream note
+            // is persisted verbatim — no clock stamp.
+            None if advisory.is_some()
+                || (input.passive && (input.persist_when_idle || is_stream_note(&input.text))) =>
+            {
+                ChatMessage::user(std::mem::take(&mut input.text))
+            }
             None => {
                 // 137 §7.3: the date left the system prompt; the opener of an
                 // endless turn always carries the stamp (date, weekday, time).
@@ -8053,11 +8324,33 @@ impl Turn {
                     .store
                     .append_input(self.shared.id, turn, &msg, None, source, channel.as_ref())
                     .await;
+                let seq = r.as_ref().ok().copied();
                 let stored = self.record(msg, r).await;
                 crash_point(crash::INPUT_AFTER_PERSIST);
+                if let (Some(seq), Some(text)) = (seq, stream_note_text) {
+                    self.publish(AgentEvent::StreamNote {
+                        session: self.shared.id,
+                        seq,
+                        text,
+                    })
+                    .await;
+                }
                 stored
             }
-            (None, None) => self.persist(msg).await,
+            (None, None) => {
+                let r = self.shared.store.append(self.shared.id, &msg).await;
+                let seq = r.as_ref().ok().copied();
+                let stored = self.record(msg, r).await;
+                if let (Some(seq), Some(text)) = (seq, stream_note_text) {
+                    self.publish(AgentEvent::StreamNote {
+                        session: self.shared.id,
+                        seq,
+                        text,
+                    })
+                    .await;
+                }
+                stored
+            }
         };
         if let (Some(ticket), Some(turn)) = (ticket, self.turn)
             && stored
@@ -8631,7 +8924,7 @@ impl Turn {
         let relaxed = std::sync::atomic::Ordering::Relaxed;
         let s = &self.shared;
         if s.depth != 0
-            || !matches!(s.kind, SessionKind::Chat | SessionKind::Ask)
+            || !(s.kind.is_conversational() || s.kind == SessionKind::Ask)
             || self.channel_opened
             || self.scope.scope.is_some()
             || self.scope.cap.is_some()
@@ -9077,7 +9370,7 @@ impl Turn {
         tracing::debug!(session = %self.shared.id, round, window, used = self.state.used, appended, projected, "trigger check");
         // 125 §4.1/§4.7: an advisor never compacts or gets harness rows — the
         // `Advisors` actor re-primes it from its `ContextUsed` instead.
-        let chat = self.shared.kind == SessionKind::Chat;
+        let chat = self.shared.kind.is_conversational();
         // 137 D2: an endless turn's frame is bounded by the view; the auto
         // trigger and the pressure note are off (D11 still catches an overflow).
         let endless = self.view.is_some();
@@ -10478,7 +10771,7 @@ impl Turn {
         {
             // 201 (P5): in a chat on the endless frame `/compact` is "take
             // a trim now"; a meeting-filtered tree keeps the 137G fold.
-            if self.shared.kind == SessionKind::Chat
+            if self.shared.kind.is_conversational()
                 && !self.shared.meeting_filter.load(Ordering::Relaxed)
                 && endless.active(self.shared.id)
             {
@@ -14434,6 +14727,7 @@ mod tests {
             defer: false,
             advisory: None,
             passive: false,
+            persist_when_idle: false,
         }
     }
 
@@ -14450,6 +14744,7 @@ mod tests {
             defer: false,
             advisory: None,
             passive: false,
+            persist_when_idle: false,
         }
     }
 
@@ -17151,6 +17446,7 @@ mod tests {
             defer: false,
             advisory: None,
             passive: false,
+            persist_when_idle: false,
         })
         .await;
         assert_eq!(user_text_of(&msg.content), "please review");
@@ -17324,5 +17620,742 @@ mod tests {
         assert_eq!(chips[1].path, Some(paren_eml));
         assert_eq!(chips[2].name, "bundle (1).zip");
         assert_eq!(chips[2].path, Some(bare_paren));
+    }
+
+    #[tokio::test]
+    async fn stream_session_enables_log_mode_and_desk_ledger() {
+        let dir = crate::test_dir("stream-log-ledger");
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let log_path = dir.path().join("log.sqlite");
+        let store = Store::open(&sessions_path, None).await.unwrap();
+        let log = crate::log_index::LogIndex::open(
+            log_path,
+            sessions_path,
+            crate::log_index::LogConfig::default(),
+        )
+        .await
+        .unwrap();
+
+        let desk = SessionId::new();
+        store
+            .create_session(desk, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        store.set_desk(desk, Some("ops")).await.unwrap();
+        store
+            .set_session_memory(desk, MemoryMode::Log)
+            .await
+            .unwrap();
+        let (stream, _) = store.fork_stream(desk, "s1").await.unwrap();
+
+        let (mut s0, _rx0) =
+            gateway_session(dir.path(), store.clone(), desk, "http://127.0.0.1:1".into()).await;
+        // 238 fix 4: intentionally omit `.with_stream(None, Some("s0"))` to match
+        // a newly created desk session whose actor spawned before `MarkDesk`.
+        s0 = s0
+            .with_kind(SessionKind::Chat)
+            .with_log(log.clone());
+        let (mut s1, _rx1) =
+            gateway_session(dir.path(), store.clone(), stream, "http://127.0.0.1:1".into()).await;
+        s1 = s1
+            .with_kind(SessionKind::Stream)
+            .with_stream(Some(desk), Some("s1".into()))
+            .with_log(log.clone());
+
+        let t0 = Turn::new(
+            s0.shared.clone(),
+            Some(TurnId::new()),
+            CancellationToken::new(),
+            s0.state.take().unwrap(),
+        );
+        let t1 = Turn::new(
+            s1.shared.clone(),
+            Some(TurnId::new()),
+            CancellationToken::new(),
+            s1.state.take().unwrap(),
+        );
+
+        assert!(t0.log_enabled().is_some(), "desk chat has log_enabled");
+        assert!(
+            t1.log_enabled().is_some(),
+            "SessionKind::Stream must have log_enabled().is_some()"
+        );
+        assert_eq!(t0.shared.ledger_desk_id(), desk);
+        assert_eq!(t1.shared.ledger_desk_id(), desk);
+
+        let r0 = t0
+            .log_ledger_op(&crate::endless::ledger::Op {
+                section: "decisions".into(),
+                op: "add".into(),
+                text: Some("Use staging cert".into()),
+                id: None,
+            })
+            .await
+            .unwrap();
+        assert!(r0.contains("L1"), "{r0}");
+        let r1 = t1
+            .log_ledger_op(&crate::endless::ledger::Op {
+                section: "decisions".into(),
+                op: "add".into(),
+                text: Some("Rotate ingress secret".into()),
+                id: None,
+            })
+            .await
+            .unwrap();
+        assert!(r1.contains("L2"), "{r1}");
+
+        // Taking notes on s0 must not steal s1's queued notes.
+        let n0 = t0.take_log_ledger_notes().await.expect("s0 note");
+        assert!(n0.contains("Use staging cert"), "{n0}");
+        assert!(!n0.contains("Rotate ingress secret"), "{n0}");
+        assert!(t0.take_log_ledger_notes().await.is_none());
+
+        let n1 = t1.take_log_ledger_notes().await.expect("s1 note intact");
+        assert!(n1.contains("Rotate ingress secret"), "{n1}");
+        assert!(!n1.contains("Use staging cert"), "{n1}");
+
+        // Shared desk ledger snapshot rendered by s1 contains both s0 and s1 items.
+        let snap = t1.log_ledger_snapshot(&[], 1).await.expect("snapshot");
+        assert!(snap.contains("[L1] [s0] Use staging cert"), "{snap}");
+        assert!(snap.contains("[L2] [s1] Rotate ingress secret"), "{snap}");
+    }
+
+    #[tokio::test]
+    async fn deliver_note_appends_passive_tail_without_waking_or_busting_prefix() {
+        use kameo::actor::Spawn as _;
+
+        let dir = crate::test_dir("deliver-note-passive");
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let store = Store::open(&sessions_path, None).await.unwrap();
+        let desk = SessionId::new();
+        store
+            .create_session(desk, "fake/m", None, None, None)
+            .await
+            .unwrap();
+
+        let passive_item = |text: &str| -> Queued {
+            (
+                Some(InputId::new()),
+                Input {
+                    text: text.to_owned(),
+                    channel: None,
+                    context: Vec::new(),
+                    files: Vec::new(),
+                    replay: None,
+                    ticket: None,
+                    scope: None,
+                    peer: None,
+                    defer: false,
+                    advisory: None,
+                    passive: true,
+                    persist_when_idle: false,
+                },
+            )
+        };
+
+        // 1. Idle session: QuietInput parks in `self.quiet` without waking a turn.
+        let (sess, mut rx) =
+            gateway_session(dir.path(), store.clone(), desk, "http://127.0.0.1:1".into()).await;
+        let actor = Session::spawn_with_mailbox(sess, runtime::subscriber_mailbox());
+        actor
+            .tell(QuietInput(
+                "<sibling s1> checked out T-412; touched deploy/certs.yaml".into(),
+            ))
+            .await
+            .unwrap();
+        assert!(!actor.ask(IsRunning).await.unwrap(), "must stay idle");
+        let mut idle_notes = Vec::new();
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_millis(80), rx.recv()).await
+        {
+            match ev {
+                AgentEvent::StreamNote { session, text, .. } => {
+                    assert_eq!(session, desk);
+                    idle_notes.push(text);
+                }
+                other => panic!(
+                    "passive note on idle session must only emit StreamNote, got: {other:?}"
+                ),
+            }
+        }
+        assert_eq!(
+            idle_notes,
+            vec!["<sibling s1> checked out T-412; touched deploy/certs.yaml"]
+        );
+
+        // 2. `join_quiet` drains `<sibling …>` and `<stream …>` ahead of peer-opened turns,
+        //    while keeping non-note `<cell_result …>` entries private-only.
+        let (mut raw_sess, _rx2) =
+            gateway_session(dir.path(), store.clone(), desk, "http://127.0.0.1:1".into()).await;
+        raw_sess
+            .quiet
+            .push(passive_item("<cell_result id=\"c1\">42</cell_result>"));
+        raw_sess
+            .quiet
+            .push(passive_item("<sibling s2> T-412 → review"));
+        raw_sess
+            .quiet
+            .push(passive_item("<stream s2 done> T-412 → review, 3 turns, $0.02"));
+
+        let mut pol = crate::communication::Policy::new(true, "test");
+        let other = SessionId::new();
+        pol.record_root(other, crate::PeerScope::Owner).unwrap();
+        pol.record_root(desk, crate::PeerScope::Owner).unwrap();
+        let gen_ = pol.route(other, desk).unwrap();
+        let peer_opener = vec![(
+            Some(InputId::new()),
+            peer_input(Uuid::now_v7(), &gen_, None, false),
+        )];
+        let joined = raw_sess.join_quiet(peer_opener);
+        assert_eq!(joined.len(), 3);
+        assert!(joined[0].1.text.starts_with("<sibling s2>"));
+        assert!(joined[1].1.text.starts_with("<stream s2 done>"));
+        assert!(joined[2].1.text.contains("hello"));
+        assert_eq!(
+            raw_sess.quiet.len(),
+            1,
+            "non-note cell_result must stay parked for private turn"
+        );
+        assert!(raw_sess.quiet[0].1.text.starts_with("<cell_result"));
+
+        // 3. Running turn: passive steer lands at the tail while frozen view + ledger +
+        //    prior tail messages remain byte-identical (prompt-cache prefix preserved).
+        let (mut sess3, _rx3) =
+            gateway_session(dir.path(), store.clone(), desk, "http://127.0.0.1:1".into()).await;
+        let mut turn = Turn::new(
+            sess3.shared.clone(),
+            Some(TurnId::new()),
+            CancellationToken::new(),
+            sess3.state.take().unwrap(),
+        );
+        turn.view = Some(EndlessView {
+            mode: MemoryMode::Log,
+            render: ViewRender {
+                blocks: vec![
+                    crate::endless::ViewBlock {
+                        text: "<view>\n[1..4] earlier markers\n</view>".into(),
+                        mark: true,
+                    },
+                    crate::endless::ViewBlock {
+                        text: "<ledger_snapshot>\nGoals\n- [L1] [s0] Ship 238\n</ledger_snapshot>"
+                            .into(),
+                        mark: true,
+                    },
+                ],
+                settled: true,
+                unbuilt: 0,
+                folded: 0,
+            },
+            changed_from_byte: None,
+            blocks_hit: 0,
+            logged: false,
+            max_bytes: 4096,
+            shrunk: false,
+            note: None,
+            generation: 1,
+            first_seq: 5,
+            tail_bytes: 0,
+            trimmed: false,
+        });
+        turn.persist(ChatMessage::user("work on task 1")).await;
+        turn.persist(ChatMessage::assistant("checking certs")).await;
+
+        let build_prefix = |t: &Turn| -> Vec<String> {
+            let (_, mut msgs) = t.projected(&[]);
+            if let Some(v) = &t.view {
+                let mut view = frame::view_messages(&v.render.blocks, Transport::Anthropic);
+                view.append(&mut msgs);
+                msgs = view;
+            }
+            msgs.iter()
+                .map(|m| serde_json::to_string(m).unwrap())
+                .collect()
+        };
+        let before = build_prefix(&turn);
+        assert_eq!(before.len(), 4);
+
+        // Simulate `QuietInput` while running: pushed onto `shared.steer` with `passive: true`.
+        turn.shared
+            .steer
+            .lock()
+            .unwrap()
+            .push(passive_item("<sibling s1> decision: keep TLS 1.3"));
+        let drained = turn.drain_steer();
+        assert_eq!(drained.len(), 1);
+        assert!(drained[0].1.passive);
+        turn.persist(ChatMessage::user(drained[0].1.text.clone()))
+            .await;
+
+        let after = build_prefix(&turn);
+        assert_eq!(after.len(), before.len() + 1);
+        assert_eq!(
+            &after[..before.len()],
+            before.as_slice(),
+            "frozen view + ledger + prior tail messages must be byte-identical after passive note"
+        );
+        assert!(
+            after.last().unwrap().contains("<sibling s1> decision: keep TLS 1.3"),
+            "passive note must land at the tail"
+        );
+    }
+
+    #[tokio::test]
+    async fn deliver_note_to_idle_session_persists_without_turn() {
+        use kameo::actor::Spawn as _;
+
+        let dir = crate::test_dir("deliver-note-idle-persists");
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let store = Store::open(&sessions_path, None).await.unwrap();
+        let desk = SessionId::new();
+        store
+            .create_session(desk, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        store
+            .set_session_memory(desk, MemoryMode::Log)
+            .await
+            .unwrap();
+        store
+            .append(desk, &ChatMessage::user("work on alpha"))
+            .await
+            .unwrap();
+        store
+            .append(desk, &ChatMessage::assistant("alpha complete"))
+            .await
+            .unwrap();
+
+        let (epoch, head, history) = store.frame(desk).await.unwrap();
+        let (mut sess, mut rx) =
+            gateway_session(dir.path(), store.clone(), desk, "http://127.0.0.1:1".into()).await;
+        sess.state = Some(SessionState::resume(epoch, head, history));
+        let actor = Session::spawn_with_mailbox(sess, runtime::subscriber_mailbox());
+
+        let note1 = "<sibling s1> beta.txt → review".to_owned();
+        let note2 = "<stream s1 done> Write beta note → review (wrote beta.txt), 1 turns, $0.04".to_owned();
+        actor.ask(PassiveNote(note1.clone())).await.unwrap();
+        actor.tell(QuietInput(note2.clone())).await.unwrap();
+        // Flush mailbox via an ask so QuietInput has completed.
+        assert!(!actor.ask(IsRunning).await.unwrap(), "idle target must stay idle");
+        let mut idle_notes = Vec::new();
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_millis(80), rx.recv()).await
+        {
+            match ev {
+                AgentEvent::StreamNote { session, text, .. } => {
+                    assert_eq!(session, desk);
+                    idle_notes.push(text);
+                }
+                other => panic!(
+                    "persisting passive notes on idle session must only emit StreamNote, got: {other:?}"
+                ),
+            }
+        }
+        assert_eq!(idle_notes, vec![note1.clone(), note2.clone()]);
+
+        let msgs = store.messages(desk).await.unwrap();
+        let texts: Vec<String> = msgs
+            .iter()
+            .map(|(_, m)| text_of(&m.content))
+            .collect();
+        assert_eq!(
+            texts.iter().filter(|t| *t == &note1).count(),
+            1,
+            "sibling note must be persisted once: {texts:?}"
+        );
+        assert_eq!(
+            texts.iter().filter(|t| *t == &note2).count(),
+            1,
+            "stream done note must be persisted once: {texts:?}"
+        );
+        assert_eq!(msgs.last().unwrap().1.role, ChatRole::User);
+
+        // Also verify mid-turn undrained passive note persists on TurnDone without waking a turn.
+        let note3 = "<stream s2 done> Late finish → review, 2 turns, $0.02".to_owned();
+        let (mut sess_busy, mut rx_busy) =
+            gateway_session(dir.path(), store.clone(), desk, "http://127.0.0.1:1".into()).await;
+        let (epoch2, head2, history2) = store.frame(desk).await.unwrap();
+        let held_state = SessionState::resume(epoch2, head2, history2);
+        sess_busy.state = None;
+        sess_busy.inflight = Some(CancellationToken::new());
+        let busy_actor = Session::spawn_with_mailbox(sess_busy, runtime::subscriber_mailbox());
+        busy_actor.ask(PassiveNote(note3.clone())).await.unwrap();
+        // Still mid-turn: not persisted yet (stays in steer queue until drained or TurnDone).
+        let before_done: Vec<String> = store
+            .messages(desk)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(_, m)| text_of(&m.content))
+            .collect();
+        assert_eq!(
+            before_done.iter().filter(|t| *t == &note3).count(),
+            0,
+            "mid-turn note waits in steer queue before TurnDone"
+        );
+        // Turn completes without having drained the note: TurnDone must persist it immediately
+        // without opening another turn.
+        busy_actor.tell(TurnDone(held_state)).await.unwrap();
+        assert!(!busy_actor.ask(IsRunning).await.unwrap(), "must stay idle after TurnDone");
+        // Drain only the normal `ContextChanged("settled")` event and verify no TurnStarted.
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_millis(60), rx_busy.recv()).await
+        {
+            assert!(
+                !matches!(ev, AgentEvent::TurnStarted { .. }),
+                "undrained passive note must not wake a new turn: {ev:?}"
+            );
+        }
+        let after_done: Vec<String> = store
+            .messages(desk)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(_, m)| text_of(&m.content))
+            .collect();
+        assert_eq!(
+            after_done.iter().filter(|t| *t == &note3).count(),
+            1,
+            "undrained mid-turn passive note must persist once on TurnDone: {after_done:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn stream_note_event_emitted_once() {
+        use kameo::actor::Spawn as _;
+
+        let dir = crate::test_dir("stream-note-event-once");
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let store = Store::open(&sessions_path, None).await.unwrap();
+        let desk = SessionId::new();
+        store
+            .create_session(desk, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        store
+            .set_session_memory(desk, MemoryMode::Log)
+            .await
+            .unwrap();
+
+        // 1. Idle persist path (`append_passive_note_idle`): emits `StreamNote` exactly once.
+        let (mut sess, mut rx) =
+            gateway_session(dir.path(), store.clone(), desk, "http://127.0.0.1:1".into()).await;
+        let (epoch, head, history) = store.frame(desk).await.unwrap();
+        sess.state = Some(SessionState::resume(epoch, head, history));
+        let actor = Session::spawn_with_mailbox(sess, runtime::subscriber_mailbox());
+
+        let idle_note = "<sibling s1> T-412 → review; wrote fix.rs".to_owned();
+        actor.ask(PassiveNote(idle_note.clone())).await.unwrap();
+        let mut emitted = Vec::new();
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_millis(80), rx.recv()).await
+        {
+            if let AgentEvent::StreamNote { session, seq, text } = ev {
+                emitted.push((session, seq, text));
+            }
+        }
+        let stored_msgs = store.messages(desk).await.unwrap();
+        let (idle_seq, _) = stored_msgs
+            .iter()
+            .find(|(_, m)| text_of(&m.content) == idle_note)
+            .expect("idle note persisted");
+        assert_eq!(emitted, vec![(desk, *idle_seq, idle_note)]);
+
+        // 2. Mid-turn passive drain (`drain_steer` -> `Turn::take_input`): emits `StreamNote`
+        //    exactly once and `TurnDone` does NOT re-emit it.
+        let (mut sess_mid, mut rx_mid) =
+            gateway_session(dir.path(), store.clone(), desk, "http://127.0.0.1:1".into()).await;
+        let (epoch2, head2, history2) = store.frame(desk).await.unwrap();
+        let turn_state = SessionState::resume(epoch2, head2, history2);
+        let shared = sess_mid.shared.clone();
+        sess_mid.state = None;
+        sess_mid.inflight = Some(CancellationToken::new());
+        let mid_actor = Session::spawn_with_mailbox(sess_mid, runtime::subscriber_mailbox());
+
+        let mid_note = "<stream s2 done> T-413 → review, 3 turns, $0.02".to_owned();
+        mid_actor.ask(PassiveNote(mid_note.clone())).await.unwrap();
+        // Not emitted before drain.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), rx_mid.recv())
+                .await
+                .is_err(),
+            "mid-turn note must not emit StreamNote before drain"
+        );
+
+        let mut turn = Turn::new(
+            shared,
+            Some(TurnId::new()),
+            CancellationToken::new(),
+            turn_state,
+        );
+        let drained = turn.drain_steer();
+        assert_eq!(drained.len(), 1);
+        for (_, input) in drained {
+            turn.take_input(input).await;
+        }
+        // Turn completes afterwards with the drained state; must not emit a duplicate StreamNote.
+        mid_actor.tell(TurnDone(turn.state)).await.unwrap();
+        assert!(!mid_actor.ask(IsRunning).await.unwrap());
+
+        let mut mid_emitted = Vec::new();
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_millis(80), rx_mid.recv()).await
+        {
+            if let AgentEvent::StreamNote { session, seq, text } = ev {
+                mid_emitted.push((session, seq, text));
+            }
+        }
+        let stored_after = store.messages(desk).await.unwrap();
+        let (mid_seq, _) = stored_after
+            .iter()
+            .find(|(_, m)| text_of(&m.content) == mid_note)
+            .expect("mid-turn note persisted");
+        assert_eq!(mid_emitted, vec![(desk, *mid_seq, mid_note)]);
+    }
+
+    #[tokio::test]
+    async fn deliver_note_survives_restart() {
+        use kameo::actor::Spawn as _;
+
+        let dir = crate::test_dir("deliver-note-survives-restart");
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let log_path = dir.path().join("log.sqlite");
+        let desk = SessionId::new();
+        let note = "<stream s1 done> Write beta note → review (beta.txt written), 1 turns, $0.05"
+            .to_owned();
+
+        // Engine life 1: desk completes a turn, becomes idle, receives passive note, shuts down.
+        {
+            let store = Store::open(&sessions_path, None).await.unwrap();
+            store
+                .create_session(desk, "fake/m", None, None, None)
+                .await
+                .unwrap();
+            store
+                .set_session_memory(desk, MemoryMode::Log)
+                .await
+                .unwrap();
+            store
+                .append(desk, &ChatMessage::user("work on alpha"))
+                .await
+                .unwrap();
+            store
+                .append(desk, &ChatMessage::assistant("alpha finished"))
+                .await
+                .unwrap();
+            let (epoch, head, history) = store.frame(desk).await.unwrap();
+            let (mut sess, _rx) =
+                gateway_session(dir.path(), store.clone(), desk, "http://127.0.0.1:1".into())
+                    .await;
+            sess.state = Some(SessionState::resume(epoch, head, history));
+            let actor = Session::spawn_with_mailbox(sess, runtime::subscriber_mailbox());
+            actor.ask(PassiveNote(note.clone())).await.unwrap();
+            assert!(!actor.ask(IsRunning).await.unwrap());
+            actor.kill();
+        }
+
+        // Engine life 2 (restart): reopen Store, verify note survived, run next turn and verify
+        // the model request tail and persisted store each contain the note exactly once.
+        let store2 = Store::open(&sessions_path, None).await.unwrap();
+        let persisted_before: Vec<String> = store2
+            .messages(desk)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(_, m)| text_of(&m.content))
+            .collect();
+        assert_eq!(
+            persisted_before.iter().filter(|t| *t == &note).count(),
+            1,
+            "note must survive store reopen: {persisted_before:?}"
+        );
+
+        let log = crate::log_index::LogIndex::open(
+            log_path,
+            sessions_path.clone(),
+            crate::log_index::LogConfig::default(),
+        )
+        .await
+        .unwrap();
+        let usage = r#"{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}"#;
+        let (base_url, _, bodies) = fake_openai(vec![sse(usage)]).await;
+        let (epoch, head, history) = store2.frame(desk).await.unwrap();
+        let (mut sess2, mut rx2) =
+            gateway_session(dir.path(), store2.clone(), desk, base_url).await;
+        sess2 = sess2.with_log(log);
+        sess2.state = Some(SessionState::resume(epoch, head, history));
+        let actor2 = Session::spawn_with_mailbox(sess2, runtime::subscriber_mailbox());
+
+        let followup = "Read your recent notes and tell me what stream s1 did";
+        actor2
+            .tell(UserInput {
+                id: Some(InputId::new()),
+                text: followup.into(),
+                files: Vec::new(),
+                channel: None,
+                ticket: None,
+                scope: None,
+                defer: false,
+            })
+            .await
+            .unwrap();
+
+        let mut finished = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx2.recv()).await {
+                Ok(Some(AgentEvent::TurnFinished { .. })) => {
+                    finished = true;
+                    break;
+                }
+                Ok(Some(_)) => {}
+                _ => {}
+            }
+        }
+        assert!(finished, "follow-up turn after restart must finish");
+
+        let captured = bodies.lock().clone();
+        assert_eq!(captured.len(), 1, "expected 1 model request");
+        let req: serde_json::Value = serde_json::from_str(&captured[0]).unwrap();
+        let req_msgs = req["messages"].as_array().expect("messages array");
+        let req_contents: Vec<String> = req_msgs
+            .iter()
+            .map(|m| m["content"].to_string())
+            .collect();
+        let note_positions: Vec<usize> = req_contents
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.contains(&note))
+            .map(|(i, _)| i)
+            .collect();
+        let followup_pos = req_contents
+            .iter()
+            .position(|c| c.contains(followup))
+            .expect("followup prompt must be in request");
+        assert_eq!(
+            note_positions.len(),
+            1,
+            "restarted turn tail must include the passive note exactly once: {req_contents:?}"
+        );
+        assert!(
+            note_positions[0] < followup_pos,
+            "passive note must precede the follow-up user input in the tail"
+        );
+
+        let persisted_after: Vec<String> = store2
+            .messages(desk)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(_, m)| text_of(&m.content))
+            .collect();
+        assert_eq!(
+            persisted_after.iter().filter(|t| *t == &note).count(),
+            1,
+            "persisted store must still contain the note exactly once after next turn: {persisted_after:?}"
+        );
+    }
+
+    #[test]
+    fn stream_system_prompt_matches_desk() {
+        crate::with_test_registry(async {
+            let dir = crate::test_dir("stream-prompt-matches-desk");
+            let sessions_path = dir.path().join("sessions.sqlite");
+            let store = Store::open(&sessions_path, None).await.unwrap();
+            let log = crate::log_index::LogIndex::open(
+                dir.path().join("log.sqlite"),
+                sessions_path,
+                crate::log_index::LogConfig::default(),
+            )
+            .await
+            .unwrap();
+
+            let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+            tools::registry::start(&rt).await.unwrap();
+            let reg = ActorRef::<ToolRegistry>::lookup(REGISTRY_ACTOR)
+                .unwrap()
+                .unwrap();
+            // Register attended-only prompt blocks (surface / app / cells) that differ
+            // whenever `attended` flips — catching the depth=1 stream regression.
+            for (plugin, text) in [
+                ("surface", "Surface UI instructions for attended desks."),
+                ("app", "App panel instructions for attended desks."),
+                ("cells", "User cells instructions for attended desks."),
+            ] {
+                reg.ask(tools::RegisterPrompt {
+                    plugin,
+                    text: text.to_owned(),
+                })
+                .await
+                .unwrap();
+            }
+
+            let desk = SessionId::new();
+            store
+                .create_session(desk, "fake/m", None, None, None)
+                .await
+                .unwrap();
+            store.set_desk(desk, Some("ops")).await.unwrap();
+            store
+                .set_session_memory(desk, MemoryMode::Log)
+                .await
+                .unwrap();
+            let (stream, _) = store.fork_stream(desk, "s1").await.unwrap();
+
+            let (mut s0, _rx0) =
+                gateway_session(dir.path(), store.clone(), desk, "http://127.0.0.1:1".into())
+                    .await;
+            s0 = s0
+                .with_kind(SessionKind::Chat)
+                .with_stream(None, Some("s0".into()))
+                .with_log(log.clone());
+            let (mut s1, _rx1) =
+                gateway_session(dir.path(), store.clone(), stream, "http://127.0.0.1:1".into())
+                    .await;
+            // Real streams have parent = desk, so `store.depth(stream) == 1`.
+            s1.shared.depth = 1;
+            s1 = s1
+                .with_kind(SessionKind::Stream)
+                .with_stream(Some(desk), Some("s1".into()))
+                .with_log(log.clone())
+                .with_parent_view(false);
+
+            let mut t0 = Turn::new(
+                s0.shared.clone(),
+                Some(TurnId::new()),
+                CancellationToken::new(),
+                s0.state.take().unwrap(),
+            );
+            let mut t1 = Turn::new(
+                s1.shared.clone(),
+                Some(TurnId::new()),
+                CancellationToken::new(),
+                s1.state.take().unwrap(),
+            );
+            t0.rebase(&reg).await;
+            t1.rebase(&reg).await;
+
+            assert!(
+                t0.state.baseline.contains("Surface UI instructions"),
+                "desk prompt should include attended surface block"
+            );
+            assert!(
+                t0.state.baseline.contains("User cells instructions"),
+                "desk prompt should include attended cells block"
+            );
+            assert_eq!(
+                t0.state.baseline, t1.state.baseline,
+                "stream system prompt must be byte-identical to desk"
+            );
+            let tools0 = serde_json::to_string(&t0.tools).unwrap();
+            let tools1 = serde_json::to_string(&t1.tools).unwrap();
+            assert_eq!(
+                tools0, tools1,
+                "stream tool list must be byte-identical to desk"
+            );
+            assert!(
+                !t1.state.baseline.contains("<stream>"),
+                "stream notice must not appear in system prompt"
+            );
+        });
     }
 }

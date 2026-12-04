@@ -82,6 +82,7 @@ impl Model {
                             cap: *cap,
                             kind: Default::default(),
                             observed: None,
+                            stream_fork_seq: None,
                         },
                     );
                 }
@@ -138,6 +139,7 @@ impl Model {
                         cap: None,
                         kind: SessionKind::Observed,
                         observed: None,
+                        stream_fork_seq: None,
                     }
                 });
                 row.name.clone_from(name);

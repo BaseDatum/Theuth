@@ -73,6 +73,10 @@ export type Injected =
   /** 199: a `<message_file …/>` notice row (`received` / `failed`), or an ended share's `errors` row (`ended`, D17): one
    * file card, never a `you` bubble. The hint line the model read is dropped. */
   | { kind: 'file'; file: FileNote; ended?: true }
+  /** 238 P4: `<sibling sN> …` passive sibling awareness note; compact left-aligned row, never a `you` bubble. */
+  | { kind: 'sibling_note'; stream: string; text: string }
+  /** 238 P4: `<stream sN done> …` stream completion summary delivered to s0; compact left-aligned row with Inspect. */
+  | { kind: 'stream_done'; stream: string; text: string; summary: string; turns?: number; cost?: string }
 
 /** 199 "What the model sees": one `<message_file …/>` element as the card reads it. `holder` + `id` (the tag's `file`)
  * name the file on its holder; `bytes` is declared in a placeholder, actual in a `received` notice. */
@@ -151,7 +155,7 @@ export const HARNESS_NOTES = { ledger: 'Ledger updated', recall: 'Recalled from 
 
 /** The wrapper names `classify` turns into a card or hides (the transcript never shows them as tags). */
 export const isClassified = (name: string): boolean =>
-  Object.hasOwn(CARD, name) || Object.hasOwn(HIDDEN, name) || Object.hasOwn(ENGINE_NOTICES, name) || Object.hasOwn(SELF, name) || Object.hasOwn(HARNESS_NOTES, name) || name === 'budget' || name === 'resume_handoff' || name === 'skill' || name === 'memory' || name === 'contact_message'
+  Object.hasOwn(CARD, name) || Object.hasOwn(HIDDEN, name) || Object.hasOwn(ENGINE_NOTICES, name) || Object.hasOwn(SELF, name) || Object.hasOwn(HARNESS_NOTES, name) || name === 'budget' || name === 'resume_handoff' || name === 'skill' || name === 'memory' || name === 'contact_message' || name === 'sibling' || name === 'stream'
 
 /** Value of `key` (`name="`) in an open tag, up to the closing quote. */
 const attr = (open: string, key: string) => open.split(key, 2)[1]?.split('"', 1)[0]
@@ -439,6 +443,46 @@ export function splitParentView(text: string): { lines: ParentViewLine[]; bytes:
   return { lines, bytes: new TextEncoder().encode(body).length, rest: t.slice(end + '</chat>'.length) }
 }
 
+/** 238 P4: `<sibling sN> …` and `<stream sN done> …` single-line stream note prefixes. */
+const SIBLING_NOTE = /^<sibling (s\d+)> ([^\r\n]+)$/
+const STREAM_DONE = /^<stream (s\d+) done> ([^\r\n]+)$/
+const DONE_META = /,\s*(\d+)\s+turns?,\s*(\$\d+(?:\.\d+)?)\s*$/
+
+/**
+ * 238 P4: parse one single-line `<sibling sN> …` or `<stream sN done> …` note; returns `null` for malformed,
+ * empty-bodied, multi-line, or user-quoted text.
+ */
+export function parseStreamNote(
+  line: string,
+): Extract<Injected, { kind: 'sibling_note' | 'stream_done' }> | null {
+  if (line.includes('\n')) return null
+  const trimmed = line.replace(/\r$/, '')
+  const sib = SIBLING_NOTE.exec(trimmed)
+  if (sib) {
+    const body = (sib[2] as string).trim()
+    return body ? { kind: 'sibling_note', stream: sib[1] as string, text: body } : null
+  }
+  const done = STREAM_DONE.exec(trimmed)
+  if (done) {
+    const body = (done[2] as string).trim()
+    if (!body) return null
+    const meta = DONE_META.exec(body)
+    if (meta) {
+      const summary = body.slice(0, meta.index).trim()
+      return {
+        kind: 'stream_done',
+        stream: done[1] as string,
+        text: body,
+        summary: summary || body,
+        turns: Number(meta[1]),
+        cost: meta[2] as string,
+      }
+    }
+    return { kind: 'stream_done', stream: done[1] as string, text: body, summary: body }
+  }
+  return null
+}
+
 /**
  * Classify one user input (mirrors `agent::skills::injected` and
  * `tui::model::injected`). A skill injection (`<skill name="…">…</skill>`
@@ -467,6 +511,16 @@ export function classify(text: string): Injected[] | null {
   }
   const out: Injected[] = []
   while (rest) {
+    // 238 P4: `<sibling sN> …` and `<stream sN done> …` passive stream notes (single-line or multi-line batches).
+    if (rest.startsWith('<sibling ') || rest.startsWith('<stream ')) {
+      const nl = rest.indexOf('\n')
+      const line = nl < 0 ? rest : rest.slice(0, nl)
+      const note = parseStreamNote(line)
+      if (note === null) return null
+      out.push(note)
+      rest = nl < 0 ? '' : rest.slice(nl + 1).trimStart()
+      continue
+    }
     // A desk's wake (roster 67 §7.3) is the last block of its input and the only one not tag-wrapped.
     if (rest.startsWith('Wake: ')) {
       const w = wake(rest.trimEnd())

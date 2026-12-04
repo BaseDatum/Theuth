@@ -41,6 +41,8 @@ agent.events#SessionMetadataChanged public
 agent.events#SessionOwnerChanged public
 agent.events#SkillsChanged public
 agent.events#StatusChanged public
+agent.events#StreamForked public
+agent.events#StreamNote public
 agent.events#SubagentSpawned public
 agent.events#Suggestions public
 agent.events#TextDelta public

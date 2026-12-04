@@ -59,6 +59,7 @@
             "jobs": 1,
             "ptys": 0,
             "children": 0,
+            "working_children": 0,
             "asks": null,
             "live": true,
             "waiting_since_ms": null
@@ -134,6 +135,7 @@
                 "jobs": 1,
                 "ptys": 0,
                 "children": 0,
+                "working_children": 0,
                 "asks": null,
                 "live": true,
                 "waiting_since_ms": null

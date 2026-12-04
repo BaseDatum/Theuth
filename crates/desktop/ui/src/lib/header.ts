@@ -35,6 +35,8 @@ export type HeaderId =
   | 'title'
   /** 137 §11.3: the ∞ badge of an endless session (opens the Memory panel); behind the chevron on a narrow pane. */
   | 'memory'
+  /** 238 P4: desk stream pills (s0 + live streams); compact `⑂ N` chip + menu rows on narrow panes. */
+  | 'streams'
   | 'parent'
   | 'owner'
   /** 183 §12.10: `Shared with bob` — a contact's agents can message this exported chat. */
@@ -65,13 +67,14 @@ export type HeaderItem = {
  * child, 141) keeps the `parent` item — the `Watching` chip — inline at every tier; normal subagent parent navigation
  * moved to `BackgroundArea` above the composer.
  */
-export function headerOrder(popout: boolean, chat = false, watching = false): HeaderItem[] {
+export function headerOrder(popout: boolean, chat = false, watching = false, hasStreams = false): HeaderItem[] {
   return [
     { id: 'search', slot: 'menu' },
     { id: 'sidebar', slot: 'bar' },
     ...(chat ? [{ id: 'chat', slot: 'bar' } as const] : []),
     { id: 'title', slot: 'bar' },
     { id: 'memory', slot: 'menu' },
+    ...(hasStreams ? [{ id: 'streams', slot: 'both' } as const] : []),
     // 141 R3 T11: a watch-only child keeps its `Watching` chip inline at every tier; the crumb joins it in the full bar.
     // Normal subagent parent navigation moved to `BackgroundArea` above the composer.
     ...(watching ? [{ id: 'parent', slot: 'both' } as const] : []),

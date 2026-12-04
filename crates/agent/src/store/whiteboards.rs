@@ -177,7 +177,7 @@ mod tests {
     /// wire schema at 70; `0078_session_always_ask` (78) and `0080_session_mesh_id` (80) bumped it since.
     #[tokio::test]
     async fn node_local_no_wire_bump() {
-        assert_eq!(crate::store::SESSIONS_WIRE_SCHEMA, 80);
+        assert_eq!(crate::store::SESSIONS_WIRE_SCHEMA, 91);
         assert!(
             !super::super::capture::ATTACHED
                 .iter()

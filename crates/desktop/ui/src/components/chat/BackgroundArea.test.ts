@@ -846,3 +846,50 @@ test('mobile touch hit-area expanders on grabber/dashes and 16px LinksCard searc
   expect(jump.className).toContain('after:-inset-1.5')
 })
 
+test('238 P4: desk with live stream and 0 ordinary subagents hides Subagents card and dashes; child of a stream still renders', async () => {
+  const streamChild = receiveComponent('method.agent.output.AgentInfo', {
+    id: 'stream-1',
+    parent: 's1',
+    depth: 1,
+    name: 's1',
+    agent: null,
+    model: 'claude-sonnet-4',
+    kind: 'stream',
+    state: { state: 'running' },
+    started_at: new Date(Date.now() - 5_000).toISOString(),
+    finished_at: null,
+    last: '',
+  })
+  const st = useSessions.getState()
+  st.ensure('s1')
+  st.setChildren('s1', [streamChild])
+  await mount()
+  // 1 live stream + 0 ordinary subagents → no grabber, no Subagents card, no subagent dash.
+  expect(document.querySelector('[data-dash-row]')).toBeNull()
+  expect(document.querySelector('div[aria-label*="subagents"]')).toBeNull()
+
+  // Adding a normal subagent spawned by the stream (`kind: 'chat'`, `parent: 'stream-1'`) DOES appear.
+  const nestedSubagent = receiveComponent('method.agent.output.AgentInfo', {
+    id: 'sub-of-stream',
+    parent: 'stream-1',
+    depth: 2,
+    name: 'helper',
+    agent: null,
+    model: 'claude-sonnet-4',
+    kind: 'chat',
+    state: { state: 'running' },
+    started_at: new Date(Date.now() - 3_000).toISOString(),
+    finished_at: null,
+    last: '',
+  })
+  await run(() => st.setChildren('s1', [streamChild, nestedSubagent]))
+  expect(document.querySelector('div[aria-label="1 subagents running"]')).not.toBeNull()
+  await click('Show background activity')
+  expect(body()).toContain('Subagents')
+  expect(body()).toContain('1 live')
+  await click('Subagents')
+  expect(body()).toContain('helper')
+  expect(document.querySelector('a[href="/c/sub-of-stream"]')).not.toBeNull()
+  expect(document.querySelector('a[href="/c/stream-1"]')).toBeNull()
+})
+

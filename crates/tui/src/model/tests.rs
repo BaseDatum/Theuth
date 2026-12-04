@@ -1949,6 +1949,7 @@
                 cap: None,
                 kind: Default::default(),
                 observed: None,
+                stream_fork_seq: None,
             }
         };
         let busy = info("busy", None, AgentState::Running, 0);
@@ -2072,6 +2073,7 @@
             cap: None,
             kind: Default::default(),
             observed: None,
+            stream_fork_seq: None,
         };
         let list = vec![
             info("old", AgentState::Idle, Some(600)),
@@ -4249,6 +4251,7 @@
             cap: None,
             kind: Default::default(),
             observed: None,
+            stream_fork_seq: None,
         };
         for state in [AgentState::Running, AgentState::Running, AgentState::Idle] {
             let i = info(state);
@@ -7929,6 +7932,8 @@
             memory: Default::default(),
             observed: None,
             mesh_id: None,
+            stream_of: None,
+            stream_fork_seq: None,
         }
     }
 
@@ -9781,6 +9786,7 @@
             cap: None,
             kind,
             observed: None,
+            stream_fork_seq: None,
         };
         let worker = SessionId::new();
         component_reply(&mut m, "agents-board", BoardMsg::Listed(Ok(vec![

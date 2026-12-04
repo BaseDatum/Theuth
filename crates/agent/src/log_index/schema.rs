@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 /// Current `log.sqlite` schema version stored in `meta.schema_version`.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 /// Current message extractor version stored in `meta.extractor_version`.
 pub const EXTRACTOR_VERSION: u32 = 1;
 
@@ -37,7 +37,9 @@ CREATE TABLE IF NOT EXISTS sessions(
     uuid TEXT UNIQUE NOT NULL,
     title TEXT,
     kind TEXT,
-    created INTEGER
+    created INTEGER,
+    stream_of TEXT,
+    stream_label TEXT
 );
 CREATE TABLE IF NOT EXISTS events(
     id INTEGER PRIMARY KEY,

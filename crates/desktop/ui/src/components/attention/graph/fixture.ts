@@ -87,7 +87,7 @@ function node(s: Spec, now: number): GraphNode {
     kind: s.kind,
     last_event_ms: now - s.ago * MIN,
     model: s.kind === 'peer' ? '' : (s.model ?? 'anthropic/claude-opus-5-5'),
-    name: s.kind === 'child' || s.kind === 'observed' ? s.title : null,
+    name: s.kind === 'child' || s.kind === 'observed' || s.kind === 'stream' ? s.title : null,
     observed: s.observed ? observed(s.observed) : null,
     outcome: s.outcome ?? null,
     owner: s.kind === 'peer' ? '' : s.remote ? 'mini' : 'studio',
@@ -142,6 +142,29 @@ export function graphFixture(now: number): AgentGraph {
   }
 }
 export const GRAPH_FIXTURE: AgentGraph = graphFixture(GRAPH_FIXTURE_NOW)
+
+/** 238: desk + parallel streams fixture (live stream s1 with a child subagent, finished stream s2, sibling message edge). */
+const STREAM_SPECS: Spec[] = [
+  { id: 'd1', kind: 'desk', title: 'ops desk', ago: 0, desk: 'ops', state: RUN, started: 120 },
+  { id: 'd1.s1', kind: 'stream', parent: 'd1', title: 's1', ago: 0, state: RUN, started: 10 },
+  { id: 'd1.s1.check', kind: 'child', parent: 'd1.s1', title: 'cert-check', ago: 0, state: RUN, started: 5 },
+  { id: 'd1.s2', kind: 'stream', parent: 'd1', title: 's2', ago: 2, outcome: 'finished', started: 20 },
+]
+const STREAM_EDGES: EdgeSpec[] = [['d1', 'd1.s1', 1, 1, 0, 0, 1, 'd1.s1']]
+
+export function streamFixture(now: number): AgentGraph {
+  return {
+    at_ms: now,
+    edges: STREAM_EDGES.map((e, i) => edge(e, now, i)),
+    epoch_ms: now - 60 * MIN,
+    nodes: STREAM_SPECS.map((s) => node(s, now)),
+    older: null,
+    seq: 1,
+    unchanged: false,
+    window_ms: 1440 * MIN,
+  }
+}
+export const GRAPH_STREAM_FIXTURE: AgentGraph = streamFixture(GRAPH_FIXTURE_NOW)
 
 /** Open attention items per session at the fixture instant (the 207 list joined on item.session). */
 export const GRAPH_FIXTURE_ATTENTION: ReadonlyMap<string, number> = new Map([

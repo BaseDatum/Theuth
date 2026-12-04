@@ -139,7 +139,7 @@ test('the composer sends a pick at once through its own submit, and any send dro
 test('the suggestions are the transcript\'s last scrolling item, not a block pinned above the composer', () => {
   const route = readFileSync(new URL('./LiveSession.tsx', import.meta.url), 'utf8')
   expect(route).not.toContain('NextSteps')
-  expect(route).toContain('<Transcript key={`t:${session}`} session={session} next={!watching} />')
+  expect(route).toMatch(/<Transcript\s+key=\{`t:\$\{session\}`\}\s+session=\{session\}\s+next=\{!watching\}/)
   expect(route.indexOf('<Transcript')).toBeLessThan(route.indexOf('<BackgroundArea'))
   const t = readFileSync(new URL('./Transcript.tsx', import.meta.url), 'utf8')
   const body = t.slice(t.indexOf('export function Transcript('))

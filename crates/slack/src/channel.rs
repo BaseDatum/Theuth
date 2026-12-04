@@ -3022,7 +3022,10 @@ impl Worker {
             // The knowledge harvester pick is a model-menu setting; the thread sees nothing.
             | AgentEvent::KnowledgeHarvesterChanged { .. }
             // 199: file cards are the TUI's and the app's; the thread sees the notice row.
-            | AgentEvent::ContactFileChanged { .. } => {}
+            | AgentEvent::ContactFileChanged { .. }
+            // 238 P4: desk stream lifecycle & passive notes are desktop/graph views.
+            | AgentEvent::StreamForked { .. }
+            | AgentEvent::StreamNote { .. } => {}
             // 125 §9: a concern or blocker is one quiet line; nits post nothing.
             AgentEvent::AdvisoryAdded { advisory, .. } => {
                 if let Some(line) = advisory.channel_line() {

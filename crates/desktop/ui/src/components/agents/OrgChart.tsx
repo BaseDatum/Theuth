@@ -1,15 +1,17 @@
 import { Link, useNavigate } from '@tanstack/react-router'
-import { Maximize2, Minus, Plus } from 'lucide-react'
+import { GitFork, Maximize2, Minus, Plus } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ago } from '@/components/sidebar/AgentTree'
 import { WatchDot } from '@/components/chat/ObservedBar'
 import { THEUTH } from '@/components/tasks/helpers'
+import { useTasks } from '@/components/tasks/queries'
+import { isStream, streamColor, streamTaskLabel } from '@/lib/session-tree'
 import { cn } from '@/lib/utils'
 import type { AgentInfo } from '@/store/ui-events'
 import { ActiveSwitch, ActivityChip, AgentAvatar, BudgetBar, PausedChip, RemoteChip, statusDot } from './identity'
-import { CARD_STRIP_CAP, dotLabel } from './sessions'
+import { CARD_STRIP_CAP, dotLabel, stateText } from './sessions'
 import { CARD, type Node, type NodeInfo, layout } from './tree'
 import { useAgentSessions, useLingering } from './useAgentSessions'
 
@@ -155,12 +157,24 @@ function Card({ node, info, style }: { node: Node; info: NodeInfo; style: React.
   )
 }
 
+/** 238: summary label on an org-chart card's live strip. */
+export function stripSummary(desk: string | null, live: readonly AgentInfo[]): string {
+  if (desk === null) return 'no desk'
+  const streams = live.filter(isStream).length
+  if (streams > 0) {
+    const s = `${streams} stream${streams === 1 ? '' : 's'}`
+    return live.length > streams ? `${s} · ${live.length} live` : s
+  }
+  return live.length > 0 ? `${live.length} live` : 'idle'
+}
+
 /**
  * The desk dot (pulsing while the desk's own turn runs), one blinking dot per live descendant in spawn order
  * (`CARD_STRIP_CAP`, then `+N`), and the count. Always rendered so every card keeps `CARD.h`.
  */
 function CardStrip({ desk }: { desk: string | null }) {
   const { rows, live, deskRunning } = useAgentSessions(desk)
+  const { data: tasks } = useTasks()
   const lingering = useLingering(useMemo(() => live.map((r) => r.id), [live]))
   const shown = lingering.ids.map((id) => rows[id]).filter((r): r is AgentInfo => r !== undefined)
   return (
@@ -170,10 +184,10 @@ function CardStrip({ desk }: { desk: string | null }) {
         title={desk === null ? 'no desk' : `desk · ${deskRunning ? 'running' : 'idle'}`}
       />
       {shown.slice(0, CARD_STRIP_CAP).map((row) => (
-        <StripDot key={row.id} row={row} leaving={row.id in lingering.leaving} />
+        <StripDot key={row.id} row={row} leaving={row.id in lingering.leaving} taskLabel={isStream(row) ? streamTaskLabel(row.id, tasks) : undefined} />
       ))}
       {shown.length > CARD_STRIP_CAP && <span className="tabular-nums">+{shown.length - CARD_STRIP_CAP}</span>}
-      <span className="ml-auto truncate tabular-nums">{desk === null ? 'no desk' : live.length > 0 ? `${live.length} live` : 'idle'}</span>
+      <span className="ml-auto truncate tabular-nums">{stripSummary(desk, live)}</span>
     </div>
   )
 }
@@ -181,22 +195,48 @@ function CardStrip({ desk }: { desk: string | null }) {
 /**
  * `SubagentDot`'s shape as a button (the strip is outside the card's link): the circle re-keyed per beat restarts
  * `subagent-blink`; a watch-only child (141 §9.2c, R4) is the same `WatchDot` and `watching` title as the composer strip.
+ * A parallel stream (238) renders a mineral-tinted fork pill (`s1`, `s2`, …) with its checked-out task in the tooltip.
  */
-export function StripDot({ row, leaving }: { row: AgentInfo; leaving: boolean }) {
+export function StripDot({ row, leaving, taskLabel }: { row: AgentInfo; leaving: boolean; taskLabel?: string }) {
   const navigate = useNavigate()
-  const label = `${dotLabel(row)} · ${ago(row.activity?.last_active ?? row.started_at ?? row.finished_at)}`
   const observed = row.observed ?? undefined
+  const stream = isStream(row)
+  const accent = stream ? streamColor(row.name) : undefined
+  const label = stream
+    ? [`stream ${row.name}`, taskLabel, stateText(row.state)].filter(Boolean).join(' · ')
+    : `${dotLabel(row)} · ${ago(row.activity?.last_active ?? row.started_at ?? row.finished_at)}`
   return (
     <button
       type="button"
       onPointerDown={(e) => e.stopPropagation()}
       onClick={() => void navigate({ to: '/c/$session', params: { session: row.id } })}
-      className={cn('subagent-dot-in flex size-5 shrink-0 items-center justify-center', leaving && 'opacity-0 transition-opacity duration-700')}
+      className={cn(
+        'subagent-dot-in flex shrink-0 items-center justify-center',
+        stream ? 'h-5' : 'size-5',
+        leaving && 'opacity-0 transition-opacity duration-700',
+      )}
       title={label}
       aria-label={label}
     >
       {observed ? (
         <WatchDot state={observed.state} beat={row.beat} />
+      ) : stream ? (
+        <span
+          key={row.beat ?? 0}
+          data-stream-dot={row.name}
+          className={cn(
+            'inline-flex h-4 items-center gap-0.5 rounded-full border px-1 font-mono text-[10px] leading-none font-semibold',
+            row.beat !== undefined && 'subagent-blink',
+          )}
+          style={{
+            color: accent,
+            backgroundColor: `color-mix(in oklab, ${accent} 16%, transparent)`,
+            borderColor: `color-mix(in oklab, ${accent} 38%, transparent)`,
+          }}
+        >
+          <GitFork aria-hidden className="size-2.5 shrink-0" />
+          <span>{row.name}</span>
+        </span>
       ) : (
         <span
           key={row.beat ?? 0}

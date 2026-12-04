@@ -286,6 +286,10 @@ struct PausedDesk {
     /// The desk turn's stop reason when it finished inside the pause's
     /// drain window instead of being suspended: judged at the un-pause.
     finished: Option<String>,
+    /// 238 D11: active parallel streams stashed while paused, restored on resume.
+    streams: HashMap<runtime::SessionId, desk::StreamServing>,
+    /// 238 D11: stream turns that finished inside the pause drain window: judged on resume.
+    finished_streams: HashMap<runtime::SessionId, String>,
 }
 
 /// A desk whose closing turn is in flight (67 §6.2).
@@ -330,12 +334,22 @@ pub struct Roster {
     /// 178: desks reopened before the tasks plugin was up; their dead turns'
     /// claims are released at [`TasksUp`].
     unreleased: Vec<runtime::SessionId>,
+    /// 238: orphan or closed parallel streams whose claims/checkouts wait for [`TasksUp`].
+    unreleased_streams: Vec<runtime::SessionId>,
+    /// 238: desks rehydrated with an open turn before [`TasksUp`] whose `serving` needs backfill.
+    pending_serving_rehydrate: Vec<String>,
     /// 178 F4: `AgentSummary::waiting_on` per desk ([`Self::refresh_waiting`]).
     waiting: HashMap<String, Vec<String>>,
     /// 179: agents whose desk tree this process holds paused.
     held: HashMap<String, PausedDesk>,
     /// 179: paused agents found without a desk session (not asked again).
     deskless: HashSet<String>,
+    /// 238 tests: delivered sibling / stream-end notes observed alongside `DeliverNote`.
+    #[cfg(test)]
+    test_notes: Vec<(runtime::SessionId, String)>,
+    /// 238 tests: desk ledger appends observed alongside `AppendDeskLedger`.
+    #[cfg(test)]
+    test_ledger_appends: Vec<agent::AppendDeskLedger>,
 }
 
 /// The `agent` config section keys the roster reads (the roster reads
@@ -530,9 +544,15 @@ impl Roster {
             log_index,
             probe: Arc::new(tasks::AgentProbe),
             unreleased: Vec::new(),
+            unreleased_streams: Vec::new(),
+            pending_serving_rehydrate: Vec::new(),
             waiting: HashMap::new(),
             held: HashMap::new(),
             deskless: HashSet::new(),
+            #[cfg(test)]
+            test_notes: Vec::new(),
+            #[cfg(test)]
+            test_ledger_appends: Vec::new(),
         };
         // ponytail: the previous run's open episodes are closed without a
         // journal turn (their sessions may be gone); their journals are the
@@ -790,6 +810,8 @@ impl Roster {
                             session: desk,
                             serving: None,
                             finished: None,
+                            streams: HashMap::new(),
+                            finished_streams: HashMap::new(),
                         },
                     );
                     if !f.paused {
@@ -840,6 +862,8 @@ impl Roster {
             session,
             serving: None,
             finished: None,
+            streams: HashMap::new(),
+            finished_streams: HashMap::new(),
         });
         tracing::info!(agent = %name, desk = %session, "179: paused: desk closed, its session tree suspending");
         if let Err(e) = agents
@@ -876,8 +900,13 @@ impl Roster {
             }
         };
         let desk_turn = report.resumed.iter().any(|(s, _)| *s == p.session);
-        let keep = !report.resumed.is_empty() || p.finished.is_some();
-        tracing::info!(agent = %name, desk = %p.session, turns = report.resumed.len(), replayed = report.replayed, desk_turn, "179: un-paused: tree resumed, desk reopening");
+        let resumed_ids: HashSet<runtime::SessionId> =
+            report.resumed.iter().map(|(s, _)| *s).collect();
+        let keep = !report.resumed.is_empty()
+            || p.finished.is_some()
+            || !p.streams.is_empty()
+            || !p.finished_streams.is_empty();
+        tracing::info!(agent = %name, desk = %p.session, turns = report.resumed.len(), replayed = report.replayed, desk_turn, streams = p.streams.len(), "179: un-paused: tree resumed, desk reopening");
         if self.wanted().iter().any(|w| w.name == f.name) {
             self.open_desk_with(f, !keep).await;
         }
@@ -886,10 +915,68 @@ impl Roster {
             (true, Some(s)) => Some(s),
             (true, None) => Self::claimed_serving(p.session).await,
         };
+        let mut restored_streams = p.streams;
+        let mut max_n = 0u32;
+        for (sid, st) in &mut restored_streams {
+            st.working = resumed_ids.contains(sid);
+            if let Some(n) = Self::parse_stream_num(&st.label) {
+                max_n = max_n.max(n);
+            }
+            self.shared
+                .register_stream(*sid, p.session, &st.label, name);
+        }
+        // 238: a boot hold (`HeldDesks`) starts with `p.streams` empty; rehydrate any
+        // unarchived stream that `ResumeTree` resumed and close/archive any orphan stream.
+        if let Ok(store) = agents.ask(agent::DurableStore).await
+            && let Ok(live) = store.live_streams_of_desk(p.session).await
+        {
+            for (sid, label) in live {
+                if let Some(n) = Self::parse_stream_num(&label) {
+                    max_n = max_n.max(n);
+                }
+                if restored_streams.contains_key(&sid) || p.finished_streams.contains_key(&sid) {
+                    continue;
+                }
+                if resumed_ids.contains(&sid) {
+                    self.shared.register_stream(sid, p.session, &label, name);
+                    let start_cost_usd = Self::session_cost_usd(&agents, sid).await;
+                    let serving = Self::rehydrate_serving(name, sid, Some(&store))
+                        .await
+                        .unwrap_or_else(|| Self::synthetic_serving(name, sid, None));
+                    tracing::info!(
+                        agent = %name,
+                        desk = %p.session,
+                        stream = %sid,
+                        label = %label,
+                        "238: boot resume_tree rehydrated live stream"
+                    );
+                    restored_streams.insert(
+                        sid,
+                        desk::StreamServing {
+                            label,
+                            serving,
+                            working: true,
+                            turns: 0,
+                            start_cost_usd,
+                            pending_notes: Vec::new(),
+                            waiting_next_ms: None,
+                            last_outcome: None,
+                        },
+                    );
+                } else {
+                    self.close_orphan_stream(&agents, name, p.session, sid, &label)
+                        .await;
+                }
+            }
+        }
         if let Some(d) = self.desks.get_mut(name) {
-            d.primed |= serving.is_some() || desk_turn;
+            d.primed |= serving.is_some() || desk_turn || !restored_streams.is_empty();
             d.serving = serving;
             d.working |= desk_turn;
+            d.streams = restored_streams;
+            if max_n >= d.next_stream_n {
+                d.next_stream_n = max_n + 1;
+            }
         }
         if desk_turn {
             self.shared.set_resuming(name, true);
@@ -898,6 +985,9 @@ impl Roster {
         }
         if let Some(stop) = p.finished {
             self.judge_turn(name, &stop).await;
+        }
+        for (sid, stop) in p.finished_streams {
+            self.judge_stream_turn(name, sid, &stop).await;
         }
     }
 
@@ -957,6 +1047,129 @@ impl Roster {
             logged_live_child: false,
             turn_seen: false,
         })
+    }
+
+    /// 238: whether durability auto-resume is enabled in config (`durability.resume == auto`).
+    fn auto_resume(&self) -> bool {
+        self.rt
+            .section::<agent::durability::DurabilityConfig>("durability")
+            .unwrap_or_default()
+            .resume
+            == agent::durability::ResumeMode::Auto
+    }
+
+    fn parse_stream_num(label: &str) -> Option<u32> {
+        label.strip_prefix('s').and_then(|s| s.parse::<u32>().ok())
+    }
+
+    /// 238: synthetic `Serving` for a boot-rehydrated stream/desk whose wake row
+    /// is not yet loaded (or was already completed before the kill). Empty `wake.id`
+    /// signals `TasksUp` to backfill and prevents calling `FinishWake`/`ReleaseWake`
+    /// on a non-existent row.
+    fn synthetic_serving(
+        agent: &str,
+        session: runtime::SessionId,
+        task: Option<&tasks::Task>,
+    ) -> desk::Serving {
+        let tid = task.map(|t| t.id.clone());
+        desk::Serving {
+            wake: tasks::Wake {
+                id: String::new(),
+                agent: agent.to_owned(),
+                task: tid.clone(),
+                reason: tasks::WakeReason::Resume,
+                key: match &tid {
+                    Some(id) => format!("{agent}:{id}:resume"),
+                    None => format!("{agent}:{session}:resume"),
+                },
+                count: 1,
+                claimed_by: Some(session.to_string()),
+                created_ms: 0,
+            },
+            state: task.map(|t| t.state),
+            owner: task.map(|t| t.owner.clone()),
+            events: 0,
+            nudged: false,
+            rounds: 0,
+            children: HashSet::new(),
+            logged_live_child: false,
+            turn_seen: true,
+        }
+    }
+
+    /// 238: find a `Doing` task checked out by `session` and build a synthetic `Serving` for it.
+    async fn checkout_serving(agent: &str, session: runtime::SessionId) -> Option<desk::Serving> {
+        let t = tasks::actor()?;
+        let sid = session.to_string();
+        let list = t
+            .ask(tasks::ListTasks(tasks::TaskFilter {
+                owner: Some(format!("agent:{agent}")),
+                state: Some(vec![tasks::TaskState::Doing]),
+                ..Default::default()
+            }))
+            .await
+            .ok()?;
+        let task = list
+            .into_iter()
+            .find(|task| task.checkout.as_ref().is_some_and(|c| c.session == sid))?;
+        Some(Self::synthetic_serving(agent, session, Some(&task)))
+    }
+
+    /// 238: recover `Serving` for a boot-rehydrated session (`s0` or `sN`) from:
+    /// 1) its claimed wake row in `tasks`,
+    /// 2) any `Doing` task checked out by `session`, or
+    /// 3) the task id named in its last exchange (for streams whose task already moved to review).
+    async fn rehydrate_serving(
+        agent: &str,
+        session: runtime::SessionId,
+        store: Option<&agent::store::Store>,
+    ) -> Option<desk::Serving> {
+        if let Some(mut s) = Self::claimed_serving(session).await {
+            s.turn_seen = true;
+            return Some(s);
+        }
+        if let Some(s) = Self::checkout_serving(agent, session).await {
+            return Some(s);
+        }
+        if let (Some(st), Some(t)) = (store, tasks::actor())
+            && let Ok((Some(req), _)) = st.last_exchange(session).await
+            && let Some(id) = task_id_in(&req)
+            && let Ok(task) = t.ask(tasks::GetTask(tasks::TaskId(id.to_owned()))).await
+        {
+            return Some(Self::synthetic_serving(agent, session, Some(&task)));
+        }
+        None
+    }
+
+    /// 238: archive an orphaned stream found unarchived on boot without a resuming turn,
+    /// and release its wake claims + fence any `Doing` task checkout it still held.
+    async fn close_orphan_stream(
+        &mut self,
+        agents: &ActorRef<agent::Agents>,
+        agent: &str,
+        desk: runtime::SessionId,
+        sid: runtime::SessionId,
+        label: &str,
+    ) {
+        tracing::info!(
+            agent = %agent,
+            %desk,
+            stream = %sid,
+            label = %label,
+            "238: boot closing orphan stream (archiving and releasing claims/checkouts)"
+        );
+        let _ = agents
+            .ask(agent::ArchiveSession {
+                session: sid,
+                archived: true,
+            })
+            .await;
+        match tasks::actor() {
+            Some(t) => {
+                let _ = t.tell(tasks::ReleaseStream(sid.to_string())).await;
+            }
+            None => self.unreleased_streams.push(sid),
+        }
     }
 
     /// One pinned session titled `<name> · desk`, marked as the agent's desk on
@@ -1097,6 +1310,11 @@ impl Roster {
             tracing::warn!(agent = %name, "desk model not recorded: {e}");
         }
         let mut model = configured.clone();
+        let mut desk_working = false;
+        let mut desk_primed = false;
+        let mut desk_serving: Option<desk::Serving> = None;
+        let mut restored_streams: HashMap<runtime::SessionId, desk::StreamServing> = HashMap::new();
+        let mut max_stream_n = 0u32;
         if existing.is_some() {
             // A desk put away by an earlier build was archived; it is the desk again.
             let _ = agents
@@ -1105,16 +1323,94 @@ impl Roster {
                     archived: false,
                 })
                 .await;
-            // Whatever turn claimed wakes on it died with the last process.
-            // 178: at boot the roster opens desks before the tasks plugin
-            // starts; the release then waits for `TasksUp` — without it the
-            // dead turn's claim held the agent's queue for good.
-            match tasks::actor() {
-                _ if !release => {}
-                Some(t) => {
-                    let _ = t.tell(tasks::ReleaseClaims(session.to_string())).await;
+            let store = if release {
+                agents.ask(agent::DurableStore).await.ok()
+            } else {
+                None
+            };
+            let auto_resume = self.auto_resume();
+            let desk_open_turn = if release && auto_resume {
+                match store.as_ref() {
+                    Some(st) => st.open_turn(session).await.ok().flatten().is_some(),
+                    None => false,
                 }
-                None => self.unreleased.push(session),
+            } else {
+                false
+            };
+            if desk_open_turn {
+                tracing::info!(
+                    agent = %name,
+                    %session,
+                    "238: boot desk has open turn; keeping wake claims and rehydrating serving"
+                );
+                desk_working = true;
+                desk_primed = true;
+                if tasks::actor().is_some() {
+                    desk_serving = Self::rehydrate_serving(name, session, store.as_ref()).await;
+                } else {
+                    self.pending_serving_rehydrate.push(name.to_owned());
+                }
+            } else {
+                // Whatever turn claimed wakes on it died with the last process.
+                // 178: at boot the roster opens desks before the tasks plugin
+                // starts; the release then waits for `TasksUp` — without it the
+                // dead turn's claim held the agent's queue for good.
+                match tasks::actor() {
+                    _ if !release => {}
+                    Some(t) => {
+                        let _ = t.tell(tasks::ReleaseClaims(session.to_string())).await;
+                    }
+                    None => self.unreleased.push(session),
+                }
+            }
+            // 238: on normal boot/reopen, rehydrate any unarchived parallel streams of
+            // this desk that have an auto-resuming open turn, and archive+release any
+            // orphaned streams so they neither leak the stream cap nor hold checkouts.
+            if release
+                && let Some(st) = store.as_ref()
+                && let Ok(live) = st.live_streams_of_desk(session).await
+            {
+                for (sid, label) in live {
+                    if let Some(n) = Self::parse_stream_num(&label) {
+                        max_stream_n = max_stream_n.max(n);
+                    }
+                    let has_open_turn = st.open_turn(sid).await.ok().flatten().is_some();
+                    if auto_resume && has_open_turn {
+                        let start_cost_usd = Self::session_cost_usd(&agents, sid).await;
+                        let serving = if tasks::actor().is_some() {
+                            Self::rehydrate_serving(name, sid, Some(st))
+                                .await
+                                .unwrap_or_else(|| Self::synthetic_serving(name, sid, None))
+                        } else {
+                            Self::synthetic_serving(name, sid, None)
+                        };
+                        tracing::info!(
+                            agent = %name,
+                            desk = %session,
+                            stream = %sid,
+                            label = %label,
+                            task = ?serving.wake.task,
+                            "238: boot rehydrated live stream with open turn"
+                        );
+                        desk_primed = true;
+                        restored_streams.insert(
+                            sid,
+                            desk::StreamServing {
+                                label,
+                                serving,
+                                working: true,
+                                turns: 0,
+                                start_cost_usd,
+                                pending_notes: Vec::new(),
+                                waiting_next_ms: None,
+                                last_outcome: None,
+                            },
+                        );
+                    } else {
+                        self.close_orphan_stream(&agents, name, session, sid, &label)
+                            .await;
+                    }
+                }
             }
             // 148 E3/F4: a reopened desk runs on its effective model — the
             // configured one, else the live default; `switch_session` leaves
@@ -1207,18 +1503,27 @@ impl Roster {
             tracing::warn!(agent = %name, model = ?f.memory_model, effort = ?f.memory_effort, "desk memory_model not applied: {e}");
         }
         self.shared.set_desk(name, session);
+        self.shared.set_desk_memory(name, memory);
+        for (&sid, st) in &restored_streams {
+            self.shared.register_stream(sid, session, &st.label, name);
+        }
         self.desks.insert(
             name.to_owned(),
             desk::Desk {
                 session,
                 episode,
                 last_active_ms: now,
-                working: false,
-                primed: false,
+                working: desk_working,
+                primed: desk_primed,
                 model,
-                serving: None,
+                serving: desk_serving,
                 memory,
                 pending_memory: (memory != wanted).then_some(wanted),
+                streams: restored_streams,
+                next_stream_n: max_stream_n + 1,
+                pending_notes: Vec::new(),
+                file_touches: HashMap::new(),
+                active_calls: HashMap::new(),
             },
         );
         tracing::info!(agent = %name, %session, %memory, "desk opened");
@@ -1421,7 +1726,7 @@ impl Roster {
         let Some((session, mode)) = self
             .desks
             .get(name)
-            .filter(|d| !d.working)
+            .filter(|d| !d.working && d.streams.is_empty())
             .and_then(|d| d.pending_memory.map(|m| (d.session, m)))
         else {
             return;
@@ -1444,6 +1749,7 @@ impl Roster {
                     d.memory = m.mode;
                     d.pending_memory = None;
                 }
+                self.shared.set_desk_memory(name, m.mode);
                 let est = agent::endless_ext::backfill_estimate(&m);
                 tracing::info!(agent = %name, %session, %mode, units = est.units, eta_secs = est.eta_secs, model = %est.model, usd = est.usd, "desk memory switched");
             }
@@ -1499,17 +1805,25 @@ impl Roster {
             return;
         };
         if reason == PAUSED {
+            for sid in d.streams.keys() {
+                self.shared.unregister_stream(*sid);
+            }
             self.held.insert(
                 name.to_owned(),
                 PausedDesk {
                     session: d.session,
                     serving: d.serving,
                     finished: None,
+                    streams: d.streams,
+                    finished_streams: HashMap::new(),
                 },
             );
             self.put_away(name, d.session, &d.episode, reason, None)
                 .await;
             return;
+        }
+        for sid in d.streams.keys() {
+            self.shared.unregister_stream(*sid);
         }
         // 67 §7.3 last rule (70 DESK-PROTOCOL 3): a task the episode leaves in
         // `doing` with no continuation is blocked and the manager woken.
@@ -1682,6 +1996,40 @@ impl Roster {
             .map(|(n, _)| n.clone())
     }
 
+    /// 238: agent name whose live desk owns parallel stream `session`.
+    fn stream_owner(&self, session: runtime::SessionId) -> Option<String> {
+        self.desks
+            .iter()
+            .find(|(_, d)| d.streams.contains_key(&session))
+            .map(|(n, _)| n.clone())
+    }
+
+    /// 238: agent name if `session` is either stream 0 or a live parallel stream.
+    fn desk_for_live_stream(&self, session: runtime::SessionId) -> Option<String> {
+        self.desks
+            .iter()
+            .find(|(_, d)| d.session == session || d.streams.contains_key(&session))
+            .map(|(n, _)| n.clone())
+    }
+
+    /// 238 D11: direct session USD spend for computing stream-end cost deltas.
+    async fn session_cost_usd(
+        agents: &ActorRef<agent::Agents>,
+        session: runtime::SessionId,
+    ) -> f64 {
+        let Ok(Some(cost)) = agents.ask(agent::SessionCostQuery(session)).await else {
+            return 0.0;
+        };
+        let usd = |v: &[agent::cost::Money]| -> u64 {
+            v.iter()
+                .filter(|m| m.currency.eq_ignore_ascii_case("USD"))
+                .map(|m| m.nanos)
+                .sum()
+        };
+        (usd(&cost.direct.returned) + usd(&cost.direct.estimated_for_unavailable)) as f64
+            / agent::cost::NANOS_PER_UNIT as f64
+    }
+
     /// A turn started (`model` from `TurnStarted`) or resumed on a session.
     fn desk_turn_began(&mut self, session: runtime::SessionId, model: Option<String>) {
         if let Some(name) = self.desk_name(session)
@@ -1695,6 +2043,14 @@ impl Roster {
             if let Some(s) = d.serving.as_mut() {
                 s.turn_seen = true;
             }
+        } else if let Some(name) = self.stream_owner(session)
+            && let Some(d) = self.desks.get_mut(&name)
+            && let Some(st) = d.streams.get_mut(&session)
+        {
+            st.working = true;
+            st.serving.turn_seen = true;
+            st.waiting_next_ms = None;
+            d.last_active_ms = now_ms();
         }
     }
 
@@ -1745,7 +2101,9 @@ impl Roster {
         let Some(s) = self.desks.get_mut(name).and_then(|d| d.serving.take()) else {
             return;
         };
-        if let Some(t) = tasks::actor() {
+        if !s.wake.id.is_empty()
+            && let Some(t) = tasks::actor()
+        {
             let _ = t.tell(tasks::FinishWake(s.wake)).await;
         }
     }
@@ -1950,6 +2308,528 @@ impl Roster {
         }
     }
 
+    /// 238 D5: flush buffered sibling-note clauses from `src` (either `s0` or a
+    /// live `sN`) to every other live stream of `name`, emitting at most one
+    /// passive `<sibling …>` note per target stream.
+    async fn flush_sibling_notes(&mut self, name: &str, src: runtime::SessionId) {
+        let (src_label, notes_to_send) = {
+            let Some(d) = self.desks.get_mut(name) else {
+                return;
+            };
+            d.active_calls.retain(|_, (s, _, _)| *s != src);
+            let clauses = if d.session == src {
+                std::mem::take(&mut d.pending_notes)
+            } else if let Some(st) = d.streams.get_mut(&src) {
+                std::mem::take(&mut st.pending_notes)
+            } else {
+                return;
+            };
+            if clauses.is_empty() || d.streams.is_empty() {
+                return;
+            }
+            let src_label = if d.session == src {
+                "s0".to_owned()
+            } else {
+                d.streams
+                    .get(&src)
+                    .map(|st| st.label.clone())
+                    .unwrap_or_else(|| "s?".to_owned())
+            };
+            let mut targets: Vec<runtime::SessionId> = Vec::with_capacity(d.streams.len());
+            if d.session != src {
+                targets.push(d.session);
+            }
+            for &sid in d.streams.keys() {
+                if sid != src {
+                    targets.push(sid);
+                }
+            }
+            let mut out = Vec::new();
+            for target in targets {
+                let mut seen: HashSet<String> = HashSet::new();
+                let mut parts: Vec<String> = Vec::new();
+                for clause in &clauses {
+                    if parts.len() >= 4 {
+                        break;
+                    }
+                    let raw = match clause {
+                        desk::NoteClause::Broadcast(s) => s.clone(),
+                        desk::NoteClause::FileTouch(path) => {
+                            if d.file_touches
+                                .get(path)
+                                .is_some_and(|set| set.contains(&target))
+                            {
+                                format!("touched {}", path.display())
+                            } else {
+                                continue;
+                            }
+                        }
+                    };
+                    let sanitized = sanitize_note_clause(&raw);
+                    if !sanitized.is_empty() && seen.insert(sanitized.clone()) {
+                        parts.push(sanitized);
+                    }
+                }
+                if !parts.is_empty() {
+                    let body = cap_chars(&parts.join("; "), 240);
+                    out.push((target, format!("<sibling {src_label}> {body}")));
+                }
+            }
+            (src_label, out)
+        };
+        if notes_to_send.is_empty() {
+            return;
+        }
+        let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) else {
+            #[cfg(test)]
+            self.test_notes.extend(notes_to_send);
+            return;
+        };
+        for (target, text) in notes_to_send {
+            #[cfg(test)]
+            self.test_notes.push((target, text.clone()));
+            if let Err(e) = agents
+                .tell(agent::DeliverNote {
+                    session: target,
+                    text,
+                })
+                .await
+            {
+                tracing::debug!(agent = %name, from = %src_label, %target, "238: sibling note dropped: {e}");
+            }
+        }
+    }
+
+    /// 238 D11: judge a completed turn of parallel stream `session`, reusing
+    /// [`desk::nudges::verdict`]. Streams never trigger `close_desk` or
+    /// `write_journal` (D10).
+    async fn judge_stream_turn(
+        &mut self,
+        name: &str,
+        session: runtime::SessionId,
+        stop_reason: &str,
+    ) {
+        use desk::nudges::Verdict;
+        let Some(s) = self
+            .desks
+            .get(name)
+            .and_then(|d| d.streams.get(&session))
+            .map(|st| st.serving.clone())
+        else {
+            return;
+        };
+        let mut judged = None;
+        let mut kids = Vec::new();
+        if desk::nudges::yielded(stop_reason)
+            && let Some(id) = s.wake.task.clone()
+            && desk::nudges::for_reason(s.wake.reason).is_some()
+        {
+            if let Some(tasks) = tasks::actor() {
+                if let (Ok(task), Ok(events)) = (
+                    tasks.ask(tasks::GetTask(id.clone())).await,
+                    tasks.ask(tasks::TaskEvents(id)).await,
+                ) {
+                    let me = format!("agent:{name}");
+                    let mine: Vec<tasks::TaskEvent> = events
+                        .into_iter()
+                        .skip(s.events)
+                        .filter(|e| e.actor == me)
+                        .collect();
+                    kids = Self::children_of(session).await;
+                    judged = Some((task, mine));
+                } else {
+                    return;
+                }
+            }
+        } else if desk::nudges::yielded(stop_reason) {
+            kids = Self::children_of(session).await;
+        }
+        if let Some((task, _)) = &judged
+            && !self.works_here(task)
+        {
+            tracing::info!(agent = %name, %session, task = %task.id, "238: stream turn not judged: task moved");
+            if let Some(t) = tasks::actor() {
+                let _ = t.tell(tasks::FinishWake(s.wake)).await;
+            }
+            let summary = self
+                .stream_close_summary(name, session, Some(task), None, None, Some("moved"))
+                .await;
+            self.close_stream(name, session, &summary).await;
+            return;
+        }
+        let live_child = desk::nudges::live_child(&s, &kids);
+        let verdict = desk::nudges::verdict(
+            stop_reason,
+            &s,
+            judged.as_ref().map(|(t, m)| (t, m.as_slice())),
+            live_child,
+        );
+        match verdict {
+            Verdict::Defer => {
+                if !s.logged_live_child {
+                    tracing::info!(
+                        agent = %name,
+                        %session,
+                        task = ?s.wake.task,
+                        children = kids.len(),
+                        "238: stream turn deferred: a child of the stream is still running"
+                    );
+                    if let Some(st) = self
+                        .desks
+                        .get_mut(name)
+                        .and_then(|d| d.streams.get_mut(&session))
+                    {
+                        st.serving.logged_live_child = true;
+                    }
+                }
+            }
+            Verdict::Nudge => {
+                let (
+                    Some((task, _)),
+                    Some(desk::nudges::Nudge::TurnEnd {
+                        name: rule, text, ..
+                    }),
+                ) = (&judged, desk::nudges::for_reason(s.wake.reason))
+                else {
+                    return;
+                };
+                let mut nudge = text(task);
+                if s.rounds >= self.cfg.max_rounds {
+                    nudge.push_str(&format!(
+                        " You have used {} of {} follow-up rounds on this task this episode: no more children — write the deliverable and dispose.",
+                        s.rounds, self.cfg.max_rounds
+                    ));
+                }
+                self.thread_note(
+                    task,
+                    &format!(
+                        "nudged: {rule} — task {} still {} after the stream turn woken `{}`",
+                        task.id,
+                        task.state.as_str(),
+                        s.wake.reason.as_str()
+                    ),
+                )
+                .await;
+                if let Some(a) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+                    .ok()
+                    .flatten()
+                    && a.ask(agent::SendInput {
+                        session: Some(session),
+                        text: desk::notice("nudge", &nudge),
+                        files: vec![],
+                        delivery: agent::Delivery::default(),
+                        id: None,
+                        channel: None,
+                    })
+                    .await
+                    .is_ok()
+                    && let Some(st) = self
+                        .desks
+                        .get_mut(name)
+                        .and_then(|d| d.streams.get_mut(&session))
+                {
+                    st.serving.nudged = true;
+                    st.working = true;
+                }
+            }
+            Verdict::Release { min_backoff_ms } => {
+                let wake_task = s.wake.task.clone();
+                if !s.wake.id.is_empty()
+                    && let Some(t) = tasks::actor()
+                {
+                    let _ = t
+                        .tell(tasks::ReleaseWake {
+                            wake: s.wake,
+                            min_backoff_ms,
+                        })
+                        .await;
+                }
+                let state = format!("released ({stop_reason})");
+                let summary = self
+                    .stream_close_summary(
+                        name,
+                        session,
+                        judged.as_ref().map(|(t, _)| t),
+                        judged.as_ref().map(|(_, m)| m.as_slice()),
+                        wake_task.as_ref(),
+                        Some(&state),
+                    )
+                    .await;
+                self.close_stream(name, session, &summary).await;
+            }
+            Verdict::Block => {
+                let wake_task = s.wake.task.clone();
+                let summary = if let Some((task, mine)) = &judged {
+                    if let Some(tasks) = tasks::actor() {
+                        let why = format!(
+                            "nudged once and still {} after the stream turn woken `{}`: blocked, manager woken",
+                            task.state.as_str(),
+                            s.wake.reason.as_str()
+                        );
+                        if let Err(e) = tasks
+                            .ask(tasks::NoContinuation {
+                                id: task.id.clone(),
+                                agent: name.to_owned(),
+                                why,
+                            })
+                            .await
+                        {
+                            tracing::warn!(agent = %name, task = %task.id, "238: no-continuation not applied: {e}");
+                        }
+                        if !s.wake.id.is_empty() {
+                            let _ = tasks.tell(tasks::FinishWake(s.wake)).await;
+                        }
+                    }
+                    self.stream_close_summary(
+                        name,
+                        session,
+                        Some(task),
+                        Some(mine.as_slice()),
+                        wake_task.as_ref(),
+                        Some("blocked"),
+                    )
+                    .await
+                } else {
+                    if !s.wake.id.is_empty()
+                        && let Some(t) = tasks::actor()
+                    {
+                        let _ = t.tell(tasks::FinishWake(s.wake)).await;
+                    }
+                    self.stream_close_summary(
+                        name,
+                        session,
+                        None,
+                        None,
+                        wake_task.as_ref(),
+                        Some("blocked"),
+                    )
+                    .await
+                };
+                self.close_stream(name, session, &summary).await;
+            }
+            Verdict::Handled => {
+                // 238 §3.5: a stream only ends when `Handled` with NO live children
+                // and no held wakes. For `Doing`, `nudges::verdict` treats a live
+                // child as a continuation (`Handled`), so defer closing here until
+                // the child finishes and reports back to the stream.
+                if live_child {
+                    if !s.logged_live_child {
+                        tracing::info!(
+                            agent = %name,
+                            %session,
+                            task = ?s.wake.task,
+                            children = kids.len(),
+                            "238: stream stays open: a child of the stream is still running"
+                        );
+                        if let Some(st) = self
+                            .desks
+                            .get_mut(name)
+                            .and_then(|d| d.streams.get_mut(&session))
+                        {
+                            st.serving.logged_live_child = true;
+                        }
+                    }
+                    return;
+                }
+                let held = if let Some(t) = tasks::actor() {
+                    if !s.wake.id.is_empty() {
+                        let _ = t.tell(tasks::FinishWake(s.wake.clone())).await;
+                    }
+                    t.ask(tasks::HasHeldWakes {
+                        agent: name.to_owned(),
+                        session: session.to_string(),
+                    })
+                    .await
+                    .unwrap_or(false)
+                } else {
+                    false
+                };
+                if held {
+                    if let Some(st) = self
+                        .desks
+                        .get_mut(name)
+                        .and_then(|d| d.streams.get_mut(&session))
+                    {
+                        st.waiting_next_ms = Some(now_ms());
+                    }
+                    return;
+                }
+                let summary = self
+                    .stream_close_summary(
+                        name,
+                        session,
+                        judged.as_ref().map(|(t, _)| t),
+                        judged.as_ref().map(|(_, m)| m.as_slice()),
+                        s.wake.task.as_ref(),
+                        None,
+                    )
+                    .await;
+                self.close_stream(name, session, &summary).await;
+            }
+        }
+    }
+
+    /// 238 Round-3 fix B: build `<task title> → <final state>` with an optional
+    /// one-line outcome (from `task_move` `summary`/`note`, the task's review
+    /// packet summary, or the latest comment event written during this stream).
+    async fn stream_close_summary(
+        &self,
+        name: &str,
+        session: runtime::SessionId,
+        task: Option<&tasks::Task>,
+        mine: Option<&[tasks::TaskEvent]>,
+        wake_task: Option<&tasks::TaskId>,
+        override_state: Option<&str>,
+    ) -> String {
+        let fetched = match (task, wake_task, tasks::actor()) {
+            (None, Some(tid), Some(t)) => t.ask(tasks::GetTask(tid.clone())).await.ok(),
+            _ => None,
+        };
+        let resolved_task = task.or(fetched.as_ref());
+        let Some(task) = resolved_task else {
+            return match wake_task {
+                Some(tid) => format_stream_close_summary(
+                    tid.0.as_str(),
+                    override_state.unwrap_or("done"),
+                    None,
+                ),
+                None => override_state.unwrap_or("done").to_owned(),
+            };
+        };
+
+        let mut outcome = self
+            .desks
+            .get(name)
+            .and_then(|d| d.streams.get(&session))
+            .and_then(|st| st.last_outcome.clone());
+
+        if outcome.is_none()
+            && let Some(t) = tasks::actor()
+            && let Ok(Some(pkt)) = t
+                .ask(tasks::GetPacket(format!("review:{}", task.id)))
+                .await
+        {
+            let trimmed = pkt.summary.trim();
+            if !trimmed.is_empty() {
+                outcome = Some(trimmed.to_owned());
+            }
+        }
+
+        if outcome.is_none() {
+            let sid_str = session.to_string();
+            let actor = format!("agent:{name}");
+            let pick_comment = |evts: &[tasks::TaskEvent]| -> Option<String> {
+                evts.iter()
+                    .rev()
+                    .find(|e| {
+                        e.field == "comment"
+                            && (e.session.as_deref() == Some(sid_str.as_str())
+                                || e.actor == actor)
+                            && e.after.as_deref().is_some_and(|a| !a.trim().is_empty())
+                    })
+                    .and_then(|e| e.after.clone())
+            };
+            if let Some(evts) = mine {
+                outcome = pick_comment(evts);
+            } else if let Some(t) = tasks::actor()
+                && let Ok(evts) = t.ask(tasks::TaskEvents(task.id.clone())).await
+            {
+                outcome = pick_comment(&evts);
+            }
+        }
+
+        let label = if task.title.trim().is_empty() {
+            task.id.0.as_str()
+        } else {
+            task.title.trim()
+        };
+        let state = override_state.unwrap_or_else(|| task.state.as_str());
+        format_stream_close_summary(label, state, outcome.as_deref())
+    }
+
+    /// 238 D10 / D11: end a parallel stream — remove it from `Desk.streams`,
+    /// unregister it from live stream metadata (keeping agent attribution),
+    /// archive its session, append one closed summary to the desk-level ledger
+    /// (never writing `journal/<name>.md`), and deliver `<stream sN done>` to `s0`.
+    async fn close_stream(&mut self, name: &str, session: runtime::SessionId, summary: &str) {
+        let (desk_session, stream) = {
+            let Some(d) = self.desks.get_mut(name) else {
+                return;
+            };
+            if d.session == session {
+                // Stream 0 never closes through `close_stream`.
+                return;
+            }
+            let Some(stream) = d.streams.remove(&session) else {
+                return;
+            };
+            d.file_touches.retain(|_, set| {
+                set.remove(&session);
+                !set.is_empty()
+            });
+            d.active_calls.retain(|_, (s, _, _)| *s != session);
+            if d.streams.is_empty() {
+                d.pending_notes.clear();
+                d.file_touches.clear();
+                d.active_calls.clear();
+            }
+            (d.session, stream)
+        };
+        // Keep `self.shared.associate(session, name)` so cost and reads remain attributed.
+        self.shared.unregister_stream(session);
+        // 238: ensure no closed/archived stream ever leaves a wake claimed or a
+        // `Doing` task stuck holding its checkout (no-op when task already moved out of Doing).
+        match tasks::actor() {
+            Some(t) => {
+                let _ = t.tell(tasks::ReleaseStream(session.to_string())).await;
+            }
+            None => self.unreleased_streams.push(session),
+        }
+        let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) else {
+            return;
+        };
+        let cost_usd = (Self::session_cost_usd(&agents, session).await - stream.start_cost_usd)
+            .max(0.0);
+        let _ = agents
+            .ask(agent::ArchiveSession {
+                session,
+                archived: true,
+            })
+            .await;
+        let summary_clean = sanitize_note_clause(summary);
+        let ledger_text = format!(
+            "[{}] {summary_clean}, {} turns, ${cost_usd:.2}",
+            stream.label, stream.turns
+        );
+        let ledger_msg = agent::AppendDeskLedger {
+            desk: desk_session,
+            section: agent::endless::ledger::Section::Goals,
+            text: ledger_text,
+            stream: Some(stream.label.clone()),
+            closed: true,
+        };
+        #[cfg(test)]
+        self.test_ledger_appends.push(ledger_msg.clone());
+        if let Err(e) = agents.ask(ledger_msg).await {
+            tracing::debug!(agent = %name, stream = %stream.label, "238: desk ledger summary not appended: {e}");
+        }
+        let done_note = format!(
+            "<stream {} done> {summary_clean}, {} turns, ${cost_usd:.2}",
+            stream.label, stream.turns
+        );
+        #[cfg(test)]
+        self.test_notes.push((desk_session, done_note.clone()));
+        if let Err(e) = agents
+            .tell(agent::DeliverNote {
+                session: desk_session,
+                text: done_note,
+            })
+            .await
+        {
+            tracing::debug!(agent = %name, stream = %stream.label, "238: stream done note dropped: {e}");
+        }
+    }
+
     /// A memory-mode transition cannot keep a model frame or journal from the other partition.
     async fn retire_memory_context(&mut self, name: &str) -> Result<(), String> {
         let agents = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
@@ -2130,11 +3010,12 @@ impl Roster {
     }
 
     /// A wake is being handled on the desk (178 W4: a turn runs on it, or it
-    /// still serves a wake — e.g. one waiting on a child's result).
+    /// still serves a wake — e.g. one waiting on a child's result — or 238: a
+    /// parallel stream is active).
     fn working(&self, desk: runtime::SessionId) -> bool {
-        self.desks
-            .values()
-            .any(|d| d.session == desk && (d.working || d.serving.is_some()))
+        self.desks.values().any(|d| {
+            d.session == desk && (d.working || d.serving.is_some() || !d.streams.is_empty())
+        })
     }
 
     /// 182 D4: the lease no longer moves desks — every engine keeps its own
@@ -2404,18 +3285,37 @@ impl Message<Tick> for Roster {
         // `SERVING_GRACE_MS` is judged as for a yielded turn end. Liveness,
         // never age: a running child keeps it deferring; unknown → skipped.
         let mut stale = Vec::new();
+        let mut stale_streams = Vec::new();
+        let mut expired_waiting_streams = Vec::new();
         for (name, d) in &self.desks {
             // 178 F3: only once the desk was seen to run a turn for the wake —
             // a resumed turn waiting for its resume slot publishes nothing yet.
-            if !d.serving.as_ref().is_some_and(|s| s.turn_seen) {
-                continue;
+            if d.serving.as_ref().is_some_and(|s| s.turn_seen)
+                && let Some(l) = self.probe.liveness(&d.session.to_string()).await
+            {
+                let last = l.last_active_ms.unwrap_or(0).max(d.last_active_ms);
+                if !l.active_now && now.saturating_sub(last) > SERVING_GRACE_MS {
+                    stale.push(name.clone());
+                }
             }
-            let Some(l) = self.probe.liveness(&d.session.to_string()).await else {
-                continue;
-            };
-            let last = l.last_active_ms.unwrap_or(0).max(d.last_active_ms);
-            if !l.active_now && now.saturating_sub(last) > SERVING_GRACE_MS {
-                stale.push(name.clone());
+            // 238 D11: same stale-serving backstop + waiting-next timeout for each live stream.
+            for (&sid, st) in &d.streams {
+                if let Some(since) = st.waiting_next_ms {
+                    if now.saturating_sub(since) > SERVING_GRACE_MS {
+                        expired_waiting_streams.push((name.clone(), sid));
+                    }
+                    continue;
+                }
+                if !st.serving.turn_seen {
+                    continue;
+                }
+                let Some(l) = self.probe.liveness(&sid.to_string()).await else {
+                    continue;
+                };
+                let last = l.last_active_ms.unwrap_or(0).max(d.last_active_ms);
+                if !l.active_now && now.saturating_sub(last) > SERVING_GRACE_MS {
+                    stale_streams.push((name.clone(), sid));
+                }
             }
         }
         for name in stale {
@@ -2424,6 +3324,25 @@ impl Message<Tick> for Roster {
             }
             tracing::info!(agent = %name, "178: desk serves a wake with nothing alive; judged as a turn end");
             self.judge_turn(&name, "end_turn").await;
+        }
+        for (name, sid) in expired_waiting_streams {
+            tracing::info!(agent = %name, stream = %sid, "238: stream waited for held wake past grace window; closing");
+            let wake_task = self
+                .desks
+                .get(&name)
+                .and_then(|d| d.streams.get(&sid))
+                .and_then(|st| st.serving.wake.task.clone());
+            let summary = self
+                .stream_close_summary(&name, sid, None, None, wake_task.as_ref(), None)
+                .await;
+            self.close_stream(&name, sid, &summary).await;
+        }
+        for (name, sid) in stale_streams {
+            if let Some(st) = self.desks.get_mut(&name).and_then(|d| d.streams.get_mut(&sid)) {
+                st.working = false;
+            }
+            tracing::info!(agent = %name, stream = %sid, "238: stream serves a wake with nothing alive; judged as a turn end");
+            self.judge_stream_turn(&name, sid, "end_turn").await;
         }
         // 178 F4: the `waiting_on` cache catches children no event names.
         let serving: Vec<String> = self
@@ -2466,7 +3385,7 @@ impl Message<Tick> for Roster {
         let pending: Vec<String> = self
             .desks
             .iter()
-            .filter(|(_, d)| d.pending_memory.is_some() && !d.working)
+            .filter(|(_, d)| d.pending_memory.is_some() && !d.working && d.streams.is_empty())
             .map(|(n, _)| n.clone())
             .collect();
         for name in pending {
@@ -2491,7 +3410,7 @@ impl Message<EpisodeClose> for Roster {
 }
 
 impl Message<DeliverWake> for Roster {
-    type Reply = Result<(), String>;
+    type Reply = Result<Option<String>, String>;
 
     async fn handle(&mut self, m: DeliverWake, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         // 182 D3 backstop: a task another engine works is never delivered here.
@@ -2568,8 +3487,34 @@ impl Message<DeliverWake> for Roster {
             return Err(format!("held: {why}"));
         }
         self.diagnosed.remove(&m.wake.key);
-        let Some(d) = self.desks.get_mut(&m.agent) else {
-            return Err(format!("no desk for {}", m.agent));
+        let (desk_session, desk_memory, desk_busy, streams_len, next_stream_n, holder_stream) = {
+            let Some(d) = self.desks.get(&m.agent) else {
+                return Err(format!("no desk for {}", m.agent));
+            };
+            // 238 S4: check if the task is already checked out by stream 0 or a live stream.
+            let checkout_session = m
+                .task
+                .as_ref()
+                .filter(|t| t.state == tasks::TaskState::Doing)
+                .and_then(|t| t.checkout.as_ref())
+                .and_then(|c| c.session.parse::<runtime::SessionId>().ok());
+            let holder = checkout_session.and_then(|s| {
+                if d.streams.contains_key(&s) {
+                    Some((s, true))
+                } else if s == d.session {
+                    Some((s, false))
+                } else {
+                    None
+                }
+            });
+            (
+                d.session,
+                d.memory,
+                d.serving.is_some() || d.working,
+                d.streams.len(),
+                d.next_stream_n,
+                holder,
+            )
         };
         let agents = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
             .ok()
@@ -2599,7 +3544,7 @@ impl Message<DeliverWake> for Roster {
             .as_ref()
             .and_then(|t| t.checkout.as_ref())
             .filter(|c| m.wake.reason == tasks::WakeReason::Resume && c.taken)
-            .and_then(|c| c.session.parse().ok());
+            .and_then(|c| c.session.parse::<runtime::SessionId>().ok());
         // 70 DESK-PROTOCOL 3: what this turn is for, judged at its end.
         let events = match (&m.task, tasks::actor()) {
             (Some(t), Some(tasks)) => tasks
@@ -2609,31 +3554,7 @@ impl Message<DeliverWake> for Roster {
                 .unwrap_or(0),
             _ => 0,
         };
-        agents
-            .ask(agent::SendInput {
-                session: Some(resumed.unwrap_or(d.session)),
-                text,
-                files: vec![],
-                delivery: agent::Delivery::default(),
-                id: None,
-                channel: None,
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-        d.primed = true;
-        d.last_active_ms = now_ms();
-        // 178 W5: a taken session's turn is not the desk's — no desk turn
-        // will end to judge it, so serving it here would hold the agent's
-        // queue for ever. The wake is done once the session has its input.
-        if resumed.is_some() {
-            tracing::info!(agent = %m.agent, wake = %m.wake.id, "resume wake handed to the taken session; not served on the desk");
-            if let Some(t) = tasks::actor() {
-                let _ = t.tell(tasks::FinishWake(m.wake)).await;
-            }
-            return Ok(());
-        }
-        // Every wake is tracked, task or not, so its row is finished when the turn ends.
-        d.serving = Some(desk::Serving {
+        let new_serving = desk::Serving {
             wake: m.wake.clone(),
             state: m.task.as_ref().map(|t| t.state),
             owner: m.task.as_ref().map(|t| t.owner.clone()),
@@ -2643,10 +3564,159 @@ impl Message<DeliverWake> for Roster {
             children: HashSet::new(),
             logged_live_child: false,
             turn_seen: false,
-        });
+        };
+        // 178 W5: a taken session's turn is not the desk's — no desk turn
+        // will end to judge it, so serving it here would hold the agent's
+        // queue for ever. The wake is done once the session has its input.
+        if let Some(taken) = resumed {
+            agents
+                .ask(agent::SendInput {
+                    session: Some(taken),
+                    text,
+                    files: vec![],
+                    delivery: agent::Delivery::default(),
+                    id: None,
+                    channel: None,
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+            if let Some(d) = self.desks.get_mut(&m.agent) {
+                d.primed = true;
+                d.last_active_ms = now_ms();
+            }
+            tracing::info!(agent = %m.agent, wake = %m.wake.id, "resume wake handed to the taken session; not served on the desk");
+            if let Some(t) = tasks::actor() {
+                let _ = t.tell(tasks::FinishWake(m.wake)).await;
+            }
+            return Ok(Some(taken.to_string()));
+        }
+
+        // 238 S4: route wake for a checked-out task directly to its holding stream (never forks).
+        if let Some((holder, is_stream)) = holder_stream {
+            agents
+                .ask(agent::SendInput {
+                    session: Some(holder),
+                    text,
+                    files: vec![],
+                    delivery: agent::Delivery::default(),
+                    id: None,
+                    channel: None,
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+            if let Some(d) = self.desks.get_mut(&m.agent) {
+                d.primed = true;
+                d.last_active_ms = now_ms();
+                if is_stream {
+                    if let Some(st) = d.streams.get_mut(&holder) {
+                        st.serving = new_serving;
+                        st.working = true;
+                        st.waiting_next_ms = None;
+                        st.last_outcome = None;
+                    }
+                } else {
+                    d.serving = Some(new_serving);
+                    self.waiting.remove(&m.agent);
+                }
+            }
+            return Ok(Some(holder.to_string()));
+        }
+
+        // 238 D8: stream 0 is busy → fork a new parallel stream if log mode + streams cap allows.
+        if desk_busy {
+            let cap = if desk_memory == agent::MemoryMode::Log {
+                usize::from(file.streams).max(1)
+            } else {
+                1
+            };
+            if desk_memory != agent::MemoryMode::Log || 1 + streams_len >= cap {
+                return Err(format!(
+                    "held: desk {} busy (memory={}, streams={}/{})",
+                    m.agent,
+                    desk_memory,
+                    1 + streams_len,
+                    cap
+                ));
+            }
+            let label = format!("s{next_stream_n}");
+            let stream_id = agents
+                .ask(agent::ForkStream {
+                    desk: desk_session,
+                    label: label.clone(),
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+            self.shared
+                .register_stream(stream_id, desk_session, &label, &m.agent);
+            let start_cost_usd = Self::session_cost_usd(&agents, stream_id).await;
+            // 238 D9: place the `<stream>` notice in the stream's first input (volatile
+            // suffix after the tail) rather than the system prompt, so the stream's
+            // system/tools prefix stays byte-identical to stream 0 for prompt caching.
+            let mut live_siblings = vec![("s0".to_owned(), desk_session)];
+            live_siblings.extend(
+                self.shared
+                    .live_streams_of(desk_session)
+                    .into_iter()
+                    .filter(|(_, id)| *id != stream_id),
+            );
+            let notice = desk::stream_notice(&m.agent, &label, desk_session, &live_siblings);
+            let stream_text = format!("{notice}\n\n{text}");
+            if let Err(e) = agents
+                .ask(agent::SendInput {
+                    session: Some(stream_id),
+                    text: stream_text,
+                    files: vec![],
+                    delivery: agent::Delivery::default(),
+                    id: None,
+                    channel: None,
+                })
+                .await
+            {
+                self.shared.unregister_stream(stream_id);
+                return Err(e.to_string());
+            }
+            if let Some(d) = self.desks.get_mut(&m.agent) {
+                d.primed = true;
+                d.last_active_ms = now_ms();
+                d.next_stream_n = d.next_stream_n.max(next_stream_n) + 1;
+                d.streams.insert(
+                    stream_id,
+                    desk::StreamServing {
+                        label,
+                        serving: new_serving,
+                        working: true,
+                        turns: 0,
+                        start_cost_usd,
+                        pending_notes: Vec::new(),
+                        waiting_next_ms: None,
+                        last_outcome: None,
+                    },
+                );
+            }
+            return Ok(Some(stream_id.to_string()));
+        }
+
+        // Stream 0 idle: deliver directly to the desk session.
+        agents
+            .ask(agent::SendInput {
+                session: Some(desk_session),
+                text,
+                files: vec![],
+                delivery: agent::Delivery::default(),
+                id: None,
+                channel: None,
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(d) = self.desks.get_mut(&m.agent) {
+            d.primed = true;
+            d.last_active_ms = now_ms();
+            // Every wake is tracked, task or not, so its row is finished when the turn ends.
+            d.serving = Some(new_serving);
+        }
         // A new wake: the previous one's `waiting_on` is not this one's.
         self.waiting.remove(&m.agent);
-        Ok(())
+        Ok(Some(desk_session.to_string()))
     }
 }
 
@@ -2670,6 +3740,62 @@ impl Message<agent::AgentEvent> for Roster {
                     c.text.push_str(&text);
                 }
             }
+            // 238 D5: record in-flight tool calls on live streams (skipped when no parallel streams).
+            E::ToolCallStarted {
+                session,
+                call_id,
+                name,
+                args,
+                ..
+            } => {
+                if let Some(agent_name) = self.desk_for_live_stream(session)
+                    && let Some(d) = self.desks.get_mut(&agent_name)
+                    && !d.streams.is_empty()
+                {
+                    d.active_calls.insert(call_id, (session, name, args));
+                }
+            }
+            // 238 D5: classify finished tool calls into sibling-note clauses and record file touches.
+            E::ToolCallFinished {
+                session,
+                call_id,
+                is_error,
+                ..
+            } => {
+                if let Some(agent_name) = self.desk_for_live_stream(session)
+                    && let Some(d) = self.desks.get_mut(&agent_name)
+                    && let Some((_, tool_name, args)) = d.active_calls.remove(&call_id)
+                    && !is_error
+                    && !d.streams.is_empty()
+                {
+                    // 238 Round-3 fix B: capture one-line outcome from `task_move` / `task_update`
+                    // (`summary` preferred, then `note`) for the stream close summary.
+                    if matches!(tool_name.as_str(), "task_move" | "task_update")
+                        && let Some(st) = d.streams.get_mut(&session)
+                        && let Some(outcome) = ["summary", "note"].into_iter().find_map(|k| {
+                            args.get(k)
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                        })
+                    {
+                        st.last_outcome = Some(outcome.to_owned());
+                    }
+                    if let Some(clause) = classify_note_clause(&tool_name, &args) {
+                        if let desk::NoteClause::FileTouch(ref path) = clause {
+                            d.file_touches
+                                .entry(path.clone())
+                                .or_default()
+                                .insert(session);
+                        }
+                        if d.session == session {
+                            d.pending_notes.push(clause);
+                        } else if let Some(st) = d.streams.get_mut(&session) {
+                            st.pending_notes.push(clause);
+                        }
+                    }
+                }
+            }
             E::TurnFinished {
                 session,
                 context,
@@ -2680,12 +3806,33 @@ impl Message<agent::AgentEvent> for Roster {
                     self.finish_closing(session).await;
                     return;
                 }
+                // 238 D10/D11: parallel stream turn finished (never closes desk or writes journal).
+                if let Some(name) = self.stream_owner(session) {
+                    if let Some(d) = self.desks.get_mut(&name)
+                        && let Some(st) = d.streams.get_mut(&session)
+                    {
+                        st.working = false;
+                        st.turns += 1;
+                        st.serving.turn_seen = true;
+                        d.last_active_ms = now_ms();
+                    }
+                    self.flush_sibling_notes(&name, session).await;
+                    self.judge_stream_turn(&name, session, &stop_reason).await;
+                    return;
+                }
                 let Some(name) = self.desk_name(session) else {
-                    // 179: a paused desk's turn finished inside the pause's
-                    // drain window instead of being suspended — judged at the
-                    // un-pause, so its wake is neither lost nor delivered again.
+                    // 179 / 238 D11: a paused desk's (or paused stream's) turn finished inside the
+                    // pause's drain window instead of being suspended — judged at the un-pause.
                     if let Some(p) = self.held.values_mut().find(|p| p.session == session) {
                         p.finished = Some(stop_reason);
+                        return;
+                    }
+                    if let Some(p) = self
+                        .held
+                        .values_mut()
+                        .find(|p| p.streams.contains_key(&session))
+                    {
+                        p.finished_streams.insert(session, stop_reason);
                         return;
                     }
                     self.child_turn_event(session).await;
@@ -2708,6 +3855,8 @@ impl Message<agent::AgentEvent> for Roster {
                         ),
                     )
                 };
+                // 238 D5: flush stream 0's turn clauses to any live sibling streams.
+                self.flush_sibling_notes(&name, session).await;
                 // 70 DESK-PROTOCOL 3: the nudge point.
                 self.judge_turn(&name, &stop_reason).await;
                 // 179 D2: the turn an un-pause resumed is over; the agent's
@@ -2734,6 +3883,8 @@ impl Message<agent::AgentEvent> for Roster {
             }
             // 67 §6.3: a child works for its parent's agent; 70 DESK-PROTOCOL 2:
             // a desk's child is one follow-up round on the task it serves.
+            // 238 D9: streams are forked via ForkStream (never hit this); a stream's
+            // own ordinary subagent counts against that stream's Serving.
             E::SubagentSpawned { parent, child, .. } => {
                 self.shared.inherit(parent, child);
                 if let Some(name) = self.desk_name(parent)
@@ -2742,6 +3893,12 @@ impl Message<agent::AgentEvent> for Roster {
                 {
                     s.rounds += 1;
                     s.children.insert(child);
+                } else if let Some(name) = self.stream_owner(parent)
+                    && let Some(d) = self.desks.get_mut(&name)
+                    && let Some(st) = d.streams.get_mut(&parent)
+                {
+                    st.serving.rounds += 1;
+                    st.serving.children.insert(child);
                 }
             }
             // 148 E3: desks without a configured model (theuth with
@@ -2772,7 +3929,22 @@ impl Message<agent::AgentEvent> for Roster {
             E::SessionDeleted { session } => {
                 self.shared.forget(session);
                 self.costs.forget(session);
-                if let Some(c) = self.closing.remove(&session) {
+                if let Some(name) = self.stream_owner(session) {
+                    if let Some(d) = self.desks.get_mut(&name) {
+                        d.streams.remove(&session);
+                        d.file_touches.retain(|_, set| {
+                            set.remove(&session);
+                            !set.is_empty()
+                        });
+                        d.active_calls.retain(|_, (s, _, _)| *s != session);
+                    }
+                    match tasks::actor() {
+                        Some(t) => {
+                            let _ = t.tell(tasks::ReleaseStream(session.to_string())).await;
+                        }
+                        None => self.unreleased_streams.push(session),
+                    }
+                } else if let Some(c) = self.closing.remove(&session) {
                     self.put_away(&c.agent, session, &c.episode, &c.reason, Some(&c.text))
                         .await;
                 } else if let Some(name) = self.desk_name(session)
@@ -2923,10 +4095,72 @@ impl Message<TasksUp> for Roster {
     type Reply = ();
 
     async fn handle(&mut self, _: TasksUp, _: &mut Context<Self, Self::Reply>) {
-        if let Some(t) = tasks::actor() {
-            for session in std::mem::take(&mut self.unreleased) {
-                tracing::info!(%session, "178: claims of a desk reopened before tasks started released");
+        let Some(t) = tasks::actor() else {
+            return;
+        };
+        for session in std::mem::take(&mut self.unreleased) {
+            tracing::info!(%session, "178: claims of a desk reopened before tasks started released");
+            let _ = t.tell(tasks::ReleaseClaims(session.to_string())).await;
+        }
+        for session in std::mem::take(&mut self.unreleased_streams) {
+            tracing::info!(%session, "238: claims/checkouts of an orphan/closed stream released on TasksUp");
+            let _ = t.tell(tasks::ReleaseStream(session.to_string())).await;
+        }
+        let store = match ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+            .ok()
+            .flatten()
+        {
+            Some(agents) => agents.ask(agent::DurableStore).await.ok(),
+            None => None,
+        };
+        for name in std::mem::take(&mut self.pending_serving_rehydrate) {
+            let Some((session, working, has_serving)) = self
+                .desks
+                .get(&name)
+                .map(|d| (d.session, d.working, d.serving.is_some()))
+            else {
+                continue;
+            };
+            if has_serving {
+                continue;
+            }
+            if working {
+                if let Some(s) = Self::rehydrate_serving(&name, session, store.as_ref()).await
+                    && let Some(d) = self.desks.get_mut(&name)
+                {
+                    tracing::info!(agent = %name, desk = %session, task = ?s.wake.task, "238: backfilled serving for rehydrated desk turn on TasksUp");
+                    d.serving = Some(s);
+                }
+            } else {
+                // Desk's resumed turn already finished before TasksUp arrived.
                 let _ = t.tell(tasks::ReleaseClaims(session.to_string())).await;
+            }
+        }
+        let pending_streams: Vec<(String, runtime::SessionId)> = self
+            .desks
+            .iter()
+            .flat_map(|(name, d)| {
+                d.streams
+                    .iter()
+                    .filter(|(_, st)| st.serving.wake.id.is_empty())
+                    .map(|(&sid, _)| (name.clone(), sid))
+            })
+            .collect();
+        for (name, sid) in pending_streams {
+            if let Some(s) = Self::rehydrate_serving(&name, sid, store.as_ref()).await
+                && let Some(st) = self
+                    .desks
+                    .get_mut(&name)
+                    .and_then(|d| d.streams.get_mut(&sid))
+            {
+                tracing::info!(
+                    agent = %name,
+                    stream = %sid,
+                    label = %st.label,
+                    task = ?s.wake.task,
+                    "238: backfilled serving for rehydrated stream on TasksUp"
+                );
+                st.serving = s;
             }
         }
     }
@@ -3146,6 +4380,7 @@ impl Message<ListAgents> for Roster {
                             profile: None,
                             memory_model: None,
                             memory_effort: None,
+                            streams: 1,
                             body: String::new(),
                         },
                         status: AgentStatus::Invalid,
@@ -3718,6 +4953,17 @@ impl tasks::DeskRouter for Desks {
         wake: &tasks::Wake,
         task: Option<&tasks::Task>,
     ) -> anyhow::Result<()> {
+        self.deliver_routed(agent, wake, task).await.map(|_| ())
+    }
+
+    /// 238 D8: deliver `wake` and return the concrete session id that accepted it
+    /// (forked stream, checked-out holder, or desk session).
+    async fn deliver_routed(
+        &self,
+        agent: &str,
+        wake: &tasks::Wake,
+        task: Option<&tasks::Task>,
+    ) -> anyhow::Result<Option<String>> {
         let roster = actor().ok_or_else(|| anyhow::anyhow!("roster is not running"))?;
         roster
             .ask(DeliverWake {
@@ -3727,6 +4973,30 @@ impl tasks::DeskRouter for Desks {
             })
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    /// 238 D7/S7: maximum concurrent streams for `agent` (`1` unless the desk
+    /// runs in `MemoryMode::Log` and `streams > 1`).
+    fn streams_cap(&self, agent: &str) -> usize {
+        let Some(f) = self.0.file(agent) else {
+            return 1;
+        };
+        if f.streams <= 1 {
+            return 1;
+        }
+        let mode = self.0.desk_memory(agent).or(f.memory);
+        if mode == Some(agent::MemoryMode::Log) {
+            usize::from(f.streams)
+        } else {
+            1
+        }
+    }
+
+    /// 238 D8: canonical desk session id for a live stream session (used to
+    /// attribute cross-task `write_budget` to the desk).
+    fn desk_of_session(&self, session: &str) -> Option<String> {
+        let id: runtime::SessionId = session.parse().ok()?;
+        self.0.stream_meta(id).map(|m| m.desk.to_string())
     }
 
     /// The file's `reports_to`; `user` (the top of the line) is `None`.
@@ -3845,6 +5115,18 @@ const IDENTITY_TASKS_TIMEOUT: Duration = Duration::from_secs(2);
 #[async_trait::async_trait]
 impl agent::IdentitySource for Identities {
     async fn identity(&self, lineage: &[runtime::SessionId]) -> Option<String> {
+        let first = *lineage.first()?;
+        // 238 D9: a parallel stream keeps the desk's exact identity unchanged so the
+        // system prompt prefix stays byte-identical to stream 0 (prompt-cache hit); the
+        // `<stream>` notice is prepended to the stream's first input instead.
+        if let Some(meta) = self.shared.stream_meta(first) {
+            let mut f = self.shared.file(&meta.agent)?;
+            if f.name.is_default() {
+                f.body = agent::frame::root_only(&f.body, false);
+            }
+            let journal = desk::read_journal(&self.data_dir, &meta.agent);
+            return Some(desk::identity(&f, journal.as_deref(), self.max_rounds));
+        }
         let agent = lineage.iter().find_map(|s| self.shared.agent_of(*s))?;
         let mut f = self.shared.file(&agent)?;
         if f.name.is_default() {
@@ -3854,6 +5136,9 @@ impl agent::IdentitySource for Identities {
             let journal = desk::read_journal(&self.data_dir, &agent);
             return Some(desk::identity(&f, journal.as_deref(), self.max_rounds));
         }
+        // 238 D9: an ordinary subagent spawned by either `s0` or `sN` looks up
+        // the `Doing` task checked out by its immediate parent first, falling back to root.
+        let parent = lineage.get(1).map(|s| s.to_string());
         let desk = lineage.last().map(|s| s.to_string());
         let task = match tasks::actor() {
             Some(t) => {
@@ -3877,11 +5162,20 @@ impl agent::IdentitySource for Identities {
                     }
                 }
                 .and_then(|v| {
-                    v.into_iter().find(|t| {
-                        t.checkout
-                            .as_ref()
-                            .is_some_and(|c| Some(&c.session) == desk.as_ref())
-                    })
+                    v.iter()
+                        .find(|t| {
+                            t.checkout
+                                .as_ref()
+                                .is_some_and(|c| Some(&c.session) == parent.as_ref())
+                        })
+                        .or_else(|| {
+                            v.iter().find(|t| {
+                                t.checkout
+                                    .as_ref()
+                                    .is_some_and(|c| Some(&c.session) == desk.as_ref())
+                            })
+                        })
+                        .cloned()
                 })
             }
             None => None,
@@ -3900,6 +5194,197 @@ impl agent::IdentitySource for Identities {
                 .as_deref()
                 .and_then(|t| t.parse::<::tools::Risk>().ok()),
         })
+    }
+}
+
+/// 238 D5: classify a finished (non-error) tool call into at most one sibling-note clause.
+fn classify_note_clause(name: &str, args: &serde_json::Value) -> Option<desk::NoteClause> {
+    let str_arg = |keys: &[&str]| -> Option<&str> {
+        keys.iter()
+            .find_map(|k| args.get(*k).and_then(|v| v.as_str()))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    match name {
+        "task_checkout" => {
+            let id = str_arg(&["task", "id"])?;
+            Some(desk::NoteClause::Broadcast(format!("checked out {id}")))
+        }
+        "task_move" => {
+            let id = str_arg(&["task", "id"])?;
+            let state = str_arg(&["state"])?;
+            if matches!(state, "done" | "review" | "blocked" | "cancelled") {
+                Some(desk::NoteClause::Broadcast(format!("{id} → {state}")))
+            } else {
+                None
+            }
+        }
+        "ledger" => {
+            let op = str_arg(&["op"])?;
+            if !matches!(op, "add" | "close" | "replace" | "accept") {
+                return None;
+            }
+            let section = str_arg(&["section"]);
+            let text = str_arg(&["text", "id"]).unwrap_or(op);
+            let short = cap_chars(text, 80);
+            if section == Some("decisions") {
+                Some(desk::NoteClause::Broadcast(format!("decision: {short}")))
+            } else {
+                let sec = section.unwrap_or(op);
+                Some(desk::NoteClause::Broadcast(format!("ledger {sec}: {short}")))
+            }
+        }
+        "ask_user" => {
+            let q = str_arg(&["question", "text"]).or_else(|| {
+                args.get("questions")
+                    .and_then(|v| v.as_array())
+                    .and_then(|a| a.first())
+                    .and_then(|q| q.get("question"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })?;
+            Some(desk::NoteClause::Broadcast(format!(
+                "decision: {}",
+                cap_chars(q, 80)
+            )))
+        }
+        "task_note" => {
+            let text = str_arg(&["text", "note"])?;
+            let lower = text.to_ascii_lowercase();
+            let is_decision = lower.contains("decision:")
+                || lower.contains("decided")
+                || lower.contains("choice:")
+                || lower.contains("chose ");
+            if is_decision {
+                Some(desk::NoteClause::Broadcast(format!(
+                    "decision: {}",
+                    cap_chars(text, 80)
+                )))
+            } else {
+                None
+            }
+        }
+        "knowledge_put" => {
+            let target = str_arg(&["id", "slug", "title"])?;
+            Some(desk::NoteClause::Broadcast(format!(
+                "knowledge {}",
+                cap_chars(target, 80)
+            )))
+        }
+        "slack_send" | "signal_send" | "telegram_send" | "email_send" | "message_user" => {
+            let target = str_arg(&["to", "channel", "recipient"]).unwrap_or(name);
+            Some(desk::NoteClause::Broadcast(format!(
+                "sent to {}",
+                cap_chars(target, 60)
+            )))
+        }
+        "send_message" => {
+            let to = str_arg(&["to"])?;
+            if to.starts_with("peer:") || to.starts_with("contact:") {
+                Some(desk::NoteClause::Broadcast(format!(
+                    "sent to {}",
+                    cap_chars(to, 60)
+                )))
+            } else {
+                None
+            }
+        }
+        "edit" | "write_file" | "move_text" | "copy_text" | "indent" | "apply_patch" => {
+            extract_file_touch_path(args).map(desk::NoteClause::FileTouch)
+        }
+        _ => None,
+    }
+}
+
+/// 238 D5: extract and normalize a file path from file-editing tool arguments.
+fn extract_file_touch_path(args: &serde_json::Value) -> Option<PathBuf> {
+    if let Some(p) = args
+        .get("path")
+        .or_else(|| args.get("file_path"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(normalize_path(p));
+    }
+    if let Some(patch) = args
+        .get("patch")
+        .or_else(|| args.get("input"))
+        .and_then(|v| v.as_str())
+    {
+        for line in patch.lines() {
+            let trimmed = line.trim();
+            for prefix in [
+                "*** Update File:",
+                "*** Add File:",
+                "*** Delete File:",
+                "+++ b/",
+                "+++ ",
+            ] {
+                if let Some(rest) = trimmed.strip_prefix(prefix) {
+                    let p = rest.trim();
+                    if !p.is_empty() && p != "/dev/null" {
+                        return Some(normalize_path(p));
+                    }
+                }
+            }
+        }
+        if let Some((p, _)) = agent::endless::ledger::artefact_of(patch) {
+            return Some(normalize_path(&p));
+        }
+    }
+    None
+}
+
+/// Normalize a file path for overlap matching (strips `.` segments and redundant slashes).
+fn normalize_path(raw: &str) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in std::path::Path::new(raw.trim()).components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(c.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// 238 Round-3 fix B: format a stream close summary as
+/// `<task title> → <final state>` plus a one-line outcome when available.
+fn format_stream_close_summary(
+    title_or_id: &str,
+    state: &str,
+    outcome: Option<&str>,
+) -> String {
+    let single = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title = cap_chars(&single(title_or_id), 100);
+    let base = format!("{title} → {state}");
+    match outcome.map(single).filter(|o| !o.is_empty()) {
+        Some(o) => format!("{base}: {}", cap_chars(&o, 160)),
+        None => base,
+    }
+}
+
+/// Single-line sanitization with `<`/`>` escaped via `agent::endless_ext::quoted`.
+fn sanitize_note_clause(raw: &str) -> String {
+    let single_line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    agent::endless_ext::quoted(&single_line)
+}
+
+/// Truncate `s` to at most `max_chars` Unicode scalar values.
+fn cap_chars(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}…", head.trim_end())
+    } else {
+        head
     }
 }
 
@@ -5156,6 +6641,11 @@ mod tests {
                     serving: None,
                     memory: agent::MemoryMode::Epochs,
                     pending_memory: None,
+                    streams: HashMap::new(),
+                    next_stream_n: 1,
+                    pending_notes: Vec::new(),
+                    file_touches: HashMap::new(),
+                    active_calls: HashMap::new(),
                 },
             );
             assert_eq!(r.desk_or_open("ops").await, Ok(session));
@@ -5175,6 +6665,11 @@ mod tests {
             serving: None,
             memory: agent::MemoryMode::Epochs,
             pending_memory: None,
+            streams: HashMap::new(),
+            next_stream_n: 1,
+            pending_notes: Vec::new(),
+            file_touches: HashMap::new(),
+            active_calls: HashMap::new(),
         }
     }
 
@@ -5626,6 +7121,11 @@ mod tests {
                 serving,
                 memory: agent::MemoryMode::Epochs,
                 pending_memory: None,
+                streams: HashMap::new(),
+                next_stream_n: 1,
+                pending_notes: Vec::new(),
+                file_touches: HashMap::new(),
+                active_calls: HashMap::new(),
             },
         );
         r.shared.set_desk("ops", session);
@@ -5718,6 +7218,7 @@ mod tests {
             cap: None,
             kind: Default::default(),
             observed: None,
+            stream_fork_seq: None,
         };
         let (scout, done, cold, runner) = (
             kid("scout", A::Idle, false),
@@ -6629,8 +8130,10 @@ mod tests {
             agent::MemoryMode::Log
         );
 
-        let mut endless_cfg = agent::EndlessConfig::default();
-        endless_cfg.default_desk = false;
+        let endless_cfg = agent::EndlessConfig {
+            default_desk: false,
+            ..Default::default()
+        };
         actor
             .ask(agent::EndlessConfigChanged(endless_cfg))
             .await
@@ -6641,8 +8144,10 @@ mod tests {
             "EndlessConfigChanged does not clobber Log desk default"
         );
 
-        let mut log_cfg = agent::LogConfig::default();
-        log_cfg.index = false;
+        let mut log_cfg = agent::LogConfig {
+            index: false,
+            ..Default::default()
+        };
         actor
             .ask(agent::LogConfigChanged(log_cfg.clone()))
             .await
@@ -6673,5 +8178,1530 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    // ---- 238 desk streams tests ---------------------------------------------------------
+
+    /// 238 D7/D8/S7: busy log-mode desk with `streams: 2` forks `s1` on a second
+    /// distinct wake; non-log desks (`epochs`/`endless`) refuse/hold instead of forking.
+    #[test]
+    fn deliver_wake_forks_stream_when_busy_and_log_mode() {
+        with_engine_lock(async {
+            let data = tmp("streams-fork");
+            std::fs::write(
+                data.join(file::DIR).join("ops.md"),
+                "---\nmemory: log\nstreams: 2\n---\nOps.\n",
+            )
+            .unwrap();
+            std::fs::write(
+                data.join(file::DIR).join("legacy.md"),
+                "---\nmemory: epochs\nstreams: 2\n---\nLegacy.\n",
+            )
+            .unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            let r = roster_on(rt.clone(), &data).await;
+            let shared = r.shared.clone();
+            let desks_router = Desks(shared.clone());
+            assert_eq!(
+                tasks::DeskRouter::streams_cap(&desks_router, "ops"),
+                2,
+                "log-mode desk with streams: 2 reports cap 2"
+            );
+            assert_eq!(
+                tasks::DeskRouter::streams_cap(&desks_router, "legacy"),
+                1,
+                "S7: non-log desk always reports cap 1"
+            );
+            let s0_ops = r.desks["ops"].session;
+            let s0_legacy = r.desks["legacy"].session;
+            let actor = Roster::spawn(r);
+
+            let make_wake = |id: &str, agent: &str, task_id: &str| tasks::Wake {
+                id: id.into(),
+                agent: agent.into(),
+                task: Some(tasks::TaskId(task_id.into())),
+                reason: tasks::WakeReason::Assigned,
+                key: format!("{agent}:{task_id}:assigned"),
+                count: 1,
+                claimed_by: None,
+                created_ms: 0,
+            };
+
+            // First wake on log-mode `ops` goes to stream 0 (`s0`).
+            let first = actor
+                .ask(DeliverWake {
+                    agent: "ops".into(),
+                    wake: make_wake("w1", "ops", "T-1"),
+                    task: None,
+                })
+                .await
+                .unwrap();
+            assert_eq!(first, Some(s0_ops.to_string()));
+
+            // Second wake while `s0` is serving forks stream `s1`.
+            let second = actor
+                .ask(DeliverWake {
+                    agent: "ops".into(),
+                    wake: make_wake("w2", "ops", "T-2"),
+                    task: None,
+                })
+                .await
+                .unwrap()
+                .expect("forked stream session id");
+            let s1: runtime::SessionId = second.parse().unwrap();
+            assert_ne!(s1, s0_ops, "must fork a distinct stream session");
+            let meta = shared.stream_meta(s1).expect("s1 registered in Shared");
+            assert_eq!(meta.desk, s0_ops);
+            assert_eq!(meta.label, "s1");
+            assert_eq!(meta.agent, "ops");
+            assert_eq!(
+                tasks::DeskRouter::desk_of_session(&desks_router, &s1.to_string()),
+                Some(s0_ops.to_string())
+            );
+
+            // Third wake exceeds `streams: 2` cap and is held.
+            let over = actor
+                .ask(DeliverWake {
+                    agent: "ops".into(),
+                    wake: make_wake("w3", "ops", "T-3"),
+                    task: None,
+                })
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(over.contains("held:"), "over cap should hold: {over}");
+
+            // Non-log `legacy` desk takes wake 1 on `s0`, then holds wake 2 instead of forking (S7).
+            let leg1 = actor
+                .ask(DeliverWake {
+                    agent: "legacy".into(),
+                    wake: make_wake("lw1", "legacy", "LT-1"),
+                    task: None,
+                })
+                .await
+                .unwrap();
+            assert_eq!(leg1, Some(s0_legacy.to_string()));
+            let leg2 = actor
+                .ask(DeliverWake {
+                    agent: "legacy".into(),
+                    wake: make_wake("lw2", "legacy", "LT-2"),
+                    task: None,
+                })
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(leg2.contains("held:"), "S7: epochs desk must not fork: {leg2}");
+            assert!(shared.live_streams_of(s0_legacy).is_empty());
+
+            actor.kill();
+            agents.kill();
+            unregister(&[agent::AGENT_ACTOR]);
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    /// 238 S4: wake for a task checked out by `s1` delivers directly to `s1`,
+    /// never to `s0` or a newly forked `s2`.
+    #[test]
+    fn deliver_wake_routes_checked_out_task_to_holding_stream() {
+        with_engine_lock(async {
+            let data = tmp("streams-route-holder");
+            std::fs::write(
+                data.join(file::DIR).join("ops.md"),
+                "---\nmemory: log\nstreams: 2\n---\nOps.\n",
+            )
+            .unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            let mut r = roster_on(rt.clone(), &data).await;
+            let s0 = r.desks["ops"].session;
+            let s1 = agents.ask(agent::NewSession::default()).await.unwrap();
+            r.shared.register_stream(s1, s0, "s1", "ops");
+            {
+                let d = r.desks.get_mut("ops").unwrap();
+                d.serving = Some(plain_serving());
+                d.streams.insert(
+                    s1,
+                    desk::StreamServing {
+                        label: "s1".into(),
+                        serving: plain_serving(),
+                        working: false,
+                        turns: 1,
+                        start_cost_usd: 0.0,
+                        pending_notes: Vec::new(),
+                        waiting_next_ms: Some(now_ms()),
+                        last_outcome: None,
+                    },
+                );
+                d.next_stream_n = 2;
+            }
+            let shared = r.shared.clone();
+            let actor = Roster::spawn(r);
+
+            let mut task = crate::desk::tests::task_in(tasks::TaskState::Doing);
+            task.checkout = Some(tasks::Checkout {
+                session: s1.to_string(),
+                engine: "here".into(),
+                epoch: 1,
+                progress_at_ms: now_ms(),
+                orphaned: false,
+                taken: false,
+            });
+            let wake = tasks::Wake {
+                id: "w-comment".into(),
+                agent: "ops".into(),
+                task: Some(task.id.clone()),
+                reason: tasks::WakeReason::Comment,
+                key: format!("ops:{}:comment", task.id),
+                count: 1,
+                claimed_by: None,
+                created_ms: 0,
+            };
+            let target = actor
+                .ask(DeliverWake {
+                    agent: "ops".into(),
+                    wake,
+                    task: Some(task),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                target,
+                Some(s1.to_string()),
+                "S4: wake must route to holding stream s1"
+            );
+            assert_eq!(
+                shared.live_streams_of(s0).len(),
+                1,
+                "must not fork s2 when routing to holder s1"
+            );
+
+            actor.kill();
+            agents.kill();
+            unregister(&[agent::AGENT_ACTOR]);
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    /// 238 D5: multiple qualifying tool calls in one `s1` turn produce at most
+    /// one `<sibling s1> …` note to `s0`, and file edits notify `s0` ONLY when
+    /// `s0` also touched that same normalized path.
+    #[test]
+    fn sibling_notes_batched_once_per_turn_and_file_overlap_gated() {
+        with_engine_lock(async {
+            let data = tmp("streams-notes");
+            std::fs::write(
+                data.join(file::DIR).join("ops.md"),
+                "---\nmemory: log\nstreams: 2\n---\nOps.\n",
+            )
+            .unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            let mut r = roster_on(rt.clone(), &data).await;
+            let s0 = r.desks["ops"].session;
+            let s1 = agents.ask(agent::NewSession::default()).await.unwrap();
+            r.shared.register_stream(s1, s0, "s1", "ops");
+            let mut s1_serving = plain_serving();
+            // Keep s1 open across the test turn by giving it a task wake + live child later?
+            // Simpler: use a taskless wake on s1? Wait — a taskless wake closes s1 on TurnFinished.
+            // We want to inspect the sibling note emitted BEFORE judge_stream_turn, AND we also
+            // test a second turn where s0 touches the same file — so keep s1 alive on turn 1 via
+            // a live child, or inspect both turns by keeping s1 open with `waiting_next_ms`?
+            // Even cleaner: drive `flush_sibling_notes` via `AgentEvent` on `Roster` actor while
+            // s1's `TurnFinished` has `stop_reason: "end_turn"` with a live child OR verify on
+            // s0 and s1 directly!
+            let live_child = agents.ask(agent::NewSession::default()).await.unwrap();
+            s1_serving.children.insert(live_child);
+            {
+                let d = r.desks.get_mut("ops").unwrap();
+                d.serving = Some(plain_serving());
+                d.streams.insert(
+                    s1,
+                    desk::StreamServing {
+                        label: "s1".into(),
+                        serving: s1_serving,
+                        working: true,
+                        turns: 0,
+                        start_cost_usd: 0.0,
+                        pending_notes: Vec::new(),
+                        waiting_next_ms: None,
+                        last_outcome: None,
+                    },
+                );
+                d.next_stream_n = 2;
+            }
+
+            // Capture message helper on `Roster` to read `test_notes`.
+            struct TakeNotes;
+            impl Message<TakeNotes> for Roster {
+                type Reply = Vec<(runtime::SessionId, String)>;
+                async fn handle(
+                    &mut self,
+                    _: TakeNotes,
+                    _: &mut Context<Self, Self::Reply>,
+                ) -> Self::Reply {
+                    std::mem::take(&mut self.test_notes)
+                }
+            }
+
+            let actor = Roster::spawn(r);
+            let turn = runtime::TurnId::new();
+
+            // Helper to simulate a successful tool call start + finish.
+            let emit_tool = |actor: ActorRef<Roster>,
+                             session: runtime::SessionId,
+                             call_id: &'static str,
+                             name: &'static str,
+                             args: serde_json::Value| async move {
+                actor
+                    .tell(agent::AgentEvent::ToolCallStarted {
+                        session,
+                        turn,
+                        call_id: call_id.into(),
+                        name: name.into(),
+                        args,
+                    })
+                    .await
+                    .unwrap();
+                actor
+                    .tell(agent::AgentEvent::ToolCallFinished {
+                        session,
+                        turn,
+                        call_id: call_id.into(),
+                        output: "ok".into(),
+                        is_error: false,
+                        files: vec![],
+                    })
+                    .await
+                    .unwrap();
+            };
+
+            // 1. s0 touches `deploy/certs.yaml` (so overlap will fire for this path).
+            emit_tool(
+                actor.clone(),
+                s0,
+                "c0",
+                "edit",
+                serde_json::json!({"path": "./deploy/certs.yaml"}),
+            )
+            .await;
+
+            // 2. In ONE turn, s1 performs: checkout, edit of overlapping path, edit of
+            //    non-overlapping path, failed tool call (must be ignored), and task_move.
+            emit_tool(
+                actor.clone(),
+                s1,
+                "c1",
+                "task_checkout",
+                serde_json::json!({"task": "T-412"}),
+            )
+            .await;
+            emit_tool(
+                actor.clone(),
+                s1,
+                "c2",
+                "edit",
+                serde_json::json!({"file_path": "deploy/certs.yaml"}),
+            )
+            .await;
+            emit_tool(
+                actor.clone(),
+                s1,
+                "c3",
+                "write_file",
+                serde_json::json!({"path": "private/s1-only.txt"}),
+            )
+            .await;
+            // Failed tool call must be ignored.
+            actor
+                .tell(agent::AgentEvent::ToolCallStarted {
+                    session: s1,
+                    turn,
+                    call_id: "c-err".into(),
+                    name: "knowledge_put".into(),
+                    args: serde_json::json!({"id": "facts/bad"}),
+                })
+                .await
+                .unwrap();
+            actor
+                .tell(agent::AgentEvent::ToolCallFinished {
+                    session: s1,
+                    turn,
+                    call_id: "c-err".into(),
+                    output: "failed".into(),
+                    is_error: true,
+                    files: vec![],
+                })
+                .await
+                .unwrap();
+            emit_tool(
+                actor.clone(),
+                s1,
+                "c4",
+                "task_move",
+                serde_json::json!({"task": "T-412", "state": "review"}),
+            )
+            .await;
+
+            // End s1's turn → flushes at most ONE batched `<sibling s1> …` note to s0.
+            actor
+                .tell(agent::AgentEvent::TurnFinished {
+                    session: s1,
+                    turn,
+                    stop_reason: "end_turn".into(),
+                    usage: agent::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+
+            let notes = actor.ask(TakeNotes).await.unwrap();
+            let sibling_notes: Vec<&String> = notes
+                .iter()
+                .filter(|(target, text)| *target == s0 && text.starts_with("<sibling s1>"))
+                .map(|(_, text)| text)
+                .collect();
+            assert_eq!(
+                sibling_notes.len(),
+                1,
+                "strictly at most 1 sibling note per turn: {notes:?}"
+            );
+            let note = sibling_notes[0];
+            assert!(note.contains("checked out T-412"), "{note}");
+            assert!(
+                note.contains("touched deploy/certs.yaml"),
+                "overlapping file touch must appear: {note}"
+            );
+            assert!(
+                !note.contains("s1-only.txt"),
+                "non-overlapping file touch must be suppressed: {note}"
+            );
+            assert!(
+                !note.contains("facts/bad"),
+                "failed tool call must be ignored: {note}"
+            );
+            assert!(note.contains("T-412 → review"), "{note}");
+
+            actor.kill();
+            agents.kill();
+            unregister(&[agent::AGENT_ACTOR]);
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    /// 238 D10/D11: when `s1` ends `Handled` with no live children and no held
+    /// wakes, `journal/<name>.md` is NOT written, `s1` is removed from
+    /// `Desk.streams` and archived, `AppendDeskLedger` is called, and `s0`
+    /// receives `<stream s1 done> …`.
+    #[test]
+    fn stream_end_archives_updates_ledger_not_journal_and_notifies_s0() {
+        with_engine_lock(async {
+            use runtime::Plugin as _;
+            let data = tmp("stream-end");
+            std::fs::write(
+                data.join(file::DIR).join("ops.md"),
+                "---\nmemory: log\nstreams: 2\n---\nOps.\n",
+            )
+            .unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
+            let tasks_actor = tasks::actor().expect("tasks up");
+            let mut r = roster_on(rt.clone(), &data).await;
+            let s0 = r.desks["ops"].session;
+            let s1 = agents
+                .ask(agent::ForkStream {
+                    desk: s0,
+                    label: "s1".into(),
+                })
+                .await
+                .unwrap();
+            r.shared.register_stream(s1, s0, "s1", "ops");
+
+            let task = ops_task(&tasks_actor).await;
+            tasks_actor
+                .ask(tasks::CheckoutTask {
+                    id: task.id.clone(),
+                    session: s1.to_string(),
+                    actor: "agent:ops".into(),
+                })
+                .await
+                .unwrap();
+            tasks_actor
+                .ask(tasks::MoveTask {
+                    id: task.id.clone(),
+                    state: tasks::TaskState::Review,
+                    note: Some("rolled back bad ingress rule".into()),
+                    done_because: None,
+                    next: None,
+                    actor: "agent:ops".into(),
+                    session: Some(s1.to_string()),
+                })
+                .await
+                .unwrap();
+
+            let serving = desk::Serving {
+                wake: tasks::Wake {
+                    id: "w-s1".into(),
+                    agent: "ops".into(),
+                    task: Some(task.id.clone()),
+                    reason: tasks::WakeReason::Assigned,
+                    key: format!("ops:{}:assigned", task.id),
+                    count: 1,
+                    claimed_by: Some(s1.to_string()),
+                    created_ms: 0,
+                },
+                state: Some(tasks::TaskState::Todo),
+                owner: Some(tasks::Owner::Agent("ops".into())),
+                events: 0,
+                nudged: false,
+                rounds: 0,
+                children: HashSet::new(),
+                logged_live_child: false,
+                turn_seen: true,
+            };
+            {
+                let d = r.desks.get_mut("ops").unwrap();
+                d.serving = Some(plain_serving());
+                d.streams.insert(
+                    s1,
+                    desk::StreamServing {
+                        label: "s1".into(),
+                        serving,
+                        working: true,
+                        turns: 0,
+                        start_cost_usd: 0.0,
+                        pending_notes: Vec::new(),
+                        waiting_next_ms: None,
+                        last_outcome: None,
+                    },
+                );
+            }
+
+            struct InspectEnd;
+            impl Message<InspectEnd> for Roster {
+                type Reply = (
+                    bool,
+                    Vec<(runtime::SessionId, String)>,
+                    Vec<agent::AppendDeskLedger>,
+                );
+                async fn handle(
+                    &mut self,
+                    _: InspectEnd,
+                    _: &mut Context<Self, Self::Reply>,
+                ) -> Self::Reply {
+                    let has_s1 = self
+                        .desks
+                        .get("ops")
+                        .is_some_and(|d| d.streams.contains_key(&runtime::SessionId::default()));
+                    let _ = has_s1;
+                    let empty_streams = self
+                        .desks
+                        .get("ops")
+                        .is_some_and(|d| d.streams.is_empty());
+                    (
+                        empty_streams,
+                        self.test_notes.clone(),
+                        self.test_ledger_appends.clone(),
+                    )
+                }
+            }
+
+            let shared = r.shared.clone();
+            let actor = Roster::spawn(r);
+            actor
+                .tell(agent::AgentEvent::TurnFinished {
+                    session: s1,
+                    turn: runtime::TurnId::new(),
+                    stop_reason: "end_turn".into(),
+                    usage: agent::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+
+            let (streams_empty, notes, ledger_appends) = actor.ask(InspectEnd).await.unwrap();
+            assert!(streams_empty, "s1 must be removed from Desk.streams");
+            assert!(
+                shared.stream_meta(s1).is_none(),
+                "s1 removed from live stream registry"
+            );
+            assert_eq!(
+                shared.agent_of(s1).as_deref(),
+                Some("ops"),
+                "agent attribution preserved after close_stream"
+            );
+            assert_eq!(
+                desk::read_journal(&data, "ops"),
+                None,
+                "D10: stream must never write journal/ops.md"
+            );
+            // Verify `s1` row is marked archived in `sessions.sqlite` (note: `ListSessions`
+            // projects `COALESCE(r.archived, sessions.archived)` from root `s0`, so check the
+            // row's own `archived` column directly via `sessions.sqlite`).
+            let pool = sqlx::SqlitePool::connect(&format!(
+                "sqlite://{}",
+                data.join("sessions.sqlite").display()
+            ))
+            .await
+            .unwrap();
+            let archived: i64 =
+                sqlx::query_scalar("SELECT archived FROM sessions WHERE id = ?")
+                    .bind(s1.to_string())
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            pool.close().await;
+            assert_eq!(archived, 1, "s1 session row must be archived on stream end");
+
+            // Verify AppendDeskLedger was called with closed summary:
+            // `[s1] <task title> → <final state>: <one-line outcome>`.
+            assert_eq!(ledger_appends.len(), 1, "{ledger_appends:?}");
+            assert_eq!(ledger_appends[0].desk, s0);
+            assert_eq!(ledger_appends[0].stream.as_deref(), Some("s1"));
+            assert!(ledger_appends[0].closed);
+            assert!(
+                ledger_appends[0]
+                    .text
+                    .starts_with("[s1] fix deploy → review: rolled back bad ingress rule,"),
+                "expected `[s1] <task title> → <state>: <outcome>`, got: {}",
+                ledger_appends[0].text
+            );
+            assert!(
+                !ledger_appends[0].text.contains(task.id.0.as_str()),
+                "close ledger entry should use task title, not raw UUID: {}",
+                ledger_appends[0].text
+            );
+
+            // Verify `<stream s1 done> …` delivered to s0 with task title, final state, and outcome.
+            let done_notes: Vec<&String> = notes
+                .iter()
+                .filter(|(target, text)| *target == s0 && text.starts_with("<stream s1 done>"))
+                .map(|(_, text)| text)
+                .collect();
+            assert_eq!(done_notes.len(), 1, "{notes:?}");
+            assert!(
+                done_notes[0].starts_with(
+                    "<stream s1 done> fix deploy → review: rolled back bad ingress rule,"
+                ),
+                "expected `<stream s1 done> <task title> → <state>: <outcome>`, got: {}",
+                done_notes[0]
+            );
+            assert!(
+                !done_notes[0].contains(task.id.0.as_str()),
+                "done note should use task title, not raw UUID: {}",
+                done_notes[0]
+            );
+
+            actor.kill();
+            tasks_actor.kill();
+            agents.kill();
+            unregister(&[
+                agent::AGENT_ACTOR,
+                tasks::TASKS_ACTOR,
+                tasks::activity::ACTIVITY_ACTOR,
+            ]);
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    /// 238 Round-3 fix B: `task_move` `summary` captured on ToolCallFinished takes
+    /// precedence as the one-line outcome in both the close ledger entry and
+    /// `<stream s1 done>` note.
+    #[test]
+    fn stream_end_prefers_task_move_summary_outcome() {
+        with_engine_lock(async {
+            use runtime::Plugin as _;
+            let data = tmp("stream-end-summary");
+            std::fs::write(
+                data.join(file::DIR).join("ops.md"),
+                "---\nmemory: log\nstreams: 2\n---\nOps.\n",
+            )
+            .unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
+            let tasks_actor = tasks::actor().expect("tasks up");
+            let mut r = roster_on(rt.clone(), &data).await;
+            let s0 = r.desks["ops"].session;
+            let s1 = agents
+                .ask(agent::ForkStream {
+                    desk: s0,
+                    label: "s1".into(),
+                })
+                .await
+                .unwrap();
+            r.shared.register_stream(s1, s0, "s1", "ops");
+
+            let task = ops_task(&tasks_actor).await;
+            tasks_actor
+                .ask(tasks::CheckoutTask {
+                    id: task.id.clone(),
+                    session: s1.to_string(),
+                    actor: "agent:ops".into(),
+                })
+                .await
+                .unwrap();
+            tasks_actor
+                .ask(tasks::MoveTask {
+                    id: task.id.clone(),
+                    state: tasks::TaskState::Review,
+                    note: None,
+                    done_because: None,
+                    next: None,
+                    actor: "agent:ops".into(),
+                    session: Some(s1.to_string()),
+                })
+                .await
+                .unwrap();
+
+            let serving = desk::Serving {
+                wake: tasks::Wake {
+                    id: "w-s1-sum".into(),
+                    agent: "ops".into(),
+                    task: Some(task.id.clone()),
+                    reason: tasks::WakeReason::Assigned,
+                    key: format!("ops:{}:assigned", task.id),
+                    count: 1,
+                    claimed_by: Some(s1.to_string()),
+                    created_ms: 0,
+                },
+                state: Some(tasks::TaskState::Todo),
+                owner: Some(tasks::Owner::Agent("ops".into())),
+                events: 0,
+                nudged: false,
+                rounds: 0,
+                children: HashSet::new(),
+                logged_live_child: false,
+                turn_seen: true,
+            };
+            {
+                let d = r.desks.get_mut("ops").unwrap();
+                d.serving = Some(plain_serving());
+                d.streams.insert(
+                    s1,
+                    desk::StreamServing {
+                        label: "s1".into(),
+                        serving,
+                        working: true,
+                        turns: 0,
+                        start_cost_usd: 0.0,
+                        pending_notes: Vec::new(),
+                        waiting_next_ms: None,
+                        last_outcome: None,
+                    },
+                );
+            }
+
+            struct InspectEnd;
+            impl Message<InspectEnd> for Roster {
+                type Reply = (
+                    Vec<(runtime::SessionId, String)>,
+                    Vec<agent::AppendDeskLedger>,
+                );
+                async fn handle(
+                    &mut self,
+                    _: InspectEnd,
+                    _: &mut Context<Self, Self::Reply>,
+                ) -> Self::Reply {
+                    (self.test_notes.clone(), self.test_ledger_appends.clone())
+                }
+            }
+
+            let actor = Roster::spawn(r);
+            let turn = runtime::TurnId::new();
+            actor
+                .tell(agent::AgentEvent::ToolCallStarted {
+                    session: s1,
+                    turn,
+                    call_id: "c-mv".into(),
+                    name: "task_move".into(),
+                    args: serde_json::json!({
+                        "task": task.id.0,
+                        "state": "review",
+                        "summary": "wrote beta.txt\nand queried s0"
+                    }),
+                })
+                .await
+                .unwrap();
+            actor
+                .tell(agent::AgentEvent::ToolCallFinished {
+                    session: s1,
+                    turn,
+                    call_id: "c-mv".into(),
+                    output: "moved".into(),
+                    is_error: false,
+                    files: vec![],
+                })
+                .await
+                .unwrap();
+            actor
+                .tell(agent::AgentEvent::TurnFinished {
+                    session: s1,
+                    turn,
+                    stop_reason: "end_turn".into(),
+                    usage: agent::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+
+            let (notes, ledger_appends) = actor.ask(InspectEnd).await.unwrap();
+            assert_eq!(ledger_appends.len(), 1, "{ledger_appends:?}");
+            assert!(
+                ledger_appends[0]
+                    .text
+                    .starts_with("[s1] fix deploy → review: wrote beta.txt and queried s0,"),
+                "unexpected ledger close entry: {}",
+                ledger_appends[0].text
+            );
+            let done_note = notes
+                .iter()
+                .find_map(|(t, txt)| (*t == s0 && txt.starts_with("<stream s1 done>")).then_some(txt))
+                .expect("done note must be delivered to s0");
+            assert!(
+                done_note.starts_with("<stream s1 done> fix deploy → review: wrote beta.txt and queried s0,"),
+                "unexpected done note: {done_note}"
+            );
+
+            actor.kill();
+            tasks_actor.kill();
+            agents.kill();
+            unregister(&[
+                agent::AGENT_ACTOR,
+                tasks::TASKS_ACTOR,
+                tasks::activity::ACTIVITY_ACTOR,
+            ]);
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    /// 238 D9/D11: a stream with a running subagent returns `Verdict::Defer`
+    /// and stays open until its child finishes.
+    #[test]
+    fn stream_end_defers_while_child_running() {
+        with_engine_lock(async {
+            use runtime::Plugin as _;
+            struct Cleanup(&'static [&'static str]);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    unregister(self.0);
+                }
+            }
+            let _cleanup = Cleanup(&[
+                agent::AGENT_ACTOR,
+                tasks::TASKS_ACTOR,
+                tasks::activity::ACTIVITY_ACTOR,
+            ]);
+            let data = tmp("stream-defer");
+            std::fs::write(
+                data.join(file::DIR).join("ops.md"),
+                "---\nmemory: log\nstreams: 2\n---\nOps.\n",
+            )
+            .unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
+            let tasks_actor = tasks::actor().expect("tasks up");
+            let mut r = roster_on(rt.clone(), &data).await;
+            let s0 = r.desks["ops"].session;
+            let s1 = agents
+                .ask(agent::ForkStream {
+                    desk: s0,
+                    label: "s1".into(),
+                })
+                .await
+                .unwrap();
+            r.shared.register_stream(s1, s0, "s1", "ops");
+
+            let task = ops_task(&tasks_actor).await;
+            tasks_actor
+                .ask(tasks::CheckoutTask {
+                    id: task.id.clone(),
+                    session: s1.to_string(),
+                    actor: "agent:ops".into(),
+                })
+                .await
+                .unwrap();
+
+            // Spawn an unfinished child under s1 so `ListAgents { session: s1 }` returns it.
+            let (_, child, _) = agents
+                .ask(agent::supervisor::SpawnChild {
+                    parent: s1,
+                    name: Some("helper".into()),
+                    task: "check logs".into(),
+                    agent: None,
+                    cwd: None,
+                    model: None,
+                    effort: None,
+                    cap: None,
+                    skills: Vec::new(),
+                    call_id: String::new(),
+                })
+                .await
+                .unwrap();
+
+            let serving = desk::Serving {
+                wake: tasks::Wake {
+                    id: "w-defer".into(),
+                    agent: "ops".into(),
+                    task: Some(task.id.clone()),
+                    reason: tasks::WakeReason::Assigned,
+                    key: format!("ops:{}:assigned", task.id),
+                    count: 1,
+                    claimed_by: Some(s1.to_string()),
+                    created_ms: 0,
+                },
+                state: Some(tasks::TaskState::Todo),
+                owner: Some(tasks::Owner::Agent("ops".into())),
+                events: 0,
+                nudged: false,
+                rounds: 0,
+                children: HashSet::new(),
+                logged_live_child: false,
+                turn_seen: true,
+            };
+            {
+                let d = r.desks.get_mut("ops").unwrap();
+                d.serving = Some(plain_serving());
+                d.streams.insert(
+                    s1,
+                    desk::StreamServing {
+                        label: "s1".into(),
+                        serving,
+                        working: true,
+                        turns: 0,
+                        start_cost_usd: 0.0,
+                        pending_notes: Vec::new(),
+                        waiting_next_ms: None,
+                        last_outcome: None,
+                    },
+                );
+            }
+
+            struct StreamState(runtime::SessionId);
+            impl Message<StreamState> for Roster {
+                type Reply = Option<(u32, bool)>;
+                async fn handle(
+                    &mut self,
+                    m: StreamState,
+                    _: &mut Context<Self, Self::Reply>,
+                ) -> Self::Reply {
+                    self.desks
+                        .get("ops")
+                        .and_then(|d| d.streams.get(&m.0))
+                        .map(|st| (st.serving.rounds, st.serving.logged_live_child))
+                }
+            }
+
+            let actor = Roster::spawn(r);
+            // Notify Roster that s1 spawned `child`.
+            actor
+                .tell(agent::AgentEvent::SubagentSpawned {
+                    parent: s1,
+                    child,
+                    name: "helper".into(),
+                    cap: None,
+                    agent: None,
+                    model: None,
+                })
+                .await
+                .unwrap();
+
+            // End s1's turn while `child` is still unfinished → must defer, not close!
+            actor
+                .tell(agent::AgentEvent::TurnFinished {
+                    session: s1,
+                    turn: runtime::TurnId::new(),
+                    stop_reason: "end_turn".into(),
+                    usage: agent::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+
+            let state = actor.ask(StreamState(s1)).await.unwrap();
+            assert_eq!(
+                state,
+                Some((1, true)),
+                "stream must defer while child is running and track its round"
+            );
+
+            // Once the child finishes and the task moves to review, s1's next turn closes it.
+            let _ = agents.ask(agent::DeleteSession { session: child }).await;
+            tasks_actor
+                .ask(tasks::MoveTask {
+                    id: task.id.clone(),
+                    state: tasks::TaskState::Review,
+                    note: Some("verified".into()),
+                    done_because: None,
+                    next: None,
+                    actor: "agent:ops".into(),
+                    session: Some(s1.to_string()),
+                })
+                .await
+                .unwrap();
+            // Clear the unclaimed Assigned wake created by `ops_task` so no held wake keeps s1 open.
+            for w in tasks_actor
+                .ask(tasks::ClaimedWake(s1.to_string()))
+                .await
+                .unwrap()
+                .into_iter()
+            {
+                let _ = tasks_actor.tell(tasks::FinishWake(w)).await;
+            }
+            actor
+                .tell(agent::AgentEvent::TurnFinished {
+                    session: s1,
+                    turn: runtime::TurnId::new(),
+                    stop_reason: "end_turn".into(),
+                    usage: agent::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                actor.ask(StreamState(s1)).await.unwrap(),
+                None,
+                "stream closes once child is gone and task is handled"
+            );
+
+            actor.kill();
+            tasks_actor.kill();
+            agents.kill();
+            unregister(&[
+                agent::AGENT_ACTOR,
+                tasks::TASKS_ACTOR,
+                tasks::activity::ACTIVITY_ACTOR,
+            ]);
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    /// 238 D11: `pause_tree` stashes active `streams` in `PausedDesk`, and
+    /// `resume_tree` restores them into `Desk.streams` and `Shared`.
+    #[test]
+    fn paused_desk_preserves_streams_across_pause_resume() {
+        with_engine_lock(async {
+            let data = tmp("streams-pause-resume");
+            std::fs::write(
+                data.join(file::DIR).join("ops.md"),
+                "---\nmemory: log\nstreams: 2\n---\nOps.\n",
+            )
+            .unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            let mut r = roster_on(rt.clone(), &data).await;
+            let s0 = r.desks["ops"].session;
+            let s1 = agents
+                .ask(agent::ForkStream {
+                    desk: s0,
+                    label: "s1".into(),
+                })
+                .await
+                .unwrap();
+            r.shared.register_stream(s1, s0, "s1", "ops");
+            {
+                let d = r.desks.get_mut("ops").unwrap();
+                d.serving = Some(plain_serving());
+                d.streams.insert(
+                    s1,
+                    desk::StreamServing {
+                        label: "s1".into(),
+                        serving: plain_serving(),
+                        working: true,
+                        turns: 2,
+                        start_cost_usd: 0.01,
+                        pending_notes: Vec::new(),
+                        waiting_next_ms: None,
+                        last_outcome: None,
+                    },
+                );
+                d.next_stream_n = 2;
+            }
+
+            // Pause: desk closes, `s1` is stashed in `PausedDesk.streams`.
+            r.set_paused("ops", true).await.unwrap();
+            r.sync_desks().await;
+            assert!(!r.desks.contains_key("ops"));
+            assert!(r.held.contains_key("ops"));
+            assert!(
+                r.held["ops"].streams.contains_key(&s1),
+                "PausedDesk must preserve active streams"
+            );
+            assert_eq!(r.held["ops"].streams[&s1].label, "s1");
+            assert!(
+                r.shared.stream_meta(s1).is_none(),
+                "unregistered from live stream metadata while paused"
+            );
+
+            // Resume: desk reopens and restores `s1` into `Desk.streams` and `Shared`.
+            r.set_paused("ops", false).await.unwrap();
+            r.sync_desks().await;
+            assert!(!r.held.contains_key("ops"));
+            let d = r.desks.get("ops").expect("desk reopened");
+            assert!(
+                d.streams.contains_key(&s1),
+                "resume_tree must restore stashed streams"
+            );
+            assert_eq!(d.streams[&s1].label, "s1");
+            assert_eq!(d.streams[&s1].turns, 2);
+            assert!(
+                d.next_stream_n >= 2,
+                "next_stream_n must stay above restored labels"
+            );
+            let meta = r
+                .shared
+                .stream_meta(s1)
+                .expect("s1 re-registered in Shared on resume");
+            assert_eq!(meta.desk, s0);
+            assert_eq!(meta.label, "s1");
+
+            agents.kill();
+            unregister(&[agent::AGENT_ACTOR]);
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    /// 238 fix 2: a stream's system/tools prefix must be byte-identical to its desk's
+    /// (for prompt-cache hits on the stream's first call), while the `<stream>` notice
+    /// lands in the stream's first input (volatile suffix after the tail).
+    #[test]
+    fn stream_system_prompt_matches_desk() {
+        with_engine_lock(async {
+            use agent::IdentitySource as _;
+            use runtime::Plugin as _;
+
+            let data = tmp("stream-prompt-matches-desk");
+            std::fs::write(
+                data.join(file::DIR).join("ops.md"),
+                "---\ntitle: Ops Desk\nmemory: log\nstreams: 2\n---\nHandle ops tasks.\n",
+            )
+            .unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
+            let tasks_actor = tasks::actor().expect("tasks up");
+            let mut r = roster_on(rt.clone(), &data).await;
+            let s0 = r.desks["ops"].session;
+
+            // Mark s0 busy so DeliverWake forks stream `s1`.
+            let t2 = ops_task(&tasks_actor).await;
+            {
+                let d = r.desks.get_mut("ops").unwrap();
+                d.serving = Some(plain_serving());
+            }
+
+            let router = Roster::spawn(r);
+            let wake = tasks::Wake {
+                id: "w-prompt-check".into(),
+                agent: "ops".into(),
+                task: Some(t2.id.clone()),
+                reason: tasks::WakeReason::Assigned,
+                key: format!("ops:{}:assigned", t2.id),
+                count: 1,
+                claimed_by: Some("dispatching".into()),
+                created_ms: 0,
+            };
+            let target = router
+                .ask(DeliverWake {
+                    agent: "ops".into(),
+                    wake,
+                    task: Some(t2.clone()),
+                })
+                .await
+                .unwrap()
+                .expect("stream id returned");
+            let s1: runtime::SessionId = target.parse().expect("valid stream uuid");
+            assert_ne!(s1, s0, "busy log desk with streams=2 must fork s1");
+
+            // Retrieve `shared` and `max_rounds` via an inspect message on Roster.
+            struct InspectShared;
+            impl Message<InspectShared> for Roster {
+                type Reply = (std::sync::Arc<desk::Shared>, u32);
+                async fn handle(
+                    &mut self,
+                    _: InspectShared,
+                    _: &mut Context<Self, Self::Reply>,
+                ) -> Self::Reply {
+                    (self.shared.clone(), self.cfg.max_rounds)
+                }
+            }
+            let (shared, max_rounds) = router.ask(InspectShared).await.unwrap();
+            let identities = Identities {
+                shared,
+                data_dir: data.clone(),
+                max_rounds,
+            };
+
+            let id_s0 = identities
+                .identity(&[s0])
+                .await
+                .expect("desk identity present");
+            let id_s1 = identities
+                .identity(&[s1, s0])
+                .await
+                .expect("stream identity present");
+            assert_eq!(
+                id_s0, id_s1,
+                "Identities::identity must return byte-identical desk identity for stream"
+            );
+            assert!(
+                !id_s1.contains("<stream>"),
+                "stream notice must not be in Identities::identity"
+            );
+
+            // PeerContext must also match (empty for both s0 and s1, never subagent `## Peers`).
+            let peer_s0 = agents
+                .ask(agent::supervisor::PeerContext { session: s0 })
+                .await
+                .unwrap();
+            let peer_s1 = agents
+                .ask(agent::supervisor::PeerContext { session: s1 })
+                .await
+                .unwrap();
+            assert_eq!(peer_s0, "");
+            assert_eq!(peer_s1, "");
+
+            // Rendered system prompt prefix matches byte-for-byte.
+            let sys_s0 = agent::frame::baseline_dated(
+                &data,
+                Some(&id_s0),
+                &peer_s0,
+                "",
+                None,
+                None,
+                true,
+                false,
+                false,
+                false,
+                &data,
+            );
+            let sys_s1 = agent::frame::baseline_dated(
+                &data,
+                Some(&id_s1),
+                &peer_s1,
+                "",
+                None,
+                None,
+                true,
+                false,
+                false,
+                false,
+                &data,
+            );
+            assert_eq!(
+                sys_s0, sys_s1,
+                "rendered system prompt for desk and stream must be byte-identical"
+            );
+
+            // The `<stream>` notice must be present in s1's first input message.
+            let store = agents.ask(agent::DurableStore).await.unwrap();
+            // Poll briefly for SendInput to persist the first user row on s1.
+            let mut first_input = String::new();
+            for _ in 0..40 {
+                let (_, _, hist) = store.frame(s1).await.unwrap();
+                if let Some((_, msg)) = hist.first() {
+                    first_input = format!("{:?}", msg.content);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert!(
+                first_input.contains("<stream>") && first_input.contains("</stream>"),
+                "expected <stream> notice in s1's first input, got: {first_input}"
+            );
+            assert!(
+                first_input.contains("`s1`"),
+                "expected stream label s1 in notice, got: {first_input}"
+            );
+            assert!(
+                first_input.contains(&format!("session:{s0}")),
+                "expected desk s0 address in notice, got: {first_input}"
+            );
+            assert!(
+                first_input.contains("finish your assigned request and stop"),
+                "expected stop rule in notice, got: {first_input}"
+            );
+
+            router.kill();
+            tasks_actor.kill();
+            agents.kill();
+            unregister(&[agent::AGENT_ACTOR, tasks::TASKS_ACTOR]);
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    /// 238 restart: an unarchived stream with an open turn in `sessions.sqlite`
+    /// rehydrates into `Desk.streams` and `Shared` on boot (keeping desk identity,
+    /// cap accounting, and `TurnFinished` -> `close_stream` archiving + done note).
+    #[test]
+    fn streams_rehydrate_after_restart() {
+        with_engine_lock(async {
+            use runtime::Plugin as _;
+            struct Cleanup(&'static [&'static str]);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    unregister(self.0);
+                }
+            }
+            let _cleanup = Cleanup(&[
+                agent::AGENT_ACTOR,
+                tasks::TASKS_ACTOR,
+                tasks::activity::ACTIVITY_ACTOR,
+            ]);
+            let data = tmp("streams-rehydrate-restart");
+            std::fs::write(
+                data.join(file::DIR).join("ops.md"),
+                "---\nmemory: log\nstreams: 2\n---\nOps.\n",
+            )
+            .unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
+            let tasks_actor = tasks::actor().expect("tasks up");
+            let r1 = roster_on(rt.clone(), &data).await;
+            let s0 = r1.desks["ops"].session;
+            let s1 = agents
+                .ask(agent::ForkStream {
+                    desk: s0,
+                    label: "s1".into(),
+                })
+                .await
+                .unwrap();
+            let t1 = ops_task(&tasks_actor).await;
+            let t2 = ops_task(&tasks_actor).await;
+            tasks_actor
+                .ask(tasks::CheckoutTask {
+                    id: t1.id.clone(),
+                    session: s0.to_string(),
+                    actor: "agent:ops".into(),
+                })
+                .await
+                .unwrap();
+            tasks_actor
+                .ask(tasks::CheckoutTask {
+                    id: t2.id.clone(),
+                    session: s1.to_string(),
+                    actor: "agent:ops".into(),
+                })
+                .await
+                .unwrap();
+            // Simulate kill -9 mid-turn: open turns persisted in `turn_steps` for s0 and s1.
+            let store = agents.ask(agent::DurableStore).await.unwrap();
+            store
+                .step(
+                    s0,
+                    runtime::TurnId::new(),
+                    agent::durability::StepKind::InputAccepted,
+                    None,
+                    &serde_json::json!({}),
+                )
+                .await
+                .unwrap();
+            store
+                .step(
+                    s1,
+                    runtime::TurnId::new(),
+                    agent::durability::StepKind::InputAccepted,
+                    None,
+                    &serde_json::json!({}),
+                )
+                .await
+                .unwrap();
+            drop(r1);
+
+            // Boot a fresh Roster against the same store (simulating restart).
+            let r2 = roster_on(rt.clone(), &data).await;
+            let d = r2.desks.get("ops").expect("desk reopened");
+            assert_eq!(d.session, s0);
+            assert!(d.working, "s0 open turn must rehydrate as working");
+            assert!(
+                d.streams.contains_key(&s1),
+                "s1 open turn must rehydrate into Desk.streams"
+            );
+            assert_eq!(d.streams[&s1].label, "s1");
+            assert_eq!(
+                d.streams[&s1].serving.wake.task.as_ref(),
+                Some(&t2.id),
+                "s1 rehydrated serving must recover task T2"
+            );
+            assert!(
+                d.next_stream_n >= 2,
+                "next_stream_n must stay above rehydrated s1"
+            );
+            let meta = r2
+                .shared
+                .stream_meta(s1)
+                .expect("s1 re-registered in Shared on boot");
+            assert_eq!(meta.desk, s0);
+            assert_eq!(meta.label, "s1");
+            assert!(
+                !store.session(s1).await.unwrap().unwrap().archived,
+                "resuming stream must stay unarchived until its turn ends"
+            );
+
+            // When s1's resumed turn completes T2 and emits TurnFinished, Roster closes & archives s1.
+            tasks_actor
+                .ask(tasks::MoveTask {
+                    id: t2.id.clone(),
+                    state: tasks::TaskState::Review,
+                    note: Some("completed after restart".into()),
+                    done_because: None,
+                    next: None,
+                    actor: "agent:ops".into(),
+                    session: Some(s1.to_string()),
+                })
+                .await
+                .unwrap();
+            let actor = Roster::spawn(r2);
+            actor
+                .tell(agent::AgentEvent::TurnFinished {
+                    session: s1,
+                    turn: runtime::TurnId::new(),
+                    stop_reason: "end_turn".into(),
+                    usage: agent::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+            let (streams_empty, has_done_note) = actor
+                .ask(Peek(move |r: &mut Roster| {
+                    (
+                        r.desks["ops"].streams.is_empty(),
+                        r.test_notes
+                            .iter()
+                            .any(|(t, txt)| *t == s0 && txt.starts_with("<stream s1 done>")),
+                    )
+                }))
+                .await
+                .unwrap();
+            assert!(streams_empty, "s1 must be removed from Desk.streams");
+            assert!(has_done_note, "s0 must receive <stream s1 done>");
+            assert!(
+                store.session(s1).await.unwrap().unwrap().archived,
+                "s1 must be archived after resumed turn ends"
+            );
+
+            actor.kill();
+            tasks_actor.kill();
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    /// 238 restart: an unarchived stream on boot with NO open turn is an orphan —
+    /// Roster archives it, keeps `Desk.streams` clean, and fences any `Doing` checkout
+    /// it still held so another session can take over the task immediately.
+    #[test]
+    fn orphan_stream_closed_on_boot() {
+        with_engine_lock(async {
+            use runtime::Plugin as _;
+            struct Cleanup(&'static [&'static str]);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    unregister(self.0);
+                }
+            }
+            let _cleanup = Cleanup(&[
+                agent::AGENT_ACTOR,
+                tasks::TASKS_ACTOR,
+                tasks::activity::ACTIVITY_ACTOR,
+            ]);
+            let data = tmp("orphan-stream-boot");
+            std::fs::write(
+                data.join(file::DIR).join("ops.md"),
+                "---\nmemory: log\nstreams: 2\n---\nOps.\n",
+            )
+            .unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
+            let tasks_actor = tasks::actor().expect("tasks up");
+            let r1 = roster_on(rt.clone(), &data).await;
+            let s0 = r1.desks["ops"].session;
+            let s1 = agents
+                .ask(agent::ForkStream {
+                    desk: s0,
+                    label: "s1".into(),
+                })
+                .await
+                .unwrap();
+            let t2 = ops_task(&tasks_actor).await;
+            tasks_actor
+                .ask(tasks::CheckoutTask {
+                    id: t2.id.clone(),
+                    session: s1.to_string(),
+                    actor: "agent:ops".into(),
+                })
+                .await
+                .unwrap();
+            // No open turn on s1 -> orphan stream on restart.
+            drop(r1);
+
+            let r2 = roster_on(rt.clone(), &data).await;
+            let d = r2.desks.get("ops").expect("desk reopened");
+            assert!(
+                d.streams.is_empty(),
+                "orphan stream must not remain in Desk.streams"
+            );
+            assert!(
+                r2.shared.stream_meta(s1).is_none(),
+                "orphan stream must not be registered in Shared"
+            );
+            let store = agents.ask(agent::DurableStore).await.unwrap();
+            assert!(
+                store.session(s1).await.unwrap().unwrap().archived,
+                "orphan stream must be archived on boot"
+            );
+
+            // Allow async `ReleaseStream` tell on Tasks to settle, then verify T2's checkout
+            // is fenced and s0 can immediately check out T2 with zero conflict.
+            let mut fenced = false;
+            for _ in 0..40 {
+                let task_now = tasks_actor.ask(tasks::GetTask(t2.id.clone())).await.unwrap();
+                if task_now.checkout.as_ref().is_some_and(|c| c.orphaned) {
+                    fenced = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert!(fenced, "orphan stream's Doing checkout must be fenced on boot");
+
+            let taken = tasks_actor
+                .ask(tasks::CheckoutTask {
+                    id: t2.id.clone(),
+                    session: s0.to_string(),
+                    actor: "agent:ops".into(),
+                })
+                .await
+                .expect("s0 must be able to check out T2 after orphan stream fenced");
+            assert_eq!(taken.checkout.unwrap().session, s0.to_string());
+
+            tasks_actor.kill();
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
     }
 }

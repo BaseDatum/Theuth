@@ -3227,6 +3227,88 @@
               "harvester"
             ],
             "type": "object"
+          },
+          {
+            "description": "238 P4: a parallel desk stream was forked (`parent = desk`, `kind = Stream`).",
+            "properties": {
+              "desk": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.output.SessionId"
+                  }
+                ],
+                "description": "The desk session (`s0`) that forked this stream."
+              },
+              "fork_seq": {
+                "description": "Highest desk `messages.seq` copied when this stream forked (`None` if desk was empty).",
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "label": {
+                "description": "Stream label (`\"s1\"`, `\"s2\"`, …).",
+                "type": "string"
+              },
+              "model": {
+                "description": "Effective model of the desk/stream.",
+                "type": "string"
+              },
+              "stream": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.output.SessionId"
+                  }
+                ],
+                "description": "The newly forked stream session (`s1`, `s2`, …)."
+              },
+              "type": {
+                "const": "StreamForked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "desk",
+              "stream",
+              "label",
+              "model"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "238 P4: a passive sibling (`<sibling sN> …`) or stream-end (`<stream sN done> …`)\nnote was persisted to `session`'s transcript without opening a turn.",
+            "properties": {
+              "seq": {
+                "description": "Persisted `messages.seq` of the note row.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.output.SessionId"
+                  }
+                ],
+                "description": "Session whose transcript received the note."
+              },
+              "text": {
+                "description": "Verbatim note text.",
+                "type": "string"
+              },
+              "type": {
+                "const": "StreamNote",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "session",
+              "seq",
+              "text"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -6678,6 +6760,88 @@
               "harvester"
             ],
             "type": "object"
+          },
+          {
+            "description": "238 P4: a parallel desk stream was forked (`parent = desk`, `kind = Stream`).",
+            "properties": {
+              "desk": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.receiver.SessionId"
+                  }
+                ],
+                "description": "The desk session (`s0`) that forked this stream."
+              },
+              "fork_seq": {
+                "description": "Highest desk `messages.seq` copied when this stream forked (`None` if desk was empty).",
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "label": {
+                "description": "Stream label (`\"s1\"`, `\"s2\"`, …).",
+                "type": "string"
+              },
+              "model": {
+                "description": "Effective model of the desk/stream.",
+                "type": "string"
+              },
+              "stream": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.receiver.SessionId"
+                  }
+                ],
+                "description": "The newly forked stream session (`s1`, `s2`, …)."
+              },
+              "type": {
+                "const": "StreamForked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "desk",
+              "stream",
+              "label",
+              "model"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "238 P4: a passive sibling (`<sibling sN> …`) or stream-end (`<stream sN done> …`)\nnote was persisted to `session`'s transcript without opening a turn.",
+            "properties": {
+              "seq": {
+                "description": "Persisted `messages.seq` of the note row.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.receiver.SessionId"
+                  }
+                ],
+                "description": "Session whose transcript received the note."
+              },
+              "text": {
+                "description": "Verbatim note text.",
+                "type": "string"
+              },
+              "type": {
+                "const": "StreamNote",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "session",
+              "seq",
+              "text"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -8219,6 +8383,11 @@
             "type": "string"
           },
           {
+            "const": "stream",
+            "description": "A parallel desk stream forked from a desk session (238).",
+            "type": "string"
+          },
+          {
             "const": "peer",
             "description": "A boundary endpoint outside this engine's sessions: a mesh peer or a contact (`peer:<name>`).",
             "type": "string"
@@ -9045,6 +9214,11 @@
           {
             "const": "observed",
             "description": "A watch-only child a harness runs inside itself (141 D2).",
+            "type": "string"
+          },
+          {
+            "const": "stream",
+            "description": "A parallel desk stream forked from a desk session (238).",
             "type": "string"
           },
           {
@@ -49707,6 +49881,14 @@
               }
             ],
             "description": "Live state."
+          },
+          "stream_fork_seq": {
+            "description": "238: highest desk `messages.seq` copied when this stream forked (`None` for non-streams or empty desk).",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -53931,6 +54113,11 @@
           {
             "const": "observed",
             "description": "A watch-only child a harness runs inside itself (141 D2).",
+            "type": "string"
+          },
+          {
+            "const": "stream",
+            "description": "A parallel desk stream forked from a desk session (238).",
             "type": "string"
           },
           {
@@ -58861,6 +59048,11 @@
             "const": "ask",
             "description": "An \"ask across notebooks\" session (144 §9): a normal durable root\nwithout a notebook binding whose first turn is the planned,\nbranched answer the engine wrote; the user keeps asking in it.\nListed by `notebook_ask_list`, otherwise a chat.",
             "type": "string"
+          },
+          {
+            "const": "stream",
+            "description": "A parallel stream forked from a log-mode desk (238 §3.1): `parent = desk`,\n`stream_of = desk`, `desk = NULL`, `name = \"s1\"|\"s2\"|…`. Speaks with the\ndesk's identity, shares the desk's log/ledger/knowledge, and keeps its\nown conversation.",
+            "type": "string"
           }
         ]
       },
@@ -59473,6 +59665,25 @@
             "default": false,
             "description": "A turn is in flight: the supervisor's live `TurnStarted`/`TurnFinished`\nview (what `AgentState::Running` means); `false` on a bare store row.",
             "type": "boolean"
+          },
+          "stream_fork_seq": {
+            "description": "238: highest desk `messages.seq` copied at fork time (`None` if forked from empty desk).",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "stream_of": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "238: desk session id (stream 0) when this row is a parallel stream."
           },
           "tags": {
             "default": [],
@@ -62765,6 +62976,14 @@
               }
             ],
             "description": "Live state."
+          },
+          "stream_fork_seq": {
+            "description": "238: highest desk `messages.seq` copied when this stream forked (`None` for non-streams or empty desk).",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -66881,6 +67100,11 @@
           {
             "const": "observed",
             "description": "A watch-only child a harness runs inside itself (141 D2).",
+            "type": "string"
+          },
+          {
+            "const": "stream",
+            "description": "A parallel desk stream forked from a desk session (238).",
             "type": "string"
           },
           {
@@ -71676,6 +71900,11 @@
             "const": "ask",
             "description": "An \"ask across notebooks\" session (144 §9): a normal durable root\nwithout a notebook binding whose first turn is the planned,\nbranched answer the engine wrote; the user keeps asking in it.\nListed by `notebook_ask_list`, otherwise a chat.",
             "type": "string"
+          },
+          {
+            "const": "stream",
+            "description": "A parallel stream forked from a log-mode desk (238 §3.1): `parent = desk`,\n`stream_of = desk`, `desk = NULL`, `name = \"s1\"|\"s2\"|…`. Speaks with the\ndesk's identity, shares the desk's log/ledger/knowledge, and keeps its\nown conversation.",
+            "type": "string"
           }
         ]
       },
@@ -72260,6 +72489,25 @@
             "default": false,
             "description": "A turn is in flight: the supervisor's live `TurnStarted`/`TurnFinished`\nview (what `AgentState::Running` means); `false` on a bare store row.",
             "type": "boolean"
+          },
+          "stream_fork_seq": {
+            "description": "238: highest desk `messages.seq` copied at fork time (`None` if forked from empty desk).",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "stream_of": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "238: desk session id (stream 0) when this row is a parallel stream."
           },
           "tags": {
             "default": [],
@@ -131623,6 +131871,14 @@
             "default": "any",
             "description": "Placement pin (79 decision 14): where every work session of this agent runs."
           },
+          "streams": {
+            "default": 1,
+            "description": "238 S8: maximum concurrent streams (`1..=8`, default `1`). Log mode only (S7).",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
           "tail_high_bytes": {
             "default": null,
             "description": "201 §4.2: per-agent fixed high mark in bytes (16_000..=512_000), above the low one.",
@@ -132958,6 +133214,14 @@
             "default": "any",
             "description": "Placement pin (79 decision 14): where every work session of this agent runs."
           },
+          "streams": {
+            "default": 1,
+            "description": "238 S8: maximum concurrent streams (`1..=8`, default `1`). Log mode only (S7).",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
           "tail_high_bytes": {
             "default": null,
             "description": "201 §4.2: per-agent fixed high mark in bytes (16_000..=512_000), above the low one.",
@@ -133054,6 +133318,7 @@
           "profile",
           "memory_model",
           "memory_effort",
+          "streams",
           "body"
         ],
         "type": "object"
@@ -135489,6 +135754,14 @@
             ],
             "default": "any",
             "description": "Placement pin (79 decision 14): where every work session of this agent runs."
+          },
+          "streams": {
+            "default": 1,
+            "description": "238 S8: maximum concurrent streams (`1..=8`, default `1`). Log mode only (S7).",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
           },
           "tail_high_bytes": {
             "default": null,

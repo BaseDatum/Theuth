@@ -3,7 +3,7 @@ import { expect, test } from 'vitest'
 import type { GraphNode } from '@/rpc/bindings/method.agent.output'
 import { GRAPH_FIXTURE, GRAPH_FIXTURE_ATTENTION as ATT, GRAPH_FIXTURE_NOW as T0 } from './fixture'
 import { fromSnapshot, type GraphState } from './reducer'
-import { awaitTarget, fadeOpacity, nextTtlTick, TTL_DEFAULTS, visibleGraph, windowMs } from './ttl'
+import { awaitTarget, fadeOpacity, nextTtlTick, nodeTtlMs, TTL_DEFAULTS, visibleGraph, windowMs } from './ttl'
 
 const MIN = 60_000
 const S = fromSnapshot(GRAPH_FIXTURE)
@@ -150,4 +150,9 @@ test('nextTtlTick: 5 s while something fades, else the next fade start, within [
 test('windowMs: the largest TTL, at most 7 days', () => {
   expect(windowMs(TTL_DEFAULTS)).toBe(1440 * MIN)
   expect(windowMs({ ...TTL_DEFAULTS, desk_min: 20_000 })).toBe(7 * 1440 * MIN)
+})
+
+test('nodeTtlMs: stream uses child_min like child and observed', () => {
+  const base = S.nodes.get('r1.docs') as GraphNode
+  expect(nodeTtlMs({ ...base, kind: 'stream' }, TTL_DEFAULTS)).toBe(TTL_DEFAULTS.child_min * MIN)
 })

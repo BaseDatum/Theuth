@@ -137,6 +137,28 @@ pub trait DeskRouter: Send + Sync {
         let _ = agent;
         Some(true)
     }
+    /// 238 S7/S8: maximum concurrent streams for `agent` (`>= 1`).
+    /// Returns `1` unless the agent's desk runs in `log` memory mode and `streams > 1`.
+    fn streams_cap(&self, agent: &str) -> usize {
+        let _ = agent;
+        1
+    }
+    /// 238: canonical desk session id for `session` (`Some(desk_id)` for a desk stream,
+    /// `None` otherwise). Used to attribute cross-task `write_budget` to the desk.
+    fn desk_of_session(&self, session: &str) -> Option<String> {
+        let _ = session;
+        None
+    }
+    /// 238: deliver `wake` and return the concrete session id that accepted it (e.g. a newly
+    /// forked stream id or the checked-out task's holder), or `None` to keep `desk_for(agent)`.
+    async fn deliver_routed(
+        &self,
+        agent: &str,
+        wake: &Wake,
+        task: Option<&Task>,
+    ) -> anyhow::Result<Option<String>> {
+        self.deliver(agent, wake, task).await.map(|()| None)
+    }
 }
 
 /// `ask` → `()`: the roster hands over its router once it is up. Replaces any earlier one.
@@ -492,6 +514,12 @@ pub struct FinishWake(pub Wake);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ReleaseClaims(pub String);
 
+/// 238: `tell`: a parallel stream session closed (or was found orphaned on boot);
+/// release its claimed wakes and fence any `Doing` task checkout it still holds
+/// so another session can take over immediately.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReleaseStream(pub String);
+
 /// `tell` (179 D3): `agent` was un-paused — its wakes' back-off is cleared
 /// and a dispatch pass runs now.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -501,6 +529,16 @@ pub struct Unpaused(pub String);
 /// while it is paused.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HeldWakes(pub String);
+
+/// 238 D11: `ask` → `bool`: whether any unclaimed wake exists for a task
+/// currently checked out by `session`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HasHeldWakes {
+    /// Bare agent name.
+    pub agent: String,
+    /// Checkout session id.
+    pub session: String,
+}
 
 /// `ask` → `Option<Wake>` (179 D2): the wake this desk session holds
 /// claimed — the one its suspended turn serves.
@@ -653,6 +691,7 @@ struct EpisodeSessionsClosing {
 struct Delivered {
     wake: Wake,
     ok: bool,
+    session: Option<String>,
 }
 
 /// Internal `tell`: the mesh told us who we are.
@@ -705,6 +744,60 @@ impl Tasks {
             peers.push((p.id.0, p.name, p.reachable));
         }
         Some((set, peers))
+    }
+
+    /// Run one wake-dispatch pass inline: claim deliverable wakes in the ledger
+    /// and spawn off-mailbox delivery tasks that report back via [`Delivered`].
+    /// Calling this directly from handlers (`Dispatch`, `ReleaseStream`,
+    /// `Unpaused`) avoids sending `Dispatch` to our own bounded mailbox, which
+    /// can deadlock when the mailbox is full.
+    async fn dispatch_now(&mut self, me: &ActorRef<Self>) {
+        let Some(router) = self.ledger.router.clone() else {
+            return;
+        };
+        if !(self.ledger.synced)() {
+            return;
+        }
+        let deliveries = match self.ledger.dispatch().await {
+            Ok(d) => d,
+            Err(e) => {
+                tracing::error!("wake dispatch: {e}");
+                return;
+            }
+        };
+        // Off the mailbox: opening a desk may be slow.
+        for d in deliveries {
+            let me = me.clone();
+            let router = router.clone();
+            tokio::spawn(async move {
+                let (ok, session) = match router
+                    .deliver_routed(&d.wake.agent, &d.wake, d.task.as_ref())
+                    .await
+                {
+                    Ok(session) => {
+                        tracing::info!(agent = %d.wake.agent, wake = %d.wake.id, task = ?d.wake.task, reason = d.wake.reason.as_str(), session = ?session, "wake delivered");
+                        (true, session)
+                    }
+                    // 179 D3: the roster's gate (`held: …`) is the backstop
+                    // for a pause this pass did not see yet.
+                    Err(e) if e.to_string().starts_with("held: ") => {
+                        tracing::debug!(agent = %d.wake.agent, "wake not delivered: {e:#}");
+                        (false, None)
+                    }
+                    Err(e) => {
+                        tracing::warn!(agent = %d.wake.agent, "wake not delivered: {e:#}");
+                        (false, None)
+                    }
+                };
+                let _ = me
+                    .tell(Delivered {
+                        wake: d.wake,
+                        ok,
+                        session,
+                    })
+                    .await;
+            });
+        }
     }
 }
 
@@ -1319,6 +1412,32 @@ impl Message<ReleaseClaims> for Tasks {
     }
 }
 
+impl Message<ReleaseStream> for Tasks {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: ReleaseStream,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        match self.ledger.release_stream(&m.0).await {
+            Ok(orphaned) => {
+                if !orphaned.is_empty() {
+                    tracing::info!(
+                        session = %m.0,
+                        ?orphaned,
+                        "238: closed stream checkouts fenced for re-dispatch"
+                    );
+                }
+                self.dispatch_now(ctx.actor_ref()).await;
+            }
+            Err(e) => {
+                tracing::error!(session = %m.0, "238: stream claims/checkouts not released: {e}");
+            }
+        }
+    }
+}
+
 impl Message<Unpaused> for Tasks {
     type Reply = ();
 
@@ -1326,7 +1445,7 @@ impl Message<Unpaused> for Tasks {
         if let Err(e) = self.ledger.unpaused(&m.0).await {
             tracing::error!(agent = %m.0, "back-off not cleared: {e}");
         }
-        let _ = ctx.actor_ref().tell(Dispatch).await;
+        self.dispatch_now(ctx.actor_ref()).await;
     }
 }
 
@@ -1338,6 +1457,20 @@ impl Message<HeldWakes> for Tasks {
             tracing::error!(agent = %m.0, "held wakes not counted: {e}");
             0
         })
+    }
+}
+
+impl Message<HasHeldWakes> for Tasks {
+    type Reply = bool;
+
+    async fn handle(&mut self, m: HasHeldWakes, _: &mut Context<Self, Self::Reply>) -> bool {
+        self.ledger
+            .has_held_wakes(&m.agent, &m.session)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::error!(agent = %m.agent, session = %m.session, "held wakes for session not checked: {e}");
+                false
+            })
     }
 }
 
@@ -1431,46 +1564,7 @@ impl Message<Dispatch> for Tasks {
     /// 182 D4: every engine dispatches — the wakes of the tasks it works.
     /// M2a: not before the first sync with the mesh (a task may have moved).
     async fn handle(&mut self, _: Dispatch, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        let Some(router) = self.ledger.router.clone() else {
-            return;
-        };
-        if !(self.ledger.synced)() {
-            return;
-        }
-        let deliveries = match self.ledger.dispatch().await {
-            Ok(d) => d,
-            Err(e) => {
-                tracing::error!("wake dispatch: {e}");
-                return;
-            }
-        };
-        // Off the mailbox: opening a desk may be slow.
-        for d in deliveries {
-            let me = ctx.actor_ref().clone();
-            let router = router.clone();
-            tokio::spawn(async move {
-                let ok = match router
-                    .deliver(&d.wake.agent, &d.wake, d.task.as_ref())
-                    .await
-                {
-                    Ok(()) => {
-                        tracing::info!(agent = %d.wake.agent, wake = %d.wake.id, task = ?d.wake.task, reason = d.wake.reason.as_str(), "wake delivered");
-                        true
-                    }
-                    // 179 D3: the roster's gate (`held: …`) is the backstop
-                    // for a pause this pass did not see yet.
-                    Err(e) if e.to_string().starts_with("held: ") => {
-                        tracing::debug!(agent = %d.wake.agent, "wake not delivered: {e:#}");
-                        false
-                    }
-                    Err(e) => {
-                        tracing::warn!(agent = %d.wake.agent, "wake not delivered: {e:#}");
-                        false
-                    }
-                };
-                let _ = me.tell(Delivered { wake: d.wake, ok }).await;
-            });
-        }
+        self.dispatch_now(ctx.actor_ref()).await;
     }
 }
 
@@ -1479,7 +1573,7 @@ impl Message<Delivered> for Tasks {
 
     async fn handle(&mut self, m: Delivered, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let r = if m.ok {
-            self.ledger.delivered(&m.wake).await
+            self.ledger.delivered(&m.wake, m.session.as_deref()).await
         } else {
             self.ledger.delivery_failed(&m.wake).await
         };
@@ -2179,5 +2273,80 @@ mod tests {
         assert!(blocked.is_empty());
         probe.gate.notify_one();
         assert!(orphaned(&actor, &id).await, "the sweep did not apply");
+    }
+
+    /// 238: `ReleaseStream` dispatches inline instead of self-sending `Dispatch`
+    /// onto our own bounded mailbox — even when the mailbox is full, it completes
+    /// without deadlocking, fences the closed stream's checkout, and re-dispatches
+    /// the released wake.
+    #[tokio::test]
+    async fn release_stream_dispatches_inline_with_full_mailbox() {
+        let mut r = ledger::tests::rig().await;
+        let router = r.router.clone();
+        router.streams.lock().unwrap().insert("ops".into(), 2);
+        let t1 = r.task("agent:ops").await;
+        let t2 = r.task("agent:ops").await;
+        let batch = r.ledger.dispatch().await.unwrap();
+        assert_eq!(batch.len(), 2);
+        r.ledger
+            .delivered(&batch[0].wake, Some("d-ops"))
+            .await
+            .unwrap();
+        r.ledger
+            .delivered(&batch[1].wake, Some("s1-ops"))
+            .await
+            .unwrap();
+        r.ledger
+            .checkout(&t1.id, "d-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .checkout(&t2.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        router.delivered.lock().unwrap().clear();
+
+        // Capacity-1 bounded mailbox: once `ReleaseStream` is popped by the actor
+        // and we enqueue `GetTask` behind it, the mailbox is 100% full. A self-send
+        // `ctx.actor_ref().tell(Dispatch).await` inside `ReleaseStream` would
+        // deadlock permanently here.
+        let actor = Tasks::spawn_with_mailbox(
+            Tasks {
+                ledger: r.ledger,
+                escalations: Default::default(),
+            },
+            kameo::mailbox::bounded(1),
+        );
+        actor
+            .tell(ReleaseStream("s1-ops".into()))
+            .try_send()
+            .expect("initial slot free");
+        tokio::task::yield_now().await;
+        let get_task = tokio::time::timeout(
+            Duration::from_secs(5),
+            actor.ask(GetTask(t2.id.clone())).enqueue(),
+        )
+        .await
+        .expect("enqueue GetTask timed out")
+        .expect("enqueue GetTask failed");
+
+        let t2_after = tokio::time::timeout(Duration::from_secs(5), get_task)
+            .await
+            .expect("ReleaseStream deadlocked on full bounded mailbox")
+            .expect("GetTask failed");
+        let co = t2_after.checkout.expect("t2 checkout kept as fenced");
+        assert!(co.orphaned, "t2 checkout must be fenced");
+        assert_eq!(co.epoch, 2);
+
+        // Inline dispatch must have re-dispatched the released wake for ops.
+        let mut saw_delivery = false;
+        for _ in 0..200 {
+            if !router.delivered.lock().unwrap().is_empty() {
+                saw_delivery = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(saw_delivery, "ReleaseStream did not dispatch released wake");
     }
 }

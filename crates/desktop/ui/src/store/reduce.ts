@@ -386,6 +386,10 @@ function userEntries(
       // 171F B4: `turn` when this row opened the turn, so `foldCells` can hand it to the user's words that follow.
       case "cell_result":
         return { id: nextId(), ...c, turn, context };
+      // 238 P4: passive `<sibling sN>` and `<stream sN done>` rows; `seq` dedupes live `StreamNote` against reload.
+      case "sibling_note":
+      case "stream_done":
+        return { id: nextId(), ...c, seq: seqOf(context), context };
       // 137G G10: the endless view was shrunk to fit — a muted info line, not a user bubble or a nudge card.
       case "memory":
         return { id: nextId(), kind: "info", text: c.text, context };
@@ -433,6 +437,46 @@ function addAdvisory(s: SessionSlice, entry: Advisory): SessionSlice {
   return cur.seq === undefined && entry.seq !== undefined
     ? { ...s, entries: replaceAt(s.entries, at, { ...cur, seq: entry.seq }), entriesVersion: s.entriesVersion + 1 }
     : s;
+}
+
+type StreamNoteEntry = Extract<Entry, { kind: "sibling_note" | "stream_done" }>;
+
+/**
+ * 238 P4: show one `<sibling sN>` / `<stream sN done>` note row once, keyed by stored `seq` (plus stream/text for
+ * multi-line batches). Interjects above a streaming tail so live markdown never splits.
+ */
+function addStreamNote(s: SessionSlice, seq: number, text: string, now: number): SessionSlice {
+  const parsed = classify(text);
+  if (!parsed) return s;
+  const notes = parsed.filter(
+    (c): c is Extract<Injected, { kind: "sibling_note" | "stream_done" }> =>
+      c.kind === "sibling_note" || c.kind === "stream_done",
+  );
+  if (!notes.length) return s;
+  let next = s;
+  const atMs = now > 0 ? now : Date.now();
+  for (const item of notes) {
+    const idx = next.entries.findLastIndex(
+      (x): x is StreamNoteEntry =>
+        x.kind === item.kind &&
+        x.stream === item.stream &&
+        x.text === item.text &&
+        (x.seq === undefined || x.seq === seq),
+    );
+    if (idx < 0) {
+      next = interject({ ...next, live: next.live + 1 }, { id: nextId(), ...item, seq, at: atMs });
+    } else {
+      const cur = next.entries[idx] as StreamNoteEntry;
+      if (cur.seq === undefined) {
+        next = {
+          ...next,
+          entries: replaceAt(next.entries, idx, { ...cur, seq }),
+          entriesVersion: next.entriesVersion + 1,
+        };
+      }
+    }
+  }
+  return next;
 }
 
 /** The newest `you` row stamped with the turn it opened: an own send or an injected steer whose `TurnStarted` echo was
@@ -696,6 +740,10 @@ function signature(e: Entry): string {
       return `${e.kind[0]}${e.turn ?? ""}\n${e.text}`;
     case "advisory":
       return e.seq === undefined ? `a${notesKey(e.notes)}` : `a${e.seq}`;
+    case "sibling_note":
+      return e.seq === undefined ? `sn${e.stream}\n${e.text}` : `sn${e.seq}\n${e.stream}\n${e.text}`;
+    case "stream_done":
+      return e.seq === undefined ? `sd${e.stream}\n${e.text}` : `sd${e.seq}\n${e.stream}\n${e.text}`;
     case "file":
       return `f${e.file.holder}/${e.file.id}\n${e.file.state}`;
     default:
@@ -998,6 +1046,9 @@ export function apply(
     // 125 §8.3: one Advisory card per stored row, whichever of the event, the wrapper echo or the reload lands first.
     case "AdvisoryAdded":
       return addAdvisory(slice, { id: nextId(), kind: "advisory", notes: e.advisory.notes, seq: e.seq, at: e.advisory.at_ms, question: questionOf(e.advisory) });
+    // 238 P4: passive `<sibling sN>` / `<stream sN done>` row persisted to the session without opening a turn.
+    case "StreamNote":
+      return addStreamNote(slice, e.seq, e.text, ctx.now);
     // 125 §3: one `advisor → <model | off>` line when the advisor's model changes; state ticks (reviewing/idle) print nothing.
     case "AdvisorChanged": {
       const model = e.status.state === "off" ? null : (e.status.model ?? null);
@@ -1843,6 +1894,42 @@ export function route(
     }
     return true;
   }
+  // 238 P4: a parallel desk stream forked from `desk` — register `kind: "stream"` on `desk.children` and set
+  // `stream.parent = desk`, without inserting a `↳ spawned` info line in the desk transcript.
+  if (e.type === "StreamForked") {
+    const child = draft[e.stream] ?? empty(e.stream);
+    draft[e.stream] = {
+      ...child,
+      name: e.label,
+      parent: e.desk,
+      kind: "stream",
+      model: e.model || child.model,
+    };
+    const now = new Date().toISOString();
+    for (let id: string | null | undefined = e.desk, depth = 1; id; depth++) {
+      const s: SessionSlice | undefined = draft[id];
+      if (!s) break;
+      const prev = s.children[e.stream];
+      const row: AgentInfo = receiveComponent("method.agent.output.AgentInfo", {
+        ...prev,
+        id: e.stream,
+        name: e.label,
+        parent: e.desk,
+        depth,
+        agent: null,
+        model: e.model || child.harnessModel || prev?.model || "",
+        state: { state: "running" },
+        started_at: prev?.started_at ?? now,
+        finished_at: null,
+        last: prev?.last ?? "",
+        kind: "stream",
+        stream_fork_seq: e.fork_seq ?? prev?.stream_fork_seq ?? null,
+      });
+      draft[id] = { ...s, children: { ...s.children, [e.stream]: row } };
+      id = s.parent;
+    }
+    return true;
+  }
   // 141 §9.1: a watch-only child the harness announced or moved — the child's slice and a row on every ancestor,
   // no `↳ spawned` line (the roster card is the parent-transcript artefact). A repeat upserts the same row.
   if (e.type === "ObservedChildChanged") {
@@ -1910,7 +1997,8 @@ export function route(
       let next = track?.patch ? track.patch(row) : row;
       if (beats) next = beat(next, ctx.now);
       let up: SessionSlice = next !== row ? { ...s, children: { ...s.children, [e.session]: next } } : s;
-      if (direct && track?.note) up = interject(up, track.note(row.name));
+      // 238 P4: a cancelled stream delivers a `<stream sN done>` note instead of a `↳ sN cancelled` info line.
+      if (direct && track?.note && !(row.kind === "stream" && e.type === "TurnFinished")) up = interject(up, track.note(row.name));
       if (up !== s) {
         draft[id] = up;
         changed = true;

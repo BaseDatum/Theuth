@@ -151,6 +151,18 @@ test('183 §4.5: the approvals pill follows the session\'s effective value on it
 
 test('the context, cost and approvals-off chips, the panel buttons, and non-watching parent are gone from the header at every tier (composer bar and the bar above it); the rest stays', () => {
   const order = ids(headerOrder(true))
-  for (const gone of ['context', 'cost', 'approvalsOff', 'terminals', 'browser', 'artifacts', 'codemap', 'desktop', 'parent']) expect(order).not.toContain(gone)
+  for (const gone of ['context', 'cost', 'approvalsOff', 'terminals', 'browser', 'artifacts', 'codemap', 'desktop', 'parent', 'streams']) expect(order).not.toContain(gone)
   for (const kept of ['title', 'memory', 'owner', 'shared', 'pending', 'popout', 'more', 'menu', 'close']) expect(order).toContain(kept)
+})
+
+test('238 P4: streams item renders inline right after memory at tier 0 and collapses to bar + menu at tiers 1–2', () => {
+  const order = headerOrder(true, false, false, true)
+  const full = ids(layout(order, 0).bar)
+  expect(full.indexOf('streams')).toBe(full.indexOf('memory') + 1)
+  expect(layout(order, 0).menu).toEqual([])
+  for (const tier of [1, 2]) {
+    const l = layout(order, tier)
+    expect(ids(l.bar)).toContain('streams')
+    expect(ids(l.menu)).toContain('streams')
+  }
 })

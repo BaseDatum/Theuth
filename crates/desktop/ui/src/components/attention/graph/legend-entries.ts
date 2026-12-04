@@ -25,6 +25,7 @@ export function legendSections(): LegendSection[] {
       entries: [
         { id: 'kind:root', label: `${KIND.desk.label} or ${KIND.root.label.toLowerCase()}`, detail: 'top of a tree: heavier frame, bold name, kind tag', swatch: { kind: 'card', heavy: true, dashed: false, tag: KIND.desk.tag } },
         { id: 'kind:child', label: KIND.child.label, detail: KIND.child.detail, swatch: { kind: 'card', heavy: false, dashed: false, tag: null } },
+        { id: 'kind:stream', label: KIND.stream.label, detail: KIND.stream.detail, swatch: { kind: 'card', heavy: false, dashed: false, tag: KIND.stream.tag } },
         { id: 'kind:peer', label: KIND.peer.label, detail: KIND.peer.detail, swatch: { kind: 'card', heavy: false, dashed: true, tag: KIND.peer.tag } },
         { id: 'mark:ring', label: MARK.ring.label, detail: MARK.ring.detail, swatch: { kind: 'ring', tone: MARK.ring.tone } },
         { id: 'mark:selected', label: MARK.selected.label, detail: MARK.selected.detail, swatch: { kind: 'border', tone: MARK.selected.tone } },

@@ -207,6 +207,10 @@ impl TryFrom<String> for RunsIn {
     }
 }
 
+fn default_streams() -> u8 {
+    1
+}
+
 /// `agents/<name>.md` parsed (67 §6.1): the front matter plus the charter body.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -286,6 +290,10 @@ pub struct AgentFile {
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub memory_effort: Option<String>,
+    /// 238 S8: maximum concurrent streams (`1..=8`, default `1`). Log mode only (S7).
+    #[serde(default = "default_streams")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub streams: u8,
     /// The charter (markdown body).
     pub body: String,
 }
