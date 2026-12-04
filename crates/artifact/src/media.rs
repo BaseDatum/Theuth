@@ -708,11 +708,9 @@ fn probe_webm_reader<R: Read + Seek>(r: &mut R) -> ProbeResult {
                         }
                         found_tracks = true;
                     }
-                    0x1F43_B675 => {
-                        // Cluster: stop scanning once media clusters start.
-                        if found_info || found_tracks {
-                            break;
-                        }
+                    // Cluster: stop scanning once media clusters start.
+                    0x1F43_B675 if found_info || found_tracks => {
+                        break;
                     }
                     _ => {}
                 }
@@ -1119,11 +1117,9 @@ fn parse_webm_segment(seg: &[u8], out: &mut ProbeResult) {
                 parse_webm_tracks(payload, out);
                 found_tracks = true;
             }
-            0x1F43_B675 => {
-                // Cluster: stop scanning once media clusters begin if we already got headers.
-                if found_info || found_tracks {
-                    break;
-                }
+            // Cluster: stop scanning once media clusters begin if we already got headers.
+            0x1F43_B675 if found_info || found_tracks => {
+                break;
             }
             _ => {}
         }
@@ -1143,7 +1139,7 @@ fn parse_webm_info(info: &[u8], out: &mut ProbeResult) {
             break;
         };
         match id {
-            0x2AD7_B1 => {
+            0x002A_D7B1 => {
                 if let Some(v) = ebml_uint(payload)
                     && v > 0
                 {
@@ -1200,7 +1196,7 @@ fn parse_webm_track_entry(entry: &[u8], out: &mut ProbeResult) {
         };
         match id {
             0x83 => track_type = ebml_uint(payload),
-            0x23E3_83 => default_duration_ns = ebml_uint(payload),
+            0x0023_E383 => default_duration_ns = ebml_uint(payload),
             0xE0 => video_slice = Some(payload),
             0xE1 => audio_slice = Some(payload),
             _ => {}

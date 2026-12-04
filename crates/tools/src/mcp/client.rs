@@ -80,11 +80,17 @@ pub(super) struct ProgressUpdate {
     pub message: Option<String>,
 }
 
+/// Bounded FIFO buffer for progress notifications that arrive before a call registers its waiter.
+type EarlyProgressBuffer = (
+    VecDeque<ProgressToken>,
+    HashMap<ProgressToken, Vec<ProgressUpdate>>,
+);
+
 /// Shared router connecting [`McpClientHandler`] notifications to in-flight tool calls.
 #[derive(Default)]
 pub(super) struct ProgressHub {
     call_waiters: Mutex<HashMap<ProgressToken, mpsc::UnboundedSender<ProgressUpdate>>>,
-    early_progress: Mutex<(VecDeque<ProgressToken>, HashMap<ProgressToken, Vec<ProgressUpdate>>)>,
+    early_progress: Mutex<EarlyProgressBuffer>,
     task_waiters: Mutex<HashMap<String, mpsc::UnboundedSender<DetailedTask>>>,
 }
 
