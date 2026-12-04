@@ -930,6 +930,7 @@ async fn apply_table(
 /// shadow clock here it lands only where the local value is absent or NULL.
 /// An unclocked local value predates replication (written before the attach),
 /// and no peer's placeholder may replace it.
+#[allow(clippy::too_many_arguments)]
 async fn apply_row(
     attached: &Attached,
     table: &str,
