@@ -425,6 +425,93 @@ test('expanded desktop Spaces row renders anchored popover (not centered dialog)
   expect(document.body.querySelector('#new-workspace-name')).not.toBeNull()
 })
 
+test('SpacesPopoverBody exposes edit button for non-Main spaces, footer edit action, and right-click edit opening SpaceEditorDialog', async () => {
+  tiling(['a'])
+  const review = usePanes.getState().createWorkspace('Review', { color: 'lapis', projects: ['alpha'] })
+  usePanes.getState().switchWorkspaceByIndex(0)
+
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  await act(async () => {
+    root.render(
+      h(
+        SidebarProvider,
+        { rail: true, defaultOpen: true },
+        h(SidebarMenu, null, h(WorkspaceRow, { className: 'h-9' })),
+        h(WorkspaceHost),
+      ),
+    )
+  })
+  unmount = async () => {
+    await act(async () => root.unmount())
+  }
+
+  const spacesBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Spaces"]')!
+  await act(async () => spacesBtn.click())
+
+  // Edit button exists for non-Main space with touch visibility and no hover-only opacity-0, and never for Main.
+  expect(document.body.querySelector('button[aria-label="Edit Main"]')).toBeNull()
+  const editReviewBtn = document.body.querySelector<HTMLButtonElement>('button[aria-label="Edit Review"]')!
+  expect(editReviewBtn).not.toBeNull()
+  expect(editReviewBtn.getAttribute('title')).toBe('Edit space')
+  expect(editReviewBtn.className).toContain('pointer-coarse:opacity-100')
+  expect(editReviewBtn.className).not.toContain('opacity-0')
+
+  // Footer "Edit <current>…" is absent while Main is active.
+  expect(document.body.querySelector('[data-spaces-edit-current]')).toBeNull()
+
+  // Clicking the row edit button closes the popover, dispatches theuth:edit-space, and opens SpaceEditorDialog.
+  const editEvents: string[] = []
+  const onEdit = (e: Event) => {
+    const id = (e as CustomEvent<{ id?: string }>).detail?.id
+    if (id) editEvents.push(id)
+  }
+  window.addEventListener('theuth:edit-space', onEdit)
+  try {
+    await act(async () => editReviewBtn.click())
+    expect(editEvents).toEqual([review.id])
+    expect(document.body.querySelector('[data-spaces-popover]')).toBeNull()
+    const editor = document.body.querySelector<HTMLElement>('[data-space-editor]')!
+    expect(editor).not.toBeNull()
+    expect(editor.querySelector<HTMLInputElement>('#edit-space-name')!.value).toBe('Review')
+    expect(editor.textContent).toContain('Checked projects belong to this space. Uncheck to remove one.')
+
+    // Close the editor via Cancel.
+    const cancelBtn = [...editor.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Cancel')!
+    await act(async () => cancelBtn.click())
+    expect(document.body.querySelector('[data-space-editor]')).toBeNull()
+
+    // Right-clicking a non-Main row in the popover opens SpaceEditorDialog (not the switcher dialog).
+    await act(async () => spacesBtn.click())
+    const reviewRowBtn = document.body.querySelector<HTMLButtonElement>(`[data-rail-workspace="${review.id}"]`)!
+    await act(async () => {
+      reviewRowBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    })
+    expect(document.body.querySelector('[data-spaces-popover]')).toBeNull()
+    expect(document.body.querySelector('input[aria-label="Filter spaces"]')).toBeNull()
+    expect(document.body.querySelector('[data-space-editor]')).not.toBeNull()
+    const cancelBtn2 = [...document.body.querySelectorAll<HTMLButtonElement>('[data-space-editor] button')].find(
+      (b) => b.textContent === 'Cancel',
+    )!
+    await act(async () => cancelBtn2.click())
+
+    // Switching to Review reveals the footer "Edit Review…" row, which also opens SpaceEditorDialog.
+    await act(async () => {
+      usePanes.getState().switchWorkspace(review.id)
+    })
+    await act(async () => spacesBtn.click())
+    const footerEdit = document.body.querySelector<HTMLButtonElement>('[data-spaces-edit-current]')!
+    expect(footerEdit).not.toBeNull()
+    expect(footerEdit.textContent).toContain('Edit Review…')
+    await act(async () => footerEdit.click())
+    expect(document.body.querySelector('[data-spaces-popover]')).toBeNull()
+    expect(document.body.querySelector('[data-space-editor]')).not.toBeNull()
+    expect(editEvents).toEqual([review.id, review.id, review.id])
+  } finally {
+    window.removeEventListener('theuth:edit-space', onEdit)
+  }
+})
+
 test('collapsed desktop Spaces rail popover uses the same popover component and keeps sidebar collapsed on switch', async () => {
   tiling(['a'])
   const review = usePanes.getState().createWorkspace('Review', { color: 'lapis' })

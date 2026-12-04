@@ -117,6 +117,9 @@ export function SpaceEditorDialog({
 
           <div className="flex flex-col gap-1.5">
             <span className="text-xs font-medium text-fg-secondary">Projects</span>
+            <p className="text-[11px] text-fg-tertiary">
+              Checked projects belong to this space. Uncheck to remove one.
+            </p>
             <ProjectMultiSelect
               selected={currentProjects}
               spaceId={space.id}

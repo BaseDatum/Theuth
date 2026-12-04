@@ -135,6 +135,9 @@ test('SpaceEditorDialog shows "also in <space>" badge, toggles projects, and man
     }),
   )
 
+  const editor = document.querySelector<HTMLElement>('[data-space-editor]')!
+  expect(editor.textContent).toContain('Checked projects belong to this space. Uncheck to remove one.')
+
   const sharedOption = document.querySelector<HTMLElement>('[data-project-option="shared"]')!
   expect(sharedOption.textContent).toContain('also in Client B')
   expect(other.id).not.toBe(target.id)
