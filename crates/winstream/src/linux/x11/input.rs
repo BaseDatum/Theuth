@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use x11rb::CURRENT_TIME;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
+    self, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
     MOTION_NOTIFY_EVENT, Window,
 };
 use x11rb::protocol::xtest;
@@ -359,28 +359,26 @@ pub fn dispatch_x11_input<C: Connection>(
             y,
             button,
             click_count: _,
-            modifiers,
+            modifiers: _,
         } => {
             let (rx, ry) = to_root_xy(x, y);
             // Ensure target window is focused for HID mouse/keyboard interaction.
             let _ = ewmh::focus_window(conn, screen_num, atoms, xid);
             fake_motion(conn, root, rx, ry)?;
-            with_modifiers(conn, root, modifiers, |c, r| {
-                fake_button(c, r, mouse_button_to_x11(button), true)
-            })?;
+            // Do not synthesize transient modifier press/release in MouseDown/MouseUp;
+            // modifiers are delivered via KeyDown/KeyUp so Shift-click / Ctrl-drag stay intact.
+            fake_button(conn, root, mouse_button_to_x11(button), true)?;
         }
         WindowInputEvent::MouseUp {
             x,
             y,
             button,
             click_count: _,
-            modifiers,
+            modifiers: _,
         } => {
             let (rx, ry) = to_root_xy(x, y);
             fake_motion(conn, root, rx, ry)?;
-            with_modifiers(conn, root, modifiers, |c, r| {
-                fake_button(c, r, mouse_button_to_x11(button), false)
-            })?;
+            fake_button(conn, root, mouse_button_to_x11(button), false)?;
         }
         WindowInputEvent::Scroll {
             x,
@@ -506,6 +504,12 @@ fn fake_key<C: Connection>(
     Ok(())
 }
 
+fn is_x11_keycode_held(keymap: &[u8; 32], x11_keycode: u8) -> bool {
+    let byte_idx = (x11_keycode / 8) as usize;
+    let bit_mask = 1u8 << (x11_keycode % 8);
+    (keymap[byte_idx] & bit_mask) != 0
+}
+
 fn with_modifiers<C: Connection, F>(
     conn: &C,
     root: Window,
@@ -515,22 +519,48 @@ fn with_modifiers<C: Connection, F>(
 where
     F: FnOnce(&C, Window) -> Result<(), HostError>,
 {
-    let mod_keys: &[(bool, u8)] = &[
-        (mods.ctrl, (EVDEV_KEY_LEFTCTRL + X11_KEYCODE_OFFSET) as u8),
-        (mods.alt, (EVDEV_KEY_LEFTALT + X11_KEYCODE_OFFSET) as u8),
-        (mods.meta, (EVDEV_KEY_LEFTMETA + X11_KEYCODE_OFFSET) as u8),
-        (mods.shift, (EVDEV_KEY_LEFTSHIFT + X11_KEYCODE_OFFSET) as u8),
+    let held_keymap = xproto::query_keymap(conn)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .map(|r| r.keys)
+        .unwrap_or([0u8; 32]);
+
+    let mod_keys: &[(bool, u8, u8)] = &[
+        (
+            mods.ctrl,
+            (EVDEV_KEY_LEFTCTRL + X11_KEYCODE_OFFSET) as u8,
+            (97 + X11_KEYCODE_OFFSET) as u8,
+        ),
+        (
+            mods.alt,
+            (EVDEV_KEY_LEFTALT + X11_KEYCODE_OFFSET) as u8,
+            (100 + X11_KEYCODE_OFFSET) as u8,
+        ),
+        (
+            mods.meta,
+            (EVDEV_KEY_LEFTMETA + X11_KEYCODE_OFFSET) as u8,
+            (126 + X11_KEYCODE_OFFSET) as u8,
+        ),
+        (
+            mods.shift,
+            (EVDEV_KEY_LEFTSHIFT + X11_KEYCODE_OFFSET) as u8,
+            (54 + X11_KEYCODE_OFFSET) as u8,
+        ),
     ];
-    for &(active, kc) in mod_keys {
-        if active {
-            fake_key(conn, root, kc, true)?;
+
+    let mut pressed_by_us = Vec::with_capacity(4);
+    for &(active, left_kc, right_kc) in mod_keys {
+        if active
+            && !is_x11_keycode_held(&held_keymap, left_kc)
+            && !is_x11_keycode_held(&held_keymap, right_kc)
+        {
+            fake_key(conn, root, left_kc, true)?;
+            pressed_by_us.push(left_kc);
         }
     }
     let res = f(conn, root);
-    for &(active, kc) in mod_keys.iter().rev() {
-        if active {
-            let _ = fake_key(conn, root, kc, false);
-        }
+    for kc in pressed_by_us.into_iter().rev() {
+        let _ = fake_key(conn, root, kc, false);
     }
     res
 }
@@ -599,5 +629,16 @@ mod tests {
         assert!(!mods.alt);
         assert!(!mods.meta);
         assert_eq!(key, "c");
+    }
+
+    #[test]
+    fn keymap_bit_check_detects_held_modifier_keycodes() {
+        let mut keys = [0u8; 32];
+        let shift_kc = (EVDEV_KEY_LEFTSHIFT + X11_KEYCODE_OFFSET) as u8;
+        let ctrl_kc = (EVDEV_KEY_LEFTCTRL + X11_KEYCODE_OFFSET) as u8;
+        assert!(!is_x11_keycode_held(&keys, shift_kc));
+        keys[(shift_kc / 8) as usize] |= 1u8 << (shift_kc % 8);
+        assert!(is_x11_keycode_held(&keys, shift_kc));
+        assert!(!is_x11_keycode_held(&keys, ctrl_kc));
     }
 }

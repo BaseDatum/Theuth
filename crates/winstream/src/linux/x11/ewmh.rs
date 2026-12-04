@@ -247,7 +247,9 @@ pub fn get_window_info<C: Connection>(
         .copied()
         .unwrap_or(0);
     let minimized = is_window_minimized(conn, xid, atoms);
-    let scale = detect_display_scale(conn, screen_num, atoms);
+    // X11 exposes raw X11 pixel coordinates across GetGeometry, XComposite, EWMH move/resize,
+    // and XTest input; report scale = 1.0 so logical and physical coordinates stay consistent.
+    let scale = 1.0;
 
     Ok(WindowInfo {
         window_id: WindowId::X11(xid),
@@ -313,7 +315,8 @@ pub fn list_windows<C: Connection>(
     .first()
     .copied()
     .unwrap_or(0);
-    let scale = detect_display_scale(conn, screen_num, atoms);
+    // Report scale = 1.0 consistently with raw X11 pixel bounds/resize/input coordinates.
+    let scale = 1.0;
 
     let mut out = Vec::new();
     for xid in clients {

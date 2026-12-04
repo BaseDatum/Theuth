@@ -55,6 +55,23 @@ pub struct X11Host {
     saved_frames: Arc<Mutex<HashMap<u32, SavedWindowFrame>>>,
 }
 
+fn build_saved_x11_frame(xid: u32, initial_info: &WindowInfo) -> Result<SavedWindowFrame, HostError> {
+    let bounds = initial_info.bounds.ok_or_else(|| {
+        HostError::WindowNotFound(format!("window x11-{xid} has no geometry"))
+    })?;
+    Ok(SavedWindowFrame {
+        native_wid: u64::from(xid),
+        pid: initial_info.pid,
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+        display_id: initial_info.display_id.unwrap_or(0),
+        was_minimized: initial_info.minimized,
+        vdd_activated: false,
+    })
+}
+
 impl X11Host {
     /// Connect to the active X11 `DISPLAY`, intern EWMH atoms, and initialize `xkbcommon`.
     pub fn new(config: HostConfig) -> Result<Self, HostError> {
@@ -125,6 +142,38 @@ impl X11Host {
             if frame.was_minimized {
                 let _ = ewmh::minimize_window(&*self.conn, self.screen_num, &self.atoms, xid);
             }
+            let _ = self.journal.remove(frame.native_wid, frame.pid);
+        }
+    }
+
+    async fn rollback_failed_open(&self, xid: u32, claimed_saved: bool) {
+        if !claimed_saved {
+            return;
+        }
+        let still_active = self
+            .streams
+            .lock()
+            .map(|m| m.values().any(|s| s.xid == xid))
+            .unwrap_or(false);
+        if still_active {
+            return;
+        }
+        let saved = self
+            .saved_frames
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(&xid));
+        if let Some(frame) = saved {
+            let conn = Arc::clone(&self.conn);
+            let screen_num = self.screen_num;
+            let atoms = Arc::clone(&self.atoms);
+            let was_minimized = frame.was_minimized;
+            let _ = tokio::task::spawn_blocking(move || {
+                if was_minimized {
+                    let _ = ewmh::minimize_window(&*conn, screen_num, &atoms, xid);
+                }
+            })
+            .await;
             let _ = self.journal.remove(frame.native_wid, frame.pid);
         }
     }
@@ -203,52 +252,84 @@ impl Host for X11Host {
         let screen_num = self.screen_num;
         let atoms = Arc::clone(&self.atoms);
 
-        let info = tokio::task::spawn_blocking(move || {
-            let info = ewmh::get_window_info(&*conn, screen_num, &atoms, xid)?;
-            if info.minimized {
-                ewmh::unminimize_window(&*conn, screen_num, &atoms, xid)?;
-                thread::sleep(Duration::from_millis(40));
-            }
+        // 1. Inspect initial window state BEFORE mutating minimized/mapped state.
+        let initial_info = tokio::task::spawn_blocking(move || {
             ewmh::get_window_info(&*conn, screen_num, &atoms, xid)
         })
         .await
         .map_err(|e| HostError::Other(format!("X11 open_stream inspect join: {e}")))??;
 
-        let bounds = info.bounds.ok_or_else(|| {
-            HostError::WindowNotFound(format!("window x11-{xid} has no geometry"))
-        })?;
+        let was_minimized = initial_info.minimized;
+        let saved = build_saved_x11_frame(xid, &initial_info)?;
 
-        // Save pre-stream frame to crash-recovery journal before modifying minimized/geometry state.
-        let saved = SavedWindowFrame {
-            native_wid: u64::from(xid),
-            pid: info.pid,
-            x: bounds.x,
-            y: bounds.y,
-            width: bounds.width,
-            height: bounds.height,
-            display_id: info.display_id.unwrap_or(0),
-            was_minimized: info.minimized,
-            vdd_activated: false,
-        };
+        // 2. Persist pre-stream frame (including `was_minimized`) to crash-recovery journal
+        // BEFORE un-minimizing the window.
+        let mut claimed_saved = false;
         if let Ok(mut map) = self.saved_frames.lock() {
-            map.entry(xid).or_insert_with(|| {
+            use std::collections::hash_map::Entry;
+            if let Entry::Vacant(vac) = map.entry(xid) {
                 let _ = self.journal.upsert(saved.clone());
-                saved
-            });
+                vac.insert(saved);
+                claimed_saved = true;
+            }
         }
+
+        // 3. Un-minimize if needed and refresh geometry; roll back journal/minimized state on any error.
+        let info = if was_minimized {
+            let conn = Arc::clone(&self.conn);
+            let atoms = Arc::clone(&self.atoms);
+            let res = tokio::task::spawn_blocking(move || {
+                ewmh::unminimize_window(&*conn, screen_num, &atoms, xid)?;
+                thread::sleep(Duration::from_millis(40));
+                ewmh::get_window_info(&*conn, screen_num, &atoms, xid)
+            })
+            .await
+            .map_err(|e| HostError::Other(format!("X11 unminimize join: {e}")))
+            .and_then(|r| r);
+            match res {
+                Ok(info) => info,
+                Err(e) => {
+                    self.rollback_failed_open(xid, claimed_saved).await;
+                    return Err(e);
+                }
+            }
+        } else {
+            initial_info
+        };
+
+        let Some(bounds) = info.bounds else {
+            self.rollback_failed_open(xid, claimed_saved).await;
+            return Err(HostError::WindowNotFound(format!(
+                "window x11-{xid} has no geometry"
+            )));
+        };
 
         let control = StreamControlState::new(&config);
         let initial_bitrate = control
             .bitrate_bps
             .load(std::sync::atomic::Ordering::Relaxed);
-        let mut encoder = LinuxEncoder::new(&config, initial_bitrate)?;
+        let mut encoder = match LinuxEncoder::new(&config, initial_bitrate) {
+            Ok(enc) => enc,
+            Err(e) => {
+                self.rollback_failed_open(xid, claimed_saved).await;
+                return Err(e);
+            }
+        };
         let encoder_backend = encoder.backend();
         let codec = encoder.codec();
         let capabilities = self.capabilities_for(encoder_backend);
 
-        let capturer = tokio::task::spawn_blocking(move || X11Capturer::open(xid))
+        let capturer_res = tokio::task::spawn_blocking(move || X11Capturer::open(xid))
             .await
-            .map_err(|e| HostError::Other(format!("X11 capturer open join: {e}")))??;
+            .map_err(|e| HostError::Other(format!("X11 capturer open join: {e}")))
+            .and_then(|r| r);
+        let capturer = match capturer_res {
+            Ok(c) => c,
+            Err(e) => {
+                self.rollback_failed_open(xid, claimed_saved).await;
+                return Err(e);
+            }
+        };
 
         let (cap_w, cap_h) = capturer.dimensions();
         let (width_px, height_px) = scaled_even_dimensions(
@@ -266,9 +347,11 @@ impl Host for X11Host {
         let worker_atoms = Arc::clone(&self.atoms);
         let worker_screen = self.screen_num;
         let worker_scale = info.scale;
-        let worker_caps = capabilities;
+        let mut worker_caps = capabilities;
+        let worker_streams = Arc::clone(&self.streams);
+        let worker_sid = stream_id.clone();
 
-        let worker = thread::Builder::new()
+        let worker = match thread::Builder::new()
             .name(format!("winstream-x11-{xid}"))
             .spawn(move || {
                 let mut capturer = capturer;
@@ -315,13 +398,23 @@ impl Host for X11Host {
                                 worker_ctrl.request_idr();
                             }
 
+                            let prev_backend = encoder.backend();
                             match encoder.encode(&raw, &worker_ctrl) {
                                 Ok(Some(pkt)) => {
                                     last_frame_at = Instant::now();
+                                    let backend_changed = encoder.backend() != prev_backend;
+                                    if backend_changed {
+                                        worker_caps.encoder = encoder.backend();
+                                        if let Ok(mut map) = worker_streams.lock()
+                                            && let Some(s) = map.get_mut(&worker_sid)
+                                        {
+                                            s.encoder_backend = encoder.backend();
+                                        }
+                                    }
                                     if !emitter.emit_packet(pkt, raw.logical_w, raw.logical_h) {
                                         break;
                                     }
-                                    if first_frame || dims_changed {
+                                    if first_frame || dims_changed || backend_changed {
                                         first_frame = false;
                                         if let Ok(wi) = ewmh::get_window_info(
                                             &*worker_conn,
@@ -365,7 +458,13 @@ impl Host for X11Host {
                     }
                 }
             })
-            .map_err(|e| HostError::Other(format!("spawn X11 capture thread: {e}")))?;
+        {
+            Ok(h) => h,
+            Err(e) => {
+                self.rollback_failed_open(xid, claimed_saved).await;
+                return Err(HostError::Other(format!("spawn X11 capture thread: {e}")));
+            }
+        };
 
         if let Ok(mut streams) = self.streams.lock() {
             streams.insert(
@@ -601,6 +700,33 @@ impl Host for X11Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_x11_frame_preserves_minimized_state_before_unminimize() {
+        let initial = WindowInfo {
+            window_id: WindowId::X11(0x2400007),
+            title: "Terminal".to_owned(),
+            app: "xfce4-terminal".to_owned(),
+            pid: 4321,
+            bounds: Some(crate::host::WindowBounds {
+                x: 100.0,
+                y: 80.0,
+                width: 900.0,
+                height: 600.0,
+            }),
+            focused: false,
+            minimized: true,
+            app_id: Some("xfce4-terminal".to_owned()),
+            display_id: Some(1),
+            scale: 1.0,
+        };
+        let saved = build_saved_x11_frame(0x2400007, &initial).expect("saved frame");
+        assert!(saved.was_minimized);
+        assert_eq!(saved.native_wid, 0x2400007);
+        assert_eq!(saved.pid, 4321);
+        assert_eq!(saved.width, 900.0);
+        assert_eq!(saved.height, 600.0);
+    }
 
     #[tokio::test]
     #[ignore = "requires an active X11 DISPLAY (Xvfb or Xtigervnc :1)"]
