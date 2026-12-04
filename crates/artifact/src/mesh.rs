@@ -42,9 +42,13 @@ pub const MAX_FRAME: usize = 64 * 1024 * 1024;
 const CHUNK: usize = 4 * 1024 * 1024;
 /// Per-peer budget for one fetch (or idle window during an `iroh-blobs` download).
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-/// Per-peer budget for a `Req::Locate` metadata lookup.
+/// Per-peer budget for a `Req::Locate` metadata lookup (includes first-time BLAKE3 + bao
+/// outboard import of multi-GB files on slow disks).
 #[cfg(not(target_os = "ios"))]
-const LOCATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const LOCATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+/// Interval between stale `iroh-blobs` tag/cache pruning passes (also runs once on startup).
+#[cfg(not(target_os = "ios"))]
+const BLOB_PRUNE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// One request per stream.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,9 +324,48 @@ pub async fn serve_on_with_blobs(
     stores: Arc<Stores>,
     blobs: Option<Arc<crate::blobs::BlobService>>,
 ) {
+    let prune_task = blobs.as_ref().map(|svc| {
+        let svc = svc.clone();
+        let data_dir = rt.data_dir.clone();
+        let shutdown = rt.shutdown.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(BLOB_PRUNE_INTERVAL);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    () = shutdown.cancelled() => break,
+                    _ = tick.tick() => {}
+                }
+                tokio::select! {
+                    () = shutdown.cancelled() => break,
+                    res = svc.prune_stale(&data_dir) => {
+                        match res {
+                            Ok(s) if s.tags_removed > 0 || s.cache_removed > 0 => {
+                                tracing::debug!(
+                                    tags_removed = s.tags_removed,
+                                    cache_removed = s.cache_removed,
+                                    "pruned stale iroh-blobs state"
+                                );
+                            }
+                            Ok(_) => {}
+                            Err(e) => tracing::warn!("iroh-blobs prune failed: {e:#}"),
+                        }
+                    }
+                }
+            }
+        })
+    });
     loop {
         let accepted = tokio::select! {
-            () = rt.shutdown.cancelled() => return,
+            () = rt.shutdown.cancelled() => {
+                if let Some(task) = prune_task {
+                    let _ = task.await;
+                }
+                if let Some(svc) = blobs {
+                    svc.shutdown().await;
+                }
+                return;
+            }
             a = transport.accept(ALPN_ARTIFACTS) => a,
         };
         match accepted {
@@ -2627,6 +2670,227 @@ mod tests {
             bad.shutdown().await;
             good.shutdown().await;
             fetcher.shutdown().await;
+        }
+
+        /// Concurrent `import_file` / `Req::Locate` calls for the same uncached file share one
+        /// single in-flight import rather than hashing the file multiple times in parallel, and
+        /// `LOCATE_TIMEOUT` gives large files ample headroom.
+        #[tokio::test]
+        async fn concurrent_locate_imports_deduplicate_single_import() {
+            assert!(
+                LOCATE_TIMEOUT >= Duration::from_secs(120),
+                "LOCATE_TIMEOUT should allow multi-GB hashing, got {LOCATE_TIMEOUT:?}"
+            );
+
+            let owner = LoopbackEngine::new("owner", true, true).await;
+            let bytes = deterministic_bytes(4 * 1024 * 1024 + 17, 61);
+            let name = sha_name(&bytes, "bin");
+            let att_dir = attachments_dir(owner.dir.path());
+            tokio::fs::create_dir_all(&att_dir).await.unwrap();
+            let path = att_dir.join(&name);
+            tokio::fs::write(&path, &bytes).await.unwrap();
+
+            let svc = owner.blobs.as_ref().unwrap().clone();
+            let rel = format!("attachments/{name}");
+            let expected_hash = iroh_blobs::Hash::new(&bytes);
+
+            let mut futs = Vec::new();
+            for _ in 0..8 {
+                let svc = svc.clone();
+                let rel = rel.clone();
+                let path = path.clone();
+                futs.push(async move { svc.import_file(&rel, &path).await });
+            }
+            let results = futures::future::join_all(futs).await;
+            for res in results {
+                let (hash, size) = res.expect("concurrent import succeeds");
+                assert_eq!(hash, expected_hash);
+                assert_eq!(size, bytes.len() as u64);
+            }
+            assert_eq!(
+                svc.import_executions(),
+                1,
+                "all concurrent callers should share a single store import"
+            );
+
+            owner.shutdown().await;
+        }
+
+        /// Downloaded large blobs are exported via `ExportMode::TryReference` (moved into `dest`
+        /// rather than duplicated in `<data_dir>/blobs/data/`), and remain servable via the store.
+        #[tokio::test]
+        async fn download_avoids_duplicate_owned_blob_copy() {
+            let owner = LoopbackEngine::new("owner", true, true).await;
+            let fetcher = LoopbackEngine::new("fetcher", true, true).await;
+            pair_connected(&owner, &fetcher).await;
+            owner.spawn_serve();
+            fetcher.spawn_serve();
+
+            let bytes = deterministic_bytes(256 * 1024 + 23, 83);
+            let name = sha_name(&bytes, "bin");
+            let owner_att = attachments_dir(owner.dir.path());
+            tokio::fs::create_dir_all(&owner_att).await.unwrap();
+            tokio::fs::write(owner_att.join(&name), &bytes)
+                .await
+                .unwrap();
+
+            let owner_id = owner.peer_id();
+            let dest = fetch_attachment_with_blobs(
+                fetcher.net.as_ref(),
+                &attachments_dir(fetcher.dir.path()),
+                &name,
+                Some(&owner_id),
+                fetcher.blobs.as_deref(),
+            )
+            .await
+            .expect("attachment fetched over iroh-blobs");
+            assert_eq!(tokio::fs::read(&dest).await.unwrap(), bytes);
+
+            let hash = iroh_blobs::Hash::new(&bytes);
+            let owned_data = fetcher
+                .dir
+                .path()
+                .join(BLOBS_DIR)
+                .join("data")
+                .join(format!("{}.data", hash.to_hex()));
+            assert!(
+                !tokio::fs::try_exists(&owned_data).await.unwrap(),
+                "owned copy {} should have been moved to dest via TryReference",
+                owned_data.display()
+            );
+            assert_eq!(
+                fetcher
+                    .blobs
+                    .as_ref()
+                    .unwrap()
+                    .store()
+                    .blobs()
+                    .status(hash)
+                    .await
+                    .unwrap(),
+                BlobStatus::Complete {
+                    size: bytes.len() as u64,
+                }
+            );
+
+            owner.shutdown().await;
+            fetcher.shutdown().await;
+        }
+
+        /// `prune_stale` removes `"theuth:<rel_path>"` tags and cache entries whose target file
+        /// has been deleted, allowing `FsStore`'s periodic GC to sweep the orphaned blob entry.
+        #[tokio::test]
+        async fn prune_stale_evicts_deleted_tags_cache_and_allows_gc() {
+            let owner = LoopbackEngine::new("owner", false, false).await;
+            let svc = BlobService::open_with_gc(
+                &owner.dir.path().join(BLOBS_DIR),
+                owner.net.clone(),
+                Some(Duration::from_millis(50)),
+            )
+            .await
+            .unwrap();
+
+            let att_dir = attachments_dir(owner.dir.path());
+            tokio::fs::create_dir_all(&att_dir).await.unwrap();
+
+            let stale_bytes = deterministic_bytes(64 * 1024 + 5, 19);
+            let stale_name = sha_name(&stale_bytes, "bin");
+            let stale_path = att_dir.join(&stale_name);
+            tokio::fs::write(&stale_path, &stale_bytes).await.unwrap();
+
+            let live_bytes = deterministic_bytes(64 * 1024 + 9, 27);
+            let live_name = sha_name(&live_bytes, "bin");
+            let live_path = att_dir.join(&live_name);
+            tokio::fs::write(&live_path, &live_bytes).await.unwrap();
+
+            let (stale_hash, _) = svc
+                .import_file(&format!("attachments/{stale_name}"), &stale_path)
+                .await
+                .unwrap();
+            let (live_hash, _) = svc
+                .import_file(&format!("attachments/{live_name}"), &live_path)
+                .await
+                .unwrap();
+            assert_eq!(svc.cache_len(), 2);
+
+            // Delete the stale file on disk; keep the live file.
+            tokio::fs::remove_file(&stale_path).await.unwrap();
+
+            let stats = svc.prune_stale(owner.dir.path()).await.unwrap();
+            assert_eq!(stats.tags_removed, 1);
+            assert_eq!(stats.cache_removed, 1);
+            assert_eq!(svc.cache_len(), 1);
+            assert!(
+                svc.store()
+                    .tags()
+                    .get(format!("theuth:attachments/{stale_name}"))
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                svc.store()
+                    .tags()
+                    .get(format!("theuth:attachments/{live_name}"))
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+
+            // Wait for FsStore's GC loop (50 ms interval) to sweep the untagged stale blob.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if !svc.store().blobs().has(stale_hash).await.unwrap() {
+                    break;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "GC did not sweep untagged stale blob in time"
+                );
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert!(
+                svc.store().blobs().has(live_hash).await.unwrap(),
+                "live tagged blob must survive GC"
+            );
+
+            svc.shutdown().await;
+            owner.shutdown().await;
+        }
+
+        /// Cancelling `rt.shutdown` causes `serve_on_with_blobs` to call `blobs.shutdown().await`
+        /// before returning, releasing the `redb` database lock immediately even if another `Arc`
+        /// clone of `BlobService` is still held.
+        #[tokio::test]
+        async fn serve_on_with_blobs_shuts_down_store_on_cancel() {
+            let owner = LoopbackEngine::new("owner", true, false).await;
+            let blobs_dir = owner.dir.path().join(BLOBS_DIR);
+            let kept_arc = owner.blobs.as_ref().unwrap().clone();
+
+            let rt = owner.rt.clone();
+            let transport: Arc<dyn Transport> = owner.net.clone();
+            let stores = owner.stores.clone();
+            let blobs = owner.blobs.clone();
+            let handle = tokio::spawn(async move {
+                serve_on_with_blobs(rt, transport, stores, blobs).await;
+            });
+
+            // Let the accept loop and startup prune spin up, then cancel shutdown.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            owner.rt.shutdown.cancel();
+            tokio::time::timeout(Duration::from_secs(5), handle)
+                .await
+                .expect("serve_on_with_blobs exits promptly on cancel")
+                .expect("serve task did not panic");
+
+            // Because `serve_on_with_blobs` called `blobs.shutdown().await`, reopening the
+            // underlying store succeeds right away even while `kept_arc` is still in scope.
+            let reopened = iroh_blobs::store::fs::FsStore::load(&blobs_dir)
+                .await
+                .expect("store lock released by serve_on_with_blobs shutdown");
+            reopened.shutdown().await.unwrap();
+            drop(kept_arc);
+            owner.net.shutdown().await;
         }
     }
 }
