@@ -496,6 +496,9 @@ impl SecretExpander for ToolsSecretExpander {
         let cx = ResolveCx {
             session,
             call_id: format!("env-materialize-{}", uuid::Uuid::now_v7()),
+            // Fail fast on locked external backends instead of blocking the `Agents` mailbox
+            // on interactive unlock prompts (joint review #3).
+            allow_interactive_unlock: false,
         };
         let fetched = resolve_external(payload, cx)
             .await

@@ -944,8 +944,15 @@ impl Hook {
     /// Fetch every external placeholder in `args`, each once; the first failure fails the call.
     /// When `mcp` is `true` (unattended MCP config expansion, 221 §3.3 / D20), each connection
     /// must have `mcp_config_refs` enabled and its `read` direction must not be always-ask, and a
-    /// locked connection fails immediately instead of waiting on an unlock card.
-    async fn resolve(&self, args: &serde_json::Value, mcp: bool) -> Result<Fetched, String> {
+    /// locked connection fails immediately instead of waiting on an unlock card. When
+    /// `allow_interactive_unlock` is `false`, a locked connection also fails fast without blocking
+    /// on an interactive unlock prompt.
+    async fn resolve(
+        &self,
+        args: &serde_json::Value,
+        mcp: bool,
+        allow_interactive_unlock: bool,
+    ) -> Result<Fetched, String> {
         let found = external_placeholders(args);
         let mut fetched = Fetched::default();
         for f in found {
@@ -983,6 +990,12 @@ impl Hook {
                     ));
                 }
                 ConnStatus::Locked => {
+                    if !allow_interactive_unlock {
+                        return Err(format!(
+                            "{}/{} is locked on this engine; unlock {}/{} in Secrets and retry",
+                            f.backend, r.conn, f.backend, r.conn
+                        ));
+                    }
                     let reason = format!("a tool call uses {body}");
                     self.externals.request_unlock(&b, reason).await?;
                 }
@@ -1173,16 +1186,16 @@ impl ::tools::secrets::Secrets for Hook {
     fn resolve_external<'a>(
         &'a self,
         args: &'a serde_json::Value,
-        _cx: ResolveCx,
+        cx: ResolveCx,
     ) -> BoxFuture<'a, Result<Fetched, String>> {
-        Box::pin(self.resolve(args, false))
+        Box::pin(self.resolve(args, false, cx.allow_interactive_unlock))
     }
 
     fn resolve_external_mcp<'a>(
         &'a self,
         args: &'a serde_json::Value,
     ) -> BoxFuture<'a, Result<Fetched, String>> {
-        Box::pin(self.resolve(args, true))
+        Box::pin(self.resolve(args, true, false))
     }
 
     fn redact<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
@@ -1293,7 +1306,66 @@ pub(crate) mod tests {
         ResolveCx {
             session: runtime::SessionId::new(),
             call_id: "1".into(),
+            allow_interactive_unlock: true,
         }
+    }
+
+    #[tokio::test]
+    async fn non_interactive_resolve_fails_fast_when_backend_is_locked() {
+        struct LockedFake;
+
+        #[async_trait::async_trait]
+        impl ExternalBackend for LockedFake {
+            fn backend(&self) -> &'static str {
+                "fake"
+            }
+            fn conn(&self) -> &str {
+                "locked"
+            }
+            fn status(&self) -> ConnStatus {
+                ConnStatus::Locked
+            }
+            async fn get(
+                &self,
+                _r: &ExternalRef,
+            ) -> Result<(zeroize::Zeroizing<String>, Option<String>), ExternalError> {
+                unreachable!("locked backend must fail before get()")
+            }
+            async fn list(
+                &self,
+                _prefix: Option<&str>,
+                _limit: usize,
+            ) -> Result<Vec<ExternalEntry>, ExternalError> {
+                Ok(Vec::new())
+            }
+            async fn describe(&self, _r: &ExternalRef) -> Result<ExternalMeta, ExternalError> {
+                Err(ExternalError::Unsupported("describe"))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(Vault::open(dir.path(), KeyStore::File).await.unwrap());
+        let ext = Arc::new(Externals::default());
+        ext.insert(Arc::new(LockedFake)).unwrap();
+        let hook = Hook::new(vault, ext, Duration::from_secs(5));
+
+        let args = json!({"k": "{{secret:fake/locked/x}}"});
+        let cx = ResolveCx {
+            session: runtime::SessionId::new(),
+            call_id: "env-materialize".into(),
+            allow_interactive_unlock: false,
+        };
+        let err = tokio::time::timeout(
+            Duration::from_secs(2),
+            hook.resolve_external(&args, cx),
+        )
+        .await
+        .expect("non-interactive resolve on locked backend must not hang waiting for unlock")
+        .expect_err("locked backend must return actionable error");
+        assert!(
+            err.contains("unlock fake/locked in Secrets"),
+            "unexpected error: {err}"
+        );
     }
 
     /// 221 §13 B2 (a): an external placeholder resolves, expands, and its value is scrubbed

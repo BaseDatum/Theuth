@@ -5339,6 +5339,7 @@ async fn invoke(
         let cx = crate::secrets::ResolveCx {
             session,
             call_id: call_id.clone(),
+            allow_interactive_unlock: true,
         };
         let fetched = match crate::secrets::resolve_external(&call.args, cx).await {
             Ok(f) => f,

@@ -190,7 +190,7 @@ impl EnvironmentsService {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
         if let Ok(Some(mcp)) = kameo::actor::ActorRef::<tools::Mcp>::lookup(tools::MCP_ACTOR)
-            && let Err(e) = mcp.ask(tools::CloseSessionEnvMcp { session }).await
+            && let Err(e) = mcp.tell(tools::CloseSessionEnvMcp { session }).await
         {
             tracing::warn!(%session, "environments: CloseSessionEnvMcp failed: {e}");
         }
@@ -1139,24 +1139,30 @@ impl EnvironmentsService {
             self.notify_mcp_and_registry(session).await;
         }
 
-        // Run login health checks at activation for any active env declaring `login` primitives (§16.2).
+        // Run login health checks in the background at activation so `reconcile_session` never
+        // blocks the `Agents` actor mailbox waiting on login check subprocesses (§16.2).
         for env in &envs {
             let has_logins = env
                 .primitives
                 .iter()
                 .any(|p| matches!(p, Primitive::Login { .. }));
             if has_logins {
-                let logins = self.login_runner.check_env(env, &materialized.env).await;
-                let needs_login = logins.iter().any(|l| l.state == LoginStatus::Expired);
-                let login_expires_at_ms = logins.iter().filter_map(|l| l.expires_at_ms).min();
-                self.rt
-                    .publish(EnvironmentsEvent::LoginState {
-                        name: env.name.clone(),
+                let login_runner = self.login_runner.clone();
+                let rt = self.rt.clone();
+                let env_clone = env.clone();
+                let env_vars = materialized.env.clone();
+                tokio::spawn(async move {
+                    let logins = login_runner.check_env(&env_clone, &env_vars).await;
+                    let needs_login = logins.iter().any(|l| l.state == LoginStatus::Expired);
+                    let login_expires_at_ms = logins.iter().filter_map(|l| l.expires_at_ms).min();
+                    rt.publish(EnvironmentsEvent::LoginState {
+                        name: env_clone.name,
                         logins,
                         needs_login,
                         login_expires_at_ms,
                     })
                     .await;
+                });
             }
         }
 
@@ -3004,5 +3010,43 @@ mod tests {
             Some(prev) => agent::env_hooks::install_env_runtime_hook(prev),
             None => agent::env_hooks::clear_env_runtime_hook(),
         }
+    }
+
+    #[tokio::test]
+    async fn reconcile_session_runs_login_checks_in_background() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_service(tmp.path());
+        let session = SessionId::new();
+
+        let mut env = simple_env("slow-login", None, false);
+        env.primitives.push(Primitive::Login {
+            name: "sso".to_owned(),
+            command: "true".to_owned(),
+            check: Some("sleep 1".to_owned()),
+            device_code: false,
+            interactive: false,
+            grants: Vec::new(),
+        });
+        svc.put(env).await.unwrap();
+        svc.approve("slow-login").await.unwrap();
+
+        tokio::time::timeout(
+            Duration::from_millis(500),
+            svc.reconcile_session(session, vec!["slow-login".to_owned()]),
+        )
+        .await
+        .expect("reconcile_session must not block on slow login check subprocesses")
+        .unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+        while svc.login_runner().cached_for_env("slow-login").is_empty()
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let states = svc.login_runner().cached_for_env("slow-login");
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].name, "sso");
+        assert_eq!(states[0].state, LoginStatus::Valid);
     }
 }

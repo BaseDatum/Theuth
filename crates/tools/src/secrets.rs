@@ -148,6 +148,10 @@ pub struct ResolveCx {
     pub session: SessionId,
     /// The tool call id.
     pub call_id: String,
+    /// When `false`, a `Locked` external backend fails fast with an actionable error instead of
+    /// awaiting interactive human unlock (used by environment reconciliation so it never freezes
+    /// the `Agents` actor mailbox).
+    pub allow_interactive_unlock: bool,
 }
 
 /// `(placeholder text) → value` for one call's external references, filled by
