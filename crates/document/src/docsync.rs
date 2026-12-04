@@ -226,6 +226,14 @@ struct PeerHandle {
     epoch: u64,
     live_tx: mpsc::UnboundedSender<DocId>,
     cancel: CancellationToken,
+    /// `true` once the manifest handshake has completed.
+    ready: bool,
+}
+
+#[cfg(test)]
+struct ManifestGate {
+    registered_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    proceed_rx: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
 struct Hub {
@@ -234,6 +242,8 @@ struct Hub {
     counters: Arc<DocSyncCounters>,
     next_epoch: AtomicU64,
     peers: Mutex<HashMap<PeerId, PeerHandle>>,
+    #[cfg(test)]
+    manifest_gate: Mutex<Option<ManifestGate>>,
 }
 
 impl Hub {
@@ -251,11 +261,21 @@ impl Hub {
                 epoch,
                 live_tx,
                 cancel,
+                ready: false,
             },
         ) {
             prev.cancel.cancel();
         }
         epoch
+    }
+
+    fn mark_peer_ready(&self, peer: &PeerId, epoch: u64) {
+        let mut map = self.peers.lock();
+        if let Some(p) = map.get_mut(peer)
+            && p.epoch == epoch
+        {
+            p.ready = true;
+        }
     }
 
     fn unregister_peer(&self, peer: &PeerId, epoch: u64) {
@@ -282,7 +302,11 @@ impl Hub {
     }
 
     fn connected_peers(&self) -> Vec<PeerId> {
-        self.peers.lock().keys().cloned().collect()
+        self.peers
+            .lock()
+            .iter()
+            .filter_map(|(id, p)| p.ready.then(|| id.clone()))
+            .collect()
     }
 }
 
@@ -310,7 +334,7 @@ impl DocSyncHandle {
 
     /// Whether `peer` currently has an active post-handshake docsync stream.
     pub fn is_peer_connected(&self, peer: &PeerId) -> bool {
-        self.hub.peers.lock().contains_key(peer)
+        self.hub.peers.lock().get(peer).is_some_and(|p| p.ready)
     }
 }
 
@@ -721,6 +745,31 @@ async fn run_stream(
 ) -> anyhow::Result<()> {
     let (mut sink, mut source) = framed(stream).split();
 
+    // Subscribe to live notifications BEFORE building the manifest so any document created or
+    // snapshotted while building the manifest or handshaking is queued in `live_rx` rather than
+    // silently missed.
+    let stream_cancel = shutdown.child_token();
+    let (live_tx, mut live_rx) = mpsc::unbounded_channel::<DocId>();
+    let epoch = hub.register_peer(&peer, live_tx, stream_cancel.clone());
+    let _guard = PeerGuard {
+        hub: hub.clone(),
+        peer: peer.clone(),
+        epoch,
+    };
+
+    #[cfg(test)]
+    {
+        let gate = hub.manifest_gate.lock().take();
+        if let Some(mut gate) = gate {
+            if let Some(tx) = gate.registered_tx.take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = gate.proceed_rx.take() {
+                let _ = rx.await;
+            }
+        }
+    }
+
     // Step 1: build our manifest and exchange manifests concurrently so neither side wedges on a
     // full transport window.
     let local_manifest = build_manifest(&hub.actor, &hub.store).await?;
@@ -782,15 +831,17 @@ async fn run_stream(
         }
     };
 
-    let peer_manifest = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
-        let (send_res, recv_res) = tokio::join!(send_manifest, recv_manifest);
-        send_res?;
-        recv_res
-    })
-    .await
-    .context("docsync handshake timed out")??;
+    let peer_manifest = tokio::select! {
+        _ = stream_cancel.cancelled() => return Ok(()),
+        res = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+            let (send_res, recv_res) = tokio::join!(send_manifest, recv_manifest);
+            send_res?;
+            recv_res
+        }) => res.context("docsync handshake timed out")??,
+    };
 
-    // Handshake complete: persist that `peer` proves docsync support.
+    // Handshake complete: persist that `peer` proves docsync support and mark the stream ready.
+    hub.mark_peer_ready(&peer, epoch);
     if let Err(e) = hub.store.mark_peer_docsync(&peer.0).await {
         tracing::warn!(peer = %peer, error = %e, "docsync: failed to persist peer capability");
     }
@@ -801,16 +852,6 @@ async fn run_stream(
         peer_docs = peer_manifest.len(),
         "docsync: handshake complete"
     );
-
-    // Register this peer for live broadcasts.
-    let stream_cancel = shutdown.child_token();
-    let (live_tx, mut live_rx) = mpsc::unbounded_channel::<DocId>();
-    let epoch = hub.register_peer(&peer, live_tx, stream_cancel.clone());
-    let _guard = PeerGuard {
-        hub: hub.clone(),
-        peer: peer.clone(),
-        epoch,
-    };
 
     let peer_acked: Arc<Mutex<HashMap<DocId, PeerDocState>>> = Arc::new(Mutex::new(peer_manifest));
     let (ack_tx, mut ack_rx) = mpsc::unbounded_channel::<Msg>();
@@ -835,6 +876,10 @@ async fn run_stream(
     let writer_peer = peer.clone();
     let writer = async move {
         let mut transfer_id = 0u64;
+        // Track the post-send state of each doc shipped during catch-up so the post-catchup
+        // drain of `live_rx` skips notifications already covered while still shipping any edit
+        // that landed after catch-up encoded that doc.
+        let mut catchup_sent: HashMap<DocId, PeerDocState> = HashMap::new();
         // Catch-up pass (interleaving ACKs promptly so neither side stalls).
         for doc_id in catchup_docs {
             while let Ok(ack) = ack_rx.try_recv() {
@@ -848,6 +893,8 @@ async fn run_stream(
                 encode_doc_update(&writer_hub.actor, &writer_hub.store, &doc_id, ps.as_ref())
                     .await?
             {
+                let sent_sv = StateVector::decode_v1(&enc.sv).ok();
+                let sent_ds = enc.ds_hash;
                 let payload_len = enc.update.len() as u64;
                 let frames = build_update_frames(
                     doc_id.as_str(),
@@ -865,6 +912,82 @@ async fn run_stream(
                     .update_bytes_sent
                     .fetch_add(payload_len, Relaxed);
                 writer_hub.counters.updates_sent.fetch_add(1, Relaxed);
+                if let Some(sv) = sent_sv {
+                    let mut effective = ps.unwrap_or_else(|| PeerDocState {
+                        sv: StateVector::default(),
+                        ds_hash: 0,
+                    });
+                    effective.sv.merge(sv);
+                    effective.ds_hash = sent_ds;
+                    catchup_sent.insert(doc_id, effective);
+                }
+            }
+        }
+
+        // Drain notifications queued during manifest/handshake/catch-up, deduping against what
+        // catch-up already sent.
+        let mut queued = Vec::new();
+        let mut seen = HashSet::new();
+        while let Ok(next) = live_rx.try_recv() {
+            if seen.insert(next.clone()) {
+                queued.push(next);
+            }
+        }
+        for id in queued {
+            while let Ok(ack) = ack_rx.try_recv() {
+                write_frame(&mut sink, ack.encode()?).await?;
+            }
+            if writer_cancel.is_cancelled() {
+                return Ok::<(), anyhow::Error>(());
+            }
+            let acked_ps = writer_acked.lock().get(&id).cloned();
+            let effective_ps = match (acked_ps, catchup_sent.get(&id)) {
+                (Some(mut acked), Some(sent)) => {
+                    if needs_send(&sent.sv, sent.ds_hash, &acked.sv, acked.ds_hash) {
+                        acked.sv.merge(sent.sv.clone());
+                        acked.ds_hash = sent.ds_hash;
+                    }
+                    Some(acked)
+                }
+                (None, Some(sent)) => Some(sent.clone()),
+                (acked, None) => acked,
+            };
+            match encode_doc_update(
+                &writer_hub.actor,
+                &writer_hub.store,
+                &id,
+                effective_ps.as_ref(),
+            )
+            .await
+            {
+                Ok(Some(enc)) => {
+                    let payload_len = enc.update.len() as u64;
+                    let frames = build_update_frames(
+                        id.as_str(),
+                        enc.update,
+                        enc.meta,
+                        enc.sv,
+                        enc.ds_hash,
+                        &mut transfer_id,
+                    )?;
+                    for f in frames {
+                        write_frame(&mut sink, f).await?;
+                    }
+                    writer_hub
+                        .counters
+                        .update_bytes_sent
+                        .fetch_add(payload_len, Relaxed);
+                    writer_hub.counters.updates_sent.fetch_add(1, Relaxed);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(
+                        peer = %writer_peer,
+                        doc = %id,
+                        error = %e,
+                        "docsync: failed to encode queued post-handshake update"
+                    );
+                }
             }
         }
 
@@ -1210,6 +1333,8 @@ pub fn serve_on(
         counters: Arc::new(DocSyncCounters::default()),
         next_epoch: AtomicU64::new(0),
         peers: Mutex::new(HashMap::new()),
+        #[cfg(test)]
+        manifest_gate: Mutex::new(None),
     });
     let handle = DocSyncHandle { hub: hub.clone() };
 
@@ -2212,5 +2337,195 @@ mod tests {
 
         a.shutdown.cancel();
         b.shutdown.cancel();
+    }
+
+    /// 8. Registering the peer before `build_manifest` captures both edits made between subscribe
+    ///    and manifest (deduped against catch-up) and docs created/snapshotted after
+    ///    `build_manifest` while the manifest handshake is still in flight.
+    #[tokio::test]
+    async fn edits_between_subscribe_and_handshake_are_delivered_and_deduped() {
+        let switch = Arc::new(Switch::default());
+        let a = test_node("eng-a", &switch, 20).await;
+        let peer_b = PeerId("eng-b".into());
+
+        let (reg_tx, reg_rx) = tokio::sync::oneshot::channel();
+        let (go_tx, go_rx) = tokio::sync::oneshot::channel();
+        let hub_a = Arc::new(Hub {
+            actor: a.actor.clone(),
+            store: a.store.clone(),
+            counters: Arc::new(DocSyncCounters::default()),
+            next_epoch: AtomicU64::new(0),
+            peers: Mutex::new(HashMap::new()),
+            manifest_gate: Mutex::new(Some(ManifestGate {
+                registered_tx: Some(reg_tx),
+                proceed_rx: Some(go_rx),
+            })),
+        });
+        let handle_a = DocSyncHandle { hub: hub_a.clone() };
+        a.actor.ask(SetDocSync(handle_a.clone())).await.unwrap();
+
+        let b64 = |v: &[u8]| base64::engine::general_purpose::STANDARD.encode(v);
+
+        // Seed `doc_between` before the stream starts.
+        let m_between = test_meta(Binding::Knowledge("facts/between".into()), "Between");
+        a.store.create(&m_between).await.unwrap();
+        a.actor
+            .ask(OpenDoc {
+                doc: m_between.id.clone(),
+                sv: None,
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap();
+        let u0 = make_text_update(1, None, "init");
+        a.actor
+            .ask(ApplyUpdate {
+                doc: m_between.id.clone(),
+                update: b64(&u0),
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        a.actor.ask(Tick).await.unwrap();
+
+        let (stream_a, stream_b) = tokio::io::duplex(1 << 20);
+        let stream_task = tokio::spawn(run_stream(
+            hub_a.clone(),
+            peer_b.clone(),
+            Box::new(stream_a),
+            a.shutdown.clone(),
+        ));
+
+        // Wait until A has subscribed on Hub, right before `build_manifest`.
+        reg_rx.await.unwrap();
+        assert!(
+            !handle_a.is_peer_connected(&peer_b),
+            "peer must not report ready before handshake completes"
+        );
+
+        // Window 1: edit & snapshot `doc_between` between subscribe and `build_manifest`.
+        let cur = a.store.load(&m_between.id).unwrap().doc;
+        let u1 = make_text_update(1, Some(&cur), " between");
+        a.actor
+            .ask(ApplyUpdate {
+                doc: m_between.id.clone(),
+                update: b64(&u1),
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        a.actor.ask(Tick).await.unwrap();
+
+        // Let A proceed into `build_manifest` and send its manifest.
+        go_tx.send(()).unwrap();
+
+        let (mut b_sink, mut b_source) = framed(Box::new(stream_b)).split();
+        let mut a_manifest_ids = HashSet::new();
+        loop {
+            let raw = b_source.next().await.unwrap().unwrap();
+            match Msg::decode(&raw).unwrap() {
+                Msg::Manifest { entries, done } => {
+                    for e in entries {
+                        a_manifest_ids.insert(e.doc);
+                    }
+                    if done {
+                        break;
+                    }
+                }
+                other => panic!("expected Manifest, got tag {}", other.tag()),
+            }
+        }
+        assert!(a_manifest_ids.contains(m_between.id.as_str()));
+
+        // Window 2: A's `build_manifest` is DONE, handshake is still waiting for B's manifest.
+        // Create and snapshot `doc_during` now -> NOT in A's manifest, ONLY in `live_rx`.
+        let m_during = test_meta(Binding::Knowledge("facts/during".into()), "During");
+        a.store.create(&m_during).await.unwrap();
+        a.actor
+            .ask(OpenDoc {
+                doc: m_during.id.clone(),
+                sv: None,
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap();
+        let u_during = make_text_update(2, None, "during-handshake");
+        a.actor
+            .ask(ApplyUpdate {
+                doc: m_during.id.clone(),
+                update: b64(&u_during),
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        a.actor.ask(Tick).await.unwrap();
+        assert!(!a_manifest_ids.contains(m_during.id.as_str()));
+
+        // Complete handshake by sending B's empty manifest.
+        let empty_manifest = Msg::Manifest {
+            entries: Vec::new(),
+            done: true,
+        }
+        .encode()
+        .unwrap();
+        b_sink.send(empty_manifest).await.unwrap();
+
+        // Receive all updates shipped by A (without sending ACKs, to verify `catchup_sent` dedupe).
+        let mut received: HashMap<String, Vec<Vec<u8>>> = HashMap::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while received.len() < 2 {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let raw = tokio::time::timeout(remaining, b_source.next())
+                .await
+                .expect("timed out waiting for both updates")
+                .unwrap()
+                .unwrap();
+            match Msg::decode(&raw).unwrap() {
+                Msg::Update { doc, update, .. } => {
+                    received.entry(doc).or_default().push(update);
+                }
+                other => panic!("unexpected frame tag {}", other.tag()),
+            }
+        }
+        // Confirm no duplicate frame follows for `doc_between`.
+        let extra = tokio::time::timeout(Duration::from_millis(100), b_source.next()).await;
+        assert!(
+            extra.is_err(),
+            "expected no duplicate update after catch-up dedupe"
+        );
+
+        assert_eq!(
+            received.get(m_between.id.as_str()).map(Vec::len),
+            Some(1),
+            "doc_between must be shipped exactly once (deduped against catch-up)"
+        );
+        assert_eq!(
+            received.get(m_during.id.as_str()).map(Vec::len),
+            Some(1),
+            "doc_during created after build_manifest must be delivered via live_rx drain"
+        );
+
+        let decode_text = |bytes: &[u8]| {
+            let d = Doc::new();
+            d.transact_mut()
+                .apply_update(yrs::Update::decode_v1(bytes).unwrap())
+                .unwrap();
+            d.get_or_insert_text("t").get_string(&d.transact())
+        };
+        assert_eq!(
+            decode_text(&received[m_between.id.as_str()][0]),
+            "init between"
+        );
+        assert_eq!(
+            decode_text(&received[m_during.id.as_str()][0]),
+            "during-handshake"
+        );
+        assert!(handle_a.is_peer_connected(&peer_b));
+
+        a.shutdown.cancel();
+        let _ = stream_task.await;
     }
 }
