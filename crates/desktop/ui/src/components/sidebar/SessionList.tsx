@@ -314,8 +314,9 @@ export function watchListOffset(
 
 /** Filter `sessions` to those whose root session belongs to `lens` (Main includes everything incl. Unfiled). */
 export function filterSessionsByLens(sessions: readonly SessionSummary[], lens: Lens): SessionSummary[] {
-  if (lens.id === MAIN_ID || lens.projects === null) return sessions as SessionSummary[]
-  const byId = new Map(sessions.map((s) => [s.id, s]))
+  const visible = sessions.filter((s) => s.kind !== 'system')
+  if (lens.id === MAIN_ID || lens.projects === null) return visible
+  const byId = new Map(visible.map((s) => [s.id, s]))
   const rootProject = (s: SessionSummary): string | null => {
     const visited = new Set<string>()
     let cur: SessionSummary | undefined = s
@@ -327,7 +328,7 @@ export function filterSessionsByLens(sessions: readonly SessionSummary[], lens: 
     }
     return null
   }
-  return sessions.filter((s) => inLens(lens, rootProject(s)))
+  return visible.filter((s) => inLens(lens, rootProject(s)))
 }
 
 /** Running root sessions outside `lens` (for the `"N running elsewhere"` pill in sidebar & rail). */

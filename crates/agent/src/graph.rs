@@ -364,7 +364,7 @@ fn rfc_ms(s: &str) -> u64 {
 /// 208 D9: the node kind of a session row; advisor and ask sessions are not on the graph.
 pub(crate) fn node_kind(s: &SessionSummary) -> Option<GraphNodeKind> {
     match s.kind {
-        SessionKind::Advisor | SessionKind::Ask => None,
+        SessionKind::Advisor | SessionKind::Ask | SessionKind::System => None,
         SessionKind::Observed => Some(GraphNodeKind::Observed),
         SessionKind::Chat if s.desk.is_some() => Some(GraphNodeKind::Desk),
         SessionKind::Chat if s.parent.is_some() => Some(GraphNodeKind::Child),

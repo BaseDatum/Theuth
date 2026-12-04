@@ -14,7 +14,7 @@ export const TREE_CAP = 5
 export const live = (state: AgentState['state']): boolean => state === 'running' || state === 'awaiting' || state === 'approval'
 
 /** 125 §8.5: the hidden advisor child is never a tree row, a strip dot or a live session — the engine hides it; this is the belt. */
-export const notAdvisor = (r: { kind?: SessionKind }): boolean => r.kind !== 'advisor'
+export const notAdvisor = (r: { kind?: SessionKind }): boolean => r.kind !== 'advisor' && r.kind !== 'system'
 
 /**
  * 140 §13 Revision 2: an autoresearch study session (the schedule's session, titled with the schedule name

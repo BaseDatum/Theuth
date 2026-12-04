@@ -13,10 +13,10 @@ import { Switch } from '@/components/ui/switch'
 import { notify as toast } from '@/lib/notify'
 import { cn } from '@/lib/utils'
 import {
-  useEnvironmentsApi,
   useEnvironmentsList,
   useEnvironmentsSupport,
   useInvalidateEnvironments,
+  useOptionalEnvironmentsApi,
   useSessionEnvironments,
   useSessionEnvironmentsSupport,
 } from './api'
@@ -73,7 +73,7 @@ export function EnvironmentsSheet({
   onOpenChange: (open: boolean) => void
 }) {
   const navigate = useNavigate()
-  const api = useEnvironmentsApi()
+  const api = useOptionalEnvironmentsApi()
   const invalidate = useInvalidateEnvironments()
   const canToggle = useSessionEnvironmentsSupport()
   const list = useEnvironmentsList(open)
@@ -116,7 +116,7 @@ export function EnvironmentsSheet({
   }, [availableNames, approved])
 
   const performToggle = async (name: string, nextOn: boolean, when?: ToggleOffWhen) => {
-    if (!session) return
+    if (!session || !api) return
     setPendingName(name)
     try {
       await api.set_session_environments(session, name, nextOn, when)
@@ -145,7 +145,7 @@ export function EnvironmentsSheet({
   }
 
   const extendAutoOff = async (name: string, title: string, minutes?: number) => {
-    if (!session) return
+    if (!session || !api) return
     setExtendingName(name)
     try {
       await api.extend_session_environment(session, name, minutes ?? null)

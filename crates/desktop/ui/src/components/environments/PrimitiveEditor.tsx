@@ -299,17 +299,17 @@ export function EnvironmentEditor({ draft, onChange, minFence = 'open', minRules
 
         {addingKind === 'var' && (
           <div className="grid gap-2 sm:grid-cols-2">
-            <Input placeholder="KEY" className="font-mono text-xs" value={varKey} onChange={(e) => setVarKey(e.target.value)} />
-            <Input placeholder="value" className="font-mono text-xs" value={varValue} onChange={(e) => setVarValue(e.target.value)} />
+            <Input placeholder="KEY" className="font-mono md:text-xs" value={varKey} onChange={(e) => setVarKey(e.target.value)} />
+            <Input placeholder="value" className="font-mono md:text-xs" value={varValue} onChange={(e) => setVarValue(e.target.value)} />
           </div>
         )}
 
         {addingKind === 'secret' && (
           <div className="grid gap-2 sm:grid-cols-2">
-            <Input placeholder="ENV_KEY" className="font-mono text-xs" value={secretKey} onChange={(e) => setSecretKey(e.target.value)} />
+            <Input placeholder="ENV_KEY" className="font-mono md:text-xs" value={secretKey} onChange={(e) => setSecretKey(e.target.value)} />
             <Input
               placeholder="{{secret:vault-name}}"
-              className="font-mono text-xs"
+              className="font-mono md:text-xs"
               value={secretRef}
               onChange={(e) => setSecretRef(e.target.value)}
             />
@@ -319,12 +319,12 @@ export function EnvironmentEditor({ draft, onChange, minFence = 'open', minRules
         {addingKind === 'file' && (
           <div className="flex flex-col gap-2">
             <div className="grid gap-2 sm:grid-cols-2">
-              <Input placeholder="filename (e.g. kubeconfig)" className="font-mono text-xs" value={fileName} onChange={(e) => setFileName(e.target.value)} />
-              <Input placeholder="env var (optional, e.g. KUBECONFIG)" className="font-mono text-xs" value={fileEnv} onChange={(e) => setFileEnv(e.target.value)} />
+              <Input placeholder="filename (e.g. kubeconfig)" className="font-mono md:text-xs" value={fileName} onChange={(e) => setFileName(e.target.value)} />
+              <Input placeholder="env var (optional, e.g. KUBECONFIG)" className="font-mono md:text-xs" value={fileEnv} onChange={(e) => setFileEnv(e.target.value)} />
             </div>
             <Textarea
               placeholder="File content (may include {{secret:...}} placeholders)"
-              className="min-h-20 font-mono text-xs"
+              className="min-h-20 font-mono md:text-xs"
               value={fileContent}
               onChange={(e) => setFileContent(e.target.value)}
             />
@@ -335,7 +335,7 @@ export function EnvironmentEditor({ draft, onChange, minFence = 'open', minRules
           <div className="flex gap-2">
             <Input
               placeholder="~/work/acme-infra/**"
-              className="flex-1 font-mono text-xs"
+              className="flex-1 font-mono md:text-xs"
               value={pathGlob}
               onChange={(e) => setPathGlob(e.target.value)}
             />
@@ -354,7 +354,7 @@ export function EnvironmentEditor({ draft, onChange, minFence = 'open', minRules
         {addingKind === 'host' && (
           <Input
             placeholder="*.amazonaws.com:443 or !sts.gov-east-1.amazonaws.com"
-            className="font-mono text-xs"
+            className="font-mono md:text-xs"
             value={hostRule}
             onChange={(e) => setHostRule(e.target.value)}
           />
@@ -362,10 +362,10 @@ export function EnvironmentEditor({ draft, onChange, minFence = 'open', minRules
 
         {addingKind === 'mcp' && (
           <div className="flex flex-col gap-2">
-            <Input placeholder="server name (e.g. kubernetes)" className="font-mono text-xs" value={mcpServer} onChange={(e) => setMcpServer(e.target.value)} />
+            <Input placeholder="server name (e.g. kubernetes)" className="font-mono md:text-xs" value={mcpServer} onChange={(e) => setMcpServer(e.target.value)} />
             <Textarea
               placeholder="Optional KEY=VALUE env overrides (one per line)"
-              className="min-h-16 font-mono text-xs"
+              className="min-h-16 font-mono md:text-xs"
               value={mcpEnvText}
               onChange={(e) => setMcpEnvText(e.target.value)}
             />

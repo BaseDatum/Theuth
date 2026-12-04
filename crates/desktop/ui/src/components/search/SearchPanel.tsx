@@ -272,6 +272,8 @@ function destinationTarget(
       return { kind: 'source', id: dest.id, ...base }
     case 'notebooks':
       return { kind: 'notebook', id: dest.id, ...base }
+    case 'terminals':
+      return { kind: 'terminal', id: dest.id, ...base }
   }
 }
 

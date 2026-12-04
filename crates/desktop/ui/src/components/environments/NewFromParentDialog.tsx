@@ -17,9 +17,9 @@ import { notify } from '@/lib/notify'
 import { cn } from '@/lib/utils'
 import {
   useEnvironment,
-  useEnvironmentsApi,
   useEnvironmentsList,
   useMachineInventory,
+  useOptionalEnvironmentsApi,
 } from './api'
 import { EnvColorDot } from './Badges'
 import {
@@ -60,7 +60,7 @@ export function NewFromParentDialog({
   onCreated: (name: string) => void
   initialParent?: string
 }) {
-  const api = useEnvironmentsApi()
+  const api = useOptionalEnvironmentsApi()
   const list = useEnvironmentsList(open)
 
   const [parent, setParent] = useState(initialParent)
@@ -164,6 +164,7 @@ export function NewFromParentDialog({
           },
         }),
       )
+      if (!api) throw new Error('Connection is not open')
       return api.put_environment(env)
     },
     {

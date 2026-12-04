@@ -3509,6 +3509,10 @@ pub enum SessionKind {
     /// branched answer the engine wrote; the user keeps asking in it.
     /// Listed by `notebook_ask_list`, otherwise a chat.
     Ask,
+    /// A hidden system/headless session (e.g., brokered plugin calls; 233 §7.2).
+    /// Hidden from workspace lenses, session sidebars, search, and implicit
+    /// project labels; resolves environments by project only.
+    System,
 }
 
 cost::str_enum! {

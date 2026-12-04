@@ -1,8 +1,6 @@
-//! Per-project default environments (`project_environments`, migration 0084) and
-//! read-only lookup of 233's `workspace_environments` table when present
+//! Per-project default environments (`project_environments`, migration 0084)
+//! and session environment default resolution via 233's shared resolver
 //! (design doc 232 §21.1–§21.2, §22).
-
-use std::collections::HashSet;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -177,9 +175,10 @@ impl Store {
         Ok(n)
     }
 
-    /// Resolve a new session's environments per §21.1 + §22:
+    /// Resolve a new session's environments via 233's single shared resolver
+    /// ([`crate::workspaces::resolve_environment_defaults`]) per §21.1 + §22:
     /// Precedence: **explicit session toggle > project default ∪ workspace default > Machine**.
-    /// Archived environments are never resolved as defaults (§21.3).
+    /// Archived environments and archived workspaces are skipped (§21.3).
     /// When both project and workspace defaults exist, `on ∪ on` wins over `available ∪ available`.
     pub async fn resolve_new_session_environments(
         &self,
@@ -187,53 +186,13 @@ impl Store {
         project: Option<&str>,
         workspace_id: Option<&str>,
     ) -> anyhow::Result<ResolvedSessionEnvs> {
-        let mut proj_entries = match project {
-            Some(p) if !p.trim().is_empty() => self.project_environments(p).await?,
-            _ => Vec::new(),
-        };
-        let mut ws_entries: Vec<EnvMembership> = match workspace_id {
-            Some(w) if !w.trim().is_empty() => self
-                .workspace_environments(w)
-                .await?
-                .into_iter()
-                .map(|e| EnvMembership {
-                    env: e.env,
-                    mode: e.mode,
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        proj_entries.retain(|m| !crate::env_hooks::is_env_archived(&m.env));
-        ws_entries.retain(|m| !crate::env_hooks::is_env_archived(&m.env));
-
-        let mut active: Vec<String> = Vec::new();
-        let mut active_set: HashSet<String> = HashSet::new();
-        if let Some(exp) = explicit {
-            for name in exp {
-                let n = name.trim();
-                if !n.is_empty()
-                    && !crate::env_hooks::is_env_archived(n)
-                    && active_set.insert(n.to_owned())
-                {
-                    active.push(n.to_owned());
-                }
-            }
-        } else {
-            for entry in proj_entries.iter().chain(ws_entries.iter()) {
-                if entry.mode == "on" && active_set.insert(entry.env.clone()) {
-                    active.push(entry.env.clone());
-                }
-            }
-        }
-
-        let mut available: Vec<String> = Vec::new();
-        let mut avail_set: HashSet<String> = HashSet::new();
-        for entry in proj_entries.iter().chain(ws_entries.iter()) {
-            if !active_set.contains(&entry.env) && avail_set.insert(entry.env.clone()) {
-                available.push(entry.env.clone());
-            }
-        }
-
+        let (active, available) = crate::workspaces::resolve_environment_defaults(
+            self,
+            workspace_id,
+            project,
+            explicit,
+        )
+        .await?;
         Ok(ResolvedSessionEnvs { active, available })
     }
 }
@@ -299,7 +258,7 @@ mod tests {
         );
         assert_eq!(resolved.available, vec!["ws-stage"]);
 
-        // Explicit overrides project/workspace defaults
+        // Explicit overrides project/workspace defaults; available stays (proj.available ∪ ws.available) \ active.
         let exp = store
             .resolve_new_session_environments(
                 Some(&["custom-only".to_owned()]),
@@ -309,7 +268,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(exp.active, vec!["custom-only"]);
-        assert!(exp.available.contains(&"acme-dev".to_owned()));
+        assert_eq!(exp.available, vec!["ws-stage"]);
 
         // Removing writes tombstone present = 0
         let after = store

@@ -1722,7 +1722,10 @@ impl agent::env_hooks::EnvRuntimeHook for ServiceRuntimeHook {
 }
 
 /// 232 §21.1: project default environments with mode `"on"` (excluding archived environments).
-pub async fn project_environments(project: &str) -> Vec<String> {
+/// 232 §21.1 & §22: project default environments with their `(env, mode)` pairs (`"on"` | `"available"`),
+/// excluding archived environments. Registered with 233's `agent::workspaces::register_project_env_source`
+/// at plugin start so `new_item_defaults` composes 232's reader.
+pub async fn project_environments_with_modes(project: &str) -> Vec<(String, String)> {
     let Ok(Some(agents)) = kameo::actor::ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
     else {
         return Vec::new();
@@ -1735,13 +1738,24 @@ pub async fn project_environments(project: &str) -> Vec<String> {
         .await
         .unwrap_or_default()
         .into_iter()
-        .filter(|m| m.mode == "on" && !agent::env_hooks::is_env_archived(&m.env))
-        .map(|m| m.env)
+        .filter(|m| !agent::env_hooks::is_env_archived(&m.env))
+        .map(|m| (m.env, m.mode))
+        .collect()
+}
+
+/// 232 §21.1: project default environments with mode `"on"` (excludes archived environments).
+pub async fn project_environments(project: &str) -> Vec<String> {
+    project_environments_with_modes(project)
+        .await
+        .into_iter()
+        .filter(|(_, mode)| mode == "on")
+        .map(|(env, _)| env)
         .collect()
 }
 
 /// 232 §21.1: workspace default environments with mode `"on"` (reads 233's `workspace_environments`
-/// table when present, else empty; excludes archived environments).
+/// table via `agent::Store::workspace_environments`, treating NULL mode as `"on"` and excluding
+/// soft-deleted workspaces and archived environments).
 pub async fn workspace_environments(workspace_id: &str) -> Vec<String> {
     let Ok(Some(agents)) = kameo::actor::ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
     else {
@@ -2011,9 +2025,13 @@ impl runtime::Plugin for EnvironmentsPlugin {
 
         let service = Arc::new(EnvironmentsService::new(store, rt.clone(), runtime_root));
 
-        // Install the process-wide `EnvOverlay` and `EnvRuntimeHook` hooks (§15.2, §21–§23).
+        // Install the process-wide `EnvOverlay`, `EnvRuntimeHook`, and 233 `project_env_source`
+        // hooks (§15.2, §21–§23).
         install_env_overlay(Arc::new(ServiceOverlay(service.clone())));
         agent::env_hooks::install_env_runtime_hook(Arc::new(ServiceRuntimeHook(service.clone())));
+        agent::workspaces::register_project_env_source(Arc::new(|project: String| {
+            Box::pin(async move { project_environments_with_modes(&project).await })
+        }));
 
         let actor = EnvironmentsActor::spawn(EnvironmentsActor::new(service.clone()));
         actor.register(ENVIRONMENTS_ACTOR)?;
@@ -2711,5 +2729,102 @@ mod tests {
             !svc.is_env_active_in_session(session, "auto-off-fast"),
             "auto_off timer must deactivate expired environment"
         );
+    }
+
+    #[tokio::test]
+    async fn joint_workspace_and_project_environments_readers_and_new_item_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let agents = agent::spawn_test_agents(rt.clone(), |_| false)
+            .await
+            .unwrap();
+        let store = agents.ask(agent::DurableStore).await.unwrap();
+
+        // Register 232's project_environments reader with 233's register_project_env_source.
+        agent::workspaces::register_project_env_source(Arc::new(|project: String| {
+            Box::pin(async move { project_environments_with_modes(&project).await })
+        }));
+
+        store
+            .create_workspace(
+                "ws-live",
+                "Live Space",
+                &["Acme".into()],
+                None,
+                None,
+                None,
+                1000,
+            )
+            .await
+            .unwrap();
+        store
+            .set_workspace_environment("ws-live", "ws-on", true, "on")
+            .await
+            .unwrap();
+        store
+            .set_workspace_environment("ws-live", "ws-avail", true, "available")
+            .await
+            .unwrap();
+        store
+            .set_workspace_environment("ws-live", "ws-removed", true, "on")
+            .await
+            .unwrap();
+        store
+            .set_workspace_environment("ws-live", "ws-removed", false, "on")
+            .await
+            .unwrap();
+
+        // Soft-deleted workspace must return empty from workspace_environments.
+        store
+            .create_workspace("ws-dead", "Dead", &[], None, None, None, 1001)
+            .await
+            .unwrap();
+        store
+            .set_workspace_environment("ws-dead", "ghost-env", true, "on")
+            .await
+            .unwrap();
+        store.delete_workspace("ws-dead", 1002).await.unwrap();
+
+        // Project defaults: proj-on=on, proj-avail=available.
+        store
+            .set_project_environment("Acme", "proj-on", true, Some("on"))
+            .await
+            .unwrap();
+        store
+            .set_project_environment("Acme", "proj-avail", true, Some("available"))
+            .await
+            .unwrap();
+
+        // 1. environments::workspace_environments reads 233's workspace_environments table.
+        assert_eq!(workspace_environments("ws-live").await, vec!["ws-on"]);
+        assert!(workspace_environments("ws-dead").await.is_empty());
+        assert!(workspace_environments("main").await.is_empty());
+
+        // 2. environments::project_environments_with_modes + project_environments read 232's table.
+        assert_eq!(project_environments("Acme").await, vec!["proj-on"]);
+        assert_eq!(
+            project_environments_with_modes("Acme").await,
+            vec![
+                ("proj-avail".to_owned(), "available".to_owned()),
+                ("proj-on".to_owned(), "on".to_owned()),
+            ]
+        );
+
+        // 3. 233's new_item_defaults composes the registered 232 reader + 233 workspace defaults.
+        let defaults = agent::workspaces::new_item_defaults(Some("ws-live".into()), None)
+            .await
+            .unwrap();
+        assert_eq!(defaults.project.as_deref(), Some("Acme"));
+        assert_eq!(defaults.environments, vec!["proj-on", "ws-on"]);
+        assert_eq!(defaults.available, vec!["proj-avail", "ws-avail"]);
+
+        agent::workspaces::clear_project_env_source();
+        agents.kill();
+        agents.wait_for_shutdown().await;
+        kameo::registry::ACTOR_REGISTRY
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(agent::AGENT_ACTOR);
+        rt.shutdown.cancel();
     }
 }

@@ -3035,7 +3035,7 @@ impl Store {
              FROM sessions \
              LEFT JOIN roots ON roots.id = sessions.id \
              LEFT JOIN sessions r ON r.id = roots.root_id \
-             WHERE sessions.kind != 'advisor'",
+             WHERE sessions.kind NOT IN ('advisor', 'system')",
         )
         .fetch_all(&self.read)
         .await?;
@@ -3064,7 +3064,7 @@ impl Store {
              COALESCE(json_extract(m.excluded, '$.whole'), 0) \
              FROM messages m JOIN sessions s ON s.id = m.session_id \
              WHERE m.seq < COALESCE(s.cut_at, 9223372036854775807) \
-             AND s.kind != 'advisor' \
+             AND s.kind NOT IN ('advisor', 'system') \
              AND json_extract(m.body, '$.role') IN ('User', 'Assistant') \
              ORDER BY m.session_id, m.seq",
         )
@@ -4088,7 +4088,7 @@ impl Store {
             " FROM sessions \
              LEFT JOIN roots ON roots.id = sessions.id \
              LEFT JOIN sessions r ON r.id = roots.root_id \
-             WHERE (? OR sessions.kind != 'advisor') \
+             WHERE (? OR sessions.kind != 'advisor') AND sessions.kind != 'system' \
              ORDER BY sessions.pinned DESC, sessions.updated_at DESC, sessions.id DESC"
         ))
         .bind(include_advisors)
@@ -4117,7 +4117,7 @@ impl Store {
             " FROM sessions \
              LEFT JOIN roots ON roots.id = sessions.id \
              LEFT JOIN sessions r ON r.id = roots.root_id \
-             WHERE sessions.kind != 'advisor' AND r.mesh_id = ? \
+             WHERE sessions.kind NOT IN ('advisor', 'system') AND r.mesh_id = ? \
              ORDER BY sessions.pinned DESC, sessions.updated_at DESC, sessions.id DESC"
         ))
         .bind(mesh_id)

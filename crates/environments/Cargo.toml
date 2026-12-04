@@ -42,6 +42,8 @@ tempfile = "3"
 ts-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
+agent = { workspace = true, features = ["test-support"] }
+figment = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 
 [features]

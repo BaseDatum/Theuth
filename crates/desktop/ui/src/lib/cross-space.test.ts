@@ -208,12 +208,13 @@ describe('233 W4b: cross-Space opens & Peek', () => {
 })
 
 describe('233 W4b: Scoped lists & Unfiled only in Main', () => {
-  it('filterSessionsByLens keeps Unfiled only in Main and resolves subagent root project', () => {
+  it('filterSessionsByLens keeps Unfiled only in Main, resolves subagent root project, and hides system sessions', () => {
     const sessions = [
       makeSession({ id: 'a1', project: 'Client A' }),
       makeSession({ id: 'a1-sub', parent: 'a1', project: null }),
       makeSession({ id: 'b1', project: 'Client B' }),
       makeSession({ id: 'u1', project: null }),
+      makeSession({ id: 'sys-plugin', project: 'Client A', kind: 'system' }),
     ]
     expect(filterSessionsByLens(sessions, MAIN_LENS).map((s) => s.id)).toEqual(['a1', 'a1-sub', 'b1', 'u1'])
     expect(filterSessionsByLens(sessions, ALPHA).map((s) => s.id)).toEqual(['a1', 'a1-sub'])

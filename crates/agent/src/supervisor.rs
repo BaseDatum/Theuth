@@ -10016,7 +10016,7 @@ fn running_roots(
 ) -> HashSet<SessionId> {
     let members: Vec<SessionSummary> = rows
         .iter()
-        .filter(|r| r.kind != SessionKind::Advisor)
+        .filter(|r| !matches!(r.kind, SessionKind::Advisor | SessionKind::System))
         .cloned()
         .collect();
     crate::auto_archive::root_of_each(&members)
@@ -16424,15 +16424,27 @@ impl Message<CreateSession> for Agents {
                         .await
                         .map_err(|e| e.to_string())?;
                 }
-                // 232 §21.1 / §21.4 / B9: record lens provenance and resolve initial environments
-                // (fail closed on resolve or persist errors).
-                crate::env_hooks::set_session_created_lens(id, m.options.workspace.clone());
+                if m.options.system {
+                    self.store
+                        .set_kind(id, SessionKind::System)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+                // 232 §21.1 / §21.4 / B9 & 233 §7.2: record lens provenance (non-system only)
+                // and resolve initial environments (system sessions resolve by project only;
+                // fail closed on resolve or persist errors).
+                let env_workspace = if m.options.system {
+                    None
+                } else {
+                    crate::env_hooks::set_session_created_lens(id, m.options.workspace.clone());
+                    m.options.workspace.as_deref()
+                };
                 apply_initial_session_environments(
                     &self.store,
                     id,
                     m.options.environments.as_deref(),
                     project.as_deref(),
-                    m.options.workspace.as_deref(),
+                    env_workspace,
                 )
                 .await?;
                 return Ok(SessionOpen {
@@ -16496,15 +16508,27 @@ impl Message<CreateSession> for Agents {
                     .await
                     .map_err(|e| e.to_string())?;
             }
-            // 232 §21.1 / §21.4 / B9: record lens provenance and resolve initial environments
-            // (explicit > project default ∪ workspace default > machine; fail closed on errors).
-            crate::env_hooks::set_session_created_lens(id, m.options.workspace.clone());
+            if m.options.system {
+                self.store
+                    .set_kind(id, SessionKind::System)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            // 232 §21.1 / §21.4 / B9 & 233 §7.2: record lens provenance (non-system only) and
+            // resolve initial environments (explicit > project default ∪ workspace default >
+            // machine; system sessions resolve by project only; fail closed on errors).
+            let env_workspace = if m.options.system {
+                None
+            } else {
+                crate::env_hooks::set_session_created_lens(id, m.options.workspace.clone());
+                m.options.workspace.as_deref()
+            };
             apply_initial_session_environments(
                 &self.store,
                 id,
                 m.options.environments.as_deref(),
                 project.as_deref(),
-                m.options.workspace.as_deref(),
+                env_workspace,
             )
             .await?;
             // The actor is attached by now: `set_mode` sets the column and
@@ -17152,9 +17176,10 @@ async fn apply_initial_session_environments(
     project: Option<&str>,
     workspace: Option<&str>,
 ) -> Result<(), String> {
-    let resolved = match store
-        .resolve_new_session_environments(explicit, project, workspace)
-        .await
+    let (active, _available) = match crate::workspaces::resolve_environment_defaults(
+        store, workspace, project, explicit,
+    )
+    .await
     {
         Ok(r) => r,
         Err(e) => {
@@ -17163,10 +17188,10 @@ async fn apply_initial_session_environments(
             return Err(msg);
         }
     };
-    if resolved.active.is_empty() {
+    if active.is_empty() {
         return Ok(());
     }
-    if let Err(e) = store.set_session_environments(id, &resolved.active).await {
+    if let Err(e) = store.set_session_environments(id, &active).await {
         let msg = format!("persist session environments: {e:#}");
         tools::registry::set_session_env_paused(id, Some(format!("session paused: {msg}")));
         return Err(msg);
@@ -30958,5 +30983,190 @@ for line in sys.stdin:
         );
 
         tools::project_gate::set_archived_projects(Vec::<String>::new());
+    }
+
+    /// Joint 232×233: `CreateSession` uses 233's single `new_item_defaults` /
+    /// `resolve_environment_defaults` precedence (explicit > project default ∪ workspace default,
+    /// `on` beats `available`, `available` unions), and `system: true` sessions (headless plugin
+    /// sessions) are hidden from `list_sessions` / search and resolve environments by project only.
+    #[tokio::test]
+    async fn joint_create_session_precedence_and_hidden_system_session() {
+        let _g = crate::workspace_focus::ARCHIVE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        let (_scratch, a) = agents().await;
+        let store = a.store.clone();
+        store
+            .create_project("Alpha", &crate::store::projects::ProjectPatch::default())
+            .await
+            .unwrap();
+        store
+            .create_workspace(
+                "ws-joint",
+                "Joint Space",
+                &["Alpha".into()],
+                None,
+                None,
+                None,
+                100,
+            )
+            .await
+            .unwrap();
+        // Workspace defaults: ws-on=on, shared=available, ws-avail=available.
+        store
+            .set_workspace_environment("ws-joint", "ws-on", true, "on")
+            .await
+            .unwrap();
+        store
+            .set_workspace_environment("ws-joint", "shared", true, "available")
+            .await
+            .unwrap();
+        store
+            .set_workspace_environment("ws-joint", "ws-avail", true, "available")
+            .await
+            .unwrap();
+        // Project defaults: proj-on=on, shared=on (beats workspace available), proj-avail=available.
+        store
+            .set_project_environment("Alpha", "proj-on", true, Some("on"))
+            .await
+            .unwrap();
+        store
+            .set_project_environment("Alpha", "shared", true, Some("on"))
+            .await
+            .unwrap();
+        store
+            .set_project_environment("Alpha", "proj-avail", true, Some("available"))
+            .await
+            .unwrap();
+
+        // 1. Single resolver precedence: project on beats workspace available; available unions.
+        let defaults = crate::workspaces::resolve_new_item_defaults(
+            &store,
+            Some("ws-joint"),
+            Some("Alpha"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(defaults.project.as_deref(), Some("Alpha"));
+        assert_eq!(defaults.environments, vec!["proj-on", "shared", "ws-on"]);
+        assert_eq!(defaults.available, vec!["proj-avail", "ws-avail"]);
+
+        // Explicit beats both project and workspace defaults; available still unions remaining.
+        let explicit_defaults = crate::workspaces::resolve_new_item_defaults(
+            &store,
+            Some("ws-joint"),
+            Some("Alpha"),
+            None,
+            Some(&["explicit-only".into()]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(explicit_defaults.environments, vec!["explicit-only"]);
+        assert_eq!(explicit_defaults.available, vec!["proj-avail", "ws-avail"]);
+
+        let agents = Agents::spawn(a);
+
+        // 2. Regular CreateSession in workspace + project resolves project ∪ workspace defaults.
+        let normal = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    project: Some("Alpha".into()),
+                    workspace: Some("ws-joint".into()),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            store.session_environments(normal.session).await.unwrap(),
+            vec!["proj-on", "shared", "ws-on"]
+        );
+
+        // 3. Explicit session environments beat both project and workspace defaults.
+        let explicit = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    project: Some("Alpha".into()),
+                    workspace: Some("ws-joint".into()),
+                    environments: Some(vec!["explicit-only".into()]),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            store.session_environments(explicit.session).await.unwrap(),
+            vec!["explicit-only"]
+        );
+
+        // 4. Hidden system session (broker pattern) with project + workspace:
+        //    - kind == System
+        //    - hidden from list_sessions and search_titles
+        //    - resolves environments by project ONLY (ignores workspace ws-on)
+        let sys_proj = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    project: Some("Alpha".into()),
+                    workspace: Some("ws-joint".into()),
+                    system: true,
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap();
+        let row = store.session(sys_proj.session).await.unwrap().unwrap();
+        assert_eq!(row.kind, SessionKind::System);
+        assert_eq!(
+            store.session_environments(sys_proj.session).await.unwrap(),
+            vec!["proj-on", "shared"],
+            "system session must resolve environments by project only, ignoring workspace defaults"
+        );
+        assert_eq!(
+            crate::env_hooks::session_created_lens(sys_proj.session),
+            None,
+            "system session must not record workspace lens provenance"
+        );
+
+        // 5. Hidden system session with no project (plugin broker default) resolves to Machine ([]).
+        let sys_bare = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    project: None,
+                    workspace: Some("ws-joint".into()),
+                    system: true,
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap();
+        assert!(
+            store
+                .session_environments(sys_bare.session)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // System sessions must be hidden from list_sessions and search_titles (all lenses + Main).
+        let listed = agents.ask(ListSessions).await.unwrap();
+        assert!(listed.iter().any(|s| s.id == normal.session));
+        assert!(listed.iter().any(|s| s.id == explicit.session));
+        assert!(
+            !listed.iter().any(|s| s.id == sys_proj.session),
+            "system session must be hidden from list_sessions"
+        );
+        assert!(
+            !listed.iter().any(|s| s.id == sys_bare.session),
+            "bare system session must be hidden from list_sessions"
+        );
+        let titles = store.search_titles().await.unwrap();
+        assert!(!titles.iter().any(|t| t.0 == sys_proj.session));
+        assert!(!titles.iter().any(|t| t.0 == sys_bare.session));
     }
 }

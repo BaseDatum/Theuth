@@ -48,6 +48,7 @@ async fn headless(
             options: agent::CreateSessionOptions {
                 project: None,
                 cap: Some(cap),
+                system: true,
                 ..Default::default()
             },
             peer: None,

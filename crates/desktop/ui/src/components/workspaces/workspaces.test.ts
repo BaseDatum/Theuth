@@ -207,6 +207,70 @@ test('ArchiveSpaceDialog shows required copy, defaults projects_only_here checkb
   expect(usePanes.getState().activeWorkspaceId).toBe('main')
 })
 
+test('ArchiveSpaceDialog offers sole non-archived environments and archives checked ones', async () => {
+  const other = usePanes.getState().createWorkspace('Other', { projects: ['shared'], activate: false })
+  const target = usePanes.getState().createWorkspace('Client Y', { projects: ['only-y'], activate: true })
+
+  const archiveEnvironment = vi.fn().mockResolvedValue({})
+  const call = vi.fn(async (method: string, params?: unknown[]) => {
+    if (method === 'list_environments') {
+      return [
+        { name: 'sole-env', title: 'Sole Env', status: 'approved', archived: false, active_sessions: ['s1'] },
+        { name: 'shared-env', title: 'Shared Env', status: 'approved', archived: false, active_sessions: [] },
+        { name: 'already-archived', title: 'Old Env', status: 'archived', archived: true, active_sessions: [] },
+      ]
+    }
+    if (method === 'get_workspace_environments') {
+      const wsId = params?.[0]
+      if (wsId === target.id) {
+        return {
+          environments: [
+            { env: 'sole-env', mode: 'on' },
+            { env: 'shared-env', mode: 'available' },
+            { env: 'already-archived', mode: 'on' },
+          ],
+        }
+      }
+      if (wsId === other.id) {
+        return { environments: [{ env: 'shared-env', mode: 'on' }] }
+      }
+    }
+    if (method === 'workspace_archive') return { projects_only_here: [] }
+    return {}
+  })
+  const caller: RpcCaller = { call: call as RpcCaller['call'] }
+
+  await renderEl(
+    h(ArchiveSpaceDialog, {
+      spaceId: target.id,
+      open: true,
+      onOpenChange: vi.fn(),
+      caller,
+      archiveEnvironment,
+    }),
+  )
+  await act(async () => Promise.resolve())
+
+  const envBox = document.querySelector<HTMLElement>('[data-archive-space-envs]')!
+  expect(envBox).not.toBeNull()
+  expect(envBox.textContent).toContain('Sole Env')
+  expect(envBox.textContent).toContain('pauses 1 active')
+  expect(envBox.textContent).not.toContain('Shared Env')
+  expect(envBox.textContent).not.toContain('Old Env')
+
+  const envCb = envBox.querySelector<HTMLInputElement>('input[data-archive-env="sole-env"]')!
+  expect(envCb.checked).toBe(false)
+  await act(async () => envCb.click())
+  expect(envCb.checked).toBe(true)
+
+  const archiveBtn = [...document.querySelectorAll<HTMLButtonElement>('[data-archive-space-dialog] button')].find(
+    (b) => b.textContent === 'Archive',
+  )!
+  await act(async () => archiveBtn.click())
+
+  expect(archiveEnvironment).toHaveBeenCalledExactlyOnceWith('sole-env')
+})
+
 test('DeleteSpaceDialog states space-only deletion and deletes on confirm', async () => {
   const target = usePanes.getState().createWorkspace('Temp', { activate: true })
   const call = vi.fn().mockResolvedValue({ deleted: true })

@@ -163,10 +163,15 @@ pub(crate) fn watch(rt: Runtime, handle: &replica::ReplicaHandle) {
 }
 
 /// Registered lookup for project-level default environments (populated by design 232
-/// Environments when present; returns empty when unregistered).
+/// Environments at engine start via [`register_project_env_source`]; falls back to the
+/// local [`Store::project_environments`] table when unregistered).
 ///
 /// Each returned tuple is `(env_name, mode)` where `mode` is `"on"` or `"available"`.
-pub type ProjectEnvSource = Arc<dyn Fn(&str) -> Vec<(String, String)> + Send + Sync>;
+pub type ProjectEnvFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Vec<(String, String)>> + Send>>;
+
+/// Async lookup returning `(env, mode)` pairs configured on a project.
+pub type ProjectEnvSource = Arc<dyn Fn(String) -> ProjectEnvFuture + Send + Sync>;
 
 static PROJECT_ENV_SOURCE: RwLock<Option<ProjectEnvSource>> = RwLock::new(None);
 
@@ -176,12 +181,74 @@ pub fn register_project_env_source(source: ProjectEnvSource) {
     *PROJECT_ENV_SOURCE.write() = Some(source);
 }
 
-fn project_default_envs(project: &str) -> Vec<(String, String)> {
+/// Clear any registered project-env source (used by tests).
+pub fn clear_project_env_source() {
+    *PROJECT_ENV_SOURCE.write() = None;
+}
+
+async fn project_default_envs(store: &Store, project: &str) -> anyhow::Result<Vec<(String, String)>> {
     let source = PROJECT_ENV_SOURCE.read().clone();
     match source {
-        Some(f) => f(project),
-        None => Vec::new(),
+        Some(f) => Ok(f(project.to_owned()).await),
+        None => Ok(store
+            .project_environments(project)
+            .await?
+            .into_iter()
+            .map(|m| (m.env, m.mode))
+            .collect()),
     }
+}
+
+/// Single shared environment resolver (design 232 §21.1, §22 & 233 §4.1):
+/// resolves `(active_environments, available)` against an already-finalized `project` and
+/// optional `lens` (workspace id) + optional `explicit_environments`.
+///
+/// - Archived environments are excluded from `explicit`, project defaults, and workspace defaults.
+/// - Archived, missing, soft-deleted, or `"main"` workspaces contribute no workspace defaults.
+/// - Precedence: `explicit` > `project ∪ workspace` (`on` beats `available`) > Machine (empty).
+pub async fn resolve_environment_defaults(
+    store: &Store,
+    lens: Option<&str>,
+    project: Option<&str>,
+    explicit_environments: Option<&[String]>,
+) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+    let active_lens = match lens.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) if !is_reserved_workspace_id(id) => store
+            .workspace_get(id)
+            .await?
+            .filter(|w| w.status == STATUS_ACTIVE),
+        _ => None,
+    };
+
+    let mut proj_envs = match project.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => project_default_envs(store, p).await?,
+        None => Vec::new(),
+    };
+    let mut ws_envs: Vec<(String, String)> = active_lens
+        .as_ref()
+        .map(|ws| {
+            ws.environments
+                .iter()
+                .map(|e| (e.env.clone(), e.mode.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // 232 §21.3: archived environments are never activated or resolved as defaults.
+    proj_envs.retain(|(env, _)| !crate::env_hooks::is_env_archived(env));
+    ws_envs.retain(|(env, _)| !crate::env_hooks::is_env_archived(env));
+    let filtered_explicit: Option<Vec<String>> = explicit_environments.map(|exp| {
+        exp.iter()
+            .map(|e| e.trim().to_owned())
+            .filter(|e| !e.is_empty() && !crate::env_hooks::is_env_archived(e))
+            .collect()
+    });
+
+    Ok(merge_environment_defaults(
+        filtered_explicit.as_deref(),
+        &proj_envs,
+        &ws_envs,
+    ))
 }
 
 /// Combine explicit, project-default, and workspace-default environments according to design
@@ -285,22 +352,13 @@ pub async fn resolve_new_item_defaults(
         None
     };
 
-    let proj_envs = resolved_project
-        .as_deref()
-        .map(project_default_envs)
-        .unwrap_or_default();
-    let ws_envs: Vec<(String, String)> = active_lens
-        .as_ref()
-        .map(|ws| {
-            ws.environments
-                .iter()
-                .map(|e| (e.env.clone(), e.mode.clone()))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let (environments, available) =
-        merge_environment_defaults(explicit_environments, &proj_envs, &ws_envs);
+    let (environments, available) = resolve_environment_defaults(
+        store,
+        active_lens.as_ref().map(|ws| ws.id.as_str()),
+        resolved_project.as_deref(),
+        explicit_environments,
+    )
+    .await?;
 
     Ok(NewItemDefaults {
         project: resolved_project,
@@ -872,13 +930,17 @@ mod tests {
         assert_eq!(d.available, ["shared", "ws-avail"]);
 
         // Register project env source -> union with workspace defaults, on beats available.
-        register_project_env_source(Arc::new(|proj| match proj {
-            "Alpha" => vec![
-                ("proj-on".into(), "on".into()),
-                ("shared".into(), "on".into()),
-                ("proj-avail".into(), "available".into()),
-            ],
-            _ => vec![],
+        register_project_env_source(Arc::new(|proj| {
+            Box::pin(async move {
+                match proj.as_str() {
+                    "Alpha" => vec![
+                        ("proj-on".into(), "on".into()),
+                        ("shared".into(), "on".into()),
+                        ("proj-avail".into(), "available".into()),
+                    ],
+                    _ => vec![],
+                }
+            })
         }));
 
         let d = resolve_new_item_defaults(&store, Some("ws-1"), None, None, None)
