@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use x11rb::CURRENT_TIME;
 use x11rb::atom_manager;
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::{self, ModeFlag, ModeInfo, Rotation};
@@ -10,7 +11,6 @@ use x11rb::protocol::xproto::{
     AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, InputFocus,
     MapState, StackMode, Window,
 };
-use x11rb::CURRENT_TIME;
 
 use crate::host::{HostError, WindowBounds, WindowId, WindowInfo, WindowResizeResult};
 
@@ -105,26 +105,15 @@ fn read_u32_property<C: Connection>(
 }
 
 fn read_window_title<C: Connection>(conn: &C, win: Window, atoms: &Atoms) -> String {
-    if let Ok(cookie) = conn.get_property(
-        false,
-        win,
-        atoms._NET_WM_NAME,
-        atoms.UTF8_STRING,
-        0,
-        4096,
-    ) && let Ok(reply) = cookie.reply()
+    if let Ok(cookie) =
+        conn.get_property(false, win, atoms._NET_WM_NAME, atoms.UTF8_STRING, 0, 4096)
+        && let Ok(reply) = cookie.reply()
         && !reply.value.is_empty()
     {
         return String::from_utf8_lossy(&reply.value).into_owned();
     }
-    if let Ok(cookie) = conn.get_property(
-        false,
-        win,
-        atoms.WM_NAME,
-        AtomEnum::ANY,
-        0,
-        4096,
-    ) && let Ok(reply) = cookie.reply()
+    if let Ok(cookie) = conn.get_property(false, win, atoms.WM_NAME, AtomEnum::ANY, 0, 4096)
+        && let Ok(reply) = cookie.reply()
         && !reply.value.is_empty()
     {
         return String::from_utf8_lossy(&reply.value).into_owned();
@@ -134,14 +123,8 @@ fn read_window_title<C: Connection>(conn: &C, win: Window, atoms: &Atoms) -> Str
 
 /// Read `WM_CLASS`, returning `(app_display_name, app_id)`.
 fn read_wm_class<C: Connection>(conn: &C, win: Window, atoms: &Atoms) -> (String, Option<String>) {
-    if let Ok(cookie) = conn.get_property(
-        false,
-        win,
-        atoms.WM_CLASS,
-        AtomEnum::STRING,
-        0,
-        1024,
-    ) && let Ok(reply) = cookie.reply()
+    if let Ok(cookie) = conn.get_property(false, win, atoms.WM_CLASS, AtomEnum::STRING, 0, 1024)
+        && let Ok(reply) = cookie.reply()
         && !reply.value.is_empty()
     {
         let parts: Vec<&str> = reply
@@ -160,7 +143,13 @@ fn read_wm_class<C: Connection>(conn: &C, win: Window, atoms: &Atoms) -> (String
 }
 
 fn is_ignored_window_type<C: Connection>(conn: &C, win: Window, atoms: &Atoms) -> bool {
-    let types = read_u32_property(conn, win, atoms._NET_WM_WINDOW_TYPE, AtomEnum::ATOM.into(), 16);
+    let types = read_u32_property(
+        conn,
+        win,
+        atoms._NET_WM_WINDOW_TYPE,
+        AtomEnum::ATOM.into(),
+        16,
+    );
     types.iter().any(|&t| {
         t == atoms._NET_WM_WINDOW_TYPE_DESKTOP
             || t == atoms._NET_WM_WINDOW_TYPE_DOCK
@@ -228,10 +217,16 @@ pub fn get_window_info<C: Connection>(
 ) -> Result<WindowInfo, HostError> {
     let root = root_window(conn, screen_num);
     let bounds = get_window_bounds(conn, screen_num, xid)?;
-    let active = read_u32_property(conn, root, atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW.into(), 1)
-        .first()
-        .copied()
-        .unwrap_or(0);
+    let active = read_u32_property(
+        conn,
+        root,
+        atoms._NET_ACTIVE_WINDOW,
+        AtomEnum::WINDOW.into(),
+        1,
+    )
+    .first()
+    .copied()
+    .unwrap_or(0);
     let title = read_window_title(conn, xid, atoms);
     let (mut app, app_id) = read_wm_class(conn, xid, atoms);
     if app.is_empty() {
@@ -302,10 +297,16 @@ pub fn list_windows<C: Connection>(
     }
 
     let filter_lower = app_filter.map(str::to_ascii_lowercase);
-    let active = read_u32_property(conn, root, atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW.into(), 1)
-        .first()
-        .copied()
-        .unwrap_or(0);
+    let active = read_u32_property(
+        conn,
+        root,
+        atoms._NET_ACTIVE_WINDOW,
+        AtomEnum::WINDOW.into(),
+        1,
+    )
+    .first()
+    .copied()
+    .unwrap_or(0);
     let scale = detect_display_scale(conn, screen_num, atoms);
 
     let mut out = Vec::new();
@@ -465,7 +466,9 @@ pub fn maybe_expand_randr_for_xvnc<C: Connection>(
     };
 
     let target_w = needed_w.max(cur_w).clamp(range.min_width, range.max_width);
-    let target_h = needed_h.max(cur_h).clamp(range.min_height, range.max_height);
+    let target_h = needed_h
+        .max(cur_h)
+        .clamp(range.min_height, range.max_height);
     if target_w <= cur_w && target_h <= cur_h {
         return;
     }
@@ -575,8 +578,7 @@ pub fn move_resize_window<C: Connection>(
     screen_num: usize,
     atoms: &Atoms,
     xid: Window,
-    x: Option<i32>,
-    y: Option<i32>,
+    pos: Option<(i32, i32)>,
     width: f64,
     height: f64,
 ) -> Result<WindowResizeResult, HostError> {
@@ -613,19 +615,12 @@ pub fn move_resize_window<C: Connection>(
     // bits 12..15 = source indication (2 = pager).
     let mut flags: u32 = (2 << 12) | (1 << 10) | (1 << 11) | 1;
     let mut aux = ConfigureWindowAux::new().width(req_w).height(req_h);
-    let data_x = if let Some(px) = x {
-        flags |= 1 << 8;
-        aux = aux.x(px);
-        px as u32
+    let (data_x, data_y) = if let Some((px, py)) = pos {
+        flags |= (1 << 8) | (1 << 9);
+        aux = aux.x(px).y(py);
+        (px as u32, py as u32)
     } else {
-        0
-    };
-    let data_y = if let Some(py) = y {
-        flags |= 1 << 9;
-        aux = aux.y(py);
-        py as u32
-    } else {
-        0
+        (0, 0)
     };
 
     let _ = send_root_client_message(

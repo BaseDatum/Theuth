@@ -11,13 +11,13 @@
 //! 3. **JPEG** (`image` crate `jpeg` feature, quality 75) when the client lacks WebCodecs or all
 //!    video encoders fail.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use image::codecs::jpeg::JpegEncoder;
 use image::ExtendedColorType;
+use image::codecs::jpeg::JpegEncoder;
 use openh264::encoder::{
     BitRate, Encoder as OpenH264RawEncoder, EncoderConfig, FrameRate, RateControlMode,
     SpsPpsStrategy, UsageType,
@@ -158,7 +158,8 @@ impl StreamControlState {
         let prev = self.bitrate_bps.load(Ordering::Relaxed) as f64;
         let next = (prev * f64::from(factor))
             .round()
-            .clamp(f64::from(MIN_BITRATE_BPS), f64::from(MAX_BITRATE_BPS)) as u32;
+            .clamp(f64::from(MIN_BITRATE_BPS), f64::from(MAX_BITRATE_BPS))
+            as u32;
         self.bitrate_bps.store(next, Ordering::Relaxed);
         next
     }
@@ -186,7 +187,6 @@ pub struct FrameEmitter {
     control_mode: ControlMode,
     last_drop: Option<Instant>,
     last_recovery: Instant,
-    last_config: Option<VideoConfigPayload>,
 }
 
 impl FrameEmitter {
@@ -209,12 +209,16 @@ impl FrameEmitter {
             control_mode,
             last_drop: None,
             last_recovery: Instant::now(),
-            last_config: None,
         }
     }
 
     /// Update dynamic flags carried on emitted headers.
-    pub fn set_flags_state(&mut self, scale: f32, degraded_inplace: bool, control_mode: ControlMode) {
+    pub fn set_flags_state(
+        &mut self,
+        scale: f32,
+        degraded_inplace: bool,
+        control_mode: ControlMode,
+    ) {
         self.scale = scale;
         self.degraded_inplace = degraded_inplace;
         self.control_mode = control_mode;
@@ -264,7 +268,6 @@ impl FrameEmitter {
 
         // Send VideoConfig immediately before the IDR whenever parameter sets appear or change.
         if let Some(cfg) = packet.config {
-            self.last_config = Some(cfg.clone());
             self.seq = self.seq.wrapping_add(1);
             let cfg_hdr = FrameHeader {
                 version: crate::frame::WIRE_VERSION,
@@ -385,7 +388,10 @@ pub fn convert_to_packed_bgra(frame: &RawFrame, dst_w: u32, dst_h: u32, out: &mu
     let src_w = frame.width as usize;
     let src_h = frame.height as usize;
     let stride = (frame.stride as usize).max(src_w * 4);
-    if src_w == 0 || src_h == 0 || frame.data.len() < stride.saturating_mul(src_h.saturating_sub(1)) + src_w * 4 {
+    if src_w == 0
+        || src_h == 0
+        || frame.data.len() < stride.saturating_mul(src_h.saturating_sub(1)) + src_w * 4
+    {
         return;
     }
 
@@ -398,15 +404,19 @@ pub fn convert_to_packed_bgra(frame: &RawFrame, dst_w: u32, dst_h: u32, out: &mu
                 for y in 0..dh {
                     let s_off = y * stride;
                     let d_off = y * dw * 4;
-                    out[d_off..d_off + dw * 4]
-                        .copy_from_slice(&frame.data[s_off..s_off + dw * 4]);
+                    out[d_off..d_off + dw * 4].copy_from_slice(&frame.data[s_off..s_off + dw * 4]);
                 }
             }
             PixelFormat::Rgba => {
                 for y in 0..dh {
                     let s_row = &frame.data[y * stride..y * stride + dw * 4];
                     let d_row = &mut out[y * dw * 4..(y + 1) * dw * 4];
-                    for (sp, dp) in s_row.chunks_exact(4).zip(d_row.chunks_exact_mut(4)) {
+                    for (sp, dp) in s_row
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(d_row.as_chunks_mut::<4>().0.iter_mut())
+                    {
                         dp[0] = sp[2];
                         dp[1] = sp[1];
                         dp[2] = sp[0];
@@ -450,7 +460,7 @@ fn bgra_to_rgb(bgra: &[u8], out: &mut Vec<u8>) {
     let pixels = bgra.len() / 4;
     out.clear();
     out.reserve(pixels * 3);
-    for px in bgra.chunks_exact(4) {
+    for px in bgra.as_chunks::<4>().0 {
         out.push(px[2]); // R
         out.push(px[1]); // G
         out.push(px[0]); // B
@@ -517,6 +527,23 @@ struct OpenH264State {
     bitstream_scratch: Vec<u8>,
 }
 
+/// Per-frame parameters passed into video encoder backends.
+#[derive(Clone, Copy, Debug)]
+pub struct EncodeFrameParams {
+    /// Encoded frame width in pixels (even).
+    pub width: u32,
+    /// Encoded frame height in pixels (even).
+    pub height: u32,
+    /// Presentation timestamp in microseconds.
+    pub pts_us: u64,
+    /// Active target frame rate.
+    pub fps: u32,
+    /// Active target bitrate in bits per second.
+    pub bitrate_bps: u32,
+    /// Force an immediate IDR keyframe for this frame.
+    pub force_idr: bool,
+}
+
 impl OpenH264State {
     fn new(fps: u32, bitrate_bps: u32) -> Result<Self, HostError> {
         let encoder = build_openh264(fps, bitrate_bps)?;
@@ -546,28 +573,23 @@ impl OpenH264State {
     fn encode_bgra(
         &mut self,
         bgra: &[u8],
-        width: u32,
-        height: u32,
-        pts_us: u64,
-        fps: u32,
-        bitrate_bps: u32,
-        force_idr: bool,
+        params: EncodeFrameParams,
     ) -> Result<EncodedPacket, HostError> {
-        let bitrate_delta = self.bitrate_bps.abs_diff(bitrate_bps);
-        let needs_reinit = self.width != width
-            || self.height != height
-            || self.fps != fps
+        let bitrate_delta = self.bitrate_bps.abs_diff(params.bitrate_bps);
+        let needs_reinit = self.width != params.width
+            || self.height != params.height
+            || self.fps != params.fps
             || bitrate_delta >= 200_000;
 
         if needs_reinit && self.width != 0 {
-            self.reconfigure(fps, bitrate_bps)?;
+            self.reconfigure(params.fps, params.bitrate_bps)?;
         }
-        self.width = width;
-        self.height = height;
+        self.width = params.width;
+        self.height = params.height;
 
-        let slice = BgraSliceU8::new(bgra, (width as usize, height as usize));
+        let slice = BgraSliceU8::new(bgra, (params.width as usize, params.height as usize));
         match self.yuv.as_mut() {
-            Some(yuv) if yuv.dimensions() == (width as usize, height as usize) => {
+            Some(yuv) if yuv.dimensions() == (params.width as usize, params.height as usize) => {
                 yuv.read_bgra8(slice);
             }
             _ => {
@@ -575,12 +597,12 @@ impl OpenH264State {
             }
         }
 
-        if force_idr || needs_reinit {
+        if params.force_idr || needs_reinit {
             self.encoder.force_intra_frame();
         }
 
         let yuv = self.yuv.as_ref().expect("YUV buffer initialized");
-        let ts = Timestamp::from_millis(pts_us / 1000);
+        let ts = Timestamp::from_millis(params.pts_us / 1000);
         let bs = self
             .encoder
             .encode_at(yuv, ts)
@@ -604,9 +626,9 @@ impl OpenH264State {
             config: framed.config,
             frame_type,
             data: framed.data,
-            pts_us,
-            width_px: width,
-            height_px: height,
+            pts_us: params.pts_us,
+            width_px: params.width,
+            height_px: params.height,
             is_hevc: false,
         })
     }
@@ -617,7 +639,9 @@ fn build_openh264(fps: u32, bitrate_bps: u32) -> Result<OpenH264RawEncoder, Host
         .usage_type(UsageType::ScreenContentRealTime)
         .rate_control_mode(RateControlMode::Bitrate)
         .sps_pps_strategy(SpsPpsStrategy::ConstantId)
-        .bitrate(BitRate::from_bps(bitrate_bps.clamp(MIN_BITRATE_BPS, MAX_BITRATE_BPS)))
+        .bitrate(BitRate::from_bps(
+            bitrate_bps.clamp(MIN_BITRATE_BPS, MAX_BITRATE_BPS),
+        ))
         .max_frame_rate(FrameRate::from_hz(fps.clamp(1, 120) as f32))
         .skip_frames(false)
         .long_term_reference(false);
@@ -634,22 +658,29 @@ impl LinuxEncoder {
         let fps = config.fps.clamp(1, 120);
 
         #[cfg(feature = "linux-gst")]
-        if matches!(preferred_backend, EncoderBackend::Vaapi | EncoderBackend::Nvenc) {
-            if let Some((backend, factory_name)) = gst_hw::probe_hw_encoder(codec) {
-                match gst_hw::GstAppsrcEncoder::new(codec, factory_name, fps, initial_bitrate_bps) {
-                    Ok(gst_enc) => {
-                        tracing::info!(?codec, ?backend, factory = factory_name, "initialized Linux GStreamer HW encoder");
-                        return Ok(Self {
-                            backend,
-                            codec,
-                            inner: EncoderImpl::GstHw(gst_enc),
-                            bgra_scratch: Vec::new(),
-                            rgb_scratch: Vec::new(),
-                        });
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, factory = factory_name, "GStreamer HW encoder init failed; falling back to openh264");
-                    }
+        if matches!(
+            preferred_backend,
+            EncoderBackend::Vaapi | EncoderBackend::Nvenc
+        ) && let Some((backend, factory_name)) = gst_hw::probe_hw_encoder(codec)
+        {
+            match gst_hw::GstAppsrcEncoder::new(codec, factory_name, fps, initial_bitrate_bps) {
+                Ok(gst_enc) => {
+                    tracing::info!(
+                        ?codec,
+                        ?backend,
+                        factory = factory_name,
+                        "initialized Linux GStreamer HW encoder"
+                    );
+                    return Ok(Self {
+                        backend,
+                        codec,
+                        inner: EncoderImpl::GstHw(gst_enc),
+                        bgra_scratch: Vec::new(),
+                        rgb_scratch: Vec::new(),
+                    });
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, factory = factory_name, "GStreamer HW encoder init failed; falling back to openh264");
                 }
             }
         }
@@ -710,22 +741,19 @@ impl LinuxEncoder {
         let (dst_w, dst_h) = scaled_even_dimensions(frame.width, frame.height, max_edge);
         convert_to_packed_bgra(frame, dst_w, dst_h, &mut self.bgra_scratch);
 
+        let params = EncodeFrameParams {
+            width: dst_w,
+            height: dst_h,
+            pts_us: frame.pts_us,
+            fps,
+            bitrate_bps,
+            force_idr,
+        };
+
         match &mut self.inner {
             #[cfg(feature = "linux-gst")]
-            EncoderImpl::GstHw(gst_enc) => {
-                gst_enc.encode_bgra(&self.bgra_scratch, dst_w, dst_h, frame.pts_us, fps, bitrate_bps, force_idr)
-            }
-            EncoderImpl::OpenH264(oh) => oh
-                .encode_bgra(
-                    &self.bgra_scratch,
-                    dst_w,
-                    dst_h,
-                    frame.pts_us,
-                    fps,
-                    bitrate_bps,
-                    force_idr,
-                )
-                .map(Some),
+            EncoderImpl::GstHw(gst_enc) => gst_enc.encode_bgra(&self.bgra_scratch, params),
+            EncoderImpl::OpenH264(oh) => oh.encode_bgra(&self.bgra_scratch, params).map(Some),
             EncoderImpl::Jpeg => {
                 bgra_to_rgb(&self.bgra_scratch, &mut self.rgb_scratch);
                 let mut jpeg_buf = Vec::with_capacity(64 * 1024);
@@ -759,7 +787,8 @@ pub mod gst_hw {
     use gstreamer_video as gst_video;
 
     use super::{
-        EncodedPacket, FrameEmitter, StreamControlState, MAX_BITRATE_BPS, MIN_BITRATE_BPS,
+        EncodeFrameParams, EncodedPacket, FrameEmitter, MAX_BITRATE_BPS, MIN_BITRATE_BPS,
+        StreamControlState,
     };
     use crate::avcc::AnnexBFramer;
     use crate::frame::{CodecKind, FrameType};
@@ -818,9 +847,7 @@ pub mod gst_hw {
             "vaapih264enc" | "vaapih265enc" => format!(
                 "{factory} name=enc bitrate={bitrate_kbps} rate-control=cbr tune=low-power max-bframes=0"
             ),
-            _ => format!(
-                "{factory} name=enc bitrate={bitrate_kbps} rate-control=cbr b-frames=0"
-            ),
+            _ => format!("{factory} name=enc bitrate={bitrate_kbps} rate-control=cbr b-frames=0"),
         };
         let parser = match codec {
             CodecKind::Hvc1 => {
@@ -953,24 +980,23 @@ pub mod gst_hw {
         pub fn encode_bgra(
             &mut self,
             bgra: &[u8],
-            width: u32,
-            height: u32,
-            pts_us: u64,
-            fps: u32,
-            bitrate_bps: u32,
-            force_idr: bool,
+            params: EncodeFrameParams,
         ) -> Result<Option<EncodedPacket>, HostError> {
-            if self.pipeline.is_none() || self.width != width || self.height != height || self.fps != fps {
-                self.rebuild_pipeline(width, height, fps)?;
+            if self.pipeline.is_none()
+                || self.width != params.width
+                || self.height != params.height
+                || self.fps != params.fps
+            {
+                self.rebuild_pipeline(params.width, params.height, params.fps)?;
             }
-            self.update_bitrate(bitrate_bps);
-            if force_idr {
+            self.update_bitrate(params.bitrate_bps);
+            if params.force_idr {
                 self.send_force_key_unit();
             }
 
             let mut buf = gst::Buffer::from_mut_slice(bgra.to_vec());
             if let Some(buf_ref) = buf.get_mut() {
-                buf_ref.set_pts(gst::ClockTime::from_useconds(pts_us));
+                buf_ref.set_pts(gst::ClockTime::from_useconds(params.pts_us));
             }
 
             let appsrc = self
@@ -1000,8 +1026,8 @@ pub mod gst_hw {
                 .push_annex_b(map.as_slice())
                 .map_err(|e| HostError::Other(format!("gst AVCC/HVCC framing: {e}")))?;
 
-            let is_key = framed.is_keyframe
-                || !out_buf.flags().contains(gst::BufferFlags::DELTA_UNIT);
+            let is_key =
+                framed.is_keyframe || !out_buf.flags().contains(gst::BufferFlags::DELTA_UNIT);
             let frame_type = if is_key {
                 FrameType::VideoKey
             } else {
@@ -1012,9 +1038,9 @@ pub mod gst_hw {
                 config: framed.config,
                 frame_type,
                 data: framed.data,
-                pts_us,
-                width_px: width,
-                height_px: height,
+                pts_us: params.pts_us,
+                width_px: params.width,
+                height_px: params.height,
                 is_hevc: self.codec == CodecKind::Hvc1,
             }))
         }
@@ -1026,18 +1052,37 @@ pub mod gst_hw {
         }
     }
 
+    /// Parameters for [`run_pipewire_hw_pipeline`].
+    pub struct PipeWireHwConfig {
+        /// Optional PipeWire remote FD returned by `ScreenCast.OpenPipeWireRemote`.
+        pub pw_fd: Option<OwnedFd>,
+        /// Target PipeWire node ID.
+        pub node_id: u32,
+        /// Negotiated wire codec (`Avc1` or `Hvc1`).
+        pub codec: CodecKind,
+        /// GStreamer hardware encoder element factory name.
+        pub factory: &'static str,
+        /// Initial stream width in pixels.
+        pub initial_w: u32,
+        /// Initial stream height in pixels.
+        pub initial_h: u32,
+    }
+
     /// Run a zero-copy Wayland `pipewiresrc` DMA-BUF → VA-API/NVENC → `appsink` loop on a
     /// dedicated thread, emitting framed packets directly via `emitter`.
     pub fn run_pipewire_hw_pipeline(
-        pw_fd: Option<OwnedFd>,
-        node_id: u32,
-        codec: CodecKind,
-        factory: &'static str,
-        initial_w: u32,
-        initial_h: u32,
+        cfg: PipeWireHwConfig,
         control: Arc<StreamControlState>,
         mut emitter: FrameEmitter,
     ) -> Result<(), HostError> {
+        let PipeWireHwConfig {
+            pw_fd,
+            node_id,
+            codec,
+            factory,
+            initial_w,
+            initial_h,
+        } = cfg;
         ensure_init()?;
         let bitrate_kbps = (control.bitrate_bps.load(Ordering::Relaxed) / 1000).max(500);
         let enc_frag = build_encoder_fragment(factory, codec, bitrate_kbps);
@@ -1058,7 +1103,9 @@ pub mod gst_hw {
         let appsink = pipeline
             .by_name("sink")
             .and_then(|e| e.dynamic_cast::<gst_app::AppSink>().ok())
-            .ok_or_else(|| HostError::Other("missing appsink in pipewiresrc pipeline".to_owned()))?;
+            .ok_or_else(|| {
+                HostError::Other("missing appsink in pipewiresrc pipeline".to_owned())
+            })?;
         let enc_elem = pipeline.by_name("enc");
 
         pipeline
@@ -1117,8 +1164,7 @@ pub mod gst_hw {
             let Ok(framed) = framer.push_annex_b(map.as_slice()) else {
                 continue;
             };
-            let is_key = framed.is_keyframe
-                || !buf.flags().contains(gst::BufferFlags::DELTA_UNIT);
+            let is_key = framed.is_keyframe || !buf.flags().contains(gst::BufferFlags::DELTA_UNIT);
             let pts_us = start.elapsed().as_micros() as u64;
             let pkt = EncodedPacket {
                 config: framed.config,
@@ -1192,7 +1238,17 @@ mod tests {
 
         let f1 = synthetic_bgra(160, 120, 1);
         let pkt1 = oh
-            .encode_bgra(&f1.data, 160, 120, 0, 30, 2_000_000, control.take_force_idr())
+            .encode_bgra(
+                &f1.data,
+                EncodeFrameParams {
+                    width: 160,
+                    height: 120,
+                    pts_us: 0,
+                    fps: 30,
+                    bitrate_bps: 2_000_000,
+                    force_idr: control.take_force_idr(),
+                },
+            )
             .expect("first frame encode");
         assert_eq!(pkt1.frame_type, FrameType::VideoKey);
         assert!(!pkt1.data.is_empty());
@@ -1203,7 +1259,17 @@ mod tests {
         // Second frame with no forced IDR produces a delta frame.
         let f2 = synthetic_bgra(160, 120, 2);
         let pkt2 = oh
-            .encode_bgra(&f2.data, 160, 120, 33_333, 30, 2_000_000, false)
+            .encode_bgra(
+                &f2.data,
+                EncodeFrameParams {
+                    width: 160,
+                    height: 120,
+                    pts_us: 33_333,
+                    fps: 30,
+                    bitrate_bps: 2_000_000,
+                    force_idr: false,
+                },
+            )
             .expect("second frame encode");
         assert!(!pkt2.data.is_empty());
         assert!(pkt2.config.is_none());
@@ -1211,7 +1277,17 @@ mod tests {
         // Forced IDR produces another keyframe.
         let f3 = synthetic_bgra(160, 120, 3);
         let pkt3 = oh
-            .encode_bgra(&f3.data, 160, 120, 66_666, 30, 2_000_000, true)
+            .encode_bgra(
+                &f3.data,
+                EncodeFrameParams {
+                    width: 160,
+                    height: 120,
+                    pts_us: 66_666,
+                    fps: 30,
+                    bitrate_bps: 2_000_000,
+                    force_idr: true,
+                },
+            )
             .expect("forced IDR encode");
         assert_eq!(pkt3.frame_type, FrameType::VideoKey);
     }
@@ -1232,7 +1308,10 @@ mod tests {
         assert_eq!(enc.codec(), CodecKind::Jpeg);
 
         let frame = synthetic_bgra(64, 48, 7);
-        let pkt = enc.encode(&frame, &control).expect("jpeg encode").expect("packet");
+        let pkt = enc
+            .encode(&frame, &control)
+            .expect("jpeg encode")
+            .expect("packet");
         assert_eq!(pkt.frame_type, FrameType::JpegFrame);
         assert!(pkt.data.len() > 4);
         assert_eq!(&pkt.data[..2], &[0xFF, 0xD8]);

@@ -4,11 +4,11 @@
 use std::ptr;
 
 use x11rb::connection::Connection;
+use x11rb::protocol::Event;
 use x11rb::protocol::composite::{self, Redirect};
 use x11rb::protocol::damage::{self, Damage, ReportLevel};
 use x11rb::protocol::shm::{self, Seg};
 use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, Pixmap, Window};
-use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 
 use crate::host::HostError;

@@ -118,8 +118,7 @@ impl X11Host {
                 self.screen_num,
                 &self.atoms,
                 xid,
-                Some(frame.x.round() as i32),
-                Some(frame.y.round() as i32),
+                Some((frame.x.round() as i32, frame.y.round() as i32)),
                 frame.width,
                 frame.height,
             );
@@ -239,7 +238,9 @@ impl Host for X11Host {
         }
 
         let control = StreamControlState::new(&config);
-        let initial_bitrate = control.bitrate_bps.load(std::sync::atomic::Ordering::Relaxed);
+        let initial_bitrate = control
+            .bitrate_bps
+            .load(std::sync::atomic::Ordering::Relaxed);
         let mut encoder = LinuxEncoder::new(&config, initial_bitrate)?;
         let encoder_backend = encoder.backend();
         let codec = encoder.codec();
@@ -449,7 +450,7 @@ impl Host for X11Host {
         let screen_num = self.screen_num;
         let atoms = Arc::clone(&self.atoms);
         let res = tokio::task::spawn_blocking(move || {
-            ewmh::move_resize_window(&*conn, screen_num, &atoms, xid, None, None, width, height)
+            ewmh::move_resize_window(&*conn, screen_num, &atoms, xid, None, width, height)
         })
         .await
         .map_err(|e| HostError::Other(format!("X11 resize_window join: {e}")))??;
@@ -479,11 +480,7 @@ impl Host for X11Host {
             .streams
             .lock()
             .ok()
-            .and_then(|m| {
-                m.values()
-                    .find(|s| s.xid == xid)
-                    .map(|s| s.encoder_backend)
-            })
+            .and_then(|m| m.values().find(|s| s.xid == xid).map(|s| s.encoder_backend))
             .unwrap_or_else(|| {
                 negotiate_linux_encoder(&StreamConfig {
                     codecs: vec![crate::frame::CodecKind::Avc1, crate::frame::CodecKind::Jpeg],
@@ -560,8 +557,7 @@ impl Host for X11Host {
                         screen_num,
                         &atoms,
                         xid,
-                        Some(entry.x.round() as i32),
-                        Some(entry.y.round() as i32),
+                        Some((entry.x.round() as i32, entry.y.round() as i32)),
                         entry.width,
                         entry.height,
                     );

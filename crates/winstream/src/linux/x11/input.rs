@@ -6,16 +6,16 @@
 
 use std::collections::HashMap;
 
+use x11rb::CURRENT_TIME;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
     BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
     MOTION_NOTIFY_EVENT, Window,
 };
 use x11rb::protocol::xtest;
-use x11rb::CURRENT_TIME;
 use xkbcommon::xkb::{
-    self, Context, Keycode, Keymap, Keysym, CONTEXT_NO_FLAGS, KEYMAP_COMPILE_NO_FLAGS,
-    KEYSYM_NO_FLAGS,
+    self, CONTEXT_NO_FLAGS, Context, KEYMAP_COMPILE_NO_FLAGS, KEYSYM_NO_FLAGS, Keycode, Keymap,
+    Keysym,
 };
 
 use crate::host::{
@@ -204,18 +204,11 @@ impl XkbReverseMap {
     #[must_use]
     pub fn from_default_keymap() -> Self {
         let ctx = Context::new(CONTEXT_NO_FLAGS);
-        let keymap = Keymap::new_from_names(
-            &ctx,
-            "evdev",
-            "",
-            "us",
-            "",
-            None,
-            KEYMAP_COMPILE_NO_FLAGS,
-        )
-        .or_else(|| {
-            Keymap::new_from_names(&ctx, "", "", "", "", None, KEYMAP_COMPILE_NO_FLAGS)
-        });
+        let keymap =
+            Keymap::new_from_names(&ctx, "evdev", "", "us", "", None, KEYMAP_COMPILE_NO_FLAGS)
+                .or_else(|| {
+                    Keymap::new_from_names(&ctx, "", "", "", "", None, KEYMAP_COMPILE_NO_FLAGS)
+                });
         match keymap {
             Some(km) => Self::from_keymap(&km),
             None => Self::default(),
@@ -347,8 +340,12 @@ pub fn dispatch_x11_input<C: Connection>(
     let bounds = ewmh::get_window_bounds(conn, screen_num, xid)?;
 
     let to_root_xy = |wx: f64, wy: f64| -> (i16, i16) {
-        let rx = (bounds.x + wx).round().clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
-        let ry = (bounds.y + wy).round().clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
+        let rx = (bounds.x + wx)
+            .round()
+            .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
+        let ry = (bounds.y + wy)
+            .round()
+            .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
         (rx, ry)
     };
 
