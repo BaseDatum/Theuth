@@ -19,6 +19,8 @@ import {
   createAsks,
   createSecretRequests,
 } from './approvals'
+import { type ApprovalExplainApi, createApprovalExplain } from './approval-explain'
+import { type ApprovalGroupApi, createApprovalGroups } from './approval-groups-core'
 import { type ConnectionApi, createConnection } from './connection'
 import { type ElementFormsApi, createElementForms } from './element-forms'
 import { type SecretBatchApi, createSecretBatches } from './secret-batch-core'
@@ -32,6 +34,10 @@ export type Stores = {
   asks: AsksApi
   secretRequests: SecretRequestsApi
   secretBatches: SecretBatchApi
+  /** 239: single & group approval explanations keyed by approval/group id. */
+  approvalExplain: ApprovalExplainApi
+  /** 239: same-tool grouped approvals with sliding collect window & partial decisions. */
+  approvalGroups: ApprovalGroupApi
   /** 209 §4.10: the form cards of `browser_show_element`. */
   elementForms: ElementFormsApi
   connection: ConnectionApi
@@ -55,6 +61,8 @@ export function scope(id: string): Stores {
       asks: createAsks(),
       secretRequests: createSecretRequests(),
       secretBatches: createSecretBatches(),
+      approvalExplain: createApprovalExplain(),
+      approvalGroups: createApprovalGroups(),
       elementForms: createElementForms(),
       connection: createConnection(),
       search: createSearchState(),

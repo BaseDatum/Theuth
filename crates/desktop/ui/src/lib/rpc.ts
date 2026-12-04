@@ -158,6 +158,8 @@ export const queryKeys = {
   secretExternalSettings: ['secret-external-settings'] as const,
   /** `get_secret_ux_settings()` (`secrets.ux`: display card timeouts & batched approval window). */
   secretUxSettings: ['secret-ux-settings'] as const,
+  /** `get_approval_ux_settings()` (`tools.approval_ux`: explanations & same-tool approval grouping). */
+  approvalUxSettings: ['approval-ux-settings'] as const,
   updateStatus: ['update-status'] as const,
   voice: ['voice'] as const,
   /** `get_communication(session)`; `null` is the global switch. Prefix `['communication']` covers every session (children inherit, so any change invalidates all). */

@@ -68,13 +68,15 @@ export function rootSessionOf(approval: ApprovalRequested, resolveRoot?: (sessio
   return resolveRoot ? resolveRoot(approval.session) : approval.session
 }
 
-/** Compute window close timestamp: idle delay after last arrival, capped by max duration from first arrival. */
+/** Compute window close timestamp: idle delay after last arrival, capped by max duration from first arrival.
+ * When `collectWindowMs` (shared `tools.approval_ux.collect_window_ms`) is provided, it overrides `batch_idle_secs`. */
 export function computeClosesAt(
   openedAt: number,
   lastArrivedAt: number,
   settings: Pick<SecretUxSettings, 'batch_idle_secs' | 'batch_max_secs'>,
+  collectWindowMs?: number,
 ): number {
-  const idleMs = Math.max(0, settings.batch_idle_secs) * 1000
+  const idleMs = collectWindowMs !== undefined ? Math.max(0, collectWindowMs) : Math.max(0, settings.batch_idle_secs) * 1000
   const maxMs = Math.max(idleMs, Math.max(0, settings.batch_max_secs) * 1000)
   return Math.min(lastArrivedAt + idleMs, openedAt + maxMs)
 }
@@ -94,6 +96,7 @@ export function syncSecretBatches(
   settings: Pick<SecretUxSettings, 'batch_approvals_enabled' | 'batch_idle_secs' | 'batch_max_secs'>,
   now: number,
   resolveRoot?: (session: string) => string,
+  collectWindowMs?: number,
 ): BatchState {
   if (!settings.batch_approvals_enabled) {
     return state.buckets.length === 0 ? state : { buckets: [], nextSeq: state.nextSeq }
@@ -188,7 +191,7 @@ export function syncSecretBatches(
       const prev = buckets[targetIndex]!
       const openedAt = Math.min(prev.openedAt, at)
       const lastArrivedAt = Math.max(prev.lastArrivedAt, at)
-      const closesAt = computeClosesAt(openedAt, lastArrivedAt, settings)
+      const closesAt = computeClosesAt(openedAt, lastArrivedAt, settings, collectWindowMs)
       const sealed = now >= closesAt
       buckets[targetIndex] = {
         ...prev,
@@ -200,7 +203,7 @@ export function syncSecretBatches(
         sealed,
       }
     } else {
-      const closesAt = computeClosesAt(at, at, settings)
+      const closesAt = computeClosesAt(at, at, settings, collectWindowMs)
       buckets.push({
         id: `batch:${root}:${nextSeq++}`,
         rootSession: root,
@@ -302,6 +305,7 @@ export type SecretBatchStore = {
     settings: SecretUxSettings,
     now: number,
     resolveRoot?: (session: string) => string,
+    collectWindowMs?: number,
   ): void
   seal(batchId: string): void
   reset(): void
@@ -313,9 +317,9 @@ export type SecretBatchApi = StoreApi<SecretBatchStore>
 export const createSecretBatches = (): SecretBatchApi =>
   createStore<SecretBatchStore>()((set) => ({
     state: emptyBatchState(),
-    sync: (approvals, arrived, settings, now, resolveRoot) =>
+    sync: (approvals, arrived, settings, now, resolveRoot, collectWindowMs) =>
       set((s) => {
-        const next = syncSecretBatches(s.state, approvals, arrived, settings, now, resolveRoot)
+        const next = syncSecretBatches(s.state, approvals, arrived, settings, now, resolveRoot, collectWindowMs)
         return next === s.state ? s : { state: next }
       }),
     seal: (batchId) =>

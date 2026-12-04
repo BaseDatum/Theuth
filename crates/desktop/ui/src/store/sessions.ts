@@ -1367,10 +1367,14 @@ export function dispatch(events: TopicEvent[], st: Stores = active()): void {
           approvals.replace(item.event.approvals);
           asks.replace(item.event.asks);
           secrets.replace(item.event.secrets.filter((s): s is SecretRequested => s.type === 'SecretRequested'));
+          st.approvalExplain.getState().clear();
         }
         break;
       case 'tools.approval-requested@1': approvals.add(item.event); break;
-      case 'tools.approval-resolved@1': approvals.resolve(item.event.id); break;
+      case 'tools.approval-resolved@1':
+        approvals.resolve(item.event.id);
+        st.approvalGroups.getState().recordResolution(item.event);
+        break;
       case 'tools.ask-requested@1': asks.add(item.event); break;
       case 'tools.ask-resolved@1': asks.resolve(item.event.id); break;
       // 209 §4.10: into this engine's store, live or not, like the prompts.
@@ -1391,6 +1395,12 @@ export function dispatch(events: TopicEvent[], st: Stores = active()): void {
         }
         break;
       }
+      default:
+        // 239: handle `tools.approval-explained@1` both before and after regenerated bindings add it to TopicEvent.
+        if ((item.key as string) === 'tools.approval-explained@1') {
+          st.approvalExplain.getState().apply(item.event as never);
+        }
+        break;
     }
     if (!live) continue;
     if (item.key === 'sessionsync.follow-state@1') {

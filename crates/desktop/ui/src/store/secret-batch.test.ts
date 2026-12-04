@@ -261,4 +261,21 @@ describe('secret-batch engine scoping', () => {
     // Engine A's buckets remain untouched.
     expect(scope('engine-a').secretBatches.getState().state.buckets[0]!.ids).toEqual(['a1', 'a2'])
   })
+
+  test('239 shared collectWindowMs override takes precedence over batch_idle_secs while preserving cap', () => {
+    const a1 = req('a1', [DB])
+    const a2 = req('a2', [GH])
+    const arrived = new Map([
+      ['a1', 10_000],
+      ['a2', 10_400],
+    ])
+    // Default secret-batch idle is 5000 ms, but shared approval_ux collect_window_ms = 1500 ms overrides it.
+    let st = syncSecretBatches(emptyBatchState(), [a1, a2], arrived, SECRET_UX_DEFAULTS, 10_400, undefined, 1500)
+    expect(st.buckets[0]!.closesAt).toBe(11_900)
+    expect(st.buckets[0]!.sealed).toBe(false)
+
+    // At 11_900 the bucket seals.
+    st = syncSecretBatches(st, [a1, a2], arrived, SECRET_UX_DEFAULTS, 11_900, undefined, 1500)
+    expect(st.buckets[0]!.sealed).toBe(true)
+  })
 })

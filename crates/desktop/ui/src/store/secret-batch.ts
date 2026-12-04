@@ -5,6 +5,7 @@
 // - Seal on window close OR first chip interaction so late arrivals spill into a fresh bucket rather than mutating an active card.
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useApprovalUxSettings } from '@/lib/approval-ux-wire'
 import { SECRET_UX_DEFAULTS, type SecretUxSettings, useSecretUxSettings } from '@/lib/secret-show-wire'
 import { useApprovals } from '@/store/approvals'
 import type { AgentInfo } from '@/store/ui-events'
@@ -37,6 +38,8 @@ export function useSecretApprovalBatches(
   const approvals = useApprovals((s) => s.pending)
   const arrived = useApprovals((s) => s.arrived)
   const { settings } = useSecretUxSettings()
+  const { settings: approvalUx, loaded: approvalUxLoaded } = useApprovalUxSettings()
+  const collectWindowMs = approvalUxLoaded ? approvalUx.collect_window_ms : undefined
   const storeState = useSecretBatchStore((s) => s.state)
   const sync = useSecretBatchStore((s) => s.sync)
   const seal = useSecretBatchStore((s) => s.seal)
@@ -51,7 +54,7 @@ export function useSecretApprovalBatches(
     [scopeSession, children],
   )
 
-  // Keep `now` from lagging behind newly arrived approvals before the 1 s interval ticks.
+  // Keep `now` from lagging behind newly arrived approvals before the interval ticks.
   const effectiveNow = useMemo(() => {
     let latest = now
     for (const a of approvals) {
@@ -65,21 +68,22 @@ export function useSecretApprovalBatches(
   // so sealing & cross-surface consistency (Transcript, ApprovalsSheet, FloatingComposerDock) stay in sync.
   const effectiveSettings = settings ?? SECRET_UX_DEFAULTS
   const derived = useMemo(
-    () => syncSecretBatches(storeState, approvals, arrived, effectiveSettings, effectiveNow, resolveRoot),
-    [storeState, approvals, arrived, effectiveSettings, effectiveNow, resolveRoot],
+    () => syncSecretBatches(storeState, approvals, arrived, effectiveSettings, effectiveNow, resolveRoot, collectWindowMs),
+    [storeState, approvals, arrived, effectiveSettings, effectiveNow, resolveRoot, collectWindowMs],
   )
 
   useEffect(() => {
-    sync(approvals, arrived, effectiveSettings, effectiveNow, resolveRoot)
-  }, [approvals, arrived, effectiveSettings, effectiveNow, resolveRoot, sync])
+    sync(approvals, arrived, effectiveSettings, effectiveNow, resolveRoot, collectWindowMs)
+  }, [approvals, arrived, effectiveSettings, effectiveNow, resolveRoot, collectWindowMs, sync])
 
   const hasOpenBucket = useMemo(() => derived.buckets.some((b) => !b.sealed), [derived.buckets])
+  const tickMs = collectWindowMs !== undefined && collectWindowMs < 2000 ? 250 : 1000
   useEffect(() => {
     if (!hasOpenBucket) return
     setNow(Date.now())
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    const timer = window.setInterval(() => setNow(Date.now()), tickMs)
     return () => window.clearInterval(timer)
-  }, [hasOpenBucket])
+  }, [hasOpenBucket, tickMs])
 
   const allBatches = useMemo(() => activeSecretBatches(derived), [derived])
   const batches = useMemo(() => {
