@@ -1,4 +1,4 @@
-# 238 — Live native window panes (`show_window`)
+# 240 — Live native window panes (`show_window`)
 
 Status: planned (2026-12-04). Branch: `feat/window-pane`.
 
