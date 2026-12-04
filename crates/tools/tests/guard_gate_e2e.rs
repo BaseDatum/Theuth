@@ -802,13 +802,13 @@ async fn l6_allow_pattern_honoured_for_non_destructive_and_never_for_destructive
     )
     .unwrap();
 
-    // 1. Exact argv prefix on `start_job` is waived without prompting.
+    // 1. Exact argv prefix on `start_job` naming the env is waived without prompting.
     let sj_before = h.counters["start_job"].load(Ordering::SeqCst);
     let out = invoke(
         h,
         session,
         "start_job",
-        json!({ "command": "kubectl get pods -n prod" }),
+        json!({ "command": "kubectl get pods -n prod", "env": ["acme-prod"] }),
     )
     .await;
     assert!(
@@ -822,7 +822,7 @@ async fn l6_allow_pattern_honoured_for_non_destructive_and_never_for_destructive
         h,
         session,
         "start_job",
-        json!({ "command": "kubectl get pods && rm -rf /tmp/x" }),
+        json!({ "command": "kubectl get pods && rm -rf /tmp/x", "env": ["acme-prod"] }),
     )
     .await;
     assert!(out.is_error && out.content.contains("denied by user"), "{out:?}");
@@ -837,7 +837,7 @@ async fn l6_allow_pattern_honoured_for_non_destructive_and_never_for_destructive
         h,
         session,
         "shell",
-        json!({ "command": "echo hello from-allow-pattern" }),
+        json!({ "command": "echo hello from-allow-pattern", "env": ["acme-prod"] }),
     )
     .await;
     assert!(
@@ -850,7 +850,7 @@ async fn l6_allow_pattern_honoured_for_non_destructive_and_never_for_destructive
         h,
         session,
         "shell",
-        json!({ "command": "kubectl delete pod web-0 -n prod" }),
+        json!({ "command": "kubectl delete pod web-0 -n prod", "env": ["acme-prod"] }),
     )
     .await;
     assert!(out.is_error && out.content.contains("denied by user"), "{out:?}");
@@ -872,12 +872,113 @@ async fn l6_allow_pattern_honoured_for_non_destructive_and_never_for_destructive
         h,
         session,
         "start_job",
-        json!({ "command": "kubectl get pods -n prod" }),
+        json!({ "command": "kubectl get pods -n prod", "env": ["acme-prod"] }),
     )
     .await;
     assert!(out.is_error && out.content.contains("denied by user"), "{out:?}");
 
     clear_env_allow_patterns(session);
+    h.overlay.set(session, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn per_call_shell_approval_and_vars_scoped_to_explicit_env() {
+    use std::collections::BTreeMap;
+    use tools::approval::AlwaysAskWhy;
+    use tools::spawn_wrap::PerEnvOverlay;
+
+    let h = harness();
+    let session = SessionId::new();
+    disable_approvals(h, session).await;
+
+    let mut prod_vars = BTreeMap::new();
+    prod_vars.insert("E2E_PROD_TOKEN".to_owned(), "secret-prod-99".to_owned());
+    h.overlay.set(
+        session,
+        Some(SessionOverlay {
+            env_names: vec!["prod".to_owned()],
+            rules: Some("ask_all".to_owned()),
+            rules_env: Some("prod".to_owned()),
+            guarded: false,
+            per_env: vec![PerEnvOverlay {
+                name: "prod".to_owned(),
+                rules: "ask_all".to_owned(),
+                env: prod_vars,
+                ..PerEnvOverlay::default()
+            }],
+            ..Default::default()
+        }),
+    );
+
+    // 1. Approvals off + ask_all env active -> shell WITHOUT `env` runs without asking
+    //    and WITHOUT the env's vars.
+    let out = invoke(
+        h,
+        session,
+        "shell",
+        json!({ "command": "printf 'VAL=%s' \"${E2E_PROD_TOKEN:-none}\"" }),
+    )
+    .await;
+    assert!(!out.is_error, "unattributed shell should run: {out:?}");
+    assert!(
+        out.content.contains("VAL=none"),
+        "unattributed shell must not receive env vars: {}",
+        out.content
+    );
+
+    // 2. Same call WITH `env: ["prod"]` -> raises an approval card carrying
+    //    AlwaysAskWhy::Environment { name: "prod", envs: ["prod"] }, and when allowed,
+    //    receives the env's vars.
+    let call_task = tokio::spawn(async move {
+        invoke(
+            h,
+            session,
+            "shell",
+            json!({
+                "command": "printf 'VAL=%s' \"${E2E_PROD_TOKEN:-none}\"",
+                "env": ["prod"]
+            }),
+        )
+        .await
+    });
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let requested = loop {
+        let pending = h.approval.ask(PendingApprovals).await.unwrap();
+        if let Some(req) = pending.into_iter().find(|p| p.session == session && p.tool == "shell") {
+            break req;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "expected approval card for shell with env:[\"prod\"]"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    };
+    assert!(requested.always_ask);
+    assert_eq!(
+        requested.always_ask_why,
+        Some(AlwaysAskWhy::Environment {
+            name: "prod".to_owned(),
+            envs: vec!["prod".to_owned()],
+        })
+    );
+
+    h.approval
+        .ask(Resolve {
+            id: requested.id,
+            decision: Decision::Allow,
+        })
+        .await
+        .unwrap();
+
+    let out = call_task.await.unwrap();
+    assert!(!out.is_error, "approved shell with env should succeed: {out:?}");
+    assert!(
+        out.content.contains("VAL=secret-prod-99"),
+        "approved shell with env must receive env vars: {}",
+        out.content
+    );
+
     h.overlay.set(session, None);
 }
 

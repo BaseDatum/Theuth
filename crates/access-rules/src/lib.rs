@@ -1397,9 +1397,10 @@ pub fn resolve_realpath(path: &Path, home: Option<&Path>) -> Result<PathBuf, Str
 }
 
 /// Canonicalize the literal directory prefix of a normalized glob pattern (before the first
-/// wildcard metacharacter) when that prefix exists on disk, so macOS `/var` -> `/private/var`
-/// and symlinked grant roots match canonicalized target paths.
-fn canonicalize_glob_prefix(normalized_glob: &str) -> Option<String> {
+/// wildcard metacharacter) — resolving symlinks along its existing ancestor prefix even when
+/// trailing directories do not exist yet — so macOS `/var` -> `/private/var`, `/tmp` ->
+/// `/private/tmp`, and symlinked grant roots match canonicalized target paths.
+fn canonicalize_glob_prefix(normalized_glob: &str, home: Option<&Path>) -> Option<String> {
     let mut lit_parts: Vec<&str> = Vec::new();
     let mut wild_parts: Vec<&str> = Vec::new();
     let mut seen_wild = false;
@@ -1423,7 +1424,7 @@ fn canonicalize_glob_prefix(normalized_glob: &str) -> Option<String> {
     } else {
         Path::new(&lit_str)
     };
-    let canon_prefix = std::fs::canonicalize(lit_path).ok()?;
+    let canon_prefix = resolve_realpath(lit_path, home).ok()?;
     let canon_str = path_to_forward_slash(&canon_prefix);
     let rebuilt = if wild_parts.is_empty() {
         canon_str
@@ -1494,7 +1495,7 @@ pub fn check_path_with_home<G: PathGrantLike>(
             continue;
         };
         let matched = path_glob_matches(&norm_glob, &target_canon).unwrap_or(false)
-            || canonicalize_glob_prefix(&norm_glob)
+            || canonicalize_glob_prefix(&norm_glob, home)
                 .is_some_and(|cg| path_glob_matches(&cg, &target_canon).unwrap_or(false));
         if matched {
             if grant.write() {

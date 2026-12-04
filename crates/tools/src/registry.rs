@@ -3089,6 +3089,7 @@ impl ToolRegistry {
     /// [`Self::forced`]), the tool is marked ([`Self::always_ask_match`]), or it is `Mutating`
     /// or above in a session whose (or whose ancestor's) stored entries could not be read
     /// ([`AlwaysAskUnreadable`]).
+    #[cfg(test)]
     fn always(
         &self,
         session: Option<SessionId>,
@@ -11609,14 +11610,14 @@ pub(crate) mod tests {
                     description: String::new(),
                     schema: serde_json::json!({ "type": "object" }),
                     risk: self.risk,
-                    returns: "text",
+                    returns: "text".to_owned(),
                     direct: false,
                 }
             }
             fn source(&self) -> ToolSource {
                 ToolSource::Mcp {
                     server: self.server.to_owned(),
-                    remote: self.name.to_owned(),
+                    entry: crate::McpEntry::Http { url: String::new() },
                 }
             }
             fn call(
@@ -11816,7 +11817,10 @@ pub(crate) mod tests {
         use crate::spawn_wrap::{PerEnvOverlay, SessionOverlay};
 
         let rt = Runtime::new(Default::default(), std::env::temp_dir());
-        let reg = ToolRegistry::spawn(build(vec![Arc::new(NamedStubTool::native("shell", Risk::Destructive))], None));
+        let reg = ToolRegistry::spawn(build(
+            vec![NamedStubTool::native("shell", Risk::Destructive)],
+            None,
+        ));
         let session = SessionId::new();
         let _ = reg
             .ask(SetApprovals {
