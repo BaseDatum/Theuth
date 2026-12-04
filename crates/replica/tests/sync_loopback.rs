@@ -14,10 +14,11 @@ use tokio::sync::{broadcast, mpsc};
 
 type Inbound = (PeerId, Box<dyn ByteStream>);
 
-/// The wire between every `Loop`: who is up, and each peer's accept queue.
+/// The wire between every `Loop`: who is up, and each peer's accept queue per ALPN.
 #[derive(Default)]
 struct Switch {
-    inboxes: Mutex<HashMap<PeerId, mpsc::UnboundedSender<Inbound>>>,
+    inboxes: Mutex<HashMap<(PeerId, String), mpsc::UnboundedSender<Inbound>>>,
+    peers: Mutex<Vec<PeerId>>,
     /// Pairs that may talk; `open` fails and `peers` omits anything else.
     links: Mutex<Vec<(PeerId, PeerId)>>,
 }
@@ -34,19 +35,27 @@ impl Switch {
 struct Loop {
     me: PeerId,
     switch: Arc<Switch>,
-    inbox: tokio::sync::Mutex<mpsc::UnboundedReceiver<Inbound>>,
+    inboxes: Mutex<HashMap<String, Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Inbound>>>>>,
     events: broadcast::Sender<PeerEvent>,
 }
 
 impl Loop {
     fn new(name: &str, switch: &Arc<Switch>) -> Arc<Self> {
         let me = PeerId(name.to_owned());
-        let (tx, rx) = mpsc::unbounded_channel();
-        switch.inboxes.lock().insert(me.clone(), tx);
+        let mut rxs = HashMap::new();
+        for alpn in [replica::ALPN_RECORDS, replica::ALPN_RECORDS2] {
+            let (tx, rx) = mpsc::unbounded_channel();
+            switch
+                .inboxes
+                .lock()
+                .insert((me.clone(), alpn.to_owned()), tx);
+            rxs.insert(alpn.to_owned(), Arc::new(tokio::sync::Mutex::new(rx)));
+        }
+        switch.peers.lock().push(me.clone());
         Arc::new(Self {
             me,
             switch: switch.clone(),
-            inbox: tokio::sync::Mutex::new(rx),
+            inboxes: Mutex::new(rxs),
             events: broadcast::channel(64).0,
         })
     }
@@ -55,15 +64,15 @@ impl Loop {
 #[async_trait::async_trait]
 impl Transport for Loop {
     fn peers(&self) -> Vec<PeerId> {
-        let inboxes = self.switch.inboxes.lock();
-        inboxes
-            .keys()
+        let peers = self.switch.peers.lock();
+        peers
+            .iter()
             .filter(|p| **p != self.me && self.switch.linked(&self.me, p))
             .cloned()
             .collect()
     }
 
-    async fn open(&self, peer: &PeerId, _alpn: &str) -> anyhow::Result<Box<dyn ByteStream>> {
+    async fn open(&self, peer: &PeerId, alpn: &str) -> anyhow::Result<Box<dyn ByteStream>> {
         anyhow::ensure!(
             self.switch.linked(&self.me, peer),
             "{} is unreachable",
@@ -72,16 +81,21 @@ impl Transport for Loop {
         let (mine, theirs) = tokio::io::duplex(1 << 20);
         let inboxes = self.switch.inboxes.lock();
         let to = inboxes
-            .get(peer)
-            .ok_or_else(|| anyhow::anyhow!("no such peer"))?;
+            .get(&(peer.clone(), alpn.to_owned()))
+            .ok_or_else(|| anyhow::anyhow!("no such peer/alpn {peer} {alpn}"))?;
         to.send((self.me.clone(), Box::new(theirs)))
             .map_err(|_| anyhow::anyhow!("peer gone"))?;
         Ok(Box::new(mine))
     }
 
-    async fn accept(&self, _alpn: &str) -> anyhow::Result<Inbound> {
-        self.inbox
+    async fn accept(&self, alpn: &str) -> anyhow::Result<Inbound> {
+        let rx = self
+            .inboxes
             .lock()
+            .get(alpn)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("unsupported alpn {alpn}"))?;
+        rx.lock()
             .await
             .recv()
             .await
@@ -283,7 +297,10 @@ async fn relays_through_a_middle_peer() {
     );
     assert_eq!(a_stats.relayed, 0, "{a_stats:?}");
     assert!(b_stats.relayed >= 3, "{b_stats:?}");
-    assert!(c_stats.relayed >= 2, "{c_stats:?}");
+    assert!(
+        c_stats.relayed + c_stats.reconciled_sent >= 2,
+        "{c_stats:?}"
+    );
     assert_eq!(
         a_stats.echo + b_stats.echo + c_stats.echo,
         0,

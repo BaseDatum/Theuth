@@ -66,6 +66,7 @@ iroh-blobs = { version = "0.105", default-features = false, features = ["fs-stor
 iroh-gossip = { version = "0.101", default-features = false, features = ["net"] }  # 67
 iroh-mdns-address-lookup = "0.6"  # 67
 data-encoding = "2"  # 67
+negentropy = "0.5.2"  # record-replica range-based set reconciliation (theuth/records/2)
 # Public web sharing (design doc 210, building blocks in the appendix §4.6). `share-proto` = the wire contract
 # (no theuth crate), `share-edge` = the standalone `theuth-share-edge` binary, `share` = the client plugin.
 # iroh-base `key` = Ed25519 sign/verify for delegations and rekeys and `EndpointAddr` for the ticket;
