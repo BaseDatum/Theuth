@@ -32367,14 +32367,21 @@
             "type": "object"
           },
           {
-            "description": "An active session environment requires human approval (232 §6).",
+            "description": "One or more active session environments used by this call require human approval\n(232 §6, owner decision 2026-12-04).",
             "properties": {
+              "envs": {
+                "description": "All active environments used by this call, in activation order.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "kind": {
                 "const": "environment",
                 "type": "string"
               },
               "name": {
-                "description": "Name of the active environment enforcing the policy.",
+                "description": "Name of the primary (strictest) active environment enforcing the policy (kept for wire\ncompatibility).",
                 "type": "string"
               }
             },
@@ -33628,14 +33635,21 @@
             "type": "object"
           },
           {
-            "description": "An active session environment requires human approval (232 §6).",
+            "description": "One or more active session environments used by this call require human approval\n(232 §6, owner decision 2026-12-04).",
             "properties": {
+              "envs": {
+                "description": "All active environments used by this call, in activation order.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "kind": {
                 "const": "environment",
                 "type": "string"
               },
               "name": {
-                "description": "Name of the active environment enforcing the policy.",
+                "description": "Name of the primary (strictest) active environment enforcing the policy (kept for wire\ncompatibility).",
                 "type": "string"
               }
             },
@@ -42116,14 +42130,21 @@
             "type": "object"
           },
           {
-            "description": "An active session environment requires human approval (232 §6).",
+            "description": "One or more active session environments used by this call require human approval\n(232 §6, owner decision 2026-12-04).",
             "properties": {
+              "envs": {
+                "description": "All active environments used by this call, in activation order.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "kind": {
                 "const": "environment",
                 "type": "string"
               },
               "name": {
-                "description": "Name of the active environment enforcing the policy.",
+                "description": "Name of the primary (strictest) active environment enforcing the policy (kept for wire\ncompatibility).",
                 "type": "string"
               }
             },
@@ -42387,14 +42408,21 @@
             "type": "object"
           },
           {
-            "description": "An active session environment requires human approval (232 §6).",
+            "description": "One or more active session environments used by this call require human approval\n(232 §6, owner decision 2026-12-04).",
             "properties": {
+              "envs": {
+                "description": "All active environments used by this call, in activation order.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "kind": {
                 "const": "environment",
                 "type": "string"
               },
               "name": {
-                "description": "Name of the active environment enforcing the policy.",
+                "description": "Name of the primary (strictest) active environment enforcing the policy (kept for wire\ncompatibility).",
                 "type": "string"
               }
             },

@@ -36,7 +36,7 @@ flowchart LR
 - **D5 — Deterministic wildcard grammar + `explain()`.** Host and path matching share one pure evaluator in `crates/environments` exposing `explain(env, target) -> ExplainResult`, used identically by `env_test`, the guard proxy, and the UI "Effective access" tab.
 - **D6 — Session state in SQLite.** `sessions.environments TEXT NULL` (JSON array of names), migration `0083_session_environments.sql`, `SESSIONS_WIRE_SCHEMA` bumped `80 -> 83`. Subagents inherit an env only when `policy.inherit_to_subagents: true`.
 - **D7 — Materialize across all execution surfaces.** Per-session dir `<runtime>/env/<session>/`; env overlay applied to `shell`, `start`/PTY, env-bound MCP stdio spawns, and ACP harnesses; expanded secrets registered with the vault scrubber (`Vault::remember_external`, `crates/secrets/src/vault.rs#L1156`, `#L1599-L1645`).
-- **D8 — Policy via 219 choke point.** `AlwaysAskWhy::Environment { name }` plugs into `ToolRegistry::effective()` (`crates/tools/src/registry.rs#L2104-L2170`)—works even with approvals off, never answered by the double, denies when owner is absent.
+- **D8 — Policy via 219 choke point (per-call scoped; updated 2026-12-04).** `AlwaysAskWhy::Environment { name, envs }` plugs into `ToolRegistry::effective()` (`crates/tools/src/registry.rs`)—works even with approvals off, never answered by the double, denies when owner is absent—and applies **per call** ONLY to calls attributed to an active environment (see §26). Calls that use no environment follow only the session's normal approval settings.
 - **D9 — Guard mode uses `nono` 0.82 via trampoline + in-daemon proxy.** `Sandbox::apply_auto` runs only inside `t guard-exec` (never the daemon). Guarded `shell()` runs per-call via the trampoline instead of in-process `brush`. macOS + Linux supported; Windows fails closed.
 - **D10 — UI placement.** No sidebar item. Lives in Settings → Security → `environments` (`/settings/environments/$name`, registered in `availableViews()` for `show_view`), Composer `+` menu sheet, chips above composer with `auto_off` countdown, chat `EnvDraftCard`, and `ApprovalCard` environment band.
 - **D11 — Naming.** `environment` / `environments` is unused in the codebase (`aws-profiles`, `webprofile`, `context`, `workspace` are taken). Environment names match `^[a-z0-9][a-z0-9-]{0,47}$`.
@@ -225,13 +225,13 @@ teardown:                                                                   (hum
 - **Drafts cannot be activated.** `set_session_environments` and `env_request` reject any env with `status != Approved`.
 - **Re-editing an approved env** via `env_put` sets `status: draft` (it cannot silently mutate an approved bundle; sessions currently running it keep their materialized snapshot until toggled off/on, and the UI flags it as stale).
 - **Auto-off timer:** When an env with `policy.auto_off: Some(d)` is activated on a session, the supervisor records `expires_at_ms = now + d` (in memory + broadcast via `SessionEnvironmentsChanged`). When it fires, the supervisor runs the same teardown path as a human toggle-off and injects a system notice into the session.
-- **Multi-environment merge** (when a session activates `[env_a, env_b]` in order):
-  - `var`, `secret`, `file`: applied in activation order (later wins on key/filename clash).
-  - `path`, `host`: union of allows; any `!` host deny in any active env beats all allows.
-  - `mcp`: union of servers; per-server env maps merge in activation order.
-  - `policy.rules`: strictest wins (`read_only > ask_all > ask_writes > normal`).
-  - `policy.guard`: strictest wins (`sandboxed > off`).
-  - `policy.inherit_to_subagents`: per-env—a child session inherits `[e for e in parent.envs if e.policy.inherit_to_subagents]`.
+- **Multi-environment merge** (when a session activates `[env_a, env_b]` in order; updated 2026-12-04, see §26):
+  - `var`, `secret`, `file`, `socket`: materialized per environment into `<runtime>/env/<session>/envs/<name>/` (with L2 collision detection across active envs on activation) and injected **per call** ONLY into process spawns (`shell`/`start`/`show_pty`) that explicitly name the environment in `env: ["<name>"]`, and into that environment's per-env MCP instances. Default session shells/PTYs receive no environment credentials.
+  - `path`, `host`: union of allows for guard; per-call attribution matches each env's own explicit `path` grants and positive `host` allow rules.
+  - `mcp`: union of servers; per-server env maps apply to the env(s) listing that server.
+  - `policy.rules`: evaluated **per call** — strictest among the environments that call USES (`read_only > ask_all > ask_writes > normal`); a call using no environment gets only the session's normal approval settings.
+  - `policy.guard` / `policy.fence`: strictest wins session-wide (`sandboxed > off`, `strict > standard > open`; session-wide guard scoping is the next open question for the owner — see §26).
+  - `policy.inherit_to_subagents`: subagents inherit their parent's active set (narrow-only); the same per-call attribution applies inside the child.
 
 ## 6. Materialization Per Surface
 
@@ -244,15 +244,17 @@ When active environments change on `session`, `environments::materialize()` reso
 | MCP servers | `crates/tools/src/mcp.rs#L2464-L2515`, `crates/tools/src/registry.rs#L640-L648` | Unbound servers listed in `mcp` are unhidden for the session (`McpAccess`/session visibility). Servers with `env` overrides spawn a per-`(env_key, server)` stdio/HTTP instance in `McpManager`. | Env-listed stdio servers spawn per-session/per-env wrapped via `SpawnWrap::wrap_command`. | Close per-env MCP instances (killing their stdio child process); re-apply session hidden set. |
 | ACP harnesses | `crates/agent/src/supervisor.rs#L1462-L1527` | Inject `MaterializedEnv.env` onto `entry_cfg` / `proc_cfg` at spawn. | Wrap `proc_cfg` via `SpawnWrap::wrap_command` with harness inner sandbox disabled (§7). | Terminate env-bound ACP child process group (re-spawns clean on next turn). |
 
-### Policy Integration (`AlwaysAskWhy::Environment`)
+### Policy Integration (`AlwaysAskWhy::Environment`) — updated 2026-12-04
 
-In `crates/tools/src/approval.rs#L120-L136`, add `AlwaysAskWhy::Environment { name: String }` (Display: `"environment <name>"`).
-In `crates/tools/src/registry.rs#L1736-L1749` and `#L2104-L2170`:
-- Maintain `session_env_policy: HashMap<SessionId, SessionEnvPolicy>` updated via `SetSessionEnvPolicy` / `RestoreSessionEnvPolicy` (mirroring `RestoreAlwaysAsk` in `crates/agent/src/supervisor.rs#L1723-L1796`).
+In `crates/tools/src/approval.rs`, `AlwaysAskWhy::Environment { name: String, envs: Vec<String> }` (`name` is the primary/strictest env for wire compatibility; `envs` lists all active envs used by the call; Display: `"environment <name>"` or `"environments <a, b>"`).
+In `crates/tools/src/registry.rs` and `crates/tools/src/guard_gate.rs`:
+- Each active session overlay carries `per_env: Vec<PerEnvOverlay>` (per-env `rules`, explicit `path_grants`, `host_rules`, `mcp_servers`, `mcp_env`, `env`, `config_dir`, `sockets`).
+- For every tool call, `guard_gate::attribute_call_envs()` computes the subset of active environments the call **USES** (§26): MCP server listed in `E.mcp`, file/path tool targeting `E`'s explicit path grants, network tool matching `E`'s positive host allow rules (not deny-only), process-spawning tool (`shell`/`start`/`show_pty`) naming `E` in `env` (or `send`/`screen`/`wait` on a PTY started with `E`), or an `env_*` tool acting on `E`.
 - In `effective()`:
-  1. If `effective_rules == ReadOnly` and `risk >= Risk::Mutating` → return `PolicyAction::Deny` (reason: `"environment <name> is read-only"`).
-  2. In `always()`: if `effective_rules == AskAll` (for any non-loop-local tool) or (`effective_rules == AskWrites && risk >= Risk::Mutating`) → return `Some(AlwaysAskWhy::Environment { name })`.
-- Because this flows through 219's existing `always()` choke point, it forces a human-answered card even when `tools.approvals: false` or the session pin is off, suppresses the double (`crates/double/src/actor.rs`), and denies when `owner_absent`.
+  1. If any used env has `rules == ReadOnly` and `risk >= Risk::Mutating` → return `PolicyAction::Deny` (reason: `"environment <name> is read-only"`).
+  2. In `always_with_args()`: among the used envs, if the strictest asking rule is `AskAll` (non-loop-local) or (`AskWrites && risk >= Risk::Mutating`), and not waived by matching L6 allow patterns for every asking env → return `Some(AlwaysAskWhy::Environment { name, envs })`.
+  3. If the call uses **no** active environment, no environment rules apply — only the session's normal approval settings govern it (approvals off ⇒ no ask).
+- Because environment asks flow through 219's existing `always()` choke point, they force a human-answered card even when `tools.approvals: false` or the session pin is off, suppress the double (`crates/double/src/actor.rs`), and deny when `owner_absent`. Allow patterns remain scoped per `(session, env)` and are consulted only for calls attributed to that env.
 
 ## 7. Guard Mode (`guard: sandboxed`)
 
@@ -761,8 +763,8 @@ The owner ruled that every case below ships in this build, and the branch is **n
 | # | Case | Spec | Lane |
 |---|---|---|---|
 | L1 | Editing an approved env | Envs carry `revision: u64` and `approved_revision`; sessions pin the approved revision's content (snapshot under `environments/.approved/<name>.<rev>.yaml`); an edit creates a draft; approving rematerializes every live session using it | H |
-| L2 | Two active envs collide | Kubeconfigs merged (contexts/users/clusters union; name clash → error), AWS config/credentials files merged by profile (clash → error), plain var clash → error shown on the toggle and refuses activation; path/host grants union; rules = strictest | H |
-| L3 | Unattended routines/schedules | Schedule front matter `environments: [..]`; activation at run start; envs with `ask_all` or any `login` that fails check → run aborts with a message_user notice; never blocks | H |
+| L2 | Two active envs collide | Kubeconfigs merged (contexts/users/clusters union; name clash → error), AWS config/credentials files merged by profile (clash → error), plain var clash → error shown on the toggle and refuses activation; path/host grants union for guard; per-call credentials isolated per env under `<config_dir>/envs/<name>/`; `rules` = strictest among the env(s) each call USES (§26) | H |
+| L3 | Unattended routines/schedules | Schedule front matter `environments: [..]`; activation at run start; envs with `ask_all` or any `login` that fails check → run aborts with a message_user notice (note: under §26 per-call scoping, `ask_all` would still block any call in the routine that actually uses the env since no human can approve unattended runs, so schedules still reject `ask_all` upfront); never blocks | H |
 | L4 | Session moves engine (181) | On move, active envs rematerialize on the new engine; missing paths/logins fail closed and show in Checks; guard re-applied | H |
 | L5 | Toggle off kills watched terminals | Off asks when env-bound PTYs/jobs run: "Turn off now (stops N) / after current job"; "after" defers until jobs finish | H |
 | L6 | Approval fatigue under ask_all | ApprovalCard: "Allow `<command prefix>` in <env> for 1 h" → per-session, per-env allow pattern (exact prefix match on argv, never for destructive risk); listed and revocable on the detail page | H |
@@ -886,7 +888,7 @@ Environments' registered hooks live in `tools::spawn_wrap` (`install_env_overlay
 A workspace (or project) commonly needs several environments for one rollout (dev, staging, prod). Membership rows carry a mode:
 - `workspace_environments` and `project_environments` gain `mode TEXT` (nullable — replica record tables carry no NOT NULL/UNIQUE/CHECK/FK constraints, see replica/src/apply.rs and 0074_prompt_suffixes.sql; every reader treats NULL as `on`, the RPC validates `on|available`) — `on` = switched on in every new session; `available` = pinned at the top of the + sheet and offered as one-tap chips, off until pressed.
 - `NewItemDefaults` gains `available: Vec<String>`; RPC `set_*_environments` takes `mode: "on"|"available"` (absent = on); `get_*` returns `[{env, mode}]`.
-- Several active environments merge per §5/§17.4 L2: credentials and grants union, **rules = strictest active env** for the whole session. So a session with prod on is ask_all for every call; the recommended pattern for rollouts is prod `available`, or a parent session that spawns per-environment child sessions (each child narrowed to one env, e.g. the prod child ask_all) — the skill documents this.
+- Several active environments merge per §5/§17.4 L2 and §26: guard fence unions session-wide, while **approval rules and credentials apply per call** ONLY to calls that use each environment's resources (`env: ["prod"]` on `shell`/`start`/`show_pty`, `prod`'s MCP servers, `prod`'s granted paths/hosts, or `env_*` tools acting on `prod`). Activating `prod` (`ask_all`) alongside `dev` (`normal`) no longer forces approvals on unrelated local commands or `dev` calls. Pinning `prod` as `available` or using per-environment child sessions remains useful when you want a narrower session-wide guard fence or extra friction before enabling `prod`.
 - Precedence unchanged; for a session that has both a project and a workspace default, the sets union (on ∪ on, available ∪ available, on wins over available).
 
 
@@ -960,3 +962,34 @@ Owner ruling: *"environments will by definition be only on one machine"* — the
 - **Replicated default names resolved per machine:** `project_environments` and `workspace_environments` remain replicated SQLite tables (they store only names + modes). At resolution time (`resolve_environment_defaults_with_skipped` / `NewItemDefaults.skipped_environments`), any default naming an environment not defined on THIS machine is skipped and reported (not an error). Explicit session toggles are never skipped — activating a missing environment pauses the session fail-closed.
 - **Session moves fail closed (§17.4 L4):** Moving a session whose active environment does not exist on the destination engine pauses the session fail-closed with reason `environment <name> is not defined on <machine>` (never widens to `machine`).
 - **Remote control & UI:** Environments RPCs (`list`/`get`/`put`/`approve`/`archive`/`unarchive`/`delete`/`test`/`explain`/`get_machine_inventory`/`put_machine_inventory`/`check_environment_logins`/`run_environment_login`/`list_access_requests`/`resolve_access_request`/`extend_session_environment`) are allowlisted in `SETTINGS_FORWARDABLE` with `needs_press` on press-gated mutations. Settings › Security › Environments has `scope: 'machine'`, `copyable: false`, `copyNote: "Environments belong to one machine."`; the Settings tab, detail page, and Machine page target the machine picker's selected engine via `MachineScope`, while the composer `+` sheet and active chips are session-scoped and list environments of the session's owner engine.
+
+
+## 26. Decision 2026-12-04 (owner) — Per-Call Attribution & Credential Scoping
+
+Owner decision: an environment's approval rules (`policy.rules`) and credentials (`var`, `secret`, `file`, `socket`) apply **ONLY to tool calls that use that environment's resources** — never globally to every action in the chat. For shells and PTYs, the owner chose **explicit per command**.
+
+### 26.1 Attribution
+A tool call **USES** active environment `E` when any of the following holds:
+1. **MCP:** it calls an MCP server listed in `E`'s `mcp` primitives (or `source_add` referencing that server).
+2. **Files:** it is a file/path tool (`read_file`, `write_file`, `edit`, `list_dir`, `grep`, `glob`, `move_text`, `copy_text`, `clip`, `indent`, `doc_attach`, `doc_export`, `doc_read`, `doc_read_attachment`, `artifact_read`, `show`, `show_file`, `show_diff`, `code_*`, `project_profile`, `source_add`, `page_preview`, `send_message`/`message_user` `files`, `doc_create`, `computer_clipboard_write`, `wb_place`/`wb_update` image paths) whose target path matches one of `E`'s explicit path grants (`path` + `login.grants` + `sso_cache_grants`, excluding ambient presets like `toolchain-caches` and `cwd`).
+3. **Network:** it is a network tool (`http_request`, `read_url`, `scrape_url`, `crawl`, `map_site`, `site_routes`, `site_learn`, `site_call`, `source_add`, `computer_open`, `desktop_handoff`, `show_web`, `browser_open`, `browser_tabs`, `browser_run`, `search_web`, `search_x`, `wb_place`/`wb_update` web URLs) whose target host/URL matches `E`'s **positive allow** host rules (never deny-only rules).
+4. **Processes & PTYs (explicit per command):** it is `shell`, `start`, or `show_pty` whose optional `env` parameter names `E` (accepts an array of environment names `["prod"]` or a single string `"prod"`, while keeping legacy `{"K": "V"}` variable maps working); or `send`/`screen`/`wait` targeting a PTY started with `E`.
+5. **Environments' own tools:** `env_login`, `env_test`, `env_get`, `env_put`, `env_draft`, `env_request`, or `env_request_access` acting on `E`.
+
+A call may use multiple active environments; otherwise it uses none.
+
+### 26.2 Approval Rules & Wire Payload
+- Strictest `policy.rules` among the env(s) the call uses wins (`read_only > ask_all > ask_writes > normal`). `read_only` denies `Mutating+` calls using that env; `ask_all` asks on any non-loop-local call using that env (including reads even when combined with a `read_only` env); `ask_writes` asks on `Mutating+` calls using that env.
+- Calls using **no** active environment follow only the session's normal approval settings (`approvals: false` ⇒ no ask).
+- Env asks still work with approvals off, are never answered by the double, deny when the owner is absent, and consult per-`(session, env)` L6 allow patterns for calls using that env.
+- Wire: `AlwaysAskWhy::Environment` keeps `name: String` (primary/strictest env for compatibility) and adds `envs: Vec<String>` (all active envs used by the call).
+
+### 26.3 Per-Call Credentials & Isolated Materialization
+- Each active env `E` materializes its files into `<runtime>/env/<session>/envs/<E>/` (no loose credential files at `<runtime>/env/<session>/`).
+- `var`, `secret`, `file`, and `socket` primitives of `E` are injected **only** into processes spawned by calls that name `E` in `env` and into `E`'s per-env MCP instances. Default `shell`/`start`/`show_pty` spawns receive no environment credentials.
+- Naming an environment not active in the session returns a clear tool error listing the active environments (without raising an approval card).
+- A PTY started with `env` keeps those credentials for its lifetime; a PTY started without `env` never receives them.
+- Subagents inherit the parent's active environments as before; the same per-call attribution applies inside the child.
+
+### 26.4 Out of Scope (Next Question for Owner)
+- **Guard confinement remains session-wide:** the OS sandbox fence (`open` | `standard` | `strict`), guarded-session MCP server visibility filtering, and guarded-session host/path denials remain session-wide (with per-call scoping applied to `sockets` and unrequested `<config_dir>/envs/<name>/` directories). Whether guard confinement itself should also become per-call or stay session-wide is the next question for the owner.

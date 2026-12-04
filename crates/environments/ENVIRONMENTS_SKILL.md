@@ -47,7 +47,10 @@ Installed at `<data_dir>/skills/environments.md` by engine startup (`first_run`)
 - Children may only **narrow** their parent: every kept secret, AWS profile, kube context, MCP server, socket, keychain, login, path grant, and host rule must exist in the parent's effective set, and `rules`/`fence` can only get stricter. `env_put` rejects widening with a precise error naming the widening item.
 - Record discovered workstation metadata (never secret values) with `env_inventory_put({ inventory })` so `environments/machine.<engine>.inventory.yaml` powers parent diffs and `deny_paths`.
 
-**Multi-environment merge** (when `[env_a, env_b]` are active together): kubeconfigs merge into one file (contexts/clusters/users union; name clash → error); AWS config/credentials merge by `[profile]` section (clash → error); plain `var`/`secret` clashes fail activation; `path`/`host` union allows while any `!` host deny wins; `mcp` unions servers; `policy.rules` (`read_only > ask_all > ask_writes > normal`) and `policy.fence` (`strict > standard > open`) take the strictest value across the session.
+**Multi-environment merge & per-call scoping** (when `[env_a, env_b]` are active together): kubeconfigs merge into one file (contexts/clusters/users union; name clash → error); AWS config/credentials merge by `[profile]` section (clash → error); plain `var`/`secret` clashes fail activation; `path`/`host` union allows while any `!` host deny wins; `mcp` unions servers; `policy.fence` (`strict > standard > open`) applies session-wide. **Approval rules (`policy.rules`) and credentials (`var`, `secret`, `file`, `socket`) apply per call ONLY to tool calls that use that environment's resources:**
+- **Shell / PTY / terminal (`shell`, `start`, `show_pty`):** pass `env: ["<name>"]` (or `env: "<name>"`) on commands that need an active environment's credentials; **omit `env`** for ordinary commands that need none (they run without the env's vars/secrets/files/sockets and without its approval rules). Naming an inactive env returns an error listing active envs. A PTY started with `env` keeps those credentials for its life; one started without never gets them.
+- **MCP / files / network / env tools:** calls to an env's listed MCP servers, file tools targeting its explicit path grants, network tools matching its positive host allow rules (not deny-only), and `env_*` tools acting on it are attributed automatically; if a call uses multiple envs, the strictest `rules` (`read_only > ask_all > ask_writes > normal`) wins.
+- **Unattributed calls:** a call that uses no active environment follows only the session's normal approval settings (with approvals off, it runs without asking).
 
 ### Compact YAML Example (4 AWS Profiles + 5 EKS Contexts + Wildcard Hosts)
 
@@ -341,7 +344,7 @@ primitives:
 
 ## 10. Policy Rules Guidance
 
-`policy.rules` plugs into the mandatory approval choke point (`AlwaysAskWhy::Environment`): it enforces human approval even when global approvals are off, cannot be answered by the double, and denies when the owner is absent. `read_only` hard-denies mutating tools and write path queries. When `auto_off` expires, env-bound processes, per-env MCP instances, the guard proxy, and `<runtime>/env/<session>/` are torn down automatically.
+`policy.rules` plugs into the mandatory approval choke point (`AlwaysAskWhy::Environment { name, envs }`) **per call**: it applies only to tool calls attributed to that environment (its MCP servers, explicit path grants, positive host allow rules, `env_*` tools acting on it, or `shell`/`start`/`show_pty` commands passing `env: ["<name>"]`). For attributed calls, it enforces human approval even when global approvals are off, cannot be answered by the double, and denies when the owner is absent; `read_only` hard-denies mutating calls that use the env (while allowing unrelated writes elsewhere). Calls that use no active environment follow only the session's normal approval settings. When `auto_off` expires, env-bound processes, per-env MCP instances, the guard proxy, and `<runtime>/env/<session>/` are torn down automatically.
 
 | Workload profile | `policy.rules` | `policy.fence` | `policy.auto_off` | `color` |
 |---|---|---|---|---|
@@ -352,10 +355,11 @@ primitives:
 
 ## 11. Multi-Environment Rollout Pattern (Dev / Staging / Prod)
 
-Because active environments merge with **strictest `rules` winning across the whole session**, activating `prod` (`ask_all`) alongside `dev` makes every tool call in that session ask for approval. For multi-stage rollouts (dev → staging → prod), follow one of two recommended patterns:
+Approval rules and credentials apply **per call** to the environment(s) each call uses, so having `prod` (`ask_all`) active alongside `dev` (`normal`) no longer forces approvals on unrelated local commands or `dev` work — only commands passing `env: ["prod"]` or touching `prod`'s MCP servers/paths/hosts ask for approval. For multi-stage rollouts (dev → staging → prod), you can either:
 
-1. **Pin `prod` as `available` in project/workspace defaults:** Set `dev` (or `staging`) to `mode: "on"` so new sessions start ready for routine work, and set `prod` to `mode: "available"` so it stays pinned as a one-tap chip at the top of the `+` Environments sheet (off until explicitly pressed when ready to touch prod).
-2. **Parent coordinator + per-environment child sessions:** Keep a parent session carrying the rollout environments (or `dev` + `staging` + `prod`), and spawn dedicated child sessions narrowed to **one environment each** (e.g., a `dev` child with `normal` rules, a `staging` child with `ask_writes`, and a `prod` child narrowed solely to `prod` under `ask_all`). Subagents inherit the parent's active set and may only narrow it — never widen — so each stage runs under its exact policy without imposing `prod`'s `ask_all` on `dev` work.
+1. **Keep multiple envs active and pass `env: ["<name>"]` explicitly per command:** omit `env` for local/uncredentialed commands, pass `env: ["dev"]` for dev commands, and pass `env: ["prod"]` only when targeting prod.
+2. **Pin `prod` as `available` in project/workspace defaults:** Set `dev` (or `staging`) to `mode: "on"` so new sessions start ready for routine work, and set `prod` to `mode: "available"` so it stays off (and outside the session's guard fence) until explicitly toggled on.
+3. **Parent coordinator + per-environment child sessions:** Spawn dedicated child sessions narrowed to one environment each when you also want a narrower session-wide guard fence per stage. Subagents inherit the parent's active set and apply the same per-call attribution inside the child.
 
 ## 12. Discovering Missing Access & Requesting It (`env_search_access` / `env_request_access`)
 
