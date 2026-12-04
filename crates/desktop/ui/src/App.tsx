@@ -28,7 +28,6 @@ import { closeAllWebViews, installWebViewEvents, useWebViews } from '@/lib/web-v
 import { webViewOpened } from '@/lib/web-arrival'
 import { diffViewOpened, fileViewOpened, noteViewOpened, ptyViewOpened, whiteboardViewOpened, windowViewOpened } from '@/lib/tile-arrival'
 import { WHITEBOARD_VIEW_OPENED } from '@/components/whiteboard/wire'
-import { WINDOW_VIEW_OPENED_TOPIC, type WindowViewOpenedEvent } from '@/components/window/wire'
 import { closeAllTiles, closeSessionTiles } from '@/lib/tiles'
 import { AgentTileBanner } from '@/components/chat/AgentTileBanner'
 import { forgetArtifact } from '@/lib/artifact-cache'
@@ -650,12 +649,7 @@ function useEventSideEffects(st: Stores): void {
       on("artifact.pty-view-opened@1", 'PtyViewOpened', (e) => ptyViewOpened(e, visible(e.session))),
       on("artifact.note-view-opened@1", 'NoteViewOpened', (e) => noteViewOpened(e, visible(e.session))),
       // 240 §4.1: `show_window` live native window pane opens beside its chat when visible and tileable.
-      // Typed via string topic until Lane 7 regenerates `src/rpc/bindings/**`.
-      (on as unknown as (topic: string, type: 'WindowViewOpened', cb: (e: WindowViewOpenedEvent) => void) => () => void)(
-        WINDOW_VIEW_OPENED_TOPIC,
-        'WindowViewOpened',
-        (e) => windowViewOpened(e, visible(e.session)),
-      ),
+      on("computer.window-view-opened@1", 'WindowViewOpened', (e) => windowViewOpened(e, visible(e.session))),
       on(WHITEBOARD_VIEW_OPENED, 'WhiteboardViewOpened', (e) => whiteboardViewOpened(e, visible(e.session), (to) => router.history.push(to))),
       // 212 §4: a `show_file` file or `show_diff` diff likewise; shown again, an open tile or card re-reads it.
       on("artifact.file-view-opened@1", 'FileViewOpened', (e) => {
