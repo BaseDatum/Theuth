@@ -284,6 +284,9 @@ pub struct Engine {
     pub(crate) skew_warned: Mutex<HashMap<PeerId, u64>>,
     /// Fast-path flag: `true` while `skewed` may hold rows (starts `true` on open).
     pub(crate) has_skewed: AtomicBool,
+    /// Per-engine synthetic sequence counter for `'__repair__'` rows in `parked`
+    /// and `skewed`, seeded above any persisted `'__repair__'` seq on open.
+    pub(crate) repair_park_seq: AtomicU64,
 }
 
 impl Engine {
@@ -309,6 +312,7 @@ impl Engine {
             .into_iter()
             .map(|(peer, (vv, last_seen_ms))| (peer, RemotePeer { vv, last_seen_ms }))
             .collect();
+        let repair_park_seq = store.next_repair_seq().await?;
         let (feed, _) = broadcast::channel(FEED_CAPACITY);
         Ok(Arc::new(Self {
             store,
@@ -328,7 +332,12 @@ impl Engine {
             warned: Mutex::new(HashSet::new()),
             skew_warned: Mutex::new(HashMap::new()),
             has_skewed: AtomicBool::new(true),
+            repair_park_seq: AtomicU64::new(repair_park_seq),
         }))
+    }
+
+    pub(crate) fn next_repair_seq(&self) -> u64 {
+        self.repair_park_seq.fetch_add(1, Relaxed)
     }
 
     pub(crate) fn now_ms(&self) -> u64 {

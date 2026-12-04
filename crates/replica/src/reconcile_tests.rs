@@ -735,3 +735,95 @@ fn stats_serde_defaults_reconciled_fields() {
     assert_eq!(parsed.reconciled_sent, 0);
     assert_eq!(parsed.reconciled_received, 0);
 }
+
+/// Parked repair batches use a per-Engine counter seeded from SQLite so a
+/// restart never collides on `(origin='__repair__', seq)` and silently drops
+/// new parked batches under `INSERT OR IGNORE`.
+#[tokio::test]
+async fn repair_park_seq_persists_across_restart_without_dropping_batches() {
+    let dir = tempfile::tempdir().unwrap();
+    let replica_path = dir.path().join("replica.sqlite");
+    let data_path = dir.path().join("data.sqlite");
+    let pool = SqlitePoolOptions::new()
+        .max_connections(4)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&data_path)
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Wal)
+                .busy_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap();
+    sqlx::query(TASKS_SCHEMA).execute(&pool).await.unwrap();
+
+    let origin = PeerId("peer-a".into());
+    let mk_row = |pk: &str, title: &str, wall_ms: u64| {
+        vec![
+            crate::Change {
+                table: "tasks".into(),
+                pk: pk.into(),
+                column: Some("title".into()),
+                value: crate::value::Val::Text(title.into()).encode(),
+                hlc: crate::Hlc {
+                    wall_ms,
+                    counter: 0,
+                    origin: origin.clone(),
+                },
+                deleted: false,
+            },
+            crate::Change {
+                table: "tasks".into(),
+                pk: pk.into(),
+                column: Some("state".into()),
+                value: crate::value::Val::Text("todo".into()).encode(),
+                hlc: crate::Hlc {
+                    wall_ms,
+                    counter: 0,
+                    origin: origin.clone(),
+                },
+                deleted: false,
+            },
+        ]
+    };
+
+    // First process: `tasks` is not attached yet -> repair batch parks under seq 1.
+    let e1 = Engine::open(&replica_path).await.unwrap();
+    let now = now_ms();
+    e1.apply_repair(&mk_row("t1", "before restart", now))
+        .await
+        .unwrap();
+    let seqs1: Vec<i64> =
+        sqlx::query_scalar("SELECT seq FROM parked WHERE origin = '__repair__' ORDER BY seq")
+            .fetch_all(e1.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(seqs1, vec![1]);
+    drop(e1);
+
+    // Simulated restart: new Engine opens the same replica.sqlite and parks a second repair batch.
+    let e2 = Engine::open(&replica_path).await.unwrap();
+    e2.apply_repair(&mk_row("t2", "after restart", now + 1))
+        .await
+        .unwrap();
+    let seqs2: Vec<i64> =
+        sqlx::query_scalar("SELECT seq FROM parked WHERE origin = '__repair__' ORDER BY seq")
+            .fetch_all(e2.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        seqs2,
+        vec![1, 2],
+        "second parked repair batch must get seq=2, not collide on seq=1"
+    );
+
+    // Once `tasks` attaches, both parked batches land.
+    e2.attach(&pool, &["tasks"]).await.unwrap();
+    assert_eq!(
+        task_rows(&pool).await,
+        vec![
+            ("t1".into(), "before restart".into(), Some("todo".into())),
+            ("t2".into(), "after restart".into(), Some("todo".into())),
+        ]
+    );
+}

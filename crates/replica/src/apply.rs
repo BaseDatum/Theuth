@@ -1120,9 +1120,8 @@ async fn non_null_columns(
     Ok(out)
 }
 
-/// Synthetic sequence counter for repair changes that must be parked (e.g.
-/// when a table has not attached yet or fails a constraint).
-static REPAIR_PARK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// Synthetic origin used for repair changes parked in `parked` or `skewed`.
+pub(crate) const REPAIR_ORIGIN: &str = "__repair__";
 
 impl Engine {
     /// Apply repair changes received during `theuth/records/2` range-based set
@@ -1161,7 +1160,7 @@ impl Engine {
             self.clock.observe(&c.hlc);
         }
 
-        let repair_origin = crate::PeerId("__repair__".into());
+        let repair_origin = crate::PeerId(REPAIR_ORIGIN.into());
         let mut reannounce: Vec<(Attached, String, String)> = Vec::new();
         let mut parked: Vec<String> = Vec::new();
         let mut book = self.store.pool().begin_with("BEGIN IMMEDIATE").await?;
@@ -1171,7 +1170,7 @@ impl Engine {
                 let tbl_changes: Vec<&Change> = rows.values().flatten().copied().collect();
                 let synthetic = ChangeBatch {
                     origin: repair_origin.clone(),
-                    seq: REPAIR_PARK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                    seq: self.next_repair_seq(),
                     changes: Vec::new(),
                 };
                 self.park(&mut book, &synthetic, table, &tbl_changes, UNATTACHED_MAX)
@@ -1199,7 +1198,7 @@ impl Engine {
                     let tbl_changes: Vec<&Change> = rows.values().flatten().copied().collect();
                     let synthetic = ChangeBatch {
                         origin: repair_origin.clone(),
-                        seq: REPAIR_PARK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                        seq: self.next_repair_seq(),
                         changes: Vec::new(),
                     };
                     self.park(&mut book, &synthetic, table, &tbl_changes, PARKED_MAX)

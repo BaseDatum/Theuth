@@ -210,6 +210,23 @@ impl Store {
         Ok(())
     }
 
+    /// Next synthetic sequence number for `'__repair__'` entries in `parked` and
+    /// `skewed`, seeded above any persisted row so restarts never collide on
+    /// `INSERT OR IGNORE`.
+    pub async fn next_repair_seq(&self) -> anyhow::Result<u64> {
+        let parked_max: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(seq), 0) FROM parked WHERE origin = '__repair__'",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        let skewed_max: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(seq), 0) FROM skewed WHERE origin = '__repair__'",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        Ok((parked_max.max(skewed_max).max(0) as u64) + 1)
+    }
+
     /// Run periodic WAL checkpoint, incremental vacuum, and query planner optimization.
     pub async fn maintain_pragmas(&self) -> anyhow::Result<()> {
         sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
