@@ -49,6 +49,7 @@ const artifact: Artifact = {
   preview: null,
   pages: null,
   origin: null,
+  project: null,
   created_at: 0,
 }
 const fresh = () => {

@@ -4,7 +4,9 @@ import { create } from 'zustand'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemoryDefaults } from '@/lib/memoryDefaults'
 import { useNotebook, useNotebookChats } from '@/components/notebooks/useNotebook'
+import { resolveDefaultProject } from '@/lib/cross-space'
 import { type DraftPick, PLAIN_OPTIONS, useDrafts } from '@/lib/drafts'
+import { lastProject, useActiveLens } from '@/lib/lens'
 import { remembered, useContextDefaults } from '@/lib/notebook-context'
 import { type ContextApi, notebookKeys, useContextApi } from '@/lib/notebooks-rpc'
 import { queryKeys, useApi } from '@/lib/rpc'
@@ -79,8 +81,20 @@ export const applyContextDefaults = (ctx: ContextApi, session: string, notebook:
  * model and effort pick (148 R1, the same pick the composer's path spends) and the chosen context `memory` mode,
  * bound to the notebook. Pure, so both creation paths are provable.
  */
-export function ensureCreateOptions(notebook: string, pick: DraftPick, memory: MemoryMode): CreateSessionOptions & { notebook: string } {
-  return { ...PLAIN_OPTIONS, notebook, model: pick.model, effort: pick.effort, memory }
+export function ensureCreateOptions(
+  notebook: string,
+  pick: DraftPick,
+  memory: MemoryMode,
+  project?: string | null,
+): CreateSessionOptions & { notebook: string } {
+  return {
+    ...PLAIN_OPTIONS,
+    notebook,
+    ...(project !== undefined ? { project } : {}),
+    model: pick.model,
+    effort: pick.effort,
+    memory,
+  }
 }
 
 /**
@@ -95,17 +109,24 @@ export function useEnsureNotebookSession(notebook: string): () => Promise<string
   const api = useApi()
   const ctx = useContextApi()
   const qc = useQueryClient()
+  const activeLens = useActiveLens()
   const session = useNotebookSession(notebook)
-  const title = useNotebook(notebook).data?.doc.title
+  const nbData = useNotebook(notebook).data
+  const title = nbData?.doc.title
+  const hostProject = nbData?.project ?? nbData?.doc.project ?? null
   const remember = useOpenThread((s) => s.set)
   const defaults = useMemoryDefaults()
   const settings = useEndlessSettings()
   return async () => {
     if (session) return session
+    const targetProject = resolveDefaultProject(activeLens, {
+      hostProject,
+      lastProject: lastProject(activeLens.id),
+    })
     // The context mode choice as it stands when the dial is touched (the picker may have moved since this render).
     const defaultMode: MemoryMode = defaults.data?.chat ?? (settings?.default_chat ? 'endless' : 'epochs')
     const chosen: MemoryMode = useOpenThread.getState().memory[notebook] ?? defaultMode
-    const open = await api.create_session(ensureCreateOptions(notebook, useDrafts.getState().pick, chosen))
+    const open = await api.create_session(ensureCreateOptions(notebook, useDrafts.getState().pick, chosen, targetProject))
     useDrafts.getState().resetPick()
     remember(notebook, open.session)
     if (title) await api.rename_session(open.session, title)

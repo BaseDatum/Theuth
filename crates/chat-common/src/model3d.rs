@@ -542,6 +542,7 @@ mod tests {
             pages: None,
             origin: None,
             created_at: 0,
+            project: None,
         }
     }
 

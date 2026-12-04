@@ -11,7 +11,7 @@ export const Route = createFileRoute('/workspace')({
 /** Active named workspace without forcing a chat pane into it (supports empty and view-only workspaces). */
 function WorkspaceRoute() {
   const activeName = usePanes(
-    (s) => s.workspaces.find((w) => w.id === s.activeWorkspaceId)?.name ?? 'Workspace',
+    (s) => s.workspaces.find((w) => w.id === s.activeWorkspaceId)?.name ?? 'Space',
   )
   useEffect(() => {
     document.title = activeName

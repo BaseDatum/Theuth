@@ -11,10 +11,38 @@ use std::time::Duration;
 
 use kameo::actor::ActorRef;
 use runtime::{Runtime, SessionId};
+use serde::{Deserialize, Serialize};
 
 use crate::store::{Manifest, SUMMARY, Store};
 use crate::templates::{self, Template};
 use crate::{MeetingEvent, MeetingState, note};
+
+/// `Manifest::project_source` value recorded when post-meeting transcript inference
+/// auto-filed the meeting at `high` confidence (design 233 §7.1).
+pub const PROJECT_SOURCE_INFERRED: &str = "inferred";
+
+/// Confidence reported by the post-meeting summary turn's structured project field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InferenceConfidence {
+    /// Unambiguous match to an active project; eligible to auto-file.
+    High,
+    /// Weak or ambiguous match; meeting stays Unfiled.
+    Low,
+    /// No active project matched; meeting stays Unfiled.
+    None,
+}
+
+/// One structured project classification emitted at the end of the post-meeting
+/// summary turn when the meeting is still Unfiled (design 233 §7.1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectInference {
+    /// Candidate active project label, if any.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Reported classification confidence.
+    pub confidence: InferenceConfidence,
+}
 
 /// The form's marker: [`finished_turn`] finds the summary turn in the history by it.
 pub const SUMMARY_HEAD: &str = "[meeting summary]";
@@ -51,6 +79,111 @@ pub fn form_for(m: &Manifest) -> String {
         Some(doc) => note::summary_form(doc, &t, m.duration_ms, &preferred),
         None => form(&t, m.duration_ms, &preferred),
     }
+}
+
+/// Active `(name, description)` project labels from the running `agent` store,
+/// excluding archived projects (design 233 §7.1).
+pub async fn active_projects() -> Vec<(String, Option<String>)> {
+    let Ok(list) = agent::projects::list().await else {
+        return Vec::new();
+    };
+    list.into_iter()
+        .filter(|p| {
+            p.status == "active"
+                && !tools::project_gate::is_project_archived(&p.name)
+        })
+        .map(|p| (p.name, p.description))
+        .collect()
+}
+
+/// [`form_for`] plus, when the meeting is still Unfiled and active projects exist,
+/// ONE structured trailing field asking for the best matching active project with
+/// confidence `high | low | none` — no extra model call (design 233 §7.1).
+pub fn form_for_with_projects(
+    m: &Manifest,
+    active_projects: &[(String, Option<String>)],
+) -> String {
+    let mut base = form_for(m);
+    if m.project.is_some() || active_projects.is_empty() {
+        return base;
+    }
+    let choices: Vec<String> = active_projects
+        .iter()
+        .map(|(name, desc)| match desc.as_deref().map(str::trim) {
+            Some(d) if !d.is_empty() => format!("`{name}` ({d})"),
+            _ => format!("`{name}`"),
+        })
+        .collect();
+    base.push_str("\n\nProject filing (meeting is currently Unfiled): active projects are: ");
+    base.push_str(&choices.join(", "));
+    base.push_str(
+        ". On the very last line of your reply, output exactly one JSON object on its own line: \
+         {\"project\": \"<exact active project name or null>\", \"confidence\": \"high\" | \"low\" | \"none\"}. \
+         Use \"high\" ONLY when the transcript unambiguously belongs to one of those active projects; \
+         otherwise use \"low\" or \"none\".",
+    );
+    base
+}
+
+/// Extract and strip a trailing [`ProjectInference`] JSON line (or fenced JSON block)
+/// from the summary turn's reply, returning `(cleaned_reply, parsed_inference)`.
+pub fn parse_project_inference(reply: &str) -> (String, Option<ProjectInference>) {
+    let trimmed = reply.trim_end();
+    if trimmed.is_empty() {
+        return (String::new(), None);
+    }
+    // Check for a trailing fenced ```json ... ``` block first.
+    if let Some(without_end_fence) = trimmed.strip_suffix("```")
+        && let Some(fence_start) = without_end_fence.rfind("```")
+    {
+        let fenced_body = &without_end_fence[fence_start + 3..];
+        let json_str = fenced_body
+            .trim_start()
+            .strip_prefix("json")
+            .unwrap_or(fenced_body)
+            .trim();
+        if let Ok(parsed) = serde_json::from_str::<ProjectInference>(json_str) {
+            let cleaned = without_end_fence[..fence_start].trim_end().to_owned();
+            return (cleaned, Some(parsed));
+        }
+    }
+    // Check the last non-empty line for a single-line JSON object.
+    if let Some((head, last)) = trimmed.rsplit_once('\n') {
+        if let Ok(parsed) = serde_json::from_str::<ProjectInference>(last.trim()) {
+            return (head.trim_end().to_owned(), Some(parsed));
+        }
+    } else if let Ok(parsed) = serde_json::from_str::<ProjectInference>(trimmed) {
+        return (String::new(), Some(parsed));
+    }
+    (reply.to_owned(), None)
+}
+
+/// Apply `inference` to an Unfiled `Manifest`: ONLY `high` confidence naming one of
+/// `active_projects` (and not archived) files the meeting and sets
+/// `project_source = Some("inferred")`. Returns the filed project name if applied.
+pub fn apply_inference(
+    m: &mut Manifest,
+    inference: Option<&ProjectInference>,
+    active_projects: &[String],
+) -> Option<String> {
+    if m.project.is_some() {
+        return None;
+    }
+    let inf = inference?;
+    if inf.confidence != InferenceConfidence::High {
+        return None;
+    }
+    let candidate = inf.project.as_deref()?.trim();
+    if candidate.is_empty() || tools::project_gate::is_project_archived(candidate) {
+        return None;
+    }
+    let matched = active_projects
+        .iter()
+        .find(|p| p.trim() == candidate)
+        .map(|p| p.trim().to_owned())?;
+    m.project = Some(matched.clone());
+    m.project_source = Some(PROJECT_SOURCE_INFERRED.to_owned());
+    Some(matched)
 }
 
 /// The title the note turn replied with: its first non-empty line when it looks like one (≤ 120 chars,
@@ -142,7 +275,8 @@ fn holds_summary(history: &[agent::HistoryEntry]) -> bool {
 /// After the summary turn finished: file, title, harvest, compaction, `Done`.
 async fn finish(store: &Store, m: &mut Manifest) -> Result<String, String> {
     let session = m.session;
-    let reply = last_reply(session).await?;
+    let raw_reply = last_reply(session).await?;
+    let (reply, inference) = parse_project_inference(&raw_reply);
     let (summary, title) = match &m.note {
         // 59 §7.4: the note holds the summary; snapshot it, move its export to `summary.md`.
         Some(doc) => {
@@ -201,6 +335,33 @@ async fn finish(store: &Store, m: &mut Manifest) -> Result<String, String> {
     }
     if m.title.is_none() {
         m.title = Some(title.clone());
+    }
+    // 233 §7.1: post-meeting transcript inference — only `high` confidence files
+    // an Unfiled meeting, writes uid/title memory, updates session project, and
+    // marks `project_source = "inferred"`.
+    if m.project.is_none() && inference.is_some() {
+        let active: Vec<String> = active_projects().await.into_iter().map(|(n, _)| n).collect();
+        if let Some(project) = apply_inference(m, inference.as_ref(), &active) {
+            if let Err(e) = crate::calendar::prebrief::remember(
+                store,
+                m.event.as_ref(),
+                m.title.as_deref(),
+                &project,
+            )
+            .await
+            {
+                tracing::warn!(meeting = %m.id, "inferred project memory: {e:#}");
+            }
+            if let Err(e) = agents
+                .ask(agent::SetSessionProject {
+                    session,
+                    project: Some(project),
+                })
+                .await
+            {
+                tracing::warn!(meeting = %m.id, "inferred session project: {e}");
+            }
+        }
     }
     Ok(title)
 }
@@ -332,5 +493,99 @@ mod tests {
             user(SUMMARY_FORM),
             reply("# Sync\n**Topics**")
         ]));
+    }
+
+    #[tokio::test]
+    async fn post_meeting_inference_only_files_on_high_confidence_active_project() {
+        let _gate_guard = crate::calendar::prebrief::PROJECT_GATE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+        let mut m = Manifest::new(
+            crate::MeetingId::new(),
+            crate::ProcessInfo {
+                pid: 1,
+                name: "zoom".into(),
+                bundle_id: None,
+                active: false,
+            },
+            "2026-10-10T10:00:00Z".into(),
+        );
+        let active_pairs = vec![
+            ("Alpha".into(), Some("Core client work".into())),
+            ("Beta".into(), None),
+        ];
+        let prompt = form_for_with_projects(&m, &active_pairs);
+        assert!(prompt.contains("`Alpha` (Core client work)"));
+        assert!(prompt.contains("`Beta`"));
+        assert!(prompt.contains("\"confidence\""));
+
+        // Plain trailing JSON line parsed & stripped cleanly from reply.
+        let raw = "Weekly Alpha Sync\n{\"project\": \"Alpha\", \"confidence\": \"high\"}";
+        let (clean, inf) = parse_project_inference(raw);
+        assert_eq!(clean, "Weekly Alpha Sync");
+        assert_eq!(
+            inf,
+            Some(ProjectInference {
+                project: Some("Alpha".into()),
+                confidence: InferenceConfidence::High,
+            })
+        );
+
+        // Fenced trailing JSON block also parsed & stripped cleanly.
+        let fenced = "# Notes\nBody\n```json\n{\"project\": \"Beta\", \"confidence\": \"low\"}\n```";
+        let (clean_fenced, inf_low) = parse_project_inference(fenced);
+        assert_eq!(clean_fenced, "# Notes\nBody");
+        assert_eq!(
+            inf_low,
+            Some(ProjectInference {
+                project: Some("Beta".into()),
+                confidence: InferenceConfidence::Low,
+            })
+        );
+
+        let active_names = vec!["Alpha".to_owned(), "Beta".to_owned()];
+
+        // Low confidence leaves Unfiled.
+        assert_eq!(apply_inference(&mut m, inf_low.as_ref(), &active_names), None);
+        assert_eq!(m.project, None);
+        assert_eq!(m.project_source, None);
+
+        // None confidence leaves Unfiled.
+        let inf_none = ProjectInference {
+            project: None,
+            confidence: InferenceConfidence::None,
+        };
+        assert_eq!(apply_inference(&mut m, Some(&inf_none), &active_names), None);
+        assert_eq!(m.project, None);
+
+        // High confidence on unknown or archived project leaves Unfiled.
+        let inf_unknown = ProjectInference {
+            project: Some("Unknown".into()),
+            confidence: InferenceConfidence::High,
+        };
+        assert_eq!(
+            apply_inference(&mut m, Some(&inf_unknown), &active_names),
+            None
+        );
+        tools::project_gate::set_archived_projects(["Alpha".into()]);
+        assert_eq!(apply_inference(&mut m, inf.as_ref(), &active_names), None);
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        // High confidence on active project files the meeting & marks project_source = "inferred".
+        assert_eq!(
+            apply_inference(&mut m, inf.as_ref(), &active_names),
+            Some("Alpha".into())
+        );
+        assert_eq!(m.project.as_deref(), Some("Alpha"));
+        assert_eq!(m.project_source.as_deref(), Some(PROJECT_SOURCE_INFERRED));
+
+        // Once filed, form_for_with_projects omits the classification instruction and
+        // apply_inference will not overwrite.
+        assert!(!form_for_with_projects(&m, &active_pairs).contains("\"confidence\""));
+        let inf_beta = ProjectInference {
+            project: Some("Beta".into()),
+            confidence: InferenceConfidence::High,
+        };
+        assert_eq!(apply_inference(&mut m, Some(&inf_beta), &active_names), None);
+        assert_eq!(m.project.as_deref(), Some("Alpha"));
     }
 }

@@ -1,4 +1,6 @@
 import { FRESH } from '@/components/chat/slash'
+import { activeSpaceDefaultProject } from '@/lib/cross-space'
+import { PLAIN_OPTIONS } from '@/lib/drafts'
 import type { Api } from '@/rpc/bindings/client'
 import type { OnEventConfig, ScheduleFile } from "@/rpc/bindings/method.schedule.output"
 import type { ScheduleFile as InputFile } from "@/rpc/bindings/method.schedule.input"
@@ -153,12 +155,16 @@ export const editSeed = (name: string, text: string, words: string) =>
  * locally: `TurnStarted` echoes the skill card.
  */
 export async function startRoutineChat(
-  api: Pick<Api, 'new_session' | 'rename_session' | 'use_skill'>,
+  api: Pick<Api, 'new_session' | 'rename_session' | 'use_skill'> & Partial<Pick<Api, 'create_session'>>,
   text: string,
   seed: { name: string; text: string } | undefined,
   onSession: (id: string) => void,
 ): Promise<string> {
-  const id = await api.new_session()
+  const project = activeSpaceDefaultProject()
+  const id =
+    project && typeof api.create_session === 'function'
+      ? (await api.create_session({ ...PLAIN_OPTIONS, project })).session
+      : await api.new_session()
   await api.rename_session(id, seed ? `Routine ${seed.name}` : 'New routine')
   useSessions.getState().loadHistory(id, FRESH, 'replace')
   onSession(id)

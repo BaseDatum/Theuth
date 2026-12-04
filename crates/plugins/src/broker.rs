@@ -25,9 +25,9 @@ fn agents_missing() -> PipeError {
     }
 }
 
-/// `plugin: <name>` in project `plugins`, no model turn ever; capped at the grant's `max_risk`
-/// so the registry refuses anything above it. The held session is reused only while its cap
-/// equals `cap` (review R13).
+/// `plugin: <name>` headless session (no pseudo-project), no model turn ever; capped at the
+/// grant's `max_risk` so the registry refuses anything above it. The held session is reused only
+/// while its cap equals `cap` (review R13).
 async fn headless(
     slot: &SessionSlot,
     plugin: &str,
@@ -46,7 +46,7 @@ async fn headless(
     let open = agents
         .ask(agent::CreateSession {
             options: agent::CreateSessionOptions {
-                project: Some("plugins".into()),
+                project: None,
                 cap: Some(cap),
                 ..Default::default()
             },

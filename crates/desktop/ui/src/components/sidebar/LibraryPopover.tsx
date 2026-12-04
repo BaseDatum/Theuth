@@ -44,6 +44,8 @@ import { requirements as whiteboardRequirements } from '@/components/whiteboard/
 import { useCreateWhiteboard, useWhiteboards } from '@/components/whiteboard/useWhiteboards'
 import { usePointerCoarse } from '@/lib/mobile'
 import { GROUPS, sectionOf } from '@/lib/nav'
+import { resolveDefaultProject } from '@/lib/cross-space'
+import { inLens, lastProject, useActiveLens } from '@/lib/lens'
 import { notify as toast } from '@/lib/notify'
 import { type DragPayload, type DropPlacement, usePanes } from '@/lib/panes'
 import { canPopout, openPopout, type PopoutTarget } from '@/lib/popout'
@@ -574,9 +576,12 @@ export function LibraryPopoverBody({
     onClose()
   }
 
+  const activeLens = useActiveLens()
+  const defaultProject = resolveDefaultProject(activeLens, { lastProject: lastProject(activeLens.id) })
+
   const createNoteMutation = useMutation({
     mutationFn: (_opts: { mode: OpenMode; placement?: DropPlacement }) =>
-      createNote(api, qc, qc.getQueryData<DocSummary[]>(queryKeys.notes) ?? []),
+      createNote(api, qc, qc.getQueryData<DocSummary[]>(queryKeys.notes) ?? [], defaultProject),
     onSuccess: (n, opts) => {
       finishOpen()
       const title = n.title || 'Untitled'
@@ -756,6 +761,7 @@ export function LibraryPopoverBody({
     const out: LibraryRecentItem[] = []
     if (canNote) {
       for (const n of notesQuery.data ?? []) {
+        if (!inLens(activeLens, n.project ?? null)) continue
         out.push({
           id: n.id,
           section: 'recent',
@@ -767,6 +773,7 @@ export function LibraryPopoverBody({
     }
     if (canBoard) {
       for (const w of boardsQuery.data ?? []) {
+        if (!inLens(activeLens, w.project ?? null)) continue
         out.push({
           id: w.id,
           section: 'recent',
@@ -778,6 +785,7 @@ export function LibraryPopoverBody({
     }
     if (canDeck) {
       for (const d of decksQuery.data ?? []) {
+        if (!inLens(activeLens, d.project ?? null)) continue
         out.push({
           id: d.id,
           section: 'recent',
@@ -801,7 +809,7 @@ export function LibraryPopoverBody({
     }
     out.sort((a, b) => b.updatedMs - a.updatedMs)
     return out
-  }, [canNote, canBoard, canDeck, canTerminal, notesQuery.data, boardsQuery.data, decksQuery.data, userTerminals])
+  }, [activeLens, canNote, canBoard, canDeck, canTerminal, notesQuery.data, boardsQuery.data, decksQuery.data, userTerminals])
 
   const needle = query.trim().toLowerCase()
   const filteredNew = useMemo(

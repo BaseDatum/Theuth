@@ -28,6 +28,10 @@ use crate::{BriefEvent, BriefId, Manifest, Meeting, MeetingEvent, MeetingId, Sto
 
 /// Past meetings a brief draws on (§9.4).
 pub const PAST_MEETINGS: u32 = 3;
+
+#[cfg(test)]
+pub(crate) static PROJECT_GATE_TEST_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 /// Generation starts this long before the event (§9.4).
 pub const GENERATE_MIN: i64 = 15;
 /// `Upcoming` goes out from here (§9.4); the island clears it at `start + SHOW_MIN`.
@@ -71,7 +75,7 @@ fn memory_keys(event: Option<&EventRef>, title: Option<&str>) -> Vec<String> {
     keys
 }
 
-/// The remembered project: `uid:` first, then `title:`.
+/// The remembered active project: `uid:` first, then `title:`, skipping archived projects (233 §7.1).
 pub(crate) async fn remembered(
     store: &Store,
     event: Option<&EventRef>,
@@ -84,23 +88,70 @@ pub(crate) async fn remembered(
                 .fetch_optional(store.pool())
                 .await
                 .context("project memory")?;
-        if let Some((p,)) = row {
+        if let Some((p,)) = row
+            && !tools::project_gate::is_project_archived(&p)
+        {
             return Ok(Some(p));
         }
     }
     Ok(None)
 }
 
-/// §9.3 lookup order: `uid:` → `title:` → `default` (`meeting.project`) → `None`.
+/// §9.3 lookup order: `uid:` → `title:` → `default` (`meeting.project`) → `None`,
+/// skipping archived projects at every step (233 §7.1).
 pub(crate) async fn lookup(
     store: &Store,
     default: Option<&str>,
     event: Option<&EventRef>,
     title: Option<&str>,
 ) -> anyhow::Result<Option<String>> {
-    Ok(remembered(store, event, title)
-        .await?
-        .or_else(|| default.map(str::to_owned)))
+    if let Some(p) = remembered(store, event, title).await? {
+        return Ok(Some(p));
+    }
+    Ok(clean_project(default.map(str::to_owned))
+        .filter(|p| !tools::project_gate::is_project_archived(p)))
+}
+
+/// 233 §7.1 meeting start filing chain, skipping archived projects at every step:
+/// explicit pick > calendar `uid:` memory > `title:` memory > focused Space `last_project` >
+/// `meeting.project` config > `None`.
+/// Only an active explicit pick writes `cal_project_memory`.
+pub(crate) async fn resolve_start_project(
+    store: &Store,
+    explicit: Option<String>,
+    focused_last_project: Option<String>,
+    config_default: Option<&str>,
+    event: Option<&EventRef>,
+    title: Option<&str>,
+) -> anyhow::Result<Option<String>> {
+    if let Some(p) =
+        clean_project(explicit).filter(|p| !tools::project_gate::is_project_archived(p))
+    {
+        if let Err(e) = remember(store, event, title, &p).await {
+            tracing::warn!("meeting: start: project memory: {e:#}");
+        }
+        return Ok(Some(p));
+    }
+    if let Some(p) = remembered(store, event, title).await? {
+        return Ok(Some(p));
+    }
+    if let Some(p) = clean_project(focused_last_project)
+        .filter(|p| !tools::project_gate::is_project_archived(p))
+    {
+        return Ok(Some(p));
+    }
+    Ok(clean_project(config_default.map(str::to_owned))
+        .filter(|p| !tools::project_gate::is_project_archived(p)))
+}
+
+/// 233 §6.3: purge every `cal_project_memory` entry pointing to a deleted project.
+pub(crate) async fn purge_project(store: &Store, project: &str) -> anyhow::Result<u64> {
+    let res = sqlx::query("DELETE FROM cal_project_memory WHERE project = ?")
+        .bind(project)
+        .execute(store.pool())
+        .await
+        .context("purge project memory")?;
+    Ok(res.rows_affected())
 }
 
 /// Write `project` under every key of the pair.
@@ -186,6 +237,25 @@ pub(super) async fn ctx() -> anyhow::Result<Ctx> {
         .map_err(|e| anyhow::anyhow!("meeting: {e}"))
 }
 
+/// `ask` → `Result<u64, String>`: delete every `cal_project_memory` row for a deleted project (233 §6.3).
+pub(crate) struct PurgeProjectMemory {
+    pub project: String,
+}
+
+impl Message<PurgeProjectMemory> for Meeting {
+    type Reply = Result<u64, String>;
+
+    async fn handle(
+        &mut self,
+        m: PurgeProjectMemory,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        purge_project(&self.store, &m.project)
+            .await
+            .map_err(|e| format!("{e:#}"))
+    }
+}
+
 /// `ask` → the manifest after `meeting_set_project` (§9.2).
 pub(crate) struct SetProject {
     pub meeting: MeetingId,
@@ -196,6 +266,8 @@ impl Message<SetProject> for Meeting {
     type Reply = Result<Manifest, String>;
 
     async fn handle(&mut self, m: SetProject, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let project = clean_project(m.project);
+        tools::project_gate::check_not_archived(project.as_deref())?;
         let live = self
             .current
             .as_ref()
@@ -207,7 +279,9 @@ impl Message<SetProject> for Meeting {
                 .manifest(m.meeting)
                 .map_err(|e| format!("{e:#}"))?,
         };
-        manifest.project = m.project;
+        manifest.project = project;
+        // User explicitly set or cleared the project: clear any `"inferred"` marker.
+        manifest.project_source = None;
         let (event, title) = (manifest.event.as_ref(), manifest.title.as_deref());
         let memory = match &manifest.project {
             Some(p) => remember(&self.store, event, title, p).await,
@@ -220,9 +294,9 @@ impl Message<SetProject> for Meeting {
             rec.manifest = manifest.clone();
         }
         self.save(&manifest).await;
-        // §9.2 W-c: the sidebar follows — the project, else the `meetings` label.
+        // 233 §7.2: the sidebar follows — the project, else `None` (Unfiled; no `"meetings"` pseudo-label).
         if let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) {
-            let project = manifest.project.clone().or_else(|| Some("meetings".into()));
+            let project = manifest.project.clone();
             if let Err(e) = agents
                 .ask(agent::SetSessionProject {
                     session: manifest.session,
@@ -1400,6 +1474,179 @@ mod tests {
         assert!(
             seen.lock().is_empty(),
             "no throwaway session without an agent → no call"
+        );
+    }
+
+    #[tokio::test]
+    async fn filing_chain_order_skips_archived_and_purges_memory() {
+        let _gate_guard = super::PROJECT_GATE_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        let ev = EventRef {
+            id: EventId("ev-1".into()),
+            uid: "series-uid-1".into(),
+            title: "Weekly Design Sync".into(),
+            start: "2026-10-10T10:00:00Z".into(),
+            end: "2026-10-10T11:00:00Z".into(),
+            join_url: None,
+            join_host: None,
+            organizer: None,
+            attendees: vec![],
+            description: None,
+        };
+        let other_ev = EventRef {
+            id: EventId("ev-2".into()),
+            uid: "series-uid-other".into(),
+            title: "Weekly Design Sync".into(),
+            start: "2026-10-17T10:00:00Z".into(),
+            end: "2026-10-17T11:00:00Z".into(),
+            join_url: None,
+            join_host: None,
+            organizer: None,
+            attendees: vec![],
+            description: None,
+        };
+
+        // 1. Lowest priority: config default when nothing else is set.
+        assert_eq!(
+            resolve_start_project(&store, None, None, Some("ConfigProj"), None, None)
+                .await
+                .unwrap(),
+            Some("ConfigProj".into())
+        );
+
+        // 2. Focused Space last_project beats config default.
+        assert_eq!(
+            resolve_start_project(
+                &store,
+                None,
+                Some("FocusedProj".into()),
+                Some("ConfigProj"),
+                None,
+                None,
+            )
+            .await
+            .unwrap(),
+            Some("FocusedProj".into())
+        );
+
+        // 3. Title memory beats focused_last_project.
+        remember(&store, None, Some("Weekly Design Sync"), "TitleProj")
+            .await
+            .unwrap();
+        assert_eq!(
+            resolve_start_project(
+                &store,
+                None,
+                Some("FocusedProj".into()),
+                Some("ConfigProj"),
+                Some(&other_ev),
+                Some("Weekly Design Sync"),
+            )
+            .await
+            .unwrap(),
+            Some("TitleProj".into())
+        );
+
+        // 4. Calendar uid memory beats title memory.
+        remember(&store, Some(&ev), Some("Unrelated"), "UidProj")
+            .await
+            .unwrap();
+        assert_eq!(
+            resolve_start_project(
+                &store,
+                None,
+                Some("FocusedProj".into()),
+                Some("ConfigProj"),
+                Some(&ev),
+                Some("Weekly Design Sync"),
+            )
+            .await
+            .unwrap(),
+            Some("UidProj".into())
+        );
+
+        // 5. Explicit pick beats uid memory and updates memory.
+        assert_eq!(
+            resolve_start_project(
+                &store,
+                Some("ExplicitProj".into()),
+                Some("FocusedProj".into()),
+                Some("ConfigProj"),
+                Some(&ev),
+                Some("Weekly Design Sync"),
+            )
+            .await
+            .unwrap(),
+            Some("ExplicitProj".into())
+        );
+        assert_eq!(
+            remembered(&store, Some(&ev), Some("Weekly Design Sync"))
+                .await
+                .unwrap(),
+            Some("ExplicitProj".into())
+        );
+
+        // 6. Archived projects are skipped at EVERY step.
+        tools::project_gate::set_archived_projects([
+            "ExplicitProj".into(),
+            "TitleProj".into(),
+            "FocusedProj".into(),
+        ]);
+        assert_eq!(
+            resolve_start_project(
+                &store,
+                Some("ExplicitProj".into()),
+                Some("FocusedProj".into()),
+                Some("ConfigProj"),
+                Some(&ev),
+                Some("Weekly Design Sync"),
+            )
+            .await
+            .unwrap(),
+            Some("ConfigProj".into())
+        );
+        // Archiving ConfigProj too yields None (Unfiled).
+        tools::project_gate::set_archived_projects([
+            "ExplicitProj".into(),
+            "TitleProj".into(),
+            "FocusedProj".into(),
+            "ConfigProj".into(),
+        ]);
+        assert_eq!(
+            resolve_start_project(
+                &store,
+                Some("ExplicitProj".into()),
+                Some("FocusedProj".into()),
+                Some("ConfigProj"),
+                Some(&ev),
+                Some("Weekly Design Sync"),
+            )
+            .await
+            .unwrap(),
+            None
+        );
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        // 7. purge_project deletes every cal_project_memory row for that project only.
+        remember(&store, Some(&other_ev), Some("Other Sync"), "KeepProj")
+            .await
+            .unwrap();
+        let purged = purge_project(&store, "ExplicitProj").await.unwrap();
+        assert!(purged >= 1, "expected purged memory rows, got {purged}");
+        assert_eq!(
+            remembered(&store, Some(&ev), Some("Weekly Design Sync"))
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            remembered(&store, Some(&other_ev), Some("Other Sync"))
+                .await
+                .unwrap(),
+            Some("KeepProj".into())
         );
     }
 }

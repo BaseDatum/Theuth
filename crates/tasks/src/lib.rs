@@ -1546,20 +1546,34 @@ impl Message<SweepProbed> for Tasks {
 /// [`schedule::TaskCreator`] over the tasks actor (67 §7.4).
 pub struct ScheduleTasks;
 
+/// Pick the newest session matching `cwd` whose project is present and NOT archived (233 §6.3).
+fn pick_active_project_of_cwd<'a>(
+    sessions: impl IntoIterator<Item = (Option<&'a str>, Option<&'a str>)>,
+    cwd: &str,
+) -> Option<String> {
+    sessions
+        .into_iter()
+        .find(|(s_cwd, proj)| {
+            *s_cwd == Some(cwd)
+                && proj.is_some_and(|p| !::tools::project_gate::is_project_archived(p))
+        })
+        .and_then(|(_, proj)| proj.map(str::to_owned))
+}
+
 /// The project of the schedule: its `project:` key, else the project of the
-/// newest session whose `cwd` is the schedule's, else none.
+/// newest session whose `cwd` is the schedule's (ignoring archived projects), else none.
 async fn project_of_cwd(cwd: Option<&str>) -> Option<String> {
     let cwd = cwd?;
     let agents = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
         .ok()
         .flatten()?;
-    agents
-        .ask(agent::ListSessions)
-        .await
-        .ok()?
-        .into_iter()
-        .find(|s| s.cwd.as_deref() == Some(cwd) && s.project.is_some())
-        .and_then(|s| s.project)
+    let sessions = agents.ask(agent::ListSessions).await.ok()?;
+    pick_active_project_of_cwd(
+        sessions
+            .iter()
+            .map(|s| (s.cwd.as_deref(), s.project.as_deref())),
+        cwd,
+    )
 }
 
 /// A session is at work: a turn is in flight, it waits on a peer or an
@@ -2179,5 +2193,22 @@ mod tests {
         assert!(blocked.is_empty());
         probe.gate.notify_one();
         assert!(orphaned(&actor, &id).await, "the sweep did not apply");
+    }
+
+    #[tokio::test]
+    async fn project_of_cwd_never_returns_archived_project() {
+        let _g = crate::rank::tests::ARCHIVE_TEST_LOCK.lock().await;
+        ::tools::project_gate::set_archived_projects(["Frozen".to_owned()]);
+        let rows = [
+            (Some("/repo/a"), Some("Frozen")),
+            (Some("/repo/a"), Some("Active")),
+            (Some("/repo/b"), Some("Frozen")),
+        ];
+        assert_eq!(
+            pick_active_project_of_cwd(rows, "/repo/a").as_deref(),
+            Some("Active")
+        );
+        assert_eq!(pick_active_project_of_cwd(rows, "/repo/b"), None);
+        ::tools::project_gate::set_archived_projects(Vec::<String>::new());
     }
 }

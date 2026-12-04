@@ -99,6 +99,8 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
         rpc_suffixes::rpc_module(server.clone()),
         rpc_whiteboards::rpc_module(server.clone()),
         projects::rpc_module(server.clone()),
+        workspaces::rpc_module(server.clone()),
+        workspace_focus::rpc_module(server.clone()),
         rpc_graph::rpc_module(server.clone()),
         rpc_turns::rpc_module(server),
     ])
@@ -174,6 +176,8 @@ pub mod tokens;
 pub mod user;
 pub mod vision;
 pub mod whiteboards;
+pub mod workspace_focus;
+pub mod workspaces;
 
 /// Tests that start the process-global `tools` registry actor hold this for
 /// their whole run: two test runtimes registering the same name race, and
@@ -5165,6 +5169,8 @@ pub async fn declare_wire(rt: &runtime::Runtime) -> anyhow::Result<()> {
         .await?;
     rt.register_wire_event::<projects::ProjectsChanged>()
         .await?;
+    rt.register_wire_event::<workspaces::WorkspacesChanged>()
+        .await?;
     Ok(())
 }
 
@@ -5190,6 +5196,7 @@ impl runtime::Plugin for AgentPlugin {
         let agents = kameo::actor::ActorRef::<Agents>::lookup(AGENT_ACTOR)?
             .ok_or_else(|| anyhow::anyhow!("graph: no agents actor"))?;
         let store = agents.ask(DurableStore).await?;
+        projects::sync_archived(&store).await;
         graph::Graph::start(rt, store, agents).await?;
         Ok(())
     }

@@ -22,6 +22,8 @@ import { hidesOverflow, scrollChain, wheelRoute, ZOOM_SURFACE } from './scroll'
 import { useResizeEnd } from './resize'
 import { viewCardPath } from '../view-card'
 import { deckRoutePath } from '@/components/decks/types'
+import { resolveTargetProject } from '@/lib/cross-space'
+import { inLens, MAIN_ID, useActiveLens } from '@/lib/lens'
 import { openTaskPane, taskOf } from '../task-cards'
 
 // Lazy: the task card's tools pull the task store and its queries.
@@ -330,6 +332,38 @@ function CardFull({ card, selected, level, entered, hovered, isSpot }: { card: C
     stopCapturing()
   })
 
+  const activeLens = useActiveLens()
+  const referencedProject = (() => {
+    if (!source) return undefined
+    switch (source.t) {
+      case 'note':
+        return resolveTargetProject('note', source.doc)
+      case 'task':
+        return resolveTargetProject('task', source.task)
+      case 'deck':
+        return resolveTargetProject('deck', source.deck)
+      case 'session':
+        return resolveTargetProject('session', source.session)
+      case 'page':
+        return resolveTargetProject('artifact', source.call_id) ?? resolveTargetProject('session', source.session)
+      case 'diff':
+      case 'terminal':
+        return resolveTargetProject('session', source.session)
+      case 'image':
+        return source.call_id
+          ? resolveTargetProject('artifact', source.call_id)
+          : source.session
+            ? resolveTargetProject('session', source.session)
+            : undefined
+      default:
+        return undefined
+    }
+  })()
+  const outOfSpace =
+    activeLens.id !== MAIN_ID &&
+    referencedProject !== undefined &&
+    !inLens(activeLens, referencedProject)
+
   return (
     <>
       {selected && !readOnly && !entered && !hand && (
@@ -353,6 +387,15 @@ function CardFull({ card, selected, level, entered, hovered, isSpot }: { card: C
           <div className="wb-head">
             {web !== null && <WebFavicon url={web} />}
             <span className="wb-title">{card.title || 'Untitled'}</span>
+            {outOfSpace && (
+              <span
+                className="shrink-0 rounded-md border border-border-subtle bg-layer-2 px-1.5 py-0.5 text-[10px] font-medium text-fg-secondary"
+                title={`Outside ${activeLens.name}`}
+                data-testid="out-of-space-badge"
+              >
+                {referencedProject ?? 'Unfiled'}
+              </span>
+            )}
             <span className="wb-kind">
               {web !== null ? hostOf(web) : KIND_NAME[card.kind]}
               {versioned && card.versions.length > 0 ? ` · v${scrub ?? card.versions.length}` : ''}

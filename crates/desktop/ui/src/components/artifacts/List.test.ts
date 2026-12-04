@@ -17,6 +17,7 @@ const art = (over: Partial<Artifact>): Artifact => ({
   preview: null,
   pages: null,
   origin: null,
+  project: null,
   created_at: 0,
   ...over,
 })

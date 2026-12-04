@@ -15,6 +15,7 @@ export const briefsSource: LibrarySource = {
   icon: FileText,
   tint: 'bg-[var(--project-carnelian)]/14 text-[var(--project-carnelian)]',
   aliases: ['briefs'],
+  global: true,
   useRows(ctx: LibrarySourceContext): LibrarySourceResult {
     const hasBriefQuery = useQuerySupport(['brief_list'])
     const canBriefs = supports(ctx.discovery, meetingRequirements) && hasBriefQuery

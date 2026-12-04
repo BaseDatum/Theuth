@@ -2,7 +2,7 @@
 // Shows live active workspace only — tap for popover switcher, horizontal swipe on the chip to step.
 
 import { useNavigate } from '@tanstack/react-router'
-import { Check, Pencil, Plus, Trash2 } from 'lucide-react'
+import { Check, Pencil, Plus, RotateCcw, SlidersHorizontal, Trash2 } from 'lucide-react'
 import {
   type FormEvent,
   type MouseEvent as ReactMouseEvent,
@@ -15,7 +15,8 @@ import { navigateToWorkspace } from '@/components/chat/Panes'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { motionAllowed } from '@/lib/animations'
 import { isApple } from '@/lib/chord'
-import { usePanes, workspaceColorClass, type WorkspaceRecord } from '@/lib/panes'
+import { deleteSpace, MAIN_ID, restoreSpace, switchSpace, updateSpace } from '@/lib/lens'
+import { activeSpacesOf, usePanes, workspaceColorClass, type WorkspaceRecord } from '@/lib/panes'
 import { cn } from '@/lib/utils'
 
 /** Horizontal drag distance (px) on the chip required to step to the next/previous workspace. */
@@ -97,8 +98,9 @@ export function WorkspaceChip() {
 
   if (!active) return null
 
-  const canDelete = workspaces.length > 1
-  const anyColor = workspaces.some((w) => Boolean(workspaceColorClass(w.color)))
+  const activeList = activeSpacesOf(workspaces)
+  const archivedList = workspaces.filter((w) => w.id !== MAIN_ID && w.status === 'archived')
+  const anyColor = activeList.some((w) => Boolean(workspaceColorClass(w.color)))
   const activeColor = workspaceColorClass(active.color)
 
   const handleOpenChange = (next: boolean) => {
@@ -112,13 +114,15 @@ export function WorkspaceChip() {
 
   const stepWorkspace = (delta: 1 | -1) => {
     const state = usePanes.getState()
-    if (state.workspaces.length <= 1) return
-    const idx = state.workspaces.findIndex((w) => w.id === state.activeWorkspaceId)
+    const list = activeSpacesOf(state.workspaces)
+    if (list.length <= 1) return
+    const idx = list.findIndex((w) => w.id === state.activeWorkspaceId)
     const current = idx >= 0 ? idx : 0
-    const nextIdx = (current + delta + state.workspaces.length) % state.workspaces.length
-    const target = state.workspaces[nextIdx]
+    const nextIdx = (current + delta + list.length) % list.length
+    const target = list[nextIdx]
     if (!target) return
-    const switched = state.switchWorkspace(target.id)
+    switchSpace(target.id)
+    const switched = usePanes.getState().workspaces.find((w) => w.id === target.id)
     if (!switched) return
     seqRef.current += 1
     setSlide({ dir: delta > 0 ? 'next' : 'prev', seq: seqRef.current })
@@ -193,7 +197,8 @@ export function WorkspaceChip() {
 
   const switchTo = (ws: WorkspaceRecord) => {
     handleOpenChange(false)
-    const switched = usePanes.getState().switchWorkspace(ws.id)
+    switchSpace(ws.id)
+    const switched = usePanes.getState().workspaces.find((w) => w.id === ws.id)
     if (switched) {
       setSlide({ dir: null, seq: seqRef.current })
       navigateToWorkspace(navigate, switched)
@@ -201,6 +206,7 @@ export function WorkspaceChip() {
   }
 
   const startRename = (ws: WorkspaceRecord) => {
+    if (ws.id === MAIN_ID) return
     setActionId(null)
     setRenamingId(ws.id)
     setRenameValue(ws.name)
@@ -208,22 +214,23 @@ export function WorkspaceChip() {
 
   const commitRename = (e?: FormEvent) => {
     e?.preventDefault()
-    if (renamingId && renameValue.trim()) {
-      usePanes.getState().renameWorkspace(renamingId, renameValue)
+    if (renamingId && renamingId !== MAIN_ID && renameValue.trim()) {
+      void updateSpace(renamingId, { name: renameValue.trim() })
     }
     setRenamingId(null)
   }
 
   const handleDelete = (ws: WorkspaceRecord) => {
     setActionId(null)
-    if (!canDelete) return
+    if (ws.id === MAIN_ID) return
     const wasActive = ws.id === usePanes.getState().activeWorkspaceId
-    const ok = usePanes.getState().deleteWorkspace(ws.id)
-    if (ok && wasActive) {
-      const next = usePanes.getState()
-      const activeRec = next.workspaces.find((w) => w.id === next.activeWorkspaceId)
-      if (activeRec) navigateToWorkspace(navigate, activeRec)
-    }
+    void deleteSpace(ws.id).then((ok) => {
+      if (ok && wasActive) {
+        const next = usePanes.getState()
+        const activeRec = next.workspaces.find((w) => w.id === next.activeWorkspaceId)
+        if (activeRec) navigateToWorkspace(navigate, activeRec)
+      }
+    })
   }
 
   const onRowPointerDown = (ws: WorkspaceRecord, e: ReactPointerEvent<HTMLButtonElement>) => {
@@ -256,7 +263,7 @@ export function WorkspaceChip() {
         <button
           type="button"
           data-workspace-chip=""
-          aria-label={`Workspace: ${active.name}`}
+          aria-label={`Space: ${active.name}`}
           title={`${active.name} — tap to switch, swipe to step`}
           onPointerDown={onChipPointerDown}
           onPointerMove={onChipPointerMove}
@@ -315,9 +322,10 @@ export function WorkspaceChip() {
         }}
       >
         <div className="flex flex-col gap-0.5">
-          <ul role="listbox" aria-label="Workspaces" className="flex max-h-72 flex-col gap-0.5 overflow-y-auto">
-            {workspaces.map((ws, i) => {
+          <ul role="listbox" aria-label="Spaces" className="flex max-h-72 flex-col gap-0.5 overflow-y-auto">
+            {activeList.map((ws, i) => {
               const isActive = ws.id === activeWorkspaceId
+              const isMain = ws.id === MAIN_ID
               const isRenaming = renamingId === ws.id
               const actionsOpen = actionId === ws.id
               const hint = shortcutHint(i)
@@ -406,16 +414,31 @@ export function WorkspaceChip() {
                       <button
                         type="button"
                         role="menuitem"
+                        disabled={isMain}
                         onClick={() => startRename(ws)}
-                        className="flex min-h-7 flex-1 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium text-foreground hover:bg-accent pointer-coarse:min-h-11 ios:min-h-11"
+                        className="flex min-h-7 flex-1 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium text-foreground hover:bg-accent disabled:pointer-events-none disabled:opacity-40 pointer-coarse:min-h-11 ios:min-h-11"
                       >
                         <Pencil className="size-3.5" aria-hidden />
                         <span>Rename</span>
                       </button>
+                      {!isMain && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            handleOpenChange(false)
+                            window.dispatchEvent(new CustomEvent('theuth:edit-space', { detail: { id: ws.id } }))
+                          }}
+                          className="flex min-h-7 flex-1 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium text-foreground hover:bg-accent pointer-coarse:min-h-11 ios:min-h-11"
+                        >
+                          <SlidersHorizontal className="size-3.5" aria-hidden />
+                          <span>Edit</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         role="menuitem"
-                        disabled={!canDelete}
+                        disabled={isMain}
                         onClick={() => handleDelete(ws)}
                         className="flex min-h-7 flex-1 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium text-danger hover:bg-accent disabled:pointer-events-none disabled:opacity-40 pointer-coarse:min-h-11 ios:min-h-11"
                       >
@@ -428,6 +451,27 @@ export function WorkspaceChip() {
               )
             })}
           </ul>
+          {archivedList.length > 0 && (
+            <>
+              <div className="my-1 h-px bg-border" />
+              <div className="px-2 py-0.5 text-[11px] font-medium text-fg-tertiary">Archived</div>
+              <ul className="flex max-h-32 flex-col gap-0.5 overflow-y-auto" data-workspace-chip-archived="">
+                {archivedList.map((ws) => (
+                  <li key={ws.id} className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs text-fg-tertiary">
+                    <span className="min-w-0 flex-1 truncate">{ws.name}</span>
+                    <button
+                      type="button"
+                      aria-label={`Restore ${ws.name}`}
+                      onClick={() => void restoreSpace(ws.id)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-fg-secondary hover:bg-accent hover:text-foreground"
+                    >
+                      <RotateCcw className="size-3" aria-hidden /> Restore
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           <div className="my-1 h-px bg-border" />
           <button
             type="button"
@@ -439,7 +483,7 @@ export function WorkspaceChip() {
             }}
           >
             <Plus className="size-4 shrink-0" aria-hidden />
-            <span className="truncate">New workspace…</span>
+            <span className="truncate">New space…</span>
           </button>
         </div>
       </PopoverContent>

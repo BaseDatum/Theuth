@@ -10,6 +10,7 @@ import { useNotebooks } from '@/components/notebooks/useNotebooks'
 import { useNotes } from '@/components/notes/useNotes'
 import { useWhiteboards } from '@/components/whiteboard/useWhiteboards'
 import { useChecklistShown, useGuidesHere } from '@/components/onboarding/visibility'
+import { inLens, useActiveLens } from '@/lib/lens'
 import { GROUPS, type Tab, tabOf } from '@/lib/nav'
 import { useOnboarding } from '@/lib/onboarding/state'
 import { queryKeys, useApi } from '@/lib/rpc'
@@ -38,6 +39,7 @@ export const LIBRARY_PURPOSE: Readonly<Partial<Record<Tab, string>>> = {
  */
 function useCounts(fetch: boolean): Partial<Record<Tab, number>> {
   const api = useApi()
+  const activeLens = useActiveLens()
   const canSkills = useQuerySupport(['list_skills'])
   const canDecks = useQuerySupport(['deck_list'])
   // The same keys and functions as the pages' own queries, so a page refetch never runs anything else.
@@ -50,14 +52,14 @@ function useCounts(fetch: boolean): Partial<Record<Tab, number>> {
   const terminals = useUserTerminals((s) => s.terminals)
   const notebooks = useNotebooks(false, fetch).data
   return {
-    '/artifacts': artifacts?.length,
+    '/artifacts': artifacts?.filter((a) => inLens(activeLens, (a as { project?: string | null }).project ?? null)).length,
     '/knowledge': knowledge?.length,
-    '/whiteboards': whiteboards?.length,
-    '/decks': decks?.length,
+    '/whiteboards': whiteboards?.filter((w) => inLens(activeLens, w.project ?? null)).length,
+    '/decks': decks?.filter((d) => inLens(activeLens, d.project ?? null)).length,
     '/terminals': terminals.length,
     '/skills': skills?.length,
-    '/notes': notes?.length,
-    '/notebooks': notebooks?.length,
+    '/notes': notes?.filter((n) => inLens(activeLens, n.project ?? null)).length,
+    '/notebooks': notebooks?.filter((n) => inLens(activeLens, n.project ?? n.doc.project ?? null)).length,
   }
 }
 

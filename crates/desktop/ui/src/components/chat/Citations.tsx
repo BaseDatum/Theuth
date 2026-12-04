@@ -5,15 +5,16 @@ import { useQuerySupport } from '@/rpc/capabilities'
 // dead pulse; `changed` says so in the tooltip; inside a notebook chat the route carries `?nb` (§4, the way back).
 import { useQuery } from '@tanstack/react-query'
 import { type AnyRouter, useRouter } from '@tanstack/react-router'
-import { BookOpen, FileText, type LucideIcon, MessageSquare, Mic, StickyNote, Terminal } from 'lucide-react'
+import { BookOpen, FileText, LayoutDashboard, type LucideIcon, MessageSquare, Mic, NotebookPen, Presentation, StickyNote, Terminal } from 'lucide-react'
 import { type ComponentProps, type MouseEvent, type ReactNode, createContext, useContext, useEffect, useMemo, useRef } from 'react'
 import { useNotebookChat } from '@/components/notebooks/NotebookContext'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { openRoute } from '@/components/tiles/open'
-import { type Cite, collectCitations, locatorLabel, parseTheuthHref, routeOf } from '@/lib/citations'
+import { type Cite, type CiteKind, citeCrossSpaceKind, collectCitations, locatorLabel, parseTheuthHref, routeOf } from '@/lib/citations'
+import { openAcrossLenses } from '@/lib/cross-space'
 import { notebookKeys, notebooksApi } from '@/lib/notebooks-rpc'
-import type { Citation, CiteKind } from "@/rpc/bindings/method.agent.output"
+import type { Citation } from "@/rpc/bindings/method.agent.output"
 import { cn } from '@/lib/utils'
 import { openExternal } from '@/lib/platform'
 import { useConnection } from '@/store/connection'
@@ -27,7 +28,17 @@ const EMPTY_RESOLVED: Resolved = Object.freeze({ hrefs: EMPTY_HREFS, byHref: EMP
 
 const Context = createContext<Resolved | null>(null)
 
-export const KIND_ICON: Record<CiteKind, LucideIcon> = { notes: StickyNote, sources: FileText, knowledge: BookOpen, meetings: Mic, sessions: MessageSquare, terminals: Terminal }
+export const KIND_ICON: Record<CiteKind, LucideIcon> = {
+  notes: StickyNote,
+  sources: FileText,
+  knowledge: BookOpen,
+  meetings: Mic,
+  sessions: MessageSquare,
+  terminals: Terminal,
+  whiteboards: Presentation,
+  decks: LayoutDashboard,
+  notebooks: NotebookPen,
+}
 
 /** How many distinct citations a message carries. */
 export const citationCount = (text: string): number => (text.includes('theuth://') ? collectCitations(text).length : 0)
@@ -78,7 +89,17 @@ export function useOpenCite(): (cite: Cite, c?: Citation) => void {
   return (cite, c) => {
     if (!router) return
     const route = (c?.status === 'moved' ? { ...routeOf(cite, nb), hash: undefined } : routeOf(cite, nb)) as never
-    openRoute(router.buildLocation(route).href, () => void router.navigate(route))
+    const href = router.buildLocation(route).href
+    openAcrossLenses(
+      {
+        kind: citeCrossSpaceKind(cite.kind),
+        id: cite.id,
+        title: c?.title ?? undefined,
+        href,
+        open: () => openRoute(href, () => void router.navigate(route)),
+      },
+      { navigate: (h) => void router.navigate({ href: h } as never) },
+    )
   }
 }
 
@@ -100,7 +121,17 @@ export function useOpenChatLink(): (href: string) => boolean {
 
 const dead = (c: Citation | undefined) => c !== undefined && (c.status === 'missing' || !c.available)
 
-export const KIND_WORD: Record<CiteKind, string> = { notes: 'note', sources: 'source', knowledge: 'knowledge page', meetings: 'meeting', sessions: 'chat', terminals: 'terminal' }
+export const KIND_WORD: Record<CiteKind, string> = {
+  notes: 'note',
+  sources: 'source',
+  knowledge: 'knowledge page',
+  meetings: 'meeting',
+  sessions: 'chat',
+  terminals: 'terminal',
+  whiteboards: 'whiteboard',
+  decks: 'deck',
+  notebooks: 'notebook',
+}
 
 /** The drift word for a tooltip: `changed` = the passage's text differs from when it was cited (§6.4). */
 const driftNote = (c: Citation | undefined): string | null =>

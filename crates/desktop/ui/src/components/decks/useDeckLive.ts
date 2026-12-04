@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { InvokeActionOptions } from '@/components/chat/surface/deck-context'
+import { resolveDefaultProject } from '@/lib/cross-space'
+import { lastProject, useActiveLens } from '@/lib/lens'
 import { notify } from '@/lib/notify'
 import { receiveResult } from '@/rpc/bindings/receive'
 import { useConnection } from '@/store/connection'
@@ -392,16 +394,25 @@ export function useSetDeckPin() {
 export function useCreateDeck() {
   const client = useConnection((s) => s.client)
   const api = useConnection((s) => s.api)
+  const activeLens = useActiveLens()
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: async (opts?: { title?: string; description?: string; example?: boolean }) => {
+    mutationFn: async (opts?: { title?: string; description?: string; example?: boolean; project?: string | null }) => {
       if (!api?.deck_create && !client) throw new Error('RPC client unavailable')
       const title = opts?.title ?? null
       const description = opts?.description ?? null
       const example = opts?.example ?? false
-      return api?.deck_create
-        ? api.deck_create(title, description, example)
-        : callDeck<DeckDetail>(client!, 'deck_create', [title, description, example])
+      const resolvedProject =
+        opts?.project !== undefined
+          ? opts.project
+          : resolveDefaultProject(activeLens, { lastProject: lastProject(activeLens.id) })
+      const detail = api?.deck_create
+        ? await api.deck_create(title, description, example)
+        : await callDeck<DeckDetail>(client!, 'deck_create', [title, description, example])
+      if (resolvedProject && api?.doc_set_project) {
+        await api.doc_set_project(detail.doc.doc_id, resolvedProject).catch(() => undefined)
+      }
+      return detail
     },
     onSuccess: (detail) => {
       void qc.invalidateQueries({ queryKey: decksKey })

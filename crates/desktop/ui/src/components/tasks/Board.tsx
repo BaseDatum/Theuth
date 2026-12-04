@@ -14,6 +14,7 @@ import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, Sele
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { edgeScroll, usePressDrag } from '@/hooks/use-press-drag'
+import { inLens, MAIN_ID, rememberProject, useActiveLens } from '@/lib/lens'
 import { cn } from '@/lib/utils'
 import type { Task } from "@/rpc/bindings/method.roster.output"
 import type { TaskState } from "@/rpc/bindings/method.roster.output"
@@ -74,7 +75,9 @@ function useCardDrag(task: Task, drag?: DragProps) {
 export function Board() {
   const search = route.useSearch()
   const navigate = route.useNavigate()
-  const projects = useBoardProjects()
+  const activeLens = useActiveLens()
+  const allProjects = useBoardProjects()
+  const projects = useMemo(() => allProjects.filter((p) => inLens(activeLens, p)), [allProjects, activeLens])
   const agents = useAgents()
   const mesh = useMesh()
   const move = useMoveTask()
@@ -120,14 +123,22 @@ export function Board() {
       cancelAnimationFrame(frame)
     }
   }, [dragging])
-  // No `?project=` yet: the first known project; '' is the explicit "All projects".
-  const project = search.project ?? projects[0] ?? ''
-  const tasks = useTasks({
-    owner: search.agent ?? null,
-    state: search.state ? [search.state] : null,
-    engine: search.engine ?? null,
-    project: project === '' ? null : project,
-  })
+  // In a custom Space, default to '' (all projects in this Space's set) when no in-Space project is selected;
+  // in Main, keep the historical first-project default unless explicitly '' ("All projects").
+  const rawProject = search.project && inLens(activeLens, search.project) ? search.project : undefined
+  const project =
+    search.project === ''
+      ? ''
+      : rawProject ?? (activeLens.id !== MAIN_ID ? '' : (projects[0] ?? ''))
+  const tasks = useTasks(
+    {
+      owner: search.agent ?? null,
+      state: search.state ? [search.state] : null,
+      engine: search.engine ?? null,
+      project: project === '' ? null : project,
+    },
+    activeLens,
+  )
   // The hierarchy reads every task (the filters above may hide a card's parent or children).
   const everyTask = useTasks().data
   const hierarchy = useMemo(() => {
@@ -138,7 +149,7 @@ export function Board() {
     void navigate({ search: (s) => ({ ...s, ...patch }), replace: true })
   // 118: the device remembers the RAW url search (a never-picked project stays "first project", `{}` is "no filters");
   // the route's `beforeLoad` brings it back on the next bare entry to `/tasks`.
-  useEffect(() => rememberBoard(search), [search])
+  useEffect(() => rememberBoard(search, undefined, activeLens.id), [search, activeLens.id])
   // 118: coming back, show where the user was — the card they opened (scrolled into view, ringed for a moment) or,
   // without one on this board, the horizontal position they left. Once per mount, on the first render with columns.
   const [returned, setReturned] = useState<string | null>(null)
@@ -169,7 +180,14 @@ export function Board() {
       <SectionBand group="projects" />
       {/* 97b: the filters are the page's row; on a phone the selects wrap, so the row grows past 44 px (`min-h-11`). */}
       <SectionRow className="h-auto min-h-11 flex-wrap gap-2 py-1">
-        <Select value={project === '' ? ALL : `p:${project}`} onValueChange={(v) => set({ project: v === ALL ? '' : v.slice(2) })}>
+        <Select
+          value={project === '' ? ALL : `p:${project}`}
+          onValueChange={(v) => {
+            const next = v === ALL ? '' : v.slice(2)
+            if (next) rememberProject(activeLens.id, next)
+            set({ project: next })
+          }}
+        >
           <SelectTrigger size="sm" className="w-44" aria-label="Project">
             <SelectValue />
           </SelectTrigger>

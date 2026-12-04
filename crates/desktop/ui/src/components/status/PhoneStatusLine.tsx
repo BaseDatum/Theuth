@@ -6,12 +6,40 @@ import { CloudCreatingChip } from '@/components/cloud/CloudStatusChip'
 import { PublicSharePill } from '@/components/public-share/PublicSharePill'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { useActiveLens } from '@/lib/lens'
+import { workspaceColorClass } from '@/lib/panes'
 import { cn } from '@/lib/utils'
 import { formatRate } from '@/store/event-rate'
 import type { Notice } from '@/store/notices'
 import { isDown, secondsUntil } from './model'
 import { NoticeList, useMarkReadWhile } from './NoticeHistory'
 import { StatusDot, closeNotice, useEngineStatus, useShownNotice, useStatusClock } from './parts'
+
+function openSpaceSwitcher(): void {
+  window.dispatchEvent(new CustomEvent('theuth:workspace-switcher'))
+}
+
+function PhoneSpacePill({ onOpen }: { onOpen?: () => void }) {
+  const active = useActiveLens()
+  const activeColor = workspaceColorClass(active.color)
+  return (
+    <button
+      type="button"
+      data-phone-space-switcher=""
+      aria-label={`Space: ${active.name}`}
+      className="relative inline-flex min-w-0 shrink-0 items-center gap-1 rounded-full border border-border-subtle bg-card/80 px-1.5 py-0.5 text-[10px] leading-none text-fg-secondary hover:border-border hover:text-foreground"
+      onClick={() => {
+        onOpen?.()
+        openSpaceSwitcher()
+      }}
+    >
+      <span aria-hidden className="absolute -inset-x-2 top-1/2 h-9 -translate-y-1/2" />
+      {activeColor && <span className={cn('size-1.5 shrink-0 rounded-full', activeColor)} aria-hidden />}
+      <span className="max-w-24 truncate font-medium">{active.name}</span>
+      <span aria-hidden className="text-[8px] opacity-65">▴</span>
+    </button>
+  )
+}
 
 /** `guest`: no engine scope, so notices only and no dot. `defaultOpen` opens the sheet (dev fixture). */
 export function PhoneStatusLine({ guest = false, defaultOpen = false }: { guest?: boolean; defaultOpen?: boolean }) {
@@ -38,11 +66,17 @@ function EngineLine({ defaultOpen }: { defaultOpen: boolean }) {
           <Text leaving={leaving && !!notice}>{notice ? notice.text : idle}</Text>
         </>
       }
-      extra={<PublicSharePill compact />}
+      extra={
+        <>
+          <PhoneSpacePill />
+          <PublicSharePill compact />
+        </>
+      }
       header={(close) => (
         <>
           <StatusDot dot={s.dot} />
           <span className="truncate font-medium text-foreground">{s.name}</span>
+          <PhoneSpacePill onOpen={close} />
           <span className="font-mono text-fg-tertiary">{rate}</span>
           {s.needsYou > 0 && (
             <span className="text-warning">

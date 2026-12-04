@@ -177,6 +177,9 @@ pub struct DeckCreateArgs {
     /// When true, scaffold the built-in `Workspace Pulse (Example)` Deck with hybrid sections and review-gated example script.
     #[serde(default)]
     pub example: bool,
+    /// Optional project label; omitted defaults to the calling session's project, `""` opts out (Unfiled).
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 pub struct DeckCreateTool(DecksTools);
@@ -193,6 +196,18 @@ impl Tool for DeckCreateTool {
     }
 
     async fn call(&self, a: DeckCreateArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let project = match tools::project_gate::resolve_tool_project(
+            a.project.as_deref(),
+            cx.session,
+        )
+        .await
+        {
+            Ok(p) => p,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        if let Err(e) = tools::project_gate::check_not_archived(project.as_deref()) {
+            return Ok(ToolOutput::err(e));
+        }
         let detail = self
             .0
             .actor
@@ -200,6 +215,7 @@ impl Tool for DeckCreateTool {
                 title: a.title,
                 description: a.description,
                 example: a.example,
+                project,
                 by: agent_principal(&cx),
             })
             .send()

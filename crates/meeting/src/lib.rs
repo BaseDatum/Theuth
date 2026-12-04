@@ -2480,26 +2480,22 @@ impl Message<StartMeeting> for Meeting {
                 Err(e) => tracing::warn!("meeting: start: calendar event: {e:#}"),
             }
         }
-        // 158 §9.3 (W3): the start's pick, else memory (`uid:` → `title:`), else `meeting.project`.
-        // Only an explicit pick is remembered, so the default stays changeable.
-        let picked_project = calendar::prebrief::clean_project(m.project);
+        // 233 §7.1: explicit pick > calendar uid memory > title memory > focused Space
+        // `last_project` > `meeting.project` config > None (skipping archived projects at every step).
         let (event, title) = (manifest.event.as_ref(), manifest.title.as_deref());
-        manifest.project = match &picked_project {
-            Some(p) => {
-                if let Err(e) = calendar::prebrief::remember(&self.store, event, title, p).await {
-                    tracing::warn!("meeting: start: project memory: {e:#}");
-                }
-                Some(p.clone())
-            }
-            None => {
-                calendar::prebrief::lookup(&self.store, self.cfg.project.as_deref(), event, title)
-                    .await
-                    .unwrap_or_else(|e| {
-                        tracing::warn!("meeting: start: project memory: {e:#}");
-                        None
-                    })
-            }
-        };
+        manifest.project = calendar::prebrief::resolve_start_project(
+            &self.store,
+            m.project,
+            agent::workspace_focus::focused_last_project(),
+            self.cfg.project.as_deref(),
+            event,
+            title,
+        )
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("meeting: start: project resolution: {e:#}");
+            None
+        });
         // 158 §11.1 (W4): the start's pick → remembered for the event / project → `meeting.template`.
         manifest.template = templates::select(
             &self.store,
@@ -2578,8 +2574,8 @@ fn session_pick(
 /// `Endless` starts as `Epochs` and enables the meeting-filtered tree below).
 fn session_options(manifest: &Manifest) -> agent::CreateSessionOptions {
     agent::CreateSessionOptions {
-        // 158 §9.2 W-c: the meeting's project, else the `meetings` pseudo-project.
-        project: manifest.project.clone().or_else(|| Some("meetings".into())),
+        // 233 §7.2: the meeting's project, else `None` (Unfiled; no `"meetings"` pseudo-label).
+        project: manifest.project.clone(),
         model: manifest.session_model.clone(),
         effort: manifest.session_effort.clone(),
         // 137 R1-D6: never the chat default — Endless is enabled below with
@@ -4436,10 +4432,15 @@ impl Meeting {
     ) -> Result<(), String> {
         let input = InputId::new();
         let restore = self.summary_model_switch(manifest.session).await;
+        let active_projects = if manifest.project.is_none() {
+            summary::active_projects().await
+        } else {
+            Vec::new()
+        };
         let restore = queue_summary(
             manifest.session,
             input,
-            summary::form_for(&manifest),
+            summary::form_for_with_projects(&manifest, &active_projects),
             restore,
         )
         .await?;
@@ -4741,6 +4742,16 @@ impl Message<ResumePost> for Meeting {
 /// The plugin: opens the store, spawns and registers [`Meeting`].
 pub struct MeetingPlugin;
 
+/// Register the process-wide meeting-project resolver in [`tools::project_gate`] so
+/// `document` can enforce the archive guard on `Binding::MeetingNote` without depending on `meeting`.
+pub fn register_meeting_project_resolver(store: Arc<Store>) {
+    ::tools::project_gate::register_meeting_project_resolver(Arc::new(move |meeting_id| {
+        let store = store.clone();
+        let meeting_id = meeting_id.to_owned();
+        Box::pin(async move { store.project_of(&meeting_id).await.ok().flatten() })
+    }));
+}
+
 #[async_trait::async_trait]
 impl runtime::Plugin for MeetingPlugin {
     fn name(&self) -> &'static str {
@@ -4768,6 +4779,9 @@ impl runtime::Plugin for MeetingPlugin {
                 return Ok(());
             }
         };
+        // 233 §6.2: allow `document` to resolve a MeetingNote's owning meeting project
+        // without depending on `meeting`.
+        register_meeting_project_resolver(store.clone());
         // 05 §0.1: the brief cache is its own file; a broken one costs the hot path, not the meeting.
         let cache = match Cache::open(&rt.data_dir).await {
             Ok(c) => Some(Arc::new(c)),
@@ -5866,6 +5880,8 @@ mod tests {
             .unwrap();
         let want = ("testp/thinker".to_owned(), Some("high".to_owned()));
         assert_eq!((l.model, l.effort), want);
+        // 233 §7.2: unfiled meeting creates a session with project = None (never "meetings").
+        assert_eq!(session_options(&manifest).project, None);
     }
 
     /// 194 R1: the put-back touches only what still holds the summary's own value — a

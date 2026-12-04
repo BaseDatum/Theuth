@@ -16,6 +16,7 @@ import { installDictationListeners, refreshStatus, setModel } from '@/lib/dictat
 import { companionAlive, onCompanionAlive, useCompanionAlive } from '@/lib/companion'
 import { usePowerLock } from '@/lib/power-lock'
 import { UnlockHost } from '@/components/library/secrets/UnlockHost'
+import { notifyBackgroundLiveBrowser } from '@/lib/cross-space'
 import { EngineSwitch } from '@/lib/engine-switch'
 import { FocusTracker, Throttle, deriveFocus } from '@/lib/event-focus'
 import { useMeetingHotkeys } from '@/lib/meeting-hotkeys'
@@ -23,7 +24,7 @@ import { useMeetingSettings } from '@/lib/meeting-settings'
 import { notify } from '@/lib/notify'
 import { notifyIfHidden } from '@/lib/os-notify'
 import { isMobileLayout } from '@/hooks/use-mobile'
-import { chatLeaves, closeWeb, resetPanes, usePanes } from '@/lib/panes'
+import { chatLeaves, closeWeb, pruneSessionFromAllWorkspaces, resetPanes, usePanes } from '@/lib/panes'
 import { closeAllWebViews, installWebViewEvents, useWebViews } from '@/lib/web-views'
 import { webViewOpened } from '@/lib/web-arrival'
 import { diffViewOpened, fileViewOpened, noteViewOpened, ptyViewOpened, whiteboardViewOpened } from '@/lib/tile-arrival'
@@ -638,8 +639,11 @@ function useEventSideEffects(st: Stores): void {
       }),
       ...relayGuards(st),
       // The reducer sets `browserLive`; where the chat tiles its header turns that into the live browser tile.
+      // 233 m12a: a background agent's browser event never switches Space or opens a peek; post a status-bar notice only.
       on("browser.events@1", 'BrowserShowLive', (e) => {
-        if (!visible(e.session)) router.history.push(`/c/${e.session}`)
+        if (!visible(e.session)) {
+          notifyBackgroundLiveBrowser(e.session)
+        }
       }),
       // 205 §4.4, 209 §7: the frame is recorded for its card, then tiled beside its chat, opened full screen on a phone
       // or put in the pill there (`webViewOpened`); popouts never get here (`AUX`).
@@ -664,6 +668,7 @@ function useEventSideEffects(st: Stores): void {
         for (const v of Object.values(useWebViews.getState().views)) if (v.session === e.session) closeWeb(v.id)
         closeSessionTiles(e.session)
         forgetArtifact(e.session)
+        pruneSessionFromAllWorkspaces(e.session)
         const to = usePanes.getState().close(e.session)
         if (to) router.history.push(`/c/${to}`)
       }),

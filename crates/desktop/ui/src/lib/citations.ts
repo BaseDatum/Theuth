@@ -1,6 +1,8 @@
 // 144 §6.1: the `theuth://` citation grammar, pure. `Citations.tsx` renders; `BoardReader`/`Editor` route clicks.
-import type { CiteKind } from '@/rpc/bindings/method.agent.output'
+import type { CiteKind as RpcCiteKind } from '@/rpc/bindings/method.agent.output'
+import type { CrossSpaceTargetKind } from '@/lib/cross-space'
 
+export type CiteKind = RpcCiteKind | 'whiteboards' | 'decks' | 'notebooks'
 export type Cite = { href: string; kind: CiteKind; id: string; locator: string | null; sha8: string | null }
 
 const TIME = /^@(?:\d+:)?\d{1,2}:\d{2}$/
@@ -10,7 +12,7 @@ const TERMINAL_LOC = /^#(?:cmd-[1-9]\d*|L[1-9]\d*)$/
 
 /** `theuth://<kind>/<id><locator>?s=<sha8>`; `null` for any other scheme, kind, or malformed locator/query. */
 export function parseTheuthHref(href: string): Cite | null {
-  const m = /^theuth:\/\/(notes|sources|knowledge|meetings|sessions|terminals)\/([^?]*)(?:\?(.*))?$/.exec(href)
+  const m = /^theuth:\/\/(notes|sources|knowledge|meetings|sessions|terminals|whiteboards|decks|notebooks)\/([^?]*)(?:\?(.*))?$/.exec(href)
   if (!m) return null
   const kind = m[1] as CiteKind
   const query = /^(?:s=([0-9a-f]{8}))?$/.exec(m[3] ?? '')
@@ -27,7 +29,7 @@ export function parseTheuthHref(href: string): Cite | null {
     const ok =
       kind === 'sessions' ? TURN.test(locator)
       : kind === 'meetings' ? TIME.test(locator)
-      : kind === 'notes' ? BLOCK.test(locator)
+      : kind === 'notes' || kind === 'whiteboards' || kind === 'decks' || kind === 'notebooks' ? BLOCK.test(locator)
       : kind === 'terminals' ? TERMINAL_LOC.test(locator)
       : BLOCK.test(locator) || TIME.test(locator)
     if (!ok) return null
@@ -72,6 +74,36 @@ export function routeOf(cite: Cite, nb?: string): CiteRoute {
       return { to: '/knowledge/$', params: { _splat: cite.id }, search: {} }
     case 'terminals':
       return { to: '/terminals/$id', params: { id: cite.id }, search: {}, hash }
+    case 'whiteboards':
+      return { to: '/whiteboards/$id', params: { id: cite.id }, search: {}, hash }
+    case 'decks':
+      return { to: '/decks/$id', params: { id: cite.id }, search: {}, hash }
+    case 'notebooks':
+      return { to: '/notebooks/$id', params: { id: cite.id }, search: {}, hash }
+  }
+}
+
+/** Map a `theuth://` cite kind to a `CrossSpaceTargetKind` for `openAcrossLenses`. */
+export function citeCrossSpaceKind(kind: CiteKind): CrossSpaceTargetKind {
+  switch (kind) {
+    case 'notes':
+      return 'note'
+    case 'sources':
+      return 'source'
+    case 'meetings':
+      return 'meeting'
+    case 'sessions':
+      return 'session'
+    case 'knowledge':
+      return 'knowledge'
+    case 'terminals':
+      return 'terminal'
+    case 'whiteboards':
+      return 'whiteboard'
+    case 'decks':
+      return 'deck'
+    case 'notebooks':
+      return 'notebook'
   }
 }
 

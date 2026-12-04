@@ -17,7 +17,7 @@ use kameo::actor::ActorRef;
 use kameo::message::{Context, Message};
 use kameo::reply::DelegatedReply;
 use platform::time::now_ms_i64 as now_ms;
-use search::{MatchRange, SearchPage, TextMatch};
+use search::{MatchRange, SearchPage, SearchScope, TextMatch};
 use serde::{Deserialize, Serialize};
 use surface::anchor::{Locator, TheuthAnchor, TheuthKind};
 
@@ -141,6 +141,9 @@ pub struct BlockHit {
     pub href: String,
     /// Live notebooks holding the document.
     pub notebooks: Vec<DocId>,
+    /// Project label of this notebook, or of a matching containing notebook for a source (design 233 §8).
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 // ---------------------------------------------------------------- entry points
@@ -268,7 +271,41 @@ impl Message<SearchSources> for DocumentActor {
         let Some(tx) = tx else { return reply };
         let ix = self.indexer(ctx.actor_ref().clone());
         tokio::spawn(async move {
-            tx.send(Ok(ix.page(&m.query, m.limit, &["source", "insight"]).await))
+            tx.send(Ok(ix
+                .page_sources(&m.query, m.limit, &SearchScope::default())
+                .await))
+        });
+        reply
+    }
+}
+
+/// `ask` → `Result<SearchPage<BlockHit>, String>`: scoped `sources` search (design 233 §8).
+/// A source is in scope iff at least one containing notebook is in scope (or it is in no
+/// notebook and `scope.include_unfiled()` is true). Applied before truncation.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SearchSourcesScoped {
+    /// The query.
+    pub query: String,
+    /// Hits per page.
+    pub limit: Option<u32>,
+    /// Project/unfiled/archived scope applied before `limit`.
+    #[serde(default)]
+    pub scope: SearchScope,
+}
+
+impl Message<SearchSourcesScoped> for DocumentActor {
+    type Reply = DelegatedReply<Result<SearchPage<BlockHit>, String>>;
+
+    async fn handle(
+        &mut self,
+        m: SearchSourcesScoped,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let ix = self.indexer(ctx.actor_ref().clone());
+        tokio::spawn(async move {
+            tx.send(Ok(ix.page_sources(&m.query, m.limit, &m.scope).await))
         });
         reply
     }
@@ -295,7 +332,42 @@ impl Message<SearchNotebooks> for DocumentActor {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
         let ix = self.indexer(ctx.actor_ref().clone());
-        tokio::spawn(async move { tx.send(Ok(ix.page(&m.query, m.limit, &["notebook"]).await)) });
+        tokio::spawn(async move {
+            tx.send(Ok(ix
+                .page_notebooks(&m.query, m.limit, &SearchScope::default())
+                .await))
+        });
+        reply
+    }
+}
+
+/// `ask` → `Result<SearchPage<BlockHit>, String>`: scoped `notebooks` search (design 233 §8),
+/// filtered by `notebooks.project` before truncation.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SearchNotebooksScoped {
+    /// The query.
+    pub query: String,
+    /// Hits per page.
+    pub limit: Option<u32>,
+    /// Project/unfiled/archived scope applied before `limit`.
+    #[serde(default)]
+    pub scope: SearchScope,
+}
+
+impl Message<SearchNotebooksScoped> for DocumentActor {
+    type Reply = DelegatedReply<Result<SearchPage<BlockHit>, String>>;
+
+    async fn handle(
+        &mut self,
+        m: SearchNotebooksScoped,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let ix = self.indexer(ctx.actor_ref().clone());
+        tokio::spawn(async move {
+            tx.send(Ok(ix.page_notebooks(&m.query, m.limit, &m.scope).await))
+        });
         reply
     }
 }
@@ -646,8 +718,14 @@ impl Indexer {
         Ok(())
     }
 
-    /// One `search()` category page over `kinds`.
-    async fn page(&self, query: &str, limit: Option<u32>, kinds: &[&str]) -> SearchPage<BlockHit> {
+    /// Scoped `notebooks` search page (design 233 §8): resolves in-scope notebooks
+    /// before FTS/vec0 retrieval and truncation, and hydrates `BlockHit.project`.
+    pub async fn page_notebooks(
+        &self,
+        query: &str,
+        limit: Option<u32>,
+        scope: &SearchScope,
+    ) -> SearchPage<BlockHit> {
         let limit = search::limit(limit);
         if let Err(e) = search::validate_query(query) {
             return SearchPage::error(e);
@@ -655,15 +733,126 @@ impl Indexer {
         if query.trim().is_empty() {
             return SearchPage::ready(Vec::new(), limit);
         }
+        let rows = match self.store.notebook_rows(scope.include_archived()).await {
+            Ok(r) => r,
+            Err(e) => return SearchPage::error(format!("{e:#}")),
+        };
+        let mut allowed_docs = Vec::new();
+        let mut projects: HashMap<String, Option<String>> = HashMap::new();
+        for nb in rows {
+            if scope.matches_project(
+                nb.project.as_deref(),
+                tools::project_gate::is_project_archived,
+            ) {
+                projects.insert(nb.id.0.clone(), nb.project);
+                allowed_docs.push(nb.id);
+            }
+        }
+        if allowed_docs.is_empty() {
+            return SearchPage::ready(Vec::new(), limit);
+        }
         let args = NbSearchArgs {
             query: query.to_owned(),
             notebooks: None,
-            docs: None,
-            kinds: Some(kinds.iter().map(|k| (*k).to_owned()).collect()),
+            docs: Some(allowed_docs),
+            kinds: Some(vec!["notebook".into()]),
             limit: Some(limit),
         };
         match self.search(args).await {
-            Ok(hits) => SearchPage::ready(hits, limit),
+            Ok(mut hits) => {
+                for h in &mut hits {
+                    if let Some(p) = projects.get(h.doc.as_str()) {
+                        h.project = p.clone();
+                    }
+                }
+                SearchPage::ready(hits, limit)
+            }
+            Err(e) => SearchPage::error(format!("{e:#}")),
+        }
+    }
+
+    /// Scoped `sources` search page (design 233 §8): a source is in scope iff at least
+    /// one containing notebook is in scope (or it is in no notebook and `include_unfiled`
+    /// is true). Filtered before FTS/vec0 retrieval and truncation.
+    pub async fn page_sources(
+        &self,
+        query: &str,
+        limit: Option<u32>,
+        scope: &SearchScope,
+    ) -> SearchPage<BlockHit> {
+        let limit = search::limit(limit);
+        if let Err(e) = search::validate_query(query) {
+            return SearchPage::error(e);
+        }
+        if query.trim().is_empty() {
+            return SearchPage::ready(Vec::new(), limit);
+        }
+        let nb_rows = match self.store.notebook_rows(scope.include_archived()).await {
+            Ok(r) => r,
+            Err(e) => return SearchPage::error(format!("{e:#}")),
+        };
+        let nb_projects: HashMap<String, Option<String>> = nb_rows
+            .into_iter()
+            .map(|r| (r.id.0, r.project))
+            .collect();
+        let all_sources = match self.store.list(Some(DocKind::Source), WALK_LIMIT).await {
+            Ok(s) => s,
+            Err(e) => return SearchPage::error(format!("{e:#}")),
+        };
+        let mut allowed_docs = Vec::new();
+        let mut source_projects: HashMap<String, Option<String>> = HashMap::new();
+        for src in all_sources {
+            let nbs = match self
+                .store
+                .notebooks_of(ItemKind::Source, src.id.as_str(), scope.include_archived())
+                .await
+            {
+                Ok(n) => n,
+                Err(e) => return SearchPage::error(format!("{e:#}")),
+            };
+            if nbs.is_empty() {
+                if scope.include_unfiled() {
+                    source_projects.insert(src.id.0.clone(), None);
+                    allowed_docs.push(src.id);
+                }
+            } else {
+                // In scope if ANY containing notebook is in scope.
+                let mut matched: Option<Option<String>> = None;
+                for nb_id in &nbs {
+                    let nb_proj = nb_projects.get(nb_id.as_str()).cloned().flatten();
+                    if scope.matches_project(
+                        nb_proj.as_deref(),
+                        tools::project_gate::is_project_archived,
+                    ) {
+                        matched = Some(nb_proj);
+                        break;
+                    }
+                }
+                if let Some(proj) = matched {
+                    source_projects.insert(src.id.0.clone(), proj);
+                    allowed_docs.push(src.id);
+                }
+            }
+        }
+        if allowed_docs.is_empty() {
+            return SearchPage::ready(Vec::new(), limit);
+        }
+        let args = NbSearchArgs {
+            query: query.to_owned(),
+            notebooks: None,
+            docs: Some(allowed_docs),
+            kinds: Some(vec!["source".into(), "insight".into()]),
+            limit: Some(limit),
+        };
+        match self.search(args).await {
+            Ok(mut hits) => {
+                for h in &mut hits {
+                    if let Some(p) = source_projects.get(h.doc.as_str()) {
+                        h.project = p.clone();
+                    }
+                }
+                SearchPage::ready(hits, limit)
+            }
             Err(e) => SearchPage::error(format!("{e:#}")),
         }
     }
@@ -759,7 +948,8 @@ impl Indexer {
         });
         ranked.truncate(limit as usize + 1);
 
-        let mut heads: HashMap<String, (DocKind, String, Vec<DocId>)> = HashMap::new();
+        let mut heads: HashMap<String, (DocKind, String, Vec<DocId>, Option<String>)> =
+            HashMap::new();
         let mut hits = Vec::with_capacity(ranked.len());
         for (score, row, lexical) in ranked {
             if !heads.contains_key(&row.doc) {
@@ -767,23 +957,60 @@ impl Indexer {
                 let Ok(meta) = self.store.read_meta(&id) else {
                     continue;
                 };
-                let notebooks = match meta.kind {
-                    DocKind::Notebook => vec![id.clone()],
+                let (notebooks, project) = match meta.kind {
+                    DocKind::Notebook => {
+                        let proj = self
+                            .store
+                            .notebook_row(&id)
+                            .await
+                            .ok()
+                            .flatten()
+                            .and_then(|r| r.project);
+                        (vec![id.clone()], proj)
+                    }
                     DocKind::Source => {
-                        self.store
+                        let nbs = self
+                            .store
                             .notebooks_of(ItemKind::Source, id.as_str(), false)
-                            .await?
+                            .await?;
+                        let mut proj = None;
+                        for nb in &nbs {
+                            if let Ok(Some(r)) = self.store.notebook_row(nb).await
+                                && r.project.is_some()
+                            {
+                                proj = r.project;
+                                break;
+                            }
+                        }
+                        (nbs, proj)
                     }
                     _ => {
-                        self.store
+                        let nbs = self
+                            .store
                             .notebooks_of(ItemKind::Note, id.as_str(), false)
-                            .await?
+                            .await?;
+                        let proj = self
+                            .store
+                            .summary(&id)
+                            .await
+                            .ok()
+                            .flatten()
+                            .and_then(|s| s.project);
+                        (nbs, proj)
                     }
                 };
-                heads.insert(row.doc.clone(), (meta.kind, meta.title, notebooks));
+                heads.insert(row.doc.clone(), (meta.kind, meta.title, notebooks, project));
             }
-            let (kind, title, notebooks) = &heads[&row.doc];
-            hits.push(hit(score, &row, lexical, *kind, title, notebooks.clone()));
+            let (kind, title, notebooks, project) = &heads[&row.doc];
+            hits.push(hit(
+                score,
+                &row,
+                lexical,
+                *kind,
+                title,
+                notebooks.clone(),
+                project.clone(),
+            ));
         }
         Ok(hits)
     }
@@ -820,6 +1047,7 @@ fn hit(
     kind: DocKind,
     title: &str,
     notebooks: Vec<DocId>,
+    project: Option<String>,
 ) -> BlockHit {
     let r#match = if row.block.is_empty() {
         let (snippet, ranges) = strip_marks(&row.snippet);
@@ -871,6 +1099,7 @@ fn hit(
         r#match,
         href,
         notebooks,
+        project,
     }
 }
 
@@ -1138,6 +1367,239 @@ mod tests {
             indexer.index_doc(&doc_id).await.is_err(),
             "model mismatch must proceed to re-index"
         );
+    }
+
+    #[tokio::test]
+    async fn scoped_search_hydrates_project_includes_whiteboards_decks_and_shared_sources() {
+        use crate::notebook::NotebookItem;
+        use crate::search::search_notes_scoped;
+        use crate::store::NotebookRow;
+        use kameo::actor::Spawn as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let helper = crate::helper::Helper::new(tx, rt.shutdown.clone());
+        let actor = DocumentActor::spawn(DocumentActor::new(
+            store.clone(),
+            helper,
+            crate::DocumentsConfig::default(),
+            rt,
+        ));
+        let indexer = Indexer {
+            actor,
+            store: store.clone(),
+            #[cfg(not(target_os = "ios"))]
+            cfg: IndexConfig::default(),
+        };
+        let ix = Index::open(store.root(), DEFAULT_DIMS).await.unwrap();
+
+        let seed = |kind: &str, binding: serde_json::Value, title: &str, id: &DocId| {
+            serde_json::from_value::<crate::meta::DocMeta>(serde_json::json!({
+                "id": id.as_str(),
+                "kind": kind,
+                "title": title,
+                "binding": binding,
+                "derived": format!("documents/{id}/doc.md"),
+                "fragment": "document-store",
+                "agent": { "color": "#7c3aed" },
+                "created_ms": 1_000,
+                "updated_ms": 1_000,
+            }))
+            .unwrap()
+        };
+        let put_block = |ix: &Index, doc: &DocId, kind: &str, text: &str| {
+            let ix = ix.clone();
+            let doc = doc.as_str().to_owned();
+            let kind = kind.to_owned();
+            let text = text.to_owned();
+            async move {
+                let row = BlockRow {
+                    block: "b1".into(),
+                    kind,
+                    ord: 1,
+                    heading: None,
+                    text_sha: sha256(text.as_bytes()),
+                    text,
+                    tokens: 5,
+                };
+                let state = State {
+                    doc: doc.clone(),
+                    content_sha: Some("sha".into()),
+                    model: None,
+                    dims: None,
+                    indexed_ms: Some(1_000),
+                };
+                ix.replace(
+                    &doc,
+                    &[row],
+                    #[cfg(not(target_os = "ios"))]
+                    &[],
+                    &state,
+                )
+                .await
+                .unwrap();
+            }
+        };
+
+        // 8 notes in Project A + 1 note in Project B matching "quarterly".
+        for i in 0..8 {
+            let id = DocId::new();
+            let meta = seed(
+                "note",
+                serde_json::json!("note"),
+                &format!("Quarterly A {i}"),
+                &id,
+            );
+            store.create(&meta).await.unwrap();
+            store.set_project(&id, Some("Project A")).await.unwrap();
+            put_block(&ix, &id, "note", "quarterly quarterly quarterly plan").await;
+        }
+        let note_b = DocId::new();
+        store
+            .create(&seed(
+                "note",
+                serde_json::json!("note"),
+                "Notes B",
+                &note_b,
+            ))
+            .await
+            .unwrap();
+        store.set_project(&note_b, Some("Project B")).await.unwrap();
+        put_block(&ix, &note_b, "note", "quarterly target").await;
+
+        // Whiteboard in Project B.
+        let wb_b = DocId::new();
+        store
+            .create(&seed(
+                "whiteboard",
+                serde_json::json!("whiteboard"),
+                "Architecture Canvas",
+                &wb_b,
+            ))
+            .await
+            .unwrap();
+        store.set_project(&wb_b, Some("Project B")).await.unwrap();
+        put_block(&ix, &wb_b, "whiteboard", "c1 sticky canvasdiagram").await;
+
+        // Deck in Project B (not in nb_blocks, matched by title).
+        let deck_b = DocId::new();
+        store
+            .create(&seed(
+                "deck",
+                serde_json::json!("deck"),
+                "Metrics Pulse Deck",
+                &deck_b,
+            ))
+            .await
+            .unwrap();
+        store.set_project(&deck_b, Some("Project B")).await.unwrap();
+
+        // Scope to Project B with limit 3: must find note_b even though 8 Project A notes rank higher.
+        let scope_b = SearchScope {
+            projects: Some(vec!["Project B".into()]),
+            include_unfiled: None,
+            include_archived: None,
+        };
+        let page = search_notes_scoped(&indexer, "quarterly", Some(3), &scope_b).await;
+        assert_eq!(page.hits.len(), 1);
+        assert_eq!(page.hits[0].doc.id, note_b);
+        assert_eq!(page.hits[0].doc.project.as_deref(), Some("Project B"));
+        assert_eq!(page.hits[0].project.as_deref(), Some("Project B"));
+
+        // Whiteboard is searchable and hydrated with its project.
+        let wb_page = search_notes_scoped(&indexer, "canvasdiagram", Some(5), &scope_b).await;
+        assert_eq!(wb_page.hits.len(), 1);
+        assert_eq!(wb_page.hits[0].doc.id, wb_b);
+        assert_eq!(wb_page.hits[0].doc.kind, DocKind::Whiteboard);
+        assert_eq!(wb_page.hits[0].doc.project.as_deref(), Some("Project B"));
+
+        // Deck title is searchable and scoped.
+        let deck_page = search_notes_scoped(&indexer, "Metrics Pulse", Some(5), &scope_b).await;
+        assert_eq!(deck_page.hits.len(), 1);
+        assert_eq!(deck_page.hits[0].doc.id, deck_b);
+        assert_eq!(deck_page.hits[0].doc.kind, DocKind::Deck);
+        assert_eq!(deck_page.hits[0].project.as_deref(), Some("Project B"));
+        assert_eq!(deck_page.hits[0].href, format!("theuth://decks/{deck_b}"));
+
+        // Notebooks & shared source scoping.
+        let nb_a = DocId::new();
+        let nb_b = DocId::new();
+        let shared_src = DocId::new();
+        store
+            .create(&seed(
+                "notebook",
+                serde_json::json!("notebook"),
+                "NB Alpha",
+                &nb_a,
+            ))
+            .await
+            .unwrap();
+        store
+            .create(&seed(
+                "notebook",
+                serde_json::json!("notebook"),
+                "NB Beta",
+                &nb_b,
+            ))
+            .await
+            .unwrap();
+        store
+            .create(&seed(
+                "source",
+                serde_json::json!({ "source": format!("text:{shared_src}") }),
+                "Shared Whitepaper",
+                &shared_src,
+            ))
+            .await
+            .unwrap();
+        store
+            .notebook_upsert(&NotebookRow {
+                id: nb_a.clone(),
+                project: Some("Project A".into()),
+                archived_ms: None,
+            })
+            .await
+            .unwrap();
+        store
+            .notebook_upsert(&NotebookRow {
+                id: nb_b.clone(),
+                project: Some("Project B".into()),
+                archived_ms: None,
+            })
+            .await
+            .unwrap();
+        for nb in [&nb_a, &nb_b] {
+            store
+                .item_add(&NotebookItem {
+                    notebook: nb.clone(),
+                    kind: ItemKind::Source,
+                    item: shared_src.as_str().to_owned(),
+                    added_ms: 1_000,
+                    added_by: "owner".into(),
+                    removed_ms: None,
+                })
+                .await
+                .unwrap();
+        }
+        put_block(&ix, &nb_a, "notebook", "sharedresearch alpha").await;
+        put_block(&ix, &nb_b, "notebook", "sharedresearch beta").await;
+        put_block(&ix, &shared_src, "source", "sharedpaper findings").await;
+
+        let nbs = indexer
+            .page_notebooks("sharedresearch", Some(5), &scope_b)
+            .await;
+        assert_eq!(nbs.hits.len(), 1);
+        assert_eq!(nbs.hits[0].doc, nb_b);
+        assert_eq!(nbs.hits[0].project.as_deref(), Some("Project B"));
+
+        let srcs = indexer
+            .page_sources("sharedpaper", Some(5), &scope_b)
+            .await;
+        assert_eq!(srcs.hits.len(), 1);
+        assert_eq!(srcs.hits[0].doc, shared_src);
+        assert_eq!(srcs.hits[0].project.as_deref(), Some("Project B"));
     }
 }
 

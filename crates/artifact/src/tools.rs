@@ -38,6 +38,10 @@ pub struct ShowArgs {
     /// `.html` only, default true: render the page hidden in the connected app first and refuse
     /// to publish it when its console logs an error. `false` publishes without the check.
     pub check: Option<bool>,
+    /// Internal provenance: notebook id for overview runs (design 233 §10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub notebook: Option<String>,
 }
 
 /// One replacement in [`ShowArgs::edits`]: the shape of the `edit` tool's entries.

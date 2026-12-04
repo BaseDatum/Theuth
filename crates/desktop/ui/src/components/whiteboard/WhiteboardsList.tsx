@@ -1,13 +1,14 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { MoreHorizontal, Pencil, Plus, Presentation, Trash2 } from 'lucide-react'
-import { type KeyboardEvent, useState } from 'react'
+import { type KeyboardEvent, useMemo, useState } from 'react'
 import { SectionBand } from '@/components/nav/SectionBand'
 import { SectionRow } from '@/components/nav/SectionRow'
 import { ago } from '@/components/sidebar/AgentTree'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
+import { inLens, useActiveLens } from '@/lib/lens'
 import { notify } from '@/lib/notify'
 import { useApi } from '@/lib/rpc'
 import type { DocSummary } from '@/rpc/bindings/method.agent.output'
@@ -18,7 +19,12 @@ export const WHITEBOARD_BLURB = 'A canvas for thinking with the agent: mocks, di
 /** 218 `/whiteboards`: every whiteboard, newest update first; New whiteboard; per-row Rename (inline) and Delete. */
 export function WhiteboardsList() {
   const navigate = useNavigate()
+  const activeLens = useActiveLens()
   const list = useWhiteboards()
+  const visible = useMemo(
+    () => (list.data ? list.data.filter((w) => inLens(activeLens, w.project ?? null)) : undefined),
+    [list.data, activeLens],
+  )
   const createWhiteboard = useCreateWhiteboard()
   const create = useMutation({
     mutationFn: () => createWhiteboard(),
@@ -43,13 +49,13 @@ export function WhiteboardsList() {
             </div>
           )}
           {list.isError && <p className="p-2 text-sm text-danger">{list.error.message}</p>}
-          {list.data?.length === 0 && (
+          {visible?.length === 0 && (
             <p className="p-6 text-center text-sm text-fg-tertiary">
               No whiteboards yet. {WHITEBOARD_BLURB} New whiteboard starts one.
             </p>
           )}
           <ul>
-            {list.data?.map((w) => <Row key={w.id} wb={w} />)}
+            {visible?.map((w) => <Row key={w.id} wb={w} />)}
           </ul>
         </div>
       </div>

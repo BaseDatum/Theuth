@@ -58,6 +58,7 @@ pub mod mcp;
 pub mod osc_hooks;
 pub mod osc_segment;
 pub mod proctree;
+pub mod project_gate;
 pub mod pty;
 pub mod registry;
 pub mod reminder;

@@ -209,3 +209,60 @@ test('useHotkeys dispatches theuth:dictate on ⌘D (not ⌃D) on macOS even in a
     window.removeEventListener('theuth:dictate', dictated)
   }
 })
+
+test('touch device with physical modifier (iPad hardware keyboard) allows ⌘1..9, ⌘`, and ⌘⇧N while leaving ⌘0 to zoom', async () => {
+  const origMatchMedia = window.matchMedia
+  window.matchMedia = vi.fn((query: string) => ({
+    matches: query === '(pointer: coarse)',
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })) as unknown as typeof window.matchMedia
+  setPlatform(true, { ios: true })
+
+  const switched = vi.fn()
+  const switcher = vi.fn()
+  const created = vi.fn()
+  const onSwitch = (e: Event) => switched((e as CustomEvent<{ index: number }>).detail.index)
+  window.addEventListener('theuth:switch-workspace', onSwitch)
+  window.addEventListener('theuth:workspace-switcher', switcher)
+  window.addEventListener('theuth:new-workspace', created)
+  try {
+    const host = await mountHost()
+    const input = host.querySelector('input')!
+
+    const e1 = new KeyboardEvent('keydown', { code: 'Digit1', key: '1', metaKey: true, bubbles: true, cancelable: true })
+    input.dispatchEvent(e1)
+    expect(switched).toHaveBeenLastCalledWith(0)
+    expect(e1.defaultPrevented).toBe(true)
+
+    const e2 = new KeyboardEvent('keydown', { code: 'Digit2', key: '2', metaKey: true, bubbles: true, cancelable: true })
+    input.dispatchEvent(e2)
+    expect(switched).toHaveBeenLastCalledWith(1)
+    expect(e2.defaultPrevented).toBe(true)
+
+    switched.mockClear()
+    const e0 = new KeyboardEvent('keydown', { code: 'Digit0', key: '0', metaKey: true, bubbles: true, cancelable: true })
+    input.dispatchEvent(e0)
+    expect(switched).not.toHaveBeenCalled()
+
+    const eBack = new KeyboardEvent('keydown', { code: 'Backquote', key: '`', metaKey: true, bubbles: true, cancelable: true })
+    input.dispatchEvent(eBack)
+    expect(switcher).toHaveBeenCalledTimes(1)
+    expect(eBack.defaultPrevented).toBe(true)
+
+    const eNew = new KeyboardEvent('keydown', { code: 'KeyN', key: 'N', metaKey: true, shiftKey: true, bubbles: true, cancelable: true })
+    input.dispatchEvent(eNew)
+    expect(created).toHaveBeenCalledTimes(1)
+    expect(eNew.defaultPrevented).toBe(true)
+  } finally {
+    window.removeEventListener('theuth:switch-workspace', onSwitch)
+    window.removeEventListener('theuth:workspace-switcher', switcher)
+    window.removeEventListener('theuth:new-workspace', created)
+    window.matchMedia = origMatchMedia
+  }
+})

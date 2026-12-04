@@ -3,7 +3,7 @@ import { act, createElement as h } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { SidebarMenu, SidebarProvider, useSidebar } from '@/components/ui/sidebar'
-import { hydrateWorkspaces, STORAGE_KEY, usePanes, WORKSPACES_STORAGE_KEY } from '@/lib/panes'
+import { hydrateWorkspaces, STORAGE_KEY, usePanes, WORKSPACE_LAYOUTS_V2_KEY, WORKSPACES_STORAGE_KEY } from '@/lib/panes'
 import { PROJECT_COLOR_KEYS } from '@/lib/project-style'
 import { tiling, untile } from '@/lib/panes.testing'
 import { WorkspaceHost } from './WorkspaceSwitcher'
@@ -39,6 +39,7 @@ beforeEach(() => {
   untile()
   localStorage.removeItem(STORAGE_KEY)
   localStorage.removeItem(WORKSPACES_STORAGE_KEY)
+  localStorage.removeItem(WORKSPACE_LAYOUTS_V2_KEY)
   hydrateWorkspaces()
   navigate.mockClear()
   routerEnv.present = false
@@ -52,6 +53,7 @@ afterEach(async () => {
   document.body.innerHTML = ''
   localStorage.removeItem(STORAGE_KEY)
   localStorage.removeItem(WORKSPACES_STORAGE_KEY)
+  localStorage.removeItem(WORKSPACE_LAYOUTS_V2_KEY)
 })
 
 test('WorkspaceHost switches via theuth:switch-workspace, opens switcher via theuth:workspace-switcher, filters and switches on Enter', async () => {
@@ -72,7 +74,7 @@ test('WorkspaceHost switches via theuth:switch-workspace, opens switcher via the
   await act(async () => {
     window.dispatchEvent(new CustomEvent('theuth:workspace-switcher'))
   })
-  const input = document.querySelector<HTMLInputElement>('input[aria-label="Filter workspaces"]')!
+  const input = document.querySelector<HTMLInputElement>('input[aria-label="Filter spaces"]')!
   expect(input).not.toBeNull()
   expect(document.querySelectorAll('[data-workspace-item]').length).toBe(2)
 
@@ -90,7 +92,7 @@ test('WorkspaceHost switches via theuth:switch-workspace, opens switcher via the
   expect(navigate).toHaveBeenCalledWith({ to: '/c/$session', params: { session: 'a' } })
 })
 
-test('NewWorkspaceDialog defaults to "Workspace N", creates an EMPTY workspace, and activates it', async () => {
+test('NewWorkspaceDialog defaults to "Space N", creates an EMPTY space, and activates it', async () => {
   tiling(['a'])
   await mountHost()
 
@@ -99,7 +101,7 @@ test('NewWorkspaceDialog defaults to "Workspace N", creates an EMPTY workspace, 
   })
   const nameInput = document.querySelector<HTMLInputElement>('#new-workspace-name')!
   expect(nameInput).not.toBeNull()
-  expect(nameInput.value).toBe('Workspace 2')
+  expect(nameInput.value).toBe('Space 2')
 
   await act(async () => {
     const form = nameInput.closest('form')!
@@ -107,60 +109,79 @@ test('NewWorkspaceDialog defaults to "Workspace N", creates an EMPTY workspace, 
   })
 
   const state = usePanes.getState()
-  expect(state.workspaces.map((w) => w.name)).toEqual(['Main', 'Workspace 2'])
+  expect(state.workspaces.map((w) => w.name)).toEqual(['Main', 'Space 2'])
   expect(state.activeWorkspaceId).toBe(state.workspaces[1]!.id)
   expect(state.leaves).toEqual([])
   expect(navigate).toHaveBeenCalledWith({ to: '/workspace' })
 })
 
-test('switcher supports rename, delete (disabled on last workspace), and right-click context menu', async () => {
+test('switcher protects Main from delete/rename, supports rename, delete dialog, Archived group, and right-click context menu', async () => {
   await mountHost()
   await act(async () => {
     window.dispatchEvent(new CustomEvent('theuth:workspace-switcher'))
   })
 
-  // Only 1 workspace: delete button is disabled.
-  const delOnly = document.querySelector<HTMLButtonElement>('button[aria-label="Delete Main"]')!
-  expect(delOnly.disabled).toBe(true)
+  // Main delete button is always disabled.
+  const delMain = document.querySelector<HTMLButtonElement>('button[aria-label="Delete Main"]')!
+  expect(delMain.disabled).toBe(true)
 
-  // Add a second workspace; now delete is enabled.
+  // Add a second space and an archived space.
+  let docsId = ''
+  let archivedId = ''
   await act(async () => {
-    usePanes.getState().createWorkspace('Docs')
+    docsId = usePanes.getState().createWorkspace('Docs', { activate: false }).id
+    archivedId = usePanes.getState().createWorkspace('Old', { status: 'archived', activate: false }).id
   })
+  expect(document.querySelector<HTMLButtonElement>('button[aria-label="Delete Main"]')!.disabled).toBe(true)
   const delDocs = document.querySelector<HTMLButtonElement>('button[aria-label="Delete Docs"]')!
   expect(delDocs.disabled).toBe(false)
 
-  // Right-click Docs item opens context menu with Rename and Delete.
-  const docsRow = document.querySelector<HTMLElement>('[data-workspace-item]:last-child')!
+  // Archived section renders Old with a Restore button.
+  const archivedGroup = document.querySelector('[data-workspace-archived-group]')!
+  expect(archivedGroup).not.toBeNull()
+  expect(archivedGroup.textContent).toContain('Old')
+  const restoreOld = archivedGroup.querySelector<HTMLButtonElement>('button[aria-label="Restore Old"]')!
+  await act(async () => restoreOld.click())
+  expect(usePanes.getState().workspaces.find((w) => w.id === archivedId)?.status).toBe('active')
+
+  // Inline rename on Docs updates its name on Enter.
+  const renameBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Rename Docs"]')!
+  await act(async () => renameBtn.click())
+  const renameInput = document.querySelector<HTMLInputElement>('input[aria-label="Rename Docs"]')!
+  expect(renameInput).not.toBeNull()
   await act(async () => {
-    docsRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }))
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setter.call(renameInput, 'Notes')
+    renameInput.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    renameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  expect(usePanes.getState().workspaces.find((w) => w.id === docsId)?.name).toBe('Notes')
+
+  // Right-click Notes item opens context menu with Rename, Archive, and Delete.
+  const notesRow = document.querySelector<HTMLElement>(`[data-workspace-item="${docsId}"]`)!
+  await act(async () => {
+    notesRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }))
   })
   const menu = document.querySelector('[data-workspace-context-menu]')!
   expect(menu).not.toBeNull()
   expect(menu.textContent).toContain('Rename')
   expect(menu.textContent).toContain('Delete')
 
-  // Click Delete in context menu removes Docs and keeps Main.
+  // Click Delete in context menu opens confirmation dialog ("removes the space only; nothing in it is deleted").
   const deleteMenuBtn = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) =>
     b.textContent?.includes('Delete'),
   )!
   await act(async () => deleteMenuBtn.click())
-  expect(usePanes.getState().workspaces.map((w) => w.name)).toEqual(['Main'])
-
-  // Inline rename from the switcher row button updates the workspace name on Enter.
-  const renameBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Rename Main"]')!
-  await act(async () => renameBtn.click())
-  const renameInput = document.querySelector<HTMLInputElement>('input[aria-label="Rename Main"]')!
-  expect(renameInput).not.toBeNull()
-  await act(async () => {
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-    setter.call(renameInput, 'Primary')
-    renameInput.dispatchEvent(new Event('input', { bubbles: true }))
-  })
-  await act(async () => {
-    renameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-  })
-  expect(usePanes.getState().workspaces[0]!.name).toBe('Primary')
+  const deleteDialog = document.querySelector('[data-delete-space-dialog]')!
+  expect(deleteDialog).not.toBeNull()
+  expect(deleteDialog.textContent).toContain('removes the space only; nothing in it is deleted')
+  const confirmDel = [...deleteDialog.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+    b.textContent?.includes('Delete space'),
+  )!
+  await act(async () => confirmDel.click())
+  expect(usePanes.getState().workspaces.some((w) => w.id === docsId)).toBe(false)
 })
 
 test('WorkspacesRailMenu lists all workspaces with ⌘N hints and switches on click', async () => {
@@ -345,7 +366,7 @@ test('expanded desktop Spaces row renders anchored popover (not centered dialog)
 
   expect(sidebarState!.isMobile).toBe(false)
   expect(sidebarState!.open).toBe(true)
-  expect(host.querySelector('button[aria-label="Switch workspace"]')).toBeNull()
+  expect(host.querySelector('button[aria-label="Switch space"]')).toBeNull()
 
   const spacesBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Spaces"]')!
   await act(async () => spacesBtn.click())
@@ -355,7 +376,7 @@ test('expanded desktop Spaces row renders anchored popover (not centered dialog)
   expect(popoverContent).not.toBeNull()
   expect(popoverContent!.querySelector('[data-spaces-popover]')).not.toBeNull()
   expect(popoverContent!.querySelector('[data-workspaces-rail-menu]')).not.toBeNull()
-  expect(document.body.querySelector('input[aria-label="Filter workspaces"]')).toBeNull()
+  expect(document.body.querySelector('input[aria-label="Filter spaces"]')).toBeNull()
   expect(document.body.querySelector('[data-slot="dialog-content"]')).toBeNull()
 
   // Escape closes the popover.
@@ -446,7 +467,7 @@ test('collapsed desktop Spaces rail popover uses the same popover component and 
   expect(popoverContent).not.toBeNull()
   expect(popoverContent!.querySelector('[data-spaces-popover]')).not.toBeNull()
   expect(document.body.querySelector('[data-slot="dialog-content"]')).toBeNull()
-  expect(document.body.querySelector('input[aria-label="Filter workspaces"]')).toBeNull()
+  expect(document.body.querySelector('input[aria-label="Filter spaces"]')).toBeNull()
 
   navigate.mockClear()
   await act(async () => {
@@ -492,12 +513,12 @@ test('phone (isMobile) Spaces row still uses the centered WorkspaceSwitcherDialo
     expect(sidebarState!.isMobile).toBe(true)
     await act(async () => sidebarState!.setOpenMobile(true))
 
-    // Tapping the Switch workspace chevron opens the centered WorkspaceSwitcherDialog, not a popover.
-    const switchBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Switch workspace"]')!
+    // Tapping the Switch space chevron opens the centered WorkspaceSwitcherDialog, not a popover.
+    const switchBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Switch space"]')!
     expect(switchBtn).not.toBeNull()
     await act(async () => switchBtn.click())
-    expect(document.body.querySelector('[data-slot="dialog-content"][aria-label="Switch workspace"]')).not.toBeNull()
-    expect(document.body.querySelector('input[aria-label="Filter workspaces"]')).not.toBeNull()
+    expect(document.body.querySelector('[data-slot="dialog-content"][aria-label="Switch space"]')).not.toBeNull()
+    expect(document.body.querySelector('input[aria-label="Filter spaces"]')).not.toBeNull()
     expect(document.body.querySelector('[data-slot="popover-content"]')).toBeNull()
     expect(document.body.querySelector('[data-spaces-popover]')).toBeNull()
     expect(sidebarState!.openMobile).toBe(false)

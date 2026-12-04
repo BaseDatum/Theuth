@@ -12,6 +12,7 @@ import { useStore } from 'zustand'
 import { useNoteTitle } from '@/components/notes/NotePage'
 import { useDocument } from '@/components/editor/useDocument'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { activeSpaceDefaultProject, resolveTargetProject } from '@/lib/cross-space'
 import { PLAIN_OPTIONS, useDrafts } from '@/lib/drafts'
 import { putAttachment } from '@/lib/files'
 import { usePointerCoarse } from '@/lib/mobile'
@@ -514,7 +515,10 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
           putAttachment: (blob, ext, s) => putAttachment(api, blob, ext, s),
           sendInput: (s, body, files, id) => api.send_input(s, body, files, null, id),
           steer: (s, body, id, files) => api.steer(s, body, id, files),
-          createSession: async (p) => (await api.create_session({ ...PLAIN_OPTIONS, model: p.model, effort: p.effort })).session,
+          createSession: async (p) => {
+            const targetProject = activeSpaceDefaultProject({ hostProject: resolveTargetProject('whiteboard', doc) })
+            return (await api.create_session({ ...PLAIN_OPTIONS, project: targetProject, model: p.model, effort: p.effort })).session
+          },
           dpr: globalThis.devicePixelRatio || 1,
         },
         {
@@ -568,7 +572,8 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
           return store.getState().set({ selection: [id], entered: id })
         }
         case 'note': {
-          const n = await api.doc_create('Whiteboard note', null, null)
+          const targetProject = activeSpaceDefaultProject({ hostProject: resolveTargetProject('whiteboard', doc) })
+          const n = await api.doc_create('Whiteboard note', null, targetProject)
           return select(place(d, spot, 'note', n.title || 'Note', { t: 'note', doc: n.id }))
         }
         case 'web':
@@ -717,7 +722,8 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
   // ── Export (P5, cheap parts): a note brief, and the current view as a PNG on the clipboard.
   const exportBrief = async () => {
     try {
-      const n = await api.doc_create(`${title || 'Whiteboard'} — brief`, briefMarkdown(board, title, doc), null)
+      const targetProject = activeSpaceDefaultProject({ hostProject: resolveTargetProject('whiteboard', doc) })
+      const n = await api.doc_create(`${title || 'Whiteboard'} — brief`, briefMarkdown(board, title, doc), targetProject)
       notify.success('Brief saved as a note', { action: { label: 'Open', onClick: () => void navigate({ to: '/notes/$id', params: { id: n.id } }) } })
     } catch (e) {
       notify.error(e instanceof Error ? e.message : String(e))

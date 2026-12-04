@@ -627,6 +627,14 @@ impl agent::projects::LabelSource for MeetingLabels {
                 }
             }
         }
+        if let Err(e) = me
+            .ask(crate::calendar::prebrief::PurgeProjectMemory {
+                project: name.to_owned(),
+            })
+            .await
+        {
+            tracing::warn!(project = name, "project_delete: cal_project_memory purge failed: {e}");
+        }
         Ok(n)
     }
 }

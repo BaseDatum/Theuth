@@ -1,7 +1,9 @@
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
 import { Check, ChevronsUpDown, CornerLeftUp, ExternalLink, Plus, X } from 'lucide-react'
 import { type JSX, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { useArchivedProjectNames } from '@/components/chat/ProjectPicker'
+import { projectsKey } from '@/components/projects/list'
 import { errorText } from '@/components/settings/shared'
 import { ProjectIcon } from '@/components/sidebar/ProjectStyle'
 import { Badge } from '@/components/ui/badge'
@@ -15,10 +17,14 @@ import { useSidebarActions, useSidebarIsMobile } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import type { AttachRef } from '@/lib/attach'
+import { activeSpaceDefaultProject, resolveDefaultProject } from '@/lib/cross-space'
+import { lastProject, MAIN_ID, rememberProject, setSpaceProjects, useActiveLens } from '@/lib/lens'
 import { notify as toast } from '@/lib/notify'
 import { isPopout, openPopout } from '@/lib/popout'
 import { useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
+import { useSupported } from '@/rpc/capabilities'
+import type { Project } from '@/rpc/bindings/method.agent.output'
 import type { Priority, Task, TaskState } from '@/rpc/bindings/method.roster.output'
 import { AttachmentsEditor } from './Attachments'
 import { AccentField, AccentSwatches, ChildrenList, ParentBreadcrumb, ParentField } from './HierarchyFields'
@@ -152,68 +158,117 @@ export function ProjectCombobox({
   onChange(v: string | null): void
   className?: string
 }) {
+  const activeLens = useActiveLens()
+  const inCustomSpace = activeLens.id !== MAIN_ID
   const projects = useBoardProjects()
+  const archived = useArchivedProjectNames()
+  const canCreate = useSupported({ methods: ['project_create'] })
+  const api = useApi()
+  const qc = useQueryClient()
   const [open, setOpen] = useState(false)
   const [typed, setTyped] = useState('')
+  const [addToSpace, setAddToSpace] = useState(true)
   const name = typed.trim()
-  const isNew = name !== '' && !projects.some((p) => p.toLowerCase() === name.toLowerCase())
+  const isArchived = name !== '' && [...archived].some((p) => p.toLowerCase() === name.toLowerCase())
+  const isNew = name !== '' && !isArchived && !projects.some((p) => p.toLowerCase() === name.toLowerCase())
   const pick = (v: string | null) => {
+    if (v) rememberProject(activeLens.id, v)
     onChange(v)
     setTyped('')
     setOpen(false)
   }
+  const createAndPick = (newName: string) => {
+    if (canCreate && typeof api.project_create === 'function') {
+      void api
+        .project_create(newName, null, null, null, null)
+        .then((p) => {
+          qc.setQueryData<Project[]>(projectsKey, (rows) => (rows ? [...rows.filter((r) => r.name !== p.name), p] : rows))
+          void qc.invalidateQueries({ queryKey: projectsKey })
+        })
+        .catch(() => undefined)
+    }
+    if (inCustomSpace && addToSpace) {
+      void setSpaceProjects(activeLens.id, { add: [newName] }).catch(() => undefined)
+    }
+    pick(newName)
+  }
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button
-          id={id}
-          type="button"
-          variant="outline"
-          size="sm"
-          role="combobox"
-          aria-expanded={open}
-          className={cn('w-full justify-between font-normal', className)}
-        >
-          <span className="flex min-w-0 items-center gap-1.5">
-            {value && <ProjectIcon project={value} className="size-3.5 shrink-0" />}
-            <span className="truncate">{value ?? 'No project'}</span>
-          </span>
-          <ChevronsUpDown className="size-3.5 shrink-0 opacity-50" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-72 p-0">
-        <Command>
-          <CommandInput placeholder="Find or name a project" value={typed} onValueChange={setTyped} />
-          <CommandList>
-            <CommandEmpty>Type a name to create a project.</CommandEmpty>
-            <CommandGroup>
-              <CommandItem value="none" onSelect={() => pick(null)}>
-                None
-                {value === null && <Check className="ml-auto size-4" />}
-              </CommandItem>
-              {projects.map((p) => (
-                <CommandItem key={p} value={p} onSelect={() => pick(p)}>
-                  <ProjectIcon project={p} className="size-3.5" />
-                  <span className="truncate">{p}</span>
-                  {value === p && <Check className="ml-auto size-4" />}
+    <div className="flex flex-col gap-1">
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <Button
+            id={id}
+            type="button"
+            variant="outline"
+            size="sm"
+            role="combobox"
+            aria-expanded={open}
+            className={cn('w-full justify-between font-normal', className)}
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              {value && <ProjectIcon project={value} className="size-3.5 shrink-0" />}
+              <span className="truncate">{value ?? 'No project'}</span>
+            </span>
+            <ChevronsUpDown className="size-3.5 shrink-0 opacity-50" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="start" className="w-72 p-0">
+          <Command>
+            <CommandInput placeholder="Find or name a project" value={typed} onValueChange={setTyped} />
+            <CommandList>
+              <CommandEmpty>
+                {isArchived ? 'That project is archived.' : 'Type a name to create a project.'}
+              </CommandEmpty>
+              <CommandGroup>
+                <CommandItem value="none" onSelect={() => pick(null)}>
+                  <span>None</span>
+                  {inCustomSpace && (
+                    <span className="ml-2 text-[10px] text-fg-tertiary">Files to Main</span>
+                  )}
+                  {value === null && <Check className="ml-auto size-4" />}
                 </CommandItem>
-              ))}
-            </CommandGroup>
-            {isNew && (
-              <>
-                <CommandSeparator />
-                <CommandGroup forceMount>
-                  <CommandItem value={`new:${name}`} forceMount onSelect={() => pick(name)}>
-                    <Plus className="size-3.5" />
-                    New project <span className="font-medium">{name}</span>
+                {projects.map((p) => (
+                  <CommandItem key={p} value={p} onSelect={() => pick(p)}>
+                    <ProjectIcon project={p} className="size-3.5" />
+                    <span className="truncate">{p}</span>
+                    {value === p && <Check className="ml-auto size-4" />}
                   </CommandItem>
-                </CommandGroup>
-              </>
-            )}
-          </CommandList>
-        </Command>
-      </PopoverContent>
-    </Popover>
+                ))}
+              </CommandGroup>
+              {isNew && (
+                <>
+                  <CommandSeparator />
+                  <CommandGroup forceMount>
+                    <CommandItem value={`new:${name}`} forceMount onSelect={() => createAndPick(name)}>
+                      <Plus className="size-3.5" />
+                      New project <span className="font-medium">{name}</span>
+                    </CommandItem>
+                    {inCustomSpace && (
+                      <label
+                        className="flex cursor-pointer items-center gap-2 px-2 py-1.5 text-xs text-fg-secondary"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={addToSpace}
+                          onChange={(e) => setAddToSpace(e.target.checked)}
+                        />
+                        <span>Add to {activeLens.name}</span>
+                      </label>
+                    )}
+                  </CommandGroup>
+                </>
+              )}
+            </CommandList>
+          </Command>
+        </PopoverContent>
+      </Popover>
+      {value === null && inCustomSpace && (
+        <span className="text-[11px] text-fg-tertiary" data-testid="files-to-main-hint">
+          Files to Main
+        </span>
+      )}
+    </div>
   )
 }
 
@@ -267,7 +322,7 @@ export function NewTaskHost(): JSX.Element {
       const project =
         detail.project !== undefined
           ? detail.project
-          : inferProjectFromLocation(locRef.current.pathname, locRef.current.search)
+          : (inferProjectFromLocation(locRef.current.pathname, locRef.current.search) ?? activeSpaceDefaultProject())
       setReq({ ...detail, project })
       setOpen(true)
     }
@@ -353,17 +408,25 @@ export function CreateTaskForm({
   onCreated,
 }: CreateTaskFormProps): JSX.Element {
   const api = useApi()
+  const activeLens = useActiveLens()
+  const archivedProjects = useArchivedProjectNames()
   const agents = useAgents()
   const mesh = useMesh()
   const allTasks = useTasks()
   const invalidate = useInvalidateTasks()
   const titleRef = useRef<HTMLInputElement>(null)
+  const resolvedDefaultProject =
+    propProject ??
+    resolveDefaultProject(activeLens, {
+      lastProject: lastProject(activeLens.id),
+      archivedProjects,
+    })
 
   const [title, setTitle] = useState('')
   const [brief, setBrief] = useState('')
   const [doneWhen, setDoneWhen] = useState('')
   const [showDoneWhen, setShowDoneWhen] = useState(false)
-  const [project, setProject] = useState<string | null>(propProject)
+  const [project, setProject] = useState<string | null>(resolvedDefaultProject)
   const [parentId, setParentId] = useState<string | null>(initialParent)
   const [children, setChildren] = useState<Task[]>([])
   const [accent, setAccent] = useState<AccentKey | null>(null)
@@ -383,11 +446,11 @@ export function CreateTaskForm({
 
   // Sync caller-provided defaults whenever project/parent/initial props change.
   useEffect(() => {
-    setProject(propProject)
+    setProject(resolvedDefaultProject)
     setParentId(initialParent)
     setBlockedBy(initialBlockedBy ?? [])
     setState(initialState ?? 'backlog')
-  }, [propProject, initialParent, initialBlockedBy, initialState])
+  }, [resolvedDefaultProject, initialParent, initialBlockedBy, initialState])
 
   const effectiveReviewer = reviewer ?? ownerText(defaultReviewer(parseOwner(owner), agents.data ?? []))
   const parentTask = parentId ? (allTasks.data ?? []).find((t) => t.id === parentId) : undefined
@@ -402,7 +465,7 @@ export function CreateTaskForm({
     setBlocks([])
     setChildren([])
     if (!preserveContext) {
-      setProject(propProject)
+      setProject(resolvedDefaultProject)
       setParentId(initialParent)
       setAccent(null)
       setState(initialState ?? 'backlog')

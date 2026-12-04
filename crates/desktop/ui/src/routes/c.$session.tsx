@@ -1,10 +1,16 @@
+import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useEffect } from 'react'
 import { messagingSearch, type MessagingSearch, useMessagingSheet, withoutMessaging } from '@/components/chat/messaging-sheet'
 import { PANE_ICONS, PANE_KINDS, renderPaneLeaf } from '@/components/chat/pane-leaf'
 import { Panes } from '@/components/chat/Panes'
 import { SearchSession } from '@/components/chat/SearchSession'
-import { useRoutedPane } from '@/lib/panes'
+import { openAcrossLenses, resolveSessionRootProject } from '@/lib/cross-space'
+import { inLens, type Lens, MAIN_ID, useActiveLens } from '@/lib/lens'
+import { isDraft, usePanes, useRoutedPane } from '@/lib/panes'
+import { queryKeys, useApi } from '@/lib/rpc'
+import { useQuerySupport } from '@/rpc/capabilities'
+import type { SessionSummary } from '@/rpc/bindings/method.agent.output'
 
 /** `seq`: a search hit's stored message seq (49 §7); anything but a safe non-negative integer is dropped.
  * `cell` (171 §14.3): `theuth://c/<session>?cell=<name|ordinal>` — the cell to scroll to and focus.
@@ -20,6 +26,50 @@ export const Route = createFileRoute('/c/$session')({
   component: SessionRoute,
 })
 
+export type SessionRouteResolution =
+  | { kind: 'mount' }
+  | { kind: 'wait' }
+  | { kind: 'cross-space'; project: string | null }
+
+/**
+ * 233 m12b: decide whether `/c/$session` may mount `RoutedSessionPanes` (mutating the active Space)
+ * or must wait / route via `openAcrossLenses`.
+ *
+ * When `sessions` are loaded but `session` is absent from cache, never fall through to `useRoutedPane`:
+ * wait for the single-session RPC (`load_session`) to resolve its project; if it fails or stays unknown,
+ * route cross-space with `project: null` (which opens as a Peek without mutating the active Space).
+ */
+export function classifySessionRoute(input: {
+  activeLens: Lens
+  session: string
+  leaves: readonly string[]
+  sessions: readonly Pick<SessionSummary, 'id' | 'parent' | 'project'>[] | undefined
+  rpcPending: boolean
+  rpcSettled: boolean
+  rpcProject: string | null | undefined
+}): SessionRouteResolution {
+  const { activeLens, session, leaves, sessions, rpcPending, rpcSettled, rpcProject } = input
+  if (activeLens.id === MAIN_ID || isDraft(session) || leaves.includes(session)) {
+    return { kind: 'mount' }
+  }
+  if (sessions === undefined) {
+    return { kind: 'wait' }
+  }
+  const cachedProject = resolveSessionRootProject(session, sessions)
+  if (cachedProject !== undefined) {
+    return inLens(activeLens, cachedProject)
+      ? { kind: 'mount' }
+      : { kind: 'cross-space', project: cachedProject }
+  }
+  if (rpcPending || !rpcSettled) {
+    return { kind: 'wait' }
+  }
+  const finalProject = rpcProject ?? null
+  return inLens(activeLens, finalProject)
+    ? { kind: 'mount' }
+    : { kind: 'cross-space', project: finalProject }
+}
+
 /** One chat. With a validated `seq` the route is the read-only Earlier messages inspection ending at that message (49 §7),
  * keyed so another target remounts it; otherwise the live chat, tiled with any other panes the user split off. The live
  * tree is not mounted under `seq`, so nothing loads or appends to the canonical tail behind the preview. */
@@ -27,8 +77,49 @@ function SessionRoute() {
   const { session } = Route.useParams()
   const { seq, cell, messaging, peer } = Route.useSearch()
   const navigate = useNavigate()
-  // The URL names the focused pane: a sidebar click lands in it, a pane press moves the URL to it.
-  useRoutedPane(session)
+  const api = useApi()
+  const canLoadSession = useQuerySupport(['load_session'])
+  const activeLens = useActiveLens()
+  const leaves = usePanes((s) => s.leaves)
+  const focused = usePanes((s) => s.focused)
+  const { data: sessions } = useQuery<SessionSummary[]>({ queryKey: queryKeys.sessions, enabled: false })
+  const cachedProject = sessions ? resolveSessionRootProject(session, sessions) : undefined
+  const missingFromCache =
+    activeLens.id !== MAIN_ID &&
+    !isDraft(session) &&
+    !leaves.includes(session) &&
+    sessions !== undefined &&
+    cachedProject === undefined
+  const lookup = useQuery({
+    queryKey: ['session-space-lookup', session],
+    queryFn: () => api.load_session(session, null, 1),
+    enabled: missingFromCache && canLoadSession,
+    retry: false,
+  })
+  const resolution = classifySessionRoute({
+    activeLens,
+    session,
+    leaves,
+    sessions,
+    rpcPending: missingFromCache && canLoadSession && lookup.fetchStatus === 'fetching',
+    rpcSettled: !canLoadSession || lookup.status === 'success' || lookup.status === 'error',
+    rpcProject: lookup.status === 'success' ? (lookup.data.project ?? null) : null,
+  })
+  const crossSpaceProject = resolution.kind === 'cross-space' ? resolution.project : undefined
+
+  useEffect(() => {
+    if (resolution.kind !== 'cross-space') return
+    openAcrossLenses(
+      {
+        kind: 'session',
+        id: session,
+        project: resolution.project,
+        open: () => void navigate({ to: '/c/$session', params: { session }, replace: true }),
+      },
+      { navigate: (href) => void navigate({ href }) },
+    )
+  }, [resolution.kind, crossSpaceProject, session, navigate])
+
   useEffect(() => (cell === undefined ? undefined : scrollToCell(cell)), [session, cell])
   // 188: open the chat's Messaging… sheet once, then drop the params so a reload does not reopen it.
   useEffect(() => {
@@ -37,6 +128,17 @@ function SessionRoute() {
     void navigate({ to: '/c/$session', params: { session }, search: withoutMessaging, replace: true })
   }, [session, messaging, peer, navigate])
   if (seq !== undefined) return <SearchSession key={`${session}:${seq}`} session={session} seq={seq} />
+  if (resolution.kind !== 'mount') {
+    // Keep the active Space's panes mounted untouched while waiting or while PeekHost / Space switch handles the cross-Space target.
+    return <Panes session={focused ?? leaves[0] ?? null} kinds={PANE_KINDS} icons={PANE_ICONS} render={renderPaneLeaf} />
+  }
+  return <RoutedSessionPanes session={session} />
+}
+
+/** Mounted only when `session` belongs to the active Space so `useRoutedPane` never mutates another Space's layout. */
+function RoutedSessionPanes({ session }: { session: string }) {
+  // The URL names the focused pane: a sidebar click lands in it, a pane press moves the URL to it.
+  useRoutedPane(session)
   // A draft leaf (a dropped New chat) has no session yet; it renders the `/` body until its first send.
   return <Panes session={session} kinds={PANE_KINDS} icons={PANE_ICONS} render={renderPaneLeaf} />
 }

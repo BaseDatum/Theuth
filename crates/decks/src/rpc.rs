@@ -214,6 +214,7 @@ pub trait DecksApi {
         title: Option<String>,
         description: Option<String>,
         example: Option<bool>,
+        project: Option<String>,
     ) -> RpcResult<DeckDetail>;
 
     /// Load a Deck's collaborative sections, runtime status, active/pending script revisions, and latest snapshot/frame.
@@ -499,6 +500,7 @@ impl DecksApiServer for Server {
         title: Option<String>,
         description: Option<String>,
         example: Option<bool>,
+        project: Option<String>,
     ) -> RpcResult<DeckDetail> {
         let (_, by) = owner_only(ext)?;
         let actor = decks_actor()?;
@@ -507,6 +509,7 @@ impl DecksApiServer for Server {
                 title,
                 description,
                 example: example.unwrap_or(false),
+                project,
                 by,
             })
             .send()

@@ -11,6 +11,7 @@ import { active } from '@/store/engine-scope'
 import { TileHost } from '@/components/tiles/host'
 import { useEngines } from '@/link/engines'
 import {
+  activeSpacesOf,
   activeWorkspaceLayout,
   attachWorkspace,
   CHAT,
@@ -55,7 +56,10 @@ import { useWebViews } from '@/lib/web-views'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { PhoneWebView } from '@/components/chat/PhoneWebView'
 import { SidebarToggle } from '@/components/chat/SidebarToggle'
+import { ProjectMultiSelect } from '@/components/workspaces/ProjectMultiSelect'
 import { talkPaneToKeep } from '@/components/tiles/open'
+import { lastProject, rememberProject, setSpaceProjects, useActiveLens } from '@/lib/lens'
+import { notify } from '@/lib/notify'
 import * as talk from '@/lib/talk'
 
 /** Minimal router navigate signature needed to re-enter the chat workspace when `ws === null`. */
@@ -485,16 +489,26 @@ function CornerTabs() {
  * page belongs to its chat: a route to another chat puts it into the pill, and while it shows the chat under it is
  * `inert`.
  */
-/** Shown inside the workspace container when the active workspace has zero panes; backdrop stays drop-transparent. */
+/** Shown inside the space container when the active space has zero panes; backdrop stays drop-transparent. */
 function EmptyWorkspace() {
   const navigate = useNavigate()
   const workspaces = usePanes((s) => s.workspaces)
-  const activeWorkspaceId = usePanes((s) => s.activeWorkspaceId)
-  const idx = workspaces.findIndex((w) => w.id === activeWorkspaceId)
-  const activeWs = idx >= 0 ? workspaces[idx] : workspaces[0]
-  const activeColor = workspaceColorClass(activeWs?.color)
+  const activeLens = useActiveLens()
+  const activeList = activeSpacesOf(workspaces)
+  const idx = activeList.findIndex((w) => w.id === activeLens.id)
+  const activeColor = workspaceColorClass(activeLens.color)
   const shortcutHint = idx >= 0 && idx < 9 ? `${isApple() ? '⌘' : 'Ctrl+'}${idx + 1}` : null
   const switcherHint = isApple() ? '⌘`' : 'Ctrl+`'
+
+  const isEmptyProjectSet = activeLens.projects !== null && activeLens.projects.length === 0
+  const targetProject =
+    activeLens.projects && activeLens.projects.length > 0
+      ? (() => {
+          const remembered = lastProject(activeLens.id)
+          return remembered && activeLens.projects.includes(remembered) ? remembered : activeLens.projects[0]!
+        })()
+      : null
+
   return (
     <div
       data-empty-workspace=""
@@ -503,7 +517,7 @@ function EmptyWorkspace() {
       <div className="pointer-events-auto absolute top-2 left-2">
         <SidebarToggle />
       </div>
-      <div className="pointer-events-auto flex max-w-sm flex-col items-center gap-3">
+      <div className="pointer-events-auto flex w-full max-w-sm flex-col items-center gap-3">
         <div className="flex size-10 items-center justify-center rounded-xl border border-border bg-surface-muted text-fg-secondary">
           <LayoutDashboard className="size-5" />
         </div>
@@ -511,34 +525,58 @@ function EmptyWorkspace() {
           {activeColor && (
             <span className={cn('size-2 shrink-0 rounded-full', activeColor)} aria-hidden />
           )}
-          <h2 className="text-sm font-medium text-fg-primary">{activeWs?.name ?? 'Workspace'}</h2>
+          <h2 className="text-sm font-medium text-fg-primary">{activeLens.name}</h2>
           {shortcutHint && (
             <kbd className="rounded border border-border bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] text-fg-tertiary">
               {shortcutHint}
             </kbd>
           )}
         </div>
-        <p className="text-xs text-fg-secondary">
-          This workspace is empty. Drag any chat or view from the sidebar here, or start a new chat.
-        </p>
+        {isEmptyProjectSet ? (
+          <>
+            <p className="text-xs text-fg-secondary">
+              Choose projects for {activeLens.name} to focus your lists and chats.
+            </p>
+            <div className="w-full text-left">
+              <ProjectMultiSelect
+                selected={activeLens.projects ?? []}
+                spaceId={activeLens.id}
+                compact
+                onToggle={(projectName, nextChecked) => {
+                  void setSpaceProjects(
+                    activeLens.id,
+                    nextChecked ? { add: [projectName] } : { remove: [projectName] },
+                  ).catch((err) => notify.error(err instanceof Error ? err.message : String(err)))
+                }}
+              />
+            </div>
+          </>
+        ) : (
+          <p className="text-xs text-fg-secondary">
+            This space is empty. Drag any chat or view from the sidebar here, or start a new chat.
+          </p>
+        )}
         <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
-          <button
-            type="button"
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-fg-primary shadow-xs hover:bg-accent"
-            onClick={() => {
-              const { ws, place } = usePanes.getState()
-              if (ws) place('', newDraft(), 'right')
-              else void navigate({ to: '/new' })
-            }}
-          >
-            <Plus className="size-3.5" /> New chat
-          </button>
+          {!isEmptyProjectSet && (
+            <button
+              type="button"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-fg-primary shadow-xs hover:bg-accent"
+              onClick={() => {
+                if (targetProject) rememberProject(activeLens.id, targetProject)
+                const { ws, place } = usePanes.getState()
+                if (ws) place('', newDraft(targetProject), 'right')
+                else void navigate({ to: '/new' })
+              }}
+            >
+              <Plus className="size-3.5" /> {targetProject ? `New chat in ${targetProject}` : 'New chat'}
+            </button>
+          )}
           <button
             type="button"
             className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-transparent px-3 text-xs text-fg-secondary hover:bg-accent hover:text-fg-primary"
             onClick={() => window.dispatchEvent(new CustomEvent('theuth:workspace-switcher'))}
           >
-            Switch workspace
+            Switch space
             <kbd className="font-mono text-[11px] text-fg-tertiary">{switcherHint}</kbd>
           </button>
         </div>

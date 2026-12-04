@@ -2,6 +2,8 @@
 // subscribes to `artifact.layout-command-requested@1` and `artifact.layout-command-resolved@1`, executes the requested
 // `LayoutOp` against `lib/panes.ts`, and replies via `answer_layout_command`.
 
+import { isSessionInActiveSpace, openAcrossLenses, resolveSessionRootProject, spaceLabelForProject } from '@/lib/cross-space'
+import { notify } from '@/lib/notify'
 import { applyLayoutOp, type LayoutCommandAnswer, type LayoutOp } from '@/lib/panes'
 import { useConnection } from '@/store/connection'
 import { on } from '@/store/sessions'
@@ -52,10 +54,23 @@ export function installLayoutAgent(
         getActiveRoute?.() ??
         (typeof window !== 'undefined' ? `${window.location.pathname}${window.location.search}` : '/')
       let reply: LayoutCommandAnswer
-      try {
-        reply = applyLayoutOp(e.op, e.session, navigate, activeRoute)
-      } catch (err) {
-        reply = { kind: 'failed', reason: err instanceof Error ? err.message : String(err) }
+      if (e.op.op !== 'list' && e.session && !isSessionInActiveSpace(e.session)) {
+        const project = resolveSessionRootProject(e.session) ?? null
+        const { label } = spaceLabelForProject(project)
+        notify.info(`Agent layout request in ${label}`, {
+          id: `layout-agent:${e.session}`,
+          action: {
+            label: `Open in ${label}`,
+            onClick: () => openAcrossLenses({ kind: 'session', id: e.session, project }, { navigate }),
+          },
+        })
+        reply = { kind: 'failed', reason: 'not_in_active_space' }
+      } else {
+        try {
+          reply = applyLayoutOp(e.op, e.session, navigate, activeRoute)
+        } catch (err) {
+          reply = { kind: 'failed', reason: err instanceof Error ? err.message : String(err) }
+        }
       }
       answer(e.id, e.session, reply)
     }),

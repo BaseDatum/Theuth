@@ -14,16 +14,58 @@
 //! primitives every category uses; only the session records, the title
 //! boost and the one-hit-per-session collapse live here.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 
-use ::search::{FuzzyMatcher, MatchRange, SearchPage, SearchText, snippet};
+use ::search::{FuzzyMatcher, MatchRange, SearchPage, SearchScope, SearchText, snippet};
+use kameo::message::{Context, Message};
 use serde::{Deserialize, Serialize};
 
 use crate::SessionId;
 use crate::loop_::text_of;
 use crate::store::Store;
+
+/// Process-wide invalidation counter bumped by every [`Cache::invalidate`], so
+/// scoped caches keyed by `data_dir` stay synchronized with `Agents::search`.
+static GLOBAL_INVALIDATIONS: AtomicU64 = AtomicU64::new(0);
+
+static SCOPED_CACHES: LazyLock<parking_lot::Mutex<HashMap<PathBuf, Arc<Cache>>>> =
+    LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
+
+/// `ask` → `Result<::search::SearchPage<SearchHit>, String>`: scoped session
+/// search (design doc 233 §8), filtering by root session project before truncation.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SearchSessionPageScoped {
+    /// Fuzzy pattern.
+    pub query: String,
+    /// Hits per page; `None` → the shared `DEFAULT_LIMIT` (10), clamped to `1..=50`.
+    pub limit: Option<u32>,
+    /// Project/unfiled/archived filter applied before `limit`.
+    #[serde(default)]
+    pub scope: SearchScope,
+}
+
+impl Message<SearchSessionPageScoped> for crate::Agents {
+    type Reply =
+        kameo::reply::DelegatedReply<Result<::search::SearchPage<SearchHit>, String>>;
+
+    async fn handle(
+        &mut self,
+        m: SearchSessionPageScoped,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let cache = Cache::for_data_dir(&self.rt.data_dir);
+        let store = self.store.clone();
+        tokio::spawn(async move {
+            tx.send(cache.page_scoped(&store, m.query, m.limit, m.scope).await);
+        });
+        reply
+    }
+}
 
 /// The supervisor's cached [`Index`]. [`Cache::invalidate`] bumps a generation
 /// (lock-free, from the event handler). A query rebuilds when the cached
@@ -37,6 +79,7 @@ use crate::store::Store;
 /// queued.
 pub struct Cache {
     generation: AtomicU64,
+    follow_global: bool,
     index: Arc<tokio::sync::Mutex<Option<Built>>>,
     matching: Arc<tokio::sync::Semaphore>,
 }
@@ -48,6 +91,7 @@ impl Default for Cache {
     fn default() -> Self {
         Cache {
             generation: AtomicU64::new(0),
+            follow_global: false,
             index: Arc::default(),
             matching: Arc::new(tokio::sync::Semaphore::new(1)),
         }
@@ -55,9 +99,35 @@ impl Default for Cache {
 }
 
 impl Cache {
+    /// Shared scoped cache for one engine `data_dir`, invalidated whenever any
+    /// `Agents::search` cache invalidates.
+    pub(crate) fn for_data_dir(dir: &Path) -> Arc<Self> {
+        let mut guard = SCOPED_CACHES.lock();
+        guard
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| {
+                Arc::new(Cache {
+                    generation: AtomicU64::new(0),
+                    follow_global: true,
+                    index: Arc::default(),
+                    matching: Arc::new(tokio::sync::Semaphore::new(1)),
+                })
+            })
+            .clone()
+    }
+
+    fn effective_generation(&self) -> u64 {
+        if self.follow_global {
+            GLOBAL_INVALIDATIONS.load(Ordering::Acquire)
+        } else {
+            self.generation.load(Ordering::Acquire)
+        }
+    }
+
     /// The stored rows changed; the next search rebuilds.
     pub fn invalidate(&self) {
         self.generation.fetch_add(1, Ordering::Release);
+        GLOBAL_INVALIDATIONS.fetch_add(1, Ordering::Release);
     }
 
     /// [`crate::SearchSessionPage`]: the bounded page for `query`, promptly.
@@ -70,6 +140,18 @@ impl Cache {
         query: String,
         limit: Option<u32>,
     ) -> Result<SearchPage<SearchHit>, String> {
+        self.page_scoped(store, query, limit, SearchScope::default())
+            .await
+    }
+
+    /// [`SearchSessionPageScoped`]: bounded page with `scope` applied before truncation.
+    pub async fn page_scoped(
+        self: &Arc<Self>,
+        store: &Store,
+        query: String,
+        limit: Option<u32>,
+        scope: SearchScope,
+    ) -> Result<SearchPage<SearchHit>, String> {
         ::search::validate_query(&query)?;
         let limit = ::search::limit(limit);
         if query.trim().is_empty() {
@@ -81,7 +163,7 @@ impl Cache {
             Some(Ok(index)) => index,
         };
         // One past the limit: `has_more` is a fact, not a guess.
-        Ok(match self.matched(index, query, limit + 1).await {
+        Ok(match self.matched(index, query, limit + 1, scope).await {
             Ok(hits) => SearchPage::ready(hits, limit),
             Err(e) => SearchPage::error(e.to_string()),
         })
@@ -90,7 +172,7 @@ impl Cache {
     /// The published index for the current generation, or `None` while a
     /// build for it is running (started here if nobody had).
     fn current(self: &Arc<Self>, store: &Store) -> Option<Result<Arc<Index>, String>> {
-        let generation = self.generation.load(Ordering::Acquire);
+        let generation = self.effective_generation();
         let Ok(mut slot) = self.index.clone().try_lock_owned() else {
             return None; // A build holds the lock.
         };
@@ -115,7 +197,7 @@ impl Cache {
         slot: &mut Option<Built>,
         store: &Store,
     ) -> Result<Arc<Index>, String> {
-        let generation = self.generation.load(Ordering::Acquire);
+        let generation = self.effective_generation();
         if let Some((g, built)) = &*slot
             && *g == generation
         {
@@ -133,13 +215,14 @@ impl Cache {
         built
     }
 
-    /// [`Index::search`] on a blocking thread, holding the single matching
+    /// [`Index::search_scoped`] on a blocking thread, holding the single matching
     /// permit until it returns; refused when another query holds it.
     async fn matched(
         &self,
         index: Arc<Index>,
         query: String,
         limit: u32,
+        scope: SearchScope,
     ) -> anyhow::Result<Vec<SearchHit>> {
         let permit = self
             .matching
@@ -147,7 +230,7 @@ impl Cache {
             .try_acquire_owned()
             .map_err(|_| anyhow::anyhow!("another session search is running; retry shortly"))?;
         Ok(tokio::task::spawn_blocking(move || {
-            let hits = index.search(&query, limit);
+            let hits = index.search_scoped(&query, limit, &scope);
             drop(permit);
             hits
         })
@@ -227,6 +310,9 @@ pub struct SearchHit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub root: Option<SessionId>,
+    /// The session's root project label (design doc 233 §8).
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 struct Title {
@@ -237,6 +323,7 @@ struct Title {
     archived: bool,
     parent: Option<SessionId>,
     root: Option<SessionId>,
+    project: Option<String>,
     /// First user line of the transcript, the display title of a title-less session.
     first_line: Option<String>,
 }
@@ -301,22 +388,34 @@ impl Index {
                 first_lines.insert(d.session, line);
             }
         }
-        let titles = store
-            .search_titles()
-            .await?
+        let sessions = store.list_sessions().await?;
+        let parents: HashMap<SessionId, Option<SessionId>> =
+            sessions.iter().map(|s| (s.id, s.parent)).collect();
+        let root_of = |id: SessionId| -> Option<SessionId> {
+            let mut cur = id;
+            let mut depth = 0usize;
+            while let Some(Some(p)) = parents.get(&cur) {
+                if *p == cur || depth > 64 {
+                    break;
+                }
+                cur = *p;
+                depth += 1;
+            }
+            (cur != id).then_some(cur)
+        };
+        let titles = sessions
             .into_iter()
-            .map(
-                |(id, title, created_at, updated_at, archived, parent, root)| Title {
-                    first_line: first_lines.remove(&id),
-                    id,
-                    title: SearchText::new(title),
-                    created_at,
-                    updated_at,
-                    archived,
-                    parent,
-                    root,
-                },
-            )
+            .map(|s| Title {
+                first_line: first_lines.remove(&s.id),
+                root: root_of(s.id),
+                parent: s.parent,
+                id: s.id,
+                title: SearchText::new(s.title),
+                created_at: s.created_at.to_rfc3339(),
+                updated_at: s.updated_at.to_rfc3339(),
+                archived: s.archived,
+                project: s.project,
+            })
             .collect();
         Ok(Index { titles, docs })
     }
@@ -335,9 +434,35 @@ impl Index {
     /// updated, then session id; at most `limit` hits. Every session is
     /// considered before the cut, so `limit + 1` is an honest lookahead.
     /// Empty query → no hits.
-    pub fn search<'a>(&'a self, query: &str, limit: u32) -> Vec<SearchHit> {
+    pub fn search(&self, query: &str, limit: u32) -> Vec<SearchHit> {
+        self.search_scoped(query, limit, &SearchScope::default())
+    }
+
+    /// Scoped session search (design 233 §8): filters sessions by `scope`
+    /// (against their root session project) **before** scoring and `limit` truncation.
+    pub fn search_scoped<'a>(
+        &'a self,
+        query: &str,
+        limit: u32,
+        scope: &SearchScope,
+    ) -> Vec<SearchHit> {
         let mut matcher = FuzzyMatcher::new(query);
         if matcher.is_empty() || self.titles.is_empty() {
+            return Vec::new();
+        }
+
+        let allowed: HashSet<SessionId> = self
+            .titles
+            .iter()
+            .filter(|t| {
+                scope.matches_project(
+                    t.project.as_deref(),
+                    tools::project_gate::is_project_archived,
+                )
+            })
+            .map(|t| t.id)
+            .collect();
+        if allowed.is_empty() {
             return Vec::new();
         }
 
@@ -358,6 +483,9 @@ impl Index {
             }
         };
         for t in &self.titles {
+            if !allowed.contains(&t.id) {
+                continue;
+            }
             if let Some(score) = matcher.score(&t.title) {
                 consider(Candidate {
                     session: t.id,
@@ -371,6 +499,9 @@ impl Index {
             }
         }
         for d in &self.docs {
+            if !allowed.contains(&d.session) {
+                continue;
+            }
             if let Some(score) = matcher.score(&d.text) {
                 consider(Candidate {
                     session: d.session,
@@ -422,6 +553,7 @@ impl Index {
                     archived: t.is_some_and(|t| t.archived),
                     parent: t.and_then(|t| t.parent),
                     root: t.and_then(|t| t.root),
+                    project: t.and_then(|t| t.project.clone()),
                 }
             })
             .collect()
@@ -459,6 +591,7 @@ mod tests {
                     archived: false,
                     parent: None,
                     root: None,
+                    project: None,
                     first_line: docs
                         .iter()
                         .find(|(s, seq, _)| s == id && *seq >= 0)
@@ -742,5 +875,35 @@ mod tests {
             (Some(child), Some(id))
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn scope_filters_sessions_before_truncation_and_populates_project() {
+        // 15 higher-ranked hits in Project A + 1 older hit in Project B; limit 5.
+        let mut titles: Vec<(u128, &str)> = (1..=15).map(|i| (i, "deploy plan")).collect();
+        titles.push((16, "older deploy note"));
+        let mut idx = index(&titles, &[]);
+        for (i, t) in idx.titles.iter_mut().enumerate() {
+            t.project = Some(if i < 15 { "Project A" } else { "Project B" }.into());
+            t.updated_at = format!("2026-09-{:02}T00:00:00Z", if i < 15 { 20 } else { 1 });
+        }
+
+        let unscoped = idx.search("deploy", 5);
+        assert_eq!(unscoped.len(), 5);
+        assert!(
+            unscoped
+                .iter()
+                .all(|h| h.project.as_deref() == Some("Project A"))
+        );
+
+        let scope_b = SearchScope {
+            projects: Some(vec!["Project B".into()]),
+            include_unfiled: None,
+            include_archived: None,
+        };
+        let scoped = idx.search_scoped("deploy", 5, &scope_b);
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].session, sid(16));
+        assert_eq!(scoped[0].project.as_deref(), Some("Project B"));
     }
 }

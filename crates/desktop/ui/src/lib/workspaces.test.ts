@@ -5,17 +5,21 @@ import {
   applyLayoutOp,
   DEFAULT_WORKSPACE_ID,
   DEFAULT_WORKSPACE_NAME,
+  handleWorkspacesStorageEvent,
   hydrateWorkspaces,
   nextWorkspaceName,
   normalizeWorkspaceColor,
   onPaneClosed,
   placePayload,
   prepareStored,
+  pruneSessionFromAllWorkspaces,
+  readLayoutsV2,
   STORAGE_KEY,
   tileLeaf,
   usePanes,
   VERSION,
   WORKSPACE_COLORS,
+  WORKSPACE_LAYOUTS_V2_KEY,
   WORKSPACES_STORAGE_KEY,
   workspaceChatLeaves,
   workspaceColorClass,
@@ -30,19 +34,23 @@ const leaves = () => usePanes.getState().leaves
 
 beforeEach(() => {
   untile()
+  useEngines.setState({ active: 'local' })
   localStorage.removeItem(STORAGE_KEY)
   localStorage.removeItem(WORKSPACES_STORAGE_KEY)
+  localStorage.removeItem(WORKSPACE_LAYOUTS_V2_KEY)
   hydrateWorkspaces()
 })
 
 afterEach(() => {
   untile()
+  useEngines.setState({ active: 'local' })
   localStorage.removeItem(STORAGE_KEY)
   localStorage.removeItem(WORKSPACES_STORAGE_KEY)
+  localStorage.removeItem(WORKSPACE_LAYOUTS_V2_KEY)
 })
 
-test('migrates existing saved layout from theuth.panes into a first workspace named "Main"', () => {
-  // Seed a legacy layout via Trellis, then remove theuth.workspaces so we simulate upgrading from single-layout.
+test('migrates existing saved layout from theuth.panes into a first space named "Main" in v2 storage', () => {
+  // Seed a legacy layout via Trellis, then remove v2 & legacy workspaces so we simulate upgrading from single-layout.
   tiling(['a'])
   usePanes.getState().place('a', 'b', 'right')
   const noteId = openTile({ kind: 'note', host: 'b', key: 'n1', props: { doc: 'n1' } })!
@@ -51,6 +59,7 @@ test('migrates existing saved layout from theuth.panes into a first workspace na
   expect(legacyRaw).toBeTruthy()
 
   localStorage.removeItem(WORKSPACES_STORAGE_KEY)
+  localStorage.removeItem(WORKSPACE_LAYOUTS_V2_KEY)
   const loaded = hydrateWorkspaces()
 
   expect(loaded.activeId).toBe(DEFAULT_WORKSPACE_ID)
@@ -61,24 +70,26 @@ test('migrates existing saved layout from theuth.panes into a first workspace na
     expect.arrayContaining(['a', 'b', tileLeaf(noteId)]),
   )
 
-  // Persisted under WORKSPACES_STORAGE_KEY so subsequent boots keep it.
-  const persisted = JSON.parse(localStorage.getItem(WORKSPACES_STORAGE_KEY)!)
-  expect(persisted.version).toBe(VERSION)
-  expect(persisted.activeId).toBe(DEFAULT_WORKSPACE_ID)
-  expect(persisted.workspaces[0].name).toBe('Main')
+  // Persisted under WORKSPACE_LAYOUTS_V2_KEY scoped by engineId.
+  const persisted = readLayoutsV2()
+  expect(persisted.version).toBe(2)
+  expect(persisted.byEngine.local?.activeId).toBe(DEFAULT_WORKSPACE_ID)
+  expect(Object.keys(persisted.byEngine.local!.spaces[DEFAULT_WORKSPACE_ID]!.layout!.views)).toEqual(
+    expect.arrayContaining(['a', 'b', tileLeaf(noteId)]),
+  )
   expect(workspacePaneCount(loaded.workspaces[0]!)).toBe(3)
   expect(workspaceChatLeaves(loaded.workspaces[0]!)).toEqual(['a', 'b'])
 })
 
-test('createWorkspace creates an EMPTY workspace (no panes), activates it, and defaults to "Workspace N"', () => {
+test('createWorkspace creates an EMPTY space (no panes), activates it, and defaults to "Space N"', () => {
   tiling(['a'])
   usePanes.getState().place('a', 'b', 'right')
   expect(leaves()).toEqual(['a', 'b'])
 
-  expect(nextWorkspaceName(usePanes.getState().workspaces)).toBe('Workspace 2')
+  expect(nextWorkspaceName(usePanes.getState().workspaces)).toBe('Space 2')
   const created = usePanes.getState().createWorkspace('', { color: 'lapis' })
 
-  expect(created.name).toBe('Workspace 2')
+  expect(created.name).toBe('Space 2')
   expect(created.color).toBe('lapis')
   expect(created.layout).toBeNull()
   expect(usePanes.getState().activeWorkspaceId).toBe(created.id)
@@ -95,7 +106,7 @@ test('createWorkspace creates an EMPTY workspace (no panes), activates it, and d
   // Next default name increments cleanly and avoids duplicates.
   const third = usePanes.getState().createWorkspace('Review')
   expect(third.name).toBe('Review')
-  expect(nextWorkspaceName(usePanes.getState().workspaces)).toBe('Workspace 4')
+  expect(nextWorkspaceName(usePanes.getState().workspaces)).toBe('Space 4')
 })
 
 test('switching workspaces swaps the full layout and switching back restores it exactly', () => {
@@ -134,67 +145,60 @@ test('switching workspaces swaps the full layout and switching back restores it 
   expect(workspacePaneCount(reloaded.workspaces[1]!)).toBe(2)
 })
 
-test('renameWorkspace updates name and rejects blank names; setWorkspaceColor sets and clears dot', () => {
-  const { workspaces } = usePanes.getState()
-  const mainId = workspaces[0]!.id
-
-  expect(usePanes.getState().renameWorkspace(mainId, '   ')).toBe(false)
+test('renameWorkspace protects Main and rejects blank names; setWorkspaceColor sets and clears dot', () => {
+  const mainId = usePanes.getState().workspaces[0]!.id
+  expect(usePanes.getState().renameWorkspace(mainId, 'Daily')).toBe(false)
   expect(usePanes.getState().workspaces[0]!.name).toBe('Main')
 
-  expect(usePanes.getState().renameWorkspace(mainId, '  Daily  ')).toBe(true)
-  expect(usePanes.getState().workspaces[0]!.name).toBe('Daily')
+  const custom = usePanes.getState().createWorkspace('Drafts', { activate: false })
+  expect(usePanes.getState().renameWorkspace(custom.id, '   ')).toBe(false)
+  expect(usePanes.getState().workspaces.find((w) => w.id === custom.id)?.name).toBe('Drafts')
 
-  expect(usePanes.getState().setWorkspaceColor(mainId, 'malachite')).toBe(true)
-  expect(usePanes.getState().workspaces[0]!.color).toBe('malachite')
+  expect(usePanes.getState().renameWorkspace(custom.id, '  Daily  ')).toBe(true)
+  expect(usePanes.getState().workspaces.find((w) => w.id === custom.id)?.name).toBe('Daily')
 
-  expect(usePanes.getState().setWorkspaceColor(mainId, '#2563eb')).toBe(true)
-  expect(usePanes.getState().workspaces[0]!.color).toBe('lapis')
+  expect(usePanes.getState().setWorkspaceColor(custom.id, 'malachite')).toBe(true)
+  expect(usePanes.getState().workspaces.find((w) => w.id === custom.id)?.color).toBe('malachite')
 
-  expect(usePanes.getState().setWorkspaceColor(mainId, undefined)).toBe(true)
-  expect(usePanes.getState().workspaces[0]!.color).toBeUndefined()
+  expect(usePanes.getState().setWorkspaceColor(custom.id, '#2563eb')).toBe(true)
+  expect(usePanes.getState().workspaces.find((w) => w.id === custom.id)?.color).toBe('lapis')
 
-  const persisted = JSON.parse(localStorage.getItem(WORKSPACES_STORAGE_KEY)!)
-  expect(persisted.workspaces[0].name).toBe('Daily')
-  expect(persisted.workspaces[0].color).toBeUndefined()
+  expect(usePanes.getState().setWorkspaceColor(custom.id, undefined)).toBe(true)
+  expect(usePanes.getState().workspaces.find((w) => w.id === custom.id)?.color).toBeUndefined()
+
+  const persisted = readLayoutsV2()
+  expect(persisted.byEngine.local?.localMeta?.[custom.id]?.name).toBe('Daily')
+  expect(persisted.byEngine.local?.localMeta?.[custom.id]?.color).toBeUndefined()
 })
 
-test('deleteWorkspace refuses deleting the last workspace, deletes others, and renumbers ⌘N order', () => {
+test('Main is never deletable and never reordered off slot 0; ⌘N skips archived spaces', () => {
   tiling(['a'])
   const mainId = usePanes.getState().workspaces[0]!.id
 
-  // Deleting the only workspace is not allowed.
+  // Main cannot be deleted alone or with other spaces present.
   expect(usePanes.getState().deleteWorkspace(mainId)).toBe(false)
-  expect(usePanes.getState().workspaces).toHaveLength(1)
 
   const w2 = usePanes.getState().createWorkspace('Review')
   usePanes.getState().place('', 'r1', 'right')
+  const archived = usePanes.getState().createWorkspace('Old', { status: 'archived', activate: false })
   const w3 = usePanes.getState().createWorkspace('Meetings')
   usePanes.getState().place('', 'm1', 'right')
 
-  expect(usePanes.getState().workspaces.map((w) => w.name)).toEqual(['Main', 'Review', 'Meetings'])
-  expect(usePanes.getState().activeWorkspaceId).toBe(w3.id)
+  expect(usePanes.getState().deleteWorkspace(mainId)).toBe(false)
+  expect(usePanes.getState().reorderWorkspace(1, 0)).toBe(false)
+  expect(usePanes.getState().reorderWorkspace(0, 1)).toBe(false)
 
-  // Delete active workspace (Meetings): switches to adjacent Review (index 1).
+  // ⌘1 = Main, ⌘2 = Review, ⌘3 = Meetings (archived Old is skipped!), ⌘4 = null.
+  expect(usePanes.getState().switchWorkspaceByIndex(0)?.id).toBe(mainId)
+  expect(usePanes.getState().switchWorkspaceByIndex(1)?.id).toBe(w2.id)
+  expect(usePanes.getState().switchWorkspaceByIndex(2)?.id).toBe(w3.id)
+  expect(usePanes.getState().switchWorkspaceByIndex(3)).toBeNull()
+  expect(usePanes.getState().activeWorkspaceId).not.toBe(archived.id)
+
+  // Delete active Meetings: falls back cleanly to Review.
   expect(usePanes.getState().deleteWorkspace(w3.id)).toBe(true)
-  expect(usePanes.getState().workspaces.map((w) => w.name)).toEqual(['Main', 'Review'])
   expect(usePanes.getState().activeWorkspaceId).toBe(w2.id)
   expect(leaves()).toEqual(['r1'])
-
-  // ⌘N order reflects current array order; out-of-range index returns null.
-  expect(usePanes.getState().switchWorkspaceByIndex(2)).toBeNull()
-  expect(usePanes.getState().switchWorkspaceByIndex(0)?.id).toBe(mainId)
-  expect(leaves()).toEqual(['a'])
-
-  // Reorder moves Review to ⌘1 (index 0) and Main to ⌘2 (index 1).
-  expect(usePanes.getState().reorderWorkspace(1, 0)).toBe(true)
-  expect(usePanes.getState().workspaces.map((w) => w.name)).toEqual(['Review', 'Main'])
-  expect(usePanes.getState().switchWorkspaceByIndex(0)?.id).toBe(w2.id)
-  expect(leaves()).toEqual(['r1'])
-
-  // Delete inactive Main; cannot delete last remaining Review.
-  expect(usePanes.getState().deleteWorkspace(mainId)).toBe(true)
-  expect(usePanes.getState().workspaces.map((w) => w.id)).toEqual([w2.id])
-  expect(usePanes.getState().deleteWorkspace(w2.id)).toBe(false)
 })
 
 test('dropping a sidebar payload onto an empty active workspace places it directly in that workspace', () => {
@@ -268,14 +272,17 @@ test('closeAllTiles (byLayout = true) does not wipe persisted workspace tiles', 
   // Mounted path (`relayout = true` in sync()): persisted workspace retains the tile.
   closeAllTiles()
   expect(leaves()).toEqual(['a'])
-  const persistedMounted = JSON.parse(localStorage.getItem(WORKSPACES_STORAGE_KEY)!)
-  expect(Object.keys(persistedMounted.workspaces[0].layout.views)).toEqual(expect.arrayContaining(['a', jobsLeaf]))
+  const persistedMounted = readLayoutsV2()
+  expect(Object.keys(persistedMounted.byEngine.local!.spaces[DEFAULT_WORKSPACE_ID]!.layout!.views)).toEqual(
+    expect.arrayContaining(['a', jobsLeaf]),
+  )
   expect(Object.keys(usePanes.getState().workspaces[0]!.layout!.views)).toEqual(expect.arrayContaining(['a', jobsLeaf]))
 
   // Unmounted path (`ws === null`, e.g. phone layout crossing): forget(ids, byLayout=true) keeps persisted tiles.
   untile()
   localStorage.removeItem(STORAGE_KEY)
   localStorage.removeItem(WORKSPACES_STORAGE_KEY)
+  localStorage.removeItem(WORKSPACE_LAYOUTS_V2_KEY)
   hydrateWorkspaces()
   tiling(['a'])
   const jobsLeaf2 = tileLeaf(openTile({ kind: 'jobs', host: 'a', props: {} })!)
@@ -285,21 +292,43 @@ test('closeAllTiles (byLayout = true) does not wipe persisted workspace tiles', 
   usePanes.setState({ ws: null })
   closeAllTiles()
   expect(leaves()).toEqual(['a'])
-  const persistedUnmounted = JSON.parse(localStorage.getItem(WORKSPACES_STORAGE_KEY)!)
-  expect(Object.keys(persistedUnmounted.workspaces[0].layout.views)).toEqual(expect.arrayContaining(['a', jobsLeaf2]))
+  const persistedUnmounted = readLayoutsV2()
+  expect(Object.keys(persistedUnmounted.byEngine.local!.spaces[DEFAULT_WORKSPACE_ID]!.layout!.views)).toEqual(
+    expect.arrayContaining(['a', jobsLeaf2]),
+  )
 })
 
-test('full-screen routes are remembered per workspace, persisted, cleared on pane routes, and ignore transient/popout routes', () => {
+test('full-screen routes are remembered per space, harness-wide routes are never saved, and pane routes clear it', () => {
   tiling(['a'])
   const ws2 = usePanes.getState().createWorkspace('Review')
   expect(usePanes.getState().activeWorkspaceId).toBe(ws2.id)
 
-  // Normal full-screen route is recorded on active workspace.
+  // Space-local full-screen route is recorded on active space.
   usePanes.getState().setActiveWorkspaceRoute('/tasks')
   expect(usePanes.getState().workspaces.find((w) => w.id === ws2.id)?.route).toBe('/tasks')
 
-  // Transient / auth / popout routes are never recorded and do not overwrite the saved route.
-  for (const ignored of ['/link', '/link/abc', '/share', '/share/xyz', '/pty/s1/j1', '/tile/jobs/s1', '/web/w1', '/tasks?window=popout-page-tasks', '/']) {
+  // Transient, popout, and harness-wide routes are NEVER saved and do not overwrite the saved route.
+  for (const ignored of [
+    '/link',
+    '/link/abc',
+    '/share',
+    '/share/xyz',
+    '/pty/s1/j1',
+    '/tile/jobs/s1',
+    '/web/w1',
+    '/tasks?window=popout-page-tasks',
+    '/',
+    '/attention',
+    '/attention?filter=unread',
+    '/costs',
+    '/settings',
+    '/settings/general',
+    '/projects',
+    '/projects/alpha',
+    '/knowledge',
+    '/agents',
+    '/routines',
+  ]) {
     usePanes.getState().setActiveWorkspaceRoute(ignored)
     expect(usePanes.getState().workspaces.find((w) => w.id === ws2.id)?.route).toBe('/tasks')
   }
@@ -311,7 +340,7 @@ test('full-screen routes are remembered per workspace, persisted, cleared on pan
   navigateToWorkspace(nav, backReview)
   expect(nav).toHaveBeenCalledExactlyOnceWith({ href: '/tasks' })
 
-  // ignoreRoute bypasses the saved route and returns to workspace panes (/workspace when empty).
+  // ignoreRoute bypasses the saved route and returns to space panes (/workspace when empty).
   nav.mockClear()
   navigateToWorkspace(nav, backReview, { ignoreRoute: true })
   expect(nav).toHaveBeenCalledExactlyOnceWith({ to: '/workspace' })
@@ -324,8 +353,8 @@ test('full-screen routes are remembered per workspace, persisted, cleared on pan
   // Navigating to a pane route (/c/* or /workspace) clears the remembered route.
   usePanes.getState().setActiveWorkspaceRoute('/c/a')
   expect(usePanes.getState().workspaces.find((w) => w.id === ws2.id)?.route).toBeUndefined()
-  usePanes.getState().setActiveWorkspaceRoute('/attention?filter=unread')
-  expect(usePanes.getState().workspaces.find((w) => w.id === ws2.id)?.route).toBe('/attention?filter=unread')
+  usePanes.getState().setActiveWorkspaceRoute('/notes/doc-1')
+  expect(usePanes.getState().workspaces.find((w) => w.id === ws2.id)?.route).toBe('/notes/doc-1')
   usePanes.getState().setActiveWorkspaceRoute('/workspace')
   expect(usePanes.getState().workspaces.find((w) => w.id === ws2.id)?.route).toBeUndefined()
 })
@@ -368,9 +397,11 @@ test('migrates persisted legacy hex and unknown workspace colours to mineral key
     }),
   )
 
+  localStorage.removeItem(WORKSPACE_LAYOUTS_V2_KEY)
   const loaded = hydrateWorkspaces()
   const byId = Object.fromEntries(loaded.workspaces.map((w) => [w.id, w.color]))
   expect(byId).toEqual({
+    main: undefined,
     'w-carnelian': 'carnelian',
     'w-lapis': 'lapis',
     'w-malachite': 'malachite',
@@ -381,10 +412,79 @@ test('migrates persisted legacy hex and unknown workspace colours to mineral key
     'w-none': undefined,
   })
 
-  const persisted = JSON.parse(localStorage.getItem(WORKSPACES_STORAGE_KEY)!) as {
-    workspaces: { id: string; color?: string }[]
-  }
-  const persistedById = Object.fromEntries(persisted.workspaces.map((w) => [w.id, w.color]))
+  const persisted = readLayoutsV2()
+  const persistedById = Object.fromEntries(
+    Object.entries(persisted.byEngine.local?.localMeta ?? {}).map(([id, meta]) => [id, meta.color]),
+  )
   expect(persistedById).toEqual(byId)
-  expect('color' in persisted.workspaces.find((w) => w.id === 'w-none')!).toBe(false)
+  expect('color' in (persisted.byEngine.local?.localMeta?.['w-none'] ?? {})).toBe(false)
+})
+
+test('prepareStored on engine switch never wipes another engine saved layout', () => {
+  useEngines.setState({ active: 'engine-a' })
+  hydrateWorkspaces('engine-a')
+  tiling(['a1'])
+  usePanes.getState().place('a1', 'a2', 'right')
+  untile()
+
+  // Switch to engine-b and run prepareStored: engine-b starts empty, engine-a keeps [a1, a2].
+  useEngines.setState({ active: 'engine-b' })
+  prepareStored({ engine: 'engine-b', sessions: new Set(['b1']), types: new Set(TYPES) })
+  expect(usePanes.getState().workspaces[0]!.layout).toBeNull()
+
+  const v2 = readLayoutsV2()
+  expect(Object.keys(v2.byEngine['engine-a']!.spaces[DEFAULT_WORKSPACE_ID]!.layout!.views)).toEqual(
+    expect.arrayContaining(['a1', 'a2']),
+  )
+
+  // Switch back to engine-a: exact layout returns.
+  useEngines.setState({ active: 'engine-a' })
+  hydrateWorkspaces('engine-a')
+  expect(Object.keys(usePanes.getState().workspaces[0]!.layout!.views)).toEqual(
+    expect.arrayContaining(['a1', 'a2']),
+  )
+})
+
+test('pruneSessionFromAllWorkspaces prunes deleted session and its tiles from ALL stored layouts, not only active', () => {
+  tiling(['s-dead'])
+  const deadTile = tileLeaf(openTile({ kind: 'jobs', host: 's-dead', props: {} })!)
+  usePanes.getState().place('s-dead', 's-keep', 'right')
+  expect(leaves()).toEqual(expect.arrayContaining(['s-dead', deadTile, 's-keep']))
+
+  // Create second space and switch to it so Main is inactive in storage.
+  const work = usePanes.getState().createWorkspace('Work')
+  usePanes.getState().place('', 's-other', 'right')
+  expect(usePanes.getState().activeWorkspaceId).toBe(work.id)
+
+  // Prune s-dead while Work is active: Main's stored layout drops s-dead + deadTile and keeps s-keep.
+  pruneSessionFromAllWorkspaces('s-dead')
+  const mainRec = usePanes.getState().workspaces.find((w) => w.id === DEFAULT_WORKSPACE_ID)!
+  expect(Object.keys(mainRec.layout!.views)).toEqual(['s-keep'])
+  const persistedMain = readLayoutsV2().byEngine.local!.spaces[DEFAULT_WORKSPACE_ID]!.layout!
+  expect(Object.keys(persistedMain.views)).toEqual(['s-keep'])
+  // Active Work space is untouched.
+  expect(leaves()).toEqual(['s-other'])
+})
+
+test('storage event listener syncs another tab updates to theuth.workspaceLayouts.v2 without clobbering mounted active layout', () => {
+  tiling(['a'])
+  const review = usePanes.getState().createWorkspace('Review')
+  usePanes.getState().switchWorkspace(DEFAULT_WORKSPACE_ID)
+
+  // Simulate another tab updating Review's route and lastProject in localStorage.
+  const v2 = readLayoutsV2()
+  v2.byEngine.local!.spaces[review.id] = {
+    layout: null,
+    route: '/notes/n42',
+    lastProject: 'alpha',
+  }
+  const serialized = JSON.stringify(v2)
+  localStorage.setItem(WORKSPACE_LAYOUTS_V2_KEY, serialized)
+  handleWorkspacesStorageEvent({ key: WORKSPACE_LAYOUTS_V2_KEY, newValue: serialized })
+
+  const updatedReview = usePanes.getState().workspaces.find((w) => w.id === review.id)!
+  expect(updatedReview.route).toBe('/notes/n42')
+  expect(updatedReview.lastProject).toBe('alpha')
+  // Mounted Main layout is untouched.
+  expect(leaves()).toEqual(['a'])
 })

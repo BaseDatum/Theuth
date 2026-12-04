@@ -45,9 +45,9 @@ export const touch = (): boolean => window.matchMedia('(pointer: coarse)').match
 export const isMacDesktop = (): boolean => container() === 'macos'
 
 /**
- * One `keydown` listener for the whole window; mount once in the root shell. Touch devices keep only ⌘K/Ctrl+K
- * (49 §5.1): a hardware keyboard still reaches search, and the physical `code` + modifier match already excludes
- * software keyboards.
+ * One `keydown` listener for the whole window; mount once in the root shell. Touch devices allow physical modifier
+ * chords (`metaKey` / `ctrlKey` — e.g. iPad hardware keyboards for `⌘1–9`, `⌘\``, `⌘K`), since software keyboards
+ * never emit physical modifier chords (233 §9.1).
  */
 export function useHotkeys(): void {
   const chords = useShortcuts((s) => s.chords)
@@ -59,10 +59,11 @@ export function useHotkeys(): void {
       e.preventDefault()
       void invoke('desktop_zoom', { action }).catch(() => {})
     }
-    const ids = touch() ? WINDOW_IDS.filter((id) => id === 'search') : WINDOW_IDS
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return
-      if (!touch()) {
+      const isTouch = touch()
+      const physicalModifier = e.metaKey || e.ctrlKey
+      if (!isTouch || physicalModifier) {
         const wsIdx = workspaceIndexFromKey(e)
         if (wsIdx !== null) {
           e.preventDefault()
@@ -76,6 +77,7 @@ export function useHotkeys(): void {
         (target.isContentEditable ||
           target instanceof HTMLInputElement ||
           target instanceof HTMLTextAreaElement)
+      const ids = isTouch && !physicalModifier ? WINDOW_IDS.filter((id) => id === 'search') : WINDOW_IDS
       const hit = ids.find((id) => (DEFS[id].inEditable || !editable) && matches(chords[id], e))
       if (!hit) return
       e.preventDefault()

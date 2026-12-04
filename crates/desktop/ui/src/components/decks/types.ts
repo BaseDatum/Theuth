@@ -332,6 +332,7 @@ export type DeckSummary = {
   id: string
   title: string
   description: string
+  project?: string | null
   section_count: number
   session_id: string
   state: RuntimeState

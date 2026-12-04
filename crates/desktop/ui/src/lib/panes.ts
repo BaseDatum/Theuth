@@ -10,10 +10,12 @@ import { useEffect } from 'react'
 import { create } from 'zustand'
 import { emptyDocument, type LayoutDocument, type LayoutNode, type PanelNode, type Placement, sanitize, type SplitNode, type ViewInfo, type ViewRecord, type WorkspaceHandle } from '@danfessler/trellis'
 import { useEngines } from '@/link/engines'
+import { usePeek } from '@/lib/peek-store'
 import { openPopout, POPOUT } from '@/lib/popout'
 import { bgColorFor, PROJECT_COLOR_KEYS, type ProjectColorKey, resolveColorKey } from '@/lib/project-style'
 import { availableViews, normalizeViewPath, parseSessionViewPath, validateViewPath, type ViewCatalogEntry, viewTitle } from '@/lib/view-title'
 import { isWeb, type WebView, useWebViews, webId, webLeaf } from '@/lib/web-views'
+import type { Workspace, WorkspaceEnvEntry } from '@/lib/workspaces-api'
 
 /** Where a view lands beside `target`: one of its panel's edges (a split), `tab` (a tab of its panel, made active) or
  * `center` (it takes `target`'s place, `target` closes). */
@@ -100,8 +102,10 @@ export const STORAGE_KEY = 'theuth.panes'
 /** A pop-out window shows the one chat it was opened for: it neither reads nor writes the main window's layout. */
 export const PERSIST = !POPOUT
 export const VERSION = 1
-/** Named workspaces persisted per machine (`localStorage`): order is the ⌘1…⌘9 numbering; legacy `theuth.panes` migrates into "Main". */
+/** Legacy single-engine localStorage key (`theuth.workspaces`): kept read-only for one-time per-engine migration. */
 export const WORKSPACES_STORAGE_KEY = 'theuth.workspaces'
+/** Per-device, per-engine workspace layouts, routes, lastProject and activeId (233 §9.2). */
+export const WORKSPACE_LAYOUTS_V2_KEY = 'theuth.workspaceLayouts.v2'
 export const DEFAULT_WORKSPACE_ID = 'main'
 export const DEFAULT_WORKSPACE_NAME = 'Main'
 export const WORKSPACE_COLORS = PROJECT_COLOR_KEYS
@@ -182,18 +186,80 @@ export const workspaceColorClass = (color: string | null | undefined): string | 
 export type WorkspaceRecord = {
   id: string
   name: string
+  status?: 'active' | 'archived'
+  sort_key?: string
   color?: string
-  /** Saved Trellis layout document; `null` means an empty workspace (no panes). */
+  icon?: string
+  created_ms?: number | null
+  /** `null` for Main (everything); sorted project labels for custom spaces. */
+  projects?: string[] | null
+  /** Attached environment defaults from the server. */
+  environments?: WorkspaceEnvEntry[]
+  /** Saved Trellis layout document; `null` means an empty space (no panes). */
   layout: LayoutDocument | null
-  /** Last non-pane full-screen route visited in this workspace (e.g. `/tasks`, `/attention`, `/notes/abc`). */
+  /** Last non-pane full-screen route visited in this space (never a harness-wide route). */
+  route?: string
+  /** Most recently used project in this space on this device. */
+  lastProject?: string
+}
+
+/** Per-device, per-engine state for one space in `theuth.workspaceLayouts.v2`. */
+export type DeviceSpaceState = {
+  layout: LayoutDocument | null
+  route?: string
+  lastProject?: string
+}
+
+/** Local fallback metadata stored per engine when offline or before server sync. */
+type LocalSpaceMeta = {
+  name: string
+  color?: string
+  icon?: string
+  status?: 'active' | 'archived'
+  sort_key?: string
+  projects?: string[]
+}
+
+export type EngineLayoutBucket = {
+  activeId: string
+  spaces: Record<string, DeviceSpaceState>
+  migrated?: boolean
+  localOrder?: string[]
+  localMeta?: Record<string, LocalSpaceMeta>
+}
+
+export type PersistedLayoutsV2 = {
+  version: 2
+  byEngine: Record<string, EngineLayoutBucket>
+}
+
+export type LegacyWorkspaceRecord = {
+  id: string
+  name: string
+  color?: string
+  layout: LayoutDocument | null
   route?: string
 }
 
-const IGNORED_WORKSPACE_ROUTE_PREFIXES = ['/link', '/share', '/pty', '/tile', '/web'] as const
+/** Harness-wide and transient routes never saved as a space's remembered route (233 §9.2). */
+export const IGNORED_WORKSPACE_ROUTE_PREFIXES = [
+  '/link',
+  '/share',
+  '/pty',
+  '/tile',
+  '/web',
+  '/attention',
+  '/costs',
+  '/settings',
+  '/projects',
+  '/knowledge',
+  '/agents',
+  '/routines',
+] as const
 
-/** Classify a router href for workspace route memory: pane routes clear it, transient/popout routes are ignored,
- * and normal full-screen routes are saved on the active workspace. */
-function parseWorkspaceHref(
+/** Classify a router href for space route memory: pane routes clear it, transient/popout/harness-wide routes are
+ * ignored, and normal space-local full-screen routes are saved on the active space. */
+export function parseWorkspaceHref(
   href: string | null | undefined,
 ): { kind: 'pane' } | { kind: 'ignored' } | { kind: 'route'; href: string } {
   if (POPOUT || !href || typeof href !== 'string') return { kind: 'ignored' }
@@ -214,7 +280,7 @@ function parseWorkspaceHref(
   return { kind: 'route', href: trimmed }
 }
 
-type PersistedWorkspaces = {
+type PersistedLegacyWorkspaces = {
   version: number
   activeId: string
   workspaces: WorkspaceRecord[]
@@ -269,17 +335,280 @@ function parseLegacyLayout(): LayoutDocument | null {
   }
 }
 
+function sanitizeDeviceState(raw: unknown): DeviceSpaceState {
+  if (!raw || typeof raw !== 'object') return { layout: null }
+  const obj = raw as Record<string, unknown>
+  const layout = normalizeDoc(obj.layout)
+  const parsedRoute = parseWorkspaceHref(typeof obj.route === 'string' ? obj.route : undefined)
+  const route = parsedRoute.kind === 'route' ? parsedRoute.href : undefined
+  const lastProject = typeof obj.lastProject === 'string' && obj.lastProject.trim() ? obj.lastProject.trim() : undefined
+  return {
+    layout,
+    ...(route ? { route } : {}),
+    ...(lastProject ? { lastProject } : {}),
+  }
+}
+
+function sanitizeLocalMeta(raw: unknown): LocalSpaceMeta | null {
+  if (!raw || typeof raw !== 'object') return null
+  const obj = raw as Record<string, unknown>
+  const name = typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : ''
+  if (!name) return null
+  const color = normalizeWorkspaceColor(typeof obj.color === 'string' ? obj.color : undefined)
+  const icon = typeof obj.icon === 'string' && obj.icon.trim() ? obj.icon.trim() : undefined
+  const status = obj.status === 'archived' ? 'archived' : 'active'
+  const sort_key = typeof obj.sort_key === 'string' ? obj.sort_key : undefined
+  const projects = Array.isArray(obj.projects)
+    ? obj.projects.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+    : undefined
+  return {
+    name,
+    ...(color ? { color } : {}),
+    ...(icon ? { icon } : {}),
+    ...(status === 'archived' ? { status } : {}),
+    ...(sort_key ? { sort_key } : {}),
+    ...(projects ? { projects } : {}),
+  }
+}
+
+/** Read the full `theuth.workspaceLayouts.v2` store from `localStorage`. */
+export function readLayoutsV2(rawOverride?: string | null): PersistedLayoutsV2 {
+  const raw = rawOverride !== undefined ? rawOverride : safeGetItem(WORKSPACE_LAYOUTS_V2_KEY)
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as Partial<PersistedLayoutsV2>
+      if (parsed?.version === 2 && parsed.byEngine && typeof parsed.byEngine === 'object') {
+        const byEngine: Record<string, EngineLayoutBucket> = {}
+        for (const [engId, rawBucket] of Object.entries(parsed.byEngine)) {
+          if (!rawBucket || typeof rawBucket !== 'object') continue
+          const b = rawBucket as Partial<EngineLayoutBucket>
+          const spaces: Record<string, DeviceSpaceState> = {}
+          if (b.spaces && typeof b.spaces === 'object') {
+            for (const [wsId, entry] of Object.entries(b.spaces)) {
+              if (wsId.trim()) spaces[wsId] = sanitizeDeviceState(entry)
+            }
+          }
+          const localMeta: Record<string, LocalSpaceMeta> = {}
+          if (b.localMeta && typeof b.localMeta === 'object') {
+            for (const [wsId, meta] of Object.entries(b.localMeta)) {
+              const clean = sanitizeLocalMeta(meta)
+              if (wsId.trim() && clean) localMeta[wsId] = clean
+            }
+          }
+          const localOrder = Array.isArray(b.localOrder)
+            ? b.localOrder.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+            : undefined
+          byEngine[engId] = {
+            activeId: typeof b.activeId === 'string' && b.activeId.trim() ? b.activeId : DEFAULT_WORKSPACE_ID,
+            spaces,
+            ...(b.migrated ? { migrated: true } : {}),
+            ...(localOrder ? { localOrder } : {}),
+            ...(Object.keys(localMeta).length > 0 ? { localMeta } : {}),
+          }
+        }
+        return { version: 2, byEngine }
+      }
+    } catch {
+      // Corrupt v2 payload: start fresh.
+    }
+  }
+  return { version: 2, byEngine: {} }
+}
+
+function writeLayoutsV2(doc: PersistedLayoutsV2): void {
+  if (!PERSIST) return
+  safeSetItem(WORKSPACE_LAYOUTS_V2_KEY, JSON.stringify(doc))
+}
+
+/** Read-modify-write one engine bucket in `theuth.workspaceLayouts.v2` so concurrent tabs never clobber sibling engines or spaces. */
+function updateEngineBucket(engineId: string, mutate: (bucket: EngineLayoutBucket) => void): EngineLayoutBucket {
+  const doc = readLayoutsV2()
+  const existing = doc.byEngine[engineId]
+  const bucket: EngineLayoutBucket = existing
+    ? {
+        activeId: existing.activeId,
+        spaces: { ...existing.spaces },
+        ...(existing.migrated ? { migrated: true } : {}),
+        ...(existing.localOrder ? { localOrder: [...existing.localOrder] } : {}),
+        ...(existing.localMeta ? { localMeta: { ...existing.localMeta } } : {}),
+      }
+    : { activeId: DEFAULT_WORKSPACE_ID, spaces: {} }
+  mutate(bucket)
+  doc.byEngine[engineId] = bucket
+  writeLayoutsV2(doc)
+  return bucket
+}
+
+/** Read legacy `theuth.workspaces` records (or fallback `theuth.panes` as Main) without mutating them. */
+export function readLegacyWorkspaces(): { activeId: string; records: LegacyWorkspaceRecord[] } {
+  const raw = safeGetItem(WORKSPACES_STORAGE_KEY)
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as Partial<PersistedLegacyWorkspaces>
+      if (parsed?.version === VERSION && Array.isArray(parsed.workspaces) && parsed.workspaces.length > 0) {
+        const seen = new Set<string>()
+        const records: LegacyWorkspaceRecord[] = []
+        for (const item of parsed.workspaces) {
+          if (!item || typeof item !== 'object') continue
+          const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : safeRandomId()
+          if (seen.has(id)) continue
+          seen.add(id)
+          const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : DEFAULT_WORKSPACE_NAME
+          const color = normalizeWorkspaceColor(typeof item.color === 'string' ? item.color : undefined)
+          const parsedRoute = parseWorkspaceHref(typeof item.route === 'string' ? item.route : undefined)
+          const route = parsedRoute.kind === 'route' ? parsedRoute.href : undefined
+          const layout = normalizeDoc(item.layout)
+          records.push({ id, name, ...(color ? { color } : {}), ...(route ? { route } : {}), layout })
+        }
+        if (records.length > 0) {
+          const activeId =
+            typeof parsed.activeId === 'string' && records.some((r) => r.id === parsed.activeId)
+              ? parsed.activeId
+              : records[0]!.id
+          return { activeId, records }
+        }
+      }
+    } catch {
+      // Corrupt legacy payload.
+    }
+  }
+  const legacyDoc = parseLegacyLayout()
+  if (legacyDoc) {
+    return {
+      activeId: DEFAULT_WORKSPACE_ID,
+      records: [{ id: DEFAULT_WORKSPACE_ID, name: DEFAULT_WORKSPACE_NAME, layout: legacyDoc }],
+    }
+  }
+  return { activeId: DEFAULT_WORKSPACE_ID, records: [] }
+}
+
+/** Whether one-time server migration from legacy `theuth.workspaces` has already run for `engineId`. */
+export function isEngineMigrated(engineId = engine()): boolean {
+  return Boolean(readLayoutsV2().byEngine[engineId]?.migrated)
+}
+
+/** Commit the result of one-time legacy migration into `theuth.workspaceLayouts.v2[engineId]`. */
+export function commitEngineMigration(
+  engineId: string,
+  migratedSpaces: Record<string, DeviceSpaceState>,
+  activeId?: string,
+  supersededIds?: readonly string[],
+  remappedIds?: ReadonlyMap<string, string>,
+): void {
+  updateEngineBucket(engineId, (bucket) => {
+    const carriedByTarget = new Map<string, DeviceSpaceState>()
+    if (remappedIds) {
+      for (const [oldId, newId] of remappedIds) {
+        const prev = bucket.spaces[oldId]
+        if (prev && !carriedByTarget.has(newId)) carriedByTarget.set(newId, prev)
+      }
+    }
+    if (supersededIds?.length) {
+      for (const oldId of supersededIds) {
+        if (oldId === DEFAULT_WORKSPACE_ID || Object.hasOwn(migratedSpaces, oldId)) continue
+        delete bucket.spaces[oldId]
+        if (bucket.localMeta) delete bucket.localMeta[oldId]
+        if (bucket.localOrder) bucket.localOrder = bucket.localOrder.filter((id) => id !== oldId)
+      }
+    }
+    for (const [id, entry] of Object.entries(migratedSpaces)) {
+      const existing = bucket.spaces[id]
+      const carried = carriedByTarget.get(id)
+      const layout = existing?.layout ?? carried?.layout ?? entry.layout
+      const route = existing?.route ?? carried?.route ?? entry.route
+      const lastProject = existing?.lastProject ?? carried?.lastProject ?? entry.lastProject
+      bucket.spaces[id] = {
+        layout,
+        ...(route ? { route } : {}),
+        ...(lastProject ? { lastProject } : {}),
+      }
+    }
+    if (activeId) bucket.activeId = activeId
+    bucket.migrated = true
+  })
+  if (engineId === loadedEngineId && activeId) {
+    usePanes.setState({ activeWorkspaceId: activeId })
+  }
+}
+
+function makeMainRecord(state?: DeviceSpaceState, color?: string): WorkspaceRecord {
+  return {
+    id: DEFAULT_WORKSPACE_ID,
+    name: DEFAULT_WORKSPACE_NAME,
+    status: 'active',
+    projects: null,
+    environments: [],
+    ...(color ? { color } : {}),
+    layout: state?.layout ?? null,
+    ...(state?.route ? { route: state.route } : {}),
+    ...(state?.lastProject ? { lastProject: state.lastProject } : {}),
+  }
+}
+
 function defaultWorkspaceState(layout: LayoutDocument | null = null): { workspaces: WorkspaceRecord[]; activeId: string } {
   return {
-    workspaces: [{ id: DEFAULT_WORKSPACE_ID, name: DEFAULT_WORKSPACE_NAME, layout }],
+    workspaces: [makeMainRecord({ layout })],
     activeId: DEFAULT_WORKSPACE_ID,
   }
 }
 
-function persistWorkspaces(workspaces: readonly WorkspaceRecord[], activeId: string): void {
+/** Compare server spaces by `(sort_key, created_ms, id)` matching Rust `workspaces_list` order. */
+export function compareServerWorkspaces(
+  a: Pick<Workspace, 'id' | 'status' | 'sort_key' | 'created_ms'>,
+  b: Pick<Workspace, 'id' | 'status' | 'sort_key' | 'created_ms'>,
+): number {
+  const aArch = a.status === 'archived' ? 1 : 0
+  const bArch = b.status === 'archived' ? 1 : 0
+  if (aArch !== bArch) return aArch - bArch
+  if (a.sort_key !== b.sort_key) return a.sort_key < b.sort_key ? -1 : 1
+  const aMs = a.created_ms ?? 0
+  const bMs = b.created_ms ?? 0
+  if (aMs !== bMs) return aMs - bMs
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+}
+
+/** Active spaces in shortcut order: Main (`⌘1`) followed by active custom spaces (`⌘2–9`), skipping archived. */
+export function activeSpacesOf(workspaces: readonly WorkspaceRecord[]): WorkspaceRecord[] {
+  const main = workspaces.find((w) => w.id === DEFAULT_WORKSPACE_ID)
+  const rest = workspaces.filter((w) => w.id !== DEFAULT_WORKSPACE_ID && w.status !== 'archived')
+  return main ? [main, ...rest] : rest
+}
+
+/** Track which engines have received authoritative server workspace metadata. */
+const serverSyncedEngines = new Set<string>()
+/** Which engine's bucket is currently loaded into `usePanes`. */
+let loadedEngineId: string = engine()
+
+function persistWorkspaces(workspaces: readonly WorkspaceRecord[], activeId: string, engineId = loadedEngineId): void {
   if (!PERSIST) return
-  const payload: PersistedWorkspaces = { version: VERSION, activeId, workspaces: [...workspaces] }
-  safeSetItem(WORKSPACES_STORAGE_KEY, JSON.stringify(payload))
+  const synced = serverSyncedEngines.has(engineId)
+  updateEngineBucket(engineId, (bucket) => {
+    bucket.activeId = activeId
+    for (const w of workspaces) {
+      const prev = bucket.spaces[w.id]
+      const nextEntry: DeviceSpaceState = {
+        layout: w.layout,
+        ...(w.route ? { route: w.route } : {}),
+        ...(w.lastProject !== undefined ? (w.lastProject ? { lastProject: w.lastProject } : {}) : prev?.lastProject ? { lastProject: prev.lastProject } : {}),
+      }
+      bucket.spaces[w.id] = nextEntry
+    }
+    if (!synced) {
+      bucket.localOrder = workspaces.map((w) => w.id)
+      const meta: Record<string, LocalSpaceMeta> = {}
+      for (const w of workspaces) {
+        meta[w.id] = {
+          name: w.name,
+          ...(w.color ? { color: w.color } : {}),
+          ...(w.icon ? { icon: w.icon } : {}),
+          ...(w.status === 'archived' ? { status: 'archived' } : {}),
+          ...(w.sort_key ? { sort_key: w.sort_key } : {}),
+          ...(Array.isArray(w.projects) ? { projects: w.projects } : {}),
+        }
+      }
+      bucket.localMeta = meta
+    }
+  })
 }
 
 function syncLegacyStorage(layout: LayoutDocument | null): void {
@@ -291,59 +620,93 @@ function syncLegacyStorage(layout: LayoutDocument | null): void {
   }
 }
 
-function loadWorkspaces(): { workspaces: WorkspaceRecord[]; activeId: string } {
+function loadWorkspaces(engineId = engine()): { workspaces: WorkspaceRecord[]; activeId: string } {
+  loadedEngineId = engineId
   if (!PERSIST) return defaultWorkspaceState(null)
-  const raw = safeGetItem(WORKSPACES_STORAGE_KEY)
-  if (raw) {
-    try {
-      const parsed = JSON.parse(raw) as Partial<PersistedWorkspaces>
-      if (parsed?.version === VERSION && Array.isArray(parsed.workspaces) && parsed.workspaces.length > 0) {
-        const seen = new Set<string>()
-        const workspaces: WorkspaceRecord[] = []
-        let colorMigrated = false
-        for (const item of parsed.workspaces) {
-          if (!item || typeof item !== 'object') continue
-          const id = typeof item.id === 'string' && item.id.trim() ? item.id : safeRandomId()
-          if (seen.has(id)) continue
-          seen.add(id)
-          const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : DEFAULT_WORKSPACE_NAME
-          const color = normalizeWorkspaceColor(typeof item.color === 'string' ? item.color : undefined)
-          if (item.color !== color) colorMigrated = true
-          const parsedRoute = parseWorkspaceHref(typeof item.route === 'string' ? item.route : undefined)
-          const route = parsedRoute.kind === 'route' ? parsedRoute.href : undefined
-          const layout = normalizeDoc(item.layout)
-          workspaces.push({ id, name, ...(color ? { color } : {}), ...(route ? { route } : {}), layout })
-        }
-        if (workspaces.length > 0) {
-          const activeId =
-            typeof parsed.activeId === 'string' && workspaces.some((w) => w.id === parsed.activeId)
-              ? parsed.activeId
-              : workspaces[0]!.id
-          if (colorMigrated) persistWorkspaces(workspaces, activeId)
-          const active = workspaces.find((w) => w.id === activeId)
-          syncLegacyStorage(active?.layout ?? null)
-          return { workspaces, activeId }
-        }
-      }
-    } catch {
-      // Corrupt workspace store: fall through to migrate from legacy storage or start fresh.
+  const v2 = readLayoutsV2()
+  const bucket = v2.byEngine[engineId]
+  if (bucket) {
+    const orderIds = bucket.localOrder && bucket.localOrder.length > 0
+      ? bucket.localOrder
+      : [DEFAULT_WORKSPACE_ID, ...Object.keys(bucket.spaces).filter((id) => id !== DEFAULT_WORKSPACE_ID)]
+    const seen = new Set<string>()
+    const workspaces: WorkspaceRecord[] = []
+    // Main is always first.
+    const mainMeta = bucket.localMeta?.[DEFAULT_WORKSPACE_ID]
+    const mainState = bucket.spaces[DEFAULT_WORKSPACE_ID]
+    workspaces.push(makeMainRecord(mainState, normalizeWorkspaceColor(mainMeta?.color)))
+    seen.add(DEFAULT_WORKSPACE_ID)
+
+    for (const id of orderIds) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      const meta = bucket.localMeta?.[id]
+      const state = bucket.spaces[id]
+      if (!meta && !state) continue
+      workspaces.push({
+        id,
+        name: meta?.name ?? id,
+        status: meta?.status ?? 'active',
+        ...(meta?.sort_key ? { sort_key: meta.sort_key } : {}),
+        ...(meta?.color ? { color: normalizeWorkspaceColor(meta.color) } : {}),
+        ...(meta?.icon ? { icon: meta.icon } : {}),
+        projects: meta?.projects ?? [],
+        environments: [],
+        layout: state?.layout ?? null,
+        ...(state?.route ? { route: state.route } : {}),
+        ...(state?.lastProject ? { lastProject: state.lastProject } : {}),
+      })
     }
+    const activeId = workspaces.some((w) => w.id === bucket.activeId) ? bucket.activeId : DEFAULT_WORKSPACE_ID
+    const activeRec = workspaces.find((w) => w.id === activeId)
+    syncLegacyStorage(activeRec?.layout ?? null)
+    return { workspaces, activeId }
   }
-  const migrated = defaultWorkspaceState(parseLegacyLayout())
-  persistWorkspaces(migrated.workspaces, migrated.activeId)
-  syncLegacyStorage(migrated.workspaces[0]?.layout ?? null)
-  return migrated
+
+  // First local boot for this engine: seed local state from legacy `theuth.workspaces` or `theuth.panes`
+  // (keeping `migrated` unset until server sync runs its one-time upload / merge-by-name).
+  const legacy = readLegacyWorkspaces()
+  if (legacy.records.length > 0) {
+    const mainLegacy = legacy.records.find((r) => r.id === DEFAULT_WORKSPACE_ID)
+    const others = legacy.records.filter((r) => r.id !== DEFAULT_WORKSPACE_ID)
+    const workspaces: WorkspaceRecord[] = [
+      makeMainRecord(
+        mainLegacy ? { layout: mainLegacy.layout, ...(mainLegacy.route ? { route: mainLegacy.route } : {}) } : undefined,
+        mainLegacy?.color,
+      ),
+      ...others.map<WorkspaceRecord>((r) => ({
+        id: r.id,
+        name: r.name,
+        status: 'active',
+        ...(r.color ? { color: r.color } : {}),
+        projects: [],
+        environments: [],
+        layout: r.layout,
+        ...(r.route ? { route: r.route } : {}),
+      })),
+    ]
+    const activeId = workspaces.some((w) => w.id === legacy.activeId) ? legacy.activeId : DEFAULT_WORKSPACE_ID
+    persistWorkspaces(workspaces, activeId, engineId)
+    const activeRec = workspaces.find((w) => w.id === activeId)
+    syncLegacyStorage(activeRec?.layout ?? null)
+    return { workspaces, activeId }
+  }
+
+  const fresh = defaultWorkspaceState(null)
+  persistWorkspaces(fresh.workspaces, fresh.activeId, engineId)
+  syncLegacyStorage(null)
+  return fresh
 }
 
-/** Next default name for a new workspace (`Workspace N`), avoiding collisions with existing names. */
+/** Next default name for a new space (`Space N`), avoiding collisions with existing names. */
 export function nextWorkspaceName(workspaces: readonly Pick<WorkspaceRecord, 'name'>[]): string {
   const taken = new Set(workspaces.map((w) => w.name.trim().toLowerCase()))
   let n = workspaces.length + 1
-  while (taken.has(`workspace ${n}`)) n++
-  return `Workspace ${n}`
+  while (taken.has(`space ${n}`)) n++
+  return `Space ${n}`
 }
 
-/** Number of panes in workspace `record` (uses the live Trellis document when `record` is active and mounted). */
+/** Number of panes in space `record` (uses the live Trellis document when `record` is active and mounted). */
 export function workspacePaneCount(
   record: WorkspaceRecord,
   liveWs?: WorkspaceHandle | null,
@@ -355,10 +718,45 @@ export function workspacePaneCount(
   return record.layout ? Object.keys(record.layout.views).length : 0
 }
 
-/** Real (non-draft) chat leaves inside a workspace document, in layout order. */
+/** Real (non-draft) chat leaves inside a space document, in layout order. */
 export function workspaceChatLeaves(record: WorkspaceRecord): string[] {
   if (!record.layout) return []
   return chatLeaves(order(record.layout)).filter((id) => !isDraft(id))
+}
+
+/** Per-device, per-engine `lastProject` getter (stored in `theuth.workspaceLayouts.v2`). */
+export function getSpaceLastProject(workspaceId: string, engineId = engine()): string | null {
+  const v2 = readLayoutsV2()
+  const val = v2.byEngine[engineId]?.spaces[workspaceId]?.lastProject
+  return typeof val === 'string' && val.trim() ? val.trim() : null
+}
+
+/** Per-device, per-engine `lastProject` setter (stored in `theuth.workspaceLayouts.v2` + store mirror). */
+export function setSpaceLastProject(workspaceId: string, project: string | null, engineId = engine()): void {
+  const trimmed = project?.trim() ?? ''
+  updateEngineBucket(engineId, (bucket) => {
+    const prev = bucket.spaces[workspaceId] ?? { layout: null }
+    if (trimmed) {
+      bucket.spaces[workspaceId] = { ...prev, lastProject: trimmed }
+    } else {
+      const next = { ...prev }
+      delete next.lastProject
+      bucket.spaces[workspaceId] = next
+    }
+  })
+  if (engineId === loadedEngineId) {
+    const { workspaces } = usePanes.getState()
+    if (workspaces.some((w) => w.id === workspaceId)) {
+      usePanes.setState({
+        workspaces: workspaces.map((w) => {
+          if (w.id !== workspaceId) return w
+          if (trimmed) return { ...w, lastProject: trimmed }
+          const { lastProject: _removed, ...rest } = w
+          return rest
+        }),
+      })
+    }
+  }
 }
 
 const initialWorkspaces = loadWorkspaces()
@@ -415,8 +813,19 @@ type PanesStore = {
   workspaces: WorkspaceRecord[]
   /** Currently active workspace id. */
   activeWorkspaceId: string
-  /** Create a new EMPTY workspace (no panes); activates it by default and persists. */
-  createWorkspace(name?: string, opts?: { color?: string; activate?: boolean }): WorkspaceRecord
+  /** Create a new EMPTY space (no panes); activates it by default and persists. */
+  createWorkspace(
+    name?: string,
+    opts?: {
+      id?: string
+      color?: string
+      icon?: string
+      projects?: string[]
+      sort_key?: string
+      status?: 'active' | 'archived'
+      activate?: boolean
+    },
+  ): WorkspaceRecord
   /** Save the outgoing workspace's layout and swap to workspace `id`. Returns the target record or `null` if unknown. */
   switchWorkspace(id: string): WorkspaceRecord | null
   /** Switch by 0-based index (⌘1 = 0 … ⌘9 = 8). Returns the target record or `null` if out of range. */
@@ -851,10 +1260,16 @@ export const usePanes = create<PanesStore>()((set, get) => ({
     const { workspaces } = get()
     const trimmed = name?.trim() ?? ''
     const color = normalizeWorkspaceColor(opts?.color)
+    const icon = opts?.icon?.trim() || undefined
     const record: WorkspaceRecord = {
-      id: safeRandomId(),
+      id: opts?.id && opts.id !== DEFAULT_WORKSPACE_ID ? opts.id : safeRandomId(),
       name: trimmed || nextWorkspaceName(workspaces),
+      status: opts?.status ?? 'active',
+      ...(opts?.sort_key ? { sort_key: opts.sort_key } : {}),
       ...(color ? { color } : {}),
+      ...(icon ? { icon } : {}),
+      projects: opts?.projects ? [...opts.projects] : [],
+      environments: [],
       layout: null,
     }
     const next = [...workspaces, record]
@@ -915,10 +1330,12 @@ export const usePanes = create<PanesStore>()((set, get) => ({
   },
   switchWorkspaceByIndex(index) {
     if (!Number.isInteger(index) || index < 0) return null
-    const target = get().workspaces[index]
+    const activeList = activeSpacesOf(get().workspaces)
+    const target = activeList[index]
     return target ? get().switchWorkspace(target.id) : null
   },
   renameWorkspace(id, name) {
+    if (id === DEFAULT_WORKSPACE_ID) return false
     const trimmed = name.trim()
     if (!trimmed) return false
     const { workspaces, activeWorkspaceId } = get()
@@ -943,25 +1360,33 @@ export const usePanes = create<PanesStore>()((set, get) => ({
     return true
   },
   deleteWorkspace(id) {
+    if (id === DEFAULT_WORKSPACE_ID) return false
     const { workspaces, activeWorkspaceId } = get()
     if (workspaces.length <= 1) return false
     const idx = workspaces.findIndex((w) => w.id === id)
     if (idx < 0) return false
     if (id === activeWorkspaceId) {
-      const fallback = workspaces[idx > 0 ? idx - 1 : 1]!
-      get().switchWorkspace(fallback.id)
+      const actives = activeSpacesOf(workspaces).filter((w) => w.id !== id)
+      const activeIdx = activeSpacesOf(workspaces).findIndex((w) => w.id === id)
+      const fallback = (activeIdx > 0 ? actives[activeIdx - 1] : actives[0]) ?? workspaces.find((w) => w.id === DEFAULT_WORKSPACE_ID) ?? actives[0]
+      if (fallback) get().switchWorkspace(fallback.id)
     }
     const latest = get()
     const next = latest.workspaces.filter((w) => w.id !== id)
     set({ workspaces: next })
+    updateEngineBucket(loadedEngineId, (bucket) => {
+      delete bucket.spaces[id]
+      if (bucket.localMeta) delete bucket.localMeta[id]
+      if (bucket.localOrder) bucket.localOrder = bucket.localOrder.filter((x) => x !== id)
+    })
     persistWorkspaces(next, latest.activeWorkspaceId)
     return true
   },
   reorderWorkspace(fromIndex, toIndex) {
     const { workspaces, activeWorkspaceId } = get()
     if (
-      fromIndex < 0 ||
-      toIndex < 0 ||
+      fromIndex <= 0 ||
+      toIndex <= 0 ||
       fromIndex >= workspaces.length ||
       toIndex >= workspaces.length ||
       fromIndex === toIndex
@@ -1283,19 +1708,21 @@ export function syncActiveWorkspaceStorage(): void {
   syncLegacyStorage(activeWorkspaceLayout())
 }
 
-/** Save `layout` onto the active workspace in store + `WORKSPACES_STORAGE_KEY`. */
-function saveActiveWorkspaceLayout(layout: LayoutDocument | null): void {
+/** Save `layout` onto the active space in store + `theuth.workspaceLayouts.v2`. */
+function saveActiveWorkspaceLayout(layout: LayoutDocument | null, engineId = loadedEngineId): void {
   const { workspaces, activeWorkspaceId } = usePanes.getState()
   const idx = workspaces.findIndex((w) => w.id === activeWorkspaceId)
   if (idx < 0) return
   const next = workspaces.map((w, i) => (i === idx ? { ...w, layout } : w))
   usePanes.setState({ workspaces: next })
-  persistWorkspaces(next, activeWorkspaceId)
+  persistWorkspaces(next, activeWorkspaceId, engineId)
 }
 
-/** Reload workspaces from `localStorage` (migrating legacy `theuth.panes` into "Main" when absent). */
-export function hydrateWorkspaces(): { workspaces: WorkspaceRecord[]; activeId: string } {
-  const loaded = loadWorkspaces()
+/** Reload spaces for `engineId` (default: active engine) from `theuth.workspaceLayouts.v2` (seeding from legacy keys when absent). */
+export function hydrateWorkspaces(engineId?: string): { workspaces: WorkspaceRecord[]; activeId: string } {
+  const targetEngine = engineId ?? engine()
+  serverSyncedEngines.delete(targetEngine)
+  const loaded = loadWorkspaces(targetEngine)
   const active = loaded.workspaces.find((w) => w.id === loaded.activeId)
   const doc = active?.layout ?? null
   syncLegacyStorage(doc)
@@ -1321,10 +1748,14 @@ export function resetPanes(): void {
     drag: null,
     ...(ws === null ? { leaves: [], views: {}, first: null } : {}),
   })
+  const nextEngine = engine()
+  if (nextEngine !== loadedEngineId) {
+    hydrateWorkspaces(nextEngine)
+  }
 }
 
-/** `fn` applied to the persisted document; a garbled one is removed. */
-function editStored(fn: (doc: LayoutDocument) => LayoutDocument): void {
+/** `fn` applied to the persisted document of the active space; a garbled one is removed. */
+function editStored(fn: (doc: LayoutDocument) => LayoutDocument, engineId = loadedEngineId): void {
   if (!PERSIST || relayout) return
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
@@ -1335,7 +1766,7 @@ function editStored(fn: (doc: LayoutDocument) => LayoutDocument): void {
     // Nothing left: the workspace starts from its default (the route's chat), not from an empty layout.
     const normalized = Object.keys(next.views).length === 0 ? null : next
     syncLegacyStorage(normalized)
-    saveActiveWorkspaceLayout(normalized)
+    saveActiveWorkspaceLayout(normalized, engineId)
   } catch {
     try {
       localStorage.removeItem(STORAGE_KEY)
@@ -1348,8 +1779,8 @@ function editStored(fn: (doc: LayoutDocument) => LayoutDocument): void {
 /**
  * Before a workspace mounts on the persisted layout: views of another engine, web frames whose page this window no
  * longer holds (a restart), and — once the engine's session list is known (`sessions`) — chats and frames of sessions
- * that no longer exist are dropped (a draft's and `keep`'s are kept). A garbled or stale document is removed, so the
- * workspace starts from its default: the route's single chat.
+ * that no longer exist are dropped (a draft's and `keep`'s are kept). Operates strictly on `o.engine`'s bucket in
+ * `theuth.workspaceLayouts.v2` so switching engines never wipes another engine's saved layout (233 §9.2).
  */
 export function prepareStored(o: {
   engine: string
@@ -1357,24 +1788,328 @@ export function prepareStored(o: {
   types: ReadonlySet<string>
   keep?: string | null
 }): void {
-  if (PERSIST && !safeGetItem(STORAGE_KEY)) {
-    const active = activeWorkspaceLayout()
-    if (active) syncLegacyStorage(active)
+  if (!PERSIST || relayout) return
+  if (loadedEngineId !== o.engine) {
+    hydrateWorkspaces(o.engine)
   }
-  editStored((doc) => {
-    for (const [id, record] of Object.entries(doc.views)) {
-      const owner = ownerOf(id, record)
-      const standalone = isTile(id) && owner === ''
-      const kept = Boolean(o.keep) && owner === o.keep
-      const gone =
-        record.params?.engine !== o.engine ||
-        !o.types.has(record.type) ||
-        (isWeb(id) && !useWebViews.getState().views[webId(id)]) ||
-        (!standalone && !kept && o.sessions !== null && !isDraft(owner) && !o.sessions.has(owner))
-      if (gone) delete doc.views[id]
+  const rawLegacy = safeGetItem(STORAGE_KEY)
+  if (rawLegacy !== null && parseLegacyLayout() === null) {
+    syncLegacyStorage(null)
+    saveActiveWorkspaceLayout(null, o.engine)
+    return
+  }
+  const { workspaces, activeWorkspaceId } = usePanes.getState()
+  const activeRec = workspaces.find((w) => w.id === activeWorkspaceId)
+  let sourceDoc: LayoutDocument | null = activeRec ? normalizeDoc(activeRec.layout) : null
+  if (!sourceDoc) {
+    const legacy = parseLegacyLayout()
+    if (legacy && Object.values(legacy.views).some((r) => r.params?.engine === o.engine)) {
+      sourceDoc = legacy
     }
-    return doc
+  }
+  if (!sourceDoc) {
+    syncLegacyStorage(null)
+    return
+  }
+  const cloned = sanitize(structuredClone(sourceDoc))
+  for (const [id, record] of Object.entries(cloned.views)) {
+    const owner = ownerOf(id, record)
+    const standalone = isTile(id) && owner === ''
+    const kept = Boolean(o.keep) && owner === o.keep
+    const gone =
+      record.params?.engine !== o.engine ||
+      !o.types.has(record.type) ||
+      (isWeb(id) && !useWebViews.getState().views[webId(id)]) ||
+      (!standalone && !kept && o.sessions !== null && !isDraft(owner) && !o.sessions.has(owner))
+    if (gone) delete cloned.views[id]
+  }
+  const next = sanitize(cloned)
+  const normalized = Object.keys(next.views).length === 0 ? null : next
+  syncLegacyStorage(normalized)
+  saveActiveWorkspaceLayout(normalized, o.engine)
+}
+
+/**
+ * Prune a deleted session and all its dependent tiles/frames from EVERY space's stored layout for `engineId`,
+ * not only the currently mounted space (233 §9.2).
+ */
+export function pruneSessionFromAllWorkspaces(sessionId: string, engineId = loadedEngineId): void {
+  if (!sessionId) return
+  const pruneDoc = (doc: LayoutDocument | null): { next: LayoutDocument | null; changed: boolean } => {
+    if (!doc) return { next: null, changed: false }
+    let changed = false
+    const cloned = sanitize(structuredClone(doc))
+    for (const [id, record] of Object.entries(cloned.views)) {
+      if (ownerOf(id, record) === sessionId) {
+        delete cloned.views[id]
+        changed = true
+      }
+    }
+    if (!changed) return { next: doc, changed: false }
+    const cleaned = sanitize(cloned)
+    return { next: Object.keys(cleaned.views).length > 0 ? cleaned : null, changed: true }
+  }
+
+  forgetClosed((c) => c.leaf === sessionId || c.spec.params.session === sessionId)
+
+  if (PERSIST) {
+    updateEngineBucket(engineId, (bucket) => {
+      for (const [wsId, entry] of Object.entries(bucket.spaces)) {
+        const res = pruneDoc(entry.layout)
+        if (res.changed) bucket.spaces[wsId] = { ...entry, layout: res.next }
+      }
+    })
+  }
+
+  if (engineId === loadedEngineId) {
+    const state = usePanes.getState()
+    let anyChanged = false
+    const nextWorkspaces = state.workspaces.map((w) => {
+      const res = pruneDoc(w.layout)
+      if (!res.changed) return w
+      anyChanged = true
+      return { ...w, layout: res.next }
+    })
+    if (anyChanged) {
+      usePanes.setState({ workspaces: nextWorkspaces })
+      if (!state.ws) {
+        const activeRec = nextWorkspaces.find((w) => w.id === state.activeWorkspaceId)
+        syncLegacyStorage(activeRec?.layout ?? null)
+        if (activeRec?.layout) mirror(activeRec.layout)
+        else usePanes.setState({ leaves: [], views: {}, first: null })
+      }
+    }
+  }
+}
+
+export type ServerSyncOutcome = {
+  remoteDeleted?: { id: string; name: string }
+  remoteArchived?: { id: string; name: string }
+}
+
+function serverRowToRecord(row: Workspace, device: DeviceSpaceState | undefined): WorkspaceRecord {
+  const color = normalizeWorkspaceColor(row.color)
+  const icon = row.icon?.trim() || undefined
+  return {
+    id: row.id,
+    name: row.name,
+    status: row.status === 'archived' ? 'archived' : 'active',
+    sort_key: row.sort_key,
+    ...(color ? { color } : {}),
+    ...(icon ? { icon } : {}),
+    created_ms: row.created_ms,
+    projects: [...row.projects],
+    environments: row.environments.map((e) => ({ env: e.env, mode: e.mode })),
+    layout: device?.layout ?? null,
+    ...(device?.route ? { route: device.route } : {}),
+    ...(device?.lastProject ? { lastProject: device.lastProject } : {}),
+  }
+}
+
+/** Merge live `draft:*` leaves from a remotely deleted Space into Main's layout so unsent drafts are never lost. */
+function carryDraftsIntoLayout(
+  base: LayoutDocument | null,
+  drafts: readonly [string, ViewRecord][],
+): LayoutDocument | null {
+  if (drafts.length === 0) return base
+  const doc: LayoutDocument = base ? sanitize(structuredClone(base)) : emptyDocument()
+  const toAdd = drafts.filter(([id]) => !doc.views[id])
+  if (toAdd.length === 0) return normalizeDoc(doc)
+  for (const [id, rec] of toAdd) {
+    doc.views[id] = rec
+  }
+  const draftPanels: PanelNode[] = toAdd.map(([id], idx) => ({
+    kind: 'panel',
+    id: `carried-draft-panel-${idx}-${id}`,
+    views: [id],
+    selected: id,
+  }))
+  if (doc.root) {
+    const children: LayoutNode[] = [doc.root, ...draftPanels]
+    const share = 1 / children.length
+    doc.root = {
+      kind: 'split',
+      id: `carried-draft-split-${Date.now()}`,
+      axis: 'x',
+      weights: children.map(() => share),
+      children,
+    }
+  } else if (draftPanels.length === 1) {
+    doc.root = draftPanels[0]!
+  } else {
+    const share = 1 / draftPanels.length
+    doc.root = {
+      kind: 'split',
+      id: `carried-draft-split-${Date.now()}`,
+      axis: 'x',
+      weights: draftPanels.map(() => share),
+      children: draftPanels,
+    }
+  }
+  return normalizeDoc(doc)
+}
+
+/**
+ * Reconcile authoritative server `Workspace[]` rows into `usePanes` for `engineId`, preserving per-device layouts,
+ * routes, and `lastProject` from `theuth.workspaceLayouts.v2`. Reports remote delete or remote archive of the active space.
+ */
+export function applyServerWorkspaces(engineId: string, rows: readonly Workspace[]): ServerSyncOutcome {
+  serverSyncedEngines.add(engineId)
+  if (engineId !== loadedEngineId) return {}
+
+  const state = usePanes.getState()
+  const v2 = readLayoutsV2()
+  const bucket = v2.byEngine[engineId]
+  const liveLayout = state.ws ? normalizeDoc(state.ws.getDocument()) : undefined
+  const prevById = new Map(state.workspaces.map((w) => [w.id, w]))
+
+  const deviceFor = (id: string): DeviceSpaceState => {
+    const stored = bucket?.spaces[id]
+    const prev = prevById.get(id)
+    const layout = id === state.activeWorkspaceId && liveLayout !== undefined
+      ? liveLayout
+      : (stored?.layout ?? prev?.layout ?? null)
+    const route = stored?.route ?? prev?.route
+    const lastProject = stored?.lastProject ?? prev?.lastProject
+    return {
+      layout,
+      ...(route ? { route } : {}),
+      ...(lastProject ? { lastProject } : {}),
+    }
+  }
+
+  const prevMain = prevById.get(DEFAULT_WORKSPACE_ID)
+  const mainRec = makeMainRecord(deviceFor(DEFAULT_WORKSPACE_ID), prevMain?.color)
+  const sorted = [...rows].filter((r) => r.id !== DEFAULT_WORKSPACE_ID).sort(compareServerWorkspaces)
+  const nextWorkspaces: WorkspaceRecord[] = [
+    mainRec,
+    ...sorted.map((r) => serverRowToRecord(r, deviceFor(r.id))),
+  ]
+
+  const prevActiveId = state.activeWorkspaceId
+  const prevActive = prevById.get(prevActiveId)
+  const nextActive = nextWorkspaces.find((w) => w.id === prevActiveId)
+
+  if (prevActiveId !== DEFAULT_WORKSPACE_ID && !nextActive) {
+    // Active space was deleted remotely: carry over any live `draft:*` leaves into Main's layout
+    // before replacing the live document (233 §9.3, M7).
+    const outgoingDoc = liveLayout ?? prevActive?.layout ?? null
+    const liveDrafts: Array<[string, ViewRecord]> = []
+    if (outgoingDoc) {
+      for (const id of order(outgoingDoc)) {
+        const rec = outgoingDoc.views[id]
+        if (isDraft(id) && rec) liveDrafts.push([id, structuredClone(rec)])
+      }
+    }
+    const baseMainLayout = mainRec.layout ? normalizeDoc(mainRec.layout) : null
+    const nextMainLayout = carryDraftsIntoLayout(baseMainLayout, liveDrafts)
+    if (nextMainLayout !== baseMainLayout) {
+      nextWorkspaces[0] = { ...mainRec, layout: nextMainLayout }
+    }
+    const nextDoc = nextMainLayout ?? emptyDocument()
+    const nextLeaves = order(nextDoc)
+    const nextChats = chatLeaves(nextLeaves)
+    const nextFocused = nextChats.find((l) => !isDraft(l)) ?? nextChats[0] ?? null
+    const nextSelected = nextFocused ?? nextLeaves[0] ?? null
+    wanted = null
+    used.clear()
+    unrecorded.clear()
+    switchingWorkspace = true
+    try {
+      usePanes.setState({
+        workspaces: nextWorkspaces,
+        activeWorkspaceId: DEFAULT_WORKSPACE_ID,
+        closed: [],
+        drag: null,
+        focused: nextFocused,
+        selected: nextSelected,
+      })
+      persistWorkspaces(nextWorkspaces, DEFAULT_WORKSPACE_ID, engineId)
+      syncLegacyStorage(nextMainLayout)
+      if (state.ws) {
+        op(() => state.ws!.setDocument(nextDoc, { animate: false }))
+        mirror(state.ws.getDocument())
+      } else {
+        mirror(nextDoc)
+      }
+      usePanes.setState({ focused: nextFocused, selected: nextSelected })
+    } finally {
+      switchingWorkspace = false
+    }
+    return { remoteDeleted: { id: prevActiveId, name: prevActive?.name ?? 'Space' } }
+  }
+
+  usePanes.setState({ workspaces: nextWorkspaces })
+  persistWorkspaces(nextWorkspaces, prevActiveId, engineId)
+
+  if (
+    prevActiveId !== DEFAULT_WORKSPACE_ID &&
+    nextActive &&
+    nextActive.status === 'archived' &&
+    prevActive?.status !== 'archived'
+  ) {
+    return { remoteArchived: { id: prevActiveId, name: nextActive.name } }
+  }
+
+  return {}
+}
+
+/** Upsert a single server-returned `Workspace` row into `usePanes` immediately after an RPC mutation. */
+export function upsertServerWorkspace(engineId: string, row: Workspace): WorkspaceRecord {
+  serverSyncedEngines.add(engineId)
+  const state = usePanes.getState()
+  const existing = state.workspaces.find((w) => w.id === row.id)
+  const device: DeviceSpaceState = {
+    layout: existing?.layout ?? readLayoutsV2().byEngine[engineId]?.spaces[row.id]?.layout ?? null,
+    ...(existing?.route ? { route: existing.route } : {}),
+    ...(existing?.lastProject ? { lastProject: existing.lastProject } : {}),
+  }
+  const rec = serverRowToRecord(row, device)
+  if (engineId !== loadedEngineId) return rec
+
+  const main = state.workspaces.find((w) => w.id === DEFAULT_WORKSPACE_ID) ?? makeMainRecord()
+  const others = state.workspaces
+    .filter((w) => w.id !== DEFAULT_WORKSPACE_ID && w.id !== row.id)
+    .concat(rec)
+    .sort((a, b) =>
+      compareServerWorkspaces(
+        { id: a.id, status: a.status ?? 'active', sort_key: a.sort_key ?? '', created_ms: a.created_ms ?? null },
+        { id: b.id, status: b.status ?? 'active', sort_key: b.sort_key ?? '', created_ms: b.created_ms ?? null },
+      ),
+    )
+  const nextWorkspaces = [main, ...others]
+  usePanes.setState({ workspaces: nextWorkspaces })
+  persistWorkspaces(nextWorkspaces, state.activeWorkspaceId, engineId)
+  return rec
+}
+
+/** Handle cross-tab `localStorage` updates to `theuth.workspaceLayouts.v2` so two tabs never clobber each other. */
+export function handleWorkspacesStorageEvent(e: Pick<StorageEvent, 'key' | 'newValue'>): void {
+  if (!PERSIST || e.key !== WORKSPACE_LAYOUTS_V2_KEY || !e.newValue) return
+  const v2 = readLayoutsV2(e.newValue)
+  const bucket = v2.byEngine[loadedEngineId]
+  if (!bucket) return
+  const state = usePanes.getState()
+  const nextWorkspaces = state.workspaces.map((w) => {
+    const incoming = bucket.spaces[w.id]
+    if (!incoming) return w
+    // Never overwrite the live mounted active workspace's layout mid-session from another tab.
+    const layout = w.id === state.activeWorkspaceId && state.ws ? w.layout : incoming.layout
+    const updated: WorkspaceRecord = {
+      ...w,
+      layout,
+      ...(incoming.route ? { route: incoming.route } : {}),
+      ...(incoming.lastProject ? { lastProject: incoming.lastProject } : {}),
+    }
+    if (!incoming.route) delete updated.route
+    if (!incoming.lastProject) delete updated.lastProject
+    return updated
   })
+  usePanes.setState({ workspaces: nextWorkspaces })
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', handleWorkspacesStorageEvent)
 }
 
 /**
@@ -1417,10 +2152,10 @@ export async function popOutWeb(view: Pick<WebView, 'id' | 'session' | 'url' | '
 export function useRoutedPane(session: string): void {
   const stranded = usePanes((s) => s.ws !== null && s.leaves.every((l) => isFrame(l)))
   useEffect(() => {
-    usePanes.getState().show(session)
+    if (!usePeek.getState().peek) usePanes.getState().show(session)
   }, [session])
   useEffect(() => {
-    if (!stranded) return
+    if (!stranded || usePeek.getState().peek) return
     const { leaves, activeWorkspaceId } = usePanes.getState()
     // Only re-show when this workspace previously held the routed session (closing the last chat beside a web tile),
     // never right after switching to an empty or view-only workspace while navigating to `/workspace`.

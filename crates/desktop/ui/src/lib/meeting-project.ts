@@ -4,7 +4,7 @@
 // `meeting_set_project`, and the list filters with `meeting_list(limit, project)`.
 
 import { type QueryClient, useQuery } from '@tanstack/react-query'
-import { useProjects } from '@/components/chat/ProjectPicker'
+import { useArchivedProjectNames, useProjects } from '@/components/chat/ProjectPicker'
 import { useProjectStyles } from '@/lib/project-style'
 import { queryKeys, useApi } from '@/lib/rpc'
 import type { Api } from '@/rpc/bindings/client'
@@ -25,11 +25,19 @@ export function newProjectName(typed: string, projects: readonly string[]): stri
   return name !== '' && !projects.some((p) => p.toLowerCase() === name.toLowerCase()) ? name : ''
 }
 
-/** The labels the meeting pickers list: the sessions' projects (51 §3), the styled ones and the meetings' own. */
+/** The labels the meeting pickers list: active projects, styled labels and meetings' own (excluding archived). */
 export function useProjectChoices(): string[] {
   const api = useApi()
+  const archived = useArchivedProjectNames()
   const meetings = useQuery(meetingsQuery(api, null))
-  return projectChoices(useProjects(), Object.keys(useProjectStyles()), meetings.data?.map((m) => m.project) ?? [])
+  return projectChoices(useProjects(), Object.keys(useProjectStyles()), meetings.data?.map((m) => m.project) ?? []).filter(
+    (name) => !archived.has(name),
+  )
+}
+
+/** Whether a meeting's manifest was auto-filed by post-meeting transcript inference (233 §7). */
+export function isInferredMeetingProject(manifest: { project?: string | null; project_source?: string | null } | null | undefined): boolean {
+  return Boolean(manifest?.project && manifest.project_source === 'inferred')
 }
 
 /**

@@ -4,9 +4,82 @@
 // cached per engine by TanStack Query under `queryKeys.search`.
 
 import { type StoreApi, createStore } from 'zustand'
-import type { SearchCategory } from '@/rpc/bindings/method.rpc_2dcompose.input'
-import type { SearchGroup } from '@/rpc/bindings/method.rpc_2dcompose.output'
+import type { Lens } from '@/lib/lens'
+import type { Api } from '@/rpc/bindings/client'
+import type { SearchCategory, SearchScope } from '@/rpc/bindings/method.rpc_2dcompose.input'
+import type { SearchGroup, SearchResponse } from '@/rpc/bindings/method.rpc_2dcompose.output'
 import { scoped } from '@/store/engine-scope'
+
+const MAIN_SPACE_ID = 'main'
+
+/** Scope parameters forwarded to the `search` RPC (233 §8.1). */
+export type SearchScopeParams = {
+  /** `null` when unscoped (Main or Everywhere); otherwise the sorted Space project labels. */
+  projects: string[] | null
+  /** Include items with `project IS NULL` (`true` for Main/Everywhere, `false` when scoped to a Space). */
+  include_unfiled: boolean
+}
+
+export type ResolvedSearchScope = {
+  /** Stable cache key covering active Space id, toggle state, and project membership. */
+  scopeKey: string
+  /** True when results are restricted to a non-Main Space's project set. */
+  scoped: boolean
+  params: SearchScopeParams
+}
+
+/** Resolve search RPC params and cache key for `(lens, everywhere)`. */
+export function searchScopeForLens(lens: Lens, everywhere: boolean): ResolvedSearchScope {
+  if (lens.id === MAIN_SPACE_ID || lens.projects === null) {
+    return {
+      scopeKey: MAIN_SPACE_ID,
+      scoped: false,
+      params: { projects: null, include_unfiled: true },
+    }
+  }
+  if (everywhere) {
+    return {
+      scopeKey: `${lens.id}:everywhere`,
+      scoped: false,
+      params: { projects: null, include_unfiled: true },
+    }
+  }
+  const projects = [...lens.projects].sort()
+  return {
+    scopeKey: `${lens.id}:space:${projects.join('\u001f')}`,
+    scoped: true,
+    params: { projects, include_unfiled: false },
+  }
+}
+
+/** React Query key for a Space-scoped `search` call (matches `queryKeys.search` prefix `['search', ...]`). */
+export function scopedSearchQueryKey(
+  q: string,
+  categories: readonly SearchCategory[],
+  limit: number,
+  gen: number,
+  scopeKey: string,
+) {
+  return ['search', q, categories, limit, gen, scopeKey] as const
+}
+
+/** Invoke `api.search`, passing a `SearchScope` when scoped to a non-Main Space. */
+export function callScopedSearch(
+  api: Pick<Api, 'search'>,
+  query: string,
+  categories: SearchCategory[] | null,
+  limit: number | null,
+  scope: SearchScopeParams,
+): Promise<SearchResponse> {
+  if (scope.projects === null) {
+    return api.search(query, categories, limit)
+  }
+  const wireScope: SearchScope = {
+    projects: scope.projects,
+    include_unfiled: scope.include_unfiled,
+  }
+  return api.search(query, categories, limit, wireScope)
+}
 
 /** Display and wire order of the categories; also the canonical order of a selection. */
 export const CATEGORIES: readonly SearchCategory[] = [
@@ -119,6 +192,10 @@ export type SearchView = {
   /** cmdk value of the active row. */
   selected: string | null
   scroll: number
+  /** Scope key `(space, everywhere)` that produced `groups`. */
+  scopeKey?: string
+  /** Whether Everywhere was toggled when this view was captured. */
+  everywhere?: boolean
 }
 
 export type SearchState = {
@@ -126,6 +203,8 @@ export type SearchState = {
   categories: SearchCategory[]
   /** One-off selection override (`/sessions`, restored view); `null` means the remembered set. */
   overrideCategories: SearchCategory[] | null
+  /** Whether the Space scope toggle is set to "Everywhere" (default `false` = active Space). */
+  everywhere: boolean
   /** Current text in the search input, retained across close/unmount. */
   query: string
   /** Settled trimmed query used for searching (after typing debounce). */
@@ -142,6 +221,8 @@ export type SearchState = {
   groupsQuery: string
   /** The categories that produced `groups`. */
   groupsCategories: SearchCategory[]
+  /** The Space/toggle scope key that produced `groups`, preventing stale hits across Space switches. */
+  groupsScope: string
   /** Active cmdk row key. */
   selected: string
   /** Last scrollTop of the results list. */
@@ -151,11 +232,18 @@ export type SearchState = {
   /** Bumped per `restore` request so a restore while already open still applies. */
   restoreGeneration: number
   setCategories(categories: readonly SearchCategory[]): void
+  setEverywhere(everywhere: boolean): void
   setQuery(query: string): void
   setDebouncedQuery(query: string): void
   setDebouncedCategories(categories: readonly SearchCategory[]): void
   setLimits(limits: Limits | ((prev: Limits) => Limits)): void
-  setGroups(groups: SearchGroup[], at: number, query: string, categories: readonly SearchCategory[]): void
+  setGroups(
+    groups: SearchGroup[],
+    at: number,
+    query: string,
+    categories: readonly SearchCategory[],
+    scopeKey?: string,
+  ): void
   setSelected(selected: string): void
   setScroll(scroll: number): void
   /** Clear the query and retained results while keeping the user's selected categories. */
@@ -180,6 +268,7 @@ const EMPTY_RESULTS = {
   groupsAt: 0,
   groupsQuery: '',
   groupsCategories: [] as SearchCategory[],
+  groupsScope: '',
   selected: '',
   scroll: 0,
   view: null as SearchView | null,
@@ -191,6 +280,7 @@ export const createSearchState = (): SearchApi =>
   createStore<SearchState>()((set) => ({
     categories: [...CATEGORIES],
     overrideCategories: null,
+    everywhere: false,
     query: '',
     debouncedQuery: '',
     debouncedCategories: [...CATEGORIES],
@@ -199,12 +289,27 @@ export const createSearchState = (): SearchApi =>
     groupsAt: 0,
     groupsQuery: '',
     groupsCategories: [],
+    groupsScope: '',
     selected: '',
     scroll: 0,
     view: null,
     origin: null,
     restoreGeneration: 0,
     setCategories: (categories) => set({ categories: canonical(categories), overrideCategories: null }),
+    setEverywhere: (everywhere) =>
+      set((s) =>
+        s.everywhere === everywhere
+          ? s
+          : {
+              everywhere,
+              limits: { ...DEFAULT_LIMITS },
+              groups: [],
+              groupsAt: 0,
+              groupsQuery: '',
+              groupsCategories: [],
+              groupsScope: '',
+            },
+      ),
     setQuery: (query) => set({ query }),
     setDebouncedQuery: (q) =>
       set((s) => {
@@ -222,12 +327,13 @@ export const createSearchState = (): SearchApi =>
       set((s) => ({
         limits: typeof limits === 'function' ? limits(s.limits) : { ...limits },
       })),
-    setGroups: (groups, at, query, categories) =>
+    setGroups: (groups, at, query, categories, scopeKey = '') =>
       set({
         groups,
         groupsAt: at,
         groupsQuery: query,
         groupsCategories: canonical(categories),
+        groupsScope: scopeKey,
       }),
     setSelected: (selected) => set((s) => (s.selected === selected ? s : { selected })),
     setScroll: (scroll) => set((s) => (s.scroll === scroll ? s : { scroll })),
@@ -244,11 +350,13 @@ export const createSearchState = (): SearchApi =>
             debouncedQuery: view.query,
             overrideCategories: isOverride ? cats : null,
             debouncedCategories: cats,
+            everywhere: view.everywhere ?? s.everywhere,
             limits: { ...view.limits },
             groups: view.groups,
             groupsAt: view.at,
             groupsQuery: view.query,
             groupsCategories: cats,
+            groupsScope: view.scopeKey ?? '',
             selected: view.selected ?? '',
             scroll: view.scroll,
             restoreGeneration: s.restoreGeneration + 1,
@@ -272,9 +380,9 @@ export const createSearchState = (): SearchApi =>
           selected: '',
           scroll: 0,
           ...(clearing
-            ? { groups: [], groupsAt: 0, groupsQuery: '', groupsCategories: [], view: null, origin: null }
+            ? { groups: [], groupsAt: 0, groupsQuery: '', groupsCategories: [], groupsScope: '', view: null, origin: null }
             : queryChanged
-              ? { groups: [], groupsAt: 0, groupsQuery: '', groupsCategories: [] }
+              ? { groups: [], groupsAt: 0, groupsQuery: '', groupsCategories: [], groupsScope: '' }
               : {}),
         }
       }),
@@ -288,6 +396,7 @@ export const createSearchState = (): SearchApi =>
         groupsAt: view.at,
         groupsQuery: view.query,
         groupsCategories: canonical(view.categories),
+        groupsScope: view.scopeKey ?? '',
       }),
     restored: () => set((s) => ({ restoreGeneration: s.restoreGeneration + 1 })),
   }))

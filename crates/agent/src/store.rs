@@ -76,6 +76,7 @@ pub mod terminals;
 pub mod title_guard;
 pub mod turn_usage;
 pub mod whiteboards;
+pub mod workspaces;
 pub use capture::ATTACHED;
 pub use durability::Scope;
 pub use terminals::TERMINAL_REPLICA_TABLES;
@@ -1266,6 +1267,7 @@ impl Store {
         tables.extend(contacts::RECORD_TABLES);
         tables.extend(suffixes::SUFFIX_TABLES);
         tables.extend(project_envs::PROJECT_ENV_TABLES);
+        tables.extend(workspaces::WORKSPACE_TABLES);
         tables.extend(TERMINAL_REPLICA_TABLES);
         tables
     }
@@ -1386,7 +1388,10 @@ impl Store {
         let tables = Self::record_replica_tables();
         let handle = replica::attach(&self.write, &tables).await?;
         self.spawn_record_replica_listener(&handle);
-        Ok((handle.announce_unstamped().await?, handle))
+        Ok((
+            handle.announce_unstamped().await? + self.reannounce_workspaces_once(&handle).await?,
+            handle,
+        ))
     }
 
     /// Attach the record-replica tables and peer FTS listener to an explicit [`replica::Engine`]
@@ -1399,7 +1404,10 @@ impl Store {
         let tables = Self::record_replica_tables();
         let handle = engine.attach(&self.write, &tables).await?;
         self.spawn_record_replica_listener(&handle);
-        Ok((handle.announce_unstamped().await?, handle))
+        Ok((
+            handle.announce_unstamped().await? + self.reannounce_workspaces_once(&handle).await?,
+            handle,
+        ))
     }
 
     /// Log rows above `seq` that are not orphaned, in seq order: what a peer

@@ -238,6 +238,10 @@ pub struct Artifact {
     pub origin: Option<PathBuf>,
     /// Unix seconds.
     pub created_at: i64,
+    /// Resolved project label (design 233 §10): live root session's project, else
+    /// `source_doc`'s project, else `notebook`'s project, else `project_snapshot`.
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 /// Event: a `show` call completed (35 §3.3). Wire shape `{ "type": "ArtifactShown", … }`.
@@ -600,6 +604,29 @@ impl Message<search::SearchArtifacts> for ArtifactActor {
         // Leaves the mailbox: asks the agent for live sessions, matches on the blocking pool.
         tokio::spawn(async move {
             tx.send(state.search_artifacts(m.query, m.limit).await);
+        });
+        reply
+    }
+}
+
+impl Message<search::SearchArtifactsScoped> for ArtifactActor {
+    type Reply = DelegatedReply<Result<::search::SearchPage<search::ArtifactSearchHit>, String>>;
+
+    async fn handle(
+        &mut self,
+        m: search::SearchArtifactsScoped,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        // Durable rows only: a private tree is never indexed (51 §4.5).
+        let state = self.stores.durable().clone();
+        tokio::spawn(async move {
+            tx.send(
+                state
+                    .search_artifacts_scoped(m.query, m.limit, m.scope)
+                    .await,
+            );
         });
         reply
     }

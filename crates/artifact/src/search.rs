@@ -58,6 +58,9 @@ pub struct ArtifactSearchHit {
     pub r#match: TextMatch,
     /// What of this record the index covers.
     pub content_coverage: ContentCoverage,
+    /// Resolved project label of this artifact (design 233 §8, §10).
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 /// [`ReadSearchMatch`]'s answer: the same winning field a search would pick,
@@ -81,6 +84,20 @@ pub struct SearchArtifacts {
     pub query: String,
     /// Hits per page; `None` → the shared default, clamped to the shared max.
     pub limit: Option<u32>,
+}
+
+/// `ask` → `Result<SearchPage<ArtifactSearchHit>, String>`: scoped artifact search
+/// (design 233 §8, §10). Project resolution and scope filtering happen at query time
+/// before truncation, so session/doc/notebook project edits never go stale.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SearchArtifactsScoped {
+    /// fzf-style pattern.
+    pub query: String,
+    /// Hits per page; `None` → the shared default, clamped to the shared max.
+    pub limit: Option<u32>,
+    /// Project/unfiled/archived filter applied before `limit`.
+    #[serde(default)]
+    pub scope: ::search::SearchScope,
 }
 
 /// `ask` → `Result<Artifact, String>`: the exact record, or why not (unknown
@@ -130,8 +147,158 @@ pub(crate) async fn alive_sessions() -> Result<HashSet<SessionId>, String> {
     Ok(sessions.into_iter().map(|s| s.id).collect())
 }
 
-/// Rows for one build: every occurrence whose owning session is alive.
-pub type Fetch = Pin<Box<dyn Future<Output = Result<Vec<Artifact>, String>> + Send>>;
+/// One stored artifact together with its persisted provenance columns (design 233 §10).
+#[derive(Clone, Debug)]
+pub struct ArtifactRecord {
+    /// The artifact record.
+    pub artifact: Artifact,
+    /// Document id for note/board/whiteboard/deck exports (`EXPORT_SESSION`).
+    pub source_doc: Option<String>,
+    /// Notebook id for notebook overview/audio artifacts.
+    pub notebook: Option<String>,
+    /// Denormalized project label captured at artifact creation time.
+    pub project_snapshot: Option<String>,
+}
+
+impl From<Artifact> for ArtifactRecord {
+    fn from(artifact: Artifact) -> Self {
+        let project_snapshot = artifact.project.clone();
+        Self {
+            artifact,
+            source_doc: None,
+            notebook: None,
+            project_snapshot,
+        }
+    }
+}
+
+/// Live lookup tables for resolving an artifact's project at read or search time
+/// (design 233 §10):
+/// `live root session.project → live source_doc.project → live notebook.project → project_snapshot → None`.
+#[derive(Clone, Debug, Default)]
+pub struct ProjectLookup {
+    /// Live session id (root or subagent) → root session's project.
+    pub session_projects: HashMap<SessionId, Option<String>>,
+    /// Live document id → `docs.project`.
+    pub doc_projects: HashMap<String, Option<String>>,
+    /// Live notebook id → `notebooks.project`.
+    pub notebook_projects: HashMap<String, Option<String>>,
+}
+
+fn non_empty(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+impl ProjectLookup {
+    /// Resolve one artifact's project in strict §10 precedence order.
+    pub fn resolve(
+        &self,
+        session: SessionId,
+        source_doc: Option<&str>,
+        notebook: Option<&str>,
+        project_snapshot: Option<&str>,
+    ) -> Option<String> {
+        let mut live_owner_found = false;
+        // 1. Live root session's project (never for nil EXPORT_SESSION).
+        if session != crate::EXPORT_SESSION
+            && let Some(p) = self.session_projects.get(&session)
+        {
+            live_owner_found = true;
+            if let Some(clean) = non_empty(p.as_deref()) {
+                return Some(clean);
+            }
+        }
+        // 2. Live source_doc -> docs.project.
+        if let Some(doc_id) = non_empty(source_doc)
+            && let Some(p) = self.doc_projects.get(&doc_id)
+        {
+            live_owner_found = true;
+            if let Some(clean) = non_empty(p.as_deref()) {
+                return Some(clean);
+            }
+        }
+        // 3. Live notebook -> notebooks.project.
+        if let Some(nb_id) = non_empty(notebook)
+            && let Some(p) = self.notebook_projects.get(&nb_id)
+        {
+            live_owner_found = true;
+            if let Some(clean) = non_empty(p.as_deref()) {
+                return Some(clean);
+            }
+        }
+        // 4. Snapshot taken at creation time (deleted session / deleted doc / offline peer fallback).
+        if live_owner_found {
+            None
+        } else {
+            non_empty(project_snapshot)
+        }
+    }
+
+    /// Fetch live lookup tables for a batch of sessions / provenance flags.
+    pub async fn fetch_live(
+        sessions: impl IntoIterator<Item = SessionId>,
+        need_docs: bool,
+        need_notebooks: bool,
+    ) -> Self {
+        let mut lookup = Self::default();
+        let distinct_sessions: HashSet<SessionId> = sessions
+            .into_iter()
+            .filter(|&s| s != crate::EXPORT_SESSION)
+            .collect();
+        if !distinct_sessions.is_empty() {
+            if let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+                && let Ok(list) = agents.ask(agent::ListSessions).await
+            {
+                for s in list {
+                    if distinct_sessions.contains(&s.id) {
+                        lookup.session_projects.insert(s.id, s.project);
+                    }
+                }
+            } else {
+                // Fallback for environments/tests without the agent actor registered.
+                for sid in distinct_sessions {
+                    if let Some(p) = ::tools::project_gate::session_project(sid).await {
+                        lookup.session_projects.insert(sid, Some(p));
+                    }
+                }
+            }
+        }
+        if (need_docs || need_notebooks)
+            && let Some(docs) = document::Handle::lookup()
+        {
+            if need_docs
+                && let Ok(list) = docs
+                    .actor()
+                    .ask(document::ListDocs {
+                        kind: None,
+                        limit: Some(10_000),
+                    })
+                    .await
+            {
+                for d in list {
+                    lookup.doc_projects.insert(d.id.0, d.project);
+                }
+            }
+            if need_notebooks
+                && let Ok(list) = docs
+                    .actor()
+                    .ask(document::NotebookList { archived: true })
+                    .await
+            {
+                for nb in list {
+                    lookup.notebook_projects.insert(nb.doc.id.0, nb.project);
+                }
+            }
+        }
+        lookup
+    }
+}
+
+/// Rows for one build: every occurrence whose owning session is alive (plus `EXPORT_SESSION`).
+pub type Fetch = Pin<Box<dyn Future<Output = Result<Vec<ArtifactRecord>, String>> + Send>>;
 
 /// What a saved payload contributes to the index.
 pub(crate) enum Body {
@@ -292,6 +459,9 @@ enum Field {
 
 struct Entry {
     artifact: Artifact,
+    source_doc: Option<String>,
+    notebook: Option<String>,
+    project_snapshot: Option<String>,
     name: SearchText,
     /// Absent when it equals the name (the default title).
     title: Option<SearchText>,
@@ -348,10 +518,11 @@ pub struct Index {
 impl Index {
     /// `bodies` is keyed by [`key`] and must cover every row. Any non-text
     /// body makes coverage partial, with bounded per-reason counts.
-    pub(crate) fn build(rows: Vec<Artifact>, bodies: &HashMap<PathBuf, Arc<Body>>) -> Self {
+    pub(crate) fn build(rows: Vec<ArtifactRecord>, bodies: &HashMap<PathBuf, Arc<Body>>) -> Self {
         let entries: Vec<Entry> = rows
             .into_iter()
-            .map(|artifact| {
+            .map(|rec| {
+                let artifact = rec.artifact;
                 let body = bodies
                     .get(&key(&artifact))
                     .cloned()
@@ -362,6 +533,9 @@ impl Index {
                         .then(|| SearchText::new(artifact.title.clone())),
                     kind: SearchText::new(artifact.kind.as_str()),
                     artifact,
+                    source_doc: rec.source_doc,
+                    notebook: rec.notebook,
+                    project_snapshot: rec.project_snapshot,
                     body,
                 }
             })
@@ -414,17 +588,67 @@ impl Index {
         self.entries.is_empty()
     }
 
+    /// Summary of what live lookup tables [`Self::search_scoped`] needs for the
+    /// entries currently in this index: `(sessions, need_docs, need_notebooks)`.
+    pub(crate) fn lookup_inputs(&self) -> (Vec<SessionId>, bool, bool) {
+        let mut sessions = Vec::with_capacity(self.entries.len());
+        let mut need_docs = false;
+        let mut need_notebooks = false;
+        for e in &self.entries {
+            sessions.push(e.artifact.session);
+            if e.source_doc.is_some() {
+                need_docs = true;
+            }
+            if e.notebook.is_some() {
+                need_notebooks = true;
+            }
+        }
+        (sessions, need_docs, need_notebooks)
+    }
+
     /// Every occurrence's best field scored over the whole corpus, ordered
     /// score desc, created desc, `call_id` asc; `limit + 1` kept for `has_more`.
     pub fn search(&self, query: &str, limit: u32) -> SearchPage<ArtifactSearchHit> {
+        self.search_scoped(
+            query,
+            limit,
+            &::search::SearchScope::default(),
+            &ProjectLookup::default(),
+        )
+    }
+
+    /// Scoped artifact search (design 233 §8, §10): resolves each entry's live
+    /// project via `lookup`, filters by `scope` **before** scoring/ranking/truncation,
+    /// and hydrates `project` on both the hit and its `artifact`.
+    pub fn search_scoped(
+        &self,
+        query: &str,
+        limit: u32,
+        scope: &::search::SearchScope,
+        lookup: &ProjectLookup,
+    ) -> SearchPage<ArtifactSearchHit> {
         let mut m = FuzzyMatcher::new(query);
         // No atoms (`!` alone, …): everything would match at score 0.
-        let mut ranked: Vec<(u32, Field, &Entry)> = if m.is_empty() {
+        let mut ranked: Vec<(u32, Field, &Entry, Option<String>)> = if m.is_empty() {
             Vec::new()
         } else {
             self.entries
                 .iter()
-                .filter_map(|e| e.best(&mut m).map(|(s, f)| (s, f, e)))
+                .filter_map(|e| {
+                    let project = lookup.resolve(
+                        e.artifact.session,
+                        e.source_doc.as_deref(),
+                        e.notebook.as_deref(),
+                        e.project_snapshot.as_deref(),
+                    );
+                    if !scope.matches_project(
+                        project.as_deref(),
+                        ::tools::project_gate::is_project_archived,
+                    ) {
+                        return None;
+                    }
+                    e.best(&mut m).map(|(s, f)| (s, f, e, project))
+                })
                 .collect()
         };
         ranked.sort_by(|a, b| {
@@ -435,13 +659,16 @@ impl Index {
         ranked.truncate(limit as usize + 1);
         let hits = ranked
             .into_iter()
-            .filter_map(|(_, f, e)| {
+            .filter_map(|(_, f, e, project)| {
                 let (text, field, _) = e.text(f)?;
                 let (_, r#match) = m.matched(text, field, SNIPPET_CHARS)?;
+                let mut artifact = e.artifact.clone();
+                artifact.project = project.clone();
                 Some(ArtifactSearchHit {
-                    artifact: e.artifact.clone(),
+                    artifact,
                     r#match,
                     content_coverage: e.coverage(),
+                    project,
                 })
             })
             .collect();
@@ -587,7 +814,7 @@ impl Cache {
     /// one conversion at a time) and dropping what nothing references.
     /// Transient converter-busy verdicts are never cached, so they retry on
     /// the next build; cached failures retry only after [`Cache::refresh`].
-    async fn extract_all(&self, rows: Vec<Artifact>) -> Index {
+    async fn extract_all(&self, rows: Vec<ArtifactRecord>) -> Index {
         let (mut known, mut pending) = {
             let mut inner = self.inner.lock();
             let mut known = std::mem::take(&mut inner.texts);
@@ -598,7 +825,8 @@ impl Cache {
         };
         let mut kept: HashMap<PathBuf, Arc<Body>> = HashMap::new();
         let mut all: HashMap<PathBuf, Arc<Body>> = HashMap::new();
-        for a in &rows {
+        for rec in &rows {
+            let a = &rec.artifact;
             let k = key(a);
             if all.contains_key(&k) {
                 continue;
@@ -650,12 +878,18 @@ mod tests {
             pages: None,
             origin: None,
             created_at,
+            project: None,
         }
     }
 
     fn rows_fetch(rows: Arc<Mutex<Vec<Artifact>>>) -> impl Fn() -> Fetch + Clone + Send + 'static {
         move || -> Fetch {
-            let rows = rows.lock().clone();
+            let rows = rows
+                .lock()
+                .iter()
+                .cloned()
+                .map(ArtifactRecord::from)
+                .collect();
             Box::pin(async move { Ok(rows) })
         }
     }
@@ -1016,5 +1250,159 @@ mod tests {
         assert_eq!(ready_page.hits.len(), 1);
         assert_eq!(ready_page.hits[0].artifact.call_id, "mail-busy");
         assert!(cache.inner.lock().pending.is_none());
+    }
+
+    #[test]
+    fn project_resolution_order_and_export_deleted_fallback() {
+        let live_session = SessionId::new();
+        let subagent_session = SessionId::new();
+        let deleted_session = SessionId::new();
+
+        let mut lookup = ProjectLookup::default();
+        lookup
+            .session_projects
+            .insert(live_session, Some("LiveProj".into()));
+        // Subagent's root project is resolved into session_projects via root_col!("project").
+        lookup
+            .session_projects
+            .insert(subagent_session, Some("RootProj".into()));
+        // Even if EXPORT_SESSION somehow appeared in session_projects, it must be ignored.
+        lookup
+            .session_projects
+            .insert(crate::EXPORT_SESSION, Some("Wrong".into()));
+        lookup
+            .doc_projects
+            .insert("doc-1".into(), Some("DocProj".into()));
+        lookup
+            .notebook_projects
+            .insert("nb-1".into(), Some("NbProj".into()));
+
+        // 1. Live root session beats source_doc, notebook, and snapshot.
+        assert_eq!(
+            lookup.resolve(
+                live_session,
+                Some("doc-1"),
+                Some("nb-1"),
+                Some("SnapProj"),
+            ),
+            Some("LiveProj".into())
+        );
+        // 1b. Subagent resolves via its root session project.
+        assert_eq!(
+            lookup.resolve(subagent_session, None, None, Some("OldSnap")),
+            Some("RootProj".into())
+        );
+        // 2. EXPORT_SESSION skips session and resolves via live source_doc -> docs.project.
+        assert_eq!(
+            lookup.resolve(
+                crate::EXPORT_SESSION,
+                Some("doc-1"),
+                Some("nb-1"),
+                Some("SnapProj"),
+            ),
+            Some("DocProj".into())
+        );
+        // 3. Notebook overview without live session project resolves via live notebook -> notebooks.project.
+        assert_eq!(
+            lookup.resolve(deleted_session, None, Some("nb-1"), Some("SnapProj")),
+            Some("NbProj".into())
+        );
+        // 4. Deleted session with no doc/notebook falls back to project_snapshot.
+        assert_eq!(
+            lookup.resolve(deleted_session, None, None, Some("SnapProj")),
+            Some("SnapProj".into())
+        );
+        // 5. Moving a live session to Unfiled clears the artifact's project rather than
+        //    falling back to a stale creation-time snapshot.
+        let unfiled_live = SessionId::new();
+        lookup.session_projects.insert(unfiled_live, None);
+        assert_eq!(
+            lookup.resolve(unfiled_live, None, None, Some("StaleSnap")),
+            None
+        );
+        // 6. Nothing set -> Unfiled (None).
+        assert_eq!(lookup.resolve(deleted_session, None, None, None), None);
+    }
+
+    #[tokio::test]
+    async fn scoped_search_filters_before_limit_and_tracks_live_project_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let sess_a = SessionId::new();
+        let sess_b = SessionId::new();
+
+        // 8 high-scoring artifacts in Project A, 1 lower-scoring artifact in Project B.
+        let mut records = Vec::new();
+        for i in 0..8 {
+            let mut a = art(dir.path(), &format!("a-{i}"), "roadmap.md", 1, 100 + i);
+            a.session = sess_a;
+            std::fs::write(&a.path, "roadmap milestone plan\n").unwrap();
+            records.push(ArtifactRecord {
+                artifact: a,
+                source_doc: None,
+                notebook: None,
+                project_snapshot: Some("Project A".into()),
+            });
+        }
+        let mut b = art(dir.path(), "b-0", "notes.txt", 1, 1);
+        b.session = sess_b;
+        std::fs::write(&b.path, "early roadmap draft\n").unwrap();
+        records.push(ArtifactRecord {
+            artifact: b,
+            source_doc: None,
+            notebook: None,
+            project_snapshot: Some("Project B".into()),
+        });
+
+        let cache = Arc::new(Cache::default());
+        let rows = Arc::new(Mutex::new(records));
+        let fetch = {
+            let rows = rows.clone();
+            move || -> Fetch {
+                let rows = rows.lock().clone();
+                Box::pin(async move { Ok(rows) })
+            }
+        };
+        let index = ready(&cache, fetch).await;
+
+        let mut lookup = ProjectLookup::default();
+        lookup
+            .session_projects
+            .insert(sess_a, Some("Project A".into()));
+        lookup
+            .session_projects
+            .insert(sess_b, Some("Project B".into()));
+
+        // Unscoped with limit 3 returns only Project A hits (B is ranked 9th).
+        let top = index.search_scoped("roadmap", 3, &::search::SearchScope::default(), &lookup);
+        assert_eq!(top.hits.len(), 3);
+        assert!(top.hits.iter().all(|h| h.project.as_deref() == Some("Project A")));
+        assert!(top.has_more);
+
+        // Scoped to Project B with limit 3 still finds b-0 (filter applied BEFORE limit).
+        let scope_b = ::search::SearchScope {
+            projects: Some(vec!["Project B".into()]),
+            include_unfiled: None,
+            include_archived: None,
+        };
+        let scoped = index.search_scoped("roadmap", 3, &scope_b, &lookup);
+        assert_eq!(scoped.hits.len(), 1);
+        assert_eq!(scoped.hits[0].artifact.call_id, "b-0");
+        assert_eq!(scoped.hits[0].project.as_deref(), Some("Project B"));
+        assert_eq!(scoped.hits[0].artifact.project.as_deref(), Some("Project B"));
+
+        // Moving sess_b to Project C updates search results immediately on the SAME cached Index.
+        lookup
+            .session_projects
+            .insert(sess_b, Some("Project C".into()));
+        assert!(index.search_scoped("roadmap", 3, &scope_b, &lookup).hits.is_empty());
+        let scope_c = ::search::SearchScope {
+            projects: Some(vec!["Project C".into()]),
+            include_unfiled: None,
+            include_archived: None,
+        };
+        let moved = index.search_scoped("roadmap", 3, &scope_c, &lookup);
+        assert_eq!(moved.hits.len(), 1);
+        assert_eq!(moved.hits[0].artifact.call_id, "b-0");
+        assert_eq!(moved.hits[0].project.as_deref(), Some("Project C"));
     }
 }

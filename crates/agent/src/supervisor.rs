@@ -1969,6 +1969,8 @@ impl Agents {
         origin: InputOrigin,
         delivery: Delivery,
     ) -> Result<(), String> {
+        // 233 §6.2: refuse turn writes on a session whose (root) project is archived.
+        self.check_session_project_active(sid).await?;
         // 179 D6: a person writing to a paused agent's session is told so
         // (no hold that a restart could lose, no silent wait).
         if origin == InputOrigin::External
@@ -2111,6 +2113,19 @@ impl Agents {
     /// [`SendInput`] / [`Steer`] from a human: routed as a fresh external
     /// request (47 §4.5). A pending peer wait is never answered implicitly;
     /// the owner answers a request by id with [`AnswerPeerRequest`] (50 §5.3).
+    /// 233 §6.2: refuse turn writes on a session whose (root) project is archived.
+    async fn check_session_project_active(&self, session: SessionId) -> Result<(), String> {
+        let store = self.store_for(session);
+        let root = store.root_of(session).await.unwrap_or(session);
+        let project = store
+            .session(root)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|s| s.project);
+        tools::project_gate::check_not_archived(project.as_deref())
+    }
+
     /// An `id` seen within [`SEEN_TTL`] is a retry: the remembered session is
     /// returned and nothing is routed. A routing failure is `Err` so the
     /// caller keeps the text.
@@ -2124,6 +2139,7 @@ impl Agents {
         delivery: Delivery,
     ) -> Result<SessionId, String> {
         let sid = session.unwrap_or_default();
+        self.check_session_project_active(sid).await?;
         if let Some(id) = id {
             self.seen.retain(|_, (_, t)| t.elapsed() < SEEN_TTL);
             if let Some((sid, _)) = self.seen.get(&id) {
@@ -4977,6 +4993,7 @@ impl Message<UseSkill> for Agents {
         // id makes the queue/inject lifecycle visible to UIs (they did not type it).
         // The user asked for it: a fresh request (47 §4.5).
         let sid = m.session.unwrap_or_default();
+        self.check_session_project_active(sid).await?;
         let (args, announced_terminals) = self.prepare_attached_terminals(sid, &m.args);
         let text = skills::use_text(&self.skills_dir(), &m.names, &args)?;
         // A routing failure is an `AgentEvent::Error` on `sid`, as before.
@@ -5188,6 +5205,7 @@ impl Message<Regenerate> for Agents {
     type Reply = Result<(), String>;
 
     async fn handle(&mut self, m: Regenerate, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.check_session_project_active(m.session).await?;
         self.search.invalidate();
         let actor = self.actor(m.session).await?.native()?.clone();
         // A rewind invalidates old candidates; the replayed opener is the
@@ -5214,6 +5232,7 @@ impl Message<EditTurn> for Agents {
     type Reply = Result<(), String>;
 
     async fn handle(&mut self, m: EditTurn, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.check_session_project_active(m.session).await?;
         check_files(&m.files).await?;
         self.search.invalidate();
         let actor = self.actor(m.session).await?.native()?.clone();
@@ -5361,6 +5380,26 @@ impl Message<ForkSession> for Agents {
                         fork = %id,
                         "log_index fork last_message_seq: {e:#}"
                     );
+                }
+            }
+        }
+        // 233 §4.2 #12: if the copied root project is archived, clear it so the
+        // fork is immediately usable instead of stranded under the archive guard.
+        if let Ok(Some(forked)) = self.store.session(id).await
+            && let Some(project) = forked.project.as_deref()
+            && tools::project_gate::is_project_archived(project)
+        {
+            match self.store.set_project(id, None).await {
+                Ok(_) => {
+                    tracing::info!(
+                        session = %id,
+                        source = %m.session,
+                        archived_project = %project,
+                        "cleared archived project on forked session"
+                    );
+                }
+                Err(e) => {
+                    tracing::error!(session = %id, "clear archived project on fork: {e:#}");
                 }
             }
         }
@@ -15507,6 +15546,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
     let cell_jobs = Arc::new(CellJobs::default());
     #[cfg(not(target_os = "ios"))]
     let idle_stop = Duration::from_secs(cfg.acp.idle_stop_secs);
+    register_session_project_resolver(store.clone());
     let agents = Agents::spawn_with_mailbox(
         Agents {
             rt: rt.clone(),
@@ -15920,6 +15960,7 @@ impl Message<SetSessionProject> for Agents {
         _: &mut Context<Self, Self::Reply>,
     ) -> Result<(), String> {
         let project = project::normalize_project(m.project.as_deref())?;
+        tools::project_gate::check_not_archived(project.as_deref())?;
         let root = self
             .store_for(m.session)
             .set_project(m.session, project.as_deref())
@@ -16289,7 +16330,23 @@ impl Message<CreateSession> for Agents {
         m: CreateSession,
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        let project = project::normalize_project(m.options.project.as_deref())?;
+        let mut project = project::normalize_project(m.options.project.as_deref())?;
+        if project.is_none()
+            && let Some(nb) = m.options.notebook.as_deref().filter(|n| !n.is_empty())
+            && let Ok(out) = crate::notebooks::invoke(
+                SessionId::new(),
+                "notebook_get",
+                serde_json::json!({ "id": nb }),
+            )
+            .await
+            && let Some(p) = out
+                .structured
+                .as_ref()
+                .and_then(|v| v["notebook"]["project"].as_str())
+        {
+            project = project::normalize_project(Some(p))?;
+        }
+        tools::project_gate::check_not_archived(project.as_deref())?;
         if let Some((model, effort)) = &m.options.advisor {
             if m.options.retention != Retention::Durable || m.options.harness.is_some() {
                 return Err("an advisor needs a durable native chat".into());
@@ -16909,6 +16966,23 @@ pub(crate) fn notice_authority(rt: &Runtime, agents: &ActorRef<Agents>) {
     );
 }
 
+/// 233 §4.2: register the process-wide session-project resolver used by tools in crates
+/// that do not depend on `agent` (`document`, etc.).
+fn register_session_project_resolver(store: Store) {
+    tools::project_gate::register_session_project_resolver(Arc::new(move |sid| {
+        let store = store.clone();
+        Box::pin(async move {
+            let root = store.root_of(sid).await.unwrap_or(sid);
+            store
+                .session(root)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|s| s.project)
+        })
+    }));
+}
+
 /// 148 R1 (`test-support`): [`bare_agents`] with `configured` deciding which
 /// providers count as keyed, spawned and registered as [`AGENT_ACTOR`] so a
 /// dependent crate's tests (the roster's desks) can talk to a live engine
@@ -16920,6 +16994,7 @@ pub async fn spawn_test_agents(
 ) -> Result<ActorRef<Agents>, String> {
     let mut a = bare_agents(rt.clone(), None, false).await;
     a.configured = Arc::new(configured);
+    register_session_project_resolver(a.store.clone());
     let agents = Agents::spawn(a);
     notice_authority(&rt, &agents);
     agents.register(AGENT_ACTOR).map_err(|e| e.to_string())?;
@@ -30748,5 +30823,140 @@ for line in sys.stdin:
 
         tools::registry::set_session_env_paused(s, None);
         assert!(refuse_if_session_env_paused(s).is_ok());
+    }
+
+    /// 233 B2: `Agents::input` enforces the project archive guard so every turn
+    /// entry point (`input`, `Broadcast`, `UseSkill`) refuses archived projects.
+    #[tokio::test]
+    async fn archived_project_blocks_input_use_skill_and_broadcast() {
+        let _g = crate::workspace_focus::ARCHIVE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        let (_scratch, mut a) = agents().await;
+        let (sid, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        a.store.set_project(sid, Some("Frozen")).await.unwrap();
+        tools::project_gate::set_archived_projects(["Frozen".to_owned()]);
+
+        // Direct `Agents::input` rejects archived project.
+        let err = a
+            .input(
+                sid,
+                None,
+                "hi".into(),
+                Vec::new(),
+                None,
+                InputOrigin::External,
+                Delivery::Steer,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.starts_with(tools::project_gate::PROJECT_ARCHIVED), "{err}");
+
+        // `Broadcast` marks the row Failed with `project_archived`.
+        let receipt = a
+            .broadcast(BroadcastRequest {
+                targets: BroadcastTargets::Sessions { ids: vec![sid] },
+                text: "ping".into(),
+                files: Vec::new(),
+                delivery: Delivery::Steer,
+                dry_run: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(receipt.rows.len(), 1);
+        assert!(
+            matches!(
+                &receipt.rows[0].outcome,
+                BroadcastOutcome::Failed { error }
+                    if error.starts_with(tools::project_gate::PROJECT_ARCHIVED)
+            ),
+            "{:?}",
+            receipt.rows[0].outcome
+        );
+
+        // `UseSkill` rejects archived project directly.
+        let agents = Agents::spawn(a);
+        let err = agents
+            .ask(UseSkill {
+                session: Some(sid),
+                names: vec!["anything".into()],
+                args: String::new(),
+                files: Vec::new(),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{err}"
+        );
+
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+    }
+
+    /// 233 M6: forking a session whose root project is archived clears the fork's
+    /// project so the fork is immediately usable; active projects stay intact.
+    #[tokio::test]
+    async fn fork_session_clears_archived_project_but_keeps_active() {
+        let _g = crate::workspace_focus::ARCHIVE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        let (_scratch, mut a) = agents().await;
+        let (archived_src, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        let (active_src, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        a.store
+            .set_project(archived_src, Some("Frozen"))
+            .await
+            .unwrap();
+        a.store
+            .set_project(active_src, Some("Active"))
+            .await
+            .unwrap();
+        a.store
+            .append(archived_src, &genai::chat::ChatMessage::user("hello"))
+            .await
+            .unwrap();
+        a.store
+            .append(active_src, &genai::chat::ChatMessage::user("hello"))
+            .await
+            .unwrap();
+        let store = a.store.clone();
+        let agents = Agents::spawn(a);
+
+        tools::project_gate::set_archived_projects(["Frozen".to_owned()]);
+
+        let archived_fork = agents
+            .ask(ForkSession {
+                session: archived_src,
+                through: None,
+                reply: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            store.session(archived_fork).await.unwrap().unwrap().project,
+            None,
+            "fork of archived project session must clear project"
+        );
+        assert_eq!(
+            store.session(archived_src).await.unwrap().unwrap().project.as_deref(),
+            Some("Frozen"),
+            "source session retains its archived project"
+        );
+
+        let active_fork = agents
+            .ask(ForkSession {
+                session: active_src,
+                through: None,
+                reply: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            store.session(active_fork).await.unwrap().unwrap().project.as_deref(),
+            Some("Active"),
+            "fork of active project session keeps its project"
+        );
+
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
     }
 }

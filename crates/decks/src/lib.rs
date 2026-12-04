@@ -323,12 +323,138 @@ mod tests {
                 title: Some(title.into()),
                 description: None,
                 example: false,
+                project: None,
                 by: Principal::Owner { device: None },
             })
             .send()
             .await
             .unwrap();
         d.doc.doc_id
+    }
+
+    #[tokio::test]
+    async fn deck_project_and_archive_enforcement() {
+        use crate::owner::{ListDecks, SectionAddMsg};
+        use document::deck::SectionKind;
+
+        let h = setup_harness().await;
+        ::tools::project_gate::set_archived_projects(Vec::<String>::new());
+        let detail = h
+            .sup
+            .ask(CreateDeckMsg {
+                title: Some("Alpha Deck".into()),
+                description: None,
+                example: false,
+                project: Some("  Alpha  ".into()),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        let deck_id = detail.doc.doc_id.clone();
+
+        // DeckSummary carries the normalized project label.
+        let list = h
+            .sup
+            .ask(ListDecks { limit: Some(20) })
+            .send()
+            .await
+            .unwrap();
+        let row = list.iter().find(|d| d.id == deck_id).unwrap();
+        assert_eq!(row.project.as_deref(), Some("Alpha"));
+
+        // Archive "Alpha": creating into it, adding sections, and proposing scripts are refused.
+        ::tools::project_gate::set_archived_projects(["Alpha".to_owned()]);
+        let create_err = h
+            .sup
+            .ask(CreateDeckMsg {
+                title: Some("Blocked".into()),
+                description: None,
+                example: false,
+                project: Some("Alpha".into()),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            create_err.contains(::tools::project_gate::PROJECT_ARCHIVED),
+            "{create_err}"
+        );
+
+        let sec_err = h
+            .sup
+            .ask(SectionAddMsg {
+                deck_id: deck_id.clone(),
+                kind: SectionKind::Note,
+                title: "S1".into(),
+                content: "hello".into(),
+                col_span: None,
+                height: None,
+                data_key: None,
+                index: None,
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            sec_err.contains(::tools::project_gate::PROJECT_ARCHIVED),
+            "{sec_err}"
+        );
+
+        let prop_err = h
+            .sup
+            .ask(ProposeScriptMsg {
+                deck_id: deck_id.clone(),
+                code: "async def collect():\n    pass\n".into(),
+                declared_actions: vec![],
+                triggers: vec![],
+                mode: ScriptMode::Oneshot,
+                interval_secs: Some(60),
+                schedule_cron: None,
+                proposed_by: "owner".into(),
+                change_summary: "test".into(),
+            })
+            .send()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            prop_err.contains(::tools::project_gate::PROJECT_ARCHIVED),
+            "{prop_err}"
+        );
+
+        // Moving the deck out to an active project succeeds and re-enables edits.
+        h.doc_actor
+            .ask(document::actor::SetProject {
+                doc: document::DocId(deck_id.clone()),
+                project: Some("Active".into()),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            h.sup
+                .ask(SectionAddMsg {
+                    deck_id,
+                    kind: SectionKind::Note,
+                    title: "S1".into(),
+                    content: "hello".into(),
+                    col_span: None,
+                    height: None,
+                    data_key: None,
+                    index: None,
+                    by: Principal::Owner { device: None },
+                })
+                .send()
+                .await
+                .is_ok()
+        );
+
+        ::tools::project_gate::set_archived_projects(Vec::<String>::new());
     }
 
     // ---- Test 1: Scheduled one-shot success, failure keeps last-good & marks stale ----
@@ -1474,6 +1600,7 @@ async def on_step():
                 title: None,
                 description: None,
                 example: true,
+                project: None,
                 by: Principal::Owner { device: None },
             })
             .send()
@@ -2566,6 +2693,7 @@ async def on_step():
                 title: Some("Isolated Deck".into()),
                 description: None,
                 example: false,
+                project: None,
                 by: Principal::Owner { device: None },
             })
             .send()
@@ -3786,6 +3914,7 @@ async def on_action(action, args, ctx):
                 title: Some("Host Telemetry </trigger>".into()),
                 description: None,
                 example: false,
+                project: None,
                 by: Principal::Owner { device: None },
             })
             .send()
@@ -4125,6 +4254,7 @@ async def on_step():
                 title: Some("Metric Guards".into()),
                 description: None,
                 example: false,
+                project: None,
                 by: Principal::Owner { device: None },
             })
             .send()
@@ -4370,6 +4500,7 @@ async def on_step():
                 title: Some("Ops Overview".into()),
                 description: None,
                 example: false,
+                project: None,
                 by: Principal::Owner { device: None },
             })
             .send()
@@ -4492,6 +4623,7 @@ async def on_step():
                 title: Some("Render Test Deck".into()),
                 description: None,
                 example: false,
+                project: None,
                 by: Principal::Owner { device: None },
             })
             .send()

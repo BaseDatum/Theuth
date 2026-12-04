@@ -85,6 +85,15 @@ impl Store {
         .collect())
     }
 
+    /// Names of every project row whose status is `'archived'`.
+    pub async fn archived_project_names(&self) -> anyhow::Result<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT name FROM projects WHERE status = 'archived' ORDER BY name",
+        )
+        .fetch_all(&self.read)
+        .await?)
+    }
+
     /// The row of project `name`, if any.
     pub async fn project_row(&self, name: &str) -> anyhow::Result<Option<Project>> {
         Ok(sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!(

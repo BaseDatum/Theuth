@@ -11,6 +11,7 @@ import { keys } from '@/components/tasks/queries'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useSidebar } from '@/components/ui/sidebar'
 import { queryKeys, useApi } from '@/lib/rpc'
+import { openAcrossLenses } from '@/lib/cross-space'
 import { revealSection } from '@/lib/sidebar-reveal'
 import { chatLeaves, isDraft, storedChatLeaves, usePanes } from '@/lib/panes'
 import { live, notAdvisor, notStudy, rootOf } from '@/lib/session-tree'
@@ -568,7 +569,7 @@ export function workspaceTarget({
 export function RailSections({ active }: { active: string | undefined }) {
   const navigate = useNavigate()
   const { setOpen } = useSidebar()
-  const { sessions, subs, activeSet, recent } = useSidebarSessions()
+  const { sessions, subs, activeSet, recent, runningElsewhere = [] } = useSidebarSessions()
   const sections = useMemo(() => railSections(buildRows(sessions, [], undefined, false, activeSet, recent)), [sessions, activeSet, recent])
   const here = useMemo(() => rootOf(sessions, active), [sessions, active])
   const leaves = usePanes((s) => s.leaves)
@@ -634,7 +635,7 @@ export function RailSections({ active }: { active: string | undefined }) {
                       workspace()
                     }}
                   >
-                    Open workspace
+                    Open space
                   </button>
                 ) : undefined
               }
@@ -650,6 +651,48 @@ export function RailSections({ active }: { active: string | undefined }) {
           </RailPopover>
         )
       })}
+      {runningElsewhere.length > 0 && (
+        <RailPopover
+          id="running-elsewhere"
+          pop={pop}
+          label={`${runningElsewhere.length} running elsewhere`}
+          active={false}
+          icon={
+            <span className="relative inline-flex" data-testid="rail-running-elsewhere">
+              <Zap className="size-[18px] text-fg-tertiary" />
+              <span className={cn(ICON_MARK, 'bg-success')} aria-label="running elsewhere" />
+            </span>
+          }
+        >
+          <PopHeader
+            icon={<Zap className="size-4 text-success" />}
+            label={`${runningElsewhere.length} running elsewhere`}
+            count={runningElsewhere.length}
+          />
+          <ul>
+            {runningElsewhere.slice(0, POPOVER_CAP).map((s) => (
+              <li key={s.id}>
+                <button
+                  type="button"
+                  data-rail-item
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-foreground outline-hidden hover:bg-accent focus-visible:bg-accent"
+                  onClick={() => {
+                    pop.close()
+                    openAcrossLenses(
+                      { kind: 'session', id: s.id, project: s.project, title: s.title ?? undefined },
+                      { navigate: (href) => void navigate({ href }) },
+                    )
+                  }}
+                >
+                  <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden />
+                  <span className="min-w-0 flex-1 truncate">{s.title?.trim() || 'Untitled chat'}</span>
+                  <span className="shrink-0 text-[10px] text-fg-tertiary">{s.project ?? 'Unfiled'}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </RailPopover>
+      )}
       <Capability required={{ methods: ['desk_open', 'list_sessions'] }} hide>
         <RailDesks pop={pop} active={active} onShowAll={() => showAll('desks')} />
       </Capability>

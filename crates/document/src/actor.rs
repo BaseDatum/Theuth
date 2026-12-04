@@ -512,6 +512,9 @@ impl DocumentActor {
         from_helper: bool,
         touched: Vec<String>,
     ) -> Result<(), String> {
+        if !matches!(by, Principal::File) {
+            self.check_doc_project_active(doc).await?;
+        }
         let max = self.cfg.max_doc_bytes;
         let store = self.store.clone();
         let mut force_snapshot_after = false;
@@ -1749,7 +1752,13 @@ impl Message<Edit> for DocumentActor {
         // server that cannot be reached answers `NotHub:<id>` — an error the caller sees and may
         // retry, never a drop.
         match self.route_doc(&m.doc, false) {
-            Ok(Route::Serve) => self.start_edit(&m.doc, m.edits, m.by, EditReply::Typed(tx)),
+            Ok(Route::Serve) => {
+                if let Err(e) = self.check_doc_project_active(&m.doc).await {
+                    tx.send(Err(EditError::Other(e)));
+                    return reply;
+                }
+                self.start_edit(&m.doc, m.edits, m.by, EditReply::Typed(tx));
+            }
             Ok(Route::Park) => {
                 let doc = m.doc.clone();
                 self.park(&doc, m, tx, None);
@@ -2036,6 +2045,10 @@ impl Message<UndoSessionEdit> for DocumentActor {
         let Some((m, tx)) = self.gate_here(&doc, m, tx) else {
             return reply;
         };
+        if let Err(e) = self.check_doc_project_active(&m.doc).await {
+            tx.send(Err(e));
+            return reply;
+        }
         self.run_undo_session_edit(m, tx);
         reply
     }
@@ -2547,6 +2560,10 @@ impl Message<Rename> for DocumentActor {
         let Some((m, tx)) = self.gate_here(&doc, m, tx) else {
             return reply;
         };
+        if let Err(e) = self.check_doc_project_active(&m.doc).await {
+            tx.send(Err(e));
+            return reply;
+        }
         let title = m.title.trim().to_owned();
         if title.is_empty() {
             tx.send(Err("title must not be empty".into()));
@@ -2641,6 +2658,48 @@ pub struct SetProject {
     pub project: Option<String>,
 }
 
+impl DocumentActor {
+    /// 233 §6.2: resolve `doc`'s project label (`notebooks.project` for notebooks,
+    /// owning meeting's project via [`tools::project_gate::meeting_project`] for meeting notes,
+    /// `docs.project` for free-standing docs).
+    pub(crate) async fn doc_project(&self, doc: &DocId) -> Result<Option<String>, String> {
+        let err = |e: anyhow::Error| format!("{e:#}");
+        let Some(row) = self.store.summary(doc).await.map_err(err)? else {
+            return Ok(None);
+        };
+        if row.kind == DocKind::Notebook {
+            let nb = self.store.notebook_row(doc).await.map_err(err)?;
+            return Ok(nb.and_then(|r| r.project));
+        }
+        if let Binding::MeetingNote(ref meeting_id) = row.binding {
+            return Ok(tools::project_gate::meeting_project(meeting_id).await);
+        }
+        Ok(row.project)
+    }
+
+    /// 233 §6.2: refuse writes to any document whose project is archived.
+    pub(crate) async fn check_doc_project_active(&self, doc: &DocId) -> Result<(), String> {
+        let project = self.doc_project(doc).await?;
+        tools::project_gate::check_not_archived(project.as_deref())
+    }
+}
+
+/// `ask` → `Result<Option<String>, String>`: resolve a document's project label (`docs.project`
+/// or `notebooks.project`), for cross-crate archive checks (`cells`, `decks`).
+#[derive(Clone, Debug)]
+pub struct ProjectOf {
+    /// Document id.
+    pub doc: DocId,
+}
+
+impl Message<ProjectOf> for DocumentActor {
+    type Reply = Result<Option<String>, String>;
+
+    async fn handle(&mut self, m: ProjectOf, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.doc_project(&m.doc).await
+    }
+}
+
 impl Message<SetProject> for DocumentActor {
     type Reply = Result<DocSummary, String>;
 
@@ -2652,11 +2711,15 @@ impl Message<SetProject> for DocumentActor {
         if !row.kind.free_standing() {
             return Err("project_owned_by_binding".into());
         }
-        if row.project == m.project {
+        let project = tools::project_gate::normalize_project(m.project.as_deref())?;
+        // 233 §6.2: moving out (to None or an active project) is always allowed;
+        // filing into an archived project is refused.
+        tools::project_gate::check_not_archived(project.as_deref())?;
+        if row.project == project {
             return Ok(row);
         }
         self.store
-            .set_project(&m.doc, m.project.as_deref())
+            .set_project(&m.doc, project.as_deref())
             .await
             .map_err(err)?;
         // The notes list refreshes on `DocumentChanged`; nothing in the document itself changed.
@@ -2668,10 +2731,7 @@ impl Message<SetProject> for DocumentActor {
             deleted: false,
         };
         self.rt.publish(changed).await;
-        Ok(DocSummary {
-            project: m.project,
-            ..row
-        })
+        Ok(DocSummary { project, ..row })
     }
 }
 
@@ -2706,6 +2766,7 @@ impl Message<DeleteNote> for DocumentActor {
             if !kind.free_standing() {
                 return Err("delete_via_owner".into());
             }
+            self.check_doc_project_active(&m.doc).await?;
             self.delete_doc(&m.doc).await
         }
         .await;
@@ -2960,6 +3021,10 @@ impl Message<Restore> for DocumentActor {
         let Some((m, tx)) = self.gate_here(&doc, m, tx) else {
             return reply;
         };
+        if let Err(e) = self.check_doc_project_active(&m.doc).await {
+            tx.send(Err(e));
+            return reply;
+        }
         let kind = match self.open.get(&m.doc) {
             Some(o) => o.meta.kind,
             None => match self.store.read_meta(&m.doc) {
@@ -3591,8 +3656,9 @@ impl Message<Flush> for DocumentActor {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use kameo::actor::Spawn as _;
 
     #[test]
     fn title_of_reads_the_header_or_the_first_line() {
@@ -3652,5 +3718,334 @@ mod tests {
                 (3, String::new())
             ]
         );
+    }
+
+    /// Guard for tests mutating the process-wide `tools::project_gate` state.
+    pub(crate) static ARCHIVE_TEST_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+    #[tokio::test]
+    async fn archived_project_refuses_writes_and_allows_reads_and_move_out() {
+        let _g = ARCHIVE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let store = crate::store::Store::open(dir.path()).await.unwrap();
+        let note_id = DocId::new();
+        let other_id = DocId::new();
+        let nb_id = DocId::new();
+        let meeting_note_id = DocId::new();
+        let make_meta = |id: &DocId, kind: DocKind, binding: Binding, title: &str| DocMeta {
+            id: id.clone(),
+            kind,
+            title: title.into(),
+            derived: binding.derived(id),
+            binding,
+            fragment: "blocks".into(),
+            members: vec![crate::meta::Member {
+                pub_: "guest1".into(),
+                name: "Guest".into(),
+                color: String::new(),
+                role: crate::meta::Role::Editor,
+                added_ms: 1,
+                via: None,
+                last_seen_ms: 1,
+            }],
+            links: vec![],
+            agent: crate::meta::AgentStyle::default(),
+            last_export: None,
+            authors: Default::default(),
+            created_ms: 0,
+            updated_ms: 0,
+            home: None,
+            home_ms: 0,
+            serve_epoch: 0,
+            served_by: None,
+            revoked: Default::default(),
+        };
+        store
+            .create(&make_meta(&note_id, DocKind::Note, Binding::Note, "N1"))
+            .await
+            .unwrap();
+        store
+            .create(&make_meta(&other_id, DocKind::Note, Binding::Note, "N2"))
+            .await
+            .unwrap();
+        store
+            .create(&make_meta(
+                &nb_id,
+                DocKind::Notebook,
+                Binding::Notebook,
+                "NB1",
+            ))
+            .await
+            .unwrap();
+        store
+            .notebook_upsert(&crate::store::NotebookRow {
+                id: nb_id.clone(),
+                project: Some("Frozen".into()),
+                archived_ms: None,
+            })
+            .await
+            .unwrap();
+        store
+            .create(&make_meta(
+                &meeting_note_id,
+                DocKind::MeetingNote,
+                Binding::MeetingNote("m-arch-1".into()),
+                "Meeting Notes",
+            ))
+            .await
+            .unwrap();
+
+        let meeting_proj = Arc::new(std::sync::RwLock::new(Some("Frozen".to_owned())));
+        {
+            let meeting_proj = meeting_proj.clone();
+            tools::project_gate::register_meeting_project_resolver(Arc::new(move |id| {
+                let p = if id == "m-arch-1" {
+                    meeting_proj.read().unwrap().clone()
+                } else {
+                    None
+                };
+                Box::pin(async move { p })
+            }));
+        }
+
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let helper = crate::helper::Helper::new(tx, rt.shutdown.clone());
+        let actor = DocumentActor::spawn(DocumentActor::new(
+            store,
+            helper,
+            crate::DocumentsConfig::default(),
+            rt,
+        ));
+
+        // File note under "Frozen" while active, trimming whitespace.
+        let s = actor
+            .ask(SetProject {
+                doc: note_id.clone(),
+                project: Some("  Frozen  ".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(s.project.as_deref(), Some("Frozen"));
+        assert_eq!(
+            actor.ask(ProjectOf { doc: note_id.clone() }).await.unwrap(),
+            Some("Frozen".into())
+        );
+
+        // Now archive "Frozen".
+        tools::project_gate::set_archived_projects(["Frozen".to_owned()]);
+
+        // Reads still work (owner & guest).
+        let guest = Principal::Member {
+            pub_: "guest1".into(),
+            device: None,
+        };
+        assert!(
+            actor
+                .ask(MetaOf {
+                    doc: note_id.clone(),
+                    by: guest.clone(),
+                })
+                .await
+                .is_ok()
+        );
+
+        // Content edit refused.
+        let edit_err = actor
+            .ask(Edit {
+                doc: note_id.clone(),
+                edits: vec![],
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            edit_err.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{edit_err}"
+        );
+
+        // Share guest editor Yjs update refused (read-only).
+        let upd_err = actor
+            .ask(ApplyUpdate {
+                doc: note_id.clone(),
+                update: base64::engine::general_purpose::STANDARD.encode([0u8, 0u8]),
+                by: guest,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            upd_err.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{upd_err}"
+        );
+
+        // Rename & DeleteNote refused.
+        let ren_err = actor
+            .ask(Rename {
+                doc: note_id.clone(),
+                title: "New".into(),
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            ren_err.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{ren_err}"
+        );
+        let del_err = actor
+            .ask(DeleteNote {
+                doc: note_id.clone(),
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            del_err.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{del_err}"
+        );
+
+        // Filing another doc INTO archived project refused.
+        let file_err = actor
+            .ask(SetProject {
+                doc: other_id.clone(),
+                project: Some("Frozen".into()),
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            file_err.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{file_err}"
+        );
+
+        // Notebook item add and title-only update refused while archived.
+        let nb_add_err = actor
+            .ask(crate::notebook::NotebookItemAdd {
+                notebook: nb_id.clone(),
+                kind: crate::notebook::ItemKind::Note,
+                item: other_id.to_string(),
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            nb_add_err.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{nb_add_err}"
+        );
+        let nb_upd_err = actor
+            .ask(crate::notebook::NotebookUpdate {
+                id: nb_id.clone(),
+                title: Some("Renamed".into()),
+                project: None,
+                archived: None,
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            nb_upd_err.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{nb_upd_err}"
+        );
+
+        // Moving OUT of an archived project is ALWAYS allowed (to active project or None).
+        let moved = actor
+            .ask(SetProject {
+                doc: note_id.clone(),
+                project: Some("Active".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(moved.project.as_deref(), Some("Active"));
+        assert!(
+            actor
+                .ask(Rename {
+                    doc: note_id.clone(),
+                    title: "Now Editable".into(),
+                })
+                .await
+                .is_ok()
+        );
+        // Move notebook out to Unfiled (Some(None)) is also allowed.
+        assert!(
+            actor
+                .ask(crate::notebook::NotebookUpdate {
+                    id: nb_id.clone(),
+                    title: None,
+                    project: Some(None),
+                    archived: None,
+                    by: Principal::Owner { device: None },
+                })
+                .await
+                .is_ok()
+        );
+        assert_eq!(actor.ask(ProjectOf { doc: nb_id }).await.unwrap(), None);
+
+        // 233 B3: Meeting note resolves its owning meeting's project via the registered
+        // resolver; edits/renames are refused while the meeting's project is archived,
+        // and succeed once the meeting moves out to an active project (or Unfiled).
+        assert_eq!(
+            actor
+                .ask(ProjectOf {
+                    doc: meeting_note_id.clone(),
+                })
+                .await
+                .unwrap(),
+            Some("Frozen".into())
+        );
+        let mtg_edit_err = actor
+            .ask(Edit {
+                doc: meeting_note_id.clone(),
+                edits: vec![],
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            mtg_edit_err.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{mtg_edit_err}"
+        );
+        let mtg_upd_err = actor
+            .ask(ApplyUpdate {
+                doc: meeting_note_id.clone(),
+                update: base64::engine::general_purpose::STANDARD.encode([0u8, 0u8]),
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            mtg_upd_err.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{mtg_upd_err}"
+        );
+        // Move meeting out of archived project -> meeting note becomes editable again.
+        *meeting_proj.write().unwrap() = Some("Active".into());
+        assert_eq!(
+            actor
+                .ask(ProjectOf {
+                    doc: meeting_note_id.clone(),
+                })
+                .await
+                .unwrap(),
+            Some("Active".into())
+        );
+        assert!(
+            actor
+                .ask(ApplyUpdate {
+                    doc: meeting_note_id,
+                    update: base64::engine::general_purpose::STANDARD.encode([0u8, 0u8]),
+                    by: Principal::Owner { device: None },
+                })
+                .await
+                .is_ok()
+        );
+
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
     }
 }

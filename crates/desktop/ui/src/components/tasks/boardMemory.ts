@@ -22,6 +22,10 @@ export function parseBoardSearch(s: Record<string, unknown>): BoardSearch {
 
 export const BOARD_KEY = 'theuth_tasks_board'
 
+/** Storage key scoped by Space id (`main` / omitted keeps `BOARD_KEY` so existing devices stay compatible). */
+export const boardStorageKey = (spaceId?: string | null): string =>
+  spaceId && spaceId !== 'main' ? `${BOARD_KEY}:${spaceId}` : BOARD_KEY
+
 /** The slice of Web Storage the board uses; tests pass a Map-backed one. */
 export type BoardStore = { getItem(key: string): string | null; setItem(key: string, value: string): void }
 
@@ -33,19 +37,19 @@ const device = (): BoardStore | null => {
   }
 }
 
-/** Keep the board's RAW URL search: `{}` is a legitimate "no filters" and a never-picked project stays "first project". */
-export function rememberBoard(search: BoardSearch, storage = device()): void {
+/** Keep the board's RAW URL search per Space: `{}` is a legitimate "no filters" and a never-picked project stays "first project". */
+export function rememberBoard(search: BoardSearch, storage = device(), spaceId?: string | null): void {
   try {
-    storage?.setItem(BOARD_KEY, JSON.stringify(search))
+    storage?.setItem(boardStorageKey(spaceId), JSON.stringify(search))
   } catch {
     // Private mode or a full quota: the board simply forgets.
   }
 }
 
-/** The remembered filters, re-validated by `parseBoardSearch`; `{}` for anything missing or unreadable. */
-export function recallBoard(storage = device()): BoardSearch {
+/** The remembered filters for `spaceId`, re-validated by `parseBoardSearch`; `{}` for anything missing or unreadable. */
+export function recallBoard(storage = device(), spaceId?: string | null): BoardSearch {
   try {
-    const raw = storage?.getItem(BOARD_KEY)
+    const raw = storage?.getItem(boardStorageKey(spaceId))
     if (!raw) return {}
     const parsed: unknown = JSON.parse(raw)
     return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parseBoardSearch(parsed as Record<string, unknown>) : {}
@@ -61,11 +65,26 @@ export type EntryCause = 'preload' | 'enter' | 'stay'
  * Where a bare entry to `/tasks` should land: the remembered filters when the board is being ENTERED with no search
  * of its own and there is something to restore; otherwise nowhere. Explicit entries (AgentDetail's `agent`, the Hud's
  * `state`) keep their search, in-place filter edits (`stay`) never snap back — clearing the last filter is `{}` with
- * `stay` — and preloads do not redirect.
+ * `stay` — and preloads do not redirect. When `allowedProjects` is supplied (a non-Main Space), a remembered `project`
+ * outside that Space is dropped so switching Spaces never redirects to a globally remembered project.
  */
-export function boardEntryRedirect(cause: EntryCause, search: BoardSearch, remembered: BoardSearch): BoardSearch | null {
+export function boardEntryRedirect(
+  cause: EntryCause,
+  search: BoardSearch,
+  remembered: BoardSearch,
+  allowedProjects?: readonly string[] | null,
+): BoardSearch | null {
   if (cause !== 'enter' || Object.keys(search).length > 0) return null
-  return Object.keys(remembered).length > 0 ? remembered : null
+  const sanitized: BoardSearch = { ...remembered }
+  if (
+    allowedProjects !== undefined &&
+    allowedProjects !== null &&
+    sanitized.project &&
+    !allowedProjects.includes(sanitized.project)
+  ) {
+    delete sanitized.project
+  }
+  return Object.keys(sanitized).length > 0 ? sanitized : null
 }
 
 // Per window, never persisted: a reload or a new window starts at the left like any fresh visit.

@@ -34,6 +34,7 @@ export const asksSource: LibrarySource = {
         id: a.session,
         type: 'ask',
         title: a.question || 'Untitled ask',
+        project: ctx.projectsBySession.get(a.session),
         meta: `${a.scope.length} ${a.scope.length === 1 ? 'notebook' : 'notebooks'}`,
         updatedAt: Number(a.created_ms) || 0,
         statusTone: a.done ? null : 'live',
@@ -41,7 +42,7 @@ export const asksSource: LibrarySource = {
         open: () => void ctx.navigate({ to: '/ask/$session', params: { session: a.session } }),
         raw: { kind: 'ask', ask: a },
       }))
-    }, [canAsks, asksQ.data, ctx.navigate])
+    }, [canAsks, asksQ.data, ctx.projectsBySession, ctx.navigate])
 
     const loading = canAsks && asksQ.isPending
     const fetching = canAsks && asksQ.isFetching

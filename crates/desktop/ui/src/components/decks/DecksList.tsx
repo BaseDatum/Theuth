@@ -11,7 +11,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react'
-import { type KeyboardEvent, useState } from 'react'
+import { type KeyboardEvent, useMemo, useState } from 'react'
 import { useViewDrag } from '@/components/chat/Panes'
 import { SectionBand } from '@/components/nav/SectionBand'
 import { SectionRow } from '@/components/nav/SectionRow'
@@ -24,6 +24,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
+import { inLens, useActiveLens } from '@/lib/lens'
 import { notify } from '@/lib/notify'
 import { cn } from '@/lib/utils'
 import { useConnection } from '@/store/connection'
@@ -281,7 +282,12 @@ function DeckCard({ d }: { d: DeckSummary }) {
 
 export function DecksList() {
   const navigate = useNavigate()
+  const activeLens = useActiveLens()
   const list = useDecksList()
+  const visible = useMemo(
+    () => (list.data ? list.data.filter((d) => inLens(activeLens, d.project ?? null)) : undefined),
+    [list.data, activeLens],
+  )
   const create = useCreateDeck()
 
   const createAndOpen = (example: boolean) => {
@@ -328,7 +334,7 @@ export function DecksList() {
             </div>
           )}
           {list.isError && <p className="p-2 text-sm text-danger">{list.error.message}</p>}
-          {list.data?.length === 0 && (
+          {visible?.length === 0 && (
             <div
               className="mx-auto my-10 max-w-md space-y-4 rounded-2xl border border-dashed border-border-subtle bg-layer-1/40 p-8 text-center"
               data-decks-empty-state
@@ -350,9 +356,9 @@ export function DecksList() {
               </div>
             </div>
           )}
-          {list.data && list.data.length > 0 && (
+          {visible && visible.length > 0 && (
             <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2" data-decks-grid>
-              {list.data.map((d) => (
+              {visible.map((d) => (
                 <DeckCard key={d.id} d={d} />
               ))}
             </ul>

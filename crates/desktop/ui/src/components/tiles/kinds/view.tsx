@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { TileFrame } from '@/components/tiles/TileFrame'
 import type { ViewProps } from '@/components/tiles/open'
 import type { TileKind, TileRender } from '@/components/tiles/types'
+import { openAcrossLenses } from '@/lib/cross-space'
 import { usePanes } from '@/lib/panes'
 import { deckPopoutTarget, nodeTerminalPopoutTarget, openPopout } from '@/lib/popout'
 import { setTileProps } from '@/lib/tiles'
@@ -43,8 +44,18 @@ function ViewTile({ tile, first, close }: TileRender) {
     const outer = isOuterRoute(href)
     if (!outer) return false
     if (outer.kind === 'chat') {
-      usePanes.getState().show(outer.session)
-      void outerNavigateRef.current({ href: outer.href })
+      openAcrossLenses(
+        {
+          kind: 'session',
+          id: outer.session,
+          href: outer.href,
+          open: () => {
+            usePanes.getState().show(outer.session)
+            void outerNavigateRef.current({ href: outer.href })
+          },
+        },
+        { navigate: (h) => void outerNavigateRef.current({ href: h }) },
+      )
     } else {
       void outerNavigateRef.current({ href: outer.href })
     }

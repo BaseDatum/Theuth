@@ -360,6 +360,7 @@
   "get_secret_ux_settings",
   "get_session_environments",
   "get_todos",
+  "get_workspace_environments",
   "handoff_resolve",
   "handoffs_list",
   "harness_hook",
@@ -521,6 +522,7 @@
   "mesh_status",
   "mesh_unpair_preview",
   "nb_search",
+  "new_item_defaults",
   "new_session",
   "notebook_ask",
   "notebook_ask_list",
@@ -745,6 +747,7 @@
   "set_tool_category",
   "set_vision_effort",
   "set_vision_model",
+  "set_workspace_environments",
   "settings_values",
   "share_delegate",
   "share_list",
@@ -900,5 +903,13 @@
   "whiteboard_turn",
   "whiteboard_unbind",
   "whiteboard_undo_turn",
-  "withdraw"
+  "withdraw",
+  "workspace_archive",
+  "workspace_create",
+  "workspace_delete",
+  "workspace_focus",
+  "workspace_restore",
+  "workspace_set_projects",
+  "workspace_update",
+  "workspaces_list"
 ]

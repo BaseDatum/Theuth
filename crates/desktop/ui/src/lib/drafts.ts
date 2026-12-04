@@ -16,6 +16,9 @@
 
 import { create } from 'zustand'
 import type { AttachRef } from '@/lib/attach'
+import { activeSpaceDefaultProject } from '@/lib/cross-space'
+import { MAIN_ID } from '@/lib/lens'
+import { usePanes } from '@/lib/panes'
 import type { Paste, Pastes } from '@/lib/pastes'
 import { isNoSuchSession } from '@/lib/no-such-session'
 import { harnessGroups, matchHarnessOptionValue } from '@/lib/harness-options'
@@ -64,6 +67,8 @@ type Saved = {
   edits: Record<string, Edit>
   pick?: DraftPick
   settings?: DraftSettings
+  /** Per-Space create-settings (233 §4): keyed by active Space id so switching Spaces keeps each Space's own draft options. */
+  settingsBySpace?: Record<string, DraftSettings>
   opening?: Opening | null
 }
 
@@ -86,6 +91,8 @@ type Store = {
   setAlwaysAsk(name: string, on: boolean): void
   setOpening(opening: Opening | null): void
   spend(): void
+  /** Swap `settings` to `nextSpaceId` and clear any held `opening` session from `prevSpaceId`. */
+  onSpaceSwitch(prevSpaceId: string, nextSpaceId: string): void
   set(key: string, draft: Draft): void
   setText(key: string, text: string): void
   setPastes(key: string, pastes: Pastes | ((held: Pastes) => Pastes)): void
@@ -104,14 +111,39 @@ type Store = {
 
 type Persisted = Pick<Store, 'by' | 'edits' | 'pick' | 'settings' | 'opening'>
 
+const currentSpaceId = (): string => usePanes.getState().activeWorkspaceId || MAIN_ID
+
+/** Per-Space create-settings map kept alongside `composer-drafts` so `load()` preserves its 5-key shape. */
+let spaceSettingsCache: Record<string, DraftSettings> = {}
+
+function loadSpaceSettings(): Record<string, DraftSettings> {
+  try {
+    const s = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Saved>
+    return { ...(s.settingsBySpace ?? {}) }
+  } catch {
+    return {}
+  }
+}
+
 export function load(): Persisted {
   try {
     const s = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Saved>
     const by: Record<string, Draft> = {}
     for (const [k, d] of Object.entries(s.drafts ?? {}))
       by[k] = { text: d.text, pastes: new Map(d.pastes), ...(d.unsent ? { unsent: d.unsent } : {}) }
-    return { by, edits: s.edits ?? {}, pick: { ...NO_PICK, ...s.pick }, settings: s.settings ?? {}, opening: s.opening ?? null }
+    const spaceId = currentSpaceId()
+    spaceSettingsCache = { ...(s.settingsBySpace ?? {}) }
+    const activeSettings = spaceSettingsCache[spaceId] ?? (spaceId === MAIN_ID ? s.settings : undefined) ?? {}
+    if (Object.keys(activeSettings).length > 0) spaceSettingsCache[spaceId] = activeSettings
+    return {
+      by,
+      edits: s.edits ?? {},
+      pick: { ...NO_PICK, ...s.pick },
+      settings: activeSettings,
+      opening: s.opening ?? null,
+    }
   } catch {
+    spaceSettingsCache = {}
     return { by: {}, edits: {}, pick: NO_PICK, settings: {}, opening: null }
   }
 }
@@ -121,7 +153,10 @@ function save({ by, edits, pick, settings, opening }: Persisted): void {
   for (const [k, d] of Object.entries(by))
     if (d.text || d.pastes.size) drafts[k] = { text: d.text, pastes: [...d.pastes], ...(d.unsent ? { unsent: d.unsent } : {}) }
   try {
-    localStorage.setItem(KEY, JSON.stringify({ drafts, edits, pick, settings, opening } satisfies Saved))
+    localStorage.setItem(
+      KEY,
+      JSON.stringify({ drafts, edits, pick, settings, settingsBySpace: spaceSettingsCache, opening } satisfies Saved),
+    )
   } catch {
     // Storage full or disabled: the draft still lives in the store for this run.
   }
@@ -130,7 +165,9 @@ function save({ by, edits, pick, settings, opening }: Persisted): void {
 export const useDrafts = create<Store>()((set, get) => ({
   ...load(),
   setSettings(patch) {
+    const spaceId = currentSpaceId()
     const settings = { ...get().settings, ...patch }
+    spaceSettingsCache = { ...spaceSettingsCache, [spaceId]: settings }
     save({ ...get(), settings })
     set({ settings })
   },
@@ -141,9 +178,11 @@ export const useDrafts = create<Store>()((set, get) => ({
     get().setSettings({ hidden: { ...get().settings.hidden, ...Object.fromEntries(names.map((name) => [name, hidden])) } })
   },
   setAlwaysAsk(name, on) {
+    const spaceId = currentSpaceId()
     const { alwaysAsk = [], ...others } = get().settings
     const names = on ? [...new Set([...alwaysAsk, name])].sort() : alwaysAsk.filter((n) => n !== name)
     const settings = names.length ? { ...others, alwaysAsk: names } : others
+    spaceSettingsCache = { ...spaceSettingsCache, [spaceId]: settings }
     save({ ...get(), settings })
     set({ settings })
   },
@@ -152,8 +191,24 @@ export const useDrafts = create<Store>()((set, get) => ({
     set({ opening })
   },
   spend() {
+    const spaceId = currentSpaceId()
+    const nextCache = { ...spaceSettingsCache }
+    delete nextCache[spaceId]
+    spaceSettingsCache = nextCache
     const next = { pick: NO_PICK, settings: {}, opening: null }
     save({ ...get(), ...next })
+    set(next)
+  },
+  onSpaceSwitch(prevSpaceId, nextSpaceId) {
+    if (prevSpaceId === nextSpaceId) return
+    const cur = get()
+    const nextCache = { ...loadSpaceSettings(), ...spaceSettingsCache }
+    if (Object.keys(cur.settings).length > 0) nextCache[prevSpaceId] = cur.settings
+    else delete nextCache[prevSpaceId]
+    spaceSettingsCache = nextCache
+    const nextSettings = nextCache[nextSpaceId] ?? {}
+    const next = { settings: nextSettings, opening: null }
+    save({ ...cur, ...next })
     set(next)
   },
   set(key, draft) {
@@ -275,6 +330,13 @@ export const useDraftTarget = create<DraftTarget & { set(patch: Partial<DraftTar
   set: (patch) => set(patch),
 }))
 
+// Keep per-Space create-settings isolated and clear any held `opening` session when switching Space (233 §4).
+usePanes.subscribe((state, prev) => {
+  if (state.activeWorkspaceId !== prev.activeWorkspaceId) {
+    useDrafts.getState().onSpaceSwitch(prev.activeWorkspaceId || MAIN_ID, state.activeWorkspaceId || MAIN_ID)
+  }
+})
+
 /** How long the first message to another machine waits for the chat's follow stream, so its first events are seen live. */
 const LIVE_WAIT_MS = 2_000
 
@@ -300,11 +362,23 @@ export async function openDraftSession(
   const rawHarness = options?.harness ?? settings.create?.harness ?? null
   const harness = isHarnessSession(rawHarness) ? rawHarness.trim() : null
   const pending = Object.keys(settings).length > 0
-  const base = options ?? (pending || pick.model || pick.effort || target.engine || target.cwd ? { ...PLAIN_OPTIONS, ...pick } : null)
+  const hasExplicitProject =
+    options?.project !== undefined ||
+    (settings.create !== undefined && 'project' in settings.create)
+  const spaceDefaultProject = !hasExplicitProject ? activeSpaceDefaultProject() : null
+  const base = options ?? (pending || pick.model || pick.effort || target.engine || target.cwd || spaceDefaultProject ? { ...PLAIN_OPTIONS, ...pick } : null)
   const createPatch = settings.create
     ? (Object.fromEntries(Object.entries(settings.create).filter(([, v]) => v !== undefined)) as Partial<CreateSessionOptions>)
     : undefined
-  const rawWanted = !again && base && { ...base, ...createPatch, ...(target.engine ? { engine: target.engine } : {}), ...(target.cwd ? { cwd: target.cwd } : {}) }
+  const rawWanted =
+    !again &&
+    base && {
+      ...base,
+      ...(spaceDefaultProject ? { project: spaceDefaultProject } : {}),
+      ...createPatch,
+      ...(target.engine ? { engine: target.engine } : {}),
+      ...(target.cwd ? { cwd: target.cwd } : {}),
+    }
   const cachedOptions = harness ? getCachedHarnessOptions(harness) : null
   const requestedPick: DraftPick = {
     model: (rawWanted ? rawWanted.model : pick.model) ?? null,

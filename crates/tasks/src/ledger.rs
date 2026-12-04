@@ -880,6 +880,16 @@ impl Ledger {
         } else {
             input.state
         };
+        let explicit_project = match input.project.as_deref() {
+            Some(raw) if raw.trim().is_empty() => None,
+            Some(raw) => agent::project::normalize_project(Some(raw))?,
+            None => None,
+        };
+        let inherited_project = parent
+            .and_then(|p| p.project)
+            .and_then(|p| agent::project::normalize_project(Some(&p)).ok().flatten());
+        let project = explicit_project.or(inherited_project);
+        tools::project_gate::check_not_archived(project.as_deref())?;
         let mut t = Task {
             title: input.title,
             brief: input.brief,
@@ -889,7 +899,7 @@ impl Ledger {
             blockers,
             blocks: vec![],
             parent: input.parent,
-            project: input.project.or_else(|| parent.and_then(|p| p.project)),
+            project,
             where_: input.where_,
             harness: input.harness,
             external: input.external,
@@ -953,6 +963,7 @@ impl Ledger {
             .await
             .map_err(db)?
         {
+            tools::project_gate::check_not_archived(t.project.as_deref())?;
             let w = self
                 .store
                 .raise(agent, Some(&t.id), WakeReason::Schedule, self.now())
@@ -1361,6 +1372,18 @@ impl Ledger {
         }
 
         let mut patch = patch;
+        // 233 §6.2–6.3: normalize non-empty project labels; allow moving out of an archived
+        // project (to None or an active project), refuse staying in or moving into one.
+        let next_project = match patch.project.as_deref() {
+            Some(raw) if raw.trim().is_empty() => None,
+            Some(raw) => {
+                let norm = agent::project::normalize_project(Some(raw))?;
+                patch.project = norm.clone();
+                norm
+            }
+            None => t.project.clone(),
+        };
+        tools::project_gate::check_not_archived(next_project.as_deref())?;
         if let Some(b) = patch.blockers.take() {
             if b.contains(&id.0) {
                 return Err("a task cannot block itself (a blocker cycle of one)".into());
@@ -1659,6 +1682,7 @@ impl Ledger {
         session: Option<&str>,
     ) -> R<Task> {
         let mut t = self.load(id).await?;
+        tools::project_gate::check_not_archived(t.project.as_deref())?;
         self.check_home(actor, &t)?;
         let mut next_move = None;
         if let Some(n) = next {
@@ -1764,6 +1788,7 @@ impl Ledger {
         session: Option<&str>,
     ) -> R<Task> {
         let mut t = self.load(id).await?;
+        tools::project_gate::check_not_archived(t.project.as_deref())?;
         self.check_home(actor, &t)?;
         if !acts_for(actor, &t.owner) {
             return Err(format!(
@@ -2067,6 +2092,7 @@ impl Ledger {
     /// row checked out by the lease holder is homed here from then on.
     pub async fn checkout(&self, id: &TaskId, session: &str, actor: &str) -> R<Task> {
         let mut t = self.load(id).await?;
+        tools::project_gate::check_not_archived(t.project.as_deref())?;
         if !acts_for(actor, &t.owner) {
             return Err(format!("not the owner ({})", t.owner));
         }
@@ -2144,6 +2170,7 @@ impl Ledger {
         session: Option<&str>,
     ) -> R<()> {
         let mut t = self.load(id).await?;
+        tools::project_gate::check_not_archived(t.project.as_deref())?;
         self.check_home(actor, &t)?;
         // 99 D3: notes are free — a desk woken by a mention must be able to answer.
         self.check_epoch(session, &t).await?;
@@ -2295,6 +2322,7 @@ impl Ledger {
             None => return Err("you are the top of the line; decide it".into()),
         };
         let t = self.load(id).await?;
+        tools::project_gate::check_not_archived(t.project.as_deref())?;
         let mut parent = None;
         for b in t
             .blockers
@@ -2739,6 +2767,14 @@ impl Ledger {
         let mut picked: HashMap<String, ((u32, bool), Delivery)> = HashMap::new();
         for (w, task) in &wakes {
             if w.claimed_by.is_some() || busy.contains(w.agent.as_str()) {
+                continue;
+            }
+            // 233 §6.2: tasks in archived projects are skipped by wake dispatch.
+            if task
+                .as_ref()
+                .and_then(|t| t.project.as_deref())
+                .is_some_and(tools::project_gate::is_project_archived)
+            {
                 continue;
             }
             if self
@@ -8618,5 +8654,122 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(all.len(), 2, "refused create must not persist a task");
+    }
+
+    #[tokio::test]
+    async fn project_normalization_archive_enforcement_move_out_and_dispatch_skip() {
+        let _g = crate::rank::tests::ARCHIVE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+        let mut r = rig().await;
+
+        // Normalization trims whitespace at create & update.
+        let mut input = planned("alpha task", None, &[]);
+        input.state = TaskState::Todo;
+        input.owner = Owner::Agent("ops".into());
+        input.project = Some("  Alpha  ".into());
+        let t = r
+            .ledger
+            .create(input, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+        assert_eq!(t.project.as_deref(), Some("Alpha"));
+
+        // Control chars rejected.
+        let mut bad = planned("bad proj", None, &[]);
+        bad.project = Some("bad\nproj".into());
+        assert!(
+            r.ledger
+                .create(bad, "user", None, WakeReason::Assigned)
+                .await
+                .is_err()
+        );
+
+        // Archive "Alpha": create into it, update staying in it, and comment are refused.
+        tools::project_gate::set_archived_projects(["Alpha".to_owned()]);
+        let mut blocked = planned("blocked create", None, &[]);
+        blocked.project = Some("Alpha".into());
+        let err = r
+            .ledger
+            .create(blocked, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap_err();
+        assert!(err.contains(tools::project_gate::PROJECT_ARCHIVED), "{err}");
+
+        let upd_err = r
+            .ledger
+            .update(
+                &t.id,
+                TaskPatch {
+                    title: Some("changed".into()),
+                    ..Default::default()
+                },
+                "user",
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            upd_err.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{upd_err}"
+        );
+
+        let cmt_err = r
+            .ledger
+            .comment(&t.id, "hi", false, "user", None)
+            .await
+            .unwrap_err();
+        assert!(
+            cmt_err.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{cmt_err}"
+        );
+
+        // Wake dispatch skips tasks in archived projects.
+        let deliveries = r.ledger.dispatch().await.unwrap();
+        assert!(
+            deliveries.is_empty(),
+            "wake for archived project must be skipped"
+        );
+
+        // Moving the task OUT of the archived project (to an active project) is allowed!
+        let moved = r
+            .ledger
+            .update(
+                &t.id,
+                TaskPatch {
+                    project: Some("  Active  ".into()),
+                    ..Default::default()
+                },
+                "user",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(moved.project.as_deref(), Some("Active"));
+
+        // After moving out, wake dispatch delivers the wake.
+        let deliveries = r.ledger.dispatch().await.unwrap();
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0].wake.task.as_ref(), Some(&t.id));
+
+        // Moving into an archived project is refused; clearing to Unfiled ("") from archived is allowed.
+        let into_err = r
+            .ledger
+            .update(
+                &t.id,
+                TaskPatch {
+                    project: Some("Alpha".into()),
+                    ..Default::default()
+                },
+                "user",
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            into_err.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{into_err}"
+        );
+
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
     }
 }

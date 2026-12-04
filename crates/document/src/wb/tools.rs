@@ -138,6 +138,9 @@ macro_rules! wb_tool {
 pub struct WbCreateArgs {
     /// Title of the new whiteboard.
     pub title: String,
+    /// Optional project label; omitted defaults to the calling session's project, `""` opts out (Unfiled).
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 /// Arguments for `wb_read`.
@@ -342,15 +345,38 @@ wb_tool!(WbCreateTool, "wb_create", Risk::Mutating, WbCreateArgs,
     "Create an empty whiteboard (a canvas of cards the user arranges, see Whiteboards) and make it this \
      session's current whiteboard. Returns {whiteboard, title, href}. Only when the user asks for a new whiteboard.",
     |w, a, cx| {
+        let project = match tools::project_gate::resolve_tool_project(
+            a.project.as_deref(),
+            cx.session,
+        )
+        .await
+        {
+            Ok(p) => p,
+            Err(e) => return Ok(ToolOutput::err(one_line("wb_create", &e))),
+        };
+        if let Err(e) = tools::project_gate::check_not_archived(project.as_deref()) {
+            return Ok(ToolOutput::err(one_line("wb_create", &e)));
+        }
         let by = Principal::Agent { session: cx.session.0 };
         let m = CreateWhiteboard { title: Some(a.title), by, home: Homing::Here };
         match w.actor.ask(m).await {
             Ok(c) => {
+                if let Some(p) = &project
+                    && let Err(e) = w
+                        .actor
+                        .ask(crate::actor::SetProject {
+                            doc: c.doc.clone(),
+                            project: Some(p.clone()),
+                        })
+                        .await
+                {
+                    return Ok(ToolOutput::err(one_line("wb_create", &e.to_string())));
+                }
                 super::hooks::bind(cx.session.0, &c.doc);
                 let _ = w.actor.ask(WbCall { doc: Some(c.doc.clone()), session: cx.session.0, op: Op::Touch }).await;
                 let href = format!("theuth://whiteboards/{}", c.doc);
                 ToolOutput {
-                    structured: Some(serde_json::json!({ "whiteboard": c.doc, "title": c.title, "href": href, "cards": 0 })),
+                    structured: Some(serde_json::json!({ "whiteboard": c.doc, "title": c.title, "href": href, "cards": 0, "project": project })),
                     ..ToolOutput::ok(created_receipt(&c.title, &c.doc.to_string()))
                 }
             }

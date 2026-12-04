@@ -177,44 +177,6 @@ impl Store {
         Ok(n)
     }
 
-    /// Read 233's `workspace_environments` table when present; returns empty when the table
-    /// does not exist yet (232 §21.1, §22).
-    pub async fn workspace_environments(
-        &self,
-        workspace_id: &str,
-    ) -> anyhow::Result<Vec<EnvMembership>> {
-        let workspace_id = workspace_id.trim();
-        if workspace_id.is_empty() {
-            return Ok(Vec::new());
-        }
-        let table_exists: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace_environments'",
-        )
-        .fetch_optional(&self.read)
-        .await?;
-        if table_exists.is_none() {
-            return Ok(Vec::new());
-        }
-        let rows: Vec<MembershipRow> = sqlx::query_as(
-            "SELECT env, mode FROM workspace_environments \
-             WHERE workspace_id = ? AND present = 1 \
-             ORDER BY env",
-        )
-        .bind(workspace_id)
-        .fetch_all(&self.read)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|r| {
-                let env = r.env?.trim().to_owned();
-                (!env.is_empty()).then(|| EnvMembership {
-                    env,
-                    mode: normalize_mode(r.mode.as_deref()).to_owned(),
-                })
-            })
-            .collect())
-    }
-
     /// Resolve a new session's environments per §21.1 + §22:
     /// Precedence: **explicit session toggle > project default ∪ workspace default > Machine**.
     /// Archived environments are never resolved as defaults (§21.3).
@@ -229,8 +191,16 @@ impl Store {
             Some(p) if !p.trim().is_empty() => self.project_environments(p).await?,
             _ => Vec::new(),
         };
-        let mut ws_entries = match workspace_id {
-            Some(w) if !w.trim().is_empty() => self.workspace_environments(w).await?,
+        let mut ws_entries: Vec<EnvMembership> = match workspace_id {
+            Some(w) if !w.trim().is_empty() => self
+                .workspace_environments(w)
+                .await?
+                .into_iter()
+                .map(|e| EnvMembership {
+                    env: e.env,
+                    mode: e.mode,
+                })
+                .collect(),
             _ => Vec::new(),
         };
         proj_entries.retain(|m| !crate::env_hooks::is_env_archived(&m.env));
@@ -299,10 +269,10 @@ mod tests {
             .unwrap();
         assert_eq!(list.len(), 2);
 
-        // Simulate 233 workspace_environments table existing with NULL mode (= on) and staging=available
+        // Populate 233 workspaces + workspace_environments rows with NULL mode (= on) and staging=available
         sqlx::query(
-            "CREATE TABLE workspace_environments (\
-             id TEXT PRIMARY KEY, workspace_id TEXT, env TEXT, present INTEGER, mode TEXT, hlc TEXT)",
+            "INSERT INTO workspaces (id, name, status, sort_key, created_ms) \
+             VALUES ('ws-1', 'Alpha', 'active', 'a0', 1000)",
         )
         .execute(&store.write)
         .await

@@ -266,6 +266,7 @@ impl Tool for TaskCreateTool {
             None => me.parse().unwrap_or(Owner::User),
         };
         let project = match a.project {
+            Some(p) if p.trim().is_empty() => None,
             Some(p) => Some(p),
             None => session_project(&cx).await,
         };

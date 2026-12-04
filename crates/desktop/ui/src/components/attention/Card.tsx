@@ -11,12 +11,13 @@ import { ATTENTION_KEY, SECRET_REQUESTS_KEY, useSecretRequestRows } from '@/comp
 import { useSandboxes } from '@/components/settings/sandbox-queries'
 import { age } from '@/components/tasks/helpers'
 import { Button } from '@/components/ui/button'
+import { useSpaces } from '@/lib/lens'
 import { cn } from '@/lib/utils'
 import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
 import { useSecretRequests } from '@/store/approvals'
 import { KindActions, SnoozeDismiss } from './actions'
 import { chipLabel, doubleIds } from './labels'
-import { pathText, reasonLine, stackRisk, urlHost } from './model'
+import { pathText, reasonLine, spacesForItem, stackRisk, urlHost } from './model'
 import { setItemError, useAttentionBulk, useAttentionPending, useBulkPending, useInboxActions } from './queries'
 import { useCardSwipe } from './swipe'
 import { ItemError } from './ItemError'
@@ -74,6 +75,8 @@ const said = (segments: readonly string[], word: string) => segments.some((s) =>
  * already name it), why it sits here (the reason line, wrapping, never cut), then the actions.
  */
 function Frame({ item, now, entryKey = item.id, errorIds, stack, active, focused, selected = false, selecting, onSelect, onOpen, onShowInGraph, detail, children, className, ...li }: FrameProps) {
+  const { spaces } = useSpaces()
+  const itemSpaces = spacesForItem(item, spaces)
   const session = typeof item.session === 'string' && item.session !== '' ? item.session : null
   const graph = onShowInGraph && session !== null && (
     <Button size="icon-xs" variant="ghost" aria-label="Show in graph" title="Show in graph" className="ml-auto text-fg-tertiary" onClick={() => onShowInGraph(session)}>
@@ -148,6 +151,16 @@ function Frame({ item, now, entryKey = item.id, errorIds, stack, active, focused
             {/* 155 §7.5: done ≠ idle — the engine keeps `alert` on a finished item until this connection has looked at the session. */}
             {item.alert?.class === 'finished' && <span className="shrink-0 rounded-full border border-success-border px-1.5 text-[10px] uppercase tracking-wide text-success">done</span>}
             <DoubleChip ids={doubleIds(item)} />
+            {itemSpaces.map((sp) => (
+              <span
+                key={sp.id}
+                data-testid="attention-space-badge"
+                className="max-w-28 shrink-0 truncate rounded-full border border-border-subtle bg-layer-2 px-1.5 py-px text-[10px] font-medium text-fg-secondary"
+                title={`Space: ${sp.name}`}
+              >
+                {sp.name}
+              </span>
+            ))}
             <span className="ml-auto shrink-0 pl-2 text-[11px] text-fg-tertiary tabular-nums">{age(item.at_ms, now)}</span>
           </div>
           <Link to="/attention/$id" params={{ id: item.id }} search={true} className="line-clamp-2 font-medium leading-snug hover:underline">

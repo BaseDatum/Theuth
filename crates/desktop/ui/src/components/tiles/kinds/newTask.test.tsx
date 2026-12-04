@@ -65,6 +65,7 @@ vi.mock('@/lib/popout', async (original) => ({
 vi.mock('@/rpc/capabilities', () => ({
   Capability: ({ children }: { children?: ReactNode }) => <>{children}</>,
   useQuerySupport: () => false,
+  useSupported: () => false,
 }))
 
 vi.mock('@/store/sessions', () => ({
