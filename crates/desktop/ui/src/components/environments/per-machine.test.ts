@@ -10,6 +10,7 @@ import {
   type SettingsMachines,
   SettingsMachinesProvider,
   aimedAt,
+  usePickedMachine,
 } from '@/components/settings/machine-target'
 import type { Machine } from '@/lib/mesh-machines'
 import { LOCAL } from '@/link/engines'
@@ -25,8 +26,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@tanstack/react-router', async (original) => ({
   ...(await original<typeof Router>()),
-  Link: ({ children, to }: { children: ReactNode; to?: string }) =>
-    createElement('a', { href: to ?? '#' }, children),
+  Link: ({ children, to, onClick }: { children: ReactNode; to?: string; onClick?: () => void }) =>
+    createElement('a', { href: to ?? '#', onClick: (e: Event) => { e.preventDefault(); onClick?.() } }, children),
   useNavigate: () => mocks.navigate,
 }))
 
@@ -195,6 +196,47 @@ describe('232 §25: per-machine environments UI', () => {
     expect(engineCalls).toContainEqual({ engine: 'p50-1', method: 'list_environments', params: {} })
     expect(api.get_session_environments).toHaveBeenCalledWith('sess-remote')
     expect(document.body.textContent).toContain('Linux GPU Box')
+    await unmount()
+  })
+
+  test('EnvironmentsSheet resets stale remote picked machine to null when opening a local session environment (joint review #5)', async () => {
+    usePickedMachine.getState().pick('peer-linux')
+    expect(usePickedMachine.getState().picked).toBe('peer-linux')
+
+    const sessionState: SessionEnvironmentsState = {
+      active: [],
+      inherited: [],
+      pending_off: [],
+      running_jobs: {},
+      available: [],
+    }
+    const api = {
+      list_sessions: vi.fn(async () => [{ id: 'sess-local', here: true, owner: 'mac-1' }]),
+      get_session_environments: vi.fn(async () => sessionState),
+      set_session_environments: vi.fn(async () => sessionState),
+      list_environments: vi.fn(async () => [{ ...REMOTE_ENV, name: 'local-aws', title: 'Local AWS' }]),
+      engine_call: vi.fn(),
+    }
+    useConnection.setState({
+      api: api as unknown as Api,
+      client: null,
+      discovery: { phase: 'legacy' } as never,
+    })
+
+    const { unmount } = await mount(
+      createElement(EnvironmentsSheet, {
+        session: 'sess-local',
+        open: true,
+        onOpenChange: () => {},
+      }),
+    )
+
+    const link = [...document.body.querySelectorAll('a')].find((a) => a.textContent?.includes('Local AWS'))
+    expect(link).toBeDefined()
+    await act(async () => {
+      link!.click()
+    })
+    expect(usePickedMachine.getState().picked).toBeNull()
     await unmount()
   })
 })

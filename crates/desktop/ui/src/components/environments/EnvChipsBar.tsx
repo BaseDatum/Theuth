@@ -86,7 +86,7 @@ export function EnvChipsBar({
   const runningJobs = sessionState.data?.running_jobs ?? {}
 
   const selectOwnerMachine = () => {
-    if (ownerEngine) usePickedMachine.getState().pick(ownerEngine)
+    usePickedMachine.getState().pick(ownerEngine ?? null)
   }
 
   const performDeactivate = async (name: string, when?: ToggleOffWhen) => {
