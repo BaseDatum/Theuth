@@ -510,12 +510,8 @@ async fn run(
             let Some(mesh) = chan.rt.lookup_when::<mesh::Mesh>(mesh::MESH_ACTOR).await else {
                 return;
             };
-            let self_id = match mesh::self_id() {
-                Some(id) => Some(id),
-                None => mesh.ask(mesh::Peers).await.ok().map(|st| st.self_id.0),
-            };
-            if let Some(id) = self_id {
-                chan.lock().follower.set_self(id);
+            if let Ok(lease) = mesh.ask(mesh::Lease).await {
+                chan.lock().follower.set_self(lease.self_id.0);
                 chan.sync_poller().await;
             }
         })

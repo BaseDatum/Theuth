@@ -70,15 +70,12 @@ pub async fn is_lease_holder() -> bool {
     if !(crate::is_hub() && crate::synced()) {
         return false;
     }
-    let Some(self_id) = crate::self_id() else {
-        return false;
-    };
     let Some(mesh) = crate::actor() else {
         return false;
     };
     mesh.ask(crate::Lease)
         .await
-        .is_ok_and(|l| l.holder.as_ref().is_some_and(|h| h.0 == self_id))
+        .is_ok_and(|s| s.lease.holder.as_ref() == Some(&s.self_id))
 }
 
 /// The mesh share key when the row exists (any engine of the mesh); `Ok(None)` = not minted.

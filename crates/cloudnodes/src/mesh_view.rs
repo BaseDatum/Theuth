@@ -125,14 +125,11 @@ impl MeshView for LiveMesh {
     }
 
     async fn self_id(&self) -> Result<String> {
-        if let Some(id) = mesh::self_id() {
-            return Ok(id);
-        }
-        let status = actor()?
-            .ask(mesh::Peers)
+        let lease = actor()?
+            .ask(mesh::Lease)
             .await
-            .map_err(|e| CloudError(format!("mesh peers: {e}")))?;
-        Ok(status.self_id.0)
+            .map_err(|e| CloudError(format!("mesh lease: {e}")))?;
+        Ok(lease.self_id.0)
     }
 
     async fn call(

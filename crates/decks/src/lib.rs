@@ -111,13 +111,11 @@ impl ::runtime::Plugin for DecksPlugin {
 
         let (sup, shared) =
             DeckSupervisor::new(store, rt.clone(), doc_actor, registry.clone(), None);
-        if let Some(id) = ::mesh::self_id() {
-            shared.set_local_engine_id(id);
-        } else if let Ok(Some(mesh_actor)) =
+        if let Ok(Some(mesh_actor)) =
             kameo::actor::ActorRef::<::mesh::Mesh>::lookup(::mesh::MESH_ACTOR)
-            && let Ok(status) = mesh_actor.ask(::mesh::Peers).send().await
+            && let Ok(lease) = mesh_actor.ask(::mesh::Lease).send().await
         {
-            shared.set_local_engine_id(status.self_id.0);
+            shared.set_local_engine_id(lease.self_id.0);
         }
         let actor = DeckSupervisor::spawn(sup);
         if let Err(e) = actor.register(DECKS_ACTOR) {

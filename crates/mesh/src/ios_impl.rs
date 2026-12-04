@@ -8,9 +8,9 @@ use tokio::sync::broadcast;
 
 use crate::{
     AddPeer, ConfirmPeer, DocsGate, DocsGateState, EngineClass, EngineId, EngineStats, ForceHub,
-    Lease, LeaseState, ListStats, Mesh, MeshEvent, MeshPeers, MeshPlugin, MeshStatus, Nearby,
-    NearbyEngine, NearbyWatch, PairAnswer, PairCeremony, PairNearby, PairingString, Peer, Peers,
-    PreviewUnpair, RemoteTicket, RemovePeer, RemovedPeers, Rename, RotateVault, SetClass,
+    Lease, LeaseState, ListStats, Mesh, MeshEvent, MeshLease, MeshPeers, MeshPlugin, MeshStatus,
+    Nearby, NearbyEngine, NearbyWatch, PairAnswer, PairCeremony, PairNearby, PairingString, Peer,
+    Peers, PreviewUnpair, RemoteTicket, RemovePeer, RemovedPeers, Rename, RotateVault, SetClass,
     SetHubPref, SetMeshName, SetMessaging, SetNearby, Status, Subscribe, Unpair, UnpairPreview,
     declare_wire,
 };
@@ -26,7 +26,7 @@ impl Message<Status> for Mesh {
 }
 
 impl Message<Lease> for Mesh {
-    type Reply = Result<LeaseState, String>;
+    type Reply = Result<MeshLease, String>;
 
     async fn handle(&mut self, _: Lease, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         Err(UNAVAILABLE.into())

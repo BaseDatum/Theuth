@@ -1643,12 +1643,9 @@ impl Schedule {
                 // deletion would replicate to the engine that has it.
                 let mine = match &stamped {
                     Some(e) => mesh::self_id().as_deref() == Some(e.as_str()),
-                    None => match mesh::has_peers() {
-                        Some(peered) => !peered,
-                        None => match mesh::actor() {
-                            Some(m) => m.ask(mesh::Peers).await.is_ok_and(|s| s.peers.is_empty()),
-                            None => true,
-                        },
+                    None => match mesh::actor() {
+                        Some(m) => m.ask(mesh::Peers).await.is_ok_and(|s| s.peers.is_empty()),
+                        None => true,
                     },
                 };
                 if !mine {

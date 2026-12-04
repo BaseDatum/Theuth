@@ -1776,12 +1776,10 @@ impl runtime::Plugin for TasksPlugin {
         let me = actor.clone();
         let rt2 = rt.clone();
         tokio::spawn(async move {
-            if let Some(mesh) = rt2.lookup_when::<mesh::Mesh>(mesh::MESH_ACTOR).await {
-                if let Some(id) = mesh::self_id() {
-                    let _ = me.tell(SetEngine(id)).await;
-                } else if let Ok(s) = mesh.ask(mesh::Peers).await {
-                    let _ = me.tell(SetEngine(s.self_id.0)).await;
-                }
+            if let Some(mesh) = rt2.lookup_when::<mesh::Mesh>(mesh::MESH_ACTOR).await
+                && let Ok(lease) = mesh.ask(mesh::Lease).await
+            {
+                let _ = me.tell(SetEngine(lease.self_id.0)).await;
             }
         });
         let rt2 = rt.clone();

@@ -73,8 +73,8 @@ pub use config::MeshConfig;
 pub use net::ALPN_MESH;
 pub use types::{
     Accelerator, AlpnTraffic, DocsGateState, EngineClass, EngineId, EngineStats, HubPref,
-    LeaseState, MeshEvent, MeshPeers, MeshStatus, NearbyEngine, PairCeremony, Peer, PeerEvent,
-    PeerId, PeerPath, QuarantinedPeer, RelayState, UnpairPreview,
+    LeaseState, MeshEvent, MeshLease, MeshPeers, MeshStatus, NearbyEngine, PairCeremony, Peer,
+    PeerEvent, PeerId, PeerPath, QuarantinedPeer, RelayState, UnpairPreview,
 };
 
 #[cfg(not(target_os = "ios"))]
@@ -487,8 +487,8 @@ pub async fn has_stored_paired(data_dir: &std::path::Path) -> bool {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct Status;
 
-/// `ask` → `Result<LeaseState, String>`: the current hub lease from in-memory state
-/// (no SQLite, no stats, no replica or docs-gate round trips).
+/// `ask` → `Result<MeshLease, String>`: this engine's identity and current hub lease from
+/// in-memory state (no SQLite, no stats, no replica or docs-gate round trips).
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct Lease;
 
@@ -1235,10 +1235,13 @@ impl Message<Status> for Mesh {
 
 #[cfg(not(target_os = "ios"))]
 impl Message<Lease> for Mesh {
-    type Reply = Result<LeaseState, String>;
+    type Reply = Result<MeshLease, String>;
 
     async fn handle(&mut self, _: Lease, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        Ok(self.ctx.lease())
+        Ok(MeshLease {
+            self_id: self.ctx.net.id.clone(),
+            lease: self.ctx.lease(),
+        })
     }
 }
 
@@ -1887,6 +1890,7 @@ impl runtime::Plugin for MeshPlugin {
             );
             let stats = probed.unwrap_or(fallback_stats);
             let mut handle = None;
+            let mut feed = None;
             if matches!(replica, Ok(Some(_))) {
                 match replica::attach(
                     c.store.pool(),
@@ -1898,6 +1902,11 @@ impl runtime::Plugin for MeshPlugin {
                         tracing::info!(
                             "mesh: peers/engine_stats/availability/mesh_meta replicated"
                         );
+                        // Subscribe immediately after attach (before `write_stats` / `recompute`)
+                        // and clear any pre-subscribe availability cache entries so no early
+                        // replicated batch can leave stale availability cached.
+                        feed = Some(h.subscribe());
+                        c.store.invalidate_availability_cache();
                         let _ = c.replica_handle.set(h.clone());
                         handle = Some(h);
                     }
@@ -1922,47 +1931,49 @@ impl runtime::Plugin for MeshPlugin {
                 if let Err(e) = h.restamp_own_stats(&id).await {
                     tracing::warn!("mesh: engine_stats restamp: {e:#}");
                 }
-                // Subscribe to incoming replicated updates so mesh_meta / engine_stats /
-                // peers changes trigger immediate lease recomputation + MeshEvent::Changed.
-                let mut feed = h.subscribe();
-                let own_origin = h.origin().clone();
-                let c2 = c.clone();
-                let stop = c.rt.shutdown.clone();
-                tokio::spawn(async move {
-                    loop {
-                        tokio::select! {
-                            () = stop.cancelled() => break,
-                            ev = feed.recv() => match ev {
-                                Ok(batch) => {
-                                    if batch.origin == own_origin {
-                                        continue;
+                // Consume incoming replicated updates so mesh_meta / engine_stats /
+                // peers / availability changes trigger immediate cache invalidation,
+                // lease recomputation, and MeshEvent::Changed.
+                if let Some(mut feed) = feed {
+                    let own_origin = h.origin().clone();
+                    let c2 = c.clone();
+                    let stop = c.rt.shutdown.clone();
+                    tokio::spawn(async move {
+                        loop {
+                            tokio::select! {
+                                () = stop.cancelled() => break,
+                                ev = feed.recv() => match ev {
+                                    Ok(batch) => {
+                                        if batch.origin == own_origin {
+                                            continue;
+                                        }
+                                        invalidate_replicated_availability(&c2.store, &batch.changes);
+                                        let (need_recompute, reason) =
+                                            replica_change_effect(&batch.changes);
+                                        if need_recompute {
+                                            c2.recompute("replica").await;
+                                        }
+                                        if let Some(reason) = reason {
+                                            c2.emit(MeshEvent::Changed {
+                                                reason: reason.into(),
+                                            })
+                                            .await;
+                                        }
                                     }
-                                    invalidate_replicated_availability(&c2.store, &batch.changes);
-                                    let (need_recompute, reason) =
-                                        replica_change_effect(&batch.changes);
-                                    if need_recompute {
+                                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                                        c2.store.invalidate_availability_cache();
                                         c2.recompute("replica").await;
-                                    }
-                                    if let Some(reason) = reason {
                                         c2.emit(MeshEvent::Changed {
-                                            reason: reason.into(),
+                                            reason: "replica".into(),
                                         })
                                         .await;
                                     }
+                                    Err(broadcast::error::RecvError::Closed) => break,
                                 }
-                                Err(broadcast::error::RecvError::Lagged(_)) => {
-                                    c2.store.invalidate_availability_cache();
-                                    c2.recompute("replica").await;
-                                    c2.emit(MeshEvent::Changed {
-                                        reason: "replica".into(),
-                                    })
-                                    .await;
-                                }
-                                Err(broadcast::error::RecvError::Closed) => break,
                             }
                         }
-                    }
-                });
+                    });
+                }
                 reannounce_on_connect_with(&c.rt, h, "engine_stats", "id = ?", id, None);
             }
         });
@@ -1984,8 +1995,10 @@ impl runtime::Plugin for MeshPlugin {
         tokio::spawn(net.clone().run_connector(cancel.clone()));
         let (c, compact_cancel) = (ctx.clone(), cancel.clone());
         tokio::spawn(async move {
-            let mut every = tokio::time::interval(Duration::from_secs(3600));
+            let first = tokio::time::Instant::now() + Duration::from_secs(120);
+            let mut every = tokio::time::interval_at(first, Duration::from_secs(3600));
             every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut indexes_ensured = false;
             loop {
                 tokio::select! {
                     _ = compact_cancel.cancelled() => break,
@@ -2000,6 +2013,14 @@ impl runtime::Plugin for MeshPlugin {
                             }
                             Ok(_) => {}
                             Err(e) => tracing::warn!("mesh: compact availability: {e:#}"),
+                        }
+                        if !indexes_ensured {
+                            match c.store.ensure_availability_indexes().await {
+                                Ok(()) => indexes_ensured = true,
+                                Err(e) => {
+                                    tracing::warn!("mesh: ensure availability indexes: {e:#}");
+                                }
+                            }
                         }
                     }
                 }
@@ -2507,10 +2528,11 @@ mod tests {
         // Cold cache: Peers and Lease never touch availability.
         assert_eq!(store.availability_db_queries(), 0);
         let lease = actor.ask(Lease).await.unwrap();
-        assert_eq!(lease.holder.as_ref(), Some(&net.id));
+        assert_eq!(lease.self_id, net.id);
+        assert_eq!(lease.lease.holder.as_ref(), Some(&net.id));
         let peers_snap = actor.ask(Peers).await.unwrap();
         assert_eq!(peers_snap.self_id, net.id);
-        assert_eq!(peers_snap.lease, lease);
+        assert_eq!(peers_snap.lease, lease.lease);
         assert_eq!(store.availability_db_queries(), 0);
 
         // First Status call queries availability once per engine_stats row (2 rows).

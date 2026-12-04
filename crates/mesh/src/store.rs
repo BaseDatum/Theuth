@@ -22,6 +22,9 @@ pub const WINDOW_MS: u64 = 30 * 24 * 3600 * 1000;
 /// How long a cached 30-day availability ratio stays valid before recomputation (60 s).
 pub const AVAILABILITY_CACHE_TTL_MS: u64 = 60_000;
 
+/// Maximum rows scanned and mutated per short transaction during [`Store::compact_availability`].
+const COMPACT_BATCH_SIZE: usize = 500;
+
 /// Summary of one [`Store::compact_availability`] pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AvailabilityCompaction {
@@ -104,17 +107,18 @@ const CREATE_PEER_DOCS_SEEN: &str = "CREATE TABLE IF NOT EXISTS peer_docs_seen (
     heard_ms    INTEGER
 )";
 
-/// Rollback-safe indexes on `availability` (created idempotently without a numbered migration,
-/// following the 184 convention above):
-/// - `availability_subject`: `(subject, to_ms)` (also created by `0003_replicable.sql`)
+/// Rollback-safe covering index on `availability` (created idempotently without a numbered
+/// migration, following the 184 convention above):
 /// - `availability_subject_covering`: covering index for `SELECT from_ms, to_ms, reachable
 ///   FROM availability WHERE subject = ? AND to_ms > ?` (index-only scan, zero table lookups)
-/// - `availability_to_ms`: fast expiry deletion (`DELETE FROM availability WHERE to_ms <= ?`)
-const CREATE_AVAILABILITY_INDEXES: &[&str] = &[
-    "CREATE INDEX IF NOT EXISTS availability_subject ON availability (subject, to_ms)",
-    "CREATE INDEX IF NOT EXISTS availability_subject_covering ON availability (subject, to_ms, from_ms, reachable)",
-    "CREATE INDEX IF NOT EXISTS availability_to_ms ON availability (to_ms)",
-];
+///
+/// Created via [`Store::ensure_availability_indexes`] after (or independently of) the first
+/// compaction pass so startup never stalls building an index over bloated pre-compaction rows.
+/// Once present, the legacy `availability_subject (subject, to_ms)` index from
+/// `0003_replicable.sql` is a strict leftmost prefix and is dropped to avoid redundant write
+/// amplification.
+const CREATE_AVAILABILITY_COVERING_INDEX: &str = "CREATE INDEX IF NOT EXISTS availability_subject_covering ON availability (subject, to_ms, from_ms, reachable)";
+const DROP_REDUNDANT_AVAILABILITY_SUBJECT_INDEX: &str = "DROP INDEX IF EXISTS availability_subject";
 
 impl Store {
     /// Open or create the file and run the migrations.
@@ -154,17 +158,27 @@ impl Store {
             .await
             .context("add engine_stats.class_pinned")?;
         }
-        for &ddl in CREATE_AVAILABILITY_INDEXES {
-            sqlx::query(ddl)
-                .execute(&pool)
-                .await
-                .context("create availability index")?;
-        }
         Ok(Self {
             pool,
             me,
             avail_cache: Arc::new(Mutex::new(AvailabilityCache::default())),
         })
+    }
+
+    /// Idempotently create the covering index on `availability` and drop the redundant
+    /// leftmost-prefix `availability_subject` index once the covering index exists.
+    ///
+    /// Safe to run after (or independently of) the first [`Self::compact_availability`] pass.
+    pub async fn ensure_availability_indexes(&self) -> anyhow::Result<()> {
+        sqlx::query(CREATE_AVAILABILITY_COVERING_INDEX)
+            .execute(&self.pool)
+            .await
+            .context("create availability covering index")?;
+        sqlx::query(DROP_REDUNDANT_AVAILABILITY_SUBJECT_INDEX)
+            .execute(&self.pool)
+            .await
+            .context("drop redundant availability_subject index")?;
+        Ok(())
     }
 
     /// The underlying pool (`replica::attach` takes it).
@@ -551,15 +565,16 @@ impl Store {
         reachable: bool,
         now_ms: u64,
     ) -> anyhow::Result<()> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let latest: Option<(String, i64, i64, i32)> = sqlx::query_as(
             "SELECT id, from_ms, to_ms, reachable FROM availability
              WHERE observer = ? AND subject = ?
-             ORDER BY from_ms DESC
+             ORDER BY from_ms DESC, id DESC
              LIMIT 1",
         )
         .bind(&observer.0)
         .bind(&subject.0)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
 
         let now_i64 = now_ms as i64;
@@ -570,9 +585,12 @@ impl Store {
                         .bind(now_i64)
                         .bind(self.hlc(now_ms))
                         .bind(&latest_id)
-                        .execute(&self.pool)
+                        .execute(&mut *tx)
                         .await?;
+                    tx.commit().await?;
                     self.invalidate_availability_subject(subject);
+                } else {
+                    tx.commit().await?;
                 }
                 return Ok(());
             }
@@ -581,7 +599,7 @@ impl Store {
                     .bind(now_i64)
                     .bind(self.hlc(now_ms))
                     .bind(&latest_id)
-                    .execute(&self.pool)
+                    .execute(&mut *tx)
                     .await?;
             }
         }
@@ -597,8 +615,9 @@ impl Store {
         .bind(now_i64)
         .bind(i32::from(reachable))
         .bind(self.hlc(now_ms))
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         self.invalidate_availability_subject(subject);
         Ok(())
     }
@@ -694,129 +713,121 @@ impl Store {
         })
     }
 
-    /// Compact `availability`:
-    /// 1. Delete rows older than the 30-day window (`to_ms <= now_ms - WINDOW_MS`).
-    /// 2. Drop closed zero-length intervals (`from_ms >= to_ms`) and merge adjacent
-    ///    intervals with the same `reachable` value per `(observer, subject)`.
+    /// Compact this engine's own `availability` rows (`WHERE observer = self.me`):
+    /// 1. Delete expired own rows (`to_ms <= now_ms - WINDOW_MS`).
+    /// 2. Drop closed zero-length own intervals (`from_ms >= to_ms`) and merge adjacent
+    ///    same-`reachable` own intervals per subject.
     ///
-    /// Runs locally inside a `BEGIN IMMEDIATE` transaction and suppresses
-    /// `_replica_log` entries so maintenance never broadcasts tombstone storms
-    /// across the mesh. For remote observers (`observer != self.me`), the latest
-    /// row is left untouched so incoming `UPDATE to_ms` deltas always find their pk.
+    /// Never touches rows observed by other engines (`observer != self.me`) and never
+    /// touches this observer's latest row per subject. Every update carries a fresh HLC
+    /// and every delete flows through the normal replicated write path (`_replica_log`
+    /// is never suppressed) so peers converge cleanly. Processes rows in bounded batches
+    /// of at most [`COMPACT_BATCH_SIZE`] per short transaction.
     pub async fn compact_availability(&self, now_ms: u64) -> anyhow::Result<AvailabilityCompaction> {
         let cutoff = now_ms.saturating_sub(WINDOW_MS) as i64;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-
-        let has_replica_log: bool = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '_replica_log'",
+        let subjects: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT subject FROM availability WHERE observer = ? ORDER BY subject",
         )
-        .fetch_one(&mut *tx)
-        .await?
-            > 0;
-        let base_seq: i64 = if has_replica_log {
-            sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM _replica_log")
-                .fetch_one(&mut *tx)
-                .await?
-        } else {
-            0
-        };
-
-        let expired = sqlx::query("DELETE FROM availability WHERE to_ms <= ?")
-            .bind(cutoff)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-
-        let rows: Vec<(String, String, String, i64, i64, i32)> = sqlx::query_as(
-            "SELECT id, observer, subject, from_ms, to_ms, reachable
-             FROM availability
-             ORDER BY observer, subject, from_ms ASC, id ASC",
-        )
-        .fetch_all(&mut *tx)
+        .bind(&self.me.0)
+        .fetch_all(&self.pool)
         .await?;
 
-        let mut to_update: Vec<(&str, i64)> = Vec::new();
-        let mut to_delete: Vec<&str> = Vec::new();
+        let mut total = AvailabilityCompaction::default();
+        for subject in subjects {
+            let mut cursor: Option<(i64, String)> = None;
+            let mut carry: Option<CarryInterval> = None;
+            let mut subject_changed = false;
 
-        let mut start = 0;
-        while start < rows.len() {
-            let obs = rows[start].1.as_str();
-            let subj = rows[start].2.as_str();
-            let mut end = start + 1;
-            while end < rows.len() && rows[end].1 == obs && rows[end].2 == subj {
-                end += 1;
-            }
-            let group = &rows[start..end];
-            let is_mine = obs == self.me.0;
-            // Keep a remote observer's latest row intact so live `UPDATE to_ms` deltas
-            // from that observer never hit a missing primary key.
-            let compact_len = if is_mine {
-                group.len()
-            } else {
-                group.len().saturating_sub(1)
-            };
-            let latest_idx = group.len() - 1;
+            loop {
+                let rows = fetch_own_availability_batch(
+                    &self.pool,
+                    &self.me.0,
+                    &subject,
+                    cursor.as_ref(),
+                )
+                .await?;
+                if rows.is_empty() {
+                    break;
+                }
+                let batch_len = rows.len();
+                let latest_id =
+                    fetch_latest_own_availability_id(&self.pool, &self.me.0, &subject).await?;
+                let plan = plan_compaction_batch(&rows, latest_id.as_deref(), carry.clone(), cutoff);
 
-            let mut cur: Option<(&str, i64, i32, bool)> = None;
-            for (idx, (id, _, _, from_ms, to_ms, reachable)) in
-                group[..compact_len].iter().enumerate()
-            {
-                let is_last_overall = is_mine && idx == latest_idx;
-                if !is_last_overall && from_ms >= to_ms {
-                    to_delete.push(id.as_str());
+                if plan.is_empty() {
+                    cursor = plan.next_cursor;
+                    carry = plan.next_carry;
+                    if batch_len < COMPACT_BATCH_SIZE {
+                        break;
+                    }
                     continue;
                 }
-                match &mut cur {
-                    Some((_, keep_to, keep_reach, dirty))
-                        if *keep_reach == *reachable && *from_ms <= *keep_to =>
-                    {
-                        if *to_ms > *keep_to {
-                            *keep_to = *to_ms;
-                        }
-                        *dirty = true;
-                        to_delete.push(id.as_str());
-                    }
-                    other => {
-                        if let Some((keep_id, keep_to, _, true)) = other.take() {
-                            to_update.push((keep_id, keep_to));
-                        }
-                        *other = Some((id.as_str(), *to_ms, *reachable, false));
-                    }
+
+                // Re-read the bounded chunk inside a short write transaction so `latest_id`
+                // and mutations are atomic with concurrent `availability_open`/`touch`.
+                let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+                let tx_rows = fetch_own_availability_batch(
+                    &mut *tx,
+                    &self.me.0,
+                    &subject,
+                    cursor.as_ref(),
+                )
+                .await?;
+                if tx_rows.is_empty() {
+                    tx.commit().await?;
+                    break;
                 }
+                let tx_batch_len = tx_rows.len();
+                let tx_latest_id =
+                    fetch_latest_own_availability_id(&mut *tx, &self.me.0, &subject).await?;
+                let tx_plan =
+                    plan_compaction_batch(&tx_rows, tx_latest_id.as_deref(), carry.clone(), cutoff);
+
+                let mut batch_expired = 0u64;
+                let mut batch_merged = 0u64;
+                for (id, to_ms) in &tx_plan.to_update {
+                    sqlx::query("UPDATE availability SET to_ms = ?, hlc = ? WHERE id = ?")
+                        .bind(*to_ms)
+                        .bind(self.hlc(now_ms))
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                for id in &tx_plan.expired_ids {
+                    batch_expired += sqlx::query("DELETE FROM availability WHERE id = ?")
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?
+                        .rows_affected();
+                }
+                for id in &tx_plan.merged_delete_ids {
+                    batch_merged += sqlx::query("DELETE FROM availability WHERE id = ?")
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?
+                        .rows_affected();
+                }
+                tx.commit().await?;
+
+                if batch_expired > 0 || batch_merged > 0 || !tx_plan.to_update.is_empty() {
+                    total.expired += batch_expired;
+                    total.merged += batch_merged;
+                    subject_changed = true;
+                }
+
+                cursor = tx_plan.next_cursor;
+                carry = tx_plan.next_carry;
+                if tx_batch_len < COMPACT_BATCH_SIZE {
+                    break;
+                }
+                tokio::task::yield_now().await;
             }
-            if let Some((keep_id, keep_to, _, true)) = cur {
-                to_update.push((keep_id, keep_to));
+
+            if subject_changed {
+                self.invalidate_availability_subject(&EngineId(subject));
             }
-            start = end;
         }
-
-        for (id, to_ms) in &to_update {
-            sqlx::query("UPDATE availability SET to_ms = ? WHERE id = ?")
-                .bind(*to_ms)
-                .bind(*id)
-                .execute(&mut *tx)
-                .await?;
-        }
-        for id in &to_delete {
-            sqlx::query("DELETE FROM availability WHERE id = ?")
-                .bind(*id)
-                .execute(&mut *tx)
-                .await?;
-        }
-
-        if has_replica_log {
-            sqlx::query("DELETE FROM _replica_log WHERE tbl = 'availability' AND seq > ?")
-                .bind(base_seq)
-                .execute(&mut *tx)
-                .await?;
-        }
-        tx.commit().await?;
-
-        let merged = to_delete.len() as u64;
-        if expired > 0 || merged > 0 {
-            self.invalidate_availability_cache();
-        }
-        Ok(AvailabilityCompaction { expired, merged })
+        Ok(total)
     }
 
     // --- lease_log -----------------------------------------------------
@@ -916,6 +927,167 @@ impl Store {
         })?;
         self.meta_set("hub_force", &json).await
     }
+}
+
+#[derive(Clone, Debug)]
+struct CarryInterval {
+    id: String,
+    to_ms: i64,
+    reachable: i32,
+}
+
+struct CompactionBatchPlan {
+    expired_ids: Vec<String>,
+    merged_delete_ids: Vec<String>,
+    to_update: Vec<(String, i64)>,
+    next_cursor: Option<(i64, String)>,
+    next_carry: Option<CarryInterval>,
+}
+
+impl CompactionBatchPlan {
+    fn is_empty(&self) -> bool {
+        self.expired_ids.is_empty()
+            && self.merged_delete_ids.is_empty()
+            && self.to_update.is_empty()
+    }
+}
+
+fn plan_compaction_batch(
+    rows: &[(String, i64, i64, i32)],
+    latest_id: Option<&str>,
+    carry: Option<CarryInterval>,
+    cutoff: i64,
+) -> CompactionBatchPlan {
+    let mut cur: Option<(String, i64, i32, bool)> =
+        carry.map(|c| (c.id, c.to_ms, c.reachable, false));
+    let mut expired_ids = Vec::new();
+    let mut merged_delete_ids = Vec::new();
+    let mut to_update = Vec::new();
+
+    for (id, from_ms, to_ms, reachable) in rows {
+        if latest_id == Some(id.as_str()) {
+            if let Some((keep_id, keep_to, _, true)) = cur.take() {
+                to_update.push((keep_id, keep_to));
+            }
+            cur = None;
+            continue;
+        }
+        if *to_ms <= cutoff {
+            expired_ids.push(id.clone());
+            continue;
+        }
+        if from_ms >= to_ms {
+            merged_delete_ids.push(id.clone());
+            continue;
+        }
+        match &mut cur {
+            Some((_, keep_to, keep_reach, dirty))
+                if *keep_reach == *reachable && *from_ms <= *keep_to =>
+            {
+                if *to_ms > *keep_to {
+                    *keep_to = *to_ms;
+                    *dirty = true;
+                }
+                merged_delete_ids.push(id.clone());
+            }
+            other => {
+                if let Some((keep_id, keep_to, _, true)) = other.take() {
+                    to_update.push((keep_id, keep_to));
+                }
+                *other = Some((id.clone(), *to_ms, *reachable, false));
+            }
+        }
+    }
+
+    let next_carry = match cur {
+        Some((keep_id, keep_to, keep_reach, dirty)) => {
+            if dirty {
+                to_update.push((keep_id.clone(), keep_to));
+            }
+            Some(CarryInterval {
+                id: keep_id,
+                to_ms: keep_to,
+                reachable: keep_reach,
+            })
+        }
+        None => None,
+    };
+    let next_cursor = rows.last().map(|(id, from_ms, _, _)| (*from_ms, id.clone()));
+
+    CompactionBatchPlan {
+        expired_ids,
+        merged_delete_ids,
+        to_update,
+        next_cursor,
+        next_carry,
+    }
+}
+
+async fn fetch_own_availability_batch<'e, E>(
+    exec: E,
+    observer: &str,
+    subject: &str,
+    cursor: Option<&(i64, String)>,
+) -> anyhow::Result<Vec<(String, i64, i64, i32)>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    let limit = COMPACT_BATCH_SIZE as i64;
+    let rows = match cursor {
+        None => {
+            sqlx::query_as(
+                "SELECT id, from_ms, to_ms, reachable
+                 FROM availability
+                 WHERE observer = ? AND subject = ?
+                 ORDER BY from_ms ASC, id ASC
+                 LIMIT ?",
+            )
+            .bind(observer)
+            .bind(subject)
+            .bind(limit)
+            .fetch_all(exec)
+            .await?
+        }
+        Some((from_ms, id)) => {
+            sqlx::query_as(
+                "SELECT id, from_ms, to_ms, reachable
+                 FROM availability
+                 WHERE observer = ? AND subject = ?
+                   AND (from_ms, id) > (?, ?)
+                 ORDER BY from_ms ASC, id ASC
+                 LIMIT ?",
+            )
+            .bind(observer)
+            .bind(subject)
+            .bind(*from_ms)
+            .bind(id)
+            .bind(limit)
+            .fetch_all(exec)
+            .await?
+        }
+    };
+    Ok(rows)
+}
+
+async fn fetch_latest_own_availability_id<'e, E>(
+    exec: E,
+    observer: &str,
+    subject: &str,
+) -> anyhow::Result<Option<String>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    let id = sqlx::query_scalar(
+        "SELECT id FROM availability
+         WHERE observer = ? AND subject = ?
+         ORDER BY from_ms DESC, id DESC
+         LIMIT 1",
+    )
+    .bind(observer)
+    .bind(subject)
+    .fetch_optional(exec)
+    .await?;
+    Ok(id)
 }
 
 /// When each connected peer's open interval last reached its row. Every
@@ -1580,94 +1752,285 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compact_availability_preserves_percentages_and_skips_replica_storm() {
+    async fn compact_availability_replicates_own_changes_and_converges_second_engine() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let id_a = EngineId("a".into());
+        let id_b = EngineId("b".into());
+        let peer = EngineId("peer".into());
+
+        let store_a = Store::open(&dir_a.path().join("mesh.sqlite"), id_a.clone())
+            .await
+            .unwrap();
+        let engine_a = replica::engine::Engine::open(&dir_a.path().join("replica.sqlite"))
+            .await
+            .unwrap();
+        let handle_a = engine_a
+            .attach(store_a.pool(), &["availability"])
+            .await
+            .unwrap();
+        let mut feed_a = handle_a.subscribe();
+
+        let store_b = Store::open(&dir_b.path().join("mesh.sqlite"), id_b.clone())
+            .await
+            .unwrap();
+        let engine_b = replica::engine::Engine::open(&dir_b.path().join("replica.sqlite"))
+            .await
+            .unwrap();
+        let handle_b = engine_b
+            .attach(store_b.pool(), &["availability"])
+            .await
+            .unwrap();
+        let mut feed_b = handle_b.subscribe();
+
+        let now = crate::identity::now_ms();
+        let t0 = now - 1_000_000;
+        let old = t0 - WINDOW_MS - 10_000;
+        let mk_hlc = |wall_ms: u64, origin: &str| {
+            replica::Hlc {
+                wall_ms,
+                counter: 0,
+                origin: replica::PeerId(origin.to_owned()),
+            }
+            .to_text()
+        };
+
+        // Seed raw uncompacted rows on A (observer="a") and B (observer="b").
+        let rows_a: Vec<(i64, i64, i32)> = vec![
+            // Expired row (outside 30d window).
+            ((old - 50_000) as i64, old as i64, 1),
+            // 3 adjacent reachable=1.
+            (t0 as i64, (t0 + 100_000) as i64, 1),
+            ((t0 + 100_000) as i64, (t0 + 250_000) as i64, 1),
+            ((t0 + 250_000) as i64, (t0 + 400_000) as i64, 1),
+            // 2 adjacent reachable=0, closed 0-ms row.
+            ((t0 + 400_000) as i64, (t0 + 500_000) as i64, 0),
+            ((t0 + 500_000) as i64, (t0 + 600_000) as i64, 0),
+            ((t0 + 600_000) as i64, (t0 + 600_000) as i64, 1),
+            // 2 adjacent reachable=0 at the end — the very latest must NEVER be touched.
+            ((t0 + 700_000) as i64, (t0 + 800_000) as i64, 0),
+            ((t0 + 800_000) as i64, (t0 + 900_000) as i64, 0),
+        ];
+        for (idx, (from_ms, to_ms, reach)) in rows_a.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO availability (id, observer, subject, from_ms, to_ms, reachable, hlc)
+                 VALUES (?, 'a', 'peer', ?, ?, ?, ?)",
+            )
+            .bind(format!("a|peer|{from_ms}|{idx}"))
+            .bind(from_ms)
+            .bind(to_ms)
+            .bind(reach)
+            .bind(mk_hlc(t0 + idx as u64, "a"))
+            .execute(store_a.pool())
+            .await
+            .unwrap();
+        }
+        let rows_b: Vec<(i64, i64, i32)> = vec![
+            ((old - 40_000) as i64, old as i64, 0),
+            (t0 as i64, (t0 + 100_000) as i64, 1),
+            ((t0 + 100_000) as i64, (t0 + 200_000) as i64, 1),
+            ((t0 + 200_000) as i64, (t0 + 300_000) as i64, 1),
+        ];
+        for (idx, (from_ms, to_ms, reach)) in rows_b.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO availability (id, observer, subject, from_ms, to_ms, reachable, hlc)
+                 VALUES (?, 'b', 'peer', ?, ?, ?, ?)",
+            )
+            .bind(format!("b|peer|{from_ms}|{idx}"))
+            .bind(from_ms)
+            .bind(to_ms)
+            .bind(reach)
+            .bind(mk_hlc(t0 + idx as u64, "b"))
+            .execute(store_b.pool())
+            .await
+            .unwrap();
+        }
+
+        // Replicate A <-> B so both start with all 13 rows.
+        handle_a.flush().await.unwrap();
+        while let Ok(batch) = feed_a.try_recv() {
+            engine_b.apply(&batch).await.unwrap();
+        }
+        handle_b.flush().await.unwrap();
+        while let Ok(batch) = feed_b.try_recv() {
+            engine_a.apply(&batch).await.unwrap();
+        }
+        // Drain any echoed feed entries from initial sync.
+        while feed_a.try_recv().is_ok() {}
+        while feed_b.try_recv().is_ok() {}
+
+        let snapshot_rows = |store: Store| async move {
+            sqlx::query_as::<_, (String, String, String, i64, i64, i32)>(
+                "SELECT id, observer, subject, from_ms, to_ms, reachable
+                 FROM availability ORDER BY observer, subject, from_ms, id",
+            )
+            .fetch_all(store.pool())
+            .await
+            .unwrap()
+        };
+        assert_eq!(
+            snapshot_rows(store_a.clone()).await,
+            snapshot_rows(store_b.clone()).await
+        );
+        assert_eq!(snapshot_rows(store_a.clone()).await.len(), 13);
+
+        let before_a = store_a.availability_30d_uncached(&peer, now).await.unwrap();
+        let before_mid_a = store_a
+            .availability_30d_uncached(&peer, t0 + 550_000)
+            .await
+            .unwrap();
+
+        // Compact on A: only A's own rows are compacted; B's rows and A's latest row stay intact.
+        let stats = store_a.compact_availability(now).await.unwrap();
+        assert_eq!(stats.expired, 1); // only A's expired row (not B's)
+        assert_eq!(stats.merged, 4); // 2 A-up + 1 A-down + 1 A-zero-len; latest A row untouched
+
+        // A emitted replica changes for every compaction update/delete (never suppressed).
+        handle_a.flush().await.unwrap();
+        let mut replicated_changes = Vec::new();
+        while let Ok(batch) = feed_a.try_recv() {
+            replicated_changes.extend(batch.changes.clone());
+            engine_b.apply(&batch).await.unwrap();
+        }
+        assert!(
+            replicated_changes.iter().any(|c| c.deleted),
+            "expected tombstones in replicated compaction batch: {replicated_changes:?}"
+        );
+        assert!(
+            replicated_changes
+                .iter()
+                .any(|c| !c.deleted && c.column.as_deref() == Some("to_ms")),
+            "expected to_ms updates in replicated compaction batch: {replicated_changes:?}"
+        );
+
+        // Both A and B converged to the exact same row set!
+        let final_a = snapshot_rows(store_a.clone()).await;
+        let final_b = snapshot_rows(store_b.clone()).await;
+        assert_eq!(final_a, final_b);
+        // 4 remaining for A ([t0..t0+400k,1], [t0+400k..t0+600k,0], [t0+700k..t0+800k,0],
+        // latest [t0+800k..t0+900k,0]) + all 4 untouched for B = 8 total.
+        assert_eq!(final_a.len(), 8);
+        assert_eq!(final_a.iter().filter(|r| r.1 == "b").count(), 4);
+        assert!(
+            final_a
+                .iter()
+                .any(|r| r.0 == format!("a|peer|{}|8", t0 + 800_000) && r.4 == (t0 + 900_000) as i64),
+            "A's latest row must remain untouched: {final_a:?}"
+        );
+
+        let after_a = store_a.availability_30d_uncached(&peer, now).await.unwrap();
+        let after_b = store_b.availability_30d_uncached(&peer, now).await.unwrap();
+        let after_mid_a = store_a
+            .availability_30d_uncached(&peer, t0 + 550_000)
+            .await
+            .unwrap();
+        let after_mid_b = store_b
+            .availability_30d_uncached(&peer, t0 + 550_000)
+            .await
+            .unwrap();
+        assert!((before_a - after_a).abs() < 1e-6);
+        assert!((before_a - after_b).abs() < 1e-6);
+        assert!((before_mid_a - after_mid_a).abs() < 1e-6);
+        assert!((before_mid_a - after_mid_b).abs() < 1e-6);
+
+        // Extending A's latest row after compaction replicates cleanly to B without double-counting.
+        store_a
+            .availability_touch(&id_a, &peer, now + 50_000)
+            .await
+            .unwrap();
+        handle_a.flush().await.unwrap();
+        while let Ok(batch) = feed_a.try_recv() {
+            engine_b.apply(&batch).await.unwrap();
+        }
+        assert_eq!(
+            snapshot_rows(store_a.clone()).await,
+            snapshot_rows(store_b.clone()).await
+        );
+        let touched_a = store_a
+            .availability_30d_uncached(&peer, now + 50_000)
+            .await
+            .unwrap();
+        let touched_b = store_b
+            .availability_30d_uncached(&peer, now + 50_000)
+            .await
+            .unwrap();
+        assert!((touched_a - touched_b).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn compact_availability_handles_multiple_batches_across_chunk_boundary() {
         let dir = tempfile::tempdir().unwrap();
         let me = EngineId("me".into());
         let peer = EngineId("peer".into());
         let store = Store::open(&dir.path().join("mesh.sqlite"), me.clone())
             .await
             .unwrap();
-        let engine = replica::engine::Engine::open(&dir.path().join("replica.sqlite"))
-            .await
-            .unwrap();
-        let handle = engine
-            .attach(store.pool(), &["availability"])
-            .await
-            .unwrap();
 
         let now = 200 * 86_400_000u64;
-        let t0 = now - 1_000_000;
-        let old = t0 - WINDOW_MS - 10_000;
+        let expired_start = now - WINDOW_MS - 1_000_000;
+        let active_start = now - 2_000_000;
 
-        // Seed raw uncompacted rows directly (simulating a pre-fix bloated table).
-        let raw_rows: Vec<(&str, &str, i64, i64, i32)> = vec![
-            // Expired rows (outside 30d window).
-            ("me", "peer", (old - 50_000) as i64, old as i64, 1),
-            ("other", "peer", (old - 40_000) as i64, old as i64, 0),
-            // Local observer: 3 adjacent reachable=1, 2 adjacent reachable=0, closed 0-ms row,
-            // then a non-adjacent gap followed by reachable=0.
-            ("me", "peer", t0 as i64, (t0 + 100_000) as i64, 1),
-            ("me", "peer", (t0 + 100_000) as i64, (t0 + 250_000) as i64, 1),
-            ("me", "peer", (t0 + 250_000) as i64, (t0 + 400_000) as i64, 1),
-            ("me", "peer", (t0 + 400_000) as i64, (t0 + 500_000) as i64, 0),
-            ("me", "peer", (t0 + 500_000) as i64, (t0 + 600_000) as i64, 0),
-            ("me", "peer", (t0 + 600_000) as i64, (t0 + 600_000) as i64, 1),
-            ("me", "peer", (t0 + 700_000) as i64, (t0 + 800_000) as i64, 0),
-            // Remote observer: 3 adjacent reachable=1 (latest kept intact for live deltas).
-            ("other", "peer", t0 as i64, (t0 + 100_000) as i64, 1),
-            ("other", "peer", (t0 + 100_000) as i64, (t0 + 200_000) as i64, 1),
-            ("other", "peer", (t0 + 200_000) as i64, (t0 + 300_000) as i64, 1),
-        ];
-        for (idx, (obs, subj, from_ms, to_ms, reach)) in raw_rows.iter().enumerate() {
+        // 600 expired rows + 1_250 adjacent reachable=1 rows (spans 4 batches of 500).
+        let mut tx = store.pool().begin().await.unwrap();
+        for i in 0..600u64 {
+            let from = expired_start + i * 1_000;
+            let to = from + 1_000;
             sqlx::query(
                 "INSERT INTO availability (id, observer, subject, from_ms, to_ms, reachable, hlc)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+                 VALUES (?, 'me', 'peer', ?, ?, 1, '0-0-me')",
             )
-            .bind(format!("{obs}|{subj}|{from_ms}|{idx}"))
-            .bind(obs)
-            .bind(subj)
-            .bind(from_ms)
-            .bind(to_ms)
-            .bind(reach)
-            .bind("0-0-me")
-            .execute(store.pool())
+            .bind(format!("me|peer|{from}"))
+            .bind(from as i64)
+            .bind(to as i64)
+            .execute(&mut *tx)
             .await
             .unwrap();
         }
-        // Drain the setup inserts so we can verify compaction produces zero replica writes.
-        let _ = handle.flush().await.unwrap();
+        for i in 0..1_250u64 {
+            let from = active_start + i * 1_000;
+            let to = from + 1_000;
+            sqlx::query(
+                "INSERT INTO availability (id, observer, subject, from_ms, to_ms, reachable, hlc)
+                 VALUES (?, 'me', 'peer', ?, ?, 1, '0-0-me')",
+            )
+            .bind(format!("me|peer|{from}"))
+            .bind(from as i64)
+            .bind(to as i64)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        }
+        tx.commit().await.unwrap();
 
         let before = store.availability_30d_uncached(&peer, now).await.unwrap();
-        let before_mid = store
-            .availability_30d_uncached(&peer, t0 + 550_000)
-            .await
-            .unwrap();
-
         let stats = store.compact_availability(now).await.unwrap();
-        assert_eq!(stats.expired, 2);
-        assert_eq!(stats.merged, 5); // 2 local up + 1 local down + 1 zero-len + 1 remote up
+        assert_eq!(stats.expired, 600);
+        // 1_249 non-latest adjacent rows merge into 1 row (1_248 deleted); latest row untouched.
+        assert_eq!(stats.merged, 1_248);
 
-        // Compaction suppresses `_replica_log` so no tombstone storm replicates across the mesh.
-        assert!(handle.flush().await.unwrap().is_none());
-
-        // Remaining rows: local = [t0, t0+400k, 1], [t0+400k, t0+600k, 0], [t0+700k, t0+800k, 0] (3)
-        // + remote = [t0, t0+200k, 1], [t0+200k, t0+300k, 1] (2) = 5 total (down from 12).
-        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM availability")
-            .fetch_one(store.pool())
-            .await
-            .unwrap();
-        assert_eq!(remaining, 5);
-
-        let after = store.availability_30d_uncached(&peer, now).await.unwrap();
-        let after_mid = store
-            .availability_30d_uncached(&peer, t0 + 550_000)
-            .await
-            .unwrap();
-        assert!((before - after).abs() < 1e-6, "before={before} after={after}");
-        assert!(
-            (before_mid - after_mid).abs() < 1e-6,
-            "before_mid={before_mid} after_mid={after_mid}"
+        let remaining: Vec<(i64, i64, i32)> = sqlx::query_as(
+            "SELECT from_ms, to_ms, reachable FROM availability ORDER BY from_ms ASC",
+        )
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            remaining,
+            vec![
+                (active_start as i64, (active_start + 1_249_000) as i64, 1),
+                (
+                    (active_start + 1_249_000) as i64,
+                    (active_start + 1_250_000) as i64,
+                    1
+                ),
+            ]
         );
+        let after = store.availability_30d_uncached(&peer, now).await.unwrap();
+        assert!((before - after).abs() < 1e-6);
+
+        // Running compaction again is a no-op.
+        let second = store.compact_availability(now).await.unwrap();
+        assert_eq!(second, AvailabilityCompaction::default());
     }
 
     #[tokio::test]
@@ -1676,6 +2039,18 @@ mod tests {
         let store = Store::open(&dir.path().join("mesh.sqlite"), EngineId("me".into()))
             .await
             .unwrap();
+        store.ensure_availability_indexes().await.unwrap();
+        // Idempotent on repeat runs.
+        store.ensure_availability_indexes().await.unwrap();
+
+        let redundant: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'availability_subject'",
+        )
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(redundant, 0, "redundant availability_subject index must be dropped");
+
         let plan: Vec<String> = sqlx::query(
             "EXPLAIN QUERY PLAN SELECT from_ms, to_ms, reachable FROM availability WHERE subject = ? AND to_ms > ?",
         )
