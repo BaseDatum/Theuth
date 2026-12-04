@@ -2107,6 +2107,7 @@ impl OpenH264SwEncoder {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn encode_bgra(
         &mut self,
         tex: &ID3D11Texture2D,
