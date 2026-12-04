@@ -1024,6 +1024,8 @@ const MAX_WINDOW_OPEN: usize = 64 * 1024;
 const MAX_WINDOW_CTRL: usize = 256 * 1024;
 /// Maximum size of one reassembled 32-byte-framed binary window message (`32 B + 8 MiB`).
 const MAX_WINDOW_FRAME: usize = winstream::HEADER_LEN + winstream::MAX_PAYLOAD_BYTES;
+/// Maximum queued non-droppable control/metadata frames in [`WindowSendQueue`].
+const MAX_WINDOW_CONTROL_FRAMES: usize = 64;
 /// Maximum time to open a local or remote mesh window stream before returning an error ack.
 const WINDOW_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -1031,9 +1033,11 @@ const WINDOW_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 /// encryption (Mode 4) and QUIC uni-stream writes (`ALPN_WINDOW`) (240 §3.6, §3.7).
 ///
 /// Non-droppable frames (`VideoConfig`, `Geometry`, `Closed`, `Error`, `ClientControl`) are
-/// never dropped. On overflow, queued `VideoDelta` frames are shed first and trailing deltas
-/// of the broken GOP are dropped until a fresh `VideoKey` (or `JpegFrame`) arrives; the first
-/// drop of an episode returns `true` so the caller immediately triggers `ClientControlMsg::RequestIdr`.
+/// coalesced (`Geometry` and superseded `VideoConfig`) and bounded by `MAX_WINDOW_CONTROL_FRAMES`
+/// so a stalled consumer cannot cause unbounded memory growth. On media overflow, queued
+/// `VideoDelta` frames are shed first and trailing deltas of the broken GOP are dropped until
+/// a fresh `VideoKey` (or `JpegFrame`) arrives; the first drop of an episode returns `true` so
+/// the caller immediately triggers `ClientControlMsg::RequestIdr`.
 #[derive(Default)]
 struct WindowSendQueue {
     frames: VecDeque<winstream::Frame>,
@@ -1045,6 +1049,13 @@ struct WindowSendQueue {
 impl WindowSendQueue {
     fn is_empty(&self) -> bool {
         self.frames.is_empty()
+    }
+
+    fn control_count(&self) -> usize {
+        self.frames
+            .iter()
+            .filter(|f| f.header.frame_type.is_non_droppable())
+            .count()
     }
 
     fn take_idr_trigger(&mut self) -> bool {
@@ -1061,6 +1072,67 @@ impl WindowSendQueue {
     /// uni stream on `ALPN_WINDOW`).
     fn push(&mut self, frame: winstream::Frame) -> bool {
         if frame.header.frame_type.is_non_droppable() {
+            match frame.header.frame_type {
+                winstream::FrameType::Geometry => {
+                    // Coalesce superseded geometry updates; only the latest matters.
+                    self.frames
+                        .retain(|f| f.header.frame_type != winstream::FrameType::Geometry);
+                }
+                winstream::FrameType::VideoConfig => {
+                    // Coalesce any earlier VideoConfig that has no subsequent media frame
+                    // depending on it.
+                    let last_media_idx = self
+                        .frames
+                        .iter()
+                        .rposition(|f| !f.header.frame_type.is_non_droppable());
+                    let mut idx = 0usize;
+                    self.frames.retain(|f| {
+                        let keep = if f.header.frame_type == winstream::FrameType::VideoConfig {
+                            last_media_idx.is_some_and(|m| idx < m)
+                        } else {
+                            true
+                        };
+                        idx += 1;
+                        keep
+                    });
+                }
+                _ => {}
+            }
+
+            while self.control_count() >= MAX_WINDOW_CONTROL_FRAMES {
+                let evict_pos = self
+                    .frames
+                    .iter()
+                    .position(|f| {
+                        f.header.frame_type.is_non_droppable()
+                            && !matches!(
+                                f.header.frame_type,
+                                winstream::FrameType::Closed | winstream::FrameType::VideoConfig
+                            )
+                    })
+                    .or_else(|| {
+                        self.frames.iter().position(|f| {
+                            f.header.frame_type.is_non_droppable()
+                                && f.header.frame_type != winstream::FrameType::Closed
+                        })
+                    })
+                    .or_else(|| {
+                        self.frames
+                            .iter()
+                            .position(|f| f.header.frame_type.is_non_droppable())
+                    });
+                let Some(pos) = evict_pos else {
+                    break;
+                };
+                if frame.header.frame_type == winstream::FrameType::Closed
+                    && self.frames[pos].header.frame_type == winstream::FrameType::Closed
+                {
+                    // Queue is already full of Closed frames; drop duplicate Closed.
+                    return false;
+                }
+                self.frames.remove(pos);
+            }
+
             self.frames.push_back(frame);
             return false;
         }
@@ -1507,10 +1579,14 @@ async fn serve_window_alpn(
         }
     };
 
-    if write_be_json(&mut ctrl_send, &winstream::WindowOpenAck::ok(stream.reply))
-        .await
-        .is_err()
-    {
+    if !matches!(
+        tokio::time::timeout(
+            HANDSHAKE_DEADLINE,
+            write_be_json(&mut ctrl_send, &winstream::WindowOpenAck::ok(stream.reply)),
+        )
+        .await,
+        Ok(Ok(()))
+    ) {
         return;
     }
 
@@ -3460,5 +3536,74 @@ mod tests {
 
         net_a.shutdown().await;
         net_b.shutdown().await;
+    }
+
+    #[test]
+    fn window_send_queue_coalesces_geometry_and_caps_control_frames() {
+        let mut q = WindowSendQueue::default();
+
+        let make_geom = |w: f64| {
+            winstream::Frame::geometry(&winstream::GeometryPayload {
+                logical_w: w,
+                logical_h: 600.0,
+                window_x: 0.0,
+                window_y: 0.0,
+                scale: 1.0,
+                clamped: false,
+                title: format!("win-{w}"),
+                focused: false,
+                control_mode: winstream::ControlMode::Pid,
+                degraded_inplace: false,
+                capabilities: winstream::WindowCapabilities {
+                    background_input: true,
+                    resize: true,
+                    virtual_display: true,
+                    take_control: true,
+                    encoder: winstream::EncoderBackend::Videotoolbox,
+                    platform: winstream::HostPlatform::Macos,
+                },
+            })
+            .unwrap()
+        };
+
+        // Pushing 10 Geometry frames coalesces to a single latest Geometry.
+        for i in 1..=10 {
+            assert!(!q.push(make_geom(f64::from(i * 100))));
+        }
+        assert_eq!(q.control_count(), 1);
+        let g = q.pop().unwrap();
+        let gp: winstream::GeometryPayload = serde_json::from_slice(&g.payload).unwrap();
+        assert_eq!(gp.logical_w, 1000.0);
+
+        // Push a VideoConfig, then flood 200 Error frames, then Closed.
+        let cfg = winstream::Frame::video_config(
+            winstream::FrameHeader::control(winstream::FrameType::VideoConfig, 0),
+            &winstream::VideoConfigPayload {
+                codec: "avc1.640028".to_owned(),
+                extradata: vec![1, 2, 3],
+            },
+        )
+        .unwrap();
+        assert!(!q.push(cfg));
+        for i in 0..200 {
+            assert!(!q.push(winstream::Frame::error(format!("err-{i}"), true).unwrap()));
+        }
+        assert!(!q.push(winstream::Frame::closed(winstream::REASON_WINDOW_CLOSED).unwrap()));
+
+        assert_eq!(q.control_count(), MAX_WINDOW_CONTROL_FRAMES);
+        let mut drained = Vec::new();
+        while let Some(f) = q.pop() {
+            drained.push(f.header.frame_type);
+        }
+        assert_eq!(drained.len(), MAX_WINDOW_CONTROL_FRAMES);
+        assert!(
+            drained.contains(&winstream::FrameType::VideoConfig),
+            "VideoConfig must be preserved over Error flood"
+        );
+        assert_eq!(
+            drained.last(),
+            Some(&winstream::FrameType::Closed),
+            "Closed must be preserved at tail"
+        );
     }
 }

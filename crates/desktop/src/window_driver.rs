@@ -73,35 +73,14 @@ pub fn start(app: &AppHandle) {
         }
     };
 
-    // Startup crash-recovery sweep (§2.3): restore any windows left behind by a dead previous host.
-    let journal = RestoreJournal::new(&data_dir);
-    match journal.read_stale() {
-        Ok(Some(stale)) => {
-            tracing::info!(
-                dead_pid = stale.host_pid,
-                windows = stale.windows.len(),
-                "sweeping orphaned window-pane-restore.json entries at desktop startup"
-            );
-            let sweep_host = Arc::clone(&host);
-            let sweep_journal = journal.clone();
-            tauri::async_runtime::spawn(async move {
-                if let Err(e) = sweep_host.restore_orphaned(&stale.windows).await {
-                    tracing::warn!(error = %e, "orphaned window restore sweep failed");
-                }
-                if let Err(e) = sweep_journal.clear() {
-                    tracing::warn!(error = %e, "failed to clear stale restore journal");
-                }
-            });
-        }
-        Ok(None) => {}
-        Err(e) => {
-            tracing::warn!(error = %e, "failed to inspect window-pane-restore.json on startup");
-        }
-    }
-
-    // Bind the UDS listener inside Tauri's Tokio runtime context.
+    // Run startup crash-recovery sweep (§2.3) synchronously BEFORE binding UdsServer
+    // so no incoming client stream can race with or have its live journal cleared.
     let host_dyn: Arc<dyn Host> = host;
-    let bound = tauri::async_runtime::block_on(async move { UdsServer::bind(&data_dir, host_dyn) });
+    let journal = RestoreJournal::new(&data_dir);
+    let bound = tauri::async_runtime::block_on(async move {
+        sweep_stale_journal(&journal, host_dyn.as_ref()).await;
+        UdsServer::bind(&data_dir, host_dyn)
+    });
 
     match bound {
         Ok(server) => {
@@ -155,13 +134,119 @@ pub fn shutdown() {
     }
 }
 
+async fn sweep_stale_journal(journal: &RestoreJournal, host: &dyn Host) {
+    sweep_stale_journal_with(journal, |entries| async move {
+        host.restore_orphaned(&entries).await
+    })
+    .await;
+}
+
+async fn sweep_stale_journal_with<F, Fut>(journal: &RestoreJournal, restore: F)
+where
+    F: FnOnce(Vec<winstream::SavedWindowFrame>) -> Fut,
+    Fut: std::future::Future<Output = Result<(), winstream::HostError>>,
+{
+    match journal.read_stale() {
+        Ok(Some(stale)) => {
+            if stale.windows.is_empty() {
+                if let Err(e) = journal.clear_if_host_pid(stale.host_pid) {
+                    tracing::warn!(error = %e, "failed to clear empty stale restore journal");
+                }
+                return;
+            }
+            tracing::info!(
+                dead_pid = stale.host_pid,
+                windows = stale.windows.len(),
+                "sweeping orphaned window-pane-restore.json entries at desktop startup"
+            );
+            match tokio::time::timeout(SHUTDOWN_TIMEOUT, restore(stale.windows)).await {
+                Ok(Ok(())) => {
+                    if let Err(e) = journal.clear_if_host_pid(stale.host_pid) {
+                        tracing::warn!(error = %e, "failed to clear stale restore journal");
+                    }
+                }
+                Ok(Err(e)) => {
+                    tracing::warn!(
+                        error = %e,
+                        "orphaned window restore sweep failed; preserving restore journal"
+                    );
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        "orphaned window restore sweep timed out after {SHUTDOWN_TIMEOUT:?}; preserving restore journal"
+                    );
+                }
+            }
+        }
+        Ok(None) => {}
+        Err(e) => {
+            tracing::warn!(error = %e, "failed to inspect window-pane-restore.json on startup");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use winstream::{HostError, SavedWindowFrame};
+
+    fn sample_saved() -> SavedWindowFrame {
+        SavedWindowFrame {
+            native_wid: 42,
+            pid: 9999,
+            x: 10.0,
+            y: 20.0,
+            width: 640.0,
+            height: 480.0,
+            display_id: 1,
+            was_minimized: false,
+            vdd_activated: false,
+        }
+    }
 
     #[test]
     fn shutdown_without_start_is_idempotent_noop() {
         shutdown();
         shutdown();
+    }
+
+    #[tokio::test]
+    async fn sweep_stale_journal_preserves_on_error_and_clears_on_success() {
+        let dir = std::env::temp_dir().join(format!(
+            "theuth-window-driver-sweep-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let path = dir.join(winstream::RESTORE_JOURNAL_FILE);
+        // Dead PID that does not match current process.
+        let writer = RestoreJournal::at_path(path.clone(), 999_991);
+        writer.upsert(sample_saved()).unwrap();
+
+        let reader = RestoreJournal::new(&dir);
+        sweep_stale_journal_with(&reader, |_entries| async {
+            Err(HostError::Other("simulated restore failure".into()))
+        })
+        .await;
+        assert!(
+            reader.load().unwrap().is_some(),
+            "journal must be preserved when restore_orphaned fails"
+        );
+
+        let restored = Arc::new(Mutex::new(Vec::<SavedWindowFrame>::new()));
+        let restored_cb = Arc::clone(&restored);
+        sweep_stale_journal_with(&reader, move |entries| async move {
+            restored_cb.lock().unwrap().extend(entries);
+            Ok(())
+        })
+        .await;
+        assert_eq!(restored.lock().unwrap().len(), 1);
+        assert!(
+            reader.load().unwrap().is_none(),
+            "journal must be cleared after successful restore with matching host_pid"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
