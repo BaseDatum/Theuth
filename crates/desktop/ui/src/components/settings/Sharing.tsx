@@ -4,9 +4,18 @@
 // the machines and the certificate state.
 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useRouter } from '@tanstack/react-router'
 import { CircleOff, Copy, Globe, Server } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
+import {
+  MCP_EDGE_QUERY_KEY,
+  type McpEdgeState,
+  type McpEdgeStatus,
+  isMcpEdgeUnsupported,
+  mcpEdgeStateLabel,
+  useMcpEdgeStatus,
+} from '@/lib/mcp-edge-wire'
 import { stopAllShares, stopShare } from '@/components/public-share/actions'
 import { PasswordOnce, useSharePassword } from '@/components/public-share/PasswordOnce'
 import { type EdgeState, type EdgeSummary, type Expiry, type HeldName, type NameCheck, type PublishArgs, type ShareSettings, isNotOnEngine, namesApi, shareApi, useShareMethod } from '@/components/public-share/wire'
@@ -76,7 +85,7 @@ export function SharingTab() {
   const shareError = useShareError()
   const setEnabled = useAction((on: boolean) => shareApi().share_settings_set(on), {
     onSuccess: (s) => toast.message(s.enabled ? 'Public sharing is on for this machine' : 'Public sharing is off; this machine’s shares stopped'),
-    keys: [SETTINGS_KEY, TERMS_KEY],
+    keys: [SETTINGS_KEY, TERMS_KEY, MCP_EDGE_QUERY_KEY],
     onError: shareError,
   })
   const approvalsOn = useConnection((s) => s.info?.approvals.global ?? null)
@@ -110,6 +119,7 @@ export function SharingTab() {
           />
         </Row>
         <ApprovalsOffWarning sharing={enabled} approvals={approvalsOn} />
+        <PublicMcpRow />
       </Section>
 
       {enabled && <PublishForm />}
@@ -209,7 +219,7 @@ export function EdgeSection({ settings, loading }: { settings: ShareSettings | u
   }, [savedEdge, savedMode])
 
   const save = useAction((next: string) => shareApi().share_settings_set(null, next), {
-    keys: [SETTINGS_KEY, TERMS_KEY, NAMES_KEY],
+    keys: [SETTINGS_KEY, TERMS_KEY, NAMES_KEY, MCP_EDGE_QUERY_KEY],
     onSuccess: (_res, next) => {
       usePublicShares.getState().askTerms(null)
       toast.success(
@@ -837,5 +847,119 @@ function PublishForm() {
       {published && <p className="pb-1 font-mono text-sm wrap-anywhere">{published.url}</p>}
       {shown && <PasswordOnce password={shown} onDone={hide} />}
     </Section>
+  )
+}
+
+function mcpDotClass(state: McpEdgeState): string {
+  if (state === 'live') return 'bg-success'
+  if (state === 'pending') return 'bg-[var(--share-amber)]'
+  if (state === 'offline') return 'bg-danger'
+  return 'bg-fg-tertiary/40'
+}
+
+/** 237: Compact "Public MCP server" row in Settings › Sharing › Public shares. */
+export function PublicMcpRow() {
+  const { supported, api, query } = useMcpEdgeStatus()
+  const qc = useQueryClient()
+  const router = useRouter({ warn: false })
+  const shareError = useShareError()
+
+  const enable = useAction(
+    () => {
+      if (!api) return Promise.reject(new Error('not connected'))
+      return api.enable(null, null)
+    },
+    {
+      keys: [MCP_EDGE_QUERY_KEY],
+      onSuccess: (res) => {
+        qc.setQueryData<McpEdgeStatus>(MCP_EDGE_QUERY_KEY, res.status)
+        toast.success('Public MCP server exposed — open Serve over MCP to copy your security code')
+      },
+      onError: shareError,
+    },
+  )
+
+  const disable = useAction(
+    () => {
+      if (!api) return Promise.reject(new Error('not connected'))
+      return api.disable()
+    },
+    {
+      keys: [MCP_EDGE_QUERY_KEY],
+      onSuccess: (next) => {
+        qc.setQueryData<McpEdgeStatus>(MCP_EDGE_QUERY_KEY, next)
+        toast.message('Public MCP server stopped')
+      },
+    },
+  )
+
+  if (!supported || (query.isError && isMcpEdgeUnsupported(query.error))) return null
+
+  const s = query.data
+  if (!s) {
+    return (
+      <Row
+        label="Public MCP server"
+        description={query.isError ? errorText(query.error) : 'Loading…'}
+      />
+    )
+  }
+
+  const active = s.state !== 'off'
+  const publicUrl = s.url ?? (s.host ? `https://${s.host}/mcp` : null)
+  const left = active ? timeLeft(s.expires_ms, Date.now()) : null
+  const canExpose = s.sharing_enabled && s.edge_configured
+  const busy = enable.isPending || disable.isPending
+
+  return (
+    <Row
+      label="Public MCP server"
+      description={
+        <div data-public-mcp-row="" className="space-y-1">
+          <span data-public-mcp-state={s.state} className="inline-flex flex-wrap items-center gap-1.5">
+            <span aria-hidden className={`inline-block size-2 shrink-0 rounded-full ${mcpDotClass(s.state)}`} />
+            <span>{mcpEdgeStateLabel(s.state)}</span>
+            {left && <span className="tabular-nums">· {left === 'expired' ? 'expired' : `${left} left`}</span>}
+          </span>
+          {active && publicUrl && (
+            <div className="flex items-center gap-1">
+              <code data-public-mcp-url="" className="min-w-0 truncate font-mono text-xs text-fg-secondary select-all">
+                {publicUrl}
+              </code>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-6 shrink-0"
+                aria-label="Copy public MCP URL"
+                onClick={() =>
+                  void navigator.clipboard
+                    .writeText(publicUrl)
+                    .then(() => toast.success('Public URL copied'), () => toast.error('Copy failed'))
+                }
+              >
+                <Copy className="size-3.5" />
+              </Button>
+            </div>
+          )}
+        </div>
+      }
+    >
+      {active ? (
+        <Button size="sm" variant="destructive" disabled={busy} onClick={() => disable.mutate(undefined)}>
+          {disable.isPending ? 'Stopping…' : 'Stop'}
+        </Button>
+      ) : (
+        <Button size="sm" variant="outline" disabled={busy || !canExpose} onClick={() => enable.mutate(undefined)}>
+          {enable.isPending ? 'Exposing…' : 'Expose'}
+        </Button>
+      )}
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={() => void router?.navigate({ to: '/settings/$tab', params: { tab: 'mcp' } })}
+      >
+        Set up clients →
+      </Button>
+    </Row>
   )
 }

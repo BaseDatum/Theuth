@@ -42,3 +42,42 @@ export const mcpActions = (api: Pick<Api, 'mcp_server_set' | 'mcp_server_rotate_
   setPort: (status: McpServerStatus, port: number) => api.mcp_server_set({ enabled: status.enabled, port }),
   rotate: () => api.mcp_server_rotate_token(),
 })
+
+// 237: MCP-over-edge client setup snippets (real token for clipboard via copySecret; masked token for previews).
+
+export const MCP_EDGE_CLIENTS = ['claude-code', 'claude-desktop', 'cursor', 'codex'] as const
+export type McpEdgeClient = (typeof MCP_EDGE_CLIENTS)[number]
+
+export const MCP_EDGE_CLIENT_LABEL: Record<McpEdgeClient, string> = {
+  'claude-code': 'Claude Code',
+  'claude-desktop': 'Claude Desktop',
+  cursor: 'Cursor',
+  codex: 'Codex',
+}
+
+/** Format `token_preview` (e.g. `"thmcp_a1b2…"`) into the masked display form (`"thmcp_a1b2••••"`). */
+export function maskEdgeToken(tokenPreview: string | null | undefined): string {
+  if (!tokenPreview) return 'thmcp_••••••••'
+  const stripped = tokenPreview.replace(/(?:…|\.\.\.)+$/, '')
+  return `${stripped}••••`
+}
+
+/** Full client setup snippet for the public edge MCP server, with `<url>` and `<token>` substituted. */
+export function mcpEdgeConfig(client: McpEdgeClient, url: string, token: string): string {
+  const auth = `Bearer ${token}`
+  switch (client) {
+    case 'claude-code':
+      return `claude mcp add --transport http theuth ${url} --header "Authorization: ${auth}"`
+    case 'claude-desktop':
+      return JSON.stringify({ mcpServers: { theuth: { type: 'http', url, headers: { Authorization: auth } } } }, null, 2)
+    case 'cursor':
+      return JSON.stringify({ mcpServers: { theuth: { url, headers: { Authorization: auth } } } }, null, 2)
+    case 'codex':
+      return `[mcp_servers.theuth]\nurl = ${JSON.stringify(url)}\nhttp_headers = { Authorization = ${JSON.stringify(auth)} }\n`
+  }
+}
+
+/** Masked client setup preview (never contains the real token). */
+export function mcpEdgePreviewConfig(client: McpEdgeClient, url: string, tokenPreview: string | null | undefined): string {
+  return mcpEdgeConfig(client, url, maskEdgeToken(tokenPreview))
+}

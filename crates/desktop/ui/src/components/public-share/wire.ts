@@ -10,11 +10,17 @@ import { RpcError } from '@/rpc/client'
 import { supports, UnsupportedCapability } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
 
+import type { Share as GeneratedShare, Source as GeneratedShareSource } from '@/rpc/bindings/method.share.output'
+
 export type { EdgeState, ShareStatus } from '@/rpc/bindings/event.share_2estatus.output'
 export type { ShareTraffic } from '@/rpc/bindings/event.share_2etraffic.output'
 export type { ShareChanged } from '@/rpc/bindings/event.share_2echanged.output'
-export type { EdgeSummary, HeldName, NameCheck, NameReleasedInfo, Published, Share, ShareSettings, ShareState, Source as ShareSource, Stopped } from '@/rpc/bindings/method.share.output'
+export type { EdgeSummary, HeldName, NameCheck, NameReleasedInfo, Published, ShareSettings, ShareState, Stopped } from '@/rpc/bindings/method.share.output'
 export type { Expiry, PublishArgs } from '@/rpc/bindings/method.share.input'
+
+/** 237 adds unit variant `"mcp"` to `Source`; widened here until OpenRPC bindings regenerate. */
+export type ShareSource = GeneratedShareSource | 'mcp'
+export type Share = Omit<GeneratedShare, 'source'> & { source: ShareSource }
 
 /** The connected engine's typed API. Throws when not connected (callers catch and toast). */
 export function shareApi(): Api {
