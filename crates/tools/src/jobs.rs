@@ -1345,6 +1345,12 @@ fn highest_logged(dir: &Path) -> u32 {
 pub(crate) struct TerminalOwnership {
     pub(crate) owners: HashMap<String, crate::pty::TerminalOpener>,
     pub(crate) mesh: Option<Arc<dyn crate::pty::TerminalMesh>>,
+    /// Active environment names a PTY terminal was started with (`start` / `show_pty` `env` arg;
+    /// 232 owner decision 2026-12-04). Empty for terminals started without `env`.
+    pub(crate) bound_envs: HashMap<String, Vec<String>>,
+    /// Session-scoped job label (`(session, name)`) → job id, so `send`/`screen`/`wait`
+    /// targeting a PTY by `name` resolves its `bound_envs`.
+    pub(crate) names: HashMap<(SessionId, String), String>,
 }
 
 impl TerminalOwnership {
@@ -1368,6 +1374,34 @@ impl TerminalOwnership {
             None => false,
         }
     }
+
+    pub(crate) fn record_bound_envs(
+        &mut self,
+        session: SessionId,
+        id: &str,
+        name: Option<&str>,
+        envs: Vec<String>,
+    ) {
+        if let Some(label) = name
+            && !label.is_empty()
+        {
+            self.names.insert((session, label.to_owned()), id.to_owned());
+        }
+        if envs.is_empty() {
+            self.bound_envs.remove(id);
+        } else {
+            self.bound_envs.insert(id.to_owned(), envs);
+        }
+    }
+
+    pub(crate) fn envs_for(&self, session: SessionId, id: &str) -> Vec<String> {
+        let resolved = self
+            .names
+            .get(&(session, id.to_owned()))
+            .map(String::as_str)
+            .unwrap_or(id);
+        self.bound_envs.get(resolved).cloned().unwrap_or_default()
+    }
 }
 
 static OWNERSHIP_MAP: std::sync::LazyLock<
@@ -1376,6 +1410,19 @@ static OWNERSHIP_MAP: std::sync::LazyLock<
 
 pub(crate) fn ownership_for(id: kameo::actor::ActorId) -> Option<Arc<Mutex<TerminalOwnership>>> {
     lock(&OWNERSHIP_MAP).get(&id).cloned()
+}
+
+/// Synchronous lookup of the active environment names a PTY terminal (`id` or label) was started
+/// with in `session`. Returns empty when the terminal was started without `env` or `Jobs` is not
+/// registered.
+pub(crate) fn terminal_bound_envs(session: SessionId, id: &str) -> Vec<String> {
+    let Some(jobs) = ActorRef::<Jobs>::lookup(JOBS_ACTOR).ok().flatten() else {
+        return Vec::new();
+    };
+    let Some(ownership) = ownership_for(jobs.id()) else {
+        return Vec::new();
+    };
+    lock(&ownership).envs_for(session, id)
 }
 
 /// The jobs actor. Look up with `ActorRef::<Jobs>::lookup(JOBS_ACTOR)`.

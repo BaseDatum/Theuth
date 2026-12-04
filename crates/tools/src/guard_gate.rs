@@ -12,16 +12,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use access_rules::{
-    Decision, Fence, check_host_fenced, check_host_fenced_with_ips, check_path_with_home,
-    check_url_fenced, resolve_realpath,
+    Decision, Fence, check_host, check_host_fenced, check_host_fenced_with_ips,
+    check_path_with_home, check_url, check_url_fenced, resolve_realpath,
 };
 use kameo::actor::ActorRef;
 use runtime::SessionId;
 use serde_json::Value;
 
 use crate::ToolOutput;
-use crate::jobs::{JOBS_ACTOR, Jobs, lock, ownership_for};
-use crate::spawn_wrap::{GuardPathGrant, SessionOverlay, cached_session_overlay, spawn_wrap};
+use crate::jobs::{JOBS_ACTOR, Jobs, lock, ownership_for, terminal_bound_envs};
+use crate::spawn_wrap::{
+    GuardPathGrant, PerEnvOverlay, SessionOverlay, cached_session_overlay,
+    extract_env_names_from_json, spawn_wrap,
+};
 
 /// Format the environment label shown in denial errors (`denied by environment <env>: <reason>`).
 fn env_label(overlay: &SessionOverlay) -> String {
@@ -1272,6 +1275,386 @@ pub fn filter_output_with_data_dir(
         }
         _ => {}
     }
+}
+
+// ---------------------------------------------------------------------------
+// Per-call environment attribution (design doc 232, owner decision 2026-12-04)
+// ---------------------------------------------------------------------------
+
+/// Tools that spawn processes and accept the explicit per-call `env` parameter (1d).
+#[must_use]
+pub fn is_process_env_tool(tool: &str) -> bool {
+    matches!(tool, "shell" | "start" | "show_pty" | "start_job")
+}
+
+/// Tools in `PATH_ARG_RULES` whose `cwd` argument must NOT attribute by filesystem path grant
+/// (process-spawning / subagent / schedule tools are attributed explicitly via 1d, not cwd).
+const NON_FILE_PATH_TOOLS: &[&str] = &[
+    "shell",
+    "start",
+    "show_pty",
+    "spawn_subagent",
+    "interpreters",
+    "schedule",
+];
+
+fn collect_file_tool_paths(session: SessionId, tool: &str, args: &Value) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let Some(obj) = args.as_object() else {
+        return paths;
+    };
+
+    if matches!(tool, "grep" | "glob" | "list_dir") {
+        let raw = obj
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(s) = raw {
+            paths.push(resolve_arg_path(session, None, s));
+        } else if let Some(cwd) = crate::seat::seat_of(session).cwd {
+            paths.push(cwd);
+        }
+        if tool != "list_dir" {
+            return paths;
+        }
+        // `list_dir` already handled above; avoid duplicate lookup in PATH_ARG_RULES.
+        return paths;
+    }
+
+    if matches!(tool, "wb_place" | "wb_update")
+        && let Some(src_obj) = obj.get("source").and_then(Value::as_object)
+        && src_obj.get("t").and_then(Value::as_str) == Some("image")
+        && let Some(raw_path) = src_obj
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        paths.push(resolve_arg_path(session, None, raw_path));
+    }
+
+    if NON_FILE_PATH_TOOLS.contains(&tool) {
+        return paths;
+    }
+
+    let explicit_base: Option<PathBuf> = obj
+        .get("root")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| resolve_arg_path(session, None, s));
+
+    for rule in PATH_ARG_RULES.iter().filter(|r| r.tool == tool) {
+        let Some(val) = obj.get(rule.field) else {
+            continue;
+        };
+        let base = if rule.field == "root" {
+            None
+        } else {
+            explicit_base.as_deref()
+        };
+        match rule.kind {
+            PathArgKind::Path => {
+                if let Some(s) = val.as_str()
+                    && !s.trim().is_empty()
+                {
+                    paths.push(resolve_arg_path(session, base, s));
+                }
+            }
+            PathArgKind::PathArray => {
+                if let Some(arr) = val.as_array() {
+                    for item in arr {
+                        if let Some(s) = item.as_str()
+                            && !s.trim().is_empty()
+                        {
+                            paths.push(resolve_arg_path(session, base, s));
+                        }
+                    }
+                }
+            }
+            PathArgKind::TextRef => {
+                if let Some(s) = val.as_str()
+                    && let Some(path_str) = extract_textref_path(s)
+                {
+                    paths.push(resolve_arg_path(session, None, path_str));
+                }
+            }
+            PathArgKind::MaybePath => {
+                if let Some(s) = val.as_str()
+                    && looks_like_fs_path(s)
+                {
+                    paths.push(resolve_arg_path(session, None, s));
+                }
+            }
+        }
+    }
+    paths
+}
+
+fn collect_network_targets(tool: &str, args: &Value) -> (Vec<String>, Vec<(String, Option<u16>)>) {
+    let mut urls = Vec::new();
+    let mut hosts = Vec::new();
+    let obj = args.as_object();
+
+    for (rule_tool, field) in URL_ARG_TOOLS {
+        if *rule_tool == tool
+            && let Some(url) = obj
+                .and_then(|o| o.get(*field))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            urls.push(url.to_owned());
+        }
+    }
+
+    if matches!(tool, "wb_place" | "wb_update")
+        && let Some(src_obj) = obj.and_then(|o| o.get("source")).and_then(Value::as_object)
+        && src_obj.get("t").and_then(Value::as_str) == Some("web")
+        && let Some(url) = src_obj
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        urls.push(url.to_owned());
+    }
+
+    if tool == "site_call"
+        && let Some(route) = obj
+            .and_then(|o| o.get("route"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        if route.starts_with("http://") || route.starts_with("https://") {
+            urls.push(route.to_owned());
+        } else if let Some((host, _)) = route.split_once(':') {
+            let h = host.trim();
+            if !h.is_empty() {
+                hosts.push((h.to_owned(), Some(443)));
+            }
+        }
+    }
+
+    if tool == "search_web" {
+        if let Some(site) = obj
+            .and_then(|o| o.get("site"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            hosts.push((site.to_owned(), Some(443)));
+        }
+        let explicit_providers: Vec<&str> = obj
+            .and_then(|o| o.get("providers"))
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if !explicit_providers.is_empty() {
+            for prov in explicit_providers {
+                for h in provider_hosts(prov) {
+                    hosts.push(((*h).to_owned(), Some(443)));
+                }
+            }
+        } else {
+            for h in DEFAULT_SEARCH_HOSTS {
+                hosts.push(((*h).to_owned(), Some(443)));
+            }
+        }
+    }
+
+    if tool == "search_x" {
+        hosts.push(("api.x.ai".to_owned(), Some(443)));
+    }
+
+    (urls, hosts)
+}
+
+fn collect_env_tool_targets(
+    tool: &str,
+    args: &Value,
+    active_envs: &[PerEnvOverlay],
+) -> Vec<String> {
+    let Some(obj) = args.as_object() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut push = |raw: &str| {
+        let s = raw.trim();
+        if !s.is_empty() && !out.iter().any(|x| x == s) {
+            out.push(s.to_owned());
+        }
+    };
+    match tool {
+        "env_login" => {
+            if let Some(s) = obj.get("env").and_then(Value::as_str) {
+                push(s);
+            }
+        }
+        "env_test" | "env_get" => {
+            if let Some(s) = obj.get("name").and_then(Value::as_str) {
+                push(s);
+            }
+        }
+        "env_put" => {
+            if let Some(s) = obj
+                .get("env")
+                .and_then(Value::as_object)
+                .and_then(|e| e.get("name"))
+                .and_then(Value::as_str)
+            {
+                push(s);
+            }
+        }
+        "env_draft" | "env_request" => {
+            if let Some(arr) = obj.get("names").and_then(Value::as_array) {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        push(s);
+                    }
+                }
+            }
+        }
+        "env_request_access" => {
+            if let Some(s) = obj
+                .get("env")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                push(s);
+            } else if active_envs.len() == 1 {
+                push(&active_envs[0].name);
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Determine which active environments in `overlay` are USED by a single tool call
+/// `(session, tool, mcp_server, args)` (design doc 232, owner decision 2026-12-04).
+///
+/// A call uses active environment `E` iff any of (1a)–(1e) holds:
+/// - **1a (MCP):** `mcp_server` (or `source_add`'s `mcp.server`) is listed in `E.mcp_servers`.
+/// - **1b (File):** target path(s) of a file/path tool match one of `E.path_grants`.
+/// - **1c (Network):** target URL/host of a network tool matches `E.host_rules` allow rules
+///   (positive allow match, never deny-only).
+/// - **1d (Process / PTY):** `shell` / `start` / `show_pty` / `start_job` names `E` in `args.env`,
+///   or `send` / `screen` / `wait` targets a PTY started with `E`.
+/// - **1e (Env tools):** `env_login` / `env_test` / `env_get` / `env_put` / `env_draft` /
+///   `env_request` / `env_request_access` acting on `E`.
+#[must_use]
+pub fn attribute_call_envs(
+    session: SessionId,
+    tool: &str,
+    mcp_server: Option<&str>,
+    args: Option<&Value>,
+    overlay: &SessionOverlay,
+) -> Vec<PerEnvOverlay> {
+    let per_envs = overlay.effective_per_env();
+    if per_envs.is_empty() {
+        return Vec::new();
+    }
+
+    // 1a. MCP server (direct MCP call or `source_add` naming an MCP server)
+    let source_add_mcp = if tool == "source_add" {
+        args.and_then(Value::as_object)
+            .and_then(|o| o.get("mcp"))
+            .and_then(Value::as_object)
+            .and_then(|m| m.get("server"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+
+    // 1b. File tool target paths
+    let file_paths = args
+        .map(|a| collect_file_tool_paths(session, tool, a))
+        .unwrap_or_default();
+
+    // 1c. Network tool target URLs and (host, port) pairs
+    let (net_urls, net_hosts) = args
+        .map(|a| collect_network_targets(tool, a))
+        .unwrap_or_default();
+
+    // 1d. Process-spawning `env` parameter + env-bound PTY interaction
+    let mut named_process_envs: Vec<String> = if is_process_env_tool(tool) {
+        args.map(extract_env_names_from_json).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if matches!(tool, "send" | "screen" | "wait")
+        && let Some(obj) = args.and_then(Value::as_object)
+    {
+        let remote_engine = obj
+            .get("engine")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if remote_engine.is_none()
+            && let Some(id) = obj
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.contains(':'))
+        {
+            for env_name in terminal_bound_envs(session, id) {
+                if !named_process_envs.iter().any(|x| x == &env_name) {
+                    named_process_envs.push(env_name);
+                }
+            }
+        }
+    }
+
+    // 1e. Environments' own tools acting on E
+    let env_tool_targets = args
+        .map(|a| collect_env_tool_targets(tool, a, &per_envs))
+        .unwrap_or_default();
+
+    let mut used = Vec::new();
+    for pe in per_envs {
+        // 1a: MCP
+        let uses_mcp = [mcp_server, source_add_mcp].into_iter().flatten().any(|srv| {
+            pe.mcp_servers.iter().any(|s| s == srv) || pe.mcp_env.contains_key(srv)
+        });
+
+        // 1b: File paths matching E's explicit path grants
+        let uses_path = !pe.path_grants.is_empty()
+            && file_paths.iter().any(|p| {
+                check_path_with_home(&pe.path_grants, p, false, None, false).allow
+            });
+
+        // 1c: Network host/URL matching E's positive allow rules (never deny-only)
+        let has_positive_host_rule = pe
+            .host_rules
+            .iter()
+            .any(|r| {
+                let t = r.trim();
+                !t.is_empty() && !t.starts_with('!')
+            });
+        let uses_network = has_positive_host_rule
+            && (net_urls
+                .iter()
+                .any(|u| check_url(&pe.host_rules, u).allow)
+                || net_hosts
+                    .iter()
+                    .any(|(h, port)| check_host(&pe.host_rules, h, *port).allow));
+
+        // 1d: Explicit `env` parameter on process-spawning tool or env-bound PTY
+        let uses_process = named_process_envs.iter().any(|n| n == &pe.name);
+
+        // 1e: Environment tool acting on E
+        let uses_env_tool = env_tool_targets.iter().any(|n| n == &pe.name);
+
+        if uses_mcp || uses_path || uses_network || uses_process || uses_env_tool {
+            used.push(pe);
+        }
+    }
+    used
 }
 
 #[cfg(test)]

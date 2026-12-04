@@ -3038,7 +3038,7 @@ impl ToolRegistry {
         if session.is_some_and(|s| self.capped(s, name, risk).is_some()) {
             return PolicyAction::Deny;
         }
-        if session.is_some_and(|s| self.env_read_only(s, risk).is_some()) {
+        if session.is_some_and(|s| self.env_read_only(s, name, risk, args).is_some()) {
             return PolicyAction::Deny;
         }
         let tool = self.tools.get(name);
@@ -3117,20 +3117,45 @@ impl ToolRegistry {
             })
     }
 
-    /// 232 §6: an active environment with `policy.rules == read_only` denies
-    /// `Mutating` and `Destructive` calls.
-    fn env_read_only(&self, session: SessionId, risk: Risk) -> Option<String> {
+    /// 232 (owner decision 2026-12-04): active environments USED by this specific tool call.
+    fn call_used_envs(
+        &self,
+        session: SessionId,
+        name: &str,
+        args: Option<&serde_json::Value>,
+    ) -> Vec<crate::spawn_wrap::PerEnvOverlay> {
+        let Some(overlay) = crate::spawn_wrap::cached_session_overlay(session) else {
+            return Vec::new();
+        };
+        let mcp_server = self.tools.get(name).and_then(|t| match t.source() {
+            ToolSource::Mcp { server, .. } => Some(server),
+            _ => None,
+        });
+        crate::guard_gate::attribute_call_envs(session, name, mcp_server.as_deref(), args, &overlay)
+    }
+
+    /// 232 §6 (owner decision 2026-12-04): any active environment USED by this call with
+    /// `policy.rules == read_only` denies `Mutating` and `Destructive` calls.
+    fn env_read_only(
+        &self,
+        session: SessionId,
+        name: &str,
+        risk: Risk,
+        args: Option<&serde_json::Value>,
+    ) -> Option<String> {
         if risk < Risk::Mutating {
             return None;
         }
-        let (rules, env_name) = crate::spawn_wrap::session_rules(session)?;
-        (rules == "read_only").then_some(env_name)
+        self.call_used_envs(session, name, args)
+            .into_iter()
+            .find(|e| e.rules == "read_only")
+            .map(|e| e.name)
     }
 
-    /// 232 §17.4 L6 / §23.2: true if a `shell`/`start`/`start_job` command matches a live allow
-    /// pattern for the session's active `ask_all`/`ask_writes` environment (regardless of static
-    /// risk, provided the matched command has no destructive verb from the L6 deny list).
-    /// Non-shell tools keep `risk < Risk::Destructive`.
+    /// 232 §17.4 L6 / §23.2 (owner decision 2026-12-04): true if a `shell`/`start`/`start_job`
+    /// command uses at least one `ask_all`/`ask_writes` environment AND every used environment
+    /// requiring an ask is waived by a live allow pattern for `(session, env)` (provided the
+    /// command has no destructive verb from the L6 deny list).
     fn env_allow_waived(
         &self,
         session: Option<SessionId>,
@@ -3144,22 +3169,31 @@ impl ToolRegistry {
         let Some(session) = session else {
             return false;
         };
-        let Some((rules, env_name)) = crate::spawn_wrap::session_rules(session) else {
-            return false;
-        };
-        if !matches!(rules.as_str(), "ask_all" | "ask_writes") {
-            return false;
-        }
         let Some(cmd) = extract_shell_command_arg(name, args) else {
             return false;
         };
+        let used = self.call_used_envs(session, name, args);
+        let asking: Vec<&crate::spawn_wrap::PerEnvOverlay> = used
+            .iter()
+            .filter(|e| match e.rules.as_str() {
+                "ask_all" => !LOOP_LOCAL_TOOLS.contains(&name),
+                "ask_writes" => risk >= Risk::Mutating,
+                _ => false,
+            })
+            .collect();
+        if asking.is_empty() {
+            return false;
+        }
         let cwd = extract_shell_cwd_arg(args).or_else(|| crate::seat::seat_of(session).cwd);
-        env_allow_pattern_matches_in_cwd(session, &env_name, cmd, cwd.as_deref())
+        asking
+            .iter()
+            .all(|e| env_allow_pattern_matches_in_cwd(session, &e.name, cmd, cwd.as_deref()))
     }
 
-    /// 232 §6 & §17.4 L6: an active environment with `ask_all` (non-loop-local tools) or
-    /// `ask_writes` (`risk >= Mutating`) forces human approval via 219's choke point,
-    /// unless waived by a matching non-destructive L6 allow pattern.
+    /// 232 §6 & §17.4 L6 (owner decision 2026-12-04): among the active environments USED by this
+    /// call, the strictest `ask_all` (non-loop-local tools) or `ask_writes` (`risk >= Mutating`)
+    /// forces human approval via 219's choke point, unless waived by matching non-destructive L6
+    /// allow patterns for every asking env. Carries all used env names in `envs`.
     fn env_always(
         &self,
         session: Option<SessionId>,
@@ -3168,19 +3202,47 @@ impl ToolRegistry {
         args: Option<&serde_json::Value>,
     ) -> Option<AlwaysAskWhy> {
         let session = session?;
-        let (rules, env_name) = crate::spawn_wrap::session_rules(session)?;
-        if self.env_allow_waived(Some(session), name, risk, args) {
+        if LOOP_LOCAL_TOOLS.contains(&name) {
             return None;
         }
-        match rules.as_str() {
-            "ask_all" if !LOOP_LOCAL_TOOLS.contains(&name) => {
-                Some(AlwaysAskWhy::Environment { name: env_name })
-            }
-            "ask_writes" if risk >= Risk::Mutating => {
-                Some(AlwaysAskWhy::Environment { name: env_name })
-            }
-            _ => None,
+        let used = self.call_used_envs(session, name, args);
+        if used.is_empty() {
+            return None;
         }
+        let cmd = extract_shell_command_arg(name, args);
+        let cwd = cmd.and_then(|_| {
+            extract_shell_cwd_arg(args).or_else(|| crate::seat::seat_of(session).cwd)
+        });
+        let can_waive = is_shell_allow_tool(name) || risk < Risk::Destructive;
+
+        let mut strictest_rank: u8 = 0;
+        let mut strictest_name: Option<String> = None;
+        for env in &used {
+            let rank = match env.rules.as_str() {
+                "ask_all" => 2,
+                "ask_writes" if risk >= Risk::Mutating => 1,
+                _ => 0,
+            };
+            if rank == 0 {
+                continue;
+            }
+            if can_waive
+                && let Some(c) = cmd
+                && env_allow_pattern_matches_in_cwd(session, &env.name, c, cwd.as_deref())
+            {
+                continue;
+            }
+            if rank > strictest_rank {
+                strictest_rank = rank;
+                strictest_name = Some(env.name.clone());
+            }
+        }
+        let primary = strictest_name?;
+        let envs: Vec<String> = used.into_iter().map(|e| e.name).collect();
+        Some(AlwaysAskWhy::Environment {
+            name: primary,
+            envs,
+        })
     }
 
     /// `id` or an ancestor is in [`Self::always_ask_unreadable`].
@@ -3255,8 +3317,10 @@ impl ToolRegistry {
         }
         match self.capped(session, name, risk) {
             Some(cap) => format!("denied: subagent is capped at {cap}"),
-            None if self.env_read_only(session, risk).is_some() => {
-                let env_name = self.env_read_only(session, risk).unwrap_or_default();
+            None if self.env_read_only(session, name, risk, Some(args)).is_some() => {
+                let env_name = self
+                    .env_read_only(session, name, risk, Some(args))
+                    .unwrap_or_default();
                 format!("environment {env_name} is read-only")
             }
             None if self.human_only(Some(session), name, Some(args))
@@ -4980,6 +5044,22 @@ impl ToolRegistry {
             tx.send(ToolOutput::err(why));
             return reply;
         }
+        // 232 (owner decision 2026-12-04): validate any explicit `env` names on process-spawning
+        // tools before raising an approval card so unknown/inactive env names fail immediately
+        // with a clear error listing the session's active environments.
+        if crate::guard_gate::is_process_env_tool(&call.name) {
+            let requested = crate::spawn_wrap::extract_env_names_from_json(&call.args);
+            if !requested.is_empty() {
+                let cached = crate::spawn_wrap::cached_session_overlay(call.session);
+                if (cached.is_some() || crate::spawn_wrap::env_overlay().is_none())
+                    && let Err(msg) =
+                        crate::spawn_wrap::validate_requested_envs(cached.as_ref(), &requested)
+                {
+                    tx.send(ToolOutput::err(format!("{}: {msg}", call.name)));
+                    return reply;
+                }
+            }
+        }
         let forced = self.forced(
             call.session,
             &tool,
@@ -5226,10 +5306,20 @@ async fn invoke(
     let call_id = call.id.clone();
     // 232 §17.1 H1/H2/H4: enforce in-daemon filesystem, network, browser-proxy, and
     // host-automation gates for guarded sessions before approval cards or execution.
-    let guard_overlay = match crate::spawn_wrap::fetch_session_overlay(session).await {
-        Ok(ov) => ov.filter(|o| o.guarded),
+    let fetched_overlay = match crate::spawn_wrap::fetch_session_overlay(session).await {
+        Ok(ov) => ov,
         Err(e) => return ToolOutput::err(format!("{}: environment overlay error: {e:#}", spec.name)),
     };
+    if crate::guard_gate::is_process_env_tool(&spec.name) {
+        let requested = crate::spawn_wrap::extract_env_names_from_json(&call.args);
+        if !requested.is_empty()
+            && let Err(msg) =
+                crate::spawn_wrap::validate_requested_envs(fetched_overlay.as_ref(), &requested)
+        {
+            return ToolOutput::err(format!("{}: {msg}", spec.name));
+        }
+    }
+    let guard_overlay = fetched_overlay.filter(|o| o.guarded);
     if let Some(ov) = &guard_overlay
         && let Err(why) =
             crate::guard_gate::check_call(session, &spec.name, &call.args, ov, data_dir.as_deref())
@@ -11322,6 +11412,8 @@ pub(crate) mod tests {
 
     #[test]
     fn env_policy_effective_and_always_with_approvals_off() {
+        use crate::spawn_wrap::{GuardPathGrant, PerEnvOverlay, SessionOverlay};
+
         let mut r = build(vec![Arc::new(Echo)], None);
         r.approvals = false;
         let session = SessionId::new();
@@ -11342,99 +11434,435 @@ pub(crate) mod tests {
         );
         assert_eq!(r.always(Some(session), "shell", Risk::Destructive, None), None);
 
-        // ask_all: every non-loop-local call asks, even ReadOnly and with approvals off.
-        crate::spawn_wrap::set_session_rules(
-            session,
-            Some(("ask_all".to_owned(), "acme-prod".to_owned())),
+        // ask_all active: unattributed calls run without asking; attributed calls ask even with
+        // approvals off.
+        let prod_ov = SessionOverlay {
+            env_names: vec!["acme-prod".to_owned()],
+            rules: Some("ask_all".to_owned()),
+            rules_env: Some("acme-prod".to_owned()),
+            per_env: vec![PerEnvOverlay {
+                name: "acme-prod".to_owned(),
+                rules: "ask_all".to_owned(),
+                path_grants: vec![GuardPathGrant {
+                    glob: "/tmp/acme-prod/**".to_owned(),
+                    write: true,
+                }],
+                ..PerEnvOverlay::default()
+            }],
+            ..SessionOverlay::default()
+        };
+        crate::spawn_wrap::sync_overlay_cache(session, Some(&prod_ov));
+
+        // Shell WITHOUT `env` -> Allow; WITH `env: ["acme-prod"]` or `env: "acme-prod"` -> Ask.
+        let shell_bare = serde_json::json!({ "command": "ls" });
+        let shell_prod = serde_json::json!({ "command": "ls", "env": ["acme-prod"] });
+        let shell_prod_str = serde_json::json!({ "command": "ls", "env": "acme-prod" });
+        assert_eq!(
+            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, Some(&shell_bare)),
+            PolicyAction::Allow
         );
         assert_eq!(
-            r.effective(Some(session), "echo", Risk::ReadOnly, false, &[], None, None),
+            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, Some(&shell_prod)),
             PolicyAction::Ask
         );
         assert_eq!(
-            r.always(Some(session), "echo", Risk::ReadOnly, None),
+            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, Some(&shell_prod_str)),
+            PolicyAction::Ask
+        );
+        assert_eq!(
+            r.always_with_args(Some(session), "shell", Risk::Destructive, None, Some(&shell_prod)),
             Some(AlwaysAskWhy::Environment {
                 name: "acme-prod".to_owned(),
+                envs: vec!["acme-prod".to_owned()],
             })
         );
         assert_eq!(
             AlwaysAskWhy::Environment {
                 name: "acme-prod".to_owned(),
+                envs: vec!["acme-prod".to_owned()],
             }
             .to_string(),
             "environment acme-prod"
         );
         assert_eq!(
-            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, None),
-            PolicyAction::Ask
+            AlwaysAskWhy::Environment {
+                name: "prod".to_owned(),
+                envs: vec!["dev".to_owned(), "prod".to_owned()],
+            }
+            .to_string(),
+            "environments dev, prod"
         );
         // Loop-local tool is not forced by ask_all.
         assert_eq!(
-            r.always(Some(session), LOOP_LOCAL_TOOLS[0], Risk::ReadOnly, None),
+            r.always_with_args(Some(session), LOOP_LOCAL_TOOLS[0], Risk::ReadOnly, None, Some(&shell_prod)),
             None
         );
 
-        // Owner absent + ask_all => Deny.
+        // Owner absent + ask_all => Deny for attributed calls, Allow for unattributed calls.
         r.non_owner_thread.insert(session);
         assert_eq!(
-            r.effective(Some(session), "echo", Risk::ReadOnly, false, &[], None, None),
+            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, Some(&shell_bare)),
+            PolicyAction::Allow
+        );
+        assert_eq!(
+            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, Some(&shell_prod)),
             PolicyAction::Deny
         );
         r.non_owner_thread.remove(&session);
 
-        // ask_writes: ReadOnly allowed, Mutating/Destructive ask with AlwaysAskWhy::Environment.
-        crate::spawn_wrap::set_session_rules(
-            session,
-            Some(("ask_writes".to_owned(), "acme-stage".to_owned())),
-        );
+        // ask_writes: ReadOnly on granted path allowed; Mutating on granted path asks; Mutating
+        // elsewhere allowed.
+        let stage_ov = SessionOverlay {
+            env_names: vec!["acme-stage".to_owned()],
+            rules: Some("ask_writes".to_owned()),
+            rules_env: Some("acme-stage".to_owned()),
+            per_env: vec![PerEnvOverlay {
+                name: "acme-stage".to_owned(),
+                rules: "ask_writes".to_owned(),
+                path_grants: vec![GuardPathGrant {
+                    glob: "/tmp/acme-stage/**".to_owned(),
+                    write: true,
+                }],
+                ..PerEnvOverlay::default()
+            }],
+            ..SessionOverlay::default()
+        };
+        crate::spawn_wrap::sync_overlay_cache(session, Some(&stage_ov));
+        let stage_file = serde_json::json!({ "path": "/tmp/acme-stage/app.yaml" });
+        let other_file = serde_json::json!({ "path": "/tmp/other/app.yaml" });
         assert_eq!(
-            r.effective(Some(session), "echo", Risk::ReadOnly, false, &[], None, None),
+            r.effective(Some(session), "read_file", Risk::ReadOnly, false, &[], None, Some(&stage_file)),
             PolicyAction::Allow
         );
-        assert_eq!(r.always(Some(session), "echo", Risk::ReadOnly, None), None);
         assert_eq!(
-            r.effective(Some(session), "edit", Risk::Mutating, false, &[], None, None),
+            r.effective(Some(session), "edit", Risk::Mutating, false, &[], None, Some(&stage_file)),
             PolicyAction::Ask
         );
         assert_eq!(
-            r.always(Some(session), "edit", Risk::Mutating, None),
+            r.always_with_args(Some(session), "edit", Risk::Mutating, None, Some(&stage_file)),
             Some(AlwaysAskWhy::Environment {
                 name: "acme-stage".to_owned(),
+                envs: vec!["acme-stage".to_owned()],
             })
         );
         assert_eq!(
-            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, None),
-            PolicyAction::Ask
+            r.effective(Some(session), "edit", Risk::Mutating, false, &[], None, Some(&other_file)),
+            PolicyAction::Allow
         );
 
-        // read_only: ReadOnly allowed, Mutating/Destructive denied with environment reason.
-        crate::spawn_wrap::set_session_rules(
-            session,
-            Some(("read_only".to_owned(), "acme-ro".to_owned())),
-        );
+        // read_only: ReadOnly allowed; Mutating to granted path denied; Mutating elsewhere allowed.
+        let ro_ov = SessionOverlay {
+            env_names: vec!["acme-ro".to_owned()],
+            rules: Some("read_only".to_owned()),
+            rules_env: Some("acme-ro".to_owned()),
+            per_env: vec![PerEnvOverlay {
+                name: "acme-ro".to_owned(),
+                rules: "read_only".to_owned(),
+                path_grants: vec![GuardPathGrant {
+                    glob: "/tmp/acme-ro/**".to_owned(),
+                    write: false,
+                }],
+                ..PerEnvOverlay::default()
+            }],
+            ..SessionOverlay::default()
+        };
+        crate::spawn_wrap::sync_overlay_cache(session, Some(&ro_ov));
+        let ro_file = serde_json::json!({ "path": "/tmp/acme-ro/notes.txt" });
         assert_eq!(
-            r.effective(Some(session), "echo", Risk::ReadOnly, false, &[], None, None),
+            r.effective(Some(session), "read_file", Risk::ReadOnly, false, &[], None, Some(&ro_file)),
             PolicyAction::Allow
         );
         assert_eq!(
-            r.effective(Some(session), "edit", Risk::Mutating, false, &[], None, None),
+            r.effective(Some(session), "write_file", Risk::Mutating, false, &[], None, Some(&ro_file)),
             PolicyAction::Deny
         );
         assert_eq!(
-            r.denied(session, "edit", Risk::Mutating, None, &serde_json::json!({})),
+            r.denied(session, "write_file", Risk::Mutating, None, &ro_file),
             "environment acme-ro is read-only"
         );
         assert_eq!(
-            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, None),
-            PolicyAction::Deny
+            r.effective(Some(session), "write_file", Risk::Mutating, false, &[], None, Some(&other_file)),
+            PolicyAction::Allow
         );
 
         // Clear back to bare session: returns to Allow.
-        crate::spawn_wrap::set_session_rules(session, None);
+        crate::spawn_wrap::sync_overlay_cache(session, None);
         assert_eq!(
-            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, None),
+            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, Some(&shell_prod)),
             PolicyAction::Allow
         );
+    }
+
+    #[test]
+    fn per_call_attribution_mcp_paths_hosts_env_tools_and_strictest_multi_env() {
+        use crate::spawn_wrap::{GuardPathGrant, PerEnvOverlay, SessionOverlay};
+
+        struct FakeMcpTool {
+            name: &'static str,
+            server: &'static str,
+            risk: Risk,
+        }
+        impl crate::ErasedTool for FakeMcpTool {
+            fn spec(&self) -> ToolSpec {
+                ToolSpec {
+                    name: self.name.to_owned(),
+                    description: String::new(),
+                    schema: serde_json::json!({ "type": "object" }),
+                    risk: self.risk,
+                    returns: "text",
+                    direct: false,
+                }
+            }
+            fn source(&self) -> ToolSource {
+                ToolSource::Mcp {
+                    server: self.server.to_owned(),
+                    remote: self.name.to_owned(),
+                }
+            }
+            fn call(
+                &self,
+                _args: serde_json::Value,
+                _cx: ToolCx,
+            ) -> Pin<Box<dyn Future<Output = anyhow::Result<ToolOutput>> + Send + '_>> {
+                Box::pin(async { Ok(ToolOutput::ok("ok")) })
+            }
+        }
+
+        let mut r = build(
+            vec![
+                Arc::new(FakeMcpTool {
+                    name: "k8s_get",
+                    server: "kubernetes",
+                    risk: Risk::ReadOnly,
+                }),
+                Arc::new(FakeMcpTool {
+                    name: "slack_list",
+                    server: "slack",
+                    risk: Risk::ReadOnly,
+                }),
+            ],
+            None,
+        );
+        r.approvals = false;
+        let session = SessionId::new();
+        r.pin.insert(session, false);
+
+        let ov = SessionOverlay {
+            env_names: vec![
+                "dev".to_owned(),
+                "stage".to_owned(),
+                "prod".to_owned(),
+                "ro".to_owned(),
+            ],
+            per_env: vec![
+                PerEnvOverlay {
+                    name: "dev".to_owned(),
+                    rules: "normal".to_owned(),
+                    path_grants: vec![GuardPathGrant {
+                        glob: "/tmp/shared/**".to_owned(),
+                        write: true,
+                    }],
+                    ..PerEnvOverlay::default()
+                },
+                PerEnvOverlay {
+                    name: "stage".to_owned(),
+                    rules: "ask_writes".to_owned(),
+                    host_rules: vec!["!blocked.example.com".to_owned()],
+                    ..PerEnvOverlay::default()
+                },
+                PerEnvOverlay {
+                    name: "prod".to_owned(),
+                    rules: "ask_all".to_owned(),
+                    mcp_servers: vec!["kubernetes".to_owned()],
+                    path_grants: vec![
+                        GuardPathGrant {
+                            glob: "/tmp/prod-data/**".to_owned(),
+                            write: true,
+                        },
+                        GuardPathGrant {
+                            glob: "/tmp/shared/**".to_owned(),
+                            write: true,
+                        },
+                    ],
+                    host_rules: vec![
+                        "*.amazonaws.com:443".to_owned(),
+                        "!sts.gov-east-1.amazonaws.com".to_owned(),
+                    ],
+                    ..PerEnvOverlay::default()
+                },
+                PerEnvOverlay {
+                    name: "ro".to_owned(),
+                    rules: "read_only".to_owned(),
+                    path_grants: vec![GuardPathGrant {
+                        glob: "/tmp/ro-only/**".to_owned(),
+                        write: false,
+                    }],
+                    ..PerEnvOverlay::default()
+                },
+            ],
+            ..SessionOverlay::default()
+        };
+        crate::spawn_wrap::sync_overlay_cache(session, Some(&ov));
+
+        // 1a. MCP: env-listed server asks, unlisted server does not.
+        assert_eq!(
+            r.effective(Some(session), "k8s_get", Risk::ReadOnly, false, &[], None, Some(&serde_json::json!({}))),
+            PolicyAction::Ask
+        );
+        assert_eq!(
+            r.always_with_args(Some(session), "k8s_get", Risk::ReadOnly, None, Some(&serde_json::json!({}))),
+            Some(AlwaysAskWhy::Environment {
+                name: "prod".to_owned(),
+                envs: vec!["prod".to_owned()],
+            })
+        );
+        assert_eq!(
+            r.effective(Some(session), "slack_list", Risk::ReadOnly, false, &[], None, Some(&serde_json::json!({}))),
+            PolicyAction::Allow
+        );
+
+        // 1b. File reads: granted path asks under ask_all, elsewhere does not.
+        let prod_read = serde_json::json!({ "path": "/tmp/prod-data/cfg.yaml" });
+        let other_read = serde_json::json!({ "path": "/tmp/unrelated/readme.md" });
+        assert_eq!(
+            r.effective(Some(session), "read_file", Risk::ReadOnly, false, &[], None, Some(&prod_read)),
+            PolicyAction::Ask
+        );
+        assert_eq!(
+            r.effective(Some(session), "read_file", Risk::ReadOnly, false, &[], None, Some(&other_read)),
+            PolicyAction::Allow
+        );
+
+        // 1b. read_only denies write to granted path, allows write elsewhere.
+        let ro_write = serde_json::json!({ "path": "/tmp/ro-only/file.txt" });
+        assert_eq!(
+            r.effective(Some(session), "write_file", Risk::Mutating, false, &[], None, Some(&ro_write)),
+            PolicyAction::Deny
+        );
+        assert_eq!(
+            r.effective(Some(session), "write_file", Risk::Mutating, false, &[], None, Some(&other_read)),
+            PolicyAction::Allow
+        );
+
+        // 1c. Network host: positive allow rule attributes; negated / non-matching / deny-only does not.
+        let aws_req = serde_json::json!({ "url": "https://s3.us-east-1.amazonaws.com/bucket" });
+        let gov_req = serde_json::json!({ "url": "https://sts.gov-east-1.amazonaws.com/" });
+        let deny_only_req = serde_json::json!({ "url": "https://blocked.example.com/" });
+        let other_req = serde_json::json!({ "url": "https://example.org/" });
+        assert_eq!(
+            r.effective(Some(session), "http_request", Risk::ReadOnly, false, &[], None, Some(&aws_req)),
+            PolicyAction::Ask
+        );
+        assert_eq!(
+            r.effective(Some(session), "http_request", Risk::ReadOnly, false, &[], None, Some(&gov_req)),
+            PolicyAction::Allow
+        );
+        assert_eq!(
+            r.effective(Some(session), "http_request", Risk::Mutating, false, &[], None, Some(&deny_only_req)),
+            PolicyAction::Allow
+        );
+        assert_eq!(
+            r.effective(Some(session), "http_request", Risk::ReadOnly, false, &[], None, Some(&other_req)),
+            PolicyAction::Allow
+        );
+
+        // 1e. Environment's own tools acting on E.
+        let login_prod = serde_json::json!({ "env": "prod", "login": "corp-sso" });
+        let login_dev = serde_json::json!({ "env": "dev", "login": "dev-sso" });
+        assert_eq!(
+            r.always_with_args(Some(session), "env_login", Risk::Mutating, None, Some(&login_prod)),
+            Some(AlwaysAskWhy::Environment {
+                name: "prod".to_owned(),
+                envs: vec!["prod".to_owned()],
+            })
+        );
+        assert_eq!(
+            r.always_with_args(Some(session), "env_login", Risk::Mutating, None, Some(&login_dev)),
+            None
+        );
+
+        // Two envs on one call: strictest wins & wire payload carries both in `envs`.
+        let shared_read = serde_json::json!({ "path": "/tmp/shared/doc.md" });
+        assert_eq!(
+            r.always_with_args(Some(session), "read_file", Risk::ReadOnly, None, Some(&shared_read)),
+            Some(AlwaysAskWhy::Environment {
+                name: "prod".to_owned(),
+                envs: vec!["dev".to_owned(), "prod".to_owned()],
+            })
+        );
+        let shell_stage_prod = serde_json::json!({ "command": "echo hi", "env": ["stage", "prod"] });
+        assert_eq!(
+            r.always_with_args(Some(session), "shell", Risk::Destructive, None, Some(&shell_stage_prod)),
+            Some(AlwaysAskWhy::Environment {
+                name: "prod".to_owned(),
+                envs: vec!["stage".to_owned(), "prod".to_owned()],
+            })
+        );
+        let shell_prod_ro = serde_json::json!({ "command": "echo hi", "env": ["prod", "ro"] });
+        assert_eq!(
+            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, Some(&shell_prod_ro)),
+            PolicyAction::Deny
+        );
+        assert_eq!(
+            r.denied(session, "shell", Risk::Destructive, None, &shell_prod_ro),
+            "environment ro is read-only"
+        );
+
+        crate::spawn_wrap::sync_overlay_cache(session, None);
+    }
+
+    #[tokio::test]
+    async fn per_call_unknown_env_name_errors_listing_active_envs() {
+        use crate::spawn_wrap::{PerEnvOverlay, SessionOverlay};
+
+        let rt = Runtime::new(Default::default(), std::env::temp_dir());
+        let reg = ToolRegistry::spawn(build(vec![Arc::new(NamedStubTool::native("shell", Risk::Destructive))], None));
+        let session = SessionId::new();
+        let _ = reg
+            .ask(SetApprovals {
+                session: Some(session),
+                enabled: false,
+                clear: false,
+            })
+            .await;
+
+        let ov = SessionOverlay {
+            env_names: vec!["dev".to_owned(), "prod".to_owned()],
+            per_env: vec![
+                PerEnvOverlay {
+                    name: "dev".to_owned(),
+                    rules: "normal".to_owned(),
+                    ..PerEnvOverlay::default()
+                },
+                PerEnvOverlay {
+                    name: "prod".to_owned(),
+                    rules: "ask_all".to_owned(),
+                    ..PerEnvOverlay::default()
+                },
+            ],
+            ..SessionOverlay::default()
+        };
+        crate::spawn_wrap::sync_overlay_cache(session, Some(&ov));
+
+        let out = reg
+            .ask(Invoke(ToolCall {
+                id: "c-unknown-env".into(),
+                name: "shell".into(),
+                args: serde_json::json!({ "command": "echo hi", "env": ["nope"] }),
+                session,
+                quiet: false,
+            }))
+            .await
+            .unwrap();
+        assert!(out.is_error, "unknown env must fail: {}", out.content);
+        assert!(
+            out.content.contains("nope") && out.content.contains("dev, prod"),
+            "error must list active envs: {}",
+            out.content
+        );
+
+        crate::spawn_wrap::sync_overlay_cache(session, None);
+        drop(rt);
     }
 
     #[test]
@@ -11470,14 +11898,24 @@ pub(crate) mod tests {
 
     #[test]
     fn l6_allow_pattern_waives_shell_regardless_of_static_risk_unless_destructive_verb() {
+        use crate::spawn_wrap::{PerEnvOverlay, SessionOverlay};
+
         let mut r = build(vec![], None);
         r.approvals = true;
         let session = SessionId::new();
 
-        crate::spawn_wrap::set_session_rules(
-            session,
-            Some(("ask_all".to_owned(), "acme-prod".to_owned())),
-        );
+        let prod_ov = SessionOverlay {
+            env_names: vec!["acme-prod".to_owned()],
+            rules: Some("ask_all".to_owned()),
+            rules_env: Some("acme-prod".to_owned()),
+            per_env: vec![PerEnvOverlay {
+                name: "acme-prod".to_owned(),
+                rules: "ask_all".to_owned(),
+                ..PerEnvOverlay::default()
+            }],
+            ..SessionOverlay::default()
+        };
+        crate::spawn_wrap::sync_overlay_cache(session, Some(&prod_ov));
         let pat = add_env_allow_pattern(
             session,
             "acme-prod".to_owned(),
@@ -11487,8 +11925,8 @@ pub(crate) mod tests {
         .unwrap();
 
         // ShellTool / StartTool are statically Risk::Destructive: a safe command matching the
-        // allow prefix MUST be waived.
-        let ok_args = serde_json::json!({ "command": "kubectl get pods -n default" });
+        // allow prefix AND naming the env MUST be waived.
+        let ok_args = serde_json::json!({ "command": "kubectl get pods -n default", "env": ["acme-prod"] });
         for tool in ["shell", "start", "start_job"] {
             assert_eq!(
                 r.effective(
@@ -11506,7 +11944,7 @@ pub(crate) mod tests {
         }
 
         // Chained command NEVER matches prefix.
-        let chained = serde_json::json!({ "command": "kubectl get pods && rm -rf /tmp/x" });
+        let chained = serde_json::json!({ "command": "kubectl get pods && rm -rf /tmp/x", "env": ["acme-prod"] });
         assert_eq!(
             r.effective(
                 Some(session),
@@ -11521,7 +11959,7 @@ pub(crate) mod tests {
         );
 
         // Destructive verb after the matched prefix is NEVER waived.
-        let k_delete = serde_json::json!({ "command": "kubectl delete pod web-0 -n prod" });
+        let k_delete = serde_json::json!({ "command": "kubectl delete pod web-0 -n prod", "env": ["acme-prod"] });
         assert_eq!(
             r.effective(
                 Some(session),
@@ -11564,7 +12002,7 @@ pub(crate) mod tests {
             PolicyAction::Ask
         );
 
-        crate::spawn_wrap::set_session_rules(session, None);
+        crate::spawn_wrap::sync_overlay_cache(session, None);
         clear_env_allow_patterns(session);
     }
 
