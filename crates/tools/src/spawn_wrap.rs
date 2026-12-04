@@ -124,6 +124,9 @@ pub struct SpawnSpec {
     pub env: BTreeMap<String, String>,
     /// True when spawning inside a PTY (grants `/dev/tty`).
     pub is_pty: bool,
+    /// Active environment names explicitly requested for this spawn (232 decision 2026-12-04).
+    /// Empty for calls that do not use any environment's credentials.
+    pub requested_envs: Vec<String>,
 }
 
 /// Rewritten command produced by [`SpawnWrap::wrap_command`] or
@@ -164,6 +167,21 @@ pub trait SpawnWrap: Send + Sync {
         per_call_env: &BTreeMap<String, String>,
         persist_state: bool,
     ) -> anyhow::Result<WrappedCommand>;
+    /// Variant of [`Self::wrap_shell`] carrying the active environment names explicitly
+    /// requested by this call (232 decision 2026-12-04) so sockets and per-env materialized
+    /// file directories are scoped strictly to the requested environments.
+    async fn wrap_shell_with_envs(
+        &self,
+        session: SessionId,
+        script: &str,
+        cwd: &Path,
+        per_call_env: &BTreeMap<String, String>,
+        persist_state: bool,
+        _requested_envs: &[String],
+    ) -> anyhow::Result<WrappedCommand> {
+        self.wrap_shell(session, script, cwd, per_call_env, persist_state)
+            .await
+    }
     /// Loopback HTTP proxy URL (e.g. `http://127.0.0.1:<port>`) for `session` when guarded,
     /// used by in-daemon tools such as the headless browser (§17.1 H2).
     fn proxy_url(&self, _session: SessionId) -> Option<String> {
@@ -176,12 +194,170 @@ pub trait SpawnWrap: Send + Sync {
     }
 }
 
-/// Materialized per-session environment overlay (232 §15, §19.2, §20.3).
+/// Optional `env` parameter accepted by process-spawning tools (`shell`, `start`, `show_pty`):
+/// - Array of active environment names: `["prod"]` or `["dev", "prod"]`
+/// - Single active environment name: `"prod"`
+/// - Legacy map of per-call exported variables: `{"FOO": "bar"}`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum EnvArg {
+    /// Active environment names whose credentials this command needs.
+    Envs(Vec<String>),
+    /// Single active environment name whose credentials this command needs.
+    Env(String),
+    /// Per-call exported environment variable overrides (`KEY=VALUE` map).
+    Vars(BTreeMap<String, String>),
+}
+
+impl EnvArg {
+    /// Active environment names requested by this argument, trimmed and deduplicated in order.
+    #[must_use]
+    pub fn env_names(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        match self {
+            Self::Envs(list) => {
+                for raw in list {
+                    let s = raw.trim();
+                    if !s.is_empty() && !out.iter().any(|x| x == s) {
+                        out.push(s.to_owned());
+                    }
+                }
+            }
+            Self::Env(raw) => {
+                let s = raw.trim();
+                if !s.is_empty() {
+                    out.push(s.to_owned());
+                }
+            }
+            Self::Vars(_) => {}
+        }
+        out
+    }
+
+    /// Legacy key-value variable map if the caller passed an object (`{"K": "V"}`).
+    #[must_use]
+    pub fn var_overrides(&self) -> Option<&BTreeMap<String, String>> {
+        match self {
+            Self::Vars(map) => Some(map),
+            Self::Envs(_) | Self::Env(_) => None,
+        }
+    }
+}
+
+impl From<BTreeMap<String, String>> for EnvArg {
+    fn from(vars: BTreeMap<String, String>) -> Self {
+        Self::Vars(vars)
+    }
+}
+
+impl From<Vec<String>> for EnvArg {
+    fn from(envs: Vec<String>) -> Self {
+        Self::Envs(envs)
+    }
+}
+
+impl From<String> for EnvArg {
+    fn from(env: String) -> Self {
+        Self::Env(env)
+    }
+}
+
+/// Extract requested active environment names from a raw JSON tool argument object's `env`
+/// field (accepting an array of strings or a single string; ignoring key-value objects or null).
+#[must_use]
+pub fn extract_env_names_from_json(args: &serde_json::Value) -> Vec<String> {
+    let Some(val) = args.as_object().and_then(|o| o.get("env")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    match val {
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                out.push(trimmed.to_owned());
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    let trimmed = s.trim();
+                    if !trimmed.is_empty() && !out.iter().any(|x| x == trimmed) {
+                        out.push(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Validate that every requested environment name is active in `overlay`, returning the
+/// deduplicated names or a clear error listing the session's active environments.
+pub fn validate_requested_envs(
+    overlay: Option<&SessionOverlay>,
+    requested: &[String],
+) -> Result<Vec<String>, String> {
+    if requested.is_empty() {
+        return Ok(Vec::new());
+    }
+    let active: &[String] = overlay.map_or(&[], |o| o.env_names.as_slice());
+    let mut unique = Vec::with_capacity(requested.len());
+    for raw in requested {
+        let name = raw.trim();
+        if name.is_empty() {
+            continue;
+        }
+        if !active.iter().any(|a| a == name) {
+            let active_list = if active.is_empty() {
+                "none".to_owned()
+            } else {
+                active.join(", ")
+            };
+            return Err(format!(
+                "environment `{name}` is not active in this session (active environments: {active_list})"
+            ));
+        }
+        if !unique.iter().any(|x| x == name) {
+            unique.push(name.to_owned());
+        }
+    }
+    Ok(unique)
+}
+
+/// Per-environment policy, attribution primitives, and materialized credentials
+/// for one active environment on a session (232 owner decision 2026-12-04).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PerEnvOverlay {
+    /// Environment slug name.
+    pub name: String,
+    /// Policy rule for this environment (`"normal"` | `"ask_writes"` | `"ask_all"` | `"read_only"`).
+    pub rules: String,
+    /// Explicit `path` + `login.grants` + `sso_cache_grants` (expanded `~`) declared by this env.
+    /// Excludes ambient presets (`toolchain-caches`) and `cwd` so unrelated file calls are not
+    /// falsely attributed to this environment.
+    pub path_grants: Vec<GuardPathGrant>,
+    /// Raw `host` rules declared by this env (attribution matches positive allow rules only).
+    pub host_rules: Vec<String>,
+    /// MCP server names listed in this env's `mcp` primitives.
+    pub mcp_servers: Vec<String>,
+    /// Per-MCP-server environment variable overrides for this env.
+    pub mcp_env: BTreeMap<String, BTreeMap<String, String>>,
+    /// Materialized env vars (plain `var`, expanded `secret`, generated `file` env vars) for this env.
+    pub env: BTreeMap<String, String>,
+    /// Per-env materialized config directory (`<runtime>/env/<session>/envs/<name>/`).
+    pub config_dir: Option<PathBuf>,
+    /// Resolved Unix socket connect grants declared by this env.
+    pub sockets: Vec<PathBuf>,
+}
+
+/// Materialized per-session environment overlay (232 §15, §19.2, §20.3, decision 2026-12-04).
 #[derive(Clone, Debug)]
 pub struct SessionOverlay {
     /// Active environment names in activation order.
     pub env_names: Vec<String>,
-    /// Merged plain vars, expanded secrets, and generated file env vars.
+    /// Merged plain vars, expanded secrets, and generated file env vars (kept for legacy callers;
+    /// per-call process spawns use [`Self::resolve_env_for_names`] instead).
     pub env: BTreeMap<String, String>,
     /// Per-session materialized config directory (`<runtime>/env/<session>/`).
     pub config_dir: Option<PathBuf>,
@@ -205,6 +381,8 @@ pub struct SessionOverlay {
     pub fence: String,
     /// Credential and sensitive paths denied in `open` and `standard` fences (§20.3).
     pub deny_paths: Vec<PathBuf>,
+    /// Per-environment attribution, policy, and credential slices in activation order.
+    pub per_env: Vec<PerEnvOverlay>,
 }
 
 impl Default for SessionOverlay {
@@ -223,7 +401,195 @@ impl Default for SessionOverlay {
             allow_host_automation: false,
             fence: default_guard_fence(),
             deny_paths: Vec::new(),
+            per_env: Vec::new(),
         }
+    }
+}
+
+impl SessionOverlay {
+    /// Per-environment entries in activation order. When `per_env` is empty (e.g., unit tests
+    /// constructing `SessionOverlay` directly with top-level fields), synthesizes entries from
+    /// the top-level fields so single-env fixtures continue to work seamlessly.
+    #[must_use]
+    pub fn effective_per_env(&self) -> Vec<PerEnvOverlay> {
+        if !self.per_env.is_empty() {
+            return self.per_env.clone();
+        }
+        if self.env_names.is_empty() {
+            return Vec::new();
+        }
+        let default_rules = self
+            .rules
+            .clone()
+            .unwrap_or_else(|| "normal".to_owned());
+        if self.env_names.len() == 1 {
+            return vec![PerEnvOverlay {
+                name: self.env_names[0].clone(),
+                rules: default_rules,
+                path_grants: self.path_grants.clone(),
+                host_rules: self.host_rules.clone(),
+                mcp_servers: self.mcp_servers.clone(),
+                mcp_env: self.mcp_env.clone(),
+                env: self.env.clone(),
+                config_dir: self.config_dir.clone(),
+                sockets: Vec::new(),
+            }];
+        }
+        self.env_names
+            .iter()
+            .map(|name| {
+                let rules = if self.rules_env.as_deref() == Some(name.as_str()) {
+                    default_rules.clone()
+                } else {
+                    "normal".to_owned()
+                };
+                PerEnvOverlay {
+                    name: name.clone(),
+                    rules,
+                    path_grants: self.path_grants.clone(),
+                    host_rules: self.host_rules.clone(),
+                    mcp_servers: self.mcp_servers.clone(),
+                    mcp_env: self.mcp_env.clone(),
+                    env: self.env.clone(),
+                    config_dir: self.config_dir.clone(),
+                    sockets: Vec::new(),
+                }
+            })
+            .collect()
+    }
+
+    /// Resolve materialized environment variables (and `THEUTH_ENV_DIR` / `{{env_file:...}}`)
+    /// strictly for the requested active environment names. Returns an empty map when `requested`
+    /// is empty, and errors listing active environments if any requested name is inactive.
+    pub fn resolve_env_for_names(
+        &self,
+        requested: &[String],
+    ) -> Result<BTreeMap<String, String>, String> {
+        let names = validate_requested_envs(Some(self), requested)?;
+        if names.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let entries = self.effective_per_env();
+        let mut out = BTreeMap::new();
+        let mut last_dir: Option<PathBuf> = None;
+        for name in &names {
+            let Some(pe) = entries.iter().find(|e| e.name == *name) else {
+                continue;
+            };
+            let dir = pe.config_dir.as_ref().or(self.config_dir.as_ref());
+            for (k, v) in &pe.env {
+                let resolved = match dir {
+                    Some(d) => expand_env_file_placeholders(v, d),
+                    None => v.clone(),
+                };
+                if k == "KUBECONFIG"
+                    && let Some(existing) = out.get(k)
+                    && existing != &resolved
+                {
+                    let sep = if cfg!(windows) { ';' } else { ':' };
+                    out.insert(k.clone(), format!("{existing}{sep}{resolved}"));
+                } else {
+                    out.insert(k.clone(), resolved);
+                }
+            }
+            if let Some(d) = dir {
+                last_dir = Some(d.clone());
+            }
+        }
+        if let Some(d) = last_dir {
+            out.entry("THEUTH_ENV_DIR".to_owned())
+                .or_insert_with(|| d.to_string_lossy().into_owned());
+        }
+        Ok(out)
+    }
+
+    /// Active environment names that list `server` in their `mcp` primitives.
+    #[must_use]
+    pub fn envs_for_mcp_server(&self, server: &str) -> Vec<String> {
+        self.effective_per_env()
+            .into_iter()
+            .filter(|pe| {
+                pe.mcp_servers.iter().any(|s| s == server) || pe.mcp_env.contains_key(server)
+            })
+            .map(|pe| pe.name)
+            .collect()
+    }
+
+    /// Resolve materialized environment variables strictly for the environment(s) that list
+    /// MCP `server`, plus their per-server `mcp.env` overrides.
+    #[must_use]
+    pub fn resolve_env_for_mcp_server(&self, server: &str) -> BTreeMap<String, String> {
+        let entries = self.effective_per_env();
+        let mut out = BTreeMap::new();
+        let mut last_dir: Option<PathBuf> = None;
+        for pe in &entries {
+            let matches = pe.mcp_servers.iter().any(|s| s == server)
+                || pe.mcp_env.contains_key(server);
+            if !matches {
+                continue;
+            }
+            let dir = pe.config_dir.as_ref().or(self.config_dir.as_ref());
+            for (k, v) in &pe.env {
+                let resolved = match dir {
+                    Some(d) => expand_env_file_placeholders(v, d),
+                    None => v.clone(),
+                };
+                out.insert(k.clone(), resolved);
+            }
+            if let Some(server_env) = pe.mcp_env.get(server) {
+                for (k, v) in server_env {
+                    let resolved = match dir {
+                        Some(d) => expand_env_file_placeholders(v, d),
+                        None => v.clone(),
+                    };
+                    out.insert(k.clone(), resolved);
+                }
+            }
+            if let Some(d) = dir {
+                last_dir = Some(d.clone());
+            }
+        }
+        if let Some(d) = last_dir {
+            out.entry("THEUTH_ENV_DIR".to_owned())
+                .or_insert_with(|| d.to_string_lossy().into_owned());
+        }
+        out
+    }
+
+    /// Unix socket grants strictly for `requested` environments.
+    #[must_use]
+    pub fn sockets_for_names(&self, requested: &[String]) -> Vec<PathBuf> {
+        if requested.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for pe in &self.per_env {
+            if requested.iter().any(|r| r == &pe.name) {
+                for sock in &pe.sockets {
+                    if !out.contains(sock) {
+                        out.push(sock.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Per-env config directories belonging to active environments NOT in `requested`
+    /// (denied to guarded child spawns that did not request those environments).
+    #[must_use]
+    pub fn unrequested_env_dirs(&self, requested: &[String]) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for pe in &self.per_env {
+            if !requested.iter().any(|r| r == &pe.name)
+                && let Some(dir) = &pe.config_dir
+                && !dir.as_os_str().is_empty()
+                && !out.contains(dir)
+            {
+                out.push(dir.clone());
+            }
+        }
+        out
     }
 }
 

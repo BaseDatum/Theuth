@@ -168,10 +168,15 @@ pub enum AlwaysAskWhy {
     /// The chat's stored always-ask list could not be read, so every `Mutating` or riskier
     /// call asks until it is (219 §3.2). Mandatory.
     Unreadable,
-    /// An active session environment requires human approval (232 §6).
+    /// One or more active session environments used by this call require human approval
+    /// (232 §6, owner decision 2026-12-04).
     Environment {
-        /// Name of the active environment enforcing the policy.
+        /// Name of the primary (strictest) active environment enforcing the policy (kept for wire
+        /// compatibility).
         name: String,
+        /// All active environments used by this call, in activation order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        envs: Vec<String>,
     },
 }
 
@@ -183,7 +188,13 @@ impl std::fmt::Display for AlwaysAskWhy {
             Self::ConfigWrite => f.write_str("writes theuth's own config"),
             Self::McpAdmin => f.write_str("changes MCP servers while always-ask entries exist"),
             Self::Unreadable => f.write_str("this chat's always-ask list could not be read"),
-            Self::Environment { name } => write!(f, "environment {name}"),
+            Self::Environment { name, envs } => {
+                if envs.len() > 1 {
+                    write!(f, "environments {}", envs.join(", "))
+                } else {
+                    write!(f, "environment {name}")
+                }
+            }
         }
     }
 }
