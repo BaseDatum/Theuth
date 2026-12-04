@@ -12,6 +12,7 @@ runtime = { workspace = true }
 tools = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
+gif = { workspace = true }
 hex = { workspace = true }
 image = { workspace = true, features = ["png", "jpeg", "webp", "ico", "gif"] }
 image-compare = { workspace = true }
@@ -23,6 +24,7 @@ krilla-svg = { workspace = true }
 kurbo = { workspace = true }
 linesweeper = { workspace = true }
 palette = { workspace = true }
+peniko = { workspace = true }
 png = { workspace = true }
 resvg = { workspace = true }
 roxmltree = { workspace = true }
@@ -33,6 +35,8 @@ sha2 = { workspace = true }
 svgtypes = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+velato = { workspace = true }
+vello_cpu = { workspace = true }
 vtracer = { workspace = true }
 
 [dev-dependencies]

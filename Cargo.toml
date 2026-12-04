@@ -482,6 +482,10 @@ icns = { version = "0.5", default-features = false, features = ["pngio"] }
 krilla = "0.8"
 krilla-svg = "0.8"
 vtracer = "1.0"
+gif = "0.14"
+peniko = "0.6"
+velato = { version = "0.12", default-features = false }
+vello_cpu = { version = "0.0.8", default-features = false, features = ["std", "png", "u8_pipeline"] }
 
 [workspace.lints.rust]
 missing_docs = "warn"
