@@ -21312,6 +21312,20 @@
             "description": "The §3 key.",
             "type": "string"
           },
+          "group_id": {
+            "description": "Set when this answer settled an approval group (design doc 239).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "member_ids": {
+            "description": "Member approval ids answered as part of the group.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "question_id": {
             "description": "The card answered.",
             "type": "string"
@@ -21368,6 +21382,20 @@
             "description": "The §3 key.",
             "type": "string"
           },
+          "group_id": {
+            "description": "Set when this answer settled an approval group (design doc 239).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "member_ids": {
+            "description": "Member approval ids answered as part of the group.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "question_id": {
             "description": "The card answered.",
             "type": "string"
@@ -21422,6 +21450,11 @@
             "type": "string"
           },
           {
+            "const": "approval_group",
+            "description": "A grouped batch of same-tool, same-risk approvals (design doc 239).",
+            "type": "string"
+          },
+          {
             "const": "ask",
             "description": "An `ask_user` question set.",
             "type": "string"
@@ -21462,6 +21495,13 @@
             ],
             "description": "Why."
           },
+          "group_id": {
+            "description": "Set when this prediction is for an approval group (design doc 239).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "index": {
             "description": "Ask: the option index `choice` maps to.",
             "format": "uint32",
@@ -21478,6 +21518,20 @@
               }
             ],
             "description": "Which card kind."
+          },
+          "member_choices": {
+            "description": "Optional per-member choices within the group.",
+            "items": {
+              "$ref": "#/components/schemas/event.double_2epredicted.output.GroupMemberChoice"
+            },
+            "type": "array"
+          },
+          "member_ids": {
+            "description": "Eligible member approval ids in the group.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "p": {
             "description": "Calibrated top-1.",
@@ -21584,6 +21638,30 @@
         ],
         "type": "object"
       },
+      "event.double_2epredicted.output.GroupMemberChoice": {
+        "description": "Per-member choice within a group-level Double prediction (design doc 239).",
+        "properties": {
+          "approval_id": {
+            "description": "Target approval id (UUID string).",
+            "type": "string"
+          },
+          "choice": {
+            "description": "Predicted option label for this member (`Allow`, `Deny`, `none`).",
+            "type": "string"
+          },
+          "p": {
+            "description": "Calibrated probability for this member choice.",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "approval_id",
+          "choice",
+          "p"
+        ],
+        "type": "object"
+      },
       "event.double_2epredicted.output.Neighbour": {
         "description": "One nearest past decision.",
         "properties": {
@@ -21647,6 +21725,11 @@
             "type": "string"
           },
           {
+            "const": "approval_group",
+            "description": "A grouped batch of same-tool, same-risk approvals (design doc 239).",
+            "type": "string"
+          },
+          {
             "const": "ask",
             "description": "An `ask_user` question set.",
             "type": "string"
@@ -21687,6 +21770,13 @@
             ],
             "description": "Why."
           },
+          "group_id": {
+            "description": "Set when this prediction is for an approval group (design doc 239).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "index": {
             "description": "Ask: the option index `choice` maps to.",
             "format": "uint32",
@@ -21703,6 +21793,20 @@
               }
             ],
             "description": "Which card kind."
+          },
+          "member_choices": {
+            "description": "Optional per-member choices within the group.",
+            "items": {
+              "$ref": "#/components/schemas/event.double_2epredicted.receiver.GroupMemberChoice"
+            },
+            "type": "array"
+          },
+          "member_ids": {
+            "description": "Eligible member approval ids in the group.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "p": {
             "description": "Calibrated top-1.",
@@ -21806,6 +21910,30 @@
           "neighbours",
           "parts",
           "promote_hint"
+        ],
+        "type": "object"
+      },
+      "event.double_2epredicted.receiver.GroupMemberChoice": {
+        "description": "Per-member choice within a group-level Double prediction (design doc 239).",
+        "properties": {
+          "approval_id": {
+            "description": "Target approval id (UUID string).",
+            "type": "string"
+          },
+          "choice": {
+            "description": "Predicted option label for this member (`Allow`, `Deny`, `none`).",
+            "type": "string"
+          },
+          "p": {
+            "description": "Calibrated probability for this member choice.",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "approval_id",
+          "choice",
+          "p"
         ],
         "type": "object"
       },
@@ -39591,6 +39719,314 @@
           }
         ]
       },
+      "event.tools_2eapproval_2dexplained.output.ApprovalExplainState": {
+        "description": "State of an approval (single or group) explanation (design doc 239).",
+        "oneOf": [
+          {
+            "const": "explaining",
+            "description": "Model call is in flight (UI shows shimmer).",
+            "type": "string"
+          },
+          {
+            "const": "ready",
+            "description": "Explanation succeeded (`text` is populated; `caution` / `outliers` optional).",
+            "type": "string"
+          },
+          {
+            "const": "obvious",
+            "description": "Skipped as obvious (no model call, no line).",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "Model call failed or timed out (`error` carries the short message; UI offers Retry).",
+            "type": "string"
+          },
+          {
+            "const": "cancelled",
+            "description": "Approval was decided while explaining; in-flight call cancelled.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.tools_2eapproval_2dexplained.output.ApprovalExplained": {
+        "description": "Event: explanation update for a single approval or an approval group (design doc 239).",
+        "properties": {
+          "caution": {
+            "description": "Optional caution prefix (e.g. \"Public\", \"Production\", \"Outside this repo\", \"Deletes\", \"Network\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "description": "Short error text when `state == Failed` (e.g. \"model timed out\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group_id": {
+            "description": "Set when this event explains a group (`Some(group_id)`); `None` for a single approval.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Single approval UUID (as string) OR group id (`group:<root>:<tool>:<risk>:<seq>`).",
+            "type": "string"
+          },
+          "outliers": {
+            "description": "Group explanations only: outlier calls that don't fit the group's pattern.",
+            "items": {
+              "$ref": "#/components/schemas/event.tools_2eapproval_2dexplained.output.ApprovalOutlier"
+            },
+            "type": "array"
+          },
+          "session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.tools_2eapproval_2dexplained.output.SessionId"
+              }
+            ],
+            "description": "Owning (or root) session for stream filtering and mesh relay."
+          },
+          "source": {
+            "description": "Source label shown muted on the card (e.g. \"title model\" or \"title model · 1 call\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.tools_2eapproval_2dexplained.output.ApprovalExplainState"
+              }
+            ],
+            "description": "Lifecycle state (maps to mock states 1–6)."
+          },
+          "text": {
+            "description": "One plain-language sentence (present when `state == Ready`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "const": "ApprovalExplained",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "session",
+          "state",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.tools_2eapproval_2dexplained.output.ApprovalId": {
+        "description": "Correlates a request with its resolution.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.tools_2eapproval_2dexplained.output.ApprovalOutlier": {
+        "description": "One outlier call picked out by a group explanation (design doc 239).",
+        "properties": {
+          "approval_id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.tools_2eapproval_2dexplained.output.ApprovalId"
+              }
+            ],
+            "description": "Exact approval id of the flagged call."
+          },
+          "caution": {
+            "description": "Optional short caution prefix (e.g. \"Public\", \"Production\", \"Deletes\", \"Outside this repo\", \"Network\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "index": {
+            "description": "0-based index into the requested `approval_ids` slice.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "One-sentence plain-language explanation of what this outlier does.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "approval_id",
+          "text"
+        ],
+        "type": "object"
+      },
+      "event.tools_2eapproval_2dexplained.output.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.tools_2eapproval_2dexplained.receiver.ApprovalExplainState": {
+        "description": "State of an approval (single or group) explanation (design doc 239).",
+        "oneOf": [
+          {
+            "const": "explaining",
+            "description": "Model call is in flight (UI shows shimmer).",
+            "type": "string"
+          },
+          {
+            "const": "ready",
+            "description": "Explanation succeeded (`text` is populated; `caution` / `outliers` optional).",
+            "type": "string"
+          },
+          {
+            "const": "obvious",
+            "description": "Skipped as obvious (no model call, no line).",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "Model call failed or timed out (`error` carries the short message; UI offers Retry).",
+            "type": "string"
+          },
+          {
+            "const": "cancelled",
+            "description": "Approval was decided while explaining; in-flight call cancelled.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.tools_2eapproval_2dexplained.receiver.ApprovalExplained": {
+        "description": "Event: explanation update for a single approval or an approval group (design doc 239).",
+        "properties": {
+          "caution": {
+            "description": "Optional caution prefix (e.g. \"Public\", \"Production\", \"Outside this repo\", \"Deletes\", \"Network\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "description": "Short error text when `state == Failed` (e.g. \"model timed out\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group_id": {
+            "description": "Set when this event explains a group (`Some(group_id)`); `None` for a single approval.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Single approval UUID (as string) OR group id (`group:<root>:<tool>:<risk>:<seq>`).",
+            "type": "string"
+          },
+          "outliers": {
+            "description": "Group explanations only: outlier calls that don't fit the group's pattern.",
+            "items": {
+              "$ref": "#/components/schemas/event.tools_2eapproval_2dexplained.receiver.ApprovalOutlier"
+            },
+            "type": "array"
+          },
+          "session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.tools_2eapproval_2dexplained.receiver.SessionId"
+              }
+            ],
+            "description": "Owning (or root) session for stream filtering and mesh relay."
+          },
+          "source": {
+            "description": "Source label shown muted on the card (e.g. \"title model\" or \"title model · 1 call\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.tools_2eapproval_2dexplained.receiver.ApprovalExplainState"
+              }
+            ],
+            "description": "Lifecycle state (maps to mock states 1–6)."
+          },
+          "text": {
+            "description": "One plain-language sentence (present when `state == Ready`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "const": "ApprovalExplained",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "session",
+          "state",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.tools_2eapproval_2dexplained.receiver.ApprovalId": {
+        "description": "Correlates a request with its resolution.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.tools_2eapproval_2dexplained.receiver.ApprovalOutlier": {
+        "description": "One outlier call picked out by a group explanation (design doc 239).",
+        "properties": {
+          "approval_id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.tools_2eapproval_2dexplained.receiver.ApprovalId"
+              }
+            ],
+            "description": "Exact approval id of the flagged call."
+          },
+          "caution": {
+            "description": "Optional short caution prefix (e.g. \"Public\", \"Production\", \"Deletes\", \"Outside this repo\", \"Network\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "index": {
+            "description": "0-based index into the requested `approval_ids` slice.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "One-sentence plain-language explanation of what this outlier does.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "approval_id",
+          "text"
+        ],
+        "type": "object"
+      },
+      "event.tools_2eapproval_2dexplained.receiver.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
+      },
       "event.tools_2eapproval_2drequested.output.AlwaysAskWhy": {
         "description": "Why a call is always ask (219 §2.2, 221 D10): it raises a card even with approvals off,\nand only a human may answer it.",
         "oneOf": [
@@ -44945,6 +45381,11 @@
           }
         ]
       },
+      "method.agent.input.ApprovalId": {
+        "description": "Correlates a request with its resolution.",
+        "format": "uuid",
+        "type": "string"
+      },
       "method.agent.input.BroadcastRequest": {
         "description": "One message to many sessions (62 §0.1); `ask` the supervisor with\n[`Broadcast`] → `Result<BroadcastReceipt, String>`.",
         "properties": {
@@ -45845,6 +46286,58 @@
           "target_tokens"
         ],
         "type": "object"
+      },
+      "method.agent.input.ExplainApprovalsRequest": {
+        "description": "Request payload for `explain_approvals`.",
+        "properties": {
+          "approval_ids": {
+            "description": "Pending approval UUIDs to explain (in display order; outlier indices refer to this order).",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.input.ApprovalId"
+            },
+            "type": "array"
+          },
+          "force": {
+            "default": false,
+            "description": "When `true` (Retry or explicit \"Explain\" button), bypass `skip_obvious` and any cached failure.",
+            "type": "boolean"
+          },
+          "group_id": {
+            "description": "When `mode == Group`, the group id that `ApprovalExplained.id` / `group_id` will carry.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.input.ExplainRequestMode"
+              }
+            ],
+            "default": "group",
+            "description": "`group` (one call + outliers) or `each` (one call per id)."
+          }
+        },
+        "required": [
+          "approval_ids"
+        ],
+        "type": "object"
+      },
+      "method.agent.input.ExplainRequestMode": {
+        "description": "How `explain_approvals` should explain the requested approvals.",
+        "oneOf": [
+          {
+            "const": "group",
+            "description": "One title-model call summarizing the group + picking out outliers.",
+            "type": "string"
+          },
+          {
+            "const": "each",
+            "description": "One title-model call per approval id.",
+            "type": "string"
+          }
+        ]
       },
       "method.agent.input.GatewayProtocol": {
         "description": "`protocol:` of a `providers.yaml` row: which genai adapter speaks to the endpoint.",
@@ -108749,6 +109242,63 @@
           }
         ]
       },
+      "method.dreaming.input.ApprovalGroupDescriptor": {
+        "description": "Group descriptor submitted to the double for group-level prediction (design doc 239 §5.2).",
+        "properties": {
+          "flagged_ids": {
+            "default": [],
+            "description": "Subset of `member_ids` flagged as outliers by the group explanation.",
+            "items": {
+              "$ref": "#/components/schemas/method.dreaming.input.ApprovalId"
+            },
+            "type": "array"
+          },
+          "group_id": {
+            "description": "Stable group id (`group:<root>:<tool>:<risk>:<seq>`).",
+            "type": "string"
+          },
+          "member_ids": {
+            "description": "All pending member approval ids in this group.",
+            "items": {
+              "$ref": "#/components/schemas/method.dreaming.input.ApprovalId"
+            },
+            "type": "array"
+          },
+          "risk": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.dreaming.input.Risk"
+              }
+            ],
+            "description": "Shared risk tier (read_only or mutating; destructive is ignored)."
+          },
+          "session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.dreaming.input.SessionId"
+              }
+            ],
+            "description": "Root session of the group."
+          },
+          "tool": {
+            "description": "Shared tool name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_id",
+          "session",
+          "tool",
+          "risk",
+          "member_ids"
+        ],
+        "type": "object"
+      },
+      "method.dreaming.input.ApprovalId": {
+        "description": "Correlates a request with its resolution.",
+        "format": "uuid",
+        "type": "string"
+      },
       "method.dreaming.input.Caps": {
         "description": "Max rung by risk (§9 caps). `mutating` may reach 3 only with the per-class opt-in.",
         "properties": {
@@ -109163,6 +109713,26 @@
         ],
         "type": "object"
       },
+      "method.dreaming.input.Risk": {
+        "description": "How much damage a tool can do; the only input to the approval policy.",
+        "oneOf": [
+          {
+            "const": "read_only",
+            "description": "Observes only.",
+            "type": "string"
+          },
+          {
+            "const": "mutating",
+            "description": "Changes state that can be undone or is scoped.",
+            "type": "string"
+          },
+          {
+            "const": "destructive",
+            "description": "Irreversible or unbounded (arbitrary shell, delete, network writes).",
+            "type": "string"
+          }
+        ]
+      },
       "method.dreaming.input.RunMode": {
         "description": "How a manual run proceeds (136 §4.1).",
         "oneOf": [
@@ -109210,6 +109780,11 @@
           "budget_usd"
         ],
         "type": "object"
+      },
+      "method.dreaming.input.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
       },
       "method.dreaming.input.Tier": {
         "description": "A training tier (§0 item 6); also `versions.tier` / `runs.tier`.",
@@ -109608,6 +110183,11 @@
             "type": "string"
           },
           {
+            "const": "approval_group",
+            "description": "A grouped batch of same-tool, same-risk approvals (design doc 239).",
+            "type": "string"
+          },
+          {
             "const": "ask",
             "description": "An `ask_user` question set.",
             "type": "string"
@@ -109978,6 +110558,138 @@
         ],
         "type": "object"
       },
+      "method.dreaming.output.DoublePredicted": {
+        "description": "A prediction was written for a card, before the owner saw it (§7.1 step 6).\nRe-published for every pending card when a client (re)subscribes (§4.4).",
+        "properties": {
+          "choice": {
+            "description": "Option label as rendered on the card (`Allow`, `Start now`, …); `none` = escalate.",
+            "type": "string"
+          },
+          "class": {
+            "description": "The §3 key.",
+            "type": "string"
+          },
+          "explain": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.dreaming.output.Explain"
+              }
+            ],
+            "description": "Why."
+          },
+          "group_id": {
+            "description": "Set when this prediction is for an approval group (design doc 239).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "index": {
+            "description": "Ask: the option index `choice` maps to.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.dreaming.output.CardKind"
+              }
+            ],
+            "description": "Which card kind."
+          },
+          "member_choices": {
+            "description": "Optional per-member choices within the group.",
+            "items": {
+              "$ref": "#/components/schemas/method.dreaming.output.GroupMemberChoice"
+            },
+            "type": "array"
+          },
+          "member_ids": {
+            "description": "Eligible member approval ids in the group.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "p": {
+            "description": "Calibrated top-1.",
+            "format": "float",
+            "type": "number"
+          },
+          "probs": {
+            "description": "Every option incl. `none`.",
+            "items": {
+              "items": [
+                {
+                  "type": "string"
+                },
+                {
+                  "format": "float",
+                  "type": "number"
+                }
+              ],
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "question_id": {
+            "description": "`ApprovalId` / `AskId` / packet key / draft id / attention item id, as text.",
+            "type": "string"
+          },
+          "rung": {
+            "description": "The class's rung when predicted, 0..=3.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.dreaming.output.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The card's session, when it has one (packets and attention items may not);\nthe bridge's per-session filter reads it."
+          },
+          "type": {
+            "const": "DoublePredicted",
+            "type": "string"
+          },
+          "version": {
+            "description": "`versions.id` the prediction names.",
+            "type": "string"
+          },
+          "will_act_at": {
+            "description": "RFC 3339 grace end at L2; `None` at L0/L1; `Some(now)` at L3.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "question_id",
+          "kind",
+          "class",
+          "choice",
+          "p",
+          "probs",
+          "rung",
+          "version",
+          "explain",
+          "type"
+        ],
+        "type": "object"
+      },
       "method.dreaming.output.DoubleRun": {
         "description": "One `runs` row (§8.1).",
         "properties": {
@@ -110312,6 +111024,36 @@
         ],
         "type": "object"
       },
+      "method.dreaming.output.Explain": {
+        "description": "Why the double predicted what it did (the chip popover, §10).",
+        "properties": {
+          "neighbours": {
+            "description": "The ≤ 3 nearest past decisions.",
+            "items": {
+              "$ref": "#/components/schemas/method.dreaming.output.Neighbour"
+            },
+            "type": "array"
+          },
+          "parts": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.dreaming.output.Parts"
+              }
+            ],
+            "description": "What each part of the head contributed to the top choice."
+          },
+          "promote_hint": {
+            "description": "What would promote the class (\"12 more correct in a row\").",
+            "type": "string"
+          }
+        },
+        "required": [
+          "neighbours",
+          "parts",
+          "promote_hint"
+        ],
+        "type": "object"
+      },
       "method.dreaming.output.FamilyStats": {
         "description": "What `Stats { family }` answers: today's file folded for one family.",
         "properties": {
@@ -110414,6 +111156,30 @@
           "corrected",
           "unknown",
           "agreement"
+        ],
+        "type": "object"
+      },
+      "method.dreaming.output.GroupMemberChoice": {
+        "description": "Per-member choice within a group-level Double prediction (design doc 239).",
+        "properties": {
+          "approval_id": {
+            "description": "Target approval id (UUID string).",
+            "type": "string"
+          },
+          "choice": {
+            "description": "Predicted option label for this member (`Allow`, `Deny`, `none`).",
+            "type": "string"
+          },
+          "p": {
+            "description": "Calibrated probability for this member choice.",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "approval_id",
+          "choice",
+          "p"
         ],
         "type": "object"
       },
@@ -110717,6 +111483,29 @@
         ],
         "type": "object"
       },
+      "method.dreaming.output.Neighbour": {
+        "description": "One nearest past decision.",
+        "properties": {
+          "asked_at": {
+            "description": "RFC 3339.",
+            "type": "string"
+          },
+          "card_excerpt": {
+            "description": "≤ 160 chars of the scrubbed card text.",
+            "type": "string"
+          },
+          "chose": {
+            "description": "What the owner chose.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asked_at",
+          "card_excerpt",
+          "chose"
+        ],
+        "type": "object"
+      },
       "method.dreaming.output.NightCounts": {
         "description": "Per-phase counts of a night (136 §2.7).",
         "properties": {
@@ -110878,6 +111667,32 @@
             "type": "string"
           }
         ]
+      },
+      "method.dreaming.output.Parts": {
+        "description": "The head's contributions to the top choice (§7.1 step 5).",
+        "properties": {
+          "memory": {
+            "description": "k-NN memory.",
+            "format": "float",
+            "type": "number"
+          },
+          "oracle": {
+            "description": "Zero-shot oracle.",
+            "format": "float",
+            "type": "number"
+          },
+          "prior": {
+            "description": "Class prior.",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "oracle",
+          "memory",
+          "prior"
+        ],
+        "type": "object"
       },
       "method.dreaming.output.Proposal": {
         "description": "One row for the attention inbox (136 §2.7).",
@@ -111489,6 +112304,11 @@
             "type": "string"
           },
           {
+            "const": "approval_group",
+            "description": "A grouped batch of same-tool, same-risk approvals (design doc 239).",
+            "type": "string"
+          },
+          {
             "const": "ask",
             "description": "An `ask_user` question set.",
             "type": "string"
@@ -111851,6 +112671,138 @@
         ],
         "type": "object"
       },
+      "method.dreaming.receiver.DoublePredicted": {
+        "description": "A prediction was written for a card, before the owner saw it (§7.1 step 6).\nRe-published for every pending card when a client (re)subscribes (§4.4).",
+        "properties": {
+          "choice": {
+            "description": "Option label as rendered on the card (`Allow`, `Start now`, …); `none` = escalate.",
+            "type": "string"
+          },
+          "class": {
+            "description": "The §3 key.",
+            "type": "string"
+          },
+          "explain": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.dreaming.receiver.Explain"
+              }
+            ],
+            "description": "Why."
+          },
+          "group_id": {
+            "description": "Set when this prediction is for an approval group (design doc 239).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "index": {
+            "description": "Ask: the option index `choice` maps to.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.dreaming.receiver.CardKind"
+              }
+            ],
+            "description": "Which card kind."
+          },
+          "member_choices": {
+            "description": "Optional per-member choices within the group.",
+            "items": {
+              "$ref": "#/components/schemas/method.dreaming.receiver.GroupMemberChoice"
+            },
+            "type": "array"
+          },
+          "member_ids": {
+            "description": "Eligible member approval ids in the group.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "p": {
+            "description": "Calibrated top-1.",
+            "format": "float",
+            "type": "number"
+          },
+          "probs": {
+            "description": "Every option incl. `none`.",
+            "items": {
+              "items": [
+                {
+                  "type": "string"
+                },
+                {
+                  "format": "float",
+                  "type": "number"
+                }
+              ],
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "question_id": {
+            "description": "`ApprovalId` / `AskId` / packet key / draft id / attention item id, as text.",
+            "type": "string"
+          },
+          "rung": {
+            "description": "The class's rung when predicted, 0..=3.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.dreaming.receiver.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The card's session, when it has one (packets and attention items may not);\nthe bridge's per-session filter reads it."
+          },
+          "type": {
+            "const": "DoublePredicted",
+            "type": "string"
+          },
+          "version": {
+            "description": "`versions.id` the prediction names.",
+            "type": "string"
+          },
+          "will_act_at": {
+            "description": "RFC 3339 grace end at L2; `None` at L0/L1; `Some(now)` at L3.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "question_id",
+          "kind",
+          "class",
+          "choice",
+          "p",
+          "probs",
+          "rung",
+          "version",
+          "explain",
+          "type"
+        ],
+        "type": "object"
+      },
       "method.dreaming.receiver.DoubleRun": {
         "description": "One `runs` row (§8.1).",
         "properties": {
@@ -112172,6 +113124,36 @@
         ],
         "type": "object"
       },
+      "method.dreaming.receiver.Explain": {
+        "description": "Why the double predicted what it did (the chip popover, §10).",
+        "properties": {
+          "neighbours": {
+            "description": "The ≤ 3 nearest past decisions.",
+            "items": {
+              "$ref": "#/components/schemas/method.dreaming.receiver.Neighbour"
+            },
+            "type": "array"
+          },
+          "parts": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.dreaming.receiver.Parts"
+              }
+            ],
+            "description": "What each part of the head contributed to the top choice."
+          },
+          "promote_hint": {
+            "description": "What would promote the class (\"12 more correct in a row\").",
+            "type": "string"
+          }
+        },
+        "required": [
+          "neighbours",
+          "parts",
+          "promote_hint"
+        ],
+        "type": "object"
+      },
       "method.dreaming.receiver.FamilyStats": {
         "description": "What `Stats { family }` answers: today's file folded for one family.",
         "properties": {
@@ -112272,6 +113254,30 @@
           "confirmed",
           "corrected",
           "unknown"
+        ],
+        "type": "object"
+      },
+      "method.dreaming.receiver.GroupMemberChoice": {
+        "description": "Per-member choice within a group-level Double prediction (design doc 239).",
+        "properties": {
+          "approval_id": {
+            "description": "Target approval id (UUID string).",
+            "type": "string"
+          },
+          "choice": {
+            "description": "Predicted option label for this member (`Allow`, `Deny`, `none`).",
+            "type": "string"
+          },
+          "p": {
+            "description": "Calibrated probability for this member choice.",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "approval_id",
+          "choice",
+          "p"
         ],
         "type": "object"
       },
@@ -112565,6 +113571,29 @@
         },
         "type": "object"
       },
+      "method.dreaming.receiver.Neighbour": {
+        "description": "One nearest past decision.",
+        "properties": {
+          "asked_at": {
+            "description": "RFC 3339.",
+            "type": "string"
+          },
+          "card_excerpt": {
+            "description": "≤ 160 chars of the scrubbed card text.",
+            "type": "string"
+          },
+          "chose": {
+            "description": "What the owner chose.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asked_at",
+          "card_excerpt",
+          "chose"
+        ],
+        "type": "object"
+      },
       "method.dreaming.receiver.NightCounts": {
         "description": "Per-phase counts of a night (136 §2.7).",
         "properties": {
@@ -112724,6 +113753,32 @@
             "type": "string"
           }
         ]
+      },
+      "method.dreaming.receiver.Parts": {
+        "description": "The head's contributions to the top choice (§7.1 step 5).",
+        "properties": {
+          "memory": {
+            "description": "k-NN memory.",
+            "format": "float",
+            "type": "number"
+          },
+          "oracle": {
+            "description": "Zero-shot oracle.",
+            "format": "float",
+            "type": "number"
+          },
+          "prior": {
+            "description": "Class prior.",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "oracle",
+          "memory",
+          "prior"
+        ],
+        "type": "object"
       },
       "method.dreaming.receiver.Proposal": {
         "description": "One row for the attention inbox (136 §2.7).",
@@ -157013,6 +158068,157 @@
         ],
         "type": "object"
       },
+      "method.tools.input.ApprovalExplainMode": {
+        "description": "When to call the title model for approval explanations (design doc 239 §C).",
+        "oneOf": [
+          {
+            "const": "group",
+            "description": "One title-model call per group (+ individual outliers) and per ungrouped card.",
+            "type": "string"
+          },
+          {
+            "const": "each",
+            "description": "One title-model call per pending approval card.",
+            "type": "string"
+          },
+          {
+            "const": "off",
+            "description": "Never run automatic approval explanations.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.tools.input.ApprovalUxSettings": {
+        "description": "`tools.approval_ux` config section & RPC wire struct (design doc 239 §C).",
+        "properties": {
+          "collapse_after": {
+            "default": 5,
+            "description": "Collapse groups larger than this many calls (2..=50). Default: 5.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "collect_window_ms": {
+            "default": 1500,
+            "description": "Collect window in milliseconds, shared with secret-read batching (0..=30_000). Default: 1500.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "explain_flagged": {
+            "default": true,
+            "description": "Whether calls flagged as outliers by a group explanation get their own sentence. Default: true.",
+            "type": "boolean"
+          },
+          "explain_mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tools.input.ApprovalExplainMode"
+              }
+            ],
+            "default": "group",
+            "description": "When to call the title model: `group` | `each` | `off`. Default: `group`."
+          },
+          "group_similar": {
+            "default": true,
+            "description": "Group pending approvals of the same tool & risk tier (read_only / mutating only). Default: true.",
+            "type": "boolean"
+          },
+          "min_group_size": {
+            "default": 3,
+            "description": "Minimum calls required to form a group (2..=20). Default: 3.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skip_obvious": {
+            "default": true,
+            "description": "Skip model calls for obvious calls (single-path reads/writes, ls, git status, etc.). Default: true.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "method.tools.output.ApprovalExplainMode": {
+        "description": "When to call the title model for approval explanations (design doc 239 §C).",
+        "oneOf": [
+          {
+            "const": "group",
+            "description": "One title-model call per group (+ individual outliers) and per ungrouped card.",
+            "type": "string"
+          },
+          {
+            "const": "each",
+            "description": "One title-model call per pending approval card.",
+            "type": "string"
+          },
+          {
+            "const": "off",
+            "description": "Never run automatic approval explanations.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.tools.output.ApprovalUxSettings": {
+        "description": "`tools.approval_ux` config section & RPC wire struct (design doc 239 §C).",
+        "properties": {
+          "collapse_after": {
+            "default": 5,
+            "description": "Collapse groups larger than this many calls (2..=50). Default: 5.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "collect_window_ms": {
+            "default": 1500,
+            "description": "Collect window in milliseconds, shared with secret-read batching (0..=30_000). Default: 1500.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "explain_flagged": {
+            "default": true,
+            "description": "Whether calls flagged as outliers by a group explanation get their own sentence. Default: true.",
+            "type": "boolean"
+          },
+          "explain_mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tools.output.ApprovalExplainMode"
+              }
+            ],
+            "default": "group",
+            "description": "When to call the title model: `group` | `each` | `off`. Default: `group`."
+          },
+          "group_similar": {
+            "default": true,
+            "description": "Group pending approvals of the same tool & risk tier (read_only / mutating only). Default: true.",
+            "type": "boolean"
+          },
+          "min_group_size": {
+            "default": 3,
+            "description": "Minimum calls required to form a group (2..=20). Default: 3.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skip_obvious": {
+            "default": true,
+            "description": "Skip model calls for obvious calls (single-path reads/writes, ls, git status, etc.). Default: true.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "group_similar",
+          "min_group_size",
+          "collect_window_ms",
+          "collapse_after",
+          "explain_mode",
+          "explain_flagged",
+          "skip_obvious"
+        ],
+        "type": "object"
+      },
       "method.tools.output.Risk": {
         "description": "How much damage a tool can do; the only input to the approval policy.",
         "oneOf": [
@@ -157072,6 +158278,77 @@
           "direct",
           "returns"
         ],
+        "type": "object"
+      },
+      "method.tools.receiver.ApprovalExplainMode": {
+        "description": "When to call the title model for approval explanations (design doc 239 §C).",
+        "oneOf": [
+          {
+            "const": "group",
+            "description": "One title-model call per group (+ individual outliers) and per ungrouped card.",
+            "type": "string"
+          },
+          {
+            "const": "each",
+            "description": "One title-model call per pending approval card.",
+            "type": "string"
+          },
+          {
+            "const": "off",
+            "description": "Never run automatic approval explanations.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.tools.receiver.ApprovalUxSettings": {
+        "description": "`tools.approval_ux` config section & RPC wire struct (design doc 239 §C).",
+        "properties": {
+          "collapse_after": {
+            "default": 5,
+            "description": "Collapse groups larger than this many calls (2..=50). Default: 5.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "collect_window_ms": {
+            "default": 1500,
+            "description": "Collect window in milliseconds, shared with secret-read batching (0..=30_000). Default: 1500.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "explain_flagged": {
+            "default": true,
+            "description": "Whether calls flagged as outliers by a group explanation get their own sentence. Default: true.",
+            "type": "boolean"
+          },
+          "explain_mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tools.receiver.ApprovalExplainMode"
+              }
+            ],
+            "default": "group",
+            "description": "When to call the title model: `group` | `each` | `off`. Default: `group`."
+          },
+          "group_similar": {
+            "default": true,
+            "description": "Group pending approvals of the same tool & risk tier (read_only / mutating only). Default: true.",
+            "type": "boolean"
+          },
+          "min_group_size": {
+            "default": 3,
+            "description": "Minimum calls required to form a group (2..=20). Default: 3.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skip_obvious": {
+            "default": true,
+            "description": "Skip model calls for obvious calls (single-path reads/writes, ls, git status, etc.). Default: true.",
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "method.tools.receiver.Risk": {
@@ -169511,6 +170788,46 @@
       "x-theuth-owner": "dreaming"
     },
     {
+      "name": "double_evaluate_group",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "group",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.dreaming.input.ApprovalGroupDescriptor"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/method.dreaming.output.DoublePredicted"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "x-theuth-receiverSchema": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/method.dreaming.receiver.DoublePredicted"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "dreaming"
+    },
+    {
       "name": "double_export",
       "paramStructure": "by-position",
       "params": [],
@@ -171176,6 +172493,32 @@
       "x-theuth-owner": "webhooks"
     },
     {
+      "name": "explain_approvals",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "req",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.ExplainApprovalsRequest"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "boolean"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "boolean"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
       "name": "export_artifact",
       "paramStructure": "by-position",
       "params": [
@@ -171487,6 +172830,23 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "app"
+    },
+    {
+      "name": "get_approval_ux_settings",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.tools.output.ApprovalUxSettings"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.tools.receiver.ApprovalUxSettings"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "tools"
     },
     {
       "name": "get_approvals",
@@ -181764,6 +183124,32 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "set_approval_ux_settings",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "settings",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.tools.input.ApprovalUxSettings"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.tools.output.ApprovalUxSettings"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.tools.receiver.ApprovalUxSettings"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "tools"
+    },
+    {
       "name": "set_approvals",
       "paramStructure": "by-position",
       "params": [
@@ -190347,6 +191733,17 @@
           "$ref": "#/components/schemas/event.telegram_2eevents.output.TelegramEvent"
         },
         "topic": "telegram.events",
+        "version": 1
+      },
+      {
+        "exposure": "public",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.tools_2eapproval_2dexplained.receiver.ApprovalExplained"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.tools_2eapproval_2dexplained.output.ApprovalExplained"
+        },
+        "topic": "tools.approval-explained",
         "version": 1
       },
       {

@@ -9,7 +9,7 @@
 //! / `agent::answer_ask_by` with `Answerer::Double`; `TakeOver` cancels it.
 //! Labels and the ladder (§6, §9) run on the resolution events.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -105,6 +105,31 @@ pub struct ListAttention;
 #[derive(Clone, Debug)]
 pub struct SetConfig(pub DoubleConfig);
 
+/// Group descriptor submitted to the double for group-level prediction (design doc 239 §5.2).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ApprovalGroupDescriptor {
+    /// Stable group id (`group:<root>:<tool>:<risk>:<seq>`).
+    pub group_id: String,
+    /// Root session of the group.
+    pub session: SessionId,
+    /// Shared tool name.
+    pub tool: String,
+    /// Shared risk tier (read_only or mutating; destructive is ignored).
+    pub risk: tools::Risk,
+    /// All pending member approval ids in this group.
+    pub member_ids: Vec<tools::ApprovalId>,
+    /// Subset of `member_ids` flagged as outliers by the group explanation.
+    #[serde(default)]
+    pub flagged_ids: Vec<tools::ApprovalId>,
+}
+
+/// `ask` → `Option<DoublePredicted>`: evaluate an approval group as a unit and per member
+/// (design doc 239 §5.2). Excludes any `always_ask`, `human_only`, `secret_reads`, or
+/// `destructive` members; returns `None` when disabled, destructive, or no eligible members remain.
+#[derive(Clone, Debug)]
+pub struct EvaluateApprovalGroup(pub ApprovalGroupDescriptor);
+
 /// Internal: the L2 grace ran out (or L3: at once).
 #[derive(Clone, Debug)]
 struct GraceExpired(String);
@@ -113,6 +138,13 @@ struct GraceExpired(String);
 #[derive(Clone, Debug)]
 enum Payload {
     Approval(ApprovalRequested),
+    ApprovalGroup {
+        group_id: String,
+        tool: String,
+        member_ids: Vec<tools::ApprovalId>,
+        flagged_ids: Vec<tools::ApprovalId>,
+        resolved_ids: HashSet<tools::ApprovalId>,
+    },
     Ask(AskRequested),
 }
 
@@ -542,6 +574,9 @@ impl Double {
                 promote_hint: ladder::promote_hint(class.rung, class.cap, &rows),
                 ..p.explain
             },
+            group_id: None,
+            member_ids: Vec::new(),
+            member_choices: Vec::new(),
         };
         let grace = grace_until.map(|until| {
             let me = ctx.clone();
@@ -712,29 +747,102 @@ impl Double {
             return;
         }
         pc.acted = true;
-        let sent = match &pc.payload {
-            Payload::Approval(a) => match label_decision(&pred.choice) {
-                Some(decision) => {
-                    match ActorRef::<tools::Approval>::lookup(tools::APPROVAL_ACTOR) {
-                        Ok(Some(approval)) => approval
+        let (sent, answered_group_id, answered_member_ids) = match &pc.payload {
+            Payload::Approval(a) => {
+                let ok = match label_decision(&pred.choice) {
+                    Some(decision) => {
+                        match ActorRef::<tools::Approval>::lookup(tools::APPROVAL_ACTOR) {
+                            Ok(Some(approval)) => approval
+                                .ask(tools::ResolveBy {
+                                    id: a.id,
+                                    decision,
+                                    by: Answerer::Double,
+                                })
+                                .await
+                                .unwrap_or(false),
+                            _ => false,
+                        }
+                    }
+                    None => false,
+                };
+                (ok, None, Vec::new())
+            }
+            Payload::ApprovalGroup {
+                group_id,
+                member_ids,
+                flagged_ids,
+                ..
+            } => {
+                let mut targets: Vec<(tools::ApprovalId, Decision)> = Vec::new();
+                if !pred.member_choices.is_empty() {
+                    let allowed_set: HashSet<String> =
+                        member_ids.iter().map(|id| id.0.to_string()).collect();
+                    for mc in &pred.member_choices {
+                        if !allowed_set.contains(&mc.approval_id) {
+                            continue;
+                        }
+                        if let (Ok(uuid), Some(decision)) = (
+                            uuid::Uuid::parse_str(&mc.approval_id),
+                            label_decision(&mc.choice),
+                        ) {
+                            targets.push((tools::ApprovalId(uuid), decision));
+                        }
+                    }
+                } else {
+                    match pred.choice.as_str() {
+                        "Allow all" => {
+                            for id in member_ids {
+                                targets.push((*id, Decision::Allow));
+                            }
+                        }
+                        "Allow routine" => {
+                            let flagged: HashSet<tools::ApprovalId> =
+                                flagged_ids.iter().copied().collect();
+                            for id in member_ids {
+                                if !flagged.contains(id) {
+                                    targets.push((*id, Decision::Allow));
+                                }
+                            }
+                        }
+                        "Deny all" => {
+                            for id in member_ids {
+                                targets.push((*id, Decision::Deny));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let mut answered = Vec::new();
+                if let Ok(Some(approval)) =
+                    ActorRef::<tools::Approval>::lookup(tools::APPROVAL_ACTOR)
+                {
+                    for (id, decision) in targets {
+                        if approval
                             .ask(tools::ResolveBy {
-                                id: a.id,
+                                id,
                                 decision,
                                 by: Answerer::Double,
                             })
                             .await
-                            .unwrap_or(false),
-                        _ => false,
+                            .unwrap_or(false)
+                        {
+                            answered.push(id.0.to_string());
+                        }
                     }
                 }
-                None => false,
-            },
-            Payload::Ask(a) => match pred.index {
-                Some(i) => agent::answer_ask_by(a.id, labels::ask_answers(i), Answerer::Double)
-                    .await
-                    .unwrap_or(false),
-                None => false,
-            },
+                (!answered.is_empty(), Some(group_id.clone()), answered)
+            }
+            Payload::Ask(a) => {
+                let ok = match pred.index {
+                    Some(i) => {
+                        agent::answer_ask_by(a.id, labels::ask_answers(i), Answerer::Double)
+                            .await
+                            .unwrap_or(false)
+                    }
+                    None => false,
+                };
+                (ok, None, Vec::new())
+            }
         };
         if !sent {
             tracing::warn!(qid, "double: the answer was not delivered");
@@ -753,6 +861,8 @@ impl Double {
             choice: pred.choice,
             version: pred.version,
             undo_until: None,
+            group_id: answered_group_id,
+            member_ids: answered_member_ids,
         };
         self.rt.publish(ev).await;
     }
@@ -770,6 +880,9 @@ impl Double {
                     .take(80)
                     .collect::<String>()
             ),
+            Payload::ApprovalGroup {
+                tool, member_ids, ..
+            } => format!("`{tool}` ×{} group", member_ids.len()),
             Payload::Ask(a) => a
                 .questions
                 .first()
@@ -783,6 +896,7 @@ impl Double {
         };
         let (approval, ask) = match &pc.payload {
             Payload::Approval(a) => (Some(a.id), None),
+            Payload::ApprovalGroup { .. } => (None, None),
             Payload::Ask(a) => (None, Some(a.clone())),
         };
         let ms = |t: DateTime<Utc>| u64::try_from(t.timestamp_millis()).unwrap_or_default();
@@ -908,6 +1022,7 @@ impl Double {
             if !self.paused {
                 let default = match pc.payload {
                     Payload::Approval(_) => DENY,
+                    Payload::ApprovalGroup { .. } => "Deny all",
                     Payload::Ask(_) => SKIPPED,
                 };
                 if let Err(e) = labels::label(
@@ -1043,10 +1158,169 @@ impl Message<ApprovalResolved> for Double {
         if m.dismissed {
             // 207: the owner dismissed the card: no decision, no label.
             self.drop_pending(&qid);
-            return;
+        } else {
+            self.settle(&qid, Some(decision_label(m.decision)), m.timed_out)
+                .await;
         }
-        self.settle(&qid, Some(decision_label(m.decision)), m.timed_out)
-            .await;
+        // Clean up any pending approval group once all of its members have resolved.
+        let mut finished_groups = Vec::new();
+        for (gid, pc) in &mut self.pending {
+            if let Payload::ApprovalGroup {
+                member_ids,
+                resolved_ids,
+                ..
+            } = &mut pc.payload
+                && member_ids.contains(&m.id)
+            {
+                resolved_ids.insert(m.id);
+                if member_ids.iter().all(|id| resolved_ids.contains(id)) {
+                    finished_groups.push(gid.clone());
+                }
+            }
+        }
+        for gid in finished_groups {
+            self.drop_pending(&gid);
+        }
+    }
+}
+
+impl Message<EvaluateApprovalGroup> for Double {
+    type Reply = Option<DoublePredicted>;
+
+    async fn handle(
+        &mut self,
+        m: EvaluateApprovalGroup,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let group = m.0;
+        if !self.cfg.capture.approvals || group.risk == tools::Risk::Destructive {
+            return None;
+        }
+
+        // Look up pending approvals from the approval actor when running so we can enforce
+        // always_ask / human_only / secret_reads / destructive exclusion per member.
+        let live_pending: HashMap<tools::ApprovalId, ApprovalRequested> =
+            match ActorRef::<tools::Approval>::lookup(tools::APPROVAL_ACTOR) {
+                Ok(Some(approval)) => approval
+                    .ask(tools::PendingApprovals)
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|r| (r.id, r))
+                    .collect(),
+                _ => HashMap::new(),
+            };
+
+        let mut seen = HashSet::new();
+        let mut eligible_ids = Vec::new();
+        for id in &group.member_ids {
+            if !seen.insert(*id) {
+                continue;
+            }
+            if let Some(req) = live_pending.get(id) {
+                if req.human_only
+                    || req.always_ask
+                    || !req.secret_reads.is_empty()
+                    || req.risk == tools::Risk::Destructive
+                {
+                    continue;
+                }
+            } else if let Some(pc) = self.pending.get(&id.0.to_string())
+                && let Payload::Approval(req) = &pc.payload
+                && (req.human_only
+                    || req.always_ask
+                    || !req.secret_reads.is_empty()
+                    || req.risk == tools::Risk::Destructive)
+            {
+                continue;
+            }
+            eligible_ids.push(*id);
+        }
+
+        if eligible_ids.is_empty() {
+            return None;
+        }
+
+        let eligible_set: HashSet<tools::ApprovalId> = eligible_ids.iter().copied().collect();
+        let flagged_ids: Vec<tools::ApprovalId> = group
+            .flagged_ids
+            .into_iter()
+            .filter(|id| eligible_set.contains(id))
+            .collect();
+
+        let mcp = self.is_mcp(group.session, &group.tool).await;
+        let requester = self.requester(group.session).await;
+        let card = Card::ApprovalGroup {
+            tool: &group.tool,
+            risk: group.risk,
+            mcp,
+            count: eligible_ids.len(),
+            flagged: flagged_ids.len(),
+        };
+        let key = class_key(&card, &requester);
+        let class_row = match self.class_row(&key, CardKind::ApprovalGroup).await {
+            Ok(row) => row,
+            Err(e) => {
+                tracing::warn!(group = %group.group_id, "double approval group class: {e:#}");
+                return None;
+            }
+        };
+
+        let member_id_strings: Vec<String> =
+            eligible_ids.iter().map(|id| id.0.to_string()).collect();
+        let predicted = DoublePredicted {
+            question_id: group.group_id.clone(),
+            session: Some(group.session),
+            kind: CardKind::ApprovalGroup,
+            class: key.clone(),
+            choice: NONE.to_owned(),
+            index: None,
+            p: 0.0,
+            probs: vec![
+                ("Allow all".to_owned(), 0.0),
+                ("Allow routine".to_owned(), 0.0),
+                ("Deny all".to_owned(), 0.0),
+                (NONE.to_owned(), 1.0),
+            ],
+            rung: 0,
+            will_act_at: None,
+            version: self.active.id.clone(),
+            explain: crate::events::Explain {
+                promote_hint: ladder::promote_hint(0, class_row.cap, &[]),
+                ..Default::default()
+            },
+            group_id: Some(group.group_id.clone()),
+            member_ids: member_id_strings,
+            member_choices: Vec::new(),
+        };
+
+        let now = Utc::now();
+        let gid = group.group_id.clone();
+        self.drop_pending(&gid);
+        self.pending.insert(
+            gid.clone(),
+            PendingCard {
+                class: key,
+                session: group.session,
+                example_id: String::new(),
+                call_id: None,
+                payload: Payload::ApprovalGroup {
+                    group_id: gid,
+                    tool: group.tool,
+                    member_ids: eligible_ids,
+                    flagged_ids,
+                    resolved_ids: HashSet::new(),
+                },
+                predicted: Some(predicted.clone()),
+                asked_at: now,
+                grace_until: None,
+                grace: None,
+                taken_over: false,
+                acted: false,
+            },
+        );
+        self.rt.publish(predicted.clone()).await;
+        Some(predicted)
     }
 }
 

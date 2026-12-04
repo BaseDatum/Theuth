@@ -38,6 +38,7 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
 
 pub mod activity;
 pub mod approval;
+pub mod approval_describe;
 pub mod ask;
 pub mod builtins;
 pub mod categories;
@@ -80,11 +81,12 @@ pub use activity::{
     Settle, Tracked,
 };
 pub use approval::{
-    AlwaysAskWhy, Approval, ApprovalId, ApprovalRequested, ApprovalResolved, Approved, Decision,
-    Dismiss, ForgetSession, IsHumanOnly, PendingApprovals, PendingHumanOnly, RequestHumanOnly,
-    Resolve, ResolveBy, ResolveWithReason, approved, approved_scope, ask_human_only,
-    ask_human_only_on, pending_human_only,
+    AlwaysAskWhy, Approval, ApprovalExplainState, ApprovalExplained, ApprovalId, ApprovalOutlier,
+    ApprovalRequested, ApprovalResolved, Approved, Decision, Dismiss, ForgetSession, IsHumanOnly,
+    PendingApprovals, PendingHumanOnly, RequestHumanOnly, Resolve, ResolveBy, ResolveWithReason,
+    approved, approved_scope, ask_human_only, ask_human_only_on, pending_human_only,
 };
+pub use approval_describe::{describe_approval_args, is_obvious_approval};
 pub use ask::{
     Answer, AnswerAsk, AnswerAskBy, AskId, AskRequested, AskResolved, AskUser, Choice, LeaveAsk,
     PendingAsks, Question, late_answer_text,
@@ -128,11 +130,12 @@ pub use pty::{
 };
 pub use registry::{
     ActivityRecipient, AppInvoke, AppInvoked, ApprovalsState, CheckFence, DescribeTools,
-    ExternalApproval, ExternalVerdict, FenceChecker, FenceError, GetApprovals, GetPtyIdle,
-    HiddenTools, InspectTool, InstallCommunicationAccess, InstallMcpAccess, Invoke, ListPrompts,
-    ListTools, McpAccess, RegisterActivity, RegisterFenceChecker, RegisterPrompt, RegisterTool,
-    SetApprovals, SetCap, SetHidden, SetParent, SetPtyIdle, ToolInspection, ToolRegistry,
-    UnregisterPrompt, UnregisterTool, UserActivation,
+    ExternalApproval, ExternalVerdict, FenceChecker, FenceError, GetApprovalUxSettings,
+    GetApprovals, GetPtyIdle, HiddenTools, InspectTool, InstallCommunicationAccess,
+    InstallMcpAccess, Invoke, ListPrompts, ListTools, McpAccess, RegisterActivity,
+    RegisterFenceChecker, RegisterPrompt, RegisterTool, SetApprovalUxSettings, SetApprovals,
+    SetCap, SetHidden, SetParent, SetPtyIdle, ToolInspection, ToolRegistry, UnregisterPrompt,
+    UnregisterTool, UserActivation,
 };
 pub use registry::{
     AllowSecretsForSession, AlwaysAskError, AlwaysAskState, BuiltinsSwitchError, CloseTreeAll,
@@ -761,6 +764,93 @@ impl Gate {
     }
 }
 
+/// When to call the title model for approval explanations (design doc 239 §C).
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalExplainMode {
+    /// One title-model call per group (+ individual outliers) and per ungrouped card.
+    #[default]
+    Group,
+    /// One title-model call per pending approval card.
+    Each,
+    /// Never run automatic approval explanations.
+    Off,
+}
+
+impl ApprovalExplainMode {
+    /// YAML / snake_case string spelling.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Group => "group",
+            Self::Each => "each",
+            Self::Off => "off",
+        }
+    }
+}
+
+/// `tools.approval_ux` config section & RPC wire struct (design doc 239 §C).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct ApprovalUxSettings {
+    /// Group pending approvals of the same tool & risk tier (read_only / mutating only). Default: true.
+    pub group_similar: bool,
+    /// Minimum calls required to form a group (2..=20). Default: 3.
+    pub min_group_size: u32,
+    /// Collect window in milliseconds, shared with secret-read batching (0..=30_000). Default: 1500.
+    pub collect_window_ms: u64,
+    /// Collapse groups larger than this many calls (2..=50). Default: 5.
+    pub collapse_after: u32,
+    /// When to call the title model: `group` | `each` | `off`. Default: `group`.
+    pub explain_mode: ApprovalExplainMode,
+    /// Whether calls flagged as outliers by a group explanation get their own sentence. Default: true.
+    pub explain_flagged: bool,
+    /// Skip model calls for obvious calls (single-path reads/writes, ls, git status, etc.). Default: true.
+    pub skip_obvious: bool,
+}
+
+impl Default for ApprovalUxSettings {
+    fn default() -> Self {
+        Self {
+            group_similar: true,
+            min_group_size: 3,
+            collect_window_ms: 1500,
+            collapse_after: 5,
+            explain_mode: ApprovalExplainMode::Group,
+            explain_flagged: true,
+            skip_obvious: true,
+        }
+    }
+}
+
+impl ApprovalUxSettings {
+    /// Validate bounds before persisting or applying.
+    pub fn validate(&self) -> Result<(), String> {
+        if !(2..=20).contains(&self.min_group_size) {
+            return Err(format!(
+                "min_group_size must be between 2 and 20 (got {})",
+                self.min_group_size
+            ));
+        }
+        if self.collect_window_ms > 30_000 {
+            return Err(format!(
+                "collect_window_ms must be <= 30000 (got {})",
+                self.collect_window_ms
+            ));
+        }
+        if !(2..=50).contains(&self.collapse_after) {
+            return Err(format!(
+                "collapse_after must be between 2 and 50 (got {})",
+                self.collapse_after
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// `tools` config section.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -770,6 +860,9 @@ pub struct ToolsConfig {
     /// `false` never prompts: every `ask` (policy or MCP gate) runs as
     /// `allow`; `deny` still denies. Written back by [`SetApprovals`].
     pub approvals: bool,
+    /// Explained and grouped approval UX settings (`tools.approval_ux`, design doc 239).
+    #[serde(default)]
+    pub approval_ux: ApprovalUxSettings,
     /// Seconds to wait for a human before denying.
     pub approval_timeout_secs: u64,
     /// Seconds `ask_user` waits for answers before giving up.
@@ -818,6 +911,7 @@ impl Default for ToolsConfig {
         Self {
             policy: Policy::default(),
             approvals: true,
+            approval_ux: ApprovalUxSettings::default(),
             approval_timeout_secs: 300,
             ask_timeout_secs: 1800,
             job_grace_secs: 3,
@@ -877,6 +971,7 @@ pub async fn declare_wire(rt: &runtime::Runtime) -> anyhow::Result<()> {
 
     rt.register_wire_event::<ApprovalRequested>().await?;
     rt.register_wire_event::<ApprovalResolved>().await?;
+    rt.register_wire_event::<ApprovalExplained>().await?;
     rt.register_wire_event::<AskRequested>().await?;
     rt.register_wire_event::<AskResolved>().await?;
     rt.register_wire_event::<McpProgress>().await?;

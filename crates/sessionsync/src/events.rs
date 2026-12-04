@@ -54,7 +54,9 @@ use runtime::{Runtime, SessionId};
 use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
-use tools::{ApprovalRequested, ApprovalResolved, AskRequested, AskResolved, JobEvent};
+use tools::{
+    ApprovalExplained, ApprovalRequested, ApprovalResolved, AskRequested, AskResolved, JobEvent,
+};
 
 use crate::types::{MAX_FRAME, Msg};
 
@@ -328,6 +330,7 @@ impl EventRelay {
         rt.subscribe::<Self, AgentEvent>(&actor).await;
         rt.subscribe::<Self, ApprovalRequested>(&actor).await;
         rt.subscribe::<Self, ApprovalResolved>(&actor).await;
+        rt.subscribe::<Self, ApprovalExplained>(&actor).await;
         rt.subscribe::<Self, AskRequested>(&actor).await;
         rt.subscribe::<Self, AskResolved>(&actor).await;
         rt.subscribe::<Self, JobEvent>(&actor).await;
@@ -634,6 +637,14 @@ impl Message<ApprovalResolved> for EventRelay {
         if let Some(session) = self.prompts.remove(&ev.id.0) {
             self.bus(session, "ApprovalResolved", &ev);
         }
+    }
+}
+
+impl Message<ApprovalExplained> for EventRelay {
+    type Reply = ();
+
+    async fn handle(&mut self, ev: ApprovalExplained, _: &mut Context<Self, ()>) {
+        self.bus(ev.session, "ApprovalExplained", &ev);
     }
 }
 

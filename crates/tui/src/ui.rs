@@ -1491,7 +1491,7 @@ mod tests {
                 question_id: id.0.to_string(), session: Some(session), kind: ::double::CardKind::Ask,
                 class: "test".into(), choice: "Wait".into(), index: None, p: 0.9,
                 probs: vec![], rung: 1, will_act_at: None, version: "baseline".into(),
-                explain: Default::default(),
+                explain: Default::default(), group_id: None, member_ids: Vec::new(), member_choices: Vec::new(),
             })),
         }));
         let chip = model.components.get::<Double>().unwrap().chip().unwrap();

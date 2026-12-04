@@ -359,6 +359,7 @@ pub async fn declare_wire(rt: &Runtime) -> anyhow::Result<()> {
         let topic = match relayed.kind.as_str() {
             "ApprovalRequested" => Some(tools::ApprovalRequested::TOPIC),
             "ApprovalResolved" => Some(tools::ApprovalResolved::TOPIC),
+            "ApprovalExplained" => Some(tools::ApprovalExplained::TOPIC),
             "AskRequested" => Some(tools::AskRequested::TOPIC),
             "AskResolved" => Some(tools::AskResolved::TOPIC),
             "JobEvent" => Some(tools::JobEvent::TOPIC),

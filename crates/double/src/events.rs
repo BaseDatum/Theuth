@@ -10,9 +10,21 @@ use serde::{Deserialize, Serialize};
 use crate::class::CardKind;
 use crate::types::{RunState, Tier};
 
+/// Per-member choice within a group-level Double prediction (design doc 239).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct GroupMemberChoice {
+    /// Target approval id (UUID string).
+    pub approval_id: String,
+    /// Predicted option label for this member (`Allow`, `Deny`, `none`).
+    pub choice: String,
+    /// Calibrated probability for this member choice.
+    pub p: f32,
+}
+
 /// A prediction was written for a card, before the owner saw it (§7.1 step 6).
 /// Re-published for every pending card when a client (re)subscribes (§4.4).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[schemars(transform = wire::serde_type_tag::<Self>)]
 #[serde(tag = "type")]
@@ -48,6 +60,18 @@ pub struct DoublePredicted {
     pub version: String,
     /// Why.
     pub explain: Explain,
+    /// Set when this prediction is for an approval group (design doc 239).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub group_id: Option<String>,
+    /// Eligible member approval ids in the group.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub member_ids: Vec<String>,
+    /// Optional per-member choices within the group.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub member_choices: Vec<GroupMemberChoice>,
 }
 
 impl wire::WireEvent for DoublePredicted {
@@ -112,6 +136,14 @@ pub struct DoubleAnswered {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub undo_until: Option<String>,
+    /// Set when this answer settled an approval group (design doc 239).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub group_id: Option<String>,
+    /// Member approval ids answered as part of the group.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub member_ids: Vec<String>,
 }
 
 impl wire::WireEvent for DoubleAnswered {
@@ -189,6 +221,9 @@ mod tests {
             will_act_at: Some("2026-10-07T02:00:30+00:00".into()),
             version: "baseline".into(),
             explain: Explain::default(),
+            group_id: None,
+            member_ids: Vec::new(),
+            member_choices: Vec::new(),
         })
         .unwrap();
         assert_eq!(v["type"], "DoublePredicted");

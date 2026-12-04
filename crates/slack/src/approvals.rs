@@ -304,6 +304,9 @@ mod tests {
             will_act_at: None,
             version: "baseline".into(),
             explain: Default::default(),
+            group_id: None,
+            member_ids: Vec::new(),
+            member_choices: Vec::new(),
         };
         let b = predicted_card(&body(&r), r.id, &p, Some("session 1a2b3c4d · fix tests"));
         let b = b.as_array().unwrap();
@@ -326,6 +329,8 @@ mod tests {
             choice: "Allow".into(),
             version: "baseline".into(),
             undo_until: None,
+            group_id: None,
+            member_ids: Vec::new(),
         });
         assert_eq!(
             line,

@@ -1587,6 +1587,14 @@ tools:
     mutating: ask
     destructive: ask
   # approvals: false   # never prompt; `/approvals off always` writes this
+  # approval_ux:          # explained and grouped approvals (design doc 239); Settings → Agent → Approvals
+  #   group_similar: true     # group same-tool read_only/mutating approvals arriving in the collect window; destructive & always_ask never group
+  #   min_group_size: 3       # fewer calls than this stay separate cards (2..20)
+  #   collect_window_ms: 1500 # collect window in ms (shared with secret-read batching; 0..30000)
+  #   collapse_after: 5       # collapse groups larger than this; flagged calls stay visible (2..50)
+  #   explain_mode: group     # group | each | off — title-model plain-language explanations
+  #   explain_flagged: true   # include per-call explanations for outliers picked out by the group explanation
+  #   skip_obvious: true      # skip model calls for obvious calls (single-path reads/writes, ls, git status)
   # pty_shell: ~        # program for `start` PTY jobs; default $SHELL, on Windows pwsh.exe else powershell.exe (58 §0.3)
   # tx:                 # per-file copy-on-write pre-image checkpoints (`t tx list` / `t tx undo`)
   #   enabled: true

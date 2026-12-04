@@ -257,7 +257,7 @@ fn empty_pending_approvals_removes_its_prediction_without_resolving_the_ask() {
     model.apply(UiEvent::Approval(tools::ApprovalRequested { id: approval, session, tool: "shell".into(), args: json!({"command":"echo hi"}), risk: tools::Risk::ReadOnly, human_only: false, always_ask: false, always_ask_why: None, secret_reads: Vec::new(), root_session: None, deadline_ms: None }));
     model.apply(UiEvent::Ask(tools::AskRequested { id: ask, session, questions: vec![tools::Question { id: "q".into(), question: "Which?".into(), options: vec![], recommended: None }] }));
     for (id, kind, choice) in [(approval.0, ::double::CardKind::Approval, "Allow"), (ask.0, ::double::CardKind::Ask, "Wait")] {
-        let prediction = DoublePredicted { question_id: id.to_string(), session: Some(session), kind, class: "test".into(), choice: choice.into(), index: None, p: 0.9, probs: vec![], rung: 1, will_act_at: None, version: "baseline".into(), explain: Default::default() };
+        let prediction = DoublePredicted { question_id: id.to_string(), session: Some(session), kind, class: "test".into(), choice: choice.into(), index: None, p: 0.9, probs: vec![], rung: 1, will_act_at: None, version: "baseline".into(), explain: Default::default(), group_id: None, member_ids: Vec::new(), member_choices: Vec::new() };
         model.apply(UiEvent::Wire(super::tests::topic("double.predicted", 1, serde_json::to_value(prediction).unwrap())));
     }
     assert_eq!(model.component_text(Surface::PromptBadge), "double: Allow 90 % · L1");

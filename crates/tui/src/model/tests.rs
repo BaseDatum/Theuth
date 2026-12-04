@@ -8727,6 +8727,9 @@
             will_act_at,
             version: "baseline".into(),
             explain: Default::default(),
+            group_id: None,
+            member_ids: Vec::new(),
+            member_choices: Vec::new(),
         };
         // The prediction arrives before the card: kept, shown once the card is.
         m.apply(wire_event("double.predicted", pred(None)));
@@ -8772,6 +8775,8 @@
             choice: "Allow".into(),
             version: "baseline".into(),
             undo_until: None,
+            group_id: None,
+            member_ids: Vec::new(),
         }));
         assert!(matches!(
             m.entries.last(),

@@ -107,6 +107,7 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
 pub mod acp_child;
 pub mod activity;
 pub mod advisor;
+pub mod approval_explain;
 pub mod ask;
 pub mod attach;
 #[cfg(not(target_os = "ios"))]
@@ -240,6 +241,7 @@ pub mod private;
 pub use activity::{
     ActivityConfig, ChildStalled, PeerStateWord, PeerWaitRegistered, StallPhase, WaitPeer,
 };
+pub use approval_explain::{ExplainApprovals, ExplainApprovalsRequest, ExplainRequestMode};
 pub use auto_archive::AutoArchiveConfig;
 #[cfg(not(target_os = "ios"))]
 pub use aws::{AwsProfiles, ListAwsProfiles, SetAwsProfile};

@@ -74,6 +74,10 @@ pub trait AgentHubApi {
     /// Stop the whole process. Logged with the calling connection (79 smoke bug 7).
     #[method(name = "shutdown", with_extensions)]
     async fn shutdown(&self) -> RpcResult<()>;
+    /// Request plain-language explanation(s) for pending approval(s) or a sealed approval group
+    /// (design doc 239 §A–§B). Results arrive asynchronously via `tools.approval-explained@1`.
+    #[method(name = "explain_approvals", with_extensions)]
+    async fn explain_approvals(&self, req: agent::ExplainApprovalsRequest) -> RpcResult<bool>;
 }
 
 #[async_trait]
@@ -283,6 +287,33 @@ impl AgentHubApiServer for Server {
             rt.shutdown.cancel();
         });
         Ok(())
+    }
+
+    async fn explain_approvals(
+        &self,
+        ext: &Extensions,
+        req: agent::ExplainApprovalsRequest,
+    ) -> RpcResult<bool> {
+        owner(ext)?;
+        if req.approval_ids.is_empty() {
+            return Ok(false);
+        }
+        // Mesh forwarding: if the first approval belongs to a session owned by a remote engine,
+        // forward the request there once (falls back to `false` if unreachable).
+        if ext.get::<forward::Forwarded>().is_none()
+            && let Some(first) = req.approval_ids.first()
+            && let Ok(store) = ask::<Agents, _>(agent::AGENT_ACTOR, agent::DurableStore).await
+            && let Ok(Some(row)) = store.question_get(&first.0.to_string()).await
+            && let Ok(Some((owner_engine, _))) = store.owner(row.session).await
+            && !owner_engine.is_empty()
+            && owner_engine != store.engine()
+        {
+            let peer = replica::PeerId(owner_engine);
+            let forwarded: RpcResult<Option<bool>> =
+                forward::to_peer(ext, &peer, "explain_approvals", (&req,)).await;
+            return Ok(forwarded.ok().flatten().unwrap_or(false));
+        }
+        ask::<Agents, _>(agent::AGENT_ACTOR, agent::ExplainApprovals(req)).await
     }
 }
 

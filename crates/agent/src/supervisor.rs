@@ -3617,6 +3617,18 @@ impl Message<ApprovalResolved> for Agents {
     }
 }
 
+impl Message<crate::ExplainApprovals> for Agents {
+    type Reply = bool;
+
+    async fn handle(
+        &mut self,
+        _m: crate::ExplainApprovals,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> bool {
+        false
+    }
+}
+
 /// `tell` (internal): the tool registry acknowledged [`RegisterActivity`];
 /// from here every invocation/job/command is admitted before it runs, so a
 /// zero-entry ledger is evidence (47 §4.2 rule 7). Never certified before.

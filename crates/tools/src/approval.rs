@@ -193,6 +193,82 @@ impl wire::WireEvent for ApprovalResolved {
     const VERSION: u32 = 1;
 }
 
+/// State of an approval (single or group) explanation (design doc 239).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalExplainState {
+    /// Model call is in flight (UI shows shimmer).
+    Explaining,
+    /// Explanation succeeded (`text` is populated; `caution` / `outliers` optional).
+    Ready,
+    /// Skipped as obvious (no model call, no line).
+    Obvious,
+    /// Model call failed or timed out (`error` carries the short message; UI offers Retry).
+    Failed,
+    /// Approval was decided while explaining; in-flight call cancelled.
+    Cancelled,
+}
+
+/// One outlier call picked out by a group explanation (design doc 239).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ApprovalOutlier {
+    /// 0-based index into the requested `approval_ids` slice.
+    pub index: u32,
+    /// Exact approval id of the flagged call.
+    pub approval_id: ApprovalId,
+    /// One-sentence plain-language explanation of what this outlier does.
+    pub text: String,
+    /// Optional short caution prefix (e.g. "Public", "Production", "Deletes", "Outside this repo", "Network").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub caution: Option<String>,
+}
+
+/// Event: explanation update for a single approval or an approval group (design doc 239).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[schemars(transform = wire::serde_type_tag::<Self>)]
+#[serde(tag = "type")]
+pub struct ApprovalExplained {
+    /// Single approval UUID (as string) OR group id (`group:<root>:<tool>:<risk>:<seq>`).
+    pub id: String,
+    /// Owning (or root) session for stream filtering and mesh relay.
+    pub session: SessionId,
+    /// Set when this event explains a group (`Some(group_id)`); `None` for a single approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub group_id: Option<String>,
+    /// Lifecycle state (maps to mock states 1–6).
+    pub state: ApprovalExplainState,
+    /// One plain-language sentence (present when `state == Ready`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub text: Option<String>,
+    /// Optional caution prefix (e.g. "Public", "Production", "Outside this repo", "Deletes", "Network").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub caution: Option<String>,
+    /// Short error text when `state == Failed` (e.g. "model timed out").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub error: Option<String>,
+    /// Source label shown muted on the card (e.g. "title model" or "title model · 1 call").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub source: Option<String>,
+    /// Group explanations only: outlier calls that don't fit the group's pattern.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub outliers: Vec<ApprovalOutlier>,
+}
+
+impl wire::WireEvent for ApprovalExplained {
+    const TOPIC: &'static str = "tools.approval-explained";
+    const VERSION: u32 = 1;
+}
+
 /// `ask` → `bool`: true if the id was pending and is now resolved. A human
 /// answer; the double answers with [`ResolveBy`] (126 §4.3).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

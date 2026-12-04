@@ -107,6 +107,12 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
             }
             return;
         }
+        Some("ApprovalExplained") => {
+            if let Ok(ev) = <tools::ApprovalExplained as serde::Deserialize>::deserialize(v) {
+                rt.publish(ev).await;
+            }
+            return;
+        }
         _ => {}
     }
     macro_rules! republish {

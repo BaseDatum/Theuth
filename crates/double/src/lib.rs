@@ -43,11 +43,12 @@ pub mod types;
 pub mod venue;
 pub mod versions;
 
+pub use actor::ApprovalGroupDescriptor;
 pub use class::{Card, CardKind, DraftKind, Requester, class_key};
 pub use config::DoubleConfig;
 pub use events::{
     DoubleAnswered, DoublePredicted, DoubleTrainingState, DoubleVersionActivated, Explain,
-    Neighbour, Parts,
+    GroupMemberChoice, Neighbour, Parts,
 };
 pub use store::Store;
 pub use types::*;

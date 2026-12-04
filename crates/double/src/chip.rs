@@ -43,6 +43,9 @@ mod tests {
             will_act_at: will_act_at.map(str::to_owned),
             version: "baseline".into(),
             explain: Default::default(),
+            group_id: None,
+            member_ids: Vec::new(),
+            member_choices: Vec::new(),
         }
     }
 
@@ -73,6 +76,8 @@ mod tests {
                 choice: "Start now".into(),
                 version: "v2".into(),
                 undo_until: None,
+                group_id: None,
+                member_ids: Vec::new(),
             }),
             "double answered Start now (ask:freeform:root)"
         );

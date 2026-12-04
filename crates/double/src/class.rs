@@ -17,6 +17,8 @@ use tools::Risk;
 pub enum CardKind {
     /// A tool-call approval raised by the registry.
     Approval,
+    /// A grouped batch of same-tool, same-risk approvals (design doc 239).
+    ApprovalGroup,
     /// An `ask_user` question set.
     Ask,
     /// An attention-inbox item that is not an approval or ask (104).
@@ -32,6 +34,7 @@ impl CardKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Approval => "approval",
+            Self::ApprovalGroup => "approval_group",
             Self::Ask => "ask",
             Self::Attention => "attention",
             Self::Packet => "packet",
@@ -105,6 +108,19 @@ pub enum Card<'a> {
         /// The tool came from the MCP bridge.
         mcp: bool,
     },
+    /// A grouped batch of same-tool, same-risk approvals (design doc 239).
+    ApprovalGroup {
+        /// Shared tool name.
+        tool: &'a str,
+        /// Shared risk class (`read_only` or `mutating`).
+        risk: Risk,
+        /// Whether the tool came from the MCP bridge.
+        mcp: bool,
+        /// Number of eligible members in the group.
+        count: usize,
+        /// Number of members flagged as outliers.
+        flagged: usize,
+    },
     /// An `ask_user` set.
     Ask {
         /// Every option label of the set, in card order; empty = freeform.
@@ -174,6 +190,9 @@ fn shape(card: &Card<'_>) -> String {
                 }
                 _ => format!("approval:{tool}:{risk}"),
             }
+        }
+        Card::ApprovalGroup { tool, risk, .. } => {
+            format!("approval_group:{tool}:{}", risk.as_str())
         }
         Card::Ask { options } => match ask_hash(options) {
             Some(h) => format!("ask:{h}"),

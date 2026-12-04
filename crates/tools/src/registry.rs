@@ -62,6 +62,8 @@ pub struct ToolRegistry {
     policy: Policy,
     /// `tools.approvals`: false turns every `Ask` into `Allow`.
     approvals: bool,
+    /// `tools.approval_ux`: live explained & grouped approvals UX settings (design doc 239).
+    approval_ux: crate::ApprovalUxSettings,
     /// 183 §4.5 (W-4): sessions' approval pins (`sessions.approvals`): `true`
     /// keeps `Ask` an `Ask` even with `tools.approvals: false`, `false` turns
     /// it into `Allow`; no entry inherits `tools.approvals`. Subagents
@@ -857,6 +859,18 @@ pub struct SetPtyIdle {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct GetPtyIdle;
 
+/// `ask` → [`crate::ApprovalUxSettings`]: the live `tools.approval_ux` settings (design doc 239).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct GetApprovalUxSettings;
+
+/// `ask` → `Result<crate::ApprovalUxSettings, String>`: validate, persist `tools.approval_ux`
+/// to `config.yaml`, and apply live (design doc 239).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetApprovalUxSettings {
+    /// New settings to validate and persist.
+    pub settings: crate::ApprovalUxSettings,
+}
+
 /// `tell`: record that `session` is a subagent of `parent`, so it inherits
 /// the parent's approval switch (and its [`crate::seat`]).
 #[derive(Clone, Copy, Debug)]
@@ -1352,6 +1366,53 @@ impl Message<GetPtyIdle> for ToolRegistry {
 
     async fn handle(&mut self, _: GetPtyIdle, _: &mut Context<Self, Self::Reply>) -> u64 {
         self.pty_idle.load(Ordering::SeqCst)
+    }
+}
+
+impl Message<GetApprovalUxSettings> for ToolRegistry {
+    type Reply = crate::ApprovalUxSettings;
+
+    async fn handle(
+        &mut self,
+        _: GetApprovalUxSettings,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> crate::ApprovalUxSettings {
+        self.approval_ux.clone()
+    }
+}
+
+impl Message<SetApprovalUxSettings> for ToolRegistry {
+    type Reply = Result<crate::ApprovalUxSettings, String>;
+
+    async fn handle(
+        &mut self,
+        m: SetApprovalUxSettings,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Result<crate::ApprovalUxSettings, String> {
+        m.settings.validate()?;
+        if !self.config_path.as_os_str().is_empty() {
+            let pairs: [(&str, String); 7] = [
+                ("group_similar", m.settings.group_similar.to_string()),
+                ("min_group_size", m.settings.min_group_size.to_string()),
+                ("collect_window_ms", m.settings.collect_window_ms.to_string()),
+                ("collapse_after", m.settings.collapse_after.to_string()),
+                ("explain_mode", m.settings.explain_mode.as_str().to_owned()),
+                ("explain_flagged", m.settings.explain_flagged.to_string()),
+                ("skip_obvious", m.settings.skip_obvious.to_string()),
+            ];
+            for (k, v) in pairs {
+                runtime::write_nested_config_value(
+                    &self.config_path,
+                    "tools",
+                    "approval_ux",
+                    k,
+                    &v,
+                )
+                .map_err(|e| format!("{} could not be written: {e}", self.config_path.display()))?;
+            }
+        }
+        self.approval_ux = m.settings.clone();
+        Ok(m.settings)
     }
 }
 
@@ -4502,6 +4563,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<ActorRef<ToolRegistry>> {
             fence_checkers: HashMap::new(),
             policy: cfg.policy,
             approvals: cfg.approvals,
+            approval_ux: cfg.approval_ux,
             pin: HashMap::new(),
             hidden: HashMap::new(),
             hidden_epoch: 0,
@@ -4592,6 +4654,7 @@ pub(crate) mod tests {
             fence_checkers: HashMap::new(),
             policy: Policy::default(),
             approvals: true,
+            approval_ux: crate::ApprovalUxSettings::default(),
             pin: HashMap::new(),
             hidden: HashMap::new(),
             hidden_epoch: 0,

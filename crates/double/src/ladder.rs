@@ -83,6 +83,7 @@ pub fn effective_rung(rung: u8, escalated: bool) -> u8 {
 pub fn hard_cap(caps: &Caps, key: &str, mutating_opt_in: bool) -> (u8, Option<String>) {
     let risk = key
         .strip_prefix("approval:")
+        .or_else(|| key.strip_prefix("approval_group:"))
         .and_then(|rest| rest.split(':').nth(1))
         .and_then(|r| r.parse::<tools::Risk>().ok());
     match risk {

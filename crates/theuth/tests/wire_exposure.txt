@@ -225,6 +225,7 @@ telegram.events#Starting public
 telegram.events#StreamFallback public
 telegram.events#Unconfigured public
 telegram.events#Unreachable public
+tools.approval-explained#ApprovalExplained public
 tools.approval-requested#ApprovalRequested public reviewed=secret_reads
 tools.approval-resolved#ApprovalResolved public
 tools.ask-requested#AskRequested public

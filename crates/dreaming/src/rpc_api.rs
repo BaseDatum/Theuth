@@ -71,6 +71,13 @@ pub trait DreamsApi {
     /// `answer_ask` (126 §9); `true` when a grace was running.
     #[method(name = "double_take_over")]
     async fn double_take_over(&self, question_id: String) -> RpcResult<bool>;
+    /// Evaluate a sealed approval group with the double (design doc 239 §5.2).
+    /// Returns `None` when the double is off, the group is destructive, or no eligible members remain.
+    #[method(name = "double_evaluate_group")]
+    async fn double_evaluate_group(
+        &self,
+        group: double::ApprovalGroupDescriptor,
+    ) -> RpcResult<Option<double::DoublePredicted>>;
     /// The `double:` section as running (126 §12).
     #[method(name = "double_settings_get")]
     async fn double_settings_get(&self) -> RpcResult<double::DoubleConfig>;
@@ -256,6 +263,23 @@ impl DreamsApiServer for Server {
             Ok(b) => Ok(b),
             // No actor: no grace can be running; nothing to cancel.
             Err(e) if e.code() == NOT_RUNNING => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn double_evaluate_group(
+        &self,
+        group: double::ApprovalGroupDescriptor,
+    ) -> RpcResult<Option<double::DoublePredicted>> {
+        match ask::<double::actor::Double, _>(
+            double::DOUBLE_ACTOR,
+            double::actor::EvaluateApprovalGroup(group),
+        )
+        .await
+        {
+            Ok(pred) => Ok(pred),
+            // Double disabled / not running: never error.
+            Err(e) if e.code() == NOT_RUNNING => Ok(None),
             Err(e) => Err(e),
         }
     }
