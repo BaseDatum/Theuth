@@ -23,7 +23,8 @@ use tokio::task::JoinSet;
 ///   interactive/stdio frontends see the complete engine.
 pub const DEPS: &[(&str, &[&str])] = &[
     ("document", &["secrets"]),
-    ("agent", &["secrets"]),
+    ("environments", &["guard", "tools", "secrets"]),
+    ("agent", &["secrets", "environments"]),
     ("link", &["secrets"]),
     ("cloudnodes", &["secrets"]),
     ("tasks", &["replica"]),
@@ -32,7 +33,6 @@ pub const DEPS: &[(&str, &[&str])] = &[
     ("sessions", &["agent"]),
     ("roster", &["replica", "agent"]),
     ("decks", &["document", "tools", "mesh"]),
-    ("environments", &["guard", "tools"]),
 ];
 
 /// Interactive / stdio frontend plugins that start after `"rpc"`.
@@ -325,9 +325,13 @@ mod tests {
             FakePlugin::new("secrets", 40, &in_flight, &max_in_flight, &log),
             FakePlugin::new("replica", 40, &in_flight, &max_in_flight, &log),
             FakePlugin::new("tools", 40, &in_flight, &max_in_flight, &log),
+            FakePlugin::new("guard", 40, &in_flight, &max_in_flight, &log),
             FakePlugin::new("mesh", 40, &in_flight, &max_in_flight, &log),
+            FakePlugin::new("environments", 20, &in_flight, &max_in_flight, &log),
             FakePlugin::new("document", 20, &in_flight, &max_in_flight, &log),
             FakePlugin::new("agent", 20, &in_flight, &max_in_flight, &log),
+            FakePlugin::new("schedule", 10, &in_flight, &max_in_flight, &log),
+            FakePlugin::new("sessions", 10, &in_flight, &max_in_flight, &log),
             FakePlugin::new("roster", 10, &in_flight, &max_in_flight, &log),
             FakePlugin::new("decks", 10, &in_flight, &max_in_flight, &log),
             FakePlugin::new("rpc", 5, &in_flight, &max_in_flight, &log),
@@ -352,7 +356,13 @@ mod tests {
 
         // Hard dependency edges.
         assert!(pos("secrets", "end") < pos("document", "start"));
+        assert!(pos("guard", "end") < pos("environments", "start"));
+        assert!(pos("tools", "end") < pos("environments", "start"));
+        assert!(pos("secrets", "end") < pos("environments", "start"));
         assert!(pos("secrets", "end") < pos("agent", "start"));
+        assert!(pos("environments", "end") < pos("agent", "start"));
+        assert!(pos("agent", "end") < pos("schedule", "start"));
+        assert!(pos("agent", "end") < pos("sessions", "start"));
         assert!(pos("replica", "end") < pos("roster", "start"));
         assert!(pos("agent", "end") < pos("roster", "start"));
         assert!(pos("document", "end") < pos("decks", "start"));
@@ -362,7 +372,18 @@ mod tests {
         // RPC starts only after every non-frontend plugin has ended.
         let rpc_start = pos("rpc", "start");
         for name in [
-            "secrets", "replica", "tools", "mesh", "document", "agent", "roster", "decks",
+            "secrets",
+            "replica",
+            "tools",
+            "guard",
+            "mesh",
+            "environments",
+            "document",
+            "agent",
+            "schedule",
+            "sessions",
+            "roster",
+            "decks",
         ] {
             assert!(
                 pos(name, "end") < rpc_start,

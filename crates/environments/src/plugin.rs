@@ -2074,7 +2074,14 @@ impl runtime::Plugin for EnvironmentsPlugin {
             rt.clone(),
             service.clone(),
         ));
-        tokio::spawn(attach_vault_when_open(rt.clone(), service.clone()));
+        // Attach the already-open vault synchronously (startup DAG ensures `secrets` ran first)
+        // so early `materialize_with` calls don't observe `vault == None`; if the vault is sealed
+        // at boot, fall back to attaching asynchronously once unlocked.
+        if let Some(vault) = secrets::handle(rt).await {
+            service.attach_vault(vault);
+        } else {
+            tokio::spawn(attach_vault_when_open(rt.clone(), service.clone()));
+        }
         tokio::spawn(periodic_login_check_loop(rt.clone(), service));
         Ok(())
     }
