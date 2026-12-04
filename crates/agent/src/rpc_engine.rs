@@ -1512,6 +1512,9 @@ fn read_desktop(data_dir: &Path) -> Result<DesktopFile, String> {
     Ok(file)
 }
 
+/// Buffer size (bytes) per direction for desktop tunnel bidirectional copies.
+const DESKTOP_TUNNEL_BUF_SIZE: usize = 65_536;
+
 /// The one address a `theuth/desktop/1` stream may reach: this engine's
 /// websockify on loopback, at the port its own `desktop.json` names.
 fn desktop_target(data_dir: &Path) -> Result<std::net::SocketAddr, String> {
@@ -1566,6 +1569,7 @@ async fn open_desktop_stream_with(
         None => {
             let target = desktop_target(data_dir).map_err(anyhow::Error::msg)?;
             let tcp = tokio::net::TcpStream::connect(target).await?;
+            let _ = tcp.set_nodelay(true);
             Ok(Box::new(tcp))
         }
         Some(peer) => open_peer_desktop_stream(&peer, transport).await,
@@ -1668,12 +1672,19 @@ async fn tunnel<O, F, S>(
         tokio::select! {
             accepted = listener.accept() => {
                 let Ok((mut tcp, _)) = accepted else { continue };
+                let _ = tcp.set_nodelay(true);
                 *touched.lock().expect("touched") = Instant::now();
                 let stream = open();
                 tokio::spawn(async move {
                     match stream.await {
                         Ok(mut s) => {
-                            let _ = tokio::io::copy_bidirectional(&mut tcp, &mut s).await;
+                            let _ = tokio::io::copy_bidirectional_with_sizes(
+                                &mut tcp,
+                                &mut s,
+                                DESKTOP_TUNNEL_BUF_SIZE,
+                                DESKTOP_TUNNEL_BUF_SIZE,
+                            )
+                            .await;
                         }
                         Err(e) => tracing::debug!(error = %e, "desktop tunnel open"),
                     }
@@ -1696,7 +1707,14 @@ async fn answer_desktop<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> anyhow::Result<()> {
     let target = desktop_target(data_dir).map_err(anyhow::Error::msg)?;
     let mut tcp = tokio::net::TcpStream::connect(target).await?;
-    tokio::io::copy_bidirectional(&mut stream, &mut tcp).await?;
+    let _ = tcp.set_nodelay(true);
+    tokio::io::copy_bidirectional_with_sizes(
+        &mut stream,
+        &mut tcp,
+        DESKTOP_TUNNEL_BUF_SIZE,
+        DESKTOP_TUNNEL_BUF_SIZE,
+    )
+    .await?;
     Ok(())
 }
 
@@ -2214,6 +2232,13 @@ mod tests {
         let mut got = [0u8; 12];
         c.read_exact(&mut got).await.unwrap();
         assert_eq!(&got, b"RFB 003.008\n");
+        let bulk: Vec<u8> = (0..(DESKTOP_TUNNEL_BUF_SIZE + 4096))
+            .map(|i| (i % 251) as u8)
+            .collect();
+        c.write_all(&bulk).await.unwrap();
+        let mut got_bulk = vec![0u8; bulk.len()];
+        c.read_exact(&mut got_bulk).await.unwrap();
+        assert_eq!(got_bulk, bulk);
         drop(c);
         tokio::time::timeout(Duration::from_secs(5), tunnel)
             .await

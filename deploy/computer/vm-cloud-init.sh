@@ -95,6 +95,8 @@ Environment=THEUTH_DATA_DIR=/data
 # The newest signed release into /data/bin (download + minisign on first start).
 ExecStartPre=/usr/local/lib/theuth-install.sh install
 ExecStart=/data/bin/t --headless --data-dir /data
+Nice=5
+CPUWeight=50
 Restart=always
 RestartSec=5
 TimeoutStartSec=1200
@@ -102,6 +104,17 @@ TimeoutStartSec=1200
 [Install]
 WantedBy=multi-user.target
 EOF
+
+mkdir -p /etc/systemd/system/theuth-engine.service.d
+cat >/etc/systemd/system/theuth-engine.service.d/10-priority.conf <<'EOF'
+[Service]
+Nice=5
+CPUWeight=50
+EOF
+vcpus=$(nproc 2>/dev/null || echo 0)
+if [ "$vcpus" -gt 0 ] && [ "$vcpus" -le 2 ]; then
+	printf 'CPUQuota=%d%%\n' "$((vcpus * 75))" >>/etc/systemd/system/theuth-engine.service.d/10-priority.conf
+fi
 
 cat >/etc/systemd/system/theuth-join.service <<'EOF'
 [Unit]
@@ -249,6 +262,8 @@ User=engine
 Group=engine
 Environment=HOME=/home/engine
 ExecStart=/usr/bin/Xtigervnc :0 -rfbauth /home/engine/.vnc/passwd -geometry 1440x900 -depth 24 -localhost -AcceptSetDesktopSize -AlwaysShared -ac
+Nice=-5
+CPUWeight=200
 Restart=always
 RestartSec=1
 
@@ -283,6 +298,8 @@ After=theuth-xvnc.service
 User=engine
 Group=engine
 ExecStart=/usr/bin/websockify 127.0.0.1:6080 localhost:5900
+Nice=-5
+CPUWeight=200
 Restart=always
 RestartSec=1
 
