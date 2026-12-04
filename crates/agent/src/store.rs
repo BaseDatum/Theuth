@@ -3404,12 +3404,14 @@ impl Store {
         let (new, old) = (id.to_string(), src.to_string());
         let now = chrono::Utc::now().to_rfc3339();
         let inserted = sqlx::query(concat!(
-            "INSERT INTO sessions (id, created_at, updated_at, title, tags, model, parent, name, effort, cwd, context_revision, project, owner, epoch, knowledge_identity) \
+            "INSERT INTO sessions (id, created_at, updated_at, title, tags, model, parent, name, effort, cwd, context_revision, project, owner, epoch, knowledge_identity, \
+             memory, endless_base, endless_filter, endless_view_bytes, endless_paused, endless_spend_override, endless_model, endless_agent_model, endless_effort, endless_agent_effort, endless_tail_mode, endless_tail_low, endless_tail_high) \
              SELECT ?, ?, ?, title, tags, model, NULL, NULL, effort, cwd, context_revision, ",
             root_col!("project"),
             ", ?, 1, ",
             root_col!("knowledge_identity"),
-            " FROM sessions WHERE id = ?"
+            ", memory, endless_base, endless_filter, endless_view_bytes, endless_paused, endless_spend_override, endless_model, endless_agent_model, endless_effort, endless_agent_effort, endless_tail_mode, endless_tail_low, endless_tail_high \
+             FROM sessions WHERE id = ?"
         ))
         .bind(&new)
         .bind(&now)
@@ -3423,6 +3425,12 @@ impl Store {
             anyhow::bail!("no such session");
         }
         accounting::ensure_owner_in(&mut tx, id, None).await?;
+        let src_cut_at: Option<i64> =
+            sqlx::query_scalar("SELECT cut_at FROM sessions WHERE id = ?")
+                .bind(&old)
+                .fetch_one(&mut *tx)
+                .await?;
+        let eff_end = end.min(src_cut_at.unwrap_or(i64::MAX));
         sqlx::query(
             "INSERT INTO messages (session_id, seq, body, excluded, vision, at, advisory, moved, channel, peer) \
              SELECT ?1, seq, body, excluded, vision, at, advisory, moved, channel, peer FROM messages WHERE session_id = ?2 AND seq < ?3 \
@@ -3444,6 +3452,14 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         }
+        endless::fork_endless_in(
+            &mut tx,
+            &old,
+            &new,
+            eff_end,
+            stripped.as_ref().map(|(seq, _, _)| *seq),
+        )
+        .await?;
         sqlx::query(
             "INSERT INTO epochs (session_id, n, at_seq, tail_from, head, created_at, excluded) \
              SELECT ?1, n, at_seq, tail_from, head, created_at, excluded FROM epochs WHERE session_id = ?2 \
@@ -3510,6 +3526,18 @@ impl Store {
         .await?;
         tx.commit().await?;
         Ok(id)
+    }
+
+    /// Highest visible `messages.seq` of `id`, or `None` when it has no visible messages.
+    pub(crate) async fn last_message_seq(&self, id: SessionId) -> anyhow::Result<Option<i64>> {
+        let mut conn = self.read.acquire().await?;
+        Ok(sqlx::query_scalar(
+            "SELECT MAX(seq) FROM messages WHERE session_id = ?1 \
+             AND seq < COALESCE((SELECT cut_at FROM sessions WHERE id = ?1), 9223372036854775807)",
+        )
+        .bind(id.to_string())
+        .fetch_one(&mut *conn)
+        .await?)
     }
 
     /// Number of turns hidden by undo (the redo depth).
@@ -6748,6 +6776,503 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
                 .tool_calls()
                 .is_empty()
         );
+        drop(store);
+    }
+
+    #[tokio::test]
+    async fn fork_endless_keeps_mode_config_and_state() {
+        use crate::endless::tree::{Kind, Node};
+        use crate::endless::{MemoryMode, TailMode, TailOverride, UnitFilter};
+        use crate::store::endless::{EndlessMeta, GenerationRow, UnitRow};
+
+        let (store, src, _dir) = fresh().await;
+        append_all(
+            &store,
+            src,
+            [
+                ChatMessage::user("u1"),
+                asst("a1"),
+                ChatMessage::user("u2"),
+                asst("a2"),
+            ],
+        )
+        .await;
+        store
+            .set_session_memory(src, MemoryMode::Endless)
+            .await
+            .unwrap();
+        store
+            .set_endless_meta(src, UnitFilter::Meeting, 1)
+            .await
+            .unwrap();
+        store
+            .set_endless_view_bytes(src, Some(64_000))
+            .await
+            .unwrap();
+        store
+            .set_endless_paused(src, Some("user"), Some("2026-12-04"))
+            .await
+            .unwrap();
+        store
+            .set_endless_model(src, Some("p/chat"), Some("high"), false)
+            .await
+            .unwrap();
+        store
+            .set_endless_model(src, Some("p/desk"), Some("low"), true)
+            .await
+            .unwrap();
+        let tail = TailOverride {
+            mode: TailMode::Scaled,
+            low: 0.08,
+            high: 0.28,
+        };
+        store.set_endless_tail(src, Some(tail)).await.unwrap();
+
+        let units = vec![
+            UnitRow {
+                i: 0,
+                seq: 0,
+                part: 0,
+                kind: Kind::User,
+                size: 8,
+                turn: 1,
+            },
+            UnitRow {
+                i: 1,
+                seq: 1,
+                part: 0,
+                kind: Kind::Talk,
+                size: 8,
+                turn: 1,
+            },
+            UnitRow {
+                i: 2,
+                seq: 2,
+                part: 0,
+                kind: Kind::User,
+                size: 8,
+                turn: 2,
+            },
+            UnitRow {
+                i: 3,
+                seq: 3,
+                part: 0,
+                kind: Kind::Talk,
+                size: 8,
+                turn: 2,
+            },
+        ];
+        store.endless_units_put(src, &units).await.unwrap();
+
+        let mk_node = |l: u8, i: u64, text: &str| Node {
+            l,
+            i,
+            text: text.into(),
+            size: text.len() as u32,
+            free: false,
+            model: Some("p/chat".into()),
+            tries: 1,
+            mechanical: false,
+        };
+        let nodes = vec![
+            mk_node(0, 0, "user: alpha_needle"),
+            mk_node(0, 1, "talk: alpha_reply"),
+            mk_node(0, 2, "user: beta_needle"),
+            mk_node(0, 3, "talk: beta_reply"),
+            mk_node(1, 0, "turn 1 summary"),
+            mk_node(1, 1, "turn 2 summary"),
+            mk_node(2, 0, "both turns summary"),
+        ];
+        store.endless_nodes_put(src, &nodes).await.unwrap();
+
+        let gen_row = GenerationRow {
+            n: 2,
+            t_cut: 4,
+            first_seq: 4,
+            blocks: vec![("both turns summary".into(), true)],
+            ledger: Some("Goals:\n- ship fix".into()),
+            created_at: None,
+        };
+        store.endless_generation_put(src, &gen_row).await.unwrap();
+        let mut ledger = crate::endless::ledger::Ledger {
+            scanned: 4,
+            ..Default::default()
+        };
+        ledger
+            .apply(
+                &crate::endless::ledger::Op {
+                    section: "goals".into(),
+                    op: "add".into(),
+                    text: Some("ship fix".into()),
+                    id: None,
+                },
+                2,
+            )
+            .unwrap();
+        let ledger_json = ledger.to_json();
+        store.endless_ledger_put(src, &ledger_json).await.unwrap();
+
+        let fork = store.fork(src, None, None).await.unwrap();
+        assert_eq!(store.session_memory(fork).await.unwrap(), MemoryMode::Endless);
+        assert_eq!(
+            store.endless_meta(fork).await.unwrap(),
+            EndlessMeta {
+                mode: MemoryMode::Endless,
+                filter: UnitFilter::Meeting,
+                base: 1,
+                view_bytes: Some(64_000),
+                paused_by: Some("user".into()),
+                spend_override: Some("2026-12-04".into()),
+                model_override: Some("p/chat".into()),
+                agent_model: Some("p/desk".into()),
+                effort_override: Some("high".into()),
+                agent_effort: Some("low".into()),
+                tail: Some(tail),
+            }
+        );
+        assert_eq!(store.endless_units(fork).await.unwrap(), units);
+        assert_eq!(store.endless_nodes(fork).await.unwrap(), nodes);
+        // FTS trigger populated level-0 recall on the fork.
+        assert_eq!(
+            store.endless_recall(fork, "beta_needle", 8).await.unwrap(),
+            vec![(2, "user: beta_needle".to_owned())]
+        );
+        let fork_gen = store.endless_generation(fork).await.unwrap().unwrap();
+        assert_eq!(
+            (fork_gen.n, fork_gen.t_cut, fork_gen.first_seq, fork_gen.blocks, fork_gen.ledger),
+            (gen_row.n, gen_row.t_cut, gen_row.first_seq, gen_row.blocks, gen_row.ledger)
+        );
+        assert_eq!(
+            store.endless_ledger(fork).await.unwrap().as_deref(),
+            Some(ledger_json.as_str())
+        );
+        drop(store);
+    }
+
+    #[tokio::test]
+    async fn fork_log_mode_keeps_memory_mode_and_ledger() {
+        use crate::endless::{MemoryMode, TailMode, TailOverride};
+
+        let (store, src, _dir) = fresh().await;
+        append_all(
+            &store,
+            src,
+            [ChatMessage::user("u1"), asst("a1"), ChatMessage::user("u2"), asst("a2")],
+        )
+        .await;
+        store
+            .set_session_memory(src, MemoryMode::Log)
+            .await
+            .unwrap();
+        let tail = TailOverride {
+            mode: TailMode::Fixed,
+            low: 16_000.0,
+            high: 48_000.0,
+        };
+        store.set_endless_tail(src, Some(tail)).await.unwrap();
+        store
+            .endless_ledger_put(src, r#"{"next":1,"entries":[],"suggested":[],"artefacts":[],"notes":[],"scanned":0}"#)
+            .await
+            .unwrap();
+
+        let fork = store.fork(src, Some(0), None).await.unwrap();
+        assert_eq!(store.session_memory(fork).await.unwrap(), MemoryMode::Log);
+        assert_eq!(
+            store.session(fork).await.unwrap().unwrap().memory,
+            MemoryMode::Log
+        );
+        assert_eq!(store.endless_meta(fork).await.unwrap().tail, Some(tail));
+        assert_eq!(
+            store.endless_ledger(fork).await.unwrap().as_deref(),
+            Some(r#"{"next":1,"entries":[],"suggested":[],"artefacts":[],"notes":[],"scanned":0}"#)
+        );
+        assert_eq!(store.last_message_seq(fork).await.unwrap(), Some(1));
+        drop(store);
+    }
+
+    #[tokio::test]
+    async fn fork_mid_history_drops_endless_state_beyond_cut() {
+        use crate::endless::ledger::{Ledger, Section, Suggestion};
+        use crate::endless::tree::{Kind, Node};
+        use crate::endless::MemoryMode;
+        use crate::store::endless::{GenerationRow, UnitRow};
+
+        let (store, src, _dir) = fresh().await;
+        append_all(
+            &store,
+            src,
+            [
+                ChatMessage::user("u1"),
+                asst("a1"),
+                ChatMessage::user("u2"),
+                asst("a2"),
+            ],
+        )
+        .await;
+        store
+            .set_session_memory(src, MemoryMode::Endless)
+            .await
+            .unwrap();
+
+        let units = vec![
+            UnitRow { i: 0, seq: 0, part: 0, kind: Kind::User, size: 8, turn: 1 },
+            UnitRow { i: 1, seq: 1, part: 0, kind: Kind::Talk, size: 8, turn: 1 },
+            UnitRow { i: 2, seq: 2, part: 0, kind: Kind::User, size: 8, turn: 2 },
+            UnitRow { i: 3, seq: 3, part: 0, kind: Kind::Talk, size: 8, turn: 2 },
+        ];
+        store.endless_units_put(src, &units).await.unwrap();
+
+        let mk_node = |l: u8, i: u64, text: &str| Node {
+            l,
+            i,
+            text: text.into(),
+            size: text.len() as u32,
+            free: false,
+            model: Some("m".into()),
+            tries: 1,
+            mechanical: false,
+        };
+        store
+            .endless_nodes_put(
+                src,
+                &[
+                    mk_node(0, 0, "user: kept_one"),
+                    mk_node(0, 1, "talk: kept_two"),
+                    mk_node(0, 2, "user: dropped_three"),
+                    mk_node(0, 3, "talk: dropped_four"),
+                    mk_node(1, 0, "turn 1 merge"),
+                    mk_node(1, 1, "turn 2 merge"),
+                    mk_node(2, 0, "all four merge"),
+                ],
+            )
+            .await
+            .unwrap();
+
+        // Generation 2 covers seq 0..4 (beyond turn 1's end = 2).
+        store
+            .endless_generation_put(
+                src,
+                &GenerationRow {
+                    n: 2,
+                    t_cut: 4,
+                    first_seq: 4,
+                    blocks: vec![("all four merge".into(), true)],
+                    ledger: None,
+                    created_at: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let ledger = Ledger {
+            next: 1,
+            entries: Vec::new(),
+            suggested: vec![
+                Suggestion {
+                    id: "0+1".into(),
+                    unit: 0,
+                    section: Section::Decisions,
+                    text: "kept decision".into(),
+                    created: 1,
+                },
+                Suggestion {
+                    id: "2+1".into(),
+                    unit: 2,
+                    section: Section::Decisions,
+                    text: "dropped decision".into(),
+                    created: 2,
+                },
+            ],
+            artefacts: Vec::new(),
+            notes: Vec::new(),
+            scanned: 4,
+        };
+        store
+            .endless_ledger_put(src, &ledger.to_json())
+            .await
+            .unwrap();
+
+        // Fork through turn 1 (seq 0): keeps seq 0, 1 only (end = 2).
+        let fork = store.fork(src, Some(0), None).await.unwrap();
+        assert_eq!(store.session_memory(fork).await.unwrap(), MemoryMode::Endless);
+        assert_eq!(store.endless_units(fork).await.unwrap(), units[..2]);
+        let fork_nodes = store.endless_nodes(fork).await.unwrap();
+        let node_coords: Vec<(u8, u64)> = fork_nodes.iter().map(|n| (n.l, n.i)).collect();
+        assert_eq!(
+            node_coords,
+            vec![(0, 0), (0, 1), (1, 0)],
+            "level-0 units >= 2 and higher-level merges spanning >= 2 must be dropped"
+        );
+        assert_eq!(
+            store.endless_recall(fork, "kept_one", 8).await.unwrap().len(),
+            1
+        );
+        assert!(
+            store
+                .endless_recall(fork, "dropped_three", 8)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        // Generation 2 covered seq 0..4 > end (2), so it is dropped (rebuild cleanly).
+        assert!(store.endless_generation(fork).await.unwrap().is_none());
+        // Ledger scanned cursor is clamped to 2 and dangling suggestion for unit 2 is dropped.
+        let fork_ledger = Ledger::from_json(&store.endless_ledger(fork).await.unwrap().unwrap());
+        assert_eq!(fork_ledger.scanned, 2);
+        assert_eq!(fork_ledger.suggested.len(), 1);
+        assert_eq!(fork_ledger.suggested[0].unit, 0);
+
+        // When a generation fits within the cut (first_seq = 2, t_cut = 2), it IS kept.
+        store
+            .endless_generation_put(
+                src,
+                &GenerationRow {
+                    n: 1,
+                    t_cut: 2,
+                    first_seq: 2,
+                    blocks: vec![("turn 1 merge".into(), true)],
+                    ledger: None,
+                    created_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        let fork_with_gen = store.fork(src, Some(0), None).await.unwrap();
+        let g = store
+            .endless_generation(fork_with_gen)
+            .await
+            .unwrap()
+            .expect("generation within cut must be kept");
+        assert_eq!((g.n, g.t_cut, g.first_seq), (1, 2, 2));
+
+        // Source is untouched.
+        assert_eq!(store.endless_units(src).await.unwrap().len(), 4);
+        assert_eq!(store.endless_nodes(src).await.unwrap().len(), 7);
+        drop(store);
+    }
+
+    #[tokio::test]
+    async fn fork_endless_respects_stripped_reply_and_undo_cut_at() {
+        use crate::endless::MemoryMode;
+        use crate::endless::tree::{Kind, Node};
+        use crate::store::endless::{GenerationRow, UnitRow};
+        use genai::chat::{ContentPart, MessageContent, ToolCall, ToolResponse};
+
+        let (store, src, _dir) = fresh().await;
+        let call = ToolCall {
+            thought_signatures: None,
+            call_id: "c1".into(),
+            fn_name: "shell".into(),
+            fn_arguments: serde_json::json!({ "cmd": "ls" }),
+        };
+        append_all(
+            &store,
+            src,
+            [
+                ChatMessage::user("u1"),
+                ChatMessage::assistant(MessageContent::from_parts(vec![
+                    ContentPart::Text("checking".into()),
+                    ContentPart::ToolCall(call),
+                ])),
+                ChatMessage::from(vec![ToolResponse::new("c1", "ok")]),
+                asst("done"),
+                ChatMessage::user("u2"),
+                asst("a2"),
+            ],
+        )
+        .await;
+        store
+            .set_session_memory(src, MemoryMode::Endless)
+            .await
+            .unwrap();
+        let units = vec![
+            UnitRow { i: 0, seq: 0, part: 0, kind: Kind::User, size: 8, turn: 1 },
+            UnitRow { i: 1, seq: 1, part: 0, kind: Kind::Talk, size: 14, turn: 1 },
+            UnitRow { i: 2, seq: 1, part: 1, kind: Kind::Tool, size: 20, turn: 1 },
+            UnitRow { i: 3, seq: 2, part: 0, kind: Kind::Echo, size: 8, turn: 1 },
+            UnitRow { i: 4, seq: 3, part: 0, kind: Kind::Talk, size: 10, turn: 1 },
+            UnitRow { i: 5, seq: 4, part: 0, kind: Kind::User, size: 8, turn: 2 },
+            UnitRow { i: 6, seq: 5, part: 0, kind: Kind::Talk, size: 8, turn: 2 },
+        ];
+        store.endless_units_put(src, &units).await.unwrap();
+        let mk = |l: u8, i: u64, text: &str| Node {
+            l,
+            i,
+            text: text.into(),
+            size: text.len() as u32,
+            free: false,
+            model: Some("m".into()),
+            tries: 1,
+            mechanical: false,
+        };
+        store
+            .endless_nodes_put(
+                src,
+                &[
+                    mk(0, 0, "user: u1"),
+                    mk(0, 1, "talk: checking"),
+                    mk(0, 2, "tool: shell ls"),
+                    mk(0, 3, "echo: ok"),
+                    mk(0, 4, "talk: done"),
+                    mk(0, 5, "user: u2"),
+                    mk(0, 6, "talk: a2"),
+                    mk(1, 0, "u1 + checking"),
+                    mk(1, 1, "shell + ok"),
+                    mk(2, 0, "turn 1"),
+                ],
+            )
+            .await
+            .unwrap();
+        store
+            .endless_generation_put(
+                src,
+                &GenerationRow {
+                    n: 1,
+                    t_cut: 5,
+                    first_seq: 4,
+                    blocks: vec![("turn 1".into(), true)],
+                    ledger: None,
+                    created_at: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        // Mid-turn fork strips tool call from seq 1 => units/nodes/generation covering seq 1 are dropped.
+        let mid = store.fork(src, Some(0), Some(0)).await.unwrap();
+        assert_eq!(store.session_memory(mid).await.unwrap(), MemoryMode::Endless);
+        assert_eq!(store.endless_units(mid).await.unwrap(), units[..1]);
+        let mid_coords: Vec<(u8, u64)> = store
+            .endless_nodes(mid)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|n| (n.l, n.i))
+            .collect();
+        assert_eq!(mid_coords, vec![(0, 0)]);
+        assert!(store.endless_generation(mid).await.unwrap().is_none());
+
+        // Undo hides turn 2 (cut_at = 4); whole fork respects cut_at and keeps turn 1's state + gen.
+        assert_eq!(store.undo(src).await.unwrap().as_deref(), Some("u2"));
+        let cut = store.fork(src, None, None).await.unwrap();
+        assert_eq!(store.endless_units(cut).await.unwrap(), units[..5]);
+        let cut_coords: Vec<(u8, u64)> = store
+            .endless_nodes(cut)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|n| (n.l, n.i))
+            .collect();
+        assert_eq!(
+            cut_coords,
+            vec![(0, 0), (0, 1), (0, 2), (0, 3), (0, 4), (1, 0), (1, 1), (2, 0)]
+        );
+        let g = store
+            .endless_generation(cut)
+            .await
+            .unwrap()
+            .expect("gen 1 covers seq < 4 and t_cut = 5");
+        assert_eq!((g.n, g.t_cut, g.first_seq), (1, 5, 4));
         drop(store);
     }
 

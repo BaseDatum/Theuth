@@ -575,6 +575,33 @@ impl LogIndex {
         rx.await
             .context("log index writer dropped during set_previous_mode")?
     }
+
+    /// Copy trim markers whose covered range fits within `max_seq` (`to_seq <= max_seq`)
+    /// and `session_state.previous_mode` from `src` to `dst` after a session fork.
+    /// No-op when the log index is `Off`.
+    pub async fn copy_for_fork(
+        &self,
+        src: runtime::SessionId,
+        dst: runtime::SessionId,
+        max_seq: i64,
+    ) -> Result<()> {
+        if self.status().state == LogIndexState::Off {
+            return Ok(());
+        }
+        let kept: Vec<markers::Marker> = self
+            .markers(src)
+            .await?
+            .into_iter()
+            .filter(|m| m.to_seq <= max_seq)
+            .collect();
+        if !kept.is_empty() {
+            self.append_markers(dst, kept).await?;
+        }
+        if let Some(prev) = self.previous_mode(src).await {
+            self.set_previous_mode(dst, &prev).await?;
+        }
+        Ok(())
+    }
 }
 
 fn serialize_markers(items: &[markers::Marker]) -> Result<Vec<MarkerRow>> {
@@ -1684,5 +1711,67 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn copy_for_fork_filters_markers_by_max_seq_and_copies_previous_mode() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let log_path = dir.path().join("log.sqlite");
+
+        let sconn = create_test_sessions_db(&sessions_path);
+        let src = runtime::SessionId::new();
+        let dst = runtime::SessionId::new();
+        for (id, title) in [(src, "Src"), (dst, "Fork")] {
+            sconn
+                .execute(
+                    "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T08:00:00Z', ?2, 'chat')",
+                    params![id.to_string(), title],
+                )
+                .unwrap();
+        }
+
+        let idx = LogIndex::open(log_path, sessions_path, LogConfig::default())
+            .await
+            .expect("open log index");
+        idx.set_previous_mode(src, "endless").await.unwrap();
+        let m1 = markers::Marker {
+            from_seq: 0,
+            to_seq: 3,
+            from_at: None,
+            to_at: None,
+            turns: 2,
+            tools: vec![("read_file".into(), 1)],
+            files: vec!["src/lib.rs".into()],
+            errors: 0,
+            error_tools: Vec::new(),
+            users: vec!["first".into()],
+        };
+        let m2 = markers::Marker {
+            from_seq: 4,
+            to_seq: 7,
+            from_at: None,
+            to_at: None,
+            turns: 2,
+            tools: Vec::new(),
+            files: Vec::new(),
+            errors: 0,
+            error_tools: Vec::new(),
+            users: vec!["second".into()],
+        };
+        idx.append_markers(src, vec![m1.clone(), m2.clone()])
+            .await
+            .unwrap();
+
+        // Cut at max_seq = 5 keeps m1 (to_seq 3 <= 5) and drops m2 (to_seq 7 > 5).
+        idx.copy_for_fork(src, dst, 5).await.unwrap();
+        assert_eq!(idx.markers(dst).await.unwrap(), vec![m1]);
+        assert_eq!(idx.previous_mode(dst).await.as_deref(), Some("endless"));
+        // Source unchanged.
+        assert_eq!(idx.markers(src).await.unwrap().len(), 2);
+
+        // Disabled index is a silent no-op.
+        let off = LogIndex::disabled();
+        off.copy_for_fork(src, dst, 5).await.unwrap();
     }
 }
