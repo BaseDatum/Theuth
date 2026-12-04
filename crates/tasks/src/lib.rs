@@ -733,7 +733,7 @@ impl Tasks {
     /// included) and every paired peer as `(id, name, reachable)`; `None`
     /// when the mesh is not up (the sweep then triggers on staleness alone).
     async fn mesh_view() -> Option<(HashSet<String>, Vec<(String, String, bool)>)> {
-        let status = mesh::actor()?.ask(mesh::Status).await.ok()?;
+        let status = mesh::actor()?.ask(mesh::Peers).await.ok()?;
         let mut set: HashSet<String> = HashSet::from([status.self_id.0]);
         let mut peers = Vec::with_capacity(status.peers.len());
         for p in status.peers {
@@ -1871,9 +1871,9 @@ impl runtime::Plugin for TasksPlugin {
         let rt2 = rt.clone();
         tokio::spawn(async move {
             if let Some(mesh) = rt2.lookup_when::<mesh::Mesh>(mesh::MESH_ACTOR).await
-                && let Ok(s) = mesh.ask(mesh::Status).await
+                && let Ok(lease) = mesh.ask(mesh::Lease).await
             {
-                let _ = me.tell(SetEngine(s.self_id.0)).await;
+                let _ = me.tell(SetEngine(lease.self_id.0)).await;
             }
         });
         let rt2 = rt.clone();

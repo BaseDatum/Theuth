@@ -28,10 +28,33 @@ pub enum Applied {
 
 /// Apply one log row of `origin`. Idempotent under the fence: a duplicate or
 /// a stale epoch changes nothing.
+///
+/// Runs SQLite changeset application inline so callers in any executor context
+/// (including `current_thread` or `tokio::task::LocalSet`) cannot panic.
 pub async fn apply_log_row(
     store: &Store,
     origin: &PeerId,
     row: &LogRow,
+) -> anyhow::Result<Applied> {
+    apply_log_row_inner(store, origin, row, false).await
+}
+
+/// [`apply_log_row`] for `sessionsync::sync` reader tasks spawned on the
+/// multi-threaded tokio pool (never inside a `LocalSet` / `spawn_local`),
+/// offloading blocking SQLite changeset work via `tokio::task::block_in_place`.
+pub(crate) async fn apply_log_row_offloaded(
+    store: &Store,
+    origin: &PeerId,
+    row: &LogRow,
+) -> anyhow::Result<Applied> {
+    apply_log_row_inner(store, origin, row, true).await
+}
+
+async fn apply_log_row_inner(
+    store: &Store,
+    origin: &PeerId,
+    row: &LogRow,
+    offload: bool,
 ) -> anyhow::Result<Applied> {
     let session = row.session_id.parse()?;
     let before = store.fence(session).await?;
@@ -50,7 +73,7 @@ pub async fn apply_log_row(
         return Ok(Applied::Duplicate);
     }
     let mut tx = store.begin_apply().await?;
-    let skipped = apply_changeset(&mut tx, &row.changeset).await?;
+    let skipped = apply_changeset(&mut tx, &row.changeset, offload).await?;
     warn_skipped(origin, Some(row.session_id.as_str()), &skipped);
     // The fence follows the session row: a take (`owner`, `epoch` moved) in
     // this changeset raises it; anything else is a no-op upsert.
@@ -108,15 +131,50 @@ pub(crate) fn warn_skipped(origin: &PeerId, session: Option<&str>, skipped: &[Sk
     }
 }
 
+/// Changesets at or above this byte size offload their FFI scan via
+/// [`run_sqlite_blocking`] so multi-megabyte snapshot parts never starve async
+/// worker threads, without cloning the changeset buffer.
+pub(crate) const BLOCKING_SCAN_MIN: usize = 32 * 1024;
+
+/// Run a synchronous SQLite C call off the async worker scheduler on
+/// multi-threaded runtimes (`tokio::task::block_in_place`) when `offload` is
+/// `true` (the caller guarantees it is NOT inside a `LocalSet` / `spawn_local`
+/// context). Falls back to inline execution on `current_thread` runtimes,
+/// outside a tokio runtime, or when `offload` is `false`.
+pub(crate) fn run_sqlite_blocking<R>(offload: bool, f: impl FnOnce() -> R) -> R {
+    if offload
+        && tokio::runtime::Handle::try_current().is_ok_and(|h| {
+            matches!(
+                h.runtime_flavor(),
+                tokio::runtime::RuntimeFlavor::MultiThread
+            )
+        })
+    {
+        tokio::task::block_in_place(f)
+    } else {
+        f()
+    }
+}
+
 /// `sqlite3changeset_apply` of `changeset` inside `tx` with [`owner_wins`].
 /// Returns the tables SQLite skipped (more columns in the changeset than in
 /// the local table: the apply still reports success).
+///
+/// When `offload` is `true` (only on proven non-`LocalSet` `sync` worker tasks),
+/// uses `tokio::task::block_in_place` on multi-threaded runtimes so applying
+/// large snapshot chunks never starves tokio worker threads (which run QUIC
+/// keepalives and the desktop tunnel on 2-vCPU hosts), without cloning
+/// `changeset` or awaiting across a second pool acquisition.
 pub(crate) async fn apply_changeset(
     tx: &mut ApplyTx<'_>,
     changeset: &[u8],
+    offload: bool,
 ) -> anyhow::Result<Vec<Skipped>> {
+    let tables = run_sqlite_blocking(offload && changeset.len() >= BLOCKING_SCAN_MIN, || {
+        changeset_tables(changeset)
+    })?;
     let mut skipped = Vec::new();
-    for (table, cols) in changeset_tables(changeset)? {
+    for (table, cols) in tables {
         let local: i64 = sqlx::query_scalar("SELECT count(*) FROM pragma_table_info(?, 'main')")
             .bind(&table)
             .fetch_one(&mut **tx)
@@ -130,15 +188,17 @@ pub(crate) async fn apply_changeset(
         }
     }
     let rc = tx
-        .with_raw(|db| unsafe {
-            ffi::sqlite3changeset_apply(
-                db.as_ptr(),
-                c_int::try_from(changeset.len()).unwrap_or(c_int::MAX),
-                changeset.as_ptr().cast::<c_void>().cast_mut(),
-                None,
-                Some(owner_wins),
-                ptr::null_mut(),
-            )
+        .with_raw(|db| {
+            run_sqlite_blocking(offload, || unsafe {
+                ffi::sqlite3changeset_apply(
+                    db.as_ptr(),
+                    c_int::try_from(changeset.len()).unwrap_or(c_int::MAX),
+                    changeset.as_ptr().cast::<c_void>().cast_mut(),
+                    None,
+                    Some(owner_wins),
+                    ptr::null_mut(),
+                )
+            })
         })
         .await?;
     anyhow::ensure!(

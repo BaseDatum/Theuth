@@ -210,8 +210,8 @@ impl Msg {
         }
     }
 
-    /// One frame body: tag + postcard (+ the agent-schema trailer of a
-    /// [`Msg::Hello`] / [`Msg::Release`] that carries one).
+    /// One frame body: tag + postcard (+ the trailing schema version on
+    /// [`Msg::Hello`] and [`Msg::Release`] when present; see [`Msg::Hello`]).
     pub fn encode(&self) -> anyhow::Result<Bytes> {
         let mut body = postcard::to_allocvec(self)?;
         if let Self::Hello {

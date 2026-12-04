@@ -24,7 +24,7 @@ pub async fn name_paired_on(contacts: &mut [a2a::contacts::Contact]) {
         return;
     }
     let status = match mesh_actor() {
-        Ok(m) => m.ask(mesh::Status).await.ok(),
+        Ok(m) => m.ask(mesh::Peers).await.ok(),
         Err(_) => None,
     };
     for id in contacts.iter_mut().filter_map(|c| c.paired_on.as_mut()) {

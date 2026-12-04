@@ -13,7 +13,7 @@ pub async fn mint_as_holder(vault: &secrets::Vault) -> Result<String, String> {
     let holder = mesh::is_hub()
         && mesh::synced()
         && match mesh_actor() {
-            Ok(m) => send(&m, mesh::Status)
+            Ok(m) => send(&m, mesh::Lease)
                 .await
                 .is_ok_and(|s| s.lease.holder.as_ref() == Some(&s.self_id)),
             Err(_) => false,

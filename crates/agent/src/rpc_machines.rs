@@ -700,7 +700,7 @@ async fn roster() -> RpcResult<Roster> {
     let store = ask::<crate::Agents, _>(crate::AGENT_ACTOR, crate::DurableStore).await?;
     let mut me = vec![store.engine().to_owned()];
     let status = match mesh::rpc_support::mesh_actor() {
-        Ok(m) => send(&m, mesh::Status).await.ok(),
+        Ok(m) => send(&m, mesh::Peers).await.ok(),
         Err(_) => None,
     };
     let Some(st) = status else {

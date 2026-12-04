@@ -116,7 +116,7 @@ pub async fn resolve(requested: &Venue, configured: &str, share_data: bool) -> R
     let (peers, stats) = match mesh::actor() {
         Some(m) => {
             let peers = m
-                .ask(mesh::Status)
+                .ask(mesh::Peers)
                 .await
                 .map(|s| s.peers)
                 .unwrap_or_default();
