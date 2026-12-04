@@ -218,6 +218,8 @@ pub struct DocSyncCounters {
     pub manifest_cache_hits: AtomicU64,
     /// Closed-doc manifest lookups that required loading and Yjs-decoding from disk.
     pub manifest_cache_misses: AtomicU64,
+    /// Outbound document updates skipped because they exceeded `MAX_REASSEMBLED_BYTES`.
+    pub oversized_skipped: AtomicU64,
 }
 
 #[derive(Clone, Debug)]
@@ -246,6 +248,8 @@ struct Hub {
     counters: Arc<DocSyncCounters>,
     next_epoch: AtomicU64,
     peers: Mutex<HashMap<PeerId, PeerHandle>>,
+    /// Docs already logged at WARN level for exceeding `MAX_REASSEMBLED_BYTES`.
+    oversized_warned: Mutex<HashSet<DocId>>,
     #[cfg(test)]
     manifest_gate: Mutex<Option<ManifestGate>>,
 }
@@ -311,6 +315,18 @@ impl Hub {
             .iter()
             .filter_map(|(id, p)| p.ready.then(|| id.clone()))
             .collect()
+    }
+
+    fn warn_oversized_once(&self, peer: &PeerId, doc: &DocId, bytes: usize) {
+        if self.oversized_warned.lock().insert(doc.clone()) {
+            tracing::warn!(
+                peer = %peer,
+                doc = %doc,
+                bytes,
+                max = MAX_REASSEMBLED_BYTES,
+                "docsync: skipping update exceeding MAX_REASSEMBLED_BYTES"
+            );
+        }
     }
 }
 
@@ -680,6 +696,11 @@ pub(crate) fn build_update_frames(
     ds_hash: u64,
     next_transfer_id: &mut u64,
 ) -> anyhow::Result<Vec<Bytes>> {
+    anyhow::ensure!(
+        update.len() <= MAX_REASSEMBLED_BYTES,
+        "docsync update {} bytes exceeds MAX_REASSEMBLED_BYTES ({MAX_REASSEMBLED_BYTES})",
+        update.len()
+    );
     let meta_len = meta.as_ref().map_or(0, Vec::len);
     if update.len() + meta_len + sv.len() + doc.len() + 64 <= CHUNK_PAYLOAD_MAX {
         let msg = Msg::Update {
@@ -749,6 +770,40 @@ async fn write_frame(sink: &mut WireSink, frame: Bytes) -> anyhow::Result<()> {
         .await
         .context("docsync write timed out")?
         .context("docsync write failed")
+}
+
+/// Send one encoded document update, or warn once and skip it if it exceeds
+/// `MAX_REASSEMBLED_BYTES` so the receiver never tears down the stream in a reconnect loop.
+async fn send_encoded_update(
+    hub: &Hub,
+    peer: &PeerId,
+    doc_id: &DocId,
+    enc: EncodedUpdate,
+    sink: &mut WireSink,
+    transfer_id: &mut u64,
+) -> anyhow::Result<bool> {
+    if enc.update.len() > MAX_REASSEMBLED_BYTES {
+        hub.warn_oversized_once(peer, doc_id, enc.update.len());
+        hub.counters.oversized_skipped.fetch_add(1, Relaxed);
+        return Ok(false);
+    }
+    let payload_len = enc.update.len() as u64;
+    let frames = build_update_frames(
+        doc_id.as_str(),
+        enc.update,
+        enc.meta,
+        enc.sv,
+        enc.ds_hash,
+        transfer_id,
+    )?;
+    for f in frames {
+        write_frame(sink, f).await?;
+    }
+    hub.counters
+        .update_bytes_sent
+        .fetch_add(payload_len, Relaxed);
+    hub.counters.updates_sent.fetch_add(1, Relaxed);
+    Ok(true)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -933,24 +988,17 @@ async fn run_stream(
             {
                 let sent_sv = StateVector::decode_v1(&enc.sv).ok();
                 let sent_ds = enc.ds_hash;
-                let payload_len = enc.update.len() as u64;
-                let frames = build_update_frames(
-                    doc_id.as_str(),
-                    enc.update,
-                    enc.meta,
-                    enc.sv,
-                    enc.ds_hash,
+                if send_encoded_update(
+                    &writer_hub,
+                    &writer_peer,
+                    &doc_id,
+                    enc,
+                    &mut sink,
                     &mut transfer_id,
-                )?;
-                for f in frames {
-                    write_frame(&mut sink, f).await?;
-                }
-                writer_hub
-                    .counters
-                    .update_bytes_sent
-                    .fetch_add(payload_len, Relaxed);
-                writer_hub.counters.updates_sent.fetch_add(1, Relaxed);
-                if let Some(sv) = sent_sv {
+                )
+                .await?
+                    && let Some(sv) = sent_sv
+                {
                     let mut effective = ps.unwrap_or_else(|| PeerDocState {
                         sv: StateVector::default(),
                         ds_hash: 0,
@@ -999,23 +1047,15 @@ async fn run_stream(
             .await
             {
                 Ok(Some(enc)) => {
-                    let payload_len = enc.update.len() as u64;
-                    let frames = build_update_frames(
-                        id.as_str(),
-                        enc.update,
-                        enc.meta,
-                        enc.sv,
-                        enc.ds_hash,
+                    let _ = send_encoded_update(
+                        &writer_hub,
+                        &writer_peer,
+                        &id,
+                        enc,
+                        &mut sink,
                         &mut transfer_id,
-                    )?;
-                    for f in frames {
-                        write_frame(&mut sink, f).await?;
-                    }
-                    writer_hub
-                        .counters
-                        .update_bytes_sent
-                        .fetch_add(payload_len, Relaxed);
-                    writer_hub.counters.updates_sent.fetch_add(1, Relaxed);
+                    )
+                    .await?;
                 }
                 Ok(None) => {}
                 Err(e) => {
@@ -1064,23 +1104,15 @@ async fn run_stream(
                         .await
                         {
                             Ok(Some(enc)) => {
-                                let payload_len = enc.update.len() as u64;
-                                let frames = build_update_frames(
-                                    id.as_str(),
-                                    enc.update,
-                                    enc.meta,
-                                    enc.sv,
-                                    enc.ds_hash,
+                                let _ = send_encoded_update(
+                                    &writer_hub,
+                                    &writer_peer,
+                                    &id,
+                                    enc,
+                                    &mut sink,
                                     &mut transfer_id,
-                                )?;
-                                for f in frames {
-                                    write_frame(&mut sink, f).await?;
-                                }
-                                writer_hub
-                                    .counters
-                                    .update_bytes_sent
-                                    .fetch_add(payload_len, Relaxed);
-                                writer_hub.counters.updates_sent.fetch_add(1, Relaxed);
+                                )
+                                .await?;
                             }
                             Ok(None) => {}
                             Err(e) => {
@@ -1414,6 +1446,7 @@ pub fn serve_on(
         counters: Arc::new(DocSyncCounters::default()),
         next_epoch: AtomicU64::new(0),
         peers: Mutex::new(HashMap::new()),
+        oversized_warned: Mutex::new(HashSet::new()),
         #[cfg(test)]
         manifest_gate: Mutex::new(None),
     });
@@ -2437,6 +2470,7 @@ mod tests {
             counters: Arc::new(DocSyncCounters::default()),
             next_epoch: AtomicU64::new(0),
             peers: Mutex::new(HashMap::new()),
+            oversized_warned: Mutex::new(HashSet::new()),
             manifest_gate: Mutex::new(Some(ManifestGate {
                 registered_tx: Some(reg_tx),
                 proceed_rx: Some(go_rx),
@@ -2785,5 +2819,126 @@ mod tests {
         assert!(!reopened.is_peer_docsync(&b.id.0));
 
         a.shutdown.cancel();
+    }
+
+    /// 11. An outbound document update exceeding `MAX_REASSEMBLED_BYTES` is skipped on the sender
+    ///     (logging WARN once) instead of being sent and causing the receiver to bail in an
+    ///     infinite reconnect loop; other documents continue syncing on the same stream.
+    #[tokio::test]
+    async fn oversized_update_is_skipped_without_poisoning_stream() {
+        let mut tid = 0;
+        assert!(
+            build_update_frames(
+                "doc-too-big",
+                vec![0u8; MAX_REASSEMBLED_BYTES + 1],
+                None,
+                Vec::new(),
+                0,
+                &mut tid,
+            )
+            .is_err(),
+            "build_update_frames must reject payloads above MAX_REASSEMBLED_BYTES"
+        );
+
+        let switch = Arc::new(Switch::default());
+        let a = test_node("eng-a", &switch, 20).await;
+        let b = test_node("eng-b", &switch, 20).await;
+
+        // One oversized document (> 32 MiB) and one normal document on A.
+        let m_big = test_meta(Binding::Knowledge("facts/oversized".into()), "Oversized");
+        let m_ok = test_meta(Binding::Knowledge("facts/ok".into()), "Ok");
+        a.store.create(&m_big).await.unwrap();
+        a.store.create(&m_ok).await.unwrap();
+
+        let big_payload = "a".repeat(MAX_REASSEMBLED_BYTES + 64 * 1024);
+        let d_big = Doc::with_client_id(50);
+        let u_big = make_text_update(50, None, &big_payload);
+        assert!(u_big.len() > MAX_REASSEMBLED_BYTES);
+        d_big
+            .transact_mut()
+            .apply_update(yrs::Update::decode_v1(&u_big).unwrap())
+            .unwrap();
+        a.store.snapshot(&m_big.id, &d_big, None).unwrap();
+
+        let d_ok = Doc::with_client_id(51);
+        let u_ok = make_text_update(51, None, "healthy-doc");
+        d_ok.transact_mut()
+            .apply_update(yrs::Update::decode_v1(&u_ok).unwrap())
+            .unwrap();
+        a.store.snapshot(&m_ok.id, &d_ok, None).unwrap();
+
+        let ha = serve_on(
+            a.id.clone(),
+            a.transport.clone(),
+            a.actor.clone(),
+            a.store.clone(),
+            a.shutdown.clone(),
+        );
+        let hb = serve_on(
+            b.id.clone(),
+            b.transport.clone(),
+            b.actor.clone(),
+            b.store.clone(),
+            b.shutdown.clone(),
+        );
+
+        // Normal doc must sync and the oversized doc must be skipped without tearing down the stream.
+        wait_until("normal doc syncs and oversized doc is skipped", || async {
+            b.store.read_meta(&m_ok.id).is_ok()
+                && doc_text(&b.store, &m_ok.id) == "healthy-doc"
+                && ha.counters().oversized_skipped.load(Relaxed) >= 1
+        })
+        .await;
+
+        // Trigger a second live notification on the oversized doc to verify warn-once + still healthy.
+        ha.notify_updated(m_big.id.clone());
+        wait_until("second oversized skip recorded", || async {
+            ha.counters().oversized_skipped.load(Relaxed) >= 2
+        })
+        .await;
+
+        assert!(
+            b.store.read_meta(&m_big.id).is_err(),
+            "oversized doc must not be delivered"
+        );
+        assert_eq!(
+            ha.counters().handshakes.load(Relaxed),
+            1,
+            "stream must not reconnect-loop on oversized doc"
+        );
+        assert_eq!(hb.counters().handshakes.load(Relaxed), 1);
+        assert!(ha.is_peer_connected(&b.id));
+
+        // Verify the same stream still carries subsequent live edits cleanly.
+        a.actor
+            .ask(OpenDoc {
+                doc: m_ok.id.clone(),
+                sv: None,
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap();
+        let u_ok2 = make_text_update(51, Some(&d_ok), " +live");
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&u_ok2);
+        a.actor
+            .ask(ApplyUpdate {
+                doc: m_ok.id.clone(),
+                update: b64,
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        a.actor.ask(Tick).await.unwrap();
+
+        wait_until("subsequent live edit arrives on same stream", || async {
+            let _ = b.actor.ask(Tick).await;
+            doc_text(&b.store, &m_ok.id) == "healthy-doc +live"
+        })
+        .await;
+        assert_eq!(ha.counters().handshakes.load(Relaxed), 1);
+
+        a.shutdown.cancel();
+        b.shutdown.cancel();
     }
 }
