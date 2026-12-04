@@ -256,6 +256,7 @@ async fn read_page(
     actor: ActorRef<WebActor>,
     activity: Option<Activity>,
     fetcher: Arc<Fetcher>,
+    session: runtime::SessionId,
     url: String,
     query: String,
     chars: usize,
@@ -271,6 +272,7 @@ async fn read_page(
                 message: Read {
                     url: parsed,
                     lan: tools::egress::lan(),
+                    session: Some(session),
                 },
                 activity,
             }),
@@ -287,7 +289,10 @@ async fn read_page(
                 let remaining = budget.saturating_sub(start.elapsed());
                 match tokio::time::timeout(
                     remaining,
-                    fetcher.fetch(&url, FetchFormat::Markdown, render::SEARCH_MAX_CHARS),
+                    crate::fetch::scope_session(
+                        session,
+                        fetcher.fetch(&url, FetchFormat::Markdown, render::SEARCH_MAX_CHARS),
+                    ),
                 )
                 .await
                 {
@@ -458,6 +463,7 @@ impl Tool for SearchTool {
             .ask(Tracked::new(Search {
                 query: q,
                 providers: a.providers,
+                session: Some(cx.session),
             }))
             .await
         {
@@ -483,13 +489,17 @@ impl Tool for SearchTool {
                     self.actor.clone(),
                     activity.clone(),
                     Arc::clone(&self.fetcher),
+                    cx.session,
                     url.clone(),
                     text.to_owned(),
                     cfg.read_chars,
                     render_cap,
                     budget,
                 );
-                set.spawn(tools::egress::scope(lan, async move { (i, fut.await) }));
+                set.spawn(crate::fetch::scope_session(
+                    cx.session,
+                    tools::egress::scope(lan, async move { (i, fut.await) }),
+                ));
             }
             let phase = Instant::now();
             let mut finished: Vec<Option<ReadPage>> = vec![None; inflight.len()];
@@ -574,7 +584,12 @@ impl Tool for FetchTool {
         };
         let format = a.format.unwrap_or_default();
         let resp = if a.rendered.unwrap_or(false) {
-            let url = match check_url(&a.url, self.fetcher.reaches_private()).await {
+            let url = match crate::fetch::scope_session(
+                cx.session,
+                check_url(&a.url, self.fetcher.reaches_private()),
+            )
+            .await
+            {
                 Ok(u) => u,
                 Err(e) => return Ok(ToolOutput::err(e.to_string())),
             };
@@ -582,6 +597,7 @@ impl Tool for FetchTool {
             let render = Render {
                 url,
                 lan: tools::egress::lan(),
+                session: Some(cx.session),
             };
             let r = match self.actor.ask(Tracked::new(render)).await {
                 Ok(r) => r,
@@ -602,10 +618,16 @@ impl Tool for FetchTool {
                 ..FetchResponse::default()
             }
         } else {
-            match self.read_page_or_api(&a, format, opts).await {
+            match crate::fetch::scope_session(
+                cx.session,
+                self.read_page_or_api(&a, format, opts),
+            )
+            .await
+            {
                 Ok(r) => r,
                 Err(e) if e.starts_with(IMAGE_REFUSED) => {
-                    return self.read_image(&a.url, &cx).await;
+                    return crate::fetch::scope_session(cx.session, self.read_image(&a.url, &cx))
+                        .await;
                 }
                 Err(e) => return Ok(ToolOutput::err(e)),
             }
@@ -991,6 +1013,7 @@ mod tests {
                 actor,
                 None,
                 fetcher,
+                runtime::SessionId::new(),
                 "https://example.com/app".into(),
                 "query".into(),
                 2500,
@@ -1201,5 +1224,283 @@ mod tests {
             "{}",
             out.content
         );
+    }
+
+    #[tokio::test]
+    async fn b4_guarded_http_request_and_read_url_refuse_redirects_to_metadata_or_denied_host() {
+        use kameo::actor::Spawn as _;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/ok"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/html")
+                    .set_body_string("<html><body><h1>Allowed</h1><p>Content here.</p></body></html>"),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/to-meta"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", "http://169.254.169.254/latest/meta-data/"),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/to-evil"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", "https://evil.example/secret"),
+            )
+            .mount(&server)
+            .await;
+
+        let addr = *server.address();
+        let fetcher = Arc::new(Fetcher::new("test", 1 << 20, 5).unwrap().allowing(vec![addr]));
+
+        let guarded_session = runtime::SessionId::new();
+        tools::spawn_wrap::sync_overlay_cache(
+            guarded_session,
+            Some(&tools::spawn_wrap::SessionOverlay {
+                env_names: vec!["acme-prod".to_owned()],
+                guarded: true,
+                fence: "strict".to_owned(),
+                host_rules: vec![format!("127.0.0.1:{}", addr.port())],
+                ..Default::default()
+            }),
+        );
+
+        let guarded_cx = || ToolCx {
+            session: guarded_session,
+            ..cx()
+        };
+
+        // 1. http_request: allowed host succeeds; redirects to metadata or denied host are refused.
+        let http_tool = crate::http::HttpRequestTool {
+            fetcher: Arc::clone(&fetcher),
+            deadline: Duration::from_secs(5),
+        };
+        let ok_req = http_tool
+            .call(
+                crate::http::HttpRequestArgs {
+                    url: format!("{}/ok", server.uri()),
+                    method: "GET".into(),
+                    headers: None,
+                    body: None,
+                },
+                guarded_cx(),
+            )
+            .await
+            .unwrap();
+        assert!(!ok_req.is_error, "{}", ok_req.content);
+
+        for target in ["/to-meta", "/to-evil"] {
+            let out = http_tool
+                .call(
+                    crate::http::HttpRequestArgs {
+                        url: format!("{}{target}", server.uri()),
+                        method: "GET".into(),
+                        headers: None,
+                        body: None,
+                    },
+                    guarded_cx(),
+                )
+                .await
+                .unwrap();
+            assert!(out.is_error, "http_request {target} must be refused");
+            assert!(
+                out.content.contains("denied by environment acme-prod"),
+                "http_request {target} expected explain denial, got: {}",
+                out.content
+            );
+        }
+
+        // 2. read_url: allowed host succeeds; redirects to metadata or denied host are refused.
+        let fetch_tool = FetchTool {
+            actor: WebActor::spawn(WebActor::with_config(
+                crate::WebConfig::default(),
+                reqwest::Client::new(),
+                vec![],
+                ProviderMetas::default(),
+            )),
+            fetcher: Arc::clone(&fetcher),
+            providers: ProviderMetas::default(),
+            cfg: Arc::new(std::sync::RwLock::new(crate::WebConfig::default())),
+        };
+        let mk_read = |p: &str| FetchArgs {
+            url: format!("{}{p}", server.uri()),
+            max_chars: None,
+            format: None,
+            rendered: None,
+            offset: None,
+            compact: None,
+            source: Some(Source::Page),
+        };
+        let ok_read = fetch_tool.call(mk_read("/ok"), guarded_cx()).await.unwrap();
+        assert!(!ok_read.is_error, "{}", ok_read.content);
+
+        for target in ["/to-meta", "/to-evil"] {
+            let out = fetch_tool.call(mk_read(target), guarded_cx()).await.unwrap();
+            assert!(out.is_error, "read_url {target} must be refused");
+            assert!(
+                out.content.contains("denied by environment acme-prod"),
+                "read_url {target} expected explain denial, got: {}",
+                out.content
+            );
+        }
+
+        // 3. Bare session remains unchanged: allowed loopback endpoint still succeeds.
+        let bare_out = http_tool
+            .call(
+                crate::http::HttpRequestArgs {
+                    url: format!("{}/ok", server.uri()),
+                    method: "GET".into(),
+                    headers: None,
+                    body: None,
+                },
+                cx(),
+            )
+            .await
+            .unwrap();
+        assert!(!bare_out.is_error, "{}", bare_out.content);
+
+        tools::spawn_wrap::sync_overlay_cache(guarded_session, None);
+    }
+
+    #[tokio::test]
+    async fn b4_search_web_denies_ungranted_providers_and_blocks_provider_redirects() {
+        use kameo::actor::Spawn as _;
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        struct RedirectProvider {
+            name: &'static str,
+            url: String,
+        }
+        #[async_trait::async_trait]
+        impl crate::provider::Provider for RedirectProvider {
+            fn meta(&self) -> ProviderMeta {
+                ProviderMeta {
+                    name: self.name,
+                    categories: &[Category::General],
+                    features: &[],
+                    renders: false,
+                    billable: false,
+                }
+            }
+            fn api_urls(&self) -> Vec<String> {
+                vec![self.url.clone()]
+            }
+            async fn search(
+                &self,
+                client: &reqwest::Client,
+                _q: &Query,
+            ) -> Result<(Vec<crate::provider::RawResult>, Vec<crate::provider::Feature>), crate::provider::ProviderError>
+            {
+                let resp = client.get(&self.url).send().await?;
+                let _ = resp.text().await?;
+                Ok((Vec::new(), Vec::new()))
+            }
+        }
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", "http://169.254.169.254/latest/meta-data/"),
+            )
+            .mount(&server)
+            .await;
+
+        let addr = *server.address();
+        let allowed_prov: Arc<dyn crate::provider::Provider> = Arc::new(RedirectProvider {
+            name: "redir_ok",
+            url: format!("{}/search", server.uri()),
+        });
+        let denied_prov: Arc<dyn crate::provider::Provider> = Arc::new(RedirectProvider {
+            name: "ungranted_api",
+            url: "https://ungranted.search.example/api".to_owned(),
+        });
+
+        let metas = ProviderMetas::default();
+        let actor = WebActor::spawn(WebActor::with_config(
+            crate::WebConfig::default(),
+            reqwest::Client::new(),
+            vec![allowed_prov, denied_prov],
+            Arc::clone(&metas),
+        ));
+        let tool = SearchTool {
+            actor,
+            fetcher: Arc::new(Fetcher::new("test", 1 << 20, 5).unwrap()),
+            providers: metas,
+            cfg: Arc::new(std::sync::RwLock::new(crate::WebConfig::default())),
+            rt: None,
+        };
+
+        let guarded_session = runtime::SessionId::new();
+        tools::spawn_wrap::sync_overlay_cache(
+            guarded_session,
+            Some(&tools::spawn_wrap::SessionOverlay {
+                env_names: vec!["acme-prod".to_owned()],
+                guarded: true,
+                fence: "strict".to_owned(),
+                host_rules: vec![format!("127.0.0.1:{}", addr.port())],
+                ..Default::default()
+            }),
+        );
+
+        let out = tool
+            .call(
+                SearchArgs {
+                    query: "rust".into(),
+                    limit: Some(3),
+                    category: None,
+                    site: None,
+                    recent: None,
+                    providers: None,
+                    read: Some(0),
+                },
+                ToolCx {
+                    session: guarded_session,
+                    ..cx()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert!(out.is_error, "all providers should fail/be denied: {}", out.content);
+        let s = out.structured.expect("structured response");
+        let failed = s["failed"].as_array().expect("failed array");
+        let reasons = s["reasons"].as_array().expect("reasons array");
+        let find_failed = |name: &str| {
+            failed
+                .iter()
+                .find(|row| row[0].as_str() == Some(name))
+                .and_then(|row| row[1].as_str())
+                .unwrap_or("")
+                .to_owned()
+        };
+        let ungranted_err = find_failed("ungranted_api");
+        let redir_err = find_failed("redir_ok");
+        assert!(
+            ungranted_err.contains("denied by environment acme-prod"),
+            "ungranted provider must carry explain-style denial, got: {ungranted_err}"
+        );
+        assert!(
+            redir_err.contains("denied by environment acme-prod"),
+            "provider redirect to 169.254.169.254 must be denied by guard, got: {redir_err}"
+        );
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r.as_str().unwrap_or("").contains("denied by environment acme-prod")),
+            "reasons must preserve explain-style denial: {reasons:?}"
+        );
+
+        tools::spawn_wrap::sync_overlay_cache(guarded_session, None);
     }
 }

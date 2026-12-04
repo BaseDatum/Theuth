@@ -3,6 +3,7 @@
 
 import { isMobileLayout } from '@/hooks/use-mobile'
 import { useEngines } from '@/link/engines'
+import { queuePendingTileArrival } from '@/lib/cross-space'
 import { useDrafts } from '@/lib/drafts'
 import { isLocal } from '@/lib/files'
 import { placeWeb, usePanes } from '@/lib/panes'
@@ -46,6 +47,9 @@ export function webViewOpened(e: { id: string; session: string; url: string; tit
   }
   const place = () => {
     if (how === 'tile') placeWeb(e.session, e.id)
+    else if (!visible && !remote && native.nativeWebViews()) {
+      queuePendingTileArrival(e.session, `web:${e.id}`, () => placeWeb(e.session, e.id), { title: e.title })
+    }
   }
   if (!old?.popped && !usePanes.getState().leaves.includes(webLeaf(e.id))) return place()
   // Laid out here: its tab comes to the front of its panel (`placeWeb`) as the page navigates in place.

@@ -26,6 +26,7 @@ const art = (call_id: string, session: string, name: string, version: number, cr
   preview: null,
   pages: null,
   origin: null,
+  project: null,
   created_at: created,
 })
 

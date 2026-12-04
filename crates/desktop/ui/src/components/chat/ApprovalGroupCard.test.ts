@@ -4,6 +4,7 @@ import { act, createElement as h, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
 import { APPROVAL_UX_DEFAULTS, type ApprovalUxApi } from '@/lib/approval-ux-wire'
+import { useToolRuns } from '@/lib/tool-runs'
 import type { ApprovalBatchDecision, ApprovalWithSecrets, SecretShowApi } from '@/lib/secret-show-wire'
 import type { DoublePredicted } from '@/rpc/bindings/event.double_2epredicted.output'
 import { useApprovalExplain } from '@/store/approval-explain'
@@ -113,6 +114,7 @@ afterEach(async () => {
   document.body.innerHTML = ''
   useApprovalExplain.getState().clear()
   doubleStore.setState({ predicted: {}, answered: {}, takenOver: {} })
+  useToolRuns.setState({ disclosed: {} })
 })
 
 test('State A (collecting): shows countdown banner, shimmer explanation, double · none, and keeps ALL action buttons disabled', async () => {

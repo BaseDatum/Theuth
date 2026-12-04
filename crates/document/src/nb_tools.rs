@@ -109,7 +109,7 @@ pub struct NotebookCreateArgs {
     /// The description the model reads as a prompt block in every chat of the notebook, markdown.
     #[serde(default)]
     pub description: Option<String>,
-    /// Optional project (a name from `project_list`).
+    /// Optional project (a name from `project_list`); omitted defaults to the calling session's project, `""` opts out (Unfiled).
     #[serde(default)]
     pub project: Option<String>,
 }
@@ -133,13 +133,25 @@ impl Tool for NotebookCreateTool {
 
     async fn call(&self, a: NotebookCreateArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
         anyhow::ensure!(!a.title.trim().is_empty(), "title must not be empty");
+        let project = match tools::project_gate::resolve_tool_project(
+            a.project.as_deref(),
+            cx.session,
+        )
+        .await
+        {
+            Ok(p) => p,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        if let Err(e) = tools::project_gate::check_not_archived(project.as_deref()) {
+            return Ok(ToolOutput::err(e));
+        }
         let nb = handler(
             self.0
                 .actor
                 .ask(NotebookCreate {
                     title: a.title.trim().to_owned(),
                     description: a.description.unwrap_or_default(),
-                    project: a.project.filter(|p| !p.trim().is_empty()),
+                    project,
                     by: agent(&cx),
                 })
                 .await,
@@ -478,7 +490,19 @@ impl Tool for SourceRefreshTool {
     }
 
     async fn call(&self, a: SourceIdArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
-        let s = ingest::source_refresh(&self.0.actor, doc_id(&a.id)?, agent(&cx)).await?;
+        let id = doc_id(&a.id)?;
+        if tools::spawn_wrap::cached_session_overlay(cx.session).is_some_and(|ov| ov.guarded) {
+            let existing = ingest::source_get(&self.0.actor, id.clone()).await?;
+            if let Err(msg) = ingest::check_source_origin_for_session(
+                cx.session,
+                &existing.origin,
+                None,
+                None,
+            ) {
+                return Ok(ToolOutput::err(msg));
+            }
+        }
+        let s = ingest::source_refresh(&self.0.actor, id, agent(&cx)).await?;
         Ok(structured(
             format!("source {} {:?} · {}\n", s.doc.id, s.doc.title, s.status),
             &s,

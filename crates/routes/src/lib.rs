@@ -257,6 +257,8 @@ impl Routes {
                 .insert(session, root.to_path_buf());
         }
         if let Some(u) = url {
+            ::tools::guard_gate::check_http_redirect_hop(session, u.as_str())
+                .map_err(|msg| anyhow::anyhow!("{msg}"))?;
             capture::navigate(session, u).await?;
             tokio::time::sleep(Duration::from_millis(self.cfg.settle_ms)).await;
         }
@@ -748,6 +750,139 @@ mod tests {
         let creds = routes.creds.lock().await;
         assert!(!creds.contains_key(&(session, "old.io".to_owned())));
         assert!(creds.contains_key(&(session, "fresh.io".to_owned())));
+    }
+
+    #[tokio::test]
+    async fn b4_site_call_refuses_redirects_to_metadata_or_denied_host_and_site_learn_checks_host() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/meta"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", "http://169.254.169.254/latest/meta-data/"),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/evil"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", "https://evil.example/leak"),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/ok"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "application/json")
+                    .set_body_string(r#"{"items":[{"id":1},{"id":2}]}"#),
+            )
+            .mount(&server)
+            .await;
+
+        let addr = *server.address();
+        let dir = std::env::temp_dir().join(format!(
+            "theuth-routes-b4-{}",
+            SessionId::new()
+        ));
+        let fetcher = Fetcher::new("test", 1 << 20, 5)
+            .expect("fetcher")
+            .allowing(vec![addr]);
+        let routes = Routes::new(RoutesConfig::default(), &dir, fetcher);
+
+        let make_route = |id: &str, p: &str| -> Route {
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "name": "test",
+                "method": "GET",
+                "template": format!("{}{p}", server.uri()),
+                "holes": [],
+                "collection": "/items",
+                "keys": { "id": "number" },
+                "records_seen": 2,
+                "auth_headers": [],
+                "cookies": false,
+                "replay": true,
+                "seen": 1,
+                "last_ok": null,
+                "stale": false,
+                "example_url": format!("{}{p}", server.uri())
+            }))
+            .unwrap()
+        };
+        routes
+            .merge(
+                None,
+                "127.0.0.1",
+                vec![
+                    make_route("127.0.0.1:GET:/api/meta", "/api/meta"),
+                    make_route("127.0.0.1:GET:/api/evil", "/api/evil"),
+                    make_route("127.0.0.1:GET:/api/ok", "/api/ok"),
+                ],
+            )
+            .await
+            .unwrap();
+
+        let guarded_session = SessionId::new();
+        ::tools::spawn_wrap::sync_overlay_cache(
+            guarded_session,
+            Some(&::tools::spawn_wrap::SessionOverlay {
+                env_names: vec!["acme-prod".to_owned()],
+                guarded: true,
+                fence: "strict".to_owned(),
+                host_rules: vec![format!("127.0.0.1:{}", addr.port())],
+                ..Default::default()
+            }),
+        );
+
+        let empty = serde_json::Map::new();
+        // Allowed route works.
+        let ok = routes
+            .call(guarded_session, None, "127.0.0.1:GET:/api/ok", &empty)
+            .await
+            .unwrap();
+        assert_eq!(ok.count, 2);
+
+        // Redirects to 169.254.169.254 and denied host are refused.
+        for route_id in ["127.0.0.1:GET:/api/meta", "127.0.0.1:GET:/api/evil"] {
+            let err = routes
+                .call(guarded_session, None, route_id, &empty)
+                .await
+                .expect_err("site_call must refuse guarded redirect");
+            assert!(
+                err.to_string().contains("denied by environment acme-prod"),
+                "site_call {route_id} expected guard denial, got: {err:#}"
+            );
+        }
+
+        // site_learn denies ungranted URL host before touching the browser actor.
+        #[cfg(not(target_os = "ios"))]
+        {
+            let evil_url = Url::parse("https://evil.example/app").unwrap();
+            let err = routes
+                .learn(guarded_session, None, Some(&evil_url))
+                .await
+                .expect_err("site_learn must refuse denied host");
+            assert!(
+                err.to_string().contains("denied by environment acme-prod"),
+                "site_learn expected guard denial, got: {err:#}"
+            );
+        }
+
+        // Bare session remains unchanged.
+        let bare = SessionId::new();
+        let ok_bare = routes
+            .call(bare, None, "127.0.0.1:GET:/api/ok", &empty)
+            .await
+            .unwrap();
+        assert_eq!(ok_bare.count, 2);
+
+        ::tools::spawn_wrap::sync_overlay_cache(guarded_session, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

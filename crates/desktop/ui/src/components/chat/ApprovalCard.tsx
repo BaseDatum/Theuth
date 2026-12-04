@@ -2,7 +2,7 @@ import { useQuerySupport } from '@/rpc/capabilities'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { AlertCircle, AlertTriangle, Sparkles } from 'lucide-react'
-import { memo, useState } from 'react'
+import { Fragment, memo, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -13,13 +13,33 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
-import { alwaysAskWhyText, setAlwaysAsk, useInvalidateAlwaysAsk } from '@/lib/always-ask'
+import {
+  alwaysAskWhyText,
+  environmentAlwaysAskName,
+  environmentAlwaysAskNames,
+  setAlwaysAsk,
+  useInvalidateAlwaysAsk,
+  type AnyAlwaysAskWhy,
+} from '@/lib/always-ask'
 import {
   type ApprovalUxApi,
   useApprovalUxApi,
   useApprovalUxMethod,
   useApprovalUxSettings,
 } from '@/lib/approval-ux-wire'
+import { ASK_ALL_BAND_CLASS } from '@/components/environments/Badges'
+import {
+  formatEnvError,
+  remotePressTooltip,
+  useAllowPatternsSupport,
+  useInvalidateEnvironments,
+  useOptionalEnvironmentsApi,
+  useSessionEnvironments,
+  useSessionOwnerEngine,
+} from '@/components/environments/api'
+import { POLICY_RULES_LABEL, extractAllowPatternPrefix } from '@/components/environments/helpers'
+import { usePickedMachine } from '@/components/settings/machine-target'
+import { cn } from '@/lib/utils'
 import { chatName } from '@/lib/attach'
 import { describe } from '@/lib/describe'
 import { useEngineLabel } from '@/lib/owner'
@@ -36,6 +56,7 @@ import { ApprovalGroupCard } from './ApprovalGroupCard'
 import { BatchApprovalCard } from './BatchApprovalCard'
 import { DoubleCard, DoubleChip, preselect, useDoubleCard } from './DoubleChip'
 import { SharePublishApproval } from '@/components/public-share/SharePublishApproval'
+import { EnvRequestApproval } from '@/components/environments/EnvRequestCard'
 
 const RISK: Record<Risk, string> = {
   read_only: 'read-only',
@@ -63,6 +84,19 @@ const NIL_SESSION = '00000000-0000-0000-0000-000000000000'
 export function offersAlwaysAsk(approval: ApprovalRequested): boolean {
   return !approval.always_ask && !approval.human_only && approval.session !== NIL_SESSION
     && approval.tool !== 'always_ask.remove' && !/\s/.test(approval.tool)
+}
+
+/** 232 M10: Turning an active environment off from its approval card must also deny the pending approval. */
+export async function turnOffEnvAndDeny(opts: {
+  turnOff: () => Promise<unknown>
+  invalidate: () => void
+  deny: () => Promise<unknown>
+  onTurnedOff?: () => void
+}): Promise<void> {
+  await opts.turnOff()
+  opts.invalidate()
+  opts.onTurnedOff?.()
+  await opts.deny()
 }
 
 /** `approval: tool (risk)`, the described arguments, Allow / Deny. Rendered at the tool row or at the transcript's end.
@@ -96,11 +130,33 @@ export const ApprovalCard = memo(function ApprovalCard({
   const arrived = useApprovals.getState().arrived.get(approval.id)
   const deadline = arrived === undefined ? null : arrived + OWNER_TIMEOUT_MS
   const [busy, setBusy] = useState(false)
+  const [turningEnvOff, setTurningEnvOff] = useState(false)
+  const [allowingPattern, setAllowingPattern] = useState(false)
   const [marked, setMarked] = useState(false)
   const canMark = useQuerySupport(['set_always_ask'])
+  const canAllowPattern = useAllowPatternsSupport()
   const refetchAlwaysAsk = useInvalidateAlwaysAsk()
   const double = useDoubleCard([approval.id])
   const always = approval.always_ask === true
+  const why = approval.always_ask_why as AnyAlwaysAskWhy | null | undefined
+  const envNames = environmentAlwaysAskNames(why)
+  const envName = environmentAlwaysAskName(why) || envNames[0] || null
+  const allowPrefix =
+    envName && approval.risk !== 'destructive' && approval.session !== NIL_SESSION
+      ? extractAllowPatternPrefix(approval.tool, approval.args)
+      : null
+  const ownerEngine = useSessionOwnerEngine(approval.session)
+  const isRemoteOwner = ownerEngine !== null
+  const envApi = useOptionalEnvironmentsApi(ownerEngine)
+  const sessionEnvApi = useOptionalEnvironmentsApi()
+  const invalidateEnvs = useInvalidateEnvironments()
+  const sessionEnvs = useSessionEnvironments(approval.session, !!envName && approval.session !== NIL_SESSION)
+  const activeByName = new Map((sessionEnvs.data?.active ?? []).map((e) => [e.name, e]))
+  const envActive = envName ? activeByName.get(envName) : undefined
+  const envRuleLabel = envActive ? POLICY_RULES_LABEL[envActive.rules] : 'ask all'
+  const selectOwnerMachine = () => {
+    usePickedMachine.getState().pick(ownerEngine ?? null)
+  }
   // L1+: the double's pick is the filled button (the model has no `recommended` on an approval); it never answers always-ask.
   const pick = always ? null : preselect(double.prediction, ['Allow', 'Deny'])
   const retryExplain = () => {
@@ -135,17 +191,51 @@ export const ApprovalCard = memo(function ApprovalCard({
       toast.error(e instanceof Error ? e.message : String(e))
     }
   }
+  const allowPatternForHour = async () => {
+    if (!envApi || !envName || !allowPrefix || approval.session === NIL_SESSION || approval.risk === 'destructive') return
+    setAllowingPattern(true)
+    try {
+      await envApi.add_env_allow_pattern(approval.session, envName, allowPrefix, 3600)
+      invalidateEnvs(envName, approval.session)
+      await decide('allow')
+      toast.success(`Allowed "${allowPrefix}" in ${envName} for 1 h`)
+    } catch (e) {
+      toast.error(formatEnvError(e, owner))
+    } finally {
+      setAllowingPattern(false)
+    }
+  }
+  const turnEnvOff = async () => {
+    if (!sessionEnvApi || !envName || approval.session === NIL_SESSION) return
+    setTurningEnvOff(true)
+    try {
+      await turnOffEnvAndDeny({
+        turnOff: () => sessionEnvApi.set_session_environments(approval.session, envName, false),
+        invalidate: () => invalidateEnvs(envName, approval.session),
+        onTurnedOff: () => toast(`Turned off environment ${envName}`),
+        deny: () => decide('deny'),
+      })
+    } catch (e) {
+      toast.error(formatEnvError(e, owner))
+    } finally {
+      setTurningEnvOff(false)
+    }
+  }
   // 210 §7.3: human-only, so no double chip; the share layout replaces the generic argument dump.
   if (approval.tool === 'share_publish') return <SharePublishApproval args={approval.args} busy={busy} decide={(d) => void decide(d)} />
+  // 232 §8 / mock §4: human-only one-press environment activation card replaces the generic JSON dump.
+  if (approval.tool === 'env_request' || approval.tool === 'env.activate') {
+    return <EnvRequestApproval args={approval.args} session={approval.session} busy={busy} decide={(d) => void decide(d)} />
+  }
   const cautionPrefix = explanation?.caution?.replace(/:+\s*$/, '').trim() || null
-  return (
-    <DoubleCard ids={[approval.id]} anchor={approval.id} className="my-2 rounded-xl border border-warning-border bg-warning-bg px-4 py-3 text-sm">
+  const body = (
+    <>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <div className="font-medium text-warning">
+        <div className={cn('font-medium', envName ? 'text-orange-800 dark:text-orange-300' : 'text-warning')}>
           {relayed ? `${owner} asks: ${approval.tool}` : `approval: ${approval.tool} (${RISK[approval.risk]})`}
         </div>
         {always ? (
-          <Badge variant="outline" className="font-normal text-warning">
+          <Badge variant="outline" className={cn('font-normal', envName ? 'border-orange-600/50 text-orange-800 dark:text-orange-300' : 'text-warning')}>
             always ask
           </Badge>
         ) : (
@@ -153,9 +243,14 @@ export const ApprovalCard = memo(function ApprovalCard({
         )}
       </div>
       {relayed && <div className="mt-0.5 text-xs text-fg-secondary">{relayedLine(approval.risk, owner, deadline)}</div>}
-      {always && approval.always_ask_why && (
+      {envNames.length > 0 && (
+        <div data-env-approval-uses="" className="mt-0.5 text-xs text-fg-secondary">
+          {`Asked because this call uses ${envNames.join(', ')}.`}
+        </div>
+      )}
+      {always && why && (
         <div data-always-ask-why="" className="mt-0.5 text-xs text-fg-secondary">
-          {alwaysAskWhyText(approval.always_ask_why, approval.tool)}
+          {alwaysAskWhyText(why, approval.tool)}
         </div>
       )}
       <pre className="mt-1 max-w-full overflow-x-auto font-mono text-xs leading-5 text-fg-secondary whitespace-pre-wrap">
@@ -218,8 +313,11 @@ export const ApprovalCard = memo(function ApprovalCard({
         <Button
           variant={pick === 1 ? 'outline' : 'default'}
           size="sm"
-          className="pointer-coarse:h-11 pointer-coarse:flex-1"
-          disabled={busy}
+          className={cn(
+            'pointer-coarse:h-11 pointer-coarse:flex-1',
+            envName && pick !== 1 && 'bg-orange-600 text-white hover:bg-orange-700',
+          )}
+          disabled={busy || allowingPattern || turningEnvOff}
           onClick={() => decide('allow')}
         >
           Allow
@@ -228,7 +326,7 @@ export const ApprovalCard = memo(function ApprovalCard({
           size="sm"
           variant={pick === 1 ? 'default' : 'outline'}
           className="pointer-coarse:h-11 pointer-coarse:flex-1"
-          disabled={busy}
+          disabled={busy || allowingPattern || turningEnvOff}
           onClick={() => decide('deny')}
         >
           Deny
@@ -245,12 +343,73 @@ export const ApprovalCard = memo(function ApprovalCard({
             Explain
           </Button>
         )}
+        {envName && allowPrefix && canAllowPattern && approval.risk !== 'destructive' && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy || allowingPattern || turningEnvOff || isRemoteOwner}
+            title={isRemoteOwner ? remotePressTooltip(owner) : undefined}
+            onClick={() => void allowPatternForHour()}
+          >
+            {allowingPattern ? 'Allowing…' : `Allow \`${allowPrefix}\` in ${envName} for 1 h`}
+          </Button>
+        )}
+        {envName && approval.session !== NIL_SESSION && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy || allowingPattern || turningEnvOff}
+            onClick={() => void turnEnvOff()}
+          >
+            {turningEnvOff ? 'Turning off…' : `Turn ${envName} off`}
+          </Button>
+        )}
         {offersAlwaysAsk(approval) && canMark && !marked && (
           <Button variant="ghost" size="sm" className="ml-auto text-fg-secondary pointer-coarse:h-11" onClick={() => void mark()}>
             {`Always ask for ${approval.tool}`}
           </Button>
         )}
       </div>
+    </>
+  )
+  if (envName) {
+    return (
+      <DoubleCard
+        ids={[approval.id]}
+        anchor={approval.id}
+        className="my-2 overflow-hidden rounded-xl border border-orange-600/70 bg-layer-1 text-sm dark:border-orange-500/70"
+      >
+        <div data-env-approval-band="" className={cn('flex flex-wrap items-center gap-1.5 px-4 py-1.5 text-xs font-semibold', ASK_ALL_BAND_CLASS)}>
+          <span aria-hidden="true">◈</span>
+          <span className="inline-flex flex-wrap items-center">
+            {envNames.map((name, idx) => {
+              const active = activeByName.get(name)
+              return (
+                <Fragment key={name}>
+                  {idx > 0 && <span aria-hidden="true">,&nbsp;</span>}
+                  <Link
+                    to="/vault/environments/$name"
+                    params={{ name }}
+                    onClick={selectOwnerMachine}
+                    className="hover:underline"
+                  >
+                    {active?.title || name}
+                  </Link>
+                </Fragment>
+              )
+            })}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>{envRuleLabel}</span>
+          <span className="ml-auto font-normal opacity-80">approvals: off does not skip this</span>
+        </div>
+        <div className="px-4 py-3">{body}</div>
+      </DoubleCard>
+    )
+  }
+  return (
+    <DoubleCard ids={[approval.id]} anchor={approval.id} className="my-2 rounded-xl border border-warning-border bg-warning-bg px-4 py-3 text-sm">
+      {body}
     </DoubleCard>
   )
 })

@@ -7,7 +7,7 @@ import { notify as toast } from '@/lib/notify'
 import { citationCount } from '@/components/chat/Citations'
 import { useNotebookSession } from '@/components/notebooks/NotebookContext'
 import { OverviewsSection } from '@/components/notebooks/OverviewsSection'
-import { firstLine, useContextEstimate, useNotebookItems } from '@/components/notebooks/useNotebook'
+import { firstLine, useContextEstimate, useNotebook, useNotebookItems } from '@/components/notebooks/useNotebook'
 import { createNote } from '@/components/notes/create'
 import { useNotes } from '@/components/notes/useNotes'
 import { ago } from '@/components/sidebar/AgentTree'
@@ -17,6 +17,8 @@ import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { DRAG_TYPE, droppedRef } from '@/lib/attach'
 import { provenanceOf } from '@/lib/citations'
+import { resolveDefaultProject } from '@/lib/cross-space'
+import { inLens, lastProject, MAIN_ID, useActiveLens } from '@/lib/lens'
 import type { EstimateItem } from '@/lib/notebook-context'
 import { notebookKeys, useNotebooksApi } from '@/lib/notebooks-rpc'
 import { canPopout, openPopout } from '@/lib/popout'
@@ -38,6 +40,9 @@ export function NotesColumn({ notebook, onOpen }: { notebook: string; onOpen?: (
   const nb = useNotebooksApi()
   const qc = useQueryClient()
   const navigate = useNavigate()
+  const activeLens = useActiveLens()
+  const nbQuery = useNotebook(notebook)
+  const notebookProject = nbQuery.data?.project ?? nbQuery.data?.doc.project ?? null
   const items = useNotebookItems(notebook)
   const notes = useNotes()
   const session = useNotebookSession(notebook)
@@ -56,7 +61,11 @@ export function NotesColumn({ notebook, onOpen }: { notebook: string; onOpen?: (
   })
   const create = useMutation({
     mutationFn: async () => {
-      const n = await createNote(api, qc, notes.data ?? [])
+      const targetProject = resolveDefaultProject(activeLens, {
+        hostProject: notebookProject,
+        lastProject: lastProject(activeLens.id),
+      })
+      const n = await createNote(api, qc, notes.data ?? [], targetProject)
       await nb.notebook_item_add(notebook, 'note', n.id)
       return n
     },
@@ -175,6 +184,8 @@ function Row({ id, notebook, summary, context, onRemove, onOpen }: { id: string;
 
 /** The row's two lines: the title, then the saved-answer or edited line with the kind and context badges. */
 function RowText({ title, saved, md, summary, kind, context }: { title: string; saved: string | null; md: string | undefined; summary: DocSummary | undefined; kind: DocSummary['kind'] | undefined; context: EstimateItem | undefined }) {
+  const activeLens = useActiveLens()
+  const outOfSpace = activeLens.id !== MAIN_ID && !inLens(activeLens, summary?.project ?? null)
   return (
     <>
       <span className="truncate text-[12.5px] font-semibold">{title}</span>
@@ -185,6 +196,15 @@ function RowText({ title, saved, md, summary, kind, context }: { title: string; 
           </>
         ) : (
           summary && <span>edited {ago(new Date(Number(summary.updated_ms)).toISOString())}</span>
+        )}
+        {outOfSpace && (
+          <span
+            className="rounded-md border border-border-subtle bg-layer-2 px-1.5 text-fg-secondary"
+            title={`Outside ${activeLens.name}`}
+            data-testid="out-of-space-badge"
+          >
+            {summary?.project ?? 'Unfiled'}
+          </span>
         )}
         {kind === 'meeting_note' && <span className="rounded-md bg-layer-2 px-1.5 text-fg-secondary">meeting note</span>}
         {kind === 'board' && <span className="rounded-md bg-layer-2 px-1.5 text-fg-secondary">board</span>}

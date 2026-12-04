@@ -56,6 +56,7 @@ function modelArtifact(overrides: Partial<Omit<Artifact, 'kind'>> = {}): Artifac
     pages: null,
     origin: null,
     created_at: 0,
+    project: null,
     ...overrides,
   }
 }

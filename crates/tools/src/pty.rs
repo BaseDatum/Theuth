@@ -514,8 +514,9 @@ pub struct StartArgs {
     pub name: Option<String>,
     /// Working directory; default the session shell's.
     pub cwd: Option<PathBuf>,
-    /// Extra environment variables.
-    pub env: Option<BTreeMap<String, String>>,
+    /// Active environment(s) whose credentials this command needs; omit for commands that need none.
+    #[serde(default)]
+    pub env: Option<crate::spawn_wrap::EnvArg>,
     /// Block until the job is ready before replying (22 §1.7).
     pub ready: Option<Ready>,
     /// Seconds of unchanged screen before `<job_idle>` wakes the model
@@ -2231,6 +2232,90 @@ impl Message<StartPty> for Jobs {
             let ready = m.args.ready.take();
             let name = m.args.name.clone();
             let ready_timeout = m.ready_timeout;
+            // 232 §6–7 (owner decision 2026-12-04): inject env credentials ONLY for environments
+            // explicitly named in `args.env` (and SpawnWrap when guarded). A PTY started with `env`
+            // keeps those credentials for its life; one started without never gets them.
+            let mut env_bound = false;
+            let mut bound_envs: Vec<String> = Vec::new();
+            let mut policy_file: Option<PathBuf> = None;
+            if !cell {
+                let requested_envs = m
+                    .args
+                    .env
+                    .as_ref()
+                    .map(crate::spawn_wrap::EnvArg::env_names)
+                    .unwrap_or_default();
+                let extra_vars = m
+                    .args
+                    .env
+                    .as_ref()
+                    .and_then(crate::spawn_wrap::EnvArg::var_overrides)
+                    .cloned();
+                let overlay = match crate::spawn_wrap::fetch_session_overlay(m.session).await {
+                    Ok(ov) => ov,
+                    Err(e) => return tx.send(fail(format!("environment overlay: {e:#}"))),
+                };
+                let validated_envs = match crate::spawn_wrap::validate_requested_envs(
+                    overlay.as_ref(),
+                    &requested_envs,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return tx.send(fail(e)),
+                };
+                bound_envs = validated_envs.clone();
+                if let Some(ov) = overlay {
+                    env_bound = !validated_envs.is_empty() || ov.guarded;
+                    let mut merged = if validated_envs.is_empty() {
+                        BTreeMap::new()
+                    } else {
+                        match ov.resolve_env_for_names(&validated_envs) {
+                            Ok(map) => map,
+                            Err(e) => return tx.send(fail(e)),
+                        }
+                    };
+                    for (k, v) in extra_vars.iter().flatten() {
+                        merged.insert(k.clone(), v.clone());
+                    }
+                    if ov.guarded {
+                        let Some(wrap) = crate::spawn_wrap::spawn_wrap() else {
+                            return tx.send(fail(
+                                "environment requires guard: sandboxed, but no guard runtime (SpawnWrap) is installed"
+                                    .to_owned(),
+                            ));
+                        };
+                        let (program, argv) = match m.program.take() {
+                            Some((p, a)) => (p, a),
+                            None => {
+                                let (p, a) =
+                                    platform::pty_command(&m.args.command, m.pty_shell.as_deref());
+                                (PathBuf::from(p), a)
+                            }
+                        };
+                        let wrapped = match wrap
+                            .wrap_command(crate::spawn_wrap::SpawnSpec {
+                                session: m.session,
+                                program,
+                                args: argv,
+                                cwd: m.cwd.clone(),
+                                env: merged,
+                                is_pty: true,
+                                requested_envs: validated_envs,
+                            })
+                            .await
+                        {
+                            Ok(w) => w,
+                            Err(e) => return tx.send(fail(format!("guard wrap_command: {e:#}"))),
+                        };
+                        policy_file = wrapped.policy_file;
+                        m.program = Some((wrapped.program, wrapped.args));
+                        m.args.env = Some(crate::spawn_wrap::EnvArg::Vars(wrapped.env));
+                    } else if !merged.is_empty() {
+                        m.args.env = Some(crate::spawn_wrap::EnvArg::Vars(merged));
+                    } else {
+                        m.args.env = None;
+                    }
+                }
+            }
             let Running {
                 mut done,
                 claimable,
@@ -2239,7 +2324,12 @@ impl Message<StartPty> for Jobs {
                 log,
             } = match me
                 .ask(Launch {
-                    m,
+                    m: LaunchPty {
+                        m,
+                        env_bound,
+                        bound_envs,
+                        policy_file,
+                    },
                     id: id.clone(),
                     activity,
                 })
@@ -2328,15 +2418,33 @@ impl Message<StartPty> for Jobs {
 }
 
 #[cfg(not(target_os = "ios"))]
-impl Message<Launch<StartPty>> for Jobs {
+struct LaunchPty {
+    m: StartPty,
+    env_bound: bool,
+    bound_envs: Vec<String>,
+    policy_file: Option<PathBuf>,
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<Launch<LaunchPty>> for Jobs {
     type Reply = Result<Running, String>;
 
     async fn handle(
         &mut self,
-        l: Launch<StartPty>,
+        l: Launch<LaunchPty>,
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        let Launch { m, id, activity } = l;
+        let Launch {
+            m:
+                LaunchPty {
+                    m,
+                    env_bound,
+                    bound_envs,
+                    policy_file,
+                },
+            id,
+            activity,
+        } = l;
         // Checked here, serialized with the push, so two concurrent `start`s
         // cannot both take a name. On `Err` the admitted guard drops: settled
         // `Finished`, no blocker.
@@ -2430,7 +2538,7 @@ impl Message<Launch<StartPty>> for Jobs {
             self.history_config.shell_integration,
         );
         let resolved_program = (wrapped.program, wrapped.args);
-        let s = spawn(
+        let s = match spawn(
             &dir,
             legacy_log,
             &m.args,
@@ -2438,8 +2546,15 @@ impl Message<Launch<StartPty>> for Jobs {
             &resolved_program,
             &wrapped.extra_env,
             cell,
-        )
-        .map_err(|e| format!("{e:#}"))?;
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                if let Some(p) = policy_file {
+                    let _ = std::fs::remove_file(p);
+                }
+                return Err(format!("{e:#}"));
+            }
+        };
         self.pty_bytes += RESERVE;
         let pty = Arc::new(PtyHandle {
             writer: Mutex::new(Some(s.writer)),
@@ -2512,6 +2627,12 @@ impl Message<Launch<StartPty>> for Jobs {
             recorder: recorder.clone(),
         }))
         .abort_handle();
+        lock(&self.ownership).record_bound_envs(
+            m.session,
+            &id.0,
+            m.args.name.as_deref(),
+            bound_envs,
+        );
         self.push(
             m.session,
             Job {
@@ -2538,6 +2659,7 @@ impl Message<Launch<StartPty>> for Jobs {
                 watchers,
                 terminal_id,
                 recorder,
+                env_bound,
             },
         );
         Ok(Running {
@@ -3861,7 +3983,13 @@ fn spawn(
     for (k, v) in extra_env {
         cmd.env(k, v);
     }
-    for (k, v) in args.env.iter().flatten() {
+    for (k, v) in args
+        .env
+        .as_ref()
+        .and_then(crate::spawn_wrap::EnvArg::var_overrides)
+        .into_iter()
+        .flatten()
+    {
         cmd.env(k, v);
     }
     cmd.env(AGENT_PTY_ENV, "1");
@@ -8075,7 +8203,7 @@ mod tests {
     ) -> StartPty {
         let mut args = start_args("");
         args.name = Some("cell:test".into());
-        args.env = env;
+        args.env = env.map(Into::into);
         StartPty {
             session: fx.session,
             call_id: String::new(),
@@ -8645,5 +8773,106 @@ mod tests {
             .await
             .unwrap();
         assert!(closed);
+    }
+
+    #[tokio::test]
+    async fn pty_credentials_applied_only_when_env_named_and_kept_for_life() {
+        use crate::spawn_wrap::{EnvArg, PerEnvOverlay, SessionOverlay};
+
+        let fx = fixture(Duration::from_secs(3), Duration::from_secs(60)).await;
+        let mut env_vars = BTreeMap::new();
+        env_vars.insert("PTY_SECRET_MARKER".to_owned(), "prod-token-42".to_owned());
+        let ov = SessionOverlay {
+            env_names: vec!["acme-prod".to_owned()],
+            per_env: vec![PerEnvOverlay {
+                name: "acme-prod".to_owned(),
+                rules: "ask_all".to_owned(),
+                env: env_vars,
+                ..PerEnvOverlay::default()
+            }],
+            ..SessionOverlay::default()
+        };
+        crate::spawn_wrap::sync_overlay_cache(fx.session, Some(&ov));
+
+        // 1. PTY started WITHOUT `env` never receives the active environment's vars.
+        let bare = fx
+            .jobs
+            .ask(StartPty {
+                session: fx.session,
+                call_id: "c-pty-bare".into(),
+                args: start_args(r#"printf 'BARE=%s\n' "${PTY_SECRET_MARKER:-none}""#),
+                cwd: fx.dir.clone(),
+                ready_timeout: Duration::from_secs(5),
+                idle_after: Some(Duration::from_secs(10)),
+                root: fx.dir.clone(),
+                activity: None,
+                pty_shell: Some(PathBuf::from("/bin/sh")),
+                program: None,
+                cell: None,
+            })
+            .await
+            .unwrap();
+        assert!(!bare.is_error, "{}", bare.content);
+        assert!(
+            bare.content.contains("BARE=none"),
+            "bare PTY must NOT receive env vars: {}",
+            bare.content
+        );
+
+        // 2. PTY started WITH `env: ["acme-prod"]` receives and keeps the env's vars.
+        let mut named_args = start_args(r#"printf 'ENV=%s\n' "${PTY_SECRET_MARKER:-none}""#);
+        named_args.env = Some(EnvArg::Envs(vec!["acme-prod".to_owned()]));
+        let named = fx
+            .jobs
+            .ask(StartPty {
+                session: fx.session,
+                call_id: "c-pty-env".into(),
+                args: named_args,
+                cwd: fx.dir.clone(),
+                ready_timeout: Duration::from_secs(5),
+                idle_after: Some(Duration::from_secs(10)),
+                root: fx.dir.clone(),
+                activity: None,
+                pty_shell: Some(PathBuf::from("/bin/sh")),
+                program: None,
+                cell: None,
+            })
+            .await
+            .unwrap();
+        assert!(!named.is_error, "{}", named.content);
+        assert!(
+            named.content.contains("ENV=prod-token-42"),
+            "named PTY must receive env vars: {}",
+            named.content
+        );
+
+        // 3. Unknown env name fails clearly listing active envs.
+        let mut bad_args = start_args("echo nope");
+        bad_args.env = Some(EnvArg::Envs(vec!["ghost".to_owned()]));
+        let bad = fx
+            .jobs
+            .ask(StartPty {
+                session: fx.session,
+                call_id: "c-pty-bad".into(),
+                args: bad_args,
+                cwd: fx.dir.clone(),
+                ready_timeout: Duration::from_secs(5),
+                idle_after: Some(Duration::from_secs(10)),
+                root: fx.dir.clone(),
+                activity: None,
+                pty_shell: Some(PathBuf::from("/bin/sh")),
+                program: None,
+                cell: None,
+            })
+            .await
+            .unwrap();
+        assert!(bad.is_error, "unknown env must fail");
+        assert!(
+            bad.content.contains("ghost") && bad.content.contains("acme-prod"),
+            "error must list active envs: {}",
+            bad.content
+        );
+
+        crate::spawn_wrap::sync_overlay_cache(fx.session, None);
     }
 }

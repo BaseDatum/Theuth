@@ -1240,18 +1240,32 @@ pub(crate) fn check_source(
                     outline::quote(&u, 80)
                 ));
             }
+            let sid = runtime::SessionId(session);
+            if let Some(ov) = tools::spawn_wrap::cached_session_overlay(sid)
+                && ov.guarded
+            {
+                tools::guard_gate::check_url_for_overlay(&ov, &u)?;
+            }
             *url = u;
         }
         Source::Image {
-            session,
+            session: img_session,
             call_id,
             path,
             blob,
         } => {
             if call_id.is_some() {
-                session.get_or_insert(me);
+                img_session.get_or_insert(me);
             } else if path.is_none() && blob.is_none() {
                 return Err("an image source needs call_id, path or blob".into());
+            }
+            if let Some(p) = path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+                let sid = runtime::SessionId(session);
+                if let Some(ov) = tools::spawn_wrap::cached_session_overlay(sid)
+                    && ov.guarded
+                {
+                    tools::guard_gate::check_path_for_session_overlay(sid, &ov, p, false, None)?;
+                }
             }
             if let Some(b) = blob
                 && !(b.starts_with("img/") && model::is_ulid(&b[4..]))
@@ -2302,5 +2316,81 @@ mod tests {
         for bad in ["", "  ", "a b", "/tasks/x", long.as_str()] {
             assert!(task(bad).expect_err(bad).contains("task id"), "{bad}");
         }
+    }
+
+    #[test]
+    fn r6_guarded_wb_check_source_blocks_ungranted_web_url_and_image_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let allowed = tmp.path().join("allowed");
+        let denied = tmp.path().join("denied");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&denied).unwrap();
+        let ok_img = allowed.join("ok.png");
+        let secret_img = denied.join("secret.png");
+        std::fs::write(&ok_img, "ok").unwrap();
+        std::fs::write(&secret_img, "secret").unwrap();
+
+        let sid = runtime::SessionId::new();
+        let ov = tools::spawn_wrap::SessionOverlay {
+            env_names: vec!["strict-env".to_owned()],
+            guarded: true,
+            fence: "strict".to_owned(),
+            host_rules: vec!["allowed.example".to_owned()],
+            path_grants: vec![tools::spawn_wrap::GuardPathGrant {
+                glob: format!("{}/**", allowed.display()),
+                write: false,
+            }],
+            ..Default::default()
+        };
+        tools::spawn_wrap::sync_overlay_cache(sid, Some(&ov));
+
+        assert!(
+            check_source(
+                CardKind::Web,
+                Source::Web {
+                    url: "https://evil.example/x".into()
+                },
+                sid.0,
+            )
+            .is_err()
+        );
+        assert!(
+            check_source(
+                CardKind::Web,
+                Source::Web {
+                    url: "https://allowed.example/x".into()
+                },
+                sid.0,
+            )
+            .is_ok()
+        );
+        assert!(
+            check_source(
+                CardKind::Image,
+                Source::Image {
+                    session: None,
+                    call_id: None,
+                    path: Some(secret_img.to_string_lossy().into_owned()),
+                    blob: None,
+                },
+                sid.0,
+            )
+            .is_err()
+        );
+        assert!(
+            check_source(
+                CardKind::Image,
+                Source::Image {
+                    session: None,
+                    call_id: None,
+                    path: Some(ok_img.to_string_lossy().into_owned()),
+                    blob: None,
+                },
+                sid.0,
+            )
+            .is_ok()
+        );
+
+        tools::spawn_wrap::sync_overlay_cache(sid, None);
     }
 }

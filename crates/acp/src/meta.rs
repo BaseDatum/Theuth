@@ -37,6 +37,13 @@ pub struct SessionMeta {
     /// a native session (`agent: "<harness>@<engine>"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    /// Project label inherited by the remote child session (232 §21.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Active environment names inherited by the remote child session (232 §21.2);
+    /// the child may only narrow this set and never widen it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub environments: Vec<String>,
 }
 
 impl SessionMeta {
@@ -77,10 +84,14 @@ mod tests {
             parent: Some("0193b7c0-0000-7000-8000-000000000001".into()),
             parent_engine: Some("Ab3dEf9h".into()),
             harness: None,
+            project: Some("acme".into()),
+            environments: vec!["acme-prod".into()],
         };
         let meta = m.to_meta().expect("non-empty");
         let json = serde_json::to_string(&meta).unwrap();
         assert!(json.contains("\"tools\":\"read_only\""), "{json}");
+        assert!(json.contains("\"project\":\"acme\""), "{json}");
+        assert!(json.contains("\"environments\":[\"acme-prod\"]"), "{json}");
         assert!(!json.contains("harness"), "{json}");
         let back: Meta = serde_json::from_str(&json).unwrap();
         assert_eq!(SessionMeta::from_meta(Some(&back)), Ok(Some(m)));

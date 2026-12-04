@@ -42,6 +42,11 @@ pub struct EndlessMeta {
     /// `sessions.endless_tail_mode/low/high` (201 §4.2): the user's
     /// per-session tail override; `None` = inherit.
     pub tail: Option<TailOverride>,
+    /// Whether this session is a hired-agent desk (`sessions.desk IS NOT NULL`)
+    /// or a desk stream (`sessions.kind = 'stream'` / `sessions.stream_of IS NOT NULL`).
+    pub is_desk_or_stream: bool,
+    /// `sessions.stream_of`: parent desk session id when this is a desk stream.
+    pub stream_of: Option<SessionId>,
 }
 
 /// 201 §4.3 (P2): one `endless_generations` row — a generation's frozen view.
@@ -311,51 +316,70 @@ impl Store {
 
     /// The session's endless columns; defaults for an unknown session.
     pub async fn endless_meta(&self, id: SessionId) -> anyhow::Result<EndlessMeta> {
-        type Row = (
-            String,
-            String,
-            i64,
-            Option<i64>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<f64>,
-            Option<f64>,
-        );
-        let row: Option<Row> = sqlx::query_as(
+        #[derive(sqlx::FromRow)]
+        struct EndlessMetaRow {
+            memory: String,
+            endless_filter: String,
+            endless_base: i64,
+            endless_view_bytes: Option<i64>,
+            endless_paused: Option<String>,
+            endless_spend_override: Option<String>,
+            endless_model: Option<String>,
+            endless_agent_model: Option<String>,
+            endless_effort: Option<String>,
+            endless_agent_effort: Option<String>,
+            endless_tail_mode: Option<String>,
+            endless_tail_low: Option<f64>,
+            endless_tail_high: Option<f64>,
+            desk: Option<String>,
+            kind: String,
+            stream_of: Option<String>,
+        }
+        let row: Option<EndlessMetaRow> = sqlx::query_as(
             "SELECT memory, endless_filter, endless_base, endless_view_bytes, endless_paused, \
              endless_spend_override, endless_model, endless_agent_model, endless_effort, \
-             endless_agent_effort, endless_tail_mode, endless_tail_low, endless_tail_high \
+             endless_agent_effort, endless_tail_mode, endless_tail_low, endless_tail_high, \
+             desk, kind, stream_of \
              FROM sessions WHERE id = ?",
         )
         .bind(id.to_string())
         .fetch_optional(&self.read)
         .await?;
         Ok(row
-            .map(
-                |(m, f, b, v, p, o, cm, am, ce, ae, tm, tl, th)| EndlessMeta {
-                    mode: m.parse().unwrap_or_default(),
-                    filter: f.parse().unwrap_or_default(),
-                    base: u64::try_from(b).unwrap_or(0),
-                    view_bytes: v.and_then(|v| u32::try_from(v).ok()),
-                    paused_by: p.filter(|p| !p.is_empty()),
-                    spend_override: o,
-                    model_override: cm.filter(|m| !m.is_empty()),
-                    agent_model: am.filter(|m| !m.is_empty()),
-                    effort_override: ce.filter(|e| !e.is_empty()),
-                    agent_effort: ae.filter(|e| !e.is_empty()),
-                    tail: match (tm.and_then(|m| m.parse().ok()), tl, th) {
+            .map(|r| {
+                let stream_of = r
+                    .stream_of
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .and_then(|s| s.parse().ok());
+                let is_desk_or_stream = r.desk.as_deref().is_some_and(|d| !d.is_empty())
+                    || r.kind == "stream"
+                    || stream_of.is_some();
+                EndlessMeta {
+                    mode: r.memory.parse().unwrap_or_default(),
+                    filter: r.endless_filter.parse().unwrap_or_default(),
+                    base: u64::try_from(r.endless_base).unwrap_or(0),
+                    view_bytes: r.endless_view_bytes.and_then(|v| u32::try_from(v).ok()),
+                    paused_by: r.endless_paused.filter(|p| !p.is_empty()),
+                    spend_override: r.endless_spend_override,
+                    model_override: r.endless_model.filter(|m| !m.is_empty()),
+                    agent_model: r.endless_agent_model.filter(|m| !m.is_empty()),
+                    effort_override: r.endless_effort.filter(|e| !e.is_empty()),
+                    agent_effort: r.endless_agent_effort.filter(|e| !e.is_empty()),
+                    tail: match (
+                        r.endless_tail_mode.and_then(|m| m.parse().ok()),
+                        r.endless_tail_low,
+                        r.endless_tail_high,
+                    ) {
                         (Some(mode), Some(low), Some(high)) => {
                             Some(TailOverride { mode, low, high })
                         }
                         _ => None,
                     },
-                },
-            )
+                    is_desk_or_stream,
+                    stream_of,
+                }
+            })
             .unwrap_or_default())
     }
 
@@ -1946,6 +1970,8 @@ mod tests {
                 effort_override: Some("high".into()),
                 agent_effort: Some("low".into()),
                 tail: Some(tail),
+                is_desk_or_stream: false,
+                stream_of: None,
             }
         );
         store

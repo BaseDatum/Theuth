@@ -25,6 +25,8 @@ tracing = { workspace = true }
 sqlx = { workspace = true }
 uuid = { workspace = true }
 postcard = { version = "1", features = ["alloc"] }
+negentropy = { workspace = true }
+sha2 = { workspace = true }
 ts-rs = { workspace = true, optional = true }
 
 [dev-dependencies]

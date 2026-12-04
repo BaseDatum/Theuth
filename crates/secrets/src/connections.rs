@@ -1701,6 +1701,7 @@ pub(crate) mod tests {
             let cx = || ::tools::secrets::ResolveCx {
                 session: runtime::SessionId::new(),
                 call_id: "1".into(),
+                allow_interactive_unlock: true,
             };
             // Answer every card as it comes: first decline, then the password.
             let answers =

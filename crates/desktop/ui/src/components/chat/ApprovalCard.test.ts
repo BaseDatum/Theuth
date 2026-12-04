@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
 import type { ApprovalUxApi } from '@/lib/approval-ux-wire'
+import { alwaysAskWhyText, environmentAlwaysAskNames } from '@/lib/always-ask'
 import { queryKeys } from '@/lib/rpc'
 import type { ApprovalRequested } from "@/rpc/bindings/event.rpc_2estream.output"
 import type { AskRequested } from "@/rpc/bindings/method.roster.output"
@@ -15,6 +16,10 @@ import { dispatch } from '@/store/sessions'
 import { ApprovalCard, offersAlwaysAsk, relayedLine } from './ApprovalCard'
 
 const CLOUD = 'c10d'.repeat(16)
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({ children, params }: { children: ReactNode; params?: { name?: string } }) =>
+    createElement('a', { href: params?.name ? `/vault/environments/${params.name}` : '#' }, children),
+}))
 vi.mock('@/lib/rpc', async (original) => ({ ...(await original<object>()), useApi: () => ({ list_sessions: async () => [] }) }))
 vi.mock('@/components/tasks/queries', () => ({ useMesh: () => ({ data: { self_id: 'me', peers: [{ id: CLOUD, name: 'cloud-1', reachable: true }] } }) }))
 // A static render reads the stores' initial state, so the engine's methods are stubbed here: only `set_always_ask` is offered.
@@ -268,4 +273,56 @@ test('239 single-card explanation states 1-6: explaining shimmer, ready, caution
   } finally {
     useApprovalExplain.getState().clear()
   }
+})
+
+test('232 §26.2: environment approval card lists all envs, explains why, and falls back to name', () => {
+  const multiWhy = {
+    kind: 'environment' as const,
+    name: 'acme-prod',
+    envs: ['acme-prod', 'k8s-eu'],
+  }
+  expect(environmentAlwaysAskNames(multiWhy)).toEqual(['acme-prod', 'k8s-eu'])
+  const multiText = alwaysAskWhyText(multiWhy, 'shell')
+  expect(multiText).toContain('acme-prod')
+  expect(multiText).toContain('k8s-eu')
+
+  const client = new QueryClient()
+  client.setQueryData(queryKeys.sessions, [{ id: 'here', owner: 'me', here: true }])
+  const multiHtml = renderToStaticMarkup(
+    createElement(QueryClientProvider, {
+      client,
+      children: createElement(ApprovalCard, {
+        approval: {
+          ...approval('here'),
+          always_ask: true,
+          always_ask_why: multiWhy,
+        },
+      }) as ReactNode,
+    }),
+  )
+  expect(multiHtml).toContain('data-env-approval-band=""')
+  expect(multiHtml).toContain('/vault/environments/acme-prod')
+  expect(multiHtml).toContain('/vault/environments/k8s-eu')
+  expect(multiHtml).toContain('Asked because this call uses acme-prod, k8s-eu.')
+  expect(multiHtml).toContain('data-always-ask-why=""')
+  expect(multiHtml).toContain('environments &quot;acme-prod&quot;, &quot;k8s-eu&quot;')
+
+  // Wire compatibility: when `envs` is absent, falls back to `name`.
+  const singleWhy = { kind: 'environment' as const, name: 'acme-prod' }
+  expect(environmentAlwaysAskNames(singleWhy)).toEqual(['acme-prod'])
+  const singleHtml = renderToStaticMarkup(
+    createElement(QueryClientProvider, {
+      client,
+      children: createElement(ApprovalCard, {
+        approval: {
+          ...approval('here'),
+          always_ask: true,
+          always_ask_why: singleWhy,
+        },
+      }) as ReactNode,
+    }),
+  )
+  expect(singleHtml).toContain('/vault/environments/acme-prod')
+  expect(singleHtml).toContain('Asked because this call uses acme-prod.')
+  expect(singleHtml).not.toContain('k8s-eu')
 })

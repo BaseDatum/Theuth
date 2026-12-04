@@ -179,6 +179,10 @@ pub async fn download(
     let mut timer = Timer::new(opts);
     let mut redirects = 0usize;
     let response = loop {
+        if let Some(sid) = super::current_session() {
+            tools::guard_gate::check_http_redirect_hop(sid, current.as_str())
+                .map_err(DownloadError::Transport)?;
+        }
         check(&current, opts)?;
         tracing::debug!(url = %current, redirects, same_origin, "download hop");
         let mut req = client.get(current.as_str());
@@ -279,6 +283,7 @@ fn client(opts: &DownloadOpts) -> Result<reqwest::Client, DownloadError> {
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(GuardedResolver {
             private: opts.allow_private,
+            session: super::current_session(),
         })
         .no_proxy()
         .https_only(!opts.allow_http);

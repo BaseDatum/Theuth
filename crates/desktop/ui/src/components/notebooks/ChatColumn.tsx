@@ -14,8 +14,10 @@ import { ago } from '@/components/sidebar/AgentTree'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import type { AttachRef } from '@/lib/attach'
+import { resolveDefaultProject } from '@/lib/cross-space'
 import { useCompactorLabel } from '@/lib/endless'
 import { useMemoryDefaults } from '@/lib/memoryDefaults'
+import { inLens, lastProject, MAIN_ID, useActiveLens } from '@/lib/lens'
 import { contextLine } from '@/lib/notebook-context'
 import { notebookKeys, useContextApi, useNotebooksApi } from '@/lib/notebooks-rpc'
 import { queryKeys, useApi } from '@/lib/rpc'
@@ -59,6 +61,7 @@ export function ChatColumn({ notebook, title, notes, composerOnly = false }: { n
   const ctx = useContextApi()
   const qc = useQueryClient()
   const navigate = useNavigate()
+  const activeLens = useActiveLens()
   const remember = useOpenThread((s) => s.set)
   const chats = useNotebookChats(notebook).data ?? []
   const session = useNotebookSession(notebook)
@@ -98,6 +101,10 @@ export function ChatColumn({ notebook, title, notes, composerOnly = false }: { n
     void qc.invalidateQueries({ queryKey: ['notebooks', 'estimate', notebook] })
   }
 
+  const targetProject = resolveDefaultProject(activeLens, {
+    hostProject: row?.project ?? row?.doc.project ?? null,
+    lastProject: lastProject(activeLens.id),
+  })
   const composer = (
     <div className="shrink-0 border-t border-border-subtle bg-background">
       <ContextLine estimate={estimate.data} error={estimate.error} />
@@ -108,7 +115,7 @@ export function ChatColumn({ notebook, title, notes, composerOnly = false }: { n
         session={session}
         pinned={pinned}
         sessionTitle={title}
-        draftCreate={{ ...PLAIN_DRAFT, memory: picked !== undefined || mode !== defaultMode || mode !== 'epochs' ? mode : undefined }}
+        draftCreate={{ ...PLAIN_DRAFT, memory: picked !== undefined || mode !== defaultMode || mode !== 'epochs' ? mode : undefined, project: targetProject }}
         onCreated={(id) => void onCreated(id)}
         compact
         ownModel
@@ -151,12 +158,24 @@ export function ChatColumn({ notebook, title, notes, composerOnly = false }: { n
           <DropdownMenuContent align="end" collisionPadding={8} className="max-w-[calc(100vw-1rem)]">
             <div className="max-h-[min(22rem,calc(var(--visible-band,100dvh)-10rem))] overflow-y-auto">
               {chats.length === 0 && <DropdownMenuItem disabled className="pointer-coarse:min-h-11">No chats yet</DropdownMenuItem>}
-              {chats.map((c) => (
-                <DropdownMenuItem key={c.id} className="pointer-coarse:min-h-11" onSelect={() => remember(notebook, c.id)}>
-                  <span className="min-w-0 flex-1 truncate">{c.title || 'Untitled'}</span>
-                  <span className="text-xs text-fg-tertiary">{ago(c.updated_at)}</span>
-                </DropdownMenuItem>
-              ))}
+              {chats.map((c) => {
+                const outOfSpace = activeLens.id !== MAIN_ID && !inLens(activeLens, c.project ?? null)
+                return (
+                  <DropdownMenuItem key={c.id} className="pointer-coarse:min-h-11" onSelect={() => remember(notebook, c.id)}>
+                    <span className="min-w-0 flex-1 truncate">{c.title || 'Untitled'}</span>
+                    {outOfSpace && (
+                      <span
+                        className="shrink-0 rounded-md border border-border-subtle bg-layer-2 px-1.5 text-[10px] text-fg-secondary"
+                        title={`Outside ${activeLens.name}`}
+                        data-testid="out-of-space-badge"
+                      >
+                        {c.project ?? 'Unfiled'}
+                      </span>
+                    )}
+                    <span className="text-xs text-fg-tertiary">{ago(c.updated_at)}</span>
+                  </DropdownMenuItem>
+                )
+              })}
             </div>
           </DropdownMenuContent>
         </DropdownMenu>

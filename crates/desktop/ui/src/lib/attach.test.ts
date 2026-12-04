@@ -149,6 +149,7 @@ const artifact: Artifact = {
   preview: null,
   pages: 3,
   origin: null,
+  project: null,
   created_at: Math.floor(new Date(2026, 8, 21).getTime() / 1000),
 }
 const session: SessionSummary = receiveComponent("method.agent.output.SessionSummary", {

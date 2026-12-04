@@ -115,6 +115,7 @@ use crate::{
 };
 use crate::{
     AdvisorConfig, DurableStore, GetPolishModel, SessionCostQuery, SessionKind, SetPolishModel,
+    TeardownEnvSession,
     SpendReportQuery, SubagentsConfig, UnloadSession,
 };
 use crate::{
@@ -998,6 +999,18 @@ const NOUNS: [&str; 8] = [
 /// child on an external harness (06 §3.2, 75 §4).
 type AcpSpawn = (String, Option<PathBuf>, Option<Risk>, Vec<String>);
 
+/// Root metadata and initial environment inputs applied inside `acp_session` BEFORE
+/// `inherit_approvals`, overlay materialization, and `AcpChild` spawn (joint review #4).
+#[cfg(not(target_os = "ios"))]
+struct AcpInitialRoot {
+    project: Option<String>,
+    notebook: Option<String>,
+    mesh_id: Option<String>,
+    system: bool,
+    workspace: Option<String>,
+    environments: Option<Vec<String>>,
+}
+
 impl Agents {
     /// Resolve a config/row id; on failure keep it raw and carry the message
     /// for the session's next round to surface.
@@ -1075,7 +1088,7 @@ impl Agents {
                 }
                 let (cwd, cap, skills) = acp.map_or((None, None, Vec::new()), |a| (a.1, a.2, a.3));
                 let actor = self
-                    .acp_session(id, row, parent, _name, cwd, pick, cap, skills)
+                    .acp_session(id, row, parent, _name, cwd, pick, cap, skills, None)
                     .await?;
                 return Ok((id, actor));
             }
@@ -1442,6 +1455,7 @@ impl Agents {
         pick: (Option<&str>, Option<&str>),
         cap: Option<Risk>,
         skills: Vec<String>,
+        initial_root: Option<AcpInitialRoot>,
     ) -> anyhow::Result<LiveActor> {
         let entries = acp::load(&self.rt.data_dir)?;
         let (harness, engine) = crate::peers::parse_agent(&name).map_err(anyhow::Error::msg)?;
@@ -1463,8 +1477,12 @@ impl Agents {
             .and_then(|r| r.parent)
             .or_else(|| parent.map(|(p, _)| p))
             .map_or_else(String::new, |p| p.to_string());
+        enum PendingTransport {
+            Process(acp::Entry),
+            Dial(Arc<dyn acp::Dialer>),
+        }
         let (
-            transport,
+            pending_transport,
             fallback_model,
             meta,
             model,
@@ -1571,18 +1589,20 @@ impl Agents {
                             .into_owned()
                     })
                     .unwrap_or_default();
-                let proc_cfg = entry_cfg
-                    .config()
-                    .env("THEUTH_SESSION_ID", id.to_string())
-                    .env(
-                        "THEUTH_DATA_DIR",
-                        abs_data_dir.to_string_lossy().into_owned(),
-                    )
-                    .env("THEUTH_BIN", theuth_bin)
-                    .env("THEUTH_HARNESS", engine.to_owned())
-                    .env("THEUTH_PARENT", parent_env);
+                entry_cfg
+                    .env
+                    .insert("THEUTH_SESSION_ID".to_owned(), id.to_string());
+                entry_cfg.env.insert(
+                    "THEUTH_DATA_DIR".to_owned(),
+                    abs_data_dir.to_string_lossy().into_owned(),
+                );
+                entry_cfg.env.insert("THEUTH_BIN".to_owned(), theuth_bin);
+                entry_cfg
+                    .env
+                    .insert("THEUTH_HARNESS".to_owned(), engine.to_owned());
+                entry_cfg.env.insert("THEUTH_PARENT".to_owned(), parent_env);
                 (
-                    acp::Transport::Process(proc_cfg),
+                    PendingTransport::Process(entry_cfg),
                     entry.model.clone(),
                     None,
                     pick.0.map(str::to_owned),
@@ -1603,6 +1623,28 @@ impl Agents {
             // A node: native there, or its own `harness`; either way the
             // instructions ride in `session/new` `_meta`.
             (_, _, Some(dialer)) => {
+                let (inherited_project, inherited_envs) = match parent {
+                    Some((parent_id, _)) => {
+                        let proj = self
+                            .store
+                            .session(parent_id)
+                            .await
+                            .ok()
+                            .flatten()
+                            .and_then(|r| r.project);
+                        let envs = self
+                            .store
+                            .session_environments(parent_id)
+                            .await
+                            .map_err(|e| {
+                                anyhow::anyhow!(
+                                    "load parent session {parent_id} environments: {e:#}"
+                                )
+                            })?;
+                        (proj, envs)
+                    }
+                    None => (None, Vec::new()),
+                };
                 let meta = acp::SessionMeta {
                     model: pick.0.map(str::to_owned),
                     effort: pick.1.map(str::to_owned),
@@ -1610,9 +1652,11 @@ impl Agents {
                     parent: parent.map(|p| p.0.to_string()),
                     parent_engine: dialer.caller_id(),
                     harness: harness.map(str::to_owned),
+                    project: inherited_project,
+                    environments: inherited_envs,
                 };
                 (
-                    acp::Transport::Dial(dialer),
+                    PendingTransport::Dial(dialer),
                     None,
                     Some(meta),
                     None,
@@ -1692,25 +1736,145 @@ impl Agents {
                     .await?;
                 // 06 §8.4: the resolved cwd is stored, so a resume passes
                 // the session's own directory (opencode 2 requires it).
-                self.store
+                if let Err(e) = self
+                    .store
                     .set_acp(id, &name, Some(&cwd_path), &skills)
-                    .await?;
+                    .await
+                {
+                    let _ = self.store.delete_session(id).await;
+                    return Err(e);
+                }
                 (parent.map(|(p, n)| (p, n.to_string())), None)
             }
         };
-        self.inherit_approvals(id, parent.as_ref().map(|p| p.0))
-            .await;
-        // 193 B1: the child's tools (its MCP shim's `session_call_tool`) resolve relative paths
-        // where the harness runs, keeping the parent's write_root. The registry's `SetParent` is
-        // a `tell` and `inherit_approvals` may already have seated the child from its row (an
-        // entry `seat::inherit` would not touch), so copy the write_root here, then the cwd.
-        if let Some((p, _)) = &parent
-            && tools::seat::seat_of(id).write_root.is_none()
-        {
-            tools::seat::set_write_root(id, tools::seat::seat_of(*p).write_root);
+        // Apply root metadata + initial environments, restore overlay/guard, and build the wrapped
+        // transport BEFORE spawning `AcpChild`; on any failure on a fresh session, tear down env
+        // state and delete the DB row so nothing leaks unguarded (joint review #4).
+        let setup_res: anyhow::Result<(acp::Transport, bool)> = async {
+            if let Some(init) = initial_root {
+                tools::seat::set_cwd(id, Some(cwd_path.clone()));
+                if init.project.is_some() {
+                    self.store.set_project(id, init.project.as_deref()).await?;
+                    self.search.invalidate();
+                }
+                if let Some(nb) = init.notebook.as_deref().filter(|n| !n.is_empty()) {
+                    self.store.set_notebook(id, Some(nb)).await?;
+                }
+                if let Some(mesh_id) = init.mesh_id.as_deref().filter(|s| !s.is_empty()) {
+                    self.store.set_mesh_id(id, Some(mesh_id)).await?;
+                }
+                if init.system {
+                    self.store.set_kind(id, SessionKind::System).await?;
+                }
+                let env_workspace = if init.system {
+                    None
+                } else {
+                    crate::env_hooks::set_session_created_lens(id, init.workspace.clone());
+                    init.workspace.as_deref()
+                };
+                resolve_and_persist_initial_session_environments(
+                    &self.store,
+                    &self.store,
+                    id,
+                    init.environments.as_deref(),
+                    init.project.as_deref(),
+                    env_workspace,
+                )
+                .await
+                .map_err(anyhow::Error::msg)?;
+            }
+            self.inherit_approvals(id, parent.as_ref().map(|p| p.0))
+                .await;
+            // 193 B1: the child's tools (its MCP shim's `session_call_tool`) resolve relative paths
+            // where the harness runs, keeping the parent's write_root. The registry's `SetParent` is
+            // a `tell` and `inherit_approvals` may already have seated the child from its row (an
+            // entry `seat::inherit` would not touch), so copy the write_root here, then the cwd.
+            if let Some((p, _)) = &parent
+                && tools::seat::seat_of(id).write_root.is_none()
+            {
+                tools::seat::set_write_root(id, tools::seat::seat_of(*p).write_root);
+            }
+            tools::seat::set_cwd(id, Some(cwd_path.clone()));
+            self.mirror(id).await;
+            // 232 §6–7 / R6 #3: refuse to spawn any ACP/external harness child if environment
+            // restoration or guard setup paused the session (fail closed: never spawn unguarded).
+            refuse_if_session_env_paused(id)?;
+            // Apply session environment overlay (and SpawnWrap when guarded) after `inherit_approvals`
+            // has materialized any inherited or initial environments.
+            let mut disable_inner_sandbox = false;
+            let transport = match pending_transport {
+                PendingTransport::Dial(dialer) => acp::Transport::Dial(dialer),
+                PendingTransport::Process(mut entry_cfg) => {
+                    if let Some(ov) = tools::spawn_wrap::fetch_session_overlay(id).await? {
+                        let overlay_env = tools::spawn_wrap::resolved_overlay_env(&ov);
+                        for (k, v) in overlay_env {
+                            entry_cfg.env.insert(k, v);
+                        }
+                        if ov.guarded {
+                            let Some(wrap) = tools::spawn_wrap::spawn_wrap() else {
+                                anyhow::bail!(
+                                    "environment requires guard: sandboxed, but no guard runtime (SpawnWrap) is installed"
+                                );
+                            };
+                            // 232 §8: disable inner harness sandboxes so theuth's outer OS guard is
+                            // the single kernel boundary (avoids macOS nested Seatbelt exit 71).
+                            // - Claude Code (`claude-agent-acp`): handled via `_meta.claudeCode.options`
+                            //   (`settings: {"sandbox":{"enabled":false}}` + `sandbox: {"enabled":false}`)
+                            //   inside `acp::Harness::connect_with_disable_inner_sandbox`.
+                            // - Codex (`codex-acp`): handled via ACP mode `agent-full-access` inside
+                            //   `connect_with_disable_inner_sandbox`; direct `codex` CLI gets `--sandbox`.
+                            disable_inner_sandbox = true;
+                            let kind = acp::HarnessKind::detect(
+                                Some(engine),
+                                Some(&entry_cfg.command),
+                                &entry_cfg.args,
+                                None,
+                            );
+                            if kind == Some(acp::HarnessKind::Codex) {
+                                let is_codex_acp = entry_cfg.command.contains("codex-acp")
+                                    || entry_cfg.args.iter().any(|a| a.contains("codex-acp"));
+                                if !is_codex_acp
+                                    && !entry_cfg
+                                        .args
+                                        .iter()
+                                        .any(|a| a == "--sandbox" || a.contains("sandbox_mode"))
+                                {
+                                    entry_cfg.args.push("--sandbox".to_owned());
+                                    entry_cfg.args.push("danger-full-access".to_owned());
+                                }
+                            }
+                            let wrapped = wrap
+                                .wrap_command(tools::spawn_wrap::SpawnSpec {
+                                    session: id,
+                                    program: PathBuf::from(&entry_cfg.command),
+                                    args: entry_cfg.args.clone(),
+                                    cwd: cwd_path.clone(),
+                                    env: entry_cfg.env.clone(),
+                                    is_pty: false,
+                                    requested_envs: ov.env_names.clone(),
+                                })
+                                .await?;
+                            entry_cfg.command = wrapped.program.to_string_lossy().into_owned();
+                            entry_cfg.args = wrapped.args;
+                            entry_cfg.env = wrapped.env;
+                        }
+                    }
+                    acp::Transport::Process(entry_cfg.config())
+                }
+            };
+            Ok((transport, disable_inner_sandbox))
         }
-        tools::seat::set_cwd(id, Some(cwd_path.clone()));
-        self.mirror(id).await;
+        .await;
+        let (transport, disable_inner_sandbox) = match setup_res {
+            Ok(v) => v,
+            Err(e) => {
+                if !resumed {
+                    crate::env_hooks::notify_session_ended(id).await;
+                    let _ = self.store.delete_session(id).await;
+                }
+                return Err(e);
+            }
+        };
         // 176 A2: a child parked idle is back. Like `relaunch_acp_child`,
         // a cancelled last turn is not to be picked up from the replay.
         if let Some(at) = self.parked.remove(&id) {
@@ -1745,7 +1909,8 @@ impl Agents {
             mcp_servers,
         )
         .with_activity(self.cfg.activity)
-        .with_steer(steer);
+        .with_steer(steer)
+        .with_disable_inner_sandbox(disable_inner_sandbox);
         let child = match plugin_wire {
             Some((key, claude_dir)) => child.with_plugin(key, claude_dir),
             None => child,
@@ -1845,11 +2010,36 @@ impl Agents {
         // prompt's "Working directory"), as its create and a take seat it;
         // a seat set already (a schedule's `cwd:`, a worktree) wins.
         if tools::seat::seat_of(id).cwd.is_none()
-            && let Ok(Some(row)) = self.store.session(id).await
+            && let Ok(Some(row)) = self.store_for(id).session(id).await
             && let Some(cwd) = row.cwd.map(PathBuf::from).filter(|c| c.is_dir())
         {
             tools::seat::set_cwd(id, Some(cwd));
         }
+        // 232 §5 / §15: subagent environment inheritance (only envs with
+        // `policy.inherit_to_subagents == true`) and session overlay restore.
+        self.restore_session_environments(id, parent, reg.as_ref())
+            .await;
+    }
+
+    /// 232 §21.1 / §15 / B9: subagents inherit the parent session's active environment
+    /// set and may only narrow it (never re-resolve or widen), then materialize any
+    /// persisted active environments for `id` and refresh the sync policy/MCP caches.
+    /// Fails CLOSED on any error by pausing `id` so tools are refused with a clear reason.
+    async fn restore_session_environments(
+        &self,
+        id: SessionId,
+        parent: Option<SessionId>,
+        reg: Option<&ActorRef<ToolRegistry>>,
+    ) {
+        let overlay = tools::spawn_wrap::env_overlay();
+        restore_session_environments_with(
+            self.store_for(id),
+            id,
+            parent,
+            reg,
+            overlay.as_deref(),
+        )
+        .await;
     }
 
     /// 219 §3.2: load `id`'s stored always-ask entries into the registry. A
@@ -1887,6 +2077,8 @@ impl Agents {
         origin: InputOrigin,
         delivery: Delivery,
     ) -> Result<(), String> {
+        // 233 §6.2: refuse turn writes on a session whose (root) project is archived.
+        self.check_session_project_active(sid).await?;
         // 179 D6: a person writing to a paused agent's session is told so
         // (no hold that a restart could lose, no silent wait).
         if origin == InputOrigin::External
@@ -2029,6 +2221,19 @@ impl Agents {
     /// [`SendInput`] / [`Steer`] from a human: routed as a fresh external
     /// request (47 §4.5). A pending peer wait is never answered implicitly;
     /// the owner answers a request by id with [`AnswerPeerRequest`] (50 §5.3).
+    /// 233 §6.2: refuse turn writes on a session whose (root) project is archived.
+    async fn check_session_project_active(&self, session: SessionId) -> Result<(), String> {
+        let store = self.store_for(session);
+        let root = store.root_of(session).await.unwrap_or(session);
+        let project = store
+            .session(root)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|s| s.project);
+        tools::project_gate::check_not_archived(project.as_deref())
+    }
+
     /// An `id` seen within [`SEEN_TTL`] is a retry: the remembered session is
     /// returned and nothing is routed. A routing failure is `Err` so the
     /// caller keeps the text.
@@ -2042,6 +2247,7 @@ impl Agents {
         delivery: Delivery,
     ) -> Result<SessionId, String> {
         let sid = session.unwrap_or_default();
+        self.check_session_project_active(sid).await?;
         if let Some(id) = id {
             self.seen.retain(|_, (_, t)| t.elapsed() < SEEN_TTL);
             if let Some((sid, _)) = self.seen.get(&id) {
@@ -4968,6 +5174,7 @@ impl Message<UseSkill> for Agents {
         // id makes the queue/inject lifecycle visible to UIs (they did not type it).
         // The user asked for it: a fresh request (47 §4.5).
         let sid = m.session.unwrap_or_default();
+        self.check_session_project_active(sid).await?;
         let (args, announced_terminals) = self.prepare_attached_terminals(sid, &m.args);
         let text = skills::use_text(&self.skills_dir(), &m.names, &args)?;
         // A routing failure is an `AgentEvent::Error` on `sid`, as before.
@@ -5179,6 +5386,7 @@ impl Message<Regenerate> for Agents {
     type Reply = Result<(), String>;
 
     async fn handle(&mut self, m: Regenerate, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.check_session_project_active(m.session).await?;
         self.search.invalidate();
         let actor = self.actor(m.session).await?.native()?.clone();
         // A rewind invalidates old candidates; the replayed opener is the
@@ -5205,6 +5413,7 @@ impl Message<EditTurn> for Agents {
     type Reply = Result<(), String>;
 
     async fn handle(&mut self, m: EditTurn, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.check_session_project_active(m.session).await?;
         check_files(&m.files).await?;
         self.search.invalidate();
         let actor = self.actor(m.session).await?.native()?.clone();
@@ -5352,6 +5561,26 @@ impl Message<ForkSession> for Agents {
                         fork = %id,
                         "log_index fork last_message_seq: {e:#}"
                     );
+                }
+            }
+        }
+        // 233 §4.2 #12: if the copied root project is archived, clear it so the
+        // fork is immediately usable instead of stranded under the archive guard.
+        if let Ok(Some(forked)) = self.store.session(id).await
+            && let Some(project) = forked.project.as_deref()
+            && tools::project_gate::is_project_archived(project)
+        {
+            match self.store.set_project(id, None).await {
+                Ok(_) => {
+                    tracing::info!(
+                        session = %id,
+                        source = %m.session,
+                        archived_project = %project,
+                        "cleared archived project on forked session"
+                    );
+                }
+                Err(e) => {
+                    tracing::error!(session = %id, "clear archived project on fork: {e:#}");
                 }
             }
         }
@@ -10180,7 +10409,7 @@ fn running_roots(
 ) -> HashSet<SessionId> {
     let members: Vec<SessionSummary> = rows
         .iter()
-        .filter(|r| r.kind != SessionKind::Advisor)
+        .filter(|r| !matches!(r.kind, SessionKind::Advisor | SessionKind::System))
         .cloned()
         .collect();
     crate::auto_archive::root_of_each(&members)
@@ -10571,11 +10800,47 @@ impl Message<DurableStore> for Agents {
     }
 }
 
+impl Message<crate::StoreFor> for Agents {
+    type Reply = Store;
+
+    async fn handle(&mut self, m: crate::StoreFor, _: &mut Context<Self, Self::Reply>) -> Store {
+        self.store_for(m.0).clone()
+    }
+}
+
 impl Message<UnloadSession> for Agents {
     type Reply = bool;
 
     async fn handle(&mut self, m: UnloadSession, _: &mut Context<Self, Self::Reply>) -> bool {
         self.unload_session(m.session).await
+    }
+}
+
+impl Message<TeardownEnvSession> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, m: TeardownEnvSession, _: &mut Context<Self, Self::Reply>) {
+        if let Some(jobs) = ActorRef::<tools::Jobs>::lookup(tools::JOBS_ACTOR)
+            .ok()
+            .flatten()
+        {
+            let _ = jobs.ask(tools::KillEnvJobs { session: m.session }).await;
+        }
+        if let Some(mcp) = ActorRef::<tools::Mcp>::lookup(tools::MCP_ACTOR)
+            .ok()
+            .flatten()
+        {
+            let _ = mcp
+                .ask(tools::CloseSessionEnvMcp { session: m.session })
+                .await;
+        }
+        #[cfg(not(target_os = "ios"))]
+        if matches!(
+            self.sessions.get(&m.session).map(|l| &l.actor),
+            Some(LiveActor::Acp(_))
+        ) {
+            self.unload_session(m.session).await;
+        }
     }
 }
 
@@ -12474,6 +12739,8 @@ impl Message<DeleteSession> for Agents {
             // R3-1: a durable session's zoom scratch (a private one's goes
             // with its tree's scratch root).
             crate::loop_::endless_tools::forget(&self.rt.data_dir.join("zoom"), *id);
+            // 232 §17.4 L8: tear down session env dir, guard proxy, timers, and allow patterns.
+            crate::env_hooks::notify_session_ended(*id).await;
         }
         if let Ok(Some(jobs)) = ActorRef::<tools::Jobs>::lookup(tools::JOBS_ACTOR)
             && jobs.is_alive()
@@ -15714,6 +15981,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
     let cell_jobs = Arc::new(CellJobs::default());
     #[cfg(not(target_os = "ios"))]
     let idle_stop = Duration::from_secs(cfg.acp.idle_stop_secs);
+    register_session_project_resolver(store.clone());
     let agents = Agents::spawn_with_mailbox(
         Agents {
             rt: rt.clone(),
@@ -16129,6 +16397,7 @@ impl Message<SetSessionProject> for Agents {
         _: &mut Context<Self, Self::Reply>,
     ) -> Result<(), String> {
         let project = project::normalize_project(m.project.as_deref())?;
+        tools::project_gate::check_not_archived(project.as_deref())?;
         let root = self
             .store_for(m.session)
             .set_project(m.session, project.as_deref())
@@ -16421,6 +16690,7 @@ impl Agents {
                 live.actor.kill().await;
             }
             self.endless.detach(id);
+            crate::env_hooks::notify_session_ended(id).await;
         }
         self.expire_waits("session closed", |w| members.contains(&w.session));
         self.rt
@@ -16499,7 +16769,23 @@ impl Message<CreateSession> for Agents {
         m: CreateSession,
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        let project = project::normalize_project(m.options.project.as_deref())?;
+        let mut project = project::normalize_project(m.options.project.as_deref())?;
+        if project.is_none()
+            && let Some(nb) = m.options.notebook.as_deref().filter(|n| !n.is_empty())
+            && let Ok(out) = crate::notebooks::invoke(
+                SessionId::new(),
+                "notebook_get",
+                serde_json::json!({ "id": nb }),
+            )
+            .await
+            && let Some(p) = out
+                .structured
+                .as_ref()
+                .and_then(|v| v["notebook"]["project"].as_str())
+        {
+            project = project::normalize_project(Some(p))?;
+        }
+        tools::project_gate::check_not_archived(project.as_deref())?;
         if let Some((model, effort)) = &m.options.advisor {
             if m.options.retention != Retention::Durable || m.options.harness.is_some() {
                 return Err("an advisor needs a durable native chat".into());
@@ -16539,15 +16825,27 @@ impl Message<CreateSession> for Agents {
                     .effort
                     .as_deref()
                     .filter(|e| *e != "default" && !e.is_empty());
-                let (id, _) = self
-                    .session(
-                        None,
-                        None,
-                        Some((harness.clone(), cwd, None, m.options.skills.clone())),
-                        (m.options.model.as_deref(), effort),
-                    )
-                    .await
-                    .map_err(|e| format!("{e:#}"))?;
+                let id = SessionId::new();
+                self.acp_session(
+                    id,
+                    None,
+                    None,
+                    harness.clone(),
+                    cwd,
+                    (m.options.model.as_deref(), effort),
+                    None,
+                    m.options.skills.clone(),
+                    Some(AcpInitialRoot {
+                        project,
+                        notebook: m.options.notebook.clone(),
+                        mesh_id: m.options.mesh_id.clone(),
+                        system: m.options.system,
+                        workspace: m.options.workspace.clone(),
+                        environments: m.options.environments.clone(),
+                    }),
+                )
+                .await
+                .map_err(|e| format!("{e:#}"))?;
                 self.store
                     .set_root_scope(id, PeerScope::Owner, None)
                     .await
@@ -16558,25 +16856,6 @@ impl Message<CreateSession> for Agents {
                     .set_scope(id, PeerScope::Owner, None)
                     .map_err(|e| e.to_string())?;
                 self.communication_changed(Some(id)).await;
-                if project.is_some() {
-                    self.store
-                        .set_project(id, project.as_deref())
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    self.search.invalidate();
-                }
-                if let Some(nb) = m.options.notebook.as_deref().filter(|n| !n.is_empty()) {
-                    self.store
-                        .set_notebook(id, Some(nb))
-                        .await
-                        .map_err(|e| e.to_string())?;
-                }
-                if let Some(mesh_id) = m.options.mesh_id.as_deref().filter(|s| !s.is_empty()) {
-                    self.store
-                        .set_mesh_id(id, Some(mesh_id))
-                        .await
-                        .map_err(|e| e.to_string())?;
-                }
                 return Ok(SessionOpen {
                     session: id,
                     root: id,
@@ -16638,6 +16917,29 @@ impl Message<CreateSession> for Agents {
                     .await
                     .map_err(|e| e.to_string())?;
             }
+            if m.options.system {
+                self.store
+                    .set_kind(id, SessionKind::System)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            // 232 §21.1 / §21.4 / B9 & 233 §7.2: record lens provenance (non-system only) and
+            // resolve initial environments (explicit > project default ∪ workspace default >
+            // machine; system sessions resolve by project only; fail closed on errors).
+            let env_workspace = if m.options.system {
+                None
+            } else {
+                crate::env_hooks::set_session_created_lens(id, m.options.workspace.clone());
+                m.options.workspace.as_deref()
+            };
+            apply_initial_session_environments(
+                &self.store,
+                id,
+                m.options.environments.as_deref(),
+                project.as_deref(),
+                env_workspace,
+            )
+            .await?;
             // The actor is attached by now: `set_mode` sets the column and
             // starts the (empty) tree, so the first turn is already endless.
             self.apply_durable_memory(id, memory).await?;
@@ -16705,23 +17007,49 @@ impl Message<CreateSession> for Agents {
                 .await
                 .map_err(|e| e.to_string())?;
         }
-        // Before the actor attaches (below): it reads the mode from this store.
+        // Before the actor attaches (below): it reads the mode and initial environments
+        // from this private store (defaults resolve against the durable store, joint review #5).
         if memory == MemoryMode::Endless {
             store
                 .set_session_memory(root, memory)
                 .await
                 .map_err(|e| e.to_string())?;
         }
-        let secret = PrivateOwner::mint_secret();
-        self.open_private(
+        let env_workspace = if m.options.system {
+            None
+        } else {
+            crate::env_hooks::set_session_created_lens(root, m.options.workspace.clone());
+            m.options.workspace.as_deref()
+        };
+        if let Err(e) = resolve_and_persist_initial_session_environments(
+            &self.store,
+            &store,
             root,
-            Arc::new(store),
-            (view, peer, peer_closed, secret.clone()),
-            ctx.actor_ref().clone(),
+            m.options.environments.as_deref(),
+            project.as_deref(),
+            env_workspace,
         )
-        .await?;
+        .await
+        {
+            crate::env_hooks::notify_session_ended(root).await;
+            return Err(e);
+        }
+        let secret = PrivateOwner::mint_secret();
+        if let Err(e) = self
+            .open_private(
+                root,
+                Arc::new(store),
+                (view, peer, peer_closed, secret.clone()),
+                ctx.actor_ref().clone(),
+            )
+            .await
+        {
+            crate::env_hooks::notify_session_ended(root).await;
+            return Err(e);
+        }
         // The loop actor over the private store, so the first input never
-        // races the tree's registration above.
+        // races the tree's registration above (and `inherit_approvals` restores
+        // the persisted environments from `self.store_for(root)`).
         if let Err(e) = self.session(Some(root), None, None, (None, None)).await {
             self.close_private(root, ctx.actor_ref().clone()).await;
             return Err(format!("{e:#}"));
@@ -17099,6 +17427,23 @@ pub(crate) fn notice_authority(rt: &Runtime, agents: &ActorRef<Agents>) {
     );
 }
 
+/// 233 §4.2: register the process-wide session-project resolver used by tools in crates
+/// that do not depend on `agent` (`document`, etc.).
+fn register_session_project_resolver(store: Store) {
+    tools::project_gate::register_session_project_resolver(Arc::new(move |sid| {
+        let store = store.clone();
+        Box::pin(async move {
+            let root = store.root_of(sid).await.unwrap_or(sid);
+            store
+                .session(root)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|s| s.project)
+        })
+    }));
+}
+
 /// 148 R1 (`test-support`): [`bare_agents`] with `configured` deciding which
 /// providers count as keyed, spawned and registered as [`AGENT_ACTOR`] so a
 /// dependent crate's tests (the roster's desks) can talk to a live engine
@@ -17110,6 +17455,7 @@ pub async fn spawn_test_agents(
 ) -> Result<ActorRef<Agents>, String> {
     let mut a = bare_agents(rt.clone(), None, false).await;
     a.configured = Arc::new(configured);
+    register_session_project_resolver(a.store.clone());
     let agents = Agents::spawn(a);
     notice_authority(&rt, &agents);
     agents.register(AGENT_ACTOR).map_err(|e| e.to_string())?;
@@ -17134,6 +17480,204 @@ pub async fn spawn_engine_agents(
     let agents = Agents::spawn(a);
     notice_authority(&rt, &agents);
     agents
+}
+
+/// Fail closed before spawning any ACP/external harness child when environment restoration or
+/// guard configuration failed and marked `id` paused (232 R6 #3).
+fn refuse_if_session_env_paused(id: SessionId) -> anyhow::Result<()> {
+    if let Some(reason) = tools::registry::session_env_paused(id) {
+        anyhow::bail!(
+            "refusing to spawn ACP child for session {id}: session environment is paused ({reason})"
+        );
+    }
+    Ok(())
+}
+
+/// 232 §21.1 / §15 / B9: restore and materialize persisted environments for `id` (with
+/// narrow-only subagent inheritance from `parent`), failing CLOSED by pausing `id` on any
+/// read, persistence, runtime-availability, reconciliation, or overlay-materialization error.
+async fn restore_session_environments_with(
+    store: &Store,
+    id: SessionId,
+    parent: Option<SessionId>,
+    reg: Option<&ActorRef<ToolRegistry>>,
+    overlay: Option<&dyn tools::spawn_wrap::EnvOverlay>,
+) {
+    let pause = |reason: String| {
+        tracing::error!(session = %id, "{reason}");
+        tools::spawn_wrap::sync_overlay_cache(id, None);
+        tools::registry::set_session_env_paused(id, Some(format!("session paused: {reason}")));
+    };
+
+    let mut active = match store.session_environments(id).await {
+        Ok(v) => v,
+        Err(e) => {
+            pause(format!("failed to read session environments: {e:#}"));
+            return;
+        }
+    };
+    if let Some(parent_id) = parent {
+        let parent_envs = match store.session_environments(parent_id).await {
+            Ok(v) => v,
+            Err(e) => {
+                pause(format!(
+                    "failed to read parent session {parent_id} environments: {e:#}"
+                ));
+                return;
+            }
+        };
+        if !parent_envs.is_empty() {
+            if active.is_empty() {
+                // §21.1: inherit the parent session's active set by default; never drop guard.
+                if let Err(e) = store.set_session_environments(id, &parent_envs).await {
+                    pause(format!("failed to persist inherited environments: {e:#}"));
+                    return;
+                }
+                active = parent_envs;
+            } else {
+                // §21.1: child may only narrow its parent's active environment set.
+                let narrowed: Vec<String> = active
+                    .iter()
+                    .filter(|n| parent_envs.contains(n))
+                    .cloned()
+                    .collect();
+                if narrowed.len() != active.len() {
+                    tracing::warn!(
+                        session = %id,
+                        parent = %parent_id,
+                        "clamping child environments to parent subset (narrow-only)"
+                    );
+                    let effective = if narrowed.is_empty() {
+                        parent_envs
+                    } else {
+                        narrowed
+                    };
+                    if let Err(e) = store.set_session_environments(id, &effective).await {
+                        pause(format!("failed to persist narrowed environments: {e:#}"));
+                        return;
+                    }
+                    active = effective;
+                }
+            }
+        }
+    }
+    if active.is_empty() {
+        tools::spawn_wrap::sync_overlay_cache(id, None);
+        return;
+    }
+    let Some(overlay) = overlay else {
+        pause(format!(
+            "environment runtime unavailable for active environments [{}]",
+            active.join(", ")
+        ));
+        return;
+    };
+    if let Err(e) = overlay.session_changed(id, active.clone()).await {
+        if let Some(existing) = tools::registry::session_env_paused(id)
+            && existing.starts_with("environment ")
+        {
+            tracing::error!(session = %id, "{existing}");
+            tools::spawn_wrap::sync_overlay_cache(id, None);
+            return;
+        }
+        pause(format!(
+            "failed to activate environments [{}]: {e:#}",
+            active.join(", ")
+        ));
+        return;
+    }
+    match overlay.overlay(id).await {
+        Ok(Some(ov)) => {
+            tools::spawn_wrap::sync_overlay_cache(id, Some(&ov));
+        }
+        Ok(None) => {
+            pause(format!(
+                "environment overlay missing after activating [{}]",
+                active.join(", ")
+            ));
+            return;
+        }
+        Err(e) => {
+            pause(format!(
+                "failed to fetch overlay for [{}]: {e:#}",
+                active.join(", ")
+            ));
+            return;
+        }
+    }
+    if let Some(reg) = reg {
+        let _ = reg.tell(tools::BumpHiddenEpoch).await;
+    }
+}
+
+/// 232 §21.1 / B9: resolve initial environments against `config_store` (durable projects /
+/// workspaces) and persist them into `session_store` (durable or private in-memory store),
+/// failing CLOSED (pausing the session and returning `Err`) on any resolve or persistence error.
+async fn resolve_and_persist_initial_session_environments(
+    config_store: &Store,
+    session_store: &Store,
+    id: SessionId,
+    explicit: Option<&[String]>,
+    project: Option<&str>,
+    workspace: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let (active, _available, skipped) =
+        match crate::workspaces::resolve_environment_defaults_with_skipped(
+            config_store,
+            workspace,
+            project,
+            explicit,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = format!("resolve session environments: {e:#}");
+                tools::registry::set_session_env_paused(id, Some(format!("session paused: {msg}")));
+                return Err(msg);
+            }
+        };
+    if !skipped.is_empty() {
+        tracing::info!(
+            session = %id,
+            skipped = ?skipped,
+            "initial session creation skipped default environment(s) not defined on this machine"
+        );
+    }
+    if active.is_empty() {
+        return Ok(Vec::new());
+    }
+    if let Err(e) = session_store.set_session_environments(id, &active).await {
+        let msg = format!("persist session environments: {e:#}");
+        tools::registry::set_session_env_paused(id, Some(format!("session paused: {msg}")));
+        return Err(msg);
+    }
+    Ok(active)
+}
+
+/// 232 §21.1 / B9: resolve, persist, and activate initial environments for a newly created
+/// session, failing CLOSED (pausing the session and returning `Err`) on any resolve
+/// or persistence error.
+async fn apply_initial_session_environments(
+    store: &Store,
+    id: SessionId,
+    explicit: Option<&[String]>,
+    project: Option<&str>,
+    workspace: Option<&str>,
+) -> Result<(), String> {
+    let active = resolve_and_persist_initial_session_environments(
+        store, store, id, explicit, project, workspace,
+    )
+    .await?;
+    if active.is_empty() {
+        return Ok(());
+    }
+    let reg = ActorRef::<ToolRegistry>::lookup(REGISTRY_ACTOR)
+        .ok()
+        .flatten();
+    let overlay = tools::spawn_wrap::env_overlay();
+    restore_session_environments_with(store, id, None, reg.as_ref(), overlay.as_deref()).await;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -23266,12 +23810,12 @@ pub(crate) mod tests {
         let dir = a.rt.data_dir.clone();
         let agents = Agents::spawn(a);
 
-        // Initial defaults match legacy booleans (chat=epochs, desk=endless, meeting=epochs).
+        // Initial defaults: chat=epochs, desk=log, meeting=epochs.
         assert_eq!(
             agents.ask(GetMemoryDefaults).await.unwrap(),
             MemoryDefaults {
                 chat: MemoryMode::Epochs,
-                desk: MemoryMode::Endless,
+                desk: MemoryMode::Log,
                 meeting: MemoryMode::Epochs,
             }
         );
@@ -23584,6 +24128,48 @@ pub(crate) mod tests {
                 .mode,
             MemoryMode::Endless
         );
+    }
+
+    /// Native subagents (`SpawnChild`) default to classic `MemoryMode::Epochs`
+    /// even when spawned from a `MemoryMode::Log` desk, and per-session
+    /// `SetSessionMemory` still overrides them.
+    #[tokio::test]
+    async fn spawned_subagent_defaults_to_epochs_and_allows_memory_override() {
+        let (_scratch, a) = agents_with(false).await;
+        let store = a.store.clone();
+        let agents = Agents::spawn(a);
+
+        // Open a desk session (defaulting to Log) and mark it as a desk.
+        let desk = agents
+            .ask(CreateSession {
+                options: crate::CreateSessionOptions {
+                    memory: Some(MemoryMode::Log),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap()
+            .session;
+        store.set_desk(desk, Some("ops")).await.unwrap();
+        assert_eq!(store.session_memory(desk).await.unwrap(), MemoryMode::Log);
+
+        // Spawn a native theuth subagent under the Log desk: defaults to Epochs.
+        let (_, child, _) = agents
+            .ask(spawn(desk, "worker", "check something"))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.session_memory(child).await.unwrap(),
+            MemoryMode::Epochs
+        );
+
+        // Per-session `set_session_memory` override still wins on the subagent.
+        store
+            .set_session_memory(child, MemoryMode::Log)
+            .await
+            .unwrap();
+        assert_eq!(store.session_memory(child).await.unwrap(), MemoryMode::Log);
     }
 
     /// `epochs_settings_get/set` validates bounds, persists `agent.compact_at`
@@ -31077,5 +31663,588 @@ for line in sys.stdin:
         assert_eq!(session, s1);
         assert_eq!(project.as_deref(), Some("alpha"));
         assert!(store.session(s1).await.unwrap().unwrap().archived);
+    }
+
+    #[tokio::test]
+    async fn b9_restore_session_environments_fails_closed_on_missing_overlay_or_errors() {
+        struct FailChangedOverlay;
+        #[async_trait::async_trait]
+        impl tools::spawn_wrap::EnvOverlay for FailChangedOverlay {
+            async fn overlay(
+                &self,
+                _session: SessionId,
+            ) -> anyhow::Result<Option<tools::spawn_wrap::SessionOverlay>> {
+                Ok(None)
+            }
+            async fn session_changed(
+                &self,
+                _session: SessionId,
+                _active: Vec<String>,
+            ) -> anyhow::Result<()> {
+                anyhow::bail!("guard init failed")
+            }
+        }
+
+        struct FailOverlayFetch;
+        #[async_trait::async_trait]
+        impl tools::spawn_wrap::EnvOverlay for FailOverlayFetch {
+            async fn overlay(
+                &self,
+                _session: SessionId,
+            ) -> anyhow::Result<Option<tools::spawn_wrap::SessionOverlay>> {
+                anyhow::bail!("materialize unreadable")
+            }
+            async fn session_changed(
+                &self,
+                _session: SessionId,
+                _active: Vec<String>,
+            ) -> anyhow::Result<()> {
+                Ok(())
+            }
+        }
+
+        let store = Store::open_memory().await.unwrap();
+
+        // 1. Missing EnvOverlay runtime pauses session instead of running unguarded.
+        let s1 = SessionId::new();
+        store.create_session(s1, "s1", None, None, None).await.unwrap();
+        store
+            .set_session_environments(s1, &["acme-prod".to_owned()])
+            .await
+            .unwrap();
+        restore_session_environments_with(&store, s1, None, None, None).await;
+        let paused1 = tools::registry::session_env_paused(s1)
+            .expect("missing overlay must pause session (fail closed)");
+        assert!(paused1.contains("environment runtime unavailable"), "{paused1}");
+        tools::registry::set_session_env_paused(s1, None);
+
+        // 2. session_changed error pauses session.
+        let s2 = SessionId::new();
+        store.create_session(s2, "s2", None, None, None).await.unwrap();
+        store
+            .set_session_environments(s2, &["acme-prod".to_owned()])
+            .await
+            .unwrap();
+        let fail_changed = FailChangedOverlay;
+        restore_session_environments_with(&store, s2, None, None, Some(&fail_changed)).await;
+        let paused2 = tools::registry::session_env_paused(s2)
+            .expect("session_changed error must pause session (fail closed)");
+        assert!(paused2.contains("guard init failed"), "{paused2}");
+        tools::registry::set_session_env_paused(s2, None);
+
+        // 3. overlay() fetch error pauses session.
+        let s3 = SessionId::new();
+        store.create_session(s3, "s3", None, None, None).await.unwrap();
+        store
+            .set_session_environments(s3, &["acme-prod".to_owned()])
+            .await
+            .unwrap();
+        let fail_fetch = FailOverlayFetch;
+        restore_session_environments_with(&store, s3, None, None, Some(&fail_fetch)).await;
+        let paused3 = tools::registry::session_env_paused(s3)
+            .expect("overlay fetch error must pause session (fail closed)");
+        assert!(paused3.contains("materialize unreadable"), "{paused3}");
+        tools::registry::set_session_env_paused(s3, None);
+
+        // 4. CreateSession initial env application fails closed when persistence fails (non-existent session).
+        let ghost = SessionId::new();
+        let err = apply_initial_session_environments(
+            &store,
+            ghost,
+            Some(&["acme-prod".to_owned()]),
+            None,
+            None,
+        )
+        .await
+        .expect_err("persist failure on CreateSession must fail closed");
+        assert!(err.contains("persist session environments"), "{err}");
+        assert!(
+            tools::registry::session_env_paused(ghost).is_some(),
+            "failed CreateSession env setup must also pause session"
+        );
+        tools::registry::set_session_env_paused(ghost, None);
+    }
+
+    #[tokio::test]
+    async fn r6_paused_session_refuses_acp_spawn_even_when_overlay_is_none() {
+        let store = Store::open_memory().await.unwrap();
+        let s = SessionId::new();
+        store.create_session(s, "acp-paused", None, None, None).await.unwrap();
+        store
+            .set_session_environments(s, &["acme-prod".to_owned()])
+            .await
+            .unwrap();
+
+        // Simulate failed restore (no EnvOverlay runtime): marks session paused while
+        // fetch_session_overlay returns Ok(None).
+        restore_session_environments_with(&store, s, None, None, None).await;
+        assert!(tools::registry::session_env_paused(s).is_some());
+
+        let err = refuse_if_session_env_paused(s)
+            .expect_err("paused session must refuse ACP child spawn");
+        assert!(
+            err.to_string().contains("session environment is paused"),
+            "{err}"
+        );
+
+        tools::registry::set_session_env_paused(s, None);
+        assert!(refuse_if_session_env_paused(s).is_ok());
+    }
+
+    /// 233 B2: `Agents::input` enforces the project archive guard so every turn
+    /// entry point (`input`, `Broadcast`, `UseSkill`) refuses archived projects.
+    #[tokio::test]
+    async fn archived_project_blocks_input_use_skill_and_broadcast() {
+        let _g = crate::workspace_focus::ARCHIVE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        let (_scratch, mut a) = agents().await;
+        let (sid, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        a.store.set_project(sid, Some("Frozen")).await.unwrap();
+        tools::project_gate::set_archived_projects(["Frozen".to_owned()]);
+
+        // Direct `Agents::input` rejects archived project.
+        let err = a
+            .input(
+                sid,
+                None,
+                "hi".into(),
+                Vec::new(),
+                None,
+                InputOrigin::External,
+                Delivery::Steer,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.starts_with(tools::project_gate::PROJECT_ARCHIVED), "{err}");
+
+        // `Broadcast` marks the row Failed with `project_archived`.
+        let receipt = a
+            .broadcast(BroadcastRequest {
+                targets: BroadcastTargets::Sessions { ids: vec![sid] },
+                text: "ping".into(),
+                files: Vec::new(),
+                delivery: Delivery::Steer,
+                dry_run: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(receipt.rows.len(), 1);
+        assert!(
+            matches!(
+                &receipt.rows[0].outcome,
+                BroadcastOutcome::Failed { error }
+                    if error.starts_with(tools::project_gate::PROJECT_ARCHIVED)
+            ),
+            "{:?}",
+            receipt.rows[0].outcome
+        );
+
+        // `UseSkill` rejects archived project directly.
+        let agents = Agents::spawn(a);
+        let err = agents
+            .ask(UseSkill {
+                session: Some(sid),
+                names: vec!["anything".into()],
+                args: String::new(),
+                files: Vec::new(),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{err}"
+        );
+
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+    }
+
+    /// 233 M6: forking a session whose root project is archived clears the fork's
+    /// project so the fork is immediately usable; active projects stay intact.
+    #[tokio::test]
+    async fn fork_session_clears_archived_project_but_keeps_active() {
+        let _g = crate::workspace_focus::ARCHIVE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        let (_scratch, mut a) = agents().await;
+        let (archived_src, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        let (active_src, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        a.store
+            .set_project(archived_src, Some("Frozen"))
+            .await
+            .unwrap();
+        a.store
+            .set_project(active_src, Some("Active"))
+            .await
+            .unwrap();
+        a.store
+            .append(archived_src, &genai::chat::ChatMessage::user("hello"))
+            .await
+            .unwrap();
+        a.store
+            .append(active_src, &genai::chat::ChatMessage::user("hello"))
+            .await
+            .unwrap();
+        let store = a.store.clone();
+        let agents = Agents::spawn(a);
+
+        tools::project_gate::set_archived_projects(["Frozen".to_owned()]);
+
+        let archived_fork = agents
+            .ask(ForkSession {
+                session: archived_src,
+                through: None,
+                reply: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            store.session(archived_fork).await.unwrap().unwrap().project,
+            None,
+            "fork of archived project session must clear project"
+        );
+        assert_eq!(
+            store.session(archived_src).await.unwrap().unwrap().project.as_deref(),
+            Some("Frozen"),
+            "source session retains its archived project"
+        );
+
+        let active_fork = agents
+            .ask(ForkSession {
+                session: active_src,
+                through: None,
+                reply: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            store.session(active_fork).await.unwrap().unwrap().project.as_deref(),
+            Some("Active"),
+            "fork of active project session keeps its project"
+        );
+
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+    }
+
+    /// Joint 232×233: `CreateSession` uses 233's single `new_item_defaults` /
+    /// `resolve_environment_defaults` precedence (explicit > project default ∪ workspace default,
+    /// `on` beats `available`, `available` unions), and `system: true` sessions (headless plugin
+    /// sessions) are hidden from `list_sessions` / search and resolve environments by project only.
+    #[tokio::test]
+    async fn joint_create_session_precedence_and_hidden_system_session() {
+        let _g = crate::workspace_focus::ARCHIVE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        let (_scratch, a) = agents().await;
+        let store = a.store.clone();
+        store
+            .create_project("Alpha", &crate::store::projects::ProjectPatch::default())
+            .await
+            .unwrap();
+        store
+            .create_workspace(
+                "ws-joint",
+                "Joint Space",
+                &["Alpha".into()],
+                None,
+                None,
+                None,
+                100,
+            )
+            .await
+            .unwrap();
+        // Workspace defaults: ws-on=on, shared=available, ws-avail=available.
+        store
+            .set_workspace_environment("ws-joint", "ws-on", true, "on")
+            .await
+            .unwrap();
+        store
+            .set_workspace_environment("ws-joint", "shared", true, "available")
+            .await
+            .unwrap();
+        store
+            .set_workspace_environment("ws-joint", "ws-avail", true, "available")
+            .await
+            .unwrap();
+        // Project defaults: proj-on=on, shared=on (beats workspace available), proj-avail=available.
+        store
+            .set_project_environment("Alpha", "proj-on", true, Some("on"))
+            .await
+            .unwrap();
+        store
+            .set_project_environment("Alpha", "shared", true, Some("on"))
+            .await
+            .unwrap();
+        store
+            .set_project_environment("Alpha", "proj-avail", true, Some("available"))
+            .await
+            .unwrap();
+
+        // 1. Single resolver precedence: project on beats workspace available; available unions.
+        let defaults = crate::workspaces::resolve_new_item_defaults(
+            &store,
+            Some("ws-joint"),
+            Some("Alpha"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(defaults.project.as_deref(), Some("Alpha"));
+        assert_eq!(defaults.environments, vec!["proj-on", "shared", "ws-on"]);
+        assert_eq!(defaults.available, vec!["proj-avail", "ws-avail"]);
+
+        // Explicit beats both project and workspace defaults; available still unions remaining.
+        let explicit_defaults = crate::workspaces::resolve_new_item_defaults(
+            &store,
+            Some("ws-joint"),
+            Some("Alpha"),
+            None,
+            Some(&["explicit-only".into()]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(explicit_defaults.environments, vec!["explicit-only"]);
+        assert_eq!(explicit_defaults.available, vec!["proj-avail", "ws-avail"]);
+
+        let agents = Agents::spawn(a);
+
+        // 2. Regular CreateSession in workspace + project resolves project ∪ workspace defaults.
+        let normal = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    project: Some("Alpha".into()),
+                    workspace: Some("ws-joint".into()),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            store.session_environments(normal.session).await.unwrap(),
+            vec!["proj-on", "shared", "ws-on"]
+        );
+
+        // 3. Explicit session environments beat both project and workspace defaults.
+        let explicit = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    project: Some("Alpha".into()),
+                    workspace: Some("ws-joint".into()),
+                    environments: Some(vec!["explicit-only".into()]),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            store.session_environments(explicit.session).await.unwrap(),
+            vec!["explicit-only"]
+        );
+
+        // 4. Hidden system session (broker pattern) with project + workspace:
+        //    - kind == System
+        //    - hidden from list_sessions and search_titles
+        //    - resolves environments by project ONLY (ignores workspace ws-on)
+        let sys_proj = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    project: Some("Alpha".into()),
+                    workspace: Some("ws-joint".into()),
+                    system: true,
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap();
+        let row = store.session(sys_proj.session).await.unwrap().unwrap();
+        assert_eq!(row.kind, SessionKind::System);
+        assert_eq!(
+            store.session_environments(sys_proj.session).await.unwrap(),
+            vec!["proj-on", "shared"],
+            "system session must resolve environments by project only, ignoring workspace defaults"
+        );
+        assert_eq!(
+            crate::env_hooks::session_created_lens(sys_proj.session),
+            None,
+            "system session must not record workspace lens provenance"
+        );
+
+        // 5. Hidden system session with no project (plugin broker default) resolves to Machine ([]).
+        let sys_bare = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    project: None,
+                    workspace: Some("ws-joint".into()),
+                    system: true,
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap();
+        assert!(
+            store
+                .session_environments(sys_bare.session)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // System sessions must be hidden from list_sessions and search_titles (all lenses + Main).
+        let listed = agents.ask(ListSessions).await.unwrap();
+        assert!(listed.iter().any(|s| s.id == normal.session));
+        assert!(listed.iter().any(|s| s.id == explicit.session));
+        assert!(
+            !listed.iter().any(|s| s.id == sys_proj.session),
+            "system session must be hidden from list_sessions"
+        );
+        assert!(
+            !listed.iter().any(|s| s.id == sys_bare.session),
+            "bare system session must be hidden from list_sessions"
+        );
+        let titles = store.search_titles().await.unwrap();
+        assert!(!titles.iter().any(|t| t.0 == sys_proj.session));
+        assert!(!titles.iter().any(|t| t.0 == sys_bare.session));
+    }
+
+    /// Regression (joint review #4): external-harness `CreateSession` must apply project and
+    /// initial environments BEFORE spawning `AcpChild`, failing closed and cleaning up the DB row
+    /// when environment activation pauses the session rather than leaking an unguarded child.
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn external_harness_create_session_applies_envs_before_spawn_and_cleans_up_on_error() {
+        let _g = crate::workspace_focus::ARCHIVE_TEST_LOCK.lock().await;
+        let (scratch, a) = agents().await;
+        let store = a.store.clone();
+        let acp_dir = scratch.path().join("acp");
+        std::fs::create_dir_all(&acp_dir).unwrap();
+        std::fs::write(
+            acp_dir.join("agents.yaml"),
+            "dummy-harness:\n  command: /usr/bin/true\n  plugin: false\n  mcp: false\n  skills: false\n",
+        )
+        .unwrap();
+
+        let agents = Agents::spawn(a);
+        // No `EnvOverlay` is installed in this unit test, so activating explicit environment
+        // `"prod"` pauses the session during `inherit_approvals` -> `refuse_if_session_env_paused`
+        // MUST reject before spawning `AcpChild` and clean up the created row.
+        let err = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    harness: Some("dummy-harness".into()),
+                    environments: Some(vec!["prod".into()]),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .expect_err("external-harness CreateSession must fail closed when env pauses session");
+        assert!(
+            err.to_string().contains("session environment is paused"),
+            "unexpected error: {err}"
+        );
+        let listed = agents.ask(ListSessions).await.unwrap();
+        assert!(
+            listed.is_empty(),
+            "failed external-harness CreateSession must not leak a DB row or live child: {listed:?}"
+        );
+        assert!(
+            store.list_sessions().await.unwrap().is_empty(),
+            "store must have no leaked session row after failed external-harness CreateSession"
+        );
+    }
+
+    /// Regression (joint review #5): private sessions inherit project/workspace default
+    /// environments, persist/update them via `StoreFor(session)` instead of `DurableStore`,
+    /// and release env state via `notify_session_ended` on `close_private`.
+    #[tokio::test]
+    async fn private_session_initial_environments_store_for_and_cleanup() {
+        let _g = crate::workspace_focus::ARCHIVE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        let (_scratch, a) = agents().await;
+        let durable = a.store.clone();
+        durable
+            .create_project("Alpha", &crate::store::projects::ProjectPatch::default())
+            .await
+            .unwrap();
+        durable
+            .set_project_environment("Alpha", "proj-on", true, Some("on"))
+            .await
+            .unwrap();
+        durable
+            .create_workspace(
+                "ws-priv",
+                "Private Space",
+                &["Alpha".into()],
+                None,
+                None,
+                None,
+                1000,
+            )
+            .await
+            .unwrap();
+        durable
+            .set_workspace_environment("ws-priv", "ws-on", true, "on")
+            .await
+            .unwrap();
+
+        let agents = Agents::spawn(a);
+        let peer_closed = CancellationToken::new();
+        let opened = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    retention: Retention::Private,
+                    view: Some("view-1".into()),
+                    project: Some("Alpha".into()),
+                    workspace: Some("ws-priv".into()),
+                    ..Default::default()
+                },
+                peer: Some((42, peer_closed.clone())),
+            })
+            .await
+            .unwrap();
+        assert_eq!(opened.retention, Retention::Private);
+
+        // `StoreFor` returns the private session's store containing the resolved defaults,
+        // while the durable store does not contain the private session row.
+        let priv_store = agents.ask(crate::StoreFor(opened.session)).await.unwrap();
+        assert_eq!(
+            priv_store.session_environments(opened.session).await.unwrap(),
+            vec!["proj-on", "ws-on"]
+        );
+        assert!(
+            durable.session(opened.session).await.unwrap().is_none(),
+            "private session must not be written to durable store"
+        );
+        // Updating environments on the private store succeeds (no `session not found`).
+        priv_store
+            .set_session_environments(opened.session, &["proj-on".into()])
+            .await
+            .unwrap();
+        assert_eq!(
+            priv_store.session_environments(opened.session).await.unwrap(),
+            vec!["proj-on"]
+        );
+        assert_eq!(
+            crate::env_hooks::session_created_lens(opened.session).as_deref(),
+            Some("ws-priv")
+        );
+
+        // Leaving/closing the private tree triggers `notify_session_ended`, clearing lens & pause.
+        let _ = agents
+            .ask(LeaveSession {
+                session: opened.session,
+                lease_secret: opened.lease_secret,
+                peer: 42,
+            })
+            .await
+            .unwrap();
+        assert_eq!(crate::env_hooks::session_created_lens(opened.session), None);
+        assert_eq!(tools::registry::session_env_paused(opened.session), None);
     }
 }

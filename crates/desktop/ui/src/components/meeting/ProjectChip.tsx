@@ -8,12 +8,14 @@ import { ProjectIcon } from '@/components/sidebar/ProjectStyle'
 import { Button } from '@/components/ui/button'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from '@/components/ui/command'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { rememberProject, useActiveLens } from '@/lib/lens'
 import { newProjectName, useProjectChoices } from '@/lib/meeting-project'
 
 export function ProjectChip({
   value,
   onChange,
   empty,
+  label,
   disabled,
   variant = 'outline',
   className,
@@ -22,15 +24,19 @@ export function ProjectChip({
   onChange(v: string | null): void
   /** The `null` row's label: "Default" on the start form (the engine resolves it), "No project" on a meeting. */
   empty: string
+  /** Optional override for the closed trigger label (e.g. `"Filed to <project> · Change"`). */
+  label?: string
   disabled?: boolean
   variant?: 'outline' | 'ghost'
   className?: string
 }) {
+  const activeLens = useActiveLens()
   const projects = useProjectChoices()
   const [open, setOpen] = useState(false)
   const [typed, setTyped] = useState('')
   const fresh = newProjectName(typed, projects)
   const pick = (v: string | null) => {
+    if (v) rememberProject(activeLens.id, v)
     if (v !== value) onChange(v)
     setTyped('')
     setOpen(false)
@@ -40,7 +46,7 @@ export function ProjectChip({
       <PopoverTrigger asChild>
         <Button type="button" variant={variant} size="sm" role="combobox" aria-expanded={open} aria-label="Project" disabled={disabled} className={className}>
           <ProjectIcon project={value} className="size-3.5" />
-          <span className="truncate font-normal">{value ?? empty}</span>
+          <span className="truncate font-normal">{label ?? value ?? empty}</span>
           <ChevronDown className="size-4 opacity-70" />
         </Button>
       </PopoverTrigger>

@@ -1,4 +1,5 @@
 import {
+  AppWindow,
   BookOpen,
   Brain,
   FileDiff,
@@ -43,6 +44,7 @@ import type {
   ViewProps,
   VmProps,
   WhiteboardProps,
+  WindowProps,
 } from './open'
 import { TileAlone, TileFrame } from './TileFrame'
 import type { TileKind, TileRender } from './types'
@@ -131,6 +133,11 @@ export const TILE_KINDS: Record<string, TileKind> = {
   ),
   vm: lazyTile((tile) => (tile.props as VmProps).name, () => import('./kinds/vm'), 'vmTile'),
   whiteboard: lazyTile((tile) => (tile.props as WhiteboardProps).title || 'Whiteboard', () => import('./kinds/whiteboard'), 'whiteboardTile'),
+  window: lazyTile(
+    (tile) => (tile.props as WindowProps).title || (tile.props as WindowProps).app || 'Window',
+    () => import('./kinds/window'),
+    'windowTile',
+  ),
 }
 
 /** Each kind's Trellis tab icon (the tab bar shows while views share a panel, e.g. tiles of one kind). */
@@ -156,6 +163,7 @@ export const TILE_ICONS: Record<string, LucideIcon> = {
   view: PanelsTopLeft,
   vm: Monitor,
   whiteboard: Presentation,
+  window: AppWindow,
 }
 
 /** The `tile:<id>` leaf's body: its kind draws it; a tile whose payload is gone (or whose kind this build lacks) says so

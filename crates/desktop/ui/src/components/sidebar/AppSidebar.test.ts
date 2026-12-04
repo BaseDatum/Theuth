@@ -460,7 +460,7 @@ test('Inbox is the first row, Spaces sits directly below Inbox with Eye icon, an
   expect(wsItem.querySelector('[data-active-workspace-name]')?.textContent).toBe('Main')
   // Single row — workspaces are never listed as sub-rows in the sidebar, and no dialog chevron on desktop.
   expect(wsItem.querySelectorAll('li').length).toBe(0)
-  expect(wsItem.querySelector('button[aria-label="Switch workspace"]')).toBeNull()
+  expect(wsItem.querySelector('button[aria-label="Switch space"]')).toBeNull()
 
   // On expanded desktop, clicking Spaces opens the anchored Spaces popover (not the centered switcher dialog).
   const switcherSpy = vi.fn()
@@ -837,10 +837,10 @@ test('on phone (isMobile): SidebarRowActions and Chat shortcut hint are hidden, 
     expect(navigate).toHaveBeenCalledWith({ to: '/settings' })
     expect(controls!.openMobile).toBe(false)
 
-    // Spaces row on phone keeps the Switch workspace chevron (dialog) instead of the desktop popover.
+    // Spaces row on phone keeps the Switch space chevron (dialog) instead of the desktop popover.
     await openSheet()
     const spacesItem = row('Spaces').item
-    const switchBtn = spacesItem.querySelector<HTMLButtonElement>('button[aria-label="Switch workspace"]')
+    const switchBtn = spacesItem.querySelector<HTMLButtonElement>('button[aria-label="Switch space"]')
     expect(switchBtn).not.toBeNull()
     const switcherSpy = vi.fn()
     window.addEventListener('theuth:workspace-switcher', switcherSpy)

@@ -994,7 +994,13 @@ impl State {
             let (session, call_id) = m
                 .record
                 .unwrap_or_else(|| (EXPORT_SESSION, format!("export-{}", uuid::Uuid::now_v7())));
-            let s = self.show_as(session, call_id, args, false).await?;
+            let prov = crate::store::Provenance {
+                source_doc: m.doc,
+                notebook: None,
+            };
+            let s = self
+                .show_with_provenance(session, call_id, args, false, prov)
+                .await?;
             return Ok(ExportResult {
                 artifact_id: Some(s.artifact.id),
                 call_id: Some(s.artifact.call_id),
@@ -1313,6 +1319,54 @@ mod pipeline_tests {
         assert_eq!(a.name, "Surface fence render.pdf");
         assert!(a.preview.as_ref().is_some_and(|p| p.is_file()));
         assert_eq!(a.pages, r.pages);
+    }
+
+    #[tokio::test]
+    async fn export_sets_source_doc_and_show_persists_notebook_and_project_snapshot() {
+        let (state, _dir) = open().await;
+
+        // 1. Export under EXPORT_SESSION records `source_doc`.
+        let mut d = doc(ExportFormat::Markdown, None, Vec::new());
+        d.doc = Some("doc-export-42".into());
+        let r = state.export_doc(d).await.unwrap();
+        let export_call = r.call_id.unwrap();
+        let raw = state.record_raw(&export_call).await.unwrap();
+        assert_eq!(raw.artifact.session, EXPORT_SESSION);
+        assert_eq!(raw.source_doc.as_deref(), Some("doc-export-42"));
+
+        // 2. Show in a project-labelled session captures `notebook` and `project_snapshot`,
+        //    and retains `project` via `project_snapshot` even after the session resolver drops it.
+        let sess = SessionId::new();
+        tools::project_gate::register_session_project_resolver(std::sync::Arc::new(move |s| {
+            Box::pin(async move { (s == sess).then(|| "Client Alpha".to_owned()) })
+        }));
+        let shown = state
+            .show(
+                sess,
+                "ov-call-1".into(),
+                ShowArgs {
+                    content: Some("# Briefing\nKey points".into()),
+                    name: Some("briefing.md".into()),
+                    notebook: Some("nb-99".into()),
+                    ..ShowArgs::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(shown.artifact.project.as_deref(), Some("Client Alpha"));
+        let raw_ov = state.record_raw("ov-call-1").await.unwrap();
+        assert_eq!(raw_ov.notebook.as_deref(), Some("nb-99"));
+        assert_eq!(raw_ov.project_snapshot.as_deref(), Some("Client Alpha"));
+
+        // Simulate deleted session (resolver returns None): `record` and `list` still fall back to `project_snapshot`.
+        tools::project_gate::register_session_project_resolver(std::sync::Arc::new(|_| {
+            Box::pin(async { None })
+        }));
+        let read_back = state.record("ov-call-1").await.unwrap();
+        assert_eq!(read_back.project.as_deref(), Some("Client Alpha"));
+        let listed = state.list(Some(sess), false).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].project.as_deref(), Some("Client Alpha"));
     }
 
     #[tokio::test]

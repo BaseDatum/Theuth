@@ -257,6 +257,10 @@ impl Provider for Brave {
         Some(self.timeout)
     }
 
+    fn api_urls(&self) -> Vec<String> {
+        vec![self.url.clone()]
+    }
+
     fn meta(&self) -> ProviderMeta {
         ProviderMeta {
             name: NAME,

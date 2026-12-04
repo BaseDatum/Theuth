@@ -365,7 +365,7 @@ async fn search_request(api: &Engine, kind: state::RequestKind) -> state::Reply 
             limit,
         } => Reply::Results {
             result: api
-                .search(query, Some(categories.clone()), Some(limit))
+                .search(query, Some(categories.clone()), Some(limit), None)
                 .await
                 .map_err(crate::reason),
             categories,

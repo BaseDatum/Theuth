@@ -7,21 +7,39 @@ use crate::types::Priority;
 /// One project step; larger than any priority weight so order beats priority.
 pub const RANK_STEP: u32 = 100;
 
-/// `len - index` for a project in `order`, 0 for an unranked or absent project.
+/// `len - index` for an active project in `order`, 0 for an unranked, absent, or archived project.
 pub fn project_score(project: Option<&str>, order: &[String]) -> u32 {
-    project
-        .and_then(|p| order.iter().position(|o| o == p))
-        .map_or(0, |i| (order.len() - i) as u32)
+    let Some(p) = project else {
+        return 0;
+    };
+    if tools::project_gate::is_project_archived(p) {
+        return 0;
+    }
+    let active: Vec<&String> = order
+        .iter()
+        .filter(|o| !tools::project_gate::is_project_archived(o))
+        .collect();
+    active
+        .iter()
+        .position(|o| o.as_str() == p)
+        .map_or(0, |i| (active.len() - i) as u32)
 }
 
-/// `project_score * RANK_STEP + priority.weight()`; higher sooner.
+/// `project_score * RANK_STEP + priority.weight()`; higher sooner. Archived projects rank 0.
 pub fn rank(priority: Priority, project: Option<&str>, order: &[String]) -> u32 {
+    if project.is_some_and(tools::project_gate::is_project_archived) {
+        return 0;
+    }
     project_score(project, order) * RANK_STEP + priority.weight()
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Serializes `tasks` tests that mutate process-wide `tools::project_gate`.
+    pub(crate) static ARCHIVE_TEST_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
     fn order() -> Vec<String> {
         vec!["sre".into(), "web".into()]
@@ -56,5 +74,19 @@ mod tests {
         assert_eq!(Priority::parse("high"), Some(Priority::High));
         assert_eq!(Priority::parse("x"), None);
         assert_eq!(Priority::default().as_str(), "medium");
+    }
+
+    #[tokio::test]
+    async fn archived_projects_are_ignored_in_ranking() {
+        let _g = ARCHIVE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(["sre".to_owned()]);
+        assert_eq!(project_score(Some("sre"), &order()), 0);
+        assert_eq!(rank(Priority::Urgent, Some("sre"), &order()), 0);
+        assert_eq!(project_score(Some("web"), &order()), 1);
+        assert!(
+            rank(Priority::Low, Some("web"), &order())
+                > rank(Priority::Urgent, Some("sre"), &order())
+        );
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
     }
 }

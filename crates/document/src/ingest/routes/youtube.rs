@@ -98,6 +98,11 @@ pub async fn extract(
     }
     #[cfg(not(target_os = "ios"))]
     {
+        if web::fetch::current_session().is_some_and(|sid| {
+            tools::spawn_wrap::cached_session_overlay(sid).is_some_and(|ov| ov.guarded)
+        }) {
+            anyhow::bail!("yt-dlp audio download is denied in guarded sessions");
+        }
         let out = ctx
             .data_dir
             .join("attachments")

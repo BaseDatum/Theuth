@@ -65,6 +65,7 @@ import { Route as TasksIndexRouteImport } from './routes/tasks.index'
 import { Route as TasksIdRouteImport } from './routes/tasks.$id'
 import { Route as TasksGraphRouteImport } from './routes/tasks.graph'
 import { Route as TerminalsIdRouteImport } from './routes/terminals_.$id'
+import { Route as VaultEnvironmentsRouteImport } from './routes/vault_.environments'
 import { Route as VmNameRouteImport } from './routes/vm.$name'
 import { Route as WebIdRouteImport } from './routes/web.$id'
 import { Route as WhiteboardsIdRouteImport } from './routes/whiteboards_.$id'
@@ -75,8 +76,10 @@ import { Route as PtySessionJobRouteImport } from './routes/pty.$session.$job'
 import { Route as RoutinesNameIndexRouteImport } from './routes/routines.$name.index'
 import { Route as RoutinesNameSectionRouteImport } from './routes/routines.$name.$section'
 import { Route as RoutinesNameGraphRouteImport } from './routes/routines.$name.graph'
+import { Route as SettingsEnvironmentsNameRouteImport } from './routes/settings.environments.$name'
 import { Route as TerminalEngineShellRouteImport } from './routes/terminal.$engine.$shell'
 import { Route as TileKindSessionRouteImport } from './routes/tile.$kind.$session'
+import { Route as VaultEnvironmentsNameRouteImport } from './routes/vault_.environments_.$name'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -358,6 +361,11 @@ const TerminalsIdRoute = TerminalsIdRouteImport.update({
   path: '/terminals/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
+const VaultEnvironmentsRoute = VaultEnvironmentsRouteImport.update({
+  id: '/vault_/environments',
+  path: '/vault/environments',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const VmNameRoute = VmNameRouteImport.update({
   id: '/vm/$name',
   path: '/vm/$name',
@@ -408,6 +416,12 @@ const RoutinesNameGraphRoute = RoutinesNameGraphRouteImport.update({
   path: '/routines/$name/graph',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsEnvironmentsNameRoute =
+  SettingsEnvironmentsNameRouteImport.update({
+    id: '/settings/environments/$name',
+    path: '/settings/environments/$name',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const TerminalEngineShellRoute = TerminalEngineShellRouteImport.update({
   id: '/terminal/$engine/$shell',
   path: '/terminal/$engine/$shell',
@@ -416,6 +430,11 @@ const TerminalEngineShellRoute = TerminalEngineShellRouteImport.update({
 const TileKindSessionRoute = TileKindSessionRouteImport.update({
   id: '/tile/$kind/$session',
   path: '/tile/$kind/$session',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const VaultEnvironmentsNameRoute = VaultEnvironmentsNameRouteImport.update({
+  id: '/vault_/environments_/$name',
+  path: '/vault/environments/$name',
   getParentRoute: () => rootRouteImport,
 } as any)
 
@@ -468,6 +487,7 @@ export interface FileRoutesByFullPath {
   '/tasks/$id': typeof TasksIdRoute
   '/tasks/graph': typeof TasksGraphRoute
   '/terminals/$id': typeof TerminalsIdRoute
+  '/vault/environments': typeof VaultEnvironmentsRoute
   '/vm/$name': typeof VmNameRoute
   '/web/$id': typeof WebIdRoute
   '/whiteboards/$id': typeof WhiteboardsIdRoute
@@ -484,8 +504,10 @@ export interface FileRoutesByFullPath {
   '/pty/$session/$job': typeof PtySessionJobRoute
   '/routines/$name/$section': typeof RoutinesNameSectionRoute
   '/routines/$name/graph': typeof RoutinesNameGraphRoute
+  '/settings/environments/$name': typeof SettingsEnvironmentsNameRoute
   '/terminal/$engine/$shell': typeof TerminalEngineShellRoute
   '/tile/$kind/$session': typeof TileKindSessionRoute
+  '/vault/environments/$name': typeof VaultEnvironmentsNameRoute
   '/agents/$name/': typeof AgentsNameIndexRoute
   '/routines/$name/': typeof RoutinesNameIndexRoute
 }
@@ -537,6 +559,7 @@ export interface FileRoutesByTo {
   '/tasks/$id': typeof TasksIdRoute
   '/tasks/graph': typeof TasksGraphRoute
   '/terminals/$id': typeof TerminalsIdRoute
+  '/vault/environments': typeof VaultEnvironmentsRoute
   '/vm/$name': typeof VmNameRoute
   '/web/$id': typeof WebIdRoute
   '/whiteboards/$id': typeof WhiteboardsIdRoute
@@ -553,8 +576,10 @@ export interface FileRoutesByTo {
   '/pty/$session/$job': typeof PtySessionJobRoute
   '/routines/$name/$section': typeof RoutinesNameSectionRoute
   '/routines/$name/graph': typeof RoutinesNameGraphRoute
+  '/settings/environments/$name': typeof SettingsEnvironmentsNameRoute
   '/terminal/$engine/$shell': typeof TerminalEngineShellRoute
   '/tile/$kind/$session': typeof TileKindSessionRoute
+  '/vault/environments/$name': typeof VaultEnvironmentsNameRoute
   '/agents/$name': typeof AgentsNameIndexRoute
   '/routines/$name': typeof RoutinesNameIndexRoute
 }
@@ -608,6 +633,7 @@ export interface FileRoutesById {
   '/tasks/$id': typeof TasksIdRoute
   '/tasks/graph': typeof TasksGraphRoute
   '/terminals_/$id': typeof TerminalsIdRoute
+  '/vault_/environments': typeof VaultEnvironmentsRoute
   '/vm/$name': typeof VmNameRoute
   '/web/$id': typeof WebIdRoute
   '/whiteboards_/$id': typeof WhiteboardsIdRoute
@@ -624,8 +650,10 @@ export interface FileRoutesById {
   '/pty/$session/$job': typeof PtySessionJobRoute
   '/routines/$name/$section': typeof RoutinesNameSectionRoute
   '/routines/$name/graph': typeof RoutinesNameGraphRoute
+  '/settings/environments/$name': typeof SettingsEnvironmentsNameRoute
   '/terminal/$engine/$shell': typeof TerminalEngineShellRoute
   '/tile/$kind/$session': typeof TileKindSessionRoute
+  '/vault_/environments_/$name': typeof VaultEnvironmentsNameRoute
   '/agents/$name/': typeof AgentsNameIndexRoute
   '/routines/$name/': typeof RoutinesNameIndexRoute
 }
@@ -680,6 +708,7 @@ export interface FileRouteTypes {
     | '/tasks/$id'
     | '/tasks/graph'
     | '/terminals/$id'
+    | '/vault/environments'
     | '/vm/$name'
     | '/web/$id'
     | '/whiteboards/$id'
@@ -696,8 +725,10 @@ export interface FileRouteTypes {
     | '/pty/$session/$job'
     | '/routines/$name/$section'
     | '/routines/$name/graph'
+    | '/settings/environments/$name'
     | '/terminal/$engine/$shell'
     | '/tile/$kind/$session'
+    | '/vault/environments/$name'
     | '/agents/$name/'
     | '/routines/$name/'
   fileRoutesByTo: FileRoutesByTo
@@ -749,6 +780,7 @@ export interface FileRouteTypes {
     | '/tasks/$id'
     | '/tasks/graph'
     | '/terminals/$id'
+    | '/vault/environments'
     | '/vm/$name'
     | '/web/$id'
     | '/whiteboards/$id'
@@ -765,8 +797,10 @@ export interface FileRouteTypes {
     | '/pty/$session/$job'
     | '/routines/$name/$section'
     | '/routines/$name/graph'
+    | '/settings/environments/$name'
     | '/terminal/$engine/$shell'
     | '/tile/$kind/$session'
+    | '/vault/environments/$name'
     | '/agents/$name'
     | '/routines/$name'
   id:
@@ -819,6 +853,7 @@ export interface FileRouteTypes {
     | '/tasks/$id'
     | '/tasks/graph'
     | '/terminals_/$id'
+    | '/vault_/environments'
     | '/vm/$name'
     | '/web/$id'
     | '/whiteboards_/$id'
@@ -835,8 +870,10 @@ export interface FileRouteTypes {
     | '/pty/$session/$job'
     | '/routines/$name/$section'
     | '/routines/$name/graph'
+    | '/settings/environments/$name'
     | '/terminal/$engine/$shell'
     | '/tile/$kind/$session'
+    | '/vault_/environments_/$name'
     | '/agents/$name/'
     | '/routines/$name/'
   fileRoutesById: FileRoutesById
@@ -885,6 +922,7 @@ export interface RootRouteChildren {
   TasksIdRoute: typeof TasksIdRoute
   TasksGraphRoute: typeof TasksGraphRoute
   TerminalsIdRoute: typeof TerminalsIdRoute
+  VaultEnvironmentsRoute: typeof VaultEnvironmentsRoute
   VmNameRoute: typeof VmNameRoute
   WebIdRoute: typeof WebIdRoute
   WhiteboardsIdRoute: typeof WhiteboardsIdRoute
@@ -900,8 +938,10 @@ export interface RootRouteChildren {
   PtySessionJobRoute: typeof PtySessionJobRoute
   RoutinesNameSectionRoute: typeof RoutinesNameSectionRoute
   RoutinesNameGraphRoute: typeof RoutinesNameGraphRoute
+  SettingsEnvironmentsNameRoute: typeof SettingsEnvironmentsNameRoute
   TerminalEngineShellRoute: typeof TerminalEngineShellRoute
   TileKindSessionRoute: typeof TileKindSessionRoute
+  VaultEnvironmentsNameRoute: typeof VaultEnvironmentsNameRoute
   AgentsNameIndexRoute: typeof AgentsNameIndexRoute
   RoutinesNameIndexRoute: typeof RoutinesNameIndexRoute
 }
@@ -1300,6 +1340,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof TerminalsIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/vault_/environments': {
+      id: '/vault_/environments'
+      path: '/vault/environments'
+      fullPath: '/vault/environments'
+      preLoaderRoute: typeof VaultEnvironmentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/vm/$name': {
       id: '/vm/$name'
       path: '/vm/$name'
@@ -1370,6 +1417,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof RoutinesNameGraphRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings/environments/$name': {
+      id: '/settings/environments/$name'
+      path: '/settings/environments/$name'
+      fullPath: '/settings/environments/$name'
+      preLoaderRoute: typeof SettingsEnvironmentsNameRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/terminal/$engine/$shell': {
       id: '/terminal/$engine/$shell'
       path: '/terminal/$engine/$shell'
@@ -1382,6 +1436,13 @@ declare module '@tanstack/react-router' {
       path: '/tile/$kind/$session'
       fullPath: '/tile/$kind/$session'
       preLoaderRoute: typeof TileKindSessionRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/vault_/environments_/$name': {
+      id: '/vault_/environments_/$name'
+      path: '/vault/environments/$name'
+      fullPath: '/vault/environments/$name'
+      preLoaderRoute: typeof VaultEnvironmentsNameRouteImport
       parentRoute: typeof rootRouteImport
     }
   }
@@ -1483,6 +1544,7 @@ const rootRouteChildren: RootRouteChildren = {
   TasksIdRoute: TasksIdRoute,
   TasksGraphRoute: TasksGraphRoute,
   TerminalsIdRoute: TerminalsIdRoute,
+  VaultEnvironmentsRoute: VaultEnvironmentsRoute,
   VmNameRoute: VmNameRoute,
   WebIdRoute: WebIdRoute,
   WhiteboardsIdRoute: WhiteboardsIdRoute,
@@ -1498,8 +1560,10 @@ const rootRouteChildren: RootRouteChildren = {
   PtySessionJobRoute: PtySessionJobRoute,
   RoutinesNameSectionRoute: RoutinesNameSectionRoute,
   RoutinesNameGraphRoute: RoutinesNameGraphRoute,
+  SettingsEnvironmentsNameRoute: SettingsEnvironmentsNameRoute,
   TerminalEngineShellRoute: TerminalEngineShellRoute,
   TileKindSessionRoute: TileKindSessionRoute,
+  VaultEnvironmentsNameRoute: VaultEnvironmentsNameRoute,
   AgentsNameIndexRoute: AgentsNameIndexRoute,
   RoutinesNameIndexRoute: RoutinesNameIndexRoute,
 }

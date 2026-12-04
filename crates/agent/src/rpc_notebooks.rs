@@ -220,17 +220,24 @@ impl AgentNotebooksApiServer for Server {
                 None::<()>,
             ));
         }
+        let normalized_project = normalize_notebook_project_create(project.as_deref())?;
         let r = doc_send(
             &documents()?,
             document::NotebookCreate {
                 title: title.trim().to_owned(),
                 description: description.clone().unwrap_or_default(),
-                project: project.clone().filter(|p| !p.trim().is_empty()),
+                project: normalized_project.clone(),
                 by: document::Principal::Owner { device: None },
             },
         )
         .await;
-        doc_forward(ext, "notebook_create", (&title, &description, &project), r).await
+        doc_forward(
+            ext,
+            "notebook_create",
+            (&title, &description, &normalized_project),
+            r,
+        )
+        .await
     }
 
     async fn notebook_update(
@@ -242,14 +249,16 @@ impl AgentNotebooksApiServer for Server {
         archived: Option<bool>,
     ) -> RpcResult<()> {
         owner(ext)?;
+        let normalized_project = normalize_notebook_project_update(project.as_deref())?;
+        let forwarded_project = normalized_project
+            .as_ref()
+            .map(|opt| opt.clone().unwrap_or_default());
         let r = doc_send(
             &documents()?,
             document::NotebookUpdate {
                 id: id.clone(),
                 title: title.clone().filter(|t| !t.trim().is_empty()),
-                project: project
-                    .clone()
-                    .map(|p| Some(p).filter(|p| !p.trim().is_empty())),
+                project: normalized_project,
                 archived,
                 by: document::Principal::Owner { device: None },
             },
@@ -258,7 +267,7 @@ impl AgentNotebooksApiServer for Server {
         doc_forward(
             ext,
             "notebook_update",
-            (&id, &title, &project, &archived),
+            (&id, &title, &forwarded_project, &archived),
             r,
         )
         .await
@@ -561,7 +570,73 @@ impl AgentNotebooksApiServer for Server {
     }
 }
 
+fn invalid_project(msg: String) -> ErrorObjectOwned {
+    ErrorObjectOwned::owned(
+        jsonrpsee::types::error::INVALID_PARAMS_CODE,
+        msg,
+        None::<()>,
+    )
+}
+
+/// Normalize a `notebook_create` project label with `project::normalize_project`.
+/// `None` or blank (`""` / spaces without control chars) maps to `Ok(None)` (unfiled).
+fn normalize_notebook_project_create(project: Option<&str>) -> RpcResult<Option<String>> {
+    match project {
+        None => Ok(None),
+        Some(p) if p.trim().is_empty() && !p.chars().any(char::is_control) => Ok(None),
+        Some(p) => agent::project::normalize_project(Some(p)).map_err(invalid_project),
+    }
+}
+
+/// Normalize a `notebook_update` project label with `project::normalize_project`.
+/// `None` = unchanged; `Some("")` (or spaces without control chars) = clear (`Some(None)`);
+/// `Some(label)` = normalized label (`Some(Some(trimmed))`).
+fn normalize_notebook_project_update(project: Option<&str>) -> RpcResult<Option<Option<String>>> {
+    match project {
+        None => Ok(None),
+        Some(p) if p.trim().is_empty() && !p.chars().any(char::is_control) => Ok(Some(None)),
+        Some(p) => Ok(Some(
+            agent::project::normalize_project(Some(p)).map_err(invalid_project)?,
+        )),
+    }
+}
+
 pub(super) fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
     rpc_core::DescribedModule::new(AgentNotebooksApiServer::into_rpc(server), rpc_descriptors())
         .expect("agent RPC descriptors")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notebook_project_normalization_trims_clears_and_rejects_invalid() {
+        assert_eq!(normalize_notebook_project_create(None).unwrap(), None);
+        assert_eq!(normalize_notebook_project_create(Some("   ")).unwrap(), None);
+        assert_eq!(
+            normalize_notebook_project_create(Some("  Alpha  "))
+                .unwrap()
+                .as_deref(),
+            Some("Alpha")
+        );
+        assert!(normalize_notebook_project_create(Some("a\nb")).is_err());
+        assert!(normalize_notebook_project_create(Some("\n")).is_err());
+        assert!(normalize_notebook_project_create(Some(&"a".repeat(129))).is_err());
+
+        assert_eq!(normalize_notebook_project_update(None).unwrap(), None);
+        assert_eq!(
+            normalize_notebook_project_update(Some("")).unwrap(),
+            Some(None)
+        );
+        assert_eq!(
+            normalize_notebook_project_update(Some("   ")).unwrap(),
+            Some(None)
+        );
+        assert_eq!(
+            normalize_notebook_project_update(Some("  Beta ")).unwrap(),
+            Some(Some("Beta".into()))
+        );
+        assert!(normalize_notebook_project_update(Some("a\tb")).is_err());
+    }
 }

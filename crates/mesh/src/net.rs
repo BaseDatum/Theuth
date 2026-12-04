@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use data_encoding::BASE32_NOPAD;
+use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::{
     ConnectOptions, Connection, QuicTransportConfig, RecvStream, SendStream, VarInt, presets,
 };
@@ -24,6 +25,7 @@ use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr,
 };
+use iroh_blobs::BlobsProtocol;
 use iroh_gossip::net::Gossip;
 use replica::{ByteStream, PeerEvent, PeerId, Transport};
 use serde::{Deserialize, Serialize};
@@ -73,6 +75,22 @@ pub trait ContactAlpn: Send + Sync + 'static {
     fn hints(&self, _remote: &str) -> Vec<std::net::SocketAddr> {
         Vec::new()
     }
+}
+
+/// 240 §3.7: what the window streaming layer plugs into `theuth/window/1`
+/// ([`replica::ALPN_WINDOW`]). Without one every inbound connection is refused.
+///
+/// Unlike [`ContactAlpn`] (which operates on individual bidirectional byte streams),
+/// `WindowAlpn` receives the full dedicated QUIC [`Connection`] so it can accept the
+/// bidirectional control stream (Stream 0) and open one unidirectional stream per GOP
+/// with `SendStream::reset` on GOP switch or backpressure drop.
+pub trait WindowAlpn: Send + Sync + 'static {
+    /// Serve one dedicated `theuth/window/1` connection from an already-admitted paired peer.
+    fn accept(
+        &self,
+        peer: PeerId,
+        conn: Connection,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send>>;
 }
 
 /// `mesh.relay` value meaning n0's public relays.
@@ -497,11 +515,21 @@ pub struct Net {
     pub(crate) nearby: crate::nearby::State,
     /// 183 §7.2: the a2a plugin's `theuth/a2a/1` handler, once installed.
     contacts: std::sync::OnceLock<Arc<dyn ContactAlpn>>,
+    /// Blobs protocol handler (`iroh_blobs::ALPN`), installed by the artifact plugin.
+    blobs: std::sync::OnceLock<BlobsProtocol>,
+    /// In-memory address lookup fed with paired peers' addresses so `iroh-blobs`
+    /// `Downloader` can dial loopback/LAN peers without discovery or relays.
+    blobs_lookup: MemoryLookup,
     /// 183 §7.2: `theuth/a2a/1` connections by contact, both directions (dialed ones are
     /// reused; Remove or Block closes them all).
     a2a_conns: Mutex<HashMap<EndpointId, Vec<Connection>>>,
     /// 183 §7.2: each remote's shared `theuth/a2a/1` stream budget.
     a2a_stream_budgets: Mutex<HashMap<EndpointId, Arc<tokio::sync::Semaphore>>>,
+    /// 240 §3.7: installed `theuth/window/1` handler, once registered.
+    window_handler: RwLock<Option<Arc<dyn WindowAlpn>>>,
+    /// 240 §3.7: dedicated outbound `theuth/window/1` connections tracked per peer so
+    /// unpairing closes them without caching/reusing them across panes.
+    window_conns: Mutex<HashMap<EndpointId, Vec<Connection>>>,
     /// 184 §8.1: the docs gate's frames and what this engine advertises.
     pub(crate) docs: DocsLive,
     /// Dev only (debug builds on a loopback bind; `None` in release): the file
@@ -519,8 +547,9 @@ impl std::fmt::Debug for Net {
 }
 
 /// Every ALPN whose inbound streams are handed out through [`Transport::accept`].
-const STREAM_ALPNS: [&str; 10] = [
+const STREAM_ALPNS: [&str; 12] = [
     replica::ALPN_RECORDS,
+    replica::ALPN_RECORDS2,
     replica::ALPN_ACP,
     replica::ALPN_SESSIONS,
     replica::ALPN_KNOWLEDGE,
@@ -530,6 +559,7 @@ const STREAM_ALPNS: [&str; 10] = [
     replica::ALPN_DOUBLE,
     replica::ALPN_PTY,
     replica::ALPN_DESKTOP,
+    replica::ALPN_DOCSYNC,
 ];
 
 impl Net {
@@ -561,6 +591,12 @@ impl Net {
         // 183 §7.2: always registered; [`A2aGate`] refuses everyone until the a2a plugin
         // installs its handler, and then everyone but contacts and an open window's strangers.
         alpns.push(ALPN_A2A.as_bytes().to_vec());
+        // Always registered; [`BlobsGate`] refuses unpaired peers (contacts/strangers) and
+        // refuses until the artifact plugin installs its store via [`Net::set_blobs`].
+        alpns.push(iroh_blobs::ALPN.to_vec());
+        let blobs_lookup = MemoryLookup::new();
+        // 240 §3.7: dedicated QUIC connections for live native window panes (paired peers only).
+        alpns.push(replica::ALPN_WINDOW.as_bytes().to_vec());
         let transport_config = QuicTransportConfig::builder()
             .keep_alive_interval(Duration::from_secs(15))
             .max_idle_timeout(Some(VarInt::from_u32(60_000).into()))
@@ -568,6 +604,7 @@ impl Net {
         let builder = Endpoint::builder(presets::Minimal)
             .secret_key(opts.secret)
             .alpns(alpns)
+            .address_lookup(blobs_lookup.clone())
             .relay_mode(relay_mode)
             .transport_config(transport_config);
         let builder = match opts.bind_addr {
@@ -600,6 +637,8 @@ impl Net {
             let mut rb = Router::builder(endpoint.clone())
                 .accept(ALPN_MESH, Control(weak.clone()))
                 .accept(ALPN_A2A, A2aGate { net: weak.clone() })
+                .accept(iroh_blobs::ALPN, BlobsGate { net: weak.clone() })
+                .accept(replica::ALPN_WINDOW, WindowGate { net: weak.clone() })
                 .accept(
                     replica::ALPN_GOSSIP,
                     Gated {
@@ -637,7 +676,7 @@ impl Net {
                 refreshing: tokio::sync::Mutex::new(()),
                 presence: Mutex::new(HashMap::new()),
                 outbound: tokio::sync::Mutex::new(HashMap::new()),
-            outbound_dialing: Mutex::new(HashMap::new()),
+                outbound_dialing: Mutex::new(HashMap::new()),
                 events,
                 peers_gen,
                 inbound,
@@ -648,8 +687,12 @@ impl Net {
                 keyring: crate::keys::State::default(),
                 nearby: crate::nearby::State::new(opts.mdns),
                 contacts: std::sync::OnceLock::new(),
+                blobs: std::sync::OnceLock::new(),
+                blobs_lookup,
                 a2a_conns: Mutex::new(HashMap::new()),
                 a2a_stream_budgets: Mutex::new(HashMap::new()),
+                window_handler: RwLock::new(None),
+                window_conns: Mutex::new(HashMap::new()),
                 docs: DocsLive::default(),
                 dev_drop: dev_drop_file(opts.bind_addr),
             }
@@ -728,6 +771,11 @@ impl Net {
             .unwrap_or_default();
         conns.extend(
             Self::lock(&self.inbound_conns)
+                .remove(peer)
+                .unwrap_or_default(),
+        );
+        conns.extend(
+            Self::lock(&self.window_conns)
                 .remove(peer)
                 .unwrap_or_default(),
         );
@@ -920,6 +968,82 @@ impl Net {
     /// 183 §7.2: install the a2a plugin's `theuth/a2a/1` handler (the first call wins).
     pub fn set_contacts(&self, handler: Arc<dyn ContactAlpn>) {
         let _ = self.contacts.set(handler);
+    }
+
+    /// Install the `iroh-blobs` handler served over [`iroh_blobs::ALPN`] to paired mesh peers
+    /// (the first call wins).
+    pub fn set_blobs(&self, handler: BlobsProtocol) {
+        let _ = self.blobs.set(handler);
+    }
+
+    /// Refresh the endpoint's in-memory address lookup for `id` from stored peer hints and
+    /// any active control-connection paths so `iroh-blobs` can dial direct/loopback peers.
+    pub async fn refresh_peer_addr(&self, id: EndpointId) {
+        let mut addr = self.addr_for(id).await;
+        if let Some(conn) = self.control_conn(&id) {
+            for p in conn.paths().iter() {
+                addr.addrs.insert(p.remote_addr().clone());
+            }
+        }
+        if !addr.addrs.is_empty() {
+            self.blobs_lookup.add_endpoint_info(addr);
+        }
+    }
+
+    /// Whether `id` is currently blocked by the dev drop file (always `false` in release).
+    pub fn is_dropped(&self, id: &EndpointId) -> bool {
+        self.dropped(id)
+    }
+
+    /// 240 §3.7: install or replace the `theuth/window/1` ([`replica::ALPN_WINDOW`]) handler.
+    pub fn set_window_handler(&self, handler: Arc<dyn WindowAlpn>) {
+        *self
+            .window_handler
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = Some(handler);
+    }
+
+    /// Retrieve the currently installed `theuth/window/1` handler, if any.
+    fn window_handler(&self) -> Option<Arc<dyn WindowAlpn>> {
+        self.window_handler
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Track a dedicated outbound `theuth/window/1` connection so unpairing closes it.
+    fn track_window_outbound(&self, peer: EndpointId, conn: &Connection) {
+        let mut m = Self::lock(&self.window_conns);
+        let list = m.entry(peer).or_default();
+        list.retain(|c| c.close_reason().is_none());
+        list.push(conn.clone());
+    }
+
+    /// 240 §3.7: open a dedicated `theuth/window/1` ([`replica::ALPN_WINDOW`]) QUIC
+    /// connection to a paired peer.
+    ///
+    /// Unlike [`Transport::open`], this connection is never cached or reused with
+    /// `ALPN_RPC`, so each window pane owns its own QUIC connection (1 bidi control
+    /// stream + 1 uni stream per GOP) and closing the pane closes the connection
+    /// cleanly. Still tracked per peer so unpairing tears it down immediately.
+    pub async fn dial_window(&self, peer: &PeerId) -> anyhow::Result<Connection> {
+        let id = EndpointId::from_str(&peer.0).with_context(|| format!("bad peer id {peer}"))?;
+        anyhow::ensure!(self.is_paired(&id), "{peer} is not a paired engine");
+        anyhow::ensure!(!self.dropped(&id), "{peer}: traffic dropped (dev)");
+        let addr = self.addr_for(id).await;
+        let conn = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            self.endpoint.connect(addr, replica::ALPN_WINDOW.as_bytes()),
+        )
+        .await
+        .context("dial timed out")?
+        .with_context(|| format!("dial {} on {}", id.fmt_short(), replica::ALPN_WINDOW))?;
+        if !self.is_paired(&id) || self.dropped(&id) {
+            conn.close(0u32.into(), b"removed");
+            anyhow::bail!("{} is no longer a paired engine", id.fmt_short());
+        }
+        self.track_window_outbound(id, &conn);
+        Ok(conn)
     }
 
     /// 183 §7.2: one bidirectional `theuth/a2a/1` stream to `eid` (a contact, or the inviter
@@ -2304,6 +2428,34 @@ async fn serve_a2a(
     }
 }
 
+/// 240 §3.7: `theuth/window/1` (`replica::ALPN_WINDOW`). Admits only paired family peers
+/// (never strangers, never dropped/unpaired peers) and hands the raw dedicated QUIC
+/// [`Connection`] to the installed [`WindowAlpn`] handler.
+#[derive(Debug, Clone)]
+struct WindowGate {
+    net: std::sync::Weak<Net>,
+}
+
+impl ProtocolHandler for WindowGate {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let Some(net) = self.net.upgrade() else {
+            return Ok(());
+        };
+        let peer = connection.remote_id();
+        if !net.is_paired(&peer) || net.dropped(&peer) {
+            connection.close(0u32.into(), b"not paired");
+            return Ok(());
+        }
+        let Some(handler) = net.window_handler() else {
+            connection.close(0u32.into(), b"window handler unavailable");
+            return Ok(());
+        };
+        net.track_inbound(peer, &connection);
+        handler.accept(PeerId(peer.to_string()), connection).await;
+        Ok(())
+    }
+}
+
 /// Stream ALPNs: paired peers only; every accepted bi stream is queued for
 /// [`Transport::accept`].
 #[derive(Debug, Clone)]
@@ -2334,6 +2486,40 @@ impl ProtocolHandler for Inbound {
             net.deliver_inbound(self.alpn, (pid.clone(), stream)).await;
         }
         Ok(())
+    }
+}
+
+/// Paired-peers-only gate in front of the `iroh-blobs` protocol handler installed via
+/// [`Net::set_blobs`]. Contacts and strangers are refused before reaching the store.
+#[derive(Debug, Clone)]
+struct BlobsGate {
+    net: std::sync::Weak<Net>,
+}
+
+impl ProtocolHandler for BlobsGate {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let Some(net) = self.net.upgrade() else {
+            return Ok(());
+        };
+        let peer = connection.remote_id();
+        if !net.is_paired(&peer) || net.dropped(&peer) {
+            connection.close(0u32.into(), b"not paired");
+            return Ok(());
+        }
+        let Some(handler) = net.blobs.get().cloned() else {
+            connection.close(0u32.into(), b"blobs unavailable");
+            return Ok(());
+        };
+        net.track_inbound(peer, &connection);
+        handler.accept(connection).await
+    }
+
+    async fn shutdown(&self) {
+        if let Some(net) = self.net.upgrade()
+            && let Some(handler) = net.blobs.get().cloned()
+        {
+            handler.shutdown().await;
+        }
     }
 }
 
@@ -3315,12 +3501,7 @@ pub(crate) mod tests {
             "existing peer b should learn newly paired node c from acceptor push_peers"
         );
         assert!(
-            b.store
-                .peers()
-                .await
-                .unwrap()
-                .iter()
-                .any(|p| p.id == c.id),
+            b.store.peers().await.unwrap().iter().any(|p| p.id == c.id),
             "b persisted c in its peer store"
         );
 
@@ -3557,11 +3738,7 @@ pub(crate) mod tests {
                 id: a.endpoint.id(),
                 addrs: a_addrs.iter().map(|s| TransportAddr::Ip(*s)).collect(),
             };
-            let c = b
-                .endpoint
-                .connect(addr, ALPN_A2A.as_bytes())
-                .await
-                .unwrap();
+            let c = b.endpoint.connect(addr, ALPN_A2A.as_bytes()).await.unwrap();
             inbound_held.push(c);
         }
         // Wait until `a` has tracked all `A2A_CONNS_MAX` inbound connections.
@@ -3640,5 +3817,147 @@ pub(crate) mod tests {
 
         a.shutdown().await;
         c.shutdown().await;
+    }
+
+    /// 240 §3.7: `ALPN_WINDOW` (`theuth/window/1`) admits only paired peers, rejects
+    /// strangers and peers when no handler is installed, opens dedicated (uncached)
+    /// connections per `dial_window`, supports bidi control + uni-stream-per-GOP with
+    /// `SendStream::reset` on GOP switch, and tears down active connections on unpair.
+    #[tokio::test]
+    async fn alpn_window_gates_paired_peers_and_resets_uni_streams_per_gop() {
+        struct GopWindowServer;
+        impl WindowAlpn for GopWindowServer {
+            fn accept(
+                &self,
+                _peer: PeerId,
+                conn: Connection,
+            ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+                Box::pin(async move {
+                    let Ok((mut ctrl_send, mut ctrl_recv)) = conn.accept_bi().await else {
+                        return;
+                    };
+                    let mut req = [0u8; 4];
+                    if ctrl_recv.read_exact(&mut req).await.is_err() {
+                        return;
+                    }
+                    assert_eq!(&req, b"OPEN");
+                    let _ = ctrl_send.write_all(b"OK!!").await;
+
+                    // GOP 1 uni stream: write partial payload, then reset on GOP switch.
+                    let Ok(mut gop1) = conn.open_uni().await else {
+                        return;
+                    };
+                    let _ = gop1.write_all(b"GOP1_PARTIAL").await;
+                    // Wait for client's drop/next-GOP signal on bidi control stream.
+                    let mut sig = [0u8; 4];
+                    if ctrl_recv.read_exact(&mut sig).await.is_err() {
+                        return;
+                    }
+                    assert_eq!(&sig, b"NEXT");
+                    let _ = gop1.reset(0u32.into());
+
+                    // GOP 2 uni stream: clean keyframe delivery.
+                    let Ok(mut gop2) = conn.open_uni().await else {
+                        return;
+                    };
+                    let _ = gop2.write_all(b"GOP2_KEYFRAME").await;
+                    let _ = gop2.finish();
+
+                    // Hold connection open until client or unpair closes it.
+                    let _ = conn.closed().await;
+                })
+            }
+        }
+
+        let (a, b, _da, _db) = connected_pair().await;
+        let ds = tempfile::tempdir().unwrap();
+        let stranger = bind_at("stranger", 1_000, None, ds.path(), SecretKey::generate(), None).await;
+
+        // 1. Paired peer dialing before any handler is installed gets closed by WindowGate.
+        let peer_b = PeerId(b.id.0.clone());
+        let no_handler_conn = a.dial_window(&peer_b).await.expect("quic connect");
+        let reason = tokio::time::timeout(Duration::from_secs(5), no_handler_conn.closed())
+            .await
+            .expect("closed when no window handler installed");
+        assert!(
+            matches!(reason, iroh::endpoint::ConnectionError::ApplicationClosed(_)),
+            "expected application close without handler, got {reason:?}"
+        );
+
+        // 2. Install WindowAlpn handler on `b`.
+        b.set_window_handler(Arc::new(GopWindowServer));
+
+        // 3. Stranger attempting raw ALPN_WINDOW dial to `b` is rejected (`not paired`).
+        let b_addr = b.endpoint.addr();
+        let stranger_conn = stranger
+            .endpoint
+            .connect(b_addr, replica::ALPN_WINDOW.as_bytes())
+            .await
+            .expect("stranger quic connect");
+        let stranger_closed = tokio::time::timeout(Duration::from_secs(5), stranger_conn.closed())
+            .await
+            .expect("stranger must be closed by WindowGate");
+        assert!(
+            matches!(
+                stranger_closed,
+                iroh::endpoint::ConnectionError::ApplicationClosed(_)
+            ),
+            "expected application close for stranger, got {stranger_closed:?}"
+        );
+
+        // 4. `dial_window` from paired peer `a` -> `b` returns distinct dedicated connections.
+        let c1 = a.dial_window(&peer_b).await.expect("dial_window #1");
+        let c2 = a.dial_window(&peer_b).await.expect("dial_window #2");
+        assert_ne!(
+            c1.stable_id(),
+            c2.stable_id(),
+            "dial_window must open a dedicated uncached connection per window session"
+        );
+
+        // 5. Exercise bidi Stream 0 + GOP 1 uni reset + GOP 2 uni clean delivery on `c1`.
+        let (mut ctrl_send, mut ctrl_recv) = c1.open_bi().await.expect("open ctrl bi");
+        ctrl_send.write_all(b"OPEN").await.unwrap();
+        let mut ack = [0u8; 4];
+        ctrl_recv.read_exact(&mut ack).await.unwrap();
+        assert_eq!(&ack, b"OK!!");
+
+        let mut gop1_rx = tokio::time::timeout(Duration::from_secs(5), c1.accept_uni())
+            .await
+            .expect("gop1 uni timeout")
+            .expect("gop1 uni");
+        let mut part = [0u8; 12];
+        gop1_rx.read_exact(&mut part).await.unwrap();
+        assert_eq!(&part, b"GOP1_PARTIAL");
+
+        // Trigger server GOP reset and fresh uni stream.
+        ctrl_send.write_all(b"NEXT").await.unwrap();
+        let gop1_end = tokio::time::timeout(Duration::from_secs(5), gop1_rx.read_to_end(64))
+            .await
+            .expect("gop1 reset notification");
+        assert!(
+            gop1_end.is_err(),
+            "expected QUIC stream reset error on superseded GOP 1, got {gop1_end:?}"
+        );
+
+        let mut gop2_rx = tokio::time::timeout(Duration::from_secs(5), c1.accept_uni())
+            .await
+            .expect("gop2 uni timeout")
+            .expect("gop2 uni");
+        let gop2_bytes = tokio::time::timeout(Duration::from_secs(5), gop2_rx.read_to_end(64))
+            .await
+            .expect("gop2 read timeout")
+            .expect("gop2 bytes");
+        assert_eq!(&gop2_bytes, b"GOP2_KEYFRAME");
+
+        // 6. Unpairing `b` on `a` closes active dedicated outbound window connections (`c1`, `c2`).
+        a.remove_peer(&b.id).await.unwrap();
+        assert!(
+            c1.close_reason().is_some() && c2.close_reason().is_some(),
+            "unpairing must close tracked outbound ALPN_WINDOW connections"
+        );
+
+        stranger.shutdown().await;
+        a.shutdown().await;
+        b.shutdown().await;
     }
 }

@@ -1,11 +1,13 @@
 import { useNavigate, useRouterState } from '@tanstack/react-router'
-import { Check, ChevronDown, Eye, Plus } from 'lucide-react'
+import { Check, ChevronDown, Eye, Plus, RotateCcw, SlidersHorizontal } from 'lucide-react'
 import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { navigateToWorkspace } from '@/components/chat/Panes'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, useSidebar } from '@/components/ui/sidebar'
 import { isApple } from '@/lib/chord'
-import { usePanes, workspaceColorClass, workspacePaneCount, type WorkspaceRecord } from '@/lib/panes'
+import { MAIN_ID, restoreSpace, switchSpace } from '@/lib/lens'
+import { notify } from '@/lib/notify'
+import { activeSpacesOf, usePanes, workspaceColorClass, workspacePaneCount, type WorkspaceRecord } from '@/lib/panes'
 import { cn } from '@/lib/utils'
 import { CLOSE_DELAY } from './Rail'
 
@@ -27,9 +29,14 @@ function openNewWorkspaceDialog(): void {
   window.dispatchEvent(new CustomEvent('theuth:new-workspace'))
 }
 
+function openEditSpaceDialog(id: string): void {
+  window.dispatchEvent(new CustomEvent('theuth:edit-space', { detail: { id } }))
+}
+
 function selectWorkspace(navigate: ReturnType<typeof useNavigate>, ws: WorkspaceRecord): void {
   const wasActive = ws.id === usePanes.getState().activeWorkspaceId
-  const switched = usePanes.getState().switchWorkspace(ws.id)
+  switchSpace(ws.id)
+  const switched = usePanes.getState().workspaces.find((w) => w.id === ws.id)
   if (switched) navigateToWorkspace(navigate, switched, wasActive ? { ignoreRoute: true } : undefined)
 }
 
@@ -83,7 +90,7 @@ export function WorkspaceRow({ className }: { className?: string }) {
       <SidebarMenuItem className="group/ws-row" data-tour="nav-workspace">
         <SidebarMenuButton
           isActive={isActiveView}
-          className={cn(className, 'pointer-fine:pr-8')}
+          className={cn(className, 'pr-8')}
           aria-label="Spaces"
           onClick={() => {
             setOpenMobile(false)
@@ -98,9 +105,10 @@ export function WorkspaceRow({ className }: { className?: string }) {
         </SidebarMenuButton>
         <SidebarMenuAction
           showOnHover
-          aria-label="Switch workspace"
-          title={`Switch workspace (${isApple() ? '⌘`' : 'Ctrl+`'})`}
-          className="top-2 right-2"
+          data-space-switch-chevron=""
+          aria-label="Switch space"
+          title={`Switch space (${isApple() ? '⌘`' : 'Ctrl+`'})`}
+          className="top-2 right-2 pointer-coarse:opacity-100"
           onClick={(e) => {
             e.stopPropagation()
             openWorkspaceSwitcher()
@@ -162,6 +170,10 @@ export function WorkspaceRow({ className }: { className?: string }) {
               setOpen(false)
               openNewWorkspaceDialog()
             }}
+            onEdit={(ws) => {
+              setOpen(false)
+              openEditSpaceDialog(ws.id)
+            }}
           />
         </PopoverContent>
       </Popover>
@@ -175,34 +187,54 @@ export function SpacesPopoverBody({
   activeWorkspaceId,
   onSelect,
   onNew,
+  onEdit,
+  onRestore,
 }: {
   workspaces: readonly WorkspaceRecord[]
   activeWorkspaceId: string
   onSelect(ws: WorkspaceRecord): void
   onNew(): void
+  onEdit?(ws: WorkspaceRecord): void
+  onRestore?(ws: WorkspaceRecord): void
 }) {
   const liveWs = usePanes((s) => s.ws)
+  const activeList = activeSpacesOf(workspaces)
+  const archivedList = workspaces.filter((w) => w.id !== MAIN_ID && w.status === 'archived')
+  const currentEditable = workspaces.find((w) => w.id === activeWorkspaceId && w.id !== MAIN_ID) ?? null
+  const editSpace = (ws: WorkspaceRecord) => {
+    if (ws.id === MAIN_ID) return
+    if (onEdit) onEdit(ws)
+    else openEditSpaceDialog(ws.id)
+  }
   return (
     <div className="flex flex-col gap-0.5" data-spaces-popover="" data-workspaces-rail-menu="">
       <div className="px-2 py-1 text-[11px] font-medium text-fg-tertiary">Spaces</div>
       {/* Liquid Glass: keep overflow-y-auto on the inner list, never on PopoverContent. */}
       <ul className="max-h-72 overflow-y-auto overscroll-contain">
-        {workspaces.map((ws, i) => {
+        {activeList.map((ws, i) => {
           const isCurrent = ws.id === activeWorkspaceId
+          const isMain = ws.id === MAIN_ID
           const count = workspacePaneCount(ws, liveWs, activeWorkspaceId)
           const hint = shortcutHint(i)
           const wsColor = workspaceColorClass(ws.color)
           return (
-            <li key={ws.id}>
+            <li
+              key={ws.id}
+              className={cn(
+                'group/space-row flex min-w-0 items-center rounded-md hover:bg-accent hover:text-accent-foreground',
+                isCurrent && 'bg-accent',
+              )}
+              onContextMenu={(e) => {
+                e.preventDefault()
+                if (!isMain) editSpace(ws)
+                else openWorkspaceSwitcher()
+              }}
+            >
               <button
                 type="button"
-                className={cn(POP_ROW, isCurrent && 'bg-accent')}
+                className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left text-sm outline-hidden focus-visible:bg-accent pointer-coarse:h-10"
                 data-rail-workspace={ws.id}
                 onClick={() => onSelect(ws)}
-                onContextMenu={(e) => {
-                  e.preventDefault()
-                  openWorkspaceSwitcher()
-                }}
               >
                 {wsColor && (
                   <span
@@ -217,14 +249,67 @@ export function SpacesPopoverBody({
                   <kbd className="shrink-0 font-mono text-[10px] text-fg-tertiary">{hint}</kbd>
                 )}
               </button>
+              {!isMain && (
+                <button
+                  type="button"
+                  data-rail-workspace-edit={ws.id}
+                  aria-label={`Edit ${ws.name}`}
+                  title="Edit space"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    editSpace(ws)
+                  }}
+                  className="mr-1 flex size-6 shrink-0 items-center justify-center rounded text-fg-tertiary opacity-60 transition-opacity hover:bg-background/70 hover:text-fg-primary focus-visible:opacity-100 focus-visible:outline-hidden group-hover/space-row:opacity-100 group-focus-within/space-row:opacity-100 pointer-coarse:size-8 pointer-coarse:opacity-100"
+                >
+                  <SlidersHorizontal className="size-3.5" aria-hidden />
+                </button>
+              )}
             </li>
           )
         })}
       </ul>
+      {archivedList.length > 0 && (
+        <>
+          <div className="my-1 h-px bg-border" />
+          <div className="px-2 py-0.5 text-[11px] font-medium text-fg-tertiary">Archived</div>
+          <ul>
+            {archivedList.map((ws) => (
+              <li key={ws.id} className="flex items-center gap-1 px-2 py-1 text-xs text-fg-tertiary">
+                <span className="min-w-0 flex-1 truncate">{ws.name}</span>
+                <button
+                  type="button"
+                  aria-label={`Restore ${ws.name}`}
+                  className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-fg-secondary hover:bg-accent hover:text-foreground"
+                  onClick={() => {
+                    if (onRestore) onRestore(ws)
+                    else
+                      void restoreSpace(ws.id).catch((err) =>
+                        notify.error(err instanceof Error ? err.message : String(err)),
+                      )
+                  }}
+                >
+                  <RotateCcw className="size-3" aria-hidden /> Restore
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       <div className="my-1 h-px bg-border" />
+      {currentEditable && (
+        <button
+          type="button"
+          data-spaces-edit-current=""
+          className={POP_ROW}
+          onClick={() => editSpace(currentEditable)}
+        >
+          <SlidersHorizontal className="size-4 shrink-0" aria-hidden />
+          <span className="truncate">Edit {currentEditable.name}…</span>
+        </button>
+      )}
       <button type="button" data-spaces-new="" className={POP_ROW} onClick={onNew}>
-        <Plus className="size-4 shrink-0" />
-        <span className="truncate">New workspace…</span>
+        <Plus className="size-4 shrink-0" aria-hidden />
+        <span className="truncate">New space…</span>
       </button>
     </div>
   )
@@ -323,6 +408,10 @@ export function WorkspaceRail({ itemClass, wrap }: { itemClass: string; wrap(tri
           onNew={() => {
             setOpen(false)
             openNewWorkspaceDialog()
+          }}
+          onEdit={(ws) => {
+            setOpen(false)
+            openEditSpaceDialog(ws.id)
           }}
         />
       </PopoverContent>

@@ -140,9 +140,14 @@ pub struct Manifest {
     /// 158 §8.3 (W2): the matched calendar event, persisted because the calendar row rotates out.
     #[serde(default)]
     pub event: Option<EventRef>,
-    /// 158 §9.2 (W3): the meeting's project; `None` = the `meetings` label as before.
+    /// 158 §9.2 (W3): the meeting's project; `None` = Unfiled (design 233 §7.2).
     #[serde(default)]
     pub project: Option<String>,
+    /// 233 §7.1: `"inferred"` when post-meeting transcript classification auto-filed
+    /// `project`; `None` when manually picked, remembered, or cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub project_source: Option<String>,
     /// 158 §11.1 (W4): the note template slug; `meeting` reproduces today's headings.
     #[serde(default = "default_template")]
     pub template: String,
@@ -200,6 +205,7 @@ impl Manifest {
             note: None,
             event: None,
             project: None,
+            project_source: None,
             template: default_template(),
             stats: None,
         }
@@ -321,6 +327,11 @@ impl Store {
         platform::startup::migrate::run("meeting", &sqlx::migrate!("./migrations"), &pool)
             .await
             .context("run migrations")?;
+        if let Err(e) =
+            platform::startup::ensure_incremental_auto_vacuum(&pool, &db, "meeting").await
+        {
+            tracing::warn!("meeting: auto_vacuum migration failed: {e:#}; continuing");
+        }
         let store = Self { dir, pool };
         if fresh {
             store.rebuild().await?;
@@ -413,6 +424,34 @@ impl Store {
         rows.into_iter().map(row_to_summary).collect()
     }
 
+    /// Newest first; `scope` pushes `project IN (...)` / `IS NULL` into SQL **before**
+    /// the `LIMIT` cap (design 233 §8.2).
+    pub async fn list_scoped(
+        &self,
+        limit: u32,
+        scope: &search::SearchScope,
+    ) -> anyhow::Result<Vec<MeetingSummary>> {
+        let mut sql = String::from(
+            "SELECT id, started_at, ended_at, title, session, process_name, duration_ms, state, project \
+             FROM meetings WHERE 1=1",
+        );
+        let mut binds: Vec<String> = Vec::new();
+        if !append_project_scope(&mut sql, &mut binds, "project", scope) {
+            return Ok(Vec::new());
+        }
+        sql.push_str(" ORDER BY started_at DESC LIMIT ?");
+        let mut q = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql));
+        for b in &binds {
+            q = q.bind(b);
+        }
+        let rows = q
+            .bind(i64::from(limit))
+            .fetch_all(&self.pool)
+            .await
+            .context("list scoped meetings")?;
+        rows.into_iter().map(row_to_summary).collect()
+    }
+
     /// 158 §9.4: the last `limit` `Done` meetings of `project`, newest first.
     pub async fn done_in_project(
         &self,
@@ -440,6 +479,17 @@ impl Store {
             .await
             .context("meeting by session")?;
         Ok(row.and_then(|(id,)| id.parse().ok()))
+    }
+
+    /// Project label for `id` (from SQLite `meetings.project`), if any.
+    pub async fn project_of(&self, id: &str) -> anyhow::Result<Option<String>> {
+        let row: Option<(Option<String>,)> =
+            sqlx::query_as("SELECT project FROM meetings WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .context("meeting project")?;
+        Ok(row.and_then(|(p,)| p))
     }
 
     /// Directory, then its rows (index and segments).
@@ -553,6 +603,57 @@ impl Store {
             .collect()
     }
 
+    /// FTS5 over `speaker` and `text`, filtered by `scope` in SQL before `SEARCH_CAP`.
+    pub async fn search_scoped(
+        &self,
+        query: &str,
+        scope: &search::SearchScope,
+    ) -> anyhow::Result<Vec<SearchHit>> {
+        type Hit = (
+            String,
+            Option<String>,
+            String,
+            i64,
+            i64,
+            i64,
+            String,
+            String,
+        );
+        let mut sql = String::from(
+            "SELECT s.meeting, m.title, m.process_name, s.seg, s.t0, s.t1, s.speaker, \
+             snippet(segments, 5, '[', ']', '…', 16) \
+             FROM segments s JOIN meetings m ON m.id = s.meeting \
+             WHERE segments MATCH ?",
+        );
+        let mut binds: Vec<String> = Vec::new();
+        if !append_project_scope(&mut sql, &mut binds, "m.project", scope) {
+            return Ok(Vec::new());
+        }
+        sql.push_str(" ORDER BY rank LIMIT ?");
+        let mut q = sqlx::query_as::<_, Hit>(sqlx::AssertSqlSafe(sql)).bind(fts_query(query));
+        for b in &binds {
+            q = q.bind(b);
+        }
+        let rows = q
+            .bind(i64::from(SEARCH_CAP))
+            .fetch_all(&self.pool)
+            .await
+            .context("search scoped segments")?;
+        rows.into_iter()
+            .map(|(id, title, process, seg, t0, t1, speaker, snippet)| {
+                Ok(SearchHit {
+                    meeting: id.parse().context("meeting id")?,
+                    title: title.unwrap_or(process),
+                    seg: seg as u32,
+                    t0_ms: t0 as u64,
+                    t1_ms: t1 as u64,
+                    speaker,
+                    snippet,
+                })
+            })
+            .collect()
+    }
+
     /// Every manifest on disk (the directory is truth), unsorted.
     pub fn manifests(&self) -> Vec<Manifest> {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
@@ -580,6 +681,70 @@ impl Store {
             }
         }
         Ok(())
+    }
+}
+
+/// Append a SQL predicate for `scope` onto `sql` (`col` is `"project"` or `"m.project"`),
+/// pushing bind parameters into `binds`. Returns `false` when the scope matches nothing.
+fn append_project_scope(
+    sql: &mut String,
+    binds: &mut Vec<String>,
+    col: &str,
+    scope: &search::SearchScope,
+) -> bool {
+    let include_unfiled = scope.include_unfiled();
+    let include_archived = scope.include_archived();
+    match scope.normalized_projects() {
+        None => {
+            let archived = if include_archived {
+                Vec::new()
+            } else {
+                tools::project_gate::archived_projects()
+            };
+            if !archived.is_empty() {
+                let placeholders = std::iter::repeat_n("?", archived.len())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if include_unfiled {
+                    sql.push_str(&format!(
+                        " AND ({col} IS NULL OR {col} NOT IN ({placeholders}))"
+                    ));
+                } else {
+                    sql.push_str(&format!(
+                        " AND {col} IS NOT NULL AND {col} NOT IN ({placeholders})"
+                    ));
+                }
+                binds.extend(archived);
+            } else if !include_unfiled {
+                sql.push_str(&format!(" AND {col} IS NOT NULL"));
+            }
+            true
+        }
+        Some(list) => {
+            let active: Vec<String> = list
+                .into_iter()
+                .filter(|p| include_archived || !tools::project_gate::is_project_archived(p))
+                .collect();
+            if active.is_empty() {
+                if include_unfiled {
+                    sql.push_str(&format!(" AND {col} IS NULL"));
+                    true
+                } else {
+                    false
+                }
+            } else {
+                let placeholders = std::iter::repeat_n("?", active.len())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if include_unfiled {
+                    sql.push_str(&format!(" AND ({col} IN ({placeholders}) OR {col} IS NULL)"));
+                } else {
+                    sql.push_str(&format!(" AND {col} IN ({placeholders})"));
+                }
+                binds.extend(active);
+                true
+            }
+        }
     }
 }
 
@@ -861,5 +1026,86 @@ mod tests {
             1,
             "rebuilt from transcript.json"
         );
+    }
+
+    #[tokio::test]
+    async fn meeting_project_resolver_tracks_store_updates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Store::open(tmp.path()).await.unwrap());
+        crate::register_meeting_project_resolver(store.clone());
+
+        let mut m = manifest();
+        m.project = Some("Frozen".into());
+        store.create(&m).await.unwrap();
+        let id_str = m.id.to_string();
+        assert_eq!(
+            tools::project_gate::meeting_project(&id_str).await,
+            Some("Frozen".into())
+        );
+
+        m.project = Some("Active".into());
+        store.save(&m).await.unwrap();
+        assert_eq!(
+            tools::project_gate::meeting_project(&id_str).await,
+            Some("Active".into())
+        );
+
+        m.project = None;
+        store.save(&m).await.unwrap();
+        assert_eq!(tools::project_gate::meeting_project(&id_str).await, None);
+    }
+
+    #[tokio::test]
+    async fn list_scoped_excludes_archived_in_sql_before_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).await.unwrap();
+
+        let mut old_active = manifest();
+        old_active.started_at = "2026-09-20T08:00:00+00:00".into();
+        old_active.project = Some("ActiveM11".into());
+        store.create(&old_active).await.unwrap();
+
+        let mut old_unfiled = manifest();
+        old_unfiled.started_at = "2026-09-20T09:00:00+00:00".into();
+        old_unfiled.project = None;
+        store.create(&old_unfiled).await.unwrap();
+
+        for hour in ["10", "11", "12"] {
+            let mut arch = manifest();
+            arch.started_at = format!("2026-09-20T{hour}:00:00+00:00");
+            arch.project = Some("FrozenM11".into());
+            store.create(&arch).await.unwrap();
+        }
+
+        tools::project_gate::set_archived_projects(["FrozenM11".to_owned()]);
+
+        // Unscoped (projects: None), limit 2: archived meetings are excluded in SQL BEFORE LIMIT,
+        // so both the unfiled and older active meetings are returned (not crowded out by the 3 newer archived ones).
+        let scope = search::SearchScope::default();
+        let rows = store.list_scoped(2, &scope).await.unwrap();
+        let ids: Vec<MeetingId> = rows.iter().map(|r| r.id).collect();
+        assert_eq!(ids, vec![old_unfiled.id, old_active.id]);
+
+        // include_unfiled: Some(false) with projects: None returns only the active meeting under limit 1.
+        let no_unfiled = search::SearchScope {
+            projects: None,
+            include_unfiled: Some(false),
+            include_archived: Some(false),
+        };
+        let rows = store.list_scoped(1, &no_unfiled).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, old_active.id);
+
+        // include_archived: Some(true) includes the newer archived meetings.
+        let with_arch = search::SearchScope {
+            projects: None,
+            include_unfiled: Some(true),
+            include_archived: Some(true),
+        };
+        let rows = store.list_scoped(2, &with_arch).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.project.as_deref() == Some("FrozenM11")));
+
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
     }
 }

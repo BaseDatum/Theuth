@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -39,6 +39,10 @@ const ECHO_WINDOW: Duration = Duration::from_millis(500);
 const RECENT_CAP: usize = 1024;
 /// Echo warnings are logged at most this often.
 const WARN_EVERY: Duration = Duration::from_secs(60);
+/// Maximum future wall-clock skew accepted from a peer's HLC (5 minutes).
+pub const MAX_SKEW: Duration = Duration::from_secs(5 * 60);
+/// Clock-skew warnings are logged at most this often per origin (10 minutes).
+pub(crate) const SKEW_WARN_EVERY: Duration = Duration::from_secs(10 * 60);
 /// Peers unseen longer than this do not pin outbox pruning; they recover via
 /// [`Engine::snapshot_batch`] when they return.
 pub(crate) const PEER_RETENTION: Duration = Duration::from_secs(7 * 86_400);
@@ -46,6 +50,15 @@ pub(crate) const PEER_RETENTION: Duration = Duration::from_secs(7 * 86_400);
 pub(crate) const OUTBOX_MAX_ROWS_PER_ORIGIN: u64 = 10_000;
 /// Hard serialized `batch` byte cap kept per origin in `outbox` regardless of peer state.
 pub(crate) const OUTBOX_MAX_BYTES_PER_ORIGIN: u64 = 32 * 1024 * 1024;
+/// Outbox age and peer retention cap when every connected peer speaks
+/// `theuth/records/2` (catch-up uses range-based set reconciliation rather
+/// than outbox replay, so the outbox is only kept briefly for live relay
+/// deduplication and any returning `records/1` peers).
+pub(crate) const RECORDS2_OUTBOX_RETENTION: Duration = Duration::from_secs(24 * 3600);
+/// Hard per-origin row cap in `outbox` when every connected peer speaks `records/2`.
+pub(crate) const RECORDS2_OUTBOX_MAX_ROWS_PER_ORIGIN: u64 = 512;
+/// Hard per-origin byte cap in `outbox` when every connected peer speaks `records/2`.
+pub(crate) const RECORDS2_OUTBOX_MAX_BYTES_PER_ORIGIN: u64 = 2 * 1024 * 1024;
 
 /// Replication counters (69 audit): every path that could echo or storm has a
 /// number that would show it; `mesh_status.replica` reports them. All but
@@ -79,6 +92,18 @@ pub struct Stats {
     /// Batches held (own and relayed) after pruning.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub outbox_rows: u64,
+    /// Batches parked for excessive future HLC clock skew since start.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub skewed: u64,
+    /// Column changes and tombstones sent as repair items during `theuth/records/2` reconciliation.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub reconciled_sent: u64,
+    /// Column changes and tombstones received as repair items during `theuth/records/2` reconciliation.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub reconciled_received: u64,
 }
 
 #[derive(Default)]
@@ -88,6 +113,9 @@ pub(crate) struct Counters {
     relayed: AtomicU64,
     echo: AtomicU64,
     last_echo_warn_ms: AtomicU64,
+    pub(crate) skewed: AtomicU64,
+    reconciled_sent: AtomicU64,
+    reconciled_received: AtomicU64,
 }
 
 /// One applied column write, for echo detection.
@@ -115,6 +143,8 @@ pub async fn stats() -> Option<Stats> {
 pub struct Clock {
     origin: PeerId,
     state: Mutex<(u64, u32)>,
+    max_skew_ms: AtomicU64,
+    now_offset_ms: AtomicI64,
 }
 
 impl Clock {
@@ -123,6 +153,8 @@ impl Clock {
         Self {
             origin,
             state: Mutex::new(last),
+            max_skew_ms: AtomicU64::new(MAX_SKEW.as_millis() as u64),
+            now_offset_ms: AtomicI64::new(0),
         }
     }
 
@@ -142,11 +174,49 @@ impl Clock {
     }
 
     /// Learn a stamp seen elsewhere so later ticks stay above it.
+    /// Refuses to move the clock beyond `now + MAX_SKEW` (defence in depth).
     pub fn observe(&self, seen: &Hlc) {
+        self.observe_at(seen, self.now_ms());
+    }
+
+    /// Like [`Self::observe`] against an explicit physical time `now_ms`.
+    /// Returns `false` and leaves the clock unchanged when `seen.wall_ms > now_ms + max_skew`.
+    pub fn observe_at(&self, seen: &Hlc, now_ms: u64) -> bool {
+        let limit = now_ms.saturating_add(self.max_skew_ms.load(Relaxed));
+        if seen.wall_ms > limit {
+            return false;
+        }
         let mut s = self.state.lock();
         if (seen.wall_ms, seen.counter) > *s {
             *s = (seen.wall_ms, seen.counter);
         }
+        true
+    }
+
+    /// Current physical time in ms (with any test clock offset applied).
+    pub(crate) fn now_ms(&self) -> u64 {
+        let base = now_ms();
+        let off = self.now_offset_ms.load(Relaxed);
+        if off >= 0 {
+            base.saturating_add(off as u64)
+        } else {
+            base.saturating_sub(off.unsigned_abs())
+        }
+    }
+
+    pub(crate) fn max_skew_ms(&self) -> u64 {
+        self.max_skew_ms.load(Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_max_skew(&self, max_skew: Duration) {
+        self.max_skew_ms.store(max_skew.as_millis() as u64, Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn advance_now(&self, delta: Duration) {
+        self.now_offset_ms
+            .fetch_add(delta.as_millis() as i64, Relaxed);
     }
 
     pub(crate) fn snapshot(&self) -> (u64, u32) {
@@ -170,11 +240,14 @@ pub(crate) struct Attached {
     pub(crate) info: TableInfo,
 }
 
-/// A remote peer's last known version vector and when we last heard from it.
+/// A remote peer's last known version vector, when we last heard from it, and
+/// the highest replication protocol version it has negotiated (`0` = unknown,
+/// `1` = `theuth/records/1`, `2` = `theuth/records/2`).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RemotePeer {
     pub(crate) vv: HashMap<PeerId, u64>,
     pub(crate) last_seen_ms: u64,
+    pub(crate) protocol: u8,
 }
 
 /// One replica. See the module docs.
@@ -190,6 +263,10 @@ pub struct Engine {
     /// Every batch applied or captured, origin preserved: the UI feed and the
     /// live sync input.
     pub(crate) feed: broadcast::Sender<ChangeBatch>,
+    /// Winning repair changes emitted to `outbox` for `theuth/records/1` peers
+    /// (v2 peers receive them as `TAG_REPAIR` chunks instead, avoiding duplicate
+    /// `TAG_BATCH` traffic and echo back to the repair source).
+    pub(crate) v1_repair_feed: broadcast::Sender<ChangeBatch>,
     /// Serializes capture-persist and apply: one writer of `outbox`, the
     /// clocks and `seq` at a time.
     pub(crate) write_lock: tokio::sync::Mutex<()>,
@@ -210,6 +287,13 @@ pub struct Engine {
     /// 180: `(origin, table)` pairs an apply problem was already warned
     /// about; repeats log at debug (a mixed fleet replays ~10⁵ batches).
     warned: Mutex<HashSet<(String, String)>>,
+    /// Last `now_ms` a clock-skew warning was logged per origin (rate-limited to [`SKEW_WARN_EVERY`]).
+    pub(crate) skew_warned: Mutex<HashMap<PeerId, u64>>,
+    /// Fast-path flag: `true` while `skewed` may hold rows (starts `true` on open).
+    pub(crate) has_skewed: AtomicBool,
+    /// Per-engine synthetic sequence counter for `'__repair__'` rows in `parked`
+    /// and `skewed`, seeded above any persisted `'__repair__'` seq on open.
+    pub(crate) repair_park_seq: AtomicU64,
 }
 
 impl Engine {
@@ -229,13 +313,26 @@ impl Engine {
             .copied()
             .unwrap_or(0)
             + 1;
+        let peer_protos = store.load_peer_protos().await?;
         let persisted_vv: HashMap<PeerId, RemotePeer> = store
             .load_peer_vv()
             .await?
             .into_iter()
-            .map(|(peer, (vv, last_seen_ms))| (peer, RemotePeer { vv, last_seen_ms }))
+            .map(|(peer, (vv, last_seen_ms))| {
+                let protocol = peer_protos.get(&peer).copied().unwrap_or(0);
+                (
+                    peer,
+                    RemotePeer {
+                        vv,
+                        last_seen_ms,
+                        protocol,
+                    },
+                )
+            })
             .collect();
+        let repair_park_seq = store.next_repair_seq().await?;
         let (feed, _) = broadcast::channel(FEED_CAPACITY);
+        let (v1_repair_feed, _) = broadcast::channel(FEED_CAPACITY);
         Ok(Arc::new(Self {
             store,
             origin,
@@ -243,6 +340,7 @@ impl Engine {
             next_seq: Mutex::new(next_seq),
             tables: Mutex::new(HashMap::new()),
             feed,
+            v1_repair_feed,
             write_lock: tokio::sync::Mutex::new(()),
             remote_vv: Mutex::new(persisted_vv),
             active_streams: Mutex::new(HashMap::new()),
@@ -252,7 +350,32 @@ impl Engine {
             counters: Counters::default(),
             recent: Mutex::new(VecDeque::new()),
             warned: Mutex::new(HashSet::new()),
+            skew_warned: Mutex::new(HashMap::new()),
+            has_skewed: AtomicBool::new(true),
+            repair_park_seq: AtomicU64::new(repair_park_seq),
         }))
+    }
+
+    pub(crate) fn next_repair_seq(&self) -> u64 {
+        self.repair_park_seq.fetch_add(1, Relaxed)
+    }
+
+    pub(crate) fn now_ms(&self) -> u64 {
+        self.clock.now_ms()
+    }
+
+    pub(crate) fn max_skew_ms(&self) -> u64 {
+        self.clock.max_skew_ms()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_max_skew(&self, max_skew: Duration) {
+        self.clock.set_max_skew(max_skew);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn advance_now(&self, delta: Duration) {
+        self.clock.advance_now(delta);
     }
 
     /// Log an apply problem of `origin`'s rows in `table`: a warning the
@@ -278,6 +401,12 @@ impl Engine {
     /// peer, `origin` preserved.
     pub fn subscribe(&self) -> broadcast::Receiver<ChangeBatch> {
         self.feed.subscribe()
+    }
+
+    /// Outbox batches emitted from winning `apply_repair` changes, consumed by
+    /// `theuth/records/1` live streams.
+    pub(crate) fn subscribe_v1_repairs(&self) -> broadcast::Receiver<ChangeBatch> {
+        self.v1_repair_feed.subscribe()
     }
 
     /// A fresh stamp at least `wall_ms` (a file mtime, or [`now_ms`]).
@@ -344,10 +473,31 @@ impl Engine {
                 }
                 Err(e) => tracing::warn!("replica: retry parked {tables:?}: {e:#}"),
             }
+            if let Err(e) = self.replay_stash_locked(&tables).await {
+                tracing::warn!("replica: replay stash {tables:?}: {e:#}");
+            }
+            if let Err(e) = self.retry_skewed_locked().await {
+                tracing::warn!("replica: retry skewed: {e:#}");
+            }
+            if let Err(e) = self.backfill_col_clocks_locked(&tables).await {
+                tracing::warn!("replica: backfill col_clock {tables:?}: {e:#}");
+            }
             crate::sync::attached(&tables);
         }
         drop(guard);
         let names: Arc<[String]> = infos.into_iter().map(|(t, _)| t).collect();
+        // Push state of newly attached tables to already-connected `records/2`
+        // peers: initial reconciliation omits unattached tables from `build_state`,
+        // so peers that connected before this plugin attached need a repair push.
+        if self.has_connected_v2_peers() {
+            match crate::reconcile::collect_table_repair(self, &names).await {
+                Ok(changes) if !changes.is_empty() => {
+                    self.push_repair_to_v2_peers(None, &changes);
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!("replica: post-attach repair push {names:?}: {e:#}"),
+            }
+        }
         let handle = ReplicaHandle {
             engine: self.clone(),
             pool: pool.clone(),
@@ -408,7 +558,7 @@ impl Engine {
                     self.clock.observe(&h);
                     h
                 }
-                None => self.clock.tick(now_ms()),
+                None => self.clock.tick(self.now_ms()),
             };
             let value = if deleted {
                 None
@@ -450,6 +600,9 @@ impl Engine {
             relayed: self.counters.relayed.load(Relaxed),
             echo: self.counters.echo.load(Relaxed),
             outbox_rows: outbox_rows as u64,
+            skewed: self.counters.skewed.load(Relaxed),
+            reconciled_sent: self.counters.reconciled_sent.load(Relaxed),
+            reconciled_received: self.counters.reconciled_received.load(Relaxed),
         })
     }
 
@@ -462,6 +615,20 @@ impl Engine {
     pub(crate) fn count_relayed(&self, changes: &[Change]) {
         self.counters
             .relayed
+            .fetch_add(changes.len() as u64, Relaxed);
+    }
+
+    /// `changes` were sent as repair items during `theuth/records/2` reconciliation.
+    pub(crate) fn count_reconciled_sent(&self, changes: &[Change]) {
+        self.counters
+            .reconciled_sent
+            .fetch_add(changes.len() as u64, Relaxed);
+    }
+
+    /// `changes` were received as repair items during `theuth/records/2` reconciliation.
+    pub(crate) fn count_reconciled_received(&self, changes: &[Change]) {
+        self.counters
+            .reconciled_received
             .fetch_add(changes.len() as u64, Relaxed);
     }
 
@@ -583,9 +750,59 @@ impl Engine {
         Ok(batch)
     }
 
-    /// Periodic background maintenance: prune outbox, checkpoint WAL,
-    /// incrementally vacuum freed pages, and refresh query planner stats.
+    /// Persist winning repair changes to `outbox` and publish them on
+    /// `v1_repair_feed` so live and reconnecting `theuth/records/1` peers
+    /// receive them (without echoing duplicate `TAG_BATCH` frames to v2 peers).
+    /// Shadow clocks and tombstones were already committed by `apply_repair`.
+    /// Caller holds `write_lock`.
+    pub(crate) async fn emit_repair_outbox_locked(
+        &self,
+        changes: Vec<Change>,
+    ) -> anyhow::Result<ChangeBatch> {
+        let seq = {
+            let mut s = self.next_seq.lock();
+            let seq = *s;
+            *s += 1;
+            seq
+        };
+        let batch = ChangeBatch {
+            origin: self.origin.clone(),
+            seq,
+            changes,
+        };
+        let bytes = postcard::to_allocvec(&batch)?;
+        store::insert_batch(self.store.pool(), &batch.origin, batch.seq, &bytes).await?;
+        let _ = self.v1_repair_feed.send(batch.clone());
+        Ok(batch)
+    }
+
+    /// True when at least one active stream speaks `theuth/records/2`.
+    pub(crate) fn has_connected_v2_peers(&self) -> bool {
+        self.active_streams.lock().values().any(|s| s.is_records2())
+    }
+
+    /// Queue `changes` to be streamed as `TAG_REPAIR` chunks to every active
+    /// `theuth/records/2` peer except `exclude`.
+    pub(crate) fn push_repair_to_v2_peers(&self, exclude: Option<&PeerId>, changes: &[Change]) {
+        if changes.is_empty() {
+            return;
+        }
+        let active = self.active_streams.lock();
+        for (peer, stream) in active.iter() {
+            if exclude == Some(peer) {
+                continue;
+            }
+            stream.send_repair(changes.to_vec());
+        }
+    }
+
+    /// Periodic background maintenance: prune outbox, retry ready skewed
+    /// batches, checkpoint WAL, incrementally vacuum freed pages, and refresh
+    /// query planner stats.
     pub async fn maintain(&self) -> anyhow::Result<()> {
+        if let Err(e) = self.retry_skewed().await {
+            tracing::warn!("replica: retry skewed: {e:#}");
+        }
         let pruned = self.prune_outbox().await?;
         if pruned > 0 {
             tracing::debug!("replica: pruned {pruned} outbox row(s)");
@@ -593,15 +810,77 @@ impl Engine {
         self.store.maintain_pragmas().await
     }
 
+    /// True when no connected peer speaks `records/1` and every known non-stale
+    /// peer in `remote_vv` (within [`PEER_RETENTION`]) has proven
+    /// `theuth/records/2` (and at least one such peer exists).
+    #[cfg(test)]
+    pub(crate) fn all_known_peers_records2(&self) -> bool {
+        self.all_known_peers_records2_at(self.now_ms())
+    }
+
+    pub(crate) fn all_known_peers_records2_at(&self, now_ms: u64) -> bool {
+        {
+            let active = self.active_streams.lock();
+            if active.values().any(|s| !s.is_records2()) {
+                return false;
+            }
+        }
+        let retention_ms = PEER_RETENTION.as_millis() as u64;
+        let rv = self.remote_vv.lock();
+        let mut non_stale = 0usize;
+        for (peer, rp) in rv.iter() {
+            if *peer == self.origin {
+                continue;
+            }
+            if now_ms.saturating_sub(rp.last_seen_ms) > retention_ms {
+                continue;
+            }
+            non_stale += 1;
+            if rp.protocol < crate::sync::PROTO_RECORDS2 {
+                return false;
+            }
+        }
+        non_stale > 0
+    }
+
     /// Drop batches every active peer already holds, plus enforce hard
-    /// per-origin row and byte caps so an offline/retired peer or lone node
-    /// can never wedge outbox pruning forever. Always keeps the newest batch
-    /// (`MAX(seq)`) of each origin so `next_seq` and `Hello` stay accurate.
-    /// Peers that fall behind `oldest_seq` recover automatically via
-    /// [`Engine::snapshot_batch`]. Returns the rows deleted.
+    /// per-origin caps so an offline/retired peer or lone node can never wedge
+    /// outbox pruning forever. Always keeps the newest batch (`MAX(seq)`) of
+    /// each origin so `next_seq` and `Hello` stay accurate, and never deletes
+    /// `col_clock` or `tombstone` data.
+    ///
+    /// Outbox retention policy:
+    /// - Under `theuth/records/2`, catch-up uses range-based set reconciliation
+    ///   (Negentropy over `col_clock` + `tombstone`), so the outbox is no longer
+    ///   needed for catch-up — only for live relay deduplication (`has_batch`)
+    ///   and for `theuth/records/1` peers.
+    /// - When **every known non-stale peer in `remote_vv` has proven `records/2`**
+    ///   (persisted across restarts in `peer_proto`), the outbox is capped small
+    ///   and time-based: [`RECORDS2_OUTBOX_RETENTION`] (24 h age/peer retention),
+    ///   [`RECORDS2_OUTBOX_MAX_ROWS_PER_ORIGIN`] (512 rows), and
+    ///   [`RECORDS2_OUTBOX_MAX_BYTES_PER_ORIGIN`] (2 MiB) per origin.
+    /// - When any known non-stale peer speaks `records/1` (even if currently
+    ///   offline), has an unknown protocol, or no non-stale peers exist yet, the
+    ///   full `records/1` window stays in effect ([`PEER_RETENTION`] = 7 d,
+    ///   10,000 rows, 32 MiB per origin); `records/1` peers that still fall
+    ///   behind `oldest_seq` recover via [`Engine::snapshot_batch`].
     pub async fn prune_outbox(&self) -> anyhow::Result<u64> {
+        let now = self.now_ms();
+        if self.all_known_peers_records2_at(now) {
+            let retention_ms = RECORDS2_OUTBOX_RETENTION.as_millis() as u64;
+            let mut deleted = self
+                .prune_outbox_with_limits(
+                    now,
+                    retention_ms,
+                    RECORDS2_OUTBOX_MAX_ROWS_PER_ORIGIN,
+                    RECORDS2_OUTBOX_MAX_BYTES_PER_ORIGIN,
+                )
+                .await?;
+            deleted += self.prune_outbox_by_age(now, retention_ms).await?;
+            return Ok(deleted);
+        }
         self.prune_outbox_with_limits(
-            now_ms(),
+            now,
             PEER_RETENTION.as_millis() as u64,
             OUTBOX_MAX_ROWS_PER_ORIGIN,
             OUTBOX_MAX_BYTES_PER_ORIGIN,
@@ -627,8 +906,7 @@ impl Engine {
             let mut active = Vec::with_capacity(vv.len());
             let mut unseen = false;
             let mut had_stale = false;
-            let mut peers: HashSet<&PeerId> =
-                known.keys().filter(|p| **p != self.origin).collect();
+            let mut peers: HashSet<&PeerId> = known.keys().filter(|p| **p != self.origin).collect();
             peers.extend(vv.keys().filter(|p| **p != self.origin));
             for peer in peers {
                 match vv.get(peer) {
@@ -673,15 +951,14 @@ impl Engine {
             let Some(&max_seq) = known.get(&origin) else {
                 continue;
             };
-            deleted += sqlx::query(
-                "DELETE FROM outbox WHERE origin = ?1 AND seq < ?2 AND seq < ?3",
-            )
-            .bind(&origin.0)
-            .bind(floor as i64)
-            .bind(max_seq as i64)
-            .execute(self.store.pool())
-            .await?
-            .rows_affected();
+            deleted +=
+                sqlx::query("DELETE FROM outbox WHERE origin = ?1 AND seq < ?2 AND seq < ?3")
+                    .bind(&origin.0)
+                    .bind(floor as i64)
+                    .bind(max_seq as i64)
+                    .execute(self.store.pool())
+                    .await?
+                    .rows_affected();
         }
 
         // 2. Hard per-origin row & byte caps (always enforced, including lone
@@ -732,6 +1009,53 @@ impl Engine {
                     .await?
                     .rows_affected();
                 }
+            }
+        }
+        Ok(deleted)
+    }
+
+    /// Time-based outbox pruning used when every connected peer speaks
+    /// `theuth/records/2`: walks each origin's oldest batches and drops those
+    /// whose newest change HLC `wall_ms` is older than `max_age_ms`. Never
+    /// deletes `MAX(seq)` of an origin and never touches `col_clock`/`tombstone`.
+    pub(crate) async fn prune_outbox_by_age(
+        &self,
+        now_ms: u64,
+        max_age_ms: u64,
+    ) -> anyhow::Result<u64> {
+        let known = self.store.version_vector().await?;
+        let mut deleted = 0u64;
+        for (origin, max_seq) in known {
+            let rows: Vec<(i64, Vec<u8>)> = sqlx::query_as(
+                "SELECT seq, batch FROM outbox WHERE origin = ?1 AND seq < ?2 ORDER BY seq ASC",
+            )
+            .bind(&origin.0)
+            .bind(max_seq as i64)
+            .fetch_all(self.store.pool())
+            .await?;
+            let mut cutoff_le: Option<i64> = None;
+            for (seq, bytes) in rows {
+                let Ok(batch) = postcard::from_bytes::<ChangeBatch>(&bytes) else {
+                    break;
+                };
+                let Some(newest_wall_ms) = batch.changes.iter().map(|c| c.hlc.wall_ms).max() else {
+                    break;
+                };
+                if now_ms.saturating_sub(newest_wall_ms) > max_age_ms {
+                    cutoff_le = Some(seq);
+                } else {
+                    break;
+                }
+            }
+            if let Some(le_seq) = cutoff_le {
+                deleted +=
+                    sqlx::query("DELETE FROM outbox WHERE origin = ?1 AND seq <= ?2 AND seq < ?3")
+                        .bind(&origin.0)
+                        .bind(le_seq)
+                        .bind(max_seq as i64)
+                        .execute(self.store.pool())
+                        .await?
+                        .rows_affected();
             }
         }
         Ok(deleted)
@@ -1161,4 +1485,3 @@ mod tests {
         assert_eq!(outbox_seqs(&engine, &me).await, vec![6]);
     }
 }
-

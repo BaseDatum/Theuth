@@ -192,6 +192,22 @@ pub async fn serve_mesh(rt: Runtime, module: rpc_core::ModuleFactory) {
     // tunnels to this engine's watchable desktop, on `theuth/desktop/1`.
     tokio::spawn(agent::rpc_engine::serve(rt.clone(), transport.clone()));
     tokio::spawn(agent::rpc_engine::serve_desktop(rt.clone(), transport.clone()));
+    // 240 §3.7: live native window pane streams on `theuth/window/1` (`ALPN_WINDOW`).
+    #[cfg(not(target_os = "ios"))]
+    {
+        let window_rt = rt.clone();
+        tokio::spawn(async move {
+            if let Some(mesh) = window_rt.lookup_when::<mesh::Mesh>(mesh::MESH_ACTOR).await
+                && let Err(e) = mesh
+                    .ask(mesh::SetWindowHandler(
+                        computer::window_hub::window_alpn_handler(),
+                    ))
+                    .await
+            {
+                tracing::warn!(error = %e, "failed to install mesh window ALPN handler");
+            }
+        });
+    }
     let relay = relay(&rt, None, module).await;
     let api = relay
         .ask(Api)
@@ -470,6 +486,8 @@ fn new_session_options(req: &NewSessionRequest) -> Result<CreateSessionOptions, 
         parent_session: meta.parent,
         parent_engine: meta.parent_engine,
         harness: meta.harness,
+        project: meta.project,
+        environments: (!meta.environments.is_empty()).then_some(meta.environments),
         ..Default::default()
     })
 }
@@ -1003,6 +1021,7 @@ mod tests {
             parent: Some("p".into()),
             parent_engine: Some("e".into()),
             harness: None,
+            ..Default::default()
         }
         .to_meta();
         let o = new_session_options(&NewSessionRequest::new("/work").meta(meta)).unwrap();
@@ -1014,6 +1033,8 @@ mod tests {
         let remote = acp::SessionMeta {
             harness: Some("omp".into()),
             model: Some("anthropic/claude-opus-4-8".into()),
+            project: Some("Alpha".into()),
+            environments: vec!["acme-prod".into(), "shared".into()],
             ..Default::default()
         }
         .to_meta();
@@ -1021,6 +1042,11 @@ mod tests {
         assert_eq!(o.harness.as_deref(), Some("omp"));
         assert_eq!(o.model.as_deref(), Some("anthropic/claude-opus-4-8"));
         assert_eq!(o.cap, None);
+        assert_eq!(o.project.as_deref(), Some("Alpha"));
+        assert_eq!(
+            o.environments,
+            Some(vec!["acme-prod".to_owned(), "shared".to_owned()])
+        );
 
         // `destructive` is "no ceiling", as for a local subagent.
         let loose = acp::SessionMeta {

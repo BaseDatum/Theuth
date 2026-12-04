@@ -36,8 +36,23 @@ pub struct Approved {
     pub surface: &'static str,
 }
 
+/// 232 §9 / B8: identity of the approved tool call scoped alongside [`Approved`] so
+/// internal RPC handlers (e.g. `set_session_environments`) can restrict tool-scope
+/// authorization to the exact approved tool and arguments (e.g. `env_request` naming the
+/// same environment and session) without modifying [`Approved`]'s fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovedCall {
+    /// Session the approved tool call ran in.
+    pub session: SessionId,
+    /// Tool name (e.g. `"env_request"`).
+    pub tool: String,
+    /// Raw arguments approved by the user.
+    pub args: serde_json::Value,
+}
+
 tokio::task_local! {
     static APPROVED: Approved;
+    static APPROVED_CALL: ApprovedCall;
 }
 
 /// Run `fut` under the approval it passed; `None` runs it bare. Task-locals do not cross
@@ -49,10 +64,30 @@ pub async fn approved_scope<F: Future>(approved: Option<Approved>, fut: F) -> F:
     }
 }
 
+/// Run `fut` under both the [`Approved`] row and its [`ApprovedCall`] metadata.
+pub async fn approved_call_scope<F: Future>(
+    approved: Option<Approved>,
+    call: Option<ApprovedCall>,
+    fut: F,
+) -> F::Output {
+    match (approved, call) {
+        (Some(a), Some(c)) => APPROVED.scope(a, APPROVED_CALL.scope(c, fut)).await,
+        (Some(a), None) => APPROVED.scope(a, fut).await,
+        (None, Some(c)) => APPROVED_CALL.scope(c, fut).await,
+        (None, None) => fut.await,
+    }
+}
+
 /// The approval the running tool call passed; `None` for an ungated call or outside a body.
 #[must_use]
 pub fn approved() -> Option<Approved> {
     APPROVED.try_with(Clone::clone).ok()
+}
+
+/// The approved tool call metadata for the running tool body, if any.
+#[must_use]
+pub fn approved_call() -> Option<ApprovedCall> {
+    APPROVED_CALL.try_with(Clone::clone).ok()
 }
 
 /// Human answer. A `kameo::Reply` so [`crate::ExternalApproval`] can answer with it directly.
@@ -133,6 +168,16 @@ pub enum AlwaysAskWhy {
     /// The chat's stored always-ask list could not be read, so every `Mutating` or riskier
     /// call asks until it is (219 §3.2). Mandatory.
     Unreadable,
+    /// One or more active session environments used by this call require human approval
+    /// (232 §6, owner decision 2026-12-04).
+    Environment {
+        /// Name of the primary (strictest) active environment enforcing the policy (kept for wire
+        /// compatibility).
+        name: String,
+        /// All active environments used by this call, in activation order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        envs: Vec<String>,
+    },
 }
 
 /// One line for a card or a chat-channel message: what makes the call always ask.
@@ -143,6 +188,13 @@ impl std::fmt::Display for AlwaysAskWhy {
             Self::ConfigWrite => f.write_str("writes theuth's own config"),
             Self::McpAdmin => f.write_str("changes MCP servers while always-ask entries exist"),
             Self::Unreadable => f.write_str("this chat's always-ask list could not be read"),
+            Self::Environment { name, envs } => {
+                if envs.len() > 1 {
+                    write!(f, "environments {}", envs.join(", "))
+                } else {
+                    write!(f, "environment {name}")
+                }
+            }
         }
     }
 }

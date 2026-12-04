@@ -50,6 +50,71 @@ pub fn categories(requested: Option<Vec<SearchCategory>>) -> Vec<SearchCategory>
     }
 }
 
+/// Optional project/archive scope applied by every project-bearing search owner
+/// **before** its per-category `limit` truncation (design doc 233 §8.1).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SearchScope {
+    /// When `Some(list)`, restrict project-bearing categories to items whose
+    /// project is in `list`. When `None`, search across all projects (Everywhere / Main).
+    #[serde(default)]
+    pub projects: Option<Vec<String>>,
+    /// Include items with `project IS NULL`. Defaults to `true` when `projects`
+    /// is `None`, and `false` when `projects` is `Some(...)`.
+    #[serde(default)]
+    pub include_unfiled: Option<bool>,
+    /// Include items belonging to archived projects (default `false`).
+    #[serde(default)]
+    pub include_archived: Option<bool>,
+}
+
+impl SearchScope {
+    /// Whether items with no project label are included under this scope.
+    pub fn include_unfiled(&self) -> bool {
+        self.include_unfiled.unwrap_or(self.projects.is_none())
+    }
+
+    /// Whether items belonging to archived projects are included under this scope.
+    pub fn include_archived(&self) -> bool {
+        self.include_archived.unwrap_or(false)
+    }
+
+    /// True when no project, unfiled, or archived constraint was set.
+    pub fn is_default(&self) -> bool {
+        self.projects.is_none()
+            && self.include_unfiled.is_none()
+            && self.include_archived.is_none()
+    }
+
+    /// Normalized, non-empty project labels in `self.projects`, if `Some`.
+    pub fn normalized_projects(&self) -> Option<Vec<String>> {
+        self.projects.as_ref().map(|list| {
+            list.iter()
+                .map(|p| p.trim().to_owned())
+                .filter(|p| !p.is_empty())
+                .collect()
+        })
+    }
+
+    /// Whether an item with `project` passes this scope, consulting `is_archived`
+    /// for non-empty project labels.
+    pub fn matches_project(&self, project: Option<&str>, is_archived: impl Fn(&str) -> bool) -> bool {
+        let project = project.map(str::trim).filter(|p| !p.is_empty());
+        match project {
+            None => self.include_unfiled(),
+            Some(p) => {
+                if !self.include_archived() && is_archived(p) {
+                    return false;
+                }
+                match &self.projects {
+                    None => true,
+                    Some(list) => list.iter().any(|allowed| allowed.trim() == p),
+                }
+            }
+        }
+    }
+}
+
 /// One of the nine search groups (49 §2.1; 66 §10 adds notes and meetings; 144 §7.4 sources and notebooks; 232 terminals).
 #[derive(
     Clone,
@@ -518,5 +583,59 @@ mod tests {
             categories(Some(vec![SearchCategory::Terminals, SearchCategory::Sessions])),
             vec![SearchCategory::Sessions, SearchCategory::Terminals]
         );
+    }
+
+    #[test]
+    fn search_scope_matches_projects_unfiled_and_archived() {
+        let archived = |p: &str| p == "Old";
+
+        // Default (everywhere): active + unfiled included, archived excluded.
+        let def = SearchScope::default();
+        assert!(def.is_default());
+        assert!(def.include_unfiled());
+        assert!(!def.include_archived());
+        assert!(def.matches_project(Some("Alpha"), archived));
+        assert!(def.matches_project(None, archived));
+        assert!(!def.matches_project(Some("Old"), archived));
+
+        // Scoped to ["Alpha"]: only Alpha, unfiled defaults false, archived excluded.
+        let scoped = SearchScope {
+            projects: Some(vec![" Alpha ".into()]),
+            include_unfiled: None,
+            include_archived: None,
+        };
+        assert!(!scoped.include_unfiled());
+        assert!(scoped.matches_project(Some("Alpha"), archived));
+        assert!(!scoped.matches_project(Some("Beta"), archived));
+        assert!(!scoped.matches_project(None, archived));
+        assert!(!scoped.matches_project(Some("Old"), archived));
+
+        // Scoped with include_unfiled: true.
+        let with_unfiled = SearchScope {
+            projects: Some(vec!["Alpha".into()]),
+            include_unfiled: Some(true),
+            include_archived: None,
+        };
+        assert!(with_unfiled.matches_project(None, archived));
+        assert!(with_unfiled.matches_project(Some("Alpha"), archived));
+        assert!(!with_unfiled.matches_project(Some("Beta"), archived));
+
+        // Empty project set matches nothing unless include_unfiled is true.
+        let empty = SearchScope {
+            projects: Some(vec![]),
+            include_unfiled: None,
+            include_archived: None,
+        };
+        assert!(!empty.matches_project(Some("Alpha"), archived));
+        assert!(!empty.matches_project(None, archived));
+
+        // include_archived: true lets archived projects match.
+        let with_archived = SearchScope {
+            projects: None,
+            include_unfiled: None,
+            include_archived: Some(true),
+        };
+        assert!(with_archived.matches_project(Some("Old"), archived));
+        assert!(with_archived.matches_project(None, archived));
     }
 }

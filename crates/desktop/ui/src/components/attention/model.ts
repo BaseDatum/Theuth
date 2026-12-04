@@ -7,6 +7,7 @@ import type { Pointer } from '@/rpc/bindings/method.roster.output'
 import type { AttentionTarget } from '@/rpc/bindings/method.roster.input'
 import type { AttentionChanged } from '@/rpc/bindings/event.roster_2eattention.output'
 import type { HistoryEntry } from '@/rpc/bindings/method.agent.output'
+import { activeLenses, inLens, type Lens, MAIN_ID } from '@/lib/lens'
 import { itemLabel } from './labels'
 
 export type SortKey = 'priority' | 'expiring' | 'oldest' | 'newest' | 'agent' | 'project'
@@ -22,11 +23,12 @@ export const SORTS: readonly { key: SortKey; label: string }[] = [
 ]
 
 export type ProjectFilter = { type: 'all' } | { type: 'none' } | { type: 'project'; name: string }
+export type SpaceFilter = { type: 'all' } | { type: 'space'; id: string }
 /** 208 §7.4: the list restricted to one graph subtree; `ids` = the subtree's session ids as the graph knows them now. */
 export type SubtreeFilter = { session: string; label: string; ids: ReadonlySet<string> }
-export type ListFilter = { kinds: ReadonlySet<string>; project: ProjectFilter; query: string; subtree: SubtreeFilter | null }
-/** Every kind, every project, no query, no subtree. */
-export const EMPTY_FILTER: ListFilter = { kinds: new Set(), project: { type: 'all' }, query: '', subtree: null }
+export type ListFilter = { kinds: ReadonlySet<string>; project: ProjectFilter; space?: SpaceFilter; query: string; subtree: SubtreeFilter | null }
+/** Every kind, every project, every space, no query, no subtree. Inbox is never scoped by default. */
+export const EMPTY_FILTER: ListFilter = { kinds: new Set(), project: { type: 'all' }, space: { type: 'all' }, query: '', subtree: null }
 
 /** Chip order: stop-asks, mesh, yours, receipts; kinds outside it sort after, by name. */
 export const KIND_ORDER: readonly AttentionKind[] = ['approval', 'ask', 'decision', 'secret', 'handoff', 'resume', 'contact_first', 'node', 'home', 'review', 'hire', 'blocked', 'budget', 'show', 'web_view', 'finished', 'double', 'plugin']
@@ -52,12 +54,35 @@ export function matchesQuery(item: AttentionItem, query: string): boolean {
   return terms.every((t) => hay.includes(t))
 }
 
-/** Kind (empty set = any), project (`none` = project null), graph subtree (208) and query. */
-export function matchesFilter(item: AttentionItem, f: ListFilter): boolean {
+/** Active non-Main Spaces whose project set contains `item.project` (for Inbox Space badges). */
+export function spacesForItem(item: Pick<AttentionItem, 'project'>, spaces: readonly Lens[]): Lens[] {
+  const project = item.project ?? null
+  if (!project) return []
+  return activeLenses(spaces).filter((s) => s.id !== MAIN_ID && inLens(s, project))
+}
+
+/** Active non-Main Spaces with matching item counts (includes 0-count Spaces so user can filter to any Space). */
+export function spaceCounts(items: readonly AttentionItem[], spaces: readonly Lens[]): { id: string; name: string; n: number }[] {
+  return activeLenses(spaces)
+    .filter((s) => s.id !== MAIN_ID)
+    .map((s) => ({
+      id: s.id,
+      name: s.name,
+      n: items.reduce((acc, item) => acc + (inLens(s, projectOf(item)) ? 1 : 0), 0),
+    }))
+}
+
+/** Kind (empty set = any), project (`none` = project null), Space, graph subtree (208) and query. */
+export function matchesFilter(item: AttentionItem, f: ListFilter, spaces?: readonly Lens[]): boolean {
   if (f.kinds.size > 0 && !f.kinds.has(item.kind)) return false
   const project = projectOf(item)
   if (f.project.type === 'none' && project !== null) return false
   if (f.project.type === 'project' && project !== f.project.name) return false
+  if (f.space?.type === 'space' && f.space.id !== MAIN_ID) {
+    const spaceId = f.space.id
+    const target = spaces?.find((s) => s.id === spaceId)
+    if (!target || !inLens(target, project)) return false
+  }
   if (f.subtree && !(typeof item.session === 'string' && f.subtree.ids.has(item.session))) return false
   return matchesQuery(item, f.query)
 }
@@ -97,8 +122,9 @@ export type Entry =
   | { type: 'item'; key: string; item: AttentionItem }
   | { type: 'stack'; key: string; items: AttentionItem[] }
 
-/** `stack:<session>:<tool>` for an approval with both, else null. */
+/** `stack:<session>:<tool>` for a generic approval with both, else null (`env_access:` items resolve via `resolve_access_request`, never generic bulk approve). */
 export function stackKey(item: AttentionItem): string | null {
+  if (item.id.startsWith('env_access:')) return null
   return item.kind === 'approval' && item.session && item.tool ? `stack:${item.session}:${item.tool}` : null
 }
 
@@ -125,8 +151,8 @@ export function stackEntries(items: readonly AttentionItem[]): Entry[] {
 }
 
 /** dropExpired(now) → matchesFilter → sortItems → stackEntries. */
-export function visibleEntries(items: readonly AttentionItem[], f: ListFilter, sort: SortKey, now: number): Entry[] {
-  return stackEntries(sortItems(items.filter((i) => !isExpired(i, now) && matchesFilter(i, f)), sort))
+export function visibleEntries(items: readonly AttentionItem[], f: ListFilter, sort: SortKey, now: number, spaces?: readonly Lens[]): Entry[] {
+  return stackEntries(sortItems(items.filter((i) => !isExpired(i, now) && matchesFilter(i, f, spaces)), sort))
 }
 
 export const entryIds = (e: Entry): string[] => (e.type === 'item' ? [e.item.id] : e.items.map((i) => i.id))
@@ -145,10 +171,10 @@ export function selectedIds(entries: readonly Entry[], selection: ReadonlySet<st
   return entries.flatMap(entryIds).filter((id) => selection.has(id))
 }
 
-/** True when the selection is non-empty and every selected item is an approval. */
+/** True when the selection is non-empty and every selected item is a generic approval (never `env_access:` access requests). */
 export function allApprovals(entries: readonly Entry[], selection: ReadonlySet<string>): boolean {
   const items = entries.flatMap(entryItems).filter((i) => selection.has(i.id))
-  return items.length > 0 && items.every((i) => i.kind === 'approval')
+  return items.length > 0 && items.every((i) => i.kind === 'approval' && !i.id.startsWith('env_access:'))
 }
 
 /** How much of an entry is selected: a stack whose newer members the user never saw is `some`. */
@@ -249,15 +275,30 @@ export function webViewOf(item: AttentionItem): { id: string; session: string; u
 }
 
 /**
- * 207 review 11: a persisted kind or project filter whose value is gone leaves "Nothing matches" with no chip to undo:
- * keep only kinds present in `kinds` and a project present in `projects` (`none` needs a project-less item). The same
- * object when nothing was pruned.
+ * 207 review 11 / 233 §3: drop vanished kinds and absent projects, while keeping a user-selected Space filter
+ * sticky even when 0 items currently match it (only dropping it if the Space itself was deleted from `validSpaceIds`).
+ * Returns the same object when nothing was pruned.
  */
-export function pruneFilter(f: ListFilter, kinds: readonly string[], projects: readonly (string | null)[]): ListFilter {
+export function pruneFilter(
+  f: ListFilter,
+  kinds: readonly string[],
+  projects: readonly (string | null)[],
+  validSpaceIds?: readonly string[],
+): ListFilter {
   const kept = [...f.kinds].filter((k) => kinds.includes(k))
   const project = f.project.type === 'none' ? projects.includes(null) : f.project.type === 'project' ? projects.includes(f.project.name) : true
-  if (kept.length === f.kinds.size && project) return f
-  return { ...f, kinds: new Set(kept), project: project ? f.project : { type: 'all' } }
+  const spaceKept =
+    !f.space ||
+    f.space.type !== 'space' ||
+    validSpaceIds === undefined ||
+    validSpaceIds.includes(f.space.id)
+  if (kept.length === f.kinds.size && project && spaceKept) return f
+  return {
+    ...f,
+    kinds: new Set(kept),
+    project: project ? f.project : { type: 'all' },
+    ...(spaceKept ? {} : { space: { type: 'all' as const } }),
+  }
 }
 
 /**
@@ -516,6 +557,21 @@ export function pointerRoute(p: Pointer): PointerRoute | null {
       return { to: '/meetings/$id', params: { id: p.ref } }
     case 'task':
       return { to: '/tasks/$id', params: { id: p.ref } }
+    default:
+      return null
+  }
+}
+
+/** Cross-Space target descriptor for a pointer, or `null` for external/inline pointers. */
+export function pointerTarget(p: Pointer): { kind: 'artifact' | 'note' | 'knowledge' | 'session' | 'meeting' | 'task'; id: string; title?: string } | null {
+  switch (p.kind) {
+    case 'artifact':
+    case 'note':
+    case 'knowledge':
+    case 'session':
+    case 'meeting':
+    case 'task':
+      return { kind: p.kind, id: p.ref, title: p.title }
     default:
       return null
   }

@@ -438,6 +438,17 @@ impl Scrape {
     ) -> anyhow::Result<Fetched> {
         // 16 §5 (2026-11-11): every obscura rung of the engine passes here.
         anyhow::ensure!(tools::egress::lan(), web::actor::CONTACT_NO_RENDER);
+        // 232 B4: guarded sessions with a non-open fence cannot bypass host rules via the
+        // pooled unproxied render browser slot; check URL and deny pooled browser rendering.
+        if let Some(sid) = web::fetch::current_session() {
+            tools::guard_gate::check_http_redirect_hop(sid, url.as_str())
+                .map_err(|msg| anyhow::anyhow!("{msg}"))?;
+            if tools::guard_gate::guarded_http_client_for_session(sid)?.is_some() {
+                anyhow::bail!(
+                    "rendered browser fetch is denied in guarded sessions (pooled render slot has no per-session guard proxy)"
+                );
+            }
+        }
         let slot = self.slots.acquire().await?;
         let session = slot.session;
         let navigated = call(

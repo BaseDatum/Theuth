@@ -463,13 +463,13 @@ pub(crate) async fn show_content(
     name: &str,
     content: &str,
     title: &str,
+    notebook: Option<&str>,
 ) -> anyhow::Result<(String, u32, i64)> {
-    let out = invoke(
-        session,
-        "show",
-        serde_json::json!({ "content": content, "name": name, "title": title }),
-    )
-    .await?;
+    let mut args = serde_json::json!({ "content": content, "name": name, "title": title });
+    if let Some(nb) = notebook {
+        args["notebook"] = serde_json::Value::String(nb.to_owned());
+    }
+    let out = invoke(session, "show", args).await?;
     artifact_of(out.structured)
 }
 
@@ -546,7 +546,8 @@ async fn run(
                     turn.error.map_or(String::new(), |e| format!(": {e}"))
                 );
             };
-            let (call_id, version, _) = show_content(session, want, &text, kind.title()).await?;
+            let (call_id, version, _) =
+                show_content(session, want, &text, kind.title(), Some(notebook)).await?;
             (call_id, version, Some(text))
         }
     };

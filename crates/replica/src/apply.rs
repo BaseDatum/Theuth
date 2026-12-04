@@ -11,11 +11,12 @@
 //! converge on the full row.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::Ordering::Relaxed;
 
 use anyhow::Context as _;
 use sqlx::Row as _;
 
-use crate::engine::{Attached, Engine, now_ms, quote};
+use crate::engine::{Attached, Engine, SKEW_WARN_EVERY, quote};
 use crate::store;
 use crate::types::{Change, ChangeBatch, Hlc};
 use crate::value::Val;
@@ -27,6 +28,12 @@ const PARKED_MAX: i64 = 256;
 const UNATTACHED_MAX: i64 = 65_536;
 /// 180: a parked change set older than this is dropped.
 const PARKED_TTL: std::time::Duration = std::time::Duration::from_secs(7 * 86_400);
+/// Maximum future-skewed batches kept per origin; the oldest go first.
+const SKEWED_MAX_PER_ORIGIN: i64 = 1024;
+/// Maximum stashed unknown-column values kept across all tables; oldest go first.
+pub(crate) const STASH_MAX_ROWS: i64 = 100_000;
+/// A stashed unknown-column value older than this is dropped.
+pub(crate) const STASH_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 86_400);
 /// Maximum rows applied per transaction in [`apply_table`] so large snapshot
 /// bursts do not starve single-writer attached databases (e.g. `sessions.sqlite`).
 const APPLY_CHUNK_ROWS: usize = 300;
@@ -39,12 +46,39 @@ impl Engine {
     /// was applied now. Never fails on one bad row: a row that cannot be
     /// written (a partial update to a row this engine never received, hitting
     /// a NOT NULL) is skipped with a warning.
+    ///
+    /// A batch carrying any change whose `hlc.wall_ms > now + MAX_SKEW` is
+    /// parked in `skewed` without being applied, observed, or recorded in
+    /// `outbox`, and retried once local time catches up.
     pub async fn apply(&self, batch: &ChangeBatch) -> anyhow::Result<bool> {
         if batch.origin == self.origin {
             return Ok(false);
         }
         let _guard = self.write_lock.lock().await;
+        if let Err(e) = self
+            .retry_skewed_locked_except(Some((&batch.origin, batch.seq)))
+            .await
+        {
+            tracing::warn!("replica: retry skewed: {e:#}");
+        }
+        self.apply_locked(batch).await
+    }
+
+    /// Core apply body; caller holds `write_lock` and has verified `batch.origin != self.origin`.
+    async fn apply_locked(&self, batch: &ChangeBatch) -> anyhow::Result<bool> {
         if self.store.has_batch(&batch.origin, batch.seq).await? {
+            return Ok(false);
+        }
+        let now = self.now_ms();
+        let max_allowed = now.saturating_add(self.max_skew_ms());
+        let max_wall = batch
+            .changes
+            .iter()
+            .map(|c| c.hlc.wall_ms)
+            .max()
+            .unwrap_or(0);
+        if max_wall > max_allowed {
+            self.park_skewed(batch, max_wall, now).await?;
             return Ok(false);
         }
         // table → pk → changes, in batch order.
@@ -70,7 +104,7 @@ impl Engine {
             }
         }
         for c in &batch.changes {
-            self.clock.observe(&c.hlc);
+            self.clock.observe_at(&c.hlc, now);
         }
 
         let mut reannounce: Vec<(Attached, String, String)> = Vec::new();
@@ -105,7 +139,7 @@ impl Engine {
             // never landed. Its rows and shadow clocks roll back and its
             // changes are parked for retry; the other tables land.
             match self
-                .apply_table_saved(&mut book, &attached, &batch.origin, table, rows)
+                .apply_table_saved(&mut book, &attached, &batch.origin, table, rows, None)
                 .await?
             {
                 Ok(lost) => reannounce.extend(
@@ -130,6 +164,9 @@ impl Engine {
         }
         let bytes = postcard::to_allocvec(batch)?;
         store::insert_batch(&mut *book, &batch.origin, batch.seq, &bytes).await?;
+        if self.has_skewed.load(Relaxed) {
+            store::delete_skewed(&mut *book, &batch.origin.0, i64::try_from(batch.seq)?).await?;
+        }
         let (wall, counter) = self.clock.snapshot();
         store::save_clock(&mut *book, wall, counter).await?;
         book.commit().await?;
@@ -164,6 +201,290 @@ impl Engine {
         Ok(true)
     }
 
+    /// Park a batch whose HLC is beyond `now + MAX_SKEW` without recording it
+    /// in `outbox` or observing its HLC.
+    async fn park_skewed(
+        &self,
+        batch: &ChangeBatch,
+        max_wall_ms: u64,
+        now: u64,
+    ) -> anyhow::Result<()> {
+        let bytes = postcard::to_allocvec(batch)?;
+        let mut book = self.store.pool().begin_with("BEGIN IMMEDIATE").await?;
+        store::park_skewed(
+            &mut book,
+            &batch.origin,
+            batch.seq,
+            max_wall_ms,
+            &bytes,
+            now,
+        )
+        .await?;
+        let (expired, over) = store::bound_skewed(
+            &mut book,
+            &batch.origin,
+            now,
+            PARKED_TTL.as_millis() as u64,
+            SKEWED_MAX_PER_ORIGIN,
+        )
+        .await?;
+        book.commit().await?;
+        self.has_skewed.store(true, Relaxed);
+        self.counters.skewed.fetch_add(1, Relaxed);
+        if expired > 0 {
+            tracing::warn!(
+                "replica: {expired} skewed batch(es) older than {} days dropped",
+                PARKED_TTL.as_secs() / 86_400
+            );
+        }
+        if over > 0 {
+            tracing::warn!(
+                "replica: {}: more than {SKEWED_MAX_PER_ORIGIN} skewed batches parked; dropped the oldest {over}",
+                batch.origin
+            );
+        }
+        self.warn_skew(&batch.origin, batch.seq, max_wall_ms, now);
+        Ok(())
+    }
+
+    /// Rate-limited warning (once per origin per [`SKEW_WARN_EVERY`]) naming
+    /// the origin and the clock offset in seconds.
+    fn warn_skew(&self, origin: &crate::PeerId, seq: u64, max_wall_ms: u64, now: u64) {
+        let offset_secs = max_wall_ms.saturating_sub(now) / 1000;
+        let should_warn = {
+            let mut map = self.skew_warned.lock();
+            match map.get(origin).copied() {
+                Some(last) if now.saturating_sub(last) < SKEW_WARN_EVERY.as_millis() as u64 => {
+                    false
+                }
+                _ => {
+                    map.insert(origin.clone(), now);
+                    true
+                }
+            }
+        };
+        if should_warn {
+            tracing::warn!(
+                origin = %origin,
+                offset_secs,
+                seq,
+                "replica: parked batch {origin}#{seq} with HLC {offset_secs}s ahead of local clock (max skew {}s)",
+                self.max_skew_ms() / 1000,
+            );
+        } else {
+            tracing::debug!(
+                origin = %origin,
+                offset_secs,
+                seq,
+                "replica: parked skewed batch {origin}#{seq} (+{offset_secs}s)",
+            );
+        }
+    }
+
+    /// Retry parked future-skewed batches whose HLC is now within `now + MAX_SKEW`.
+    /// Returns the number of batches applied.
+    pub async fn retry_skewed(&self) -> anyhow::Result<usize> {
+        if !self.has_skewed.load(Relaxed) {
+            return Ok(0);
+        }
+        let _guard = self.write_lock.lock().await;
+        self.retry_skewed_locked_except(None).await
+    }
+
+    /// [`Self::retry_skewed`] with `write_lock` held by the caller.
+    pub(crate) async fn retry_skewed_locked(&self) -> anyhow::Result<usize> {
+        self.retry_skewed_locked_except(None).await
+    }
+
+    async fn retry_skewed_locked_except(
+        &self,
+        skip: Option<(&crate::PeerId, u64)>,
+    ) -> anyhow::Result<usize> {
+        if !self.has_skewed.load(Relaxed) {
+            return Ok(0);
+        }
+        let now = self.now_ms();
+        let expired =
+            store::expire_skewed(self.store.pool(), now, PARKED_TTL.as_millis() as u64).await?;
+        if expired > 0 {
+            tracing::warn!(
+                "replica: {expired} skewed batch(es) older than {} days dropped",
+                PARKED_TTL.as_secs() / 86_400
+            );
+        }
+        let max_allowed = now.saturating_add(self.max_skew_ms());
+        let ready = store::ready_skewed(self.store.pool(), max_allowed).await?;
+        let mut applied_count = 0;
+        for row in ready {
+            if skip.is_some_and(|(o, s)| o.0 == row.origin && s as i64 == row.seq) {
+                continue;
+            }
+            match postcard::from_bytes::<ChangeBatch>(&row.batch) {
+                Err(e) => {
+                    tracing::warn!(
+                        "replica: skewed {}#{} cannot be read ({e}); dropped",
+                        row.origin,
+                        row.seq
+                    );
+                    store::delete_skewed(self.store.pool(), &row.origin, row.seq).await?;
+                }
+                Ok(batch) => {
+                    if batch.origin == self.origin {
+                        store::delete_skewed(self.store.pool(), &row.origin, row.seq).await?;
+                        continue;
+                    }
+                    let cur_max_allowed = self.now_ms().saturating_add(self.max_skew_ms());
+                    let batch_max = batch
+                        .changes
+                        .iter()
+                        .map(|c| c.hlc.wall_ms)
+                        .max()
+                        .unwrap_or(0);
+                    if batch_max > cur_max_allowed {
+                        continue;
+                    }
+                    let res = if batch.origin.0 == REPAIR_ORIGIN {
+                        self.apply_repair_locked(&batch.changes, None).await
+                    } else {
+                        self.apply_locked(&batch).await
+                    };
+                    match res {
+                        Ok(applied) => {
+                            store::delete_skewed(self.store.pool(), &row.origin, row.seq).await?;
+                            if applied {
+                                tracing::info!(
+                                    "replica: skewed batch {}#{} applied after clock caught up",
+                                    row.origin,
+                                    row.seq
+                                );
+                                applied_count += 1;
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                "replica: retry skewed {}#{}: {e:#}",
+                                row.origin,
+                                row.seq
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        if !store::has_any_skewed(self.store.pool()).await? {
+            self.has_skewed.store(false, Relaxed);
+        }
+        Ok(applied_count)
+    }
+
+    /// Apply stashed unknown-column entries for `tables` whose column now
+    /// exists on the attached schema through the normal per-column LWW path,
+    /// then delete them. Entries for columns still absent remain stashed.
+    /// Caller holds `write_lock`.
+    pub(crate) async fn replay_stash_locked(&self, tables: &[&str]) -> anyhow::Result<usize> {
+        let now = self.now_ms();
+        let cutoff = i64::try_from(now.saturating_sub(STASH_TTL.as_millis() as u64))?;
+        let mut book: Option<sqlx::Transaction<'_, sqlx::Sqlite>> = None;
+        let mut replayed = 0usize;
+        let mut expired_total = 0u64;
+        for &table in tables {
+            let attached = self.tables.lock().get(table).cloned();
+            let Some(attached) = attached else { continue };
+            if attached.info.columns.is_empty() {
+                continue;
+            }
+            let entries = store::stash_for_table(self.store.pool(), table).await?;
+            if entries.is_empty() {
+                continue;
+            }
+            let cols: HashSet<&str> = attached.info.columns.iter().map(String::as_str).collect();
+            let mut changes = Vec::new();
+            let mut to_delete: Vec<(String, String)> = Vec::new();
+            let mut drop_now: Vec<(String, String)> = Vec::new();
+            for row in entries {
+                if row.stashed_at < cutoff {
+                    drop_now.push((row.pk, row.column_name));
+                    expired_total += 1;
+                    continue;
+                }
+                if !cols.contains(row.column_name.as_str()) {
+                    continue;
+                }
+                let Some(hlc) = Hlc::parse(&row.hlc) else {
+                    tracing::warn!(
+                        "replica: stashed {table}.{}.{} has invalid HLC {:?}; dropped",
+                        row.pk,
+                        row.column_name,
+                        row.hlc
+                    );
+                    drop_now.push((row.pk, row.column_name));
+                    continue;
+                };
+                to_delete.push((row.pk.clone(), row.column_name.clone()));
+                changes.push(Change {
+                    table: table.to_owned(),
+                    pk: row.pk,
+                    column: Some(row.column_name),
+                    value: row.value,
+                    hlc,
+                    deleted: false,
+                });
+            }
+            if changes.is_empty() && drop_now.is_empty() {
+                continue;
+            }
+            // Stamp any pending local writes in `_replica_log` first so their
+            // shadow clocks beat older stashed values under LWW.
+            if !changes.is_empty() {
+                self.capture_locked(&attached.pool, &[table.to_owned()])
+                    .await?;
+            }
+            if book.is_none() {
+                book = Some(self.store.pool().begin_with("BEGIN IMMEDIATE").await?);
+            }
+            let tx = book.as_mut().expect("opened above");
+            for (pk, col) in drop_now {
+                store::stash_delete(tx, table, &pk, &col).await?;
+            }
+            if changes.is_empty() {
+                continue;
+            }
+            let mut rows: BTreeMap<&str, Vec<&Change>> = BTreeMap::new();
+            for c in &changes {
+                rows.entry(c.pk.as_str()).or_default().push(c);
+            }
+            let origin = &changes[0].hlc.origin;
+            match self
+                .apply_table_saved(tx, &attached, origin, table, &rows, None)
+                .await?
+            {
+                Ok(_) => {
+                    for (pk, col) in &to_delete {
+                        store::stash_delete(tx, table, pk, col).await?;
+                    }
+                    replayed += to_delete.len();
+                    tracing::info!(
+                        "replica: replayed {} stashed column value(s) into {table}",
+                        to_delete.len()
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!("replica: replay stash {table}: {e:#}");
+                }
+            }
+        }
+        if let Some(book) = book {
+            book.commit().await?;
+        }
+        if expired_total > 0 {
+            tracing::warn!(
+                "replica: {expired_total} stashed unknown-column value(s) older than {} days dropped",
+                STASH_TTL.as_secs() / 86_400
+            );
+        }
+        Ok(replayed)
+    }
+
     /// [`apply_table`] under a savepoint of `book`: `Ok(Err(e))` = rolled
     /// back (rows and shadow clocks), nothing of the table written. Rows it
     /// had to skip are noted once per `(origin, table)`.
@@ -174,13 +495,44 @@ impl Engine {
         origin: &crate::PeerId,
         table: &str,
         rows: &BTreeMap<&str, Vec<&Change>>,
+        mut won: Option<&mut Vec<Change>>,
     ) -> anyhow::Result<Result<Vec<String>, anyhow::Error>> {
         sqlx::query("SAVEPOINT replica_table")
             .execute(&mut *book)
             .await?;
+        let now = self.now_ms();
         let mut skipped = Vec::new();
-        match apply_table(attached, table, rows, book, &mut skipped).await {
+        let mut stashed = false;
+        let won_start = won.as_ref().map_or(0, |w| w.len());
+        match apply_table(
+            attached,
+            table,
+            rows,
+            book,
+            &mut skipped,
+            now,
+            &mut stashed,
+            won.as_deref_mut(),
+        )
+        .await
+        {
             Ok(lost) => {
+                if stashed {
+                    let (expired, over) =
+                        store::bound_stash(book, now, STASH_TTL.as_millis() as u64, STASH_MAX_ROWS)
+                            .await?;
+                    if expired > 0 {
+                        tracing::warn!(
+                            "replica: {expired} stashed unknown-column value(s) older than {} days dropped",
+                            STASH_TTL.as_secs() / 86_400
+                        );
+                    }
+                    if over > 0 {
+                        tracing::warn!(
+                            "replica: stash exceeded {STASH_MAX_ROWS} rows; dropped the oldest {over}"
+                        );
+                    }
+                }
                 sqlx::query("RELEASE replica_table")
                     .execute(&mut *book)
                     .await?;
@@ -194,6 +546,9 @@ impl Engine {
                 Ok(Ok(lost))
             }
             Err(e) => {
+                if let Some(w) = won {
+                    w.truncate(won_start);
+                }
                 sqlx::query("ROLLBACK TO replica_table")
                     .execute(&mut *book)
                     .await?;
@@ -222,7 +577,7 @@ impl Engine {
         .bind(i64::try_from(batch.seq)?)
         .bind(table)
         .bind(postcard::to_allocvec(changes)?)
-        .bind(i64::try_from(now_ms())?)
+        .bind(i64::try_from(self.now_ms())?)
         .execute(&mut *book)
         .await?;
         self.bound_parked(book, &batch.origin, table, cap).await
@@ -238,7 +593,7 @@ impl Engine {
         table: &str,
         cap: i64,
     ) -> anyhow::Result<()> {
-        let cutoff = i64::try_from(now_ms().saturating_sub(PARKED_TTL.as_millis() as u64))?;
+        let cutoff = i64::try_from(self.now_ms().saturating_sub(PARKED_TTL.as_millis() as u64))?;
         let expired = sqlx::query("DELETE FROM parked WHERE parked_at < ?")
             .bind(cutoff)
             .execute(&mut *book)
@@ -315,7 +670,7 @@ impl Engine {
                         }
                         let peer = crate::PeerId(origin.clone());
                         match self
-                            .apply_table_saved(tx, &attached, &peer, table, &rows)
+                            .apply_table_saved(tx, &attached, &peer, table, &rows, None)
                             .await?
                         {
                             Ok(lost) => {
@@ -385,9 +740,14 @@ impl Engine {
         };
         let mut conn = self.store.pool().acquire().await?;
         let clocks = store::col_clocks(&mut conn, table, pk).await?;
+        let stand_in = Hlc::stand_in();
         let mut out = Vec::with_capacity(attached.info.columns.len());
         for (i, col) in attached.info.columns.iter().enumerate() {
-            let hlc = clocks.get(col).unwrap_or(unclocked).clone();
+            let hlc = clocks
+                .get(col)
+                .filter(|h| **h != stand_in || unclocked.wall_ms == 0)
+                .unwrap_or(unclocked)
+                .clone();
             let value = Val::from_row(&row, i)?.encode();
             out.push(Change {
                 table: table.to_owned(),
@@ -514,18 +874,76 @@ impl Engine {
         }
         Ok(Some(self.emit_locked(changes).await?))
     }
+
+    /// Idempotently backfill missing `col_clock` rows with [`Hlc::stand_in`]
+    /// for every existing live row in `tables` (skipping tombstoned keys) so
+    /// rows that predate `attach` on plugins not calling `announce_unstamped`
+    /// participate in `theuth/records/2` Negentropy reconciliation.
+    /// Caller holds `write_lock`.
+    pub(crate) async fn backfill_col_clocks_locked(&self, tables: &[&str]) -> anyhow::Result<u64> {
+        let stand_in = Hlc::stand_in().to_text();
+        let mut book: Option<sqlx::Transaction<'_, sqlx::Sqlite>> = None;
+        let mut inserted = 0u64;
+        for &table in tables {
+            let attached = self.tables.lock().get(table).cloned();
+            let Some(attached) = attached else { continue };
+            if attached.info.columns.is_empty() {
+                continue;
+            }
+            let pk_col = quote(&attached.info.pk);
+            let tbl = quote(table);
+            let pks: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT CAST({pk_col} AS TEXT) FROM {tbl}"
+            )))
+            .fetch_all(&attached.pool)
+            .await?;
+            if pks.is_empty() {
+                continue;
+            }
+            if book.is_none() {
+                book = Some(self.store.pool().begin_with("BEGIN IMMEDIATE").await?);
+            }
+            let tx = book.as_mut().expect("opened above");
+            for (pk,) in &pks {
+                for col in &attached.info.columns {
+                    inserted += sqlx::query(
+                        "INSERT OR IGNORE INTO col_clock (table_name, pk, column_name, hlc) \
+                         SELECT ?1, ?2, ?3, ?4 \
+                         WHERE NOT EXISTS ( \
+                             SELECT 1 FROM tombstone WHERE table_name = ?1 AND pk = ?2 \
+                         )",
+                    )
+                    .bind(table)
+                    .bind(pk)
+                    .bind(col)
+                    .bind(&stand_in)
+                    .execute(&mut **tx)
+                    .await?
+                    .rows_affected();
+                }
+            }
+        }
+        if let Some(book) = book {
+            book.commit().await?;
+        }
+        Ok(inserted)
+    }
 }
 
 /// One table of a batch applied in bounded transactions of at most
 /// [`APPLY_CHUNK_ROWS`] rows on the table's pool (shadow clocks into `book`),
 /// yielding between chunks so large bursts do not starve single-writer pools;
 /// returns the pks whose delete lost (to re-announce).
+#[allow(clippy::too_many_arguments)]
 async fn apply_table(
     attached: &Attached,
     table: &str,
     rows: &BTreeMap<&str, Vec<&Change>>,
     book: &mut sqlx::SqliteConnection,
     skipped: &mut Vec<String>,
+    now: u64,
+    stashed: &mut bool,
+    mut won: Option<&mut Vec<Change>>,
 ) -> anyhow::Result<Vec<String>> {
     let entries: Vec<(&str, &Vec<&Change>)> = rows.iter().map(|(pk, cs)| (*pk, cs)).collect();
     let mut lost = Vec::new();
@@ -537,9 +955,20 @@ async fn apply_table(
             .await?
             .get(0);
         for &(pk, changes) in chunk {
-            if apply_row(attached, table, pk, changes, &mut tx, book, skipped)
-                .await
-                .with_context(|| format!("pk {pk}"))?
+            if apply_row(
+                attached,
+                table,
+                pk,
+                changes,
+                &mut tx,
+                book,
+                skipped,
+                now,
+                stashed,
+                won.as_deref_mut(),
+            )
+            .await
+            .with_context(|| format!("pk {pk}"))?
             {
                 lost.push(pk.to_owned());
             }
@@ -588,10 +1017,15 @@ async fn apply_table(
 /// lost to a newer column here (the caller re-announces the row).
 ///
 /// A change stamped at wall-clock zero (a stand-in, an unclocked column
-/// re-announced, a `mesh_meta` default) only fills: against a column with no
-/// shadow clock here it lands only where the local value is absent or NULL.
-/// An unclocked local value predates replication (written before the attach),
-/// and no peer's placeholder may replace it.
+/// re-announced, a `mesh_meta` default) only fills when the local column is
+/// unclocked (no shadow clock, or backfilled with [`Hlc::stand_in`]): it lands
+/// only where the local value is absent or NULL. An unclocked local value
+/// predates replication (written before the attach), and no peer's placeholder
+/// may replace it. When the local column already holds an explicit stamp
+/// (including a non-stand-in wall-zero default such as `mesh_meta`'s
+/// age-ranked default), normal HLC LWW comparison applies so the higher stamp
+/// wins in both orders.
+#[allow(clippy::too_many_arguments)]
 async fn apply_row(
     attached: &Attached,
     table: &str,
@@ -600,14 +1034,18 @@ async fn apply_row(
     tx: &mut sqlx::SqliteConnection,
     book: &mut sqlx::SqliteConnection,
     skipped: &mut Vec<String>,
+    now: u64,
+    stashed: &mut bool,
+    won: Option<&mut Vec<Change>>,
 ) -> anyhow::Result<bool> {
     let mut tomb = store::tombstone(book, table, pk).await?;
     let mut clocks = store::col_clocks(book, table, pk).await?;
-    let mut winners: HashMap<&str, (&Hlc, Val)> = HashMap::new();
+    let mut winners: HashMap<&str, (&Change, Val)> = HashMap::new();
     let mut deleted = false;
     let mut lost_delete = false;
     // Columns non-NULL here, read on the first wall-zero change that needs it.
     let mut held: Option<HashSet<String>> = None;
+    let stand_in = Hlc::stand_in();
 
     // A live write newer than the tombstone voids it for the whole group, so
     // the rest of a re-announced row lands too.
@@ -621,7 +1059,7 @@ async fn apply_row(
         if c.deleted {
             let newest = clocks
                 .values()
-                .chain(winners.values().map(|w| w.0))
+                .chain(winners.values().map(|w| &w.0.hlc))
                 .max()
                 .cloned();
             let beats_row = newest.is_none_or(|n| c.hlc > n);
@@ -640,25 +1078,41 @@ async fn apply_row(
             continue; // whole-row without a tombstone: not produced by capture
         };
         if !attached.info.columns.iter().any(|k| k == col) {
-            skipped.push(format!("{table}.{col} is not a replicated column here"));
+            if tomb.as_ref().is_none_or(|t| c.hlc > *t) {
+                store::stash_put(book, table, pk, col, &c.hlc, c.value.as_deref(), now).await?;
+                *stashed = true;
+            }
+            skipped.push(format!(
+                "{table}.{col} is not a replicated column here (stashed)"
+            ));
             continue;
         }
         if tomb.as_ref().is_some_and(|t| *t >= c.hlc) {
             continue;
         }
-        if clocks.get(col).is_some_and(|k| *k >= c.hlc) {
-            continue;
-        }
-        if c.hlc.wall_ms == 0 && !clocks.contains_key(col) {
+        let local_clock = clocks.get(col);
+        let local_unclocked = local_clock.is_none_or(|k| *k == stand_in);
+        if c.hlc.wall_ms == 0 && local_unclocked {
             if held.is_none() {
                 held = Some(non_null_columns(attached, table, pk, tx).await?);
             }
             if held.as_ref().is_some_and(|h| h.contains(col)) {
                 continue;
             }
+            if c.value.is_none() && local_clock.is_some_and(|k| *k >= c.hlc) {
+                continue;
+            }
+            if c.value.is_some()
+                && c.hlc == stand_in
+                && let Some(h) = held.as_mut()
+            {
+                h.insert(col.to_owned());
+            }
+        } else if local_clock.is_some_and(|k| *k >= c.hlc) {
+            continue;
         }
         clocks.insert(col.to_owned(), c.hlc.clone());
-        winners.insert(col, (&c.hlc, Val::decode(c.value.as_deref())?));
+        winners.insert(col, (*c, Val::decode(c.value.as_deref())?));
     }
 
     if deleted {
@@ -675,12 +1129,25 @@ async fn apply_row(
         }
     }
     if winners.is_empty() {
+        if deleted
+            && let Some(t) = &tomb
+            && let Some(out) = won
+        {
+            out.push(Change {
+                table: table.to_owned(),
+                pk: pk.to_owned(),
+                column: None,
+                value: None,
+                hlc: t.clone(),
+                deleted: true,
+            });
+        }
         return Ok(lost_delete);
     }
 
     let row_hlc = winners
         .values()
-        .map(|w| w.0)
+        .map(|w| &w.0.hlc)
         .max()
         .expect("non-empty")
         .to_text();
@@ -725,15 +1192,33 @@ async fn apply_row(
             // A partial row for a pk this engine never received: the insert is still in flight
             // from a third engine, or lies below a pruned outbox (the Hello gap snapshot covers
             // that on the next connect). Skipped; the col clocks stay unset so it lands then.
+            if deleted
+                && let Some(t) = &tomb
+                && let Some(out) = won
+            {
+                out.push(Change {
+                    table: table.to_owned(),
+                    pk: pk.to_owned(),
+                    column: None,
+                    value: None,
+                    hlc: t.clone(),
+                    deleted: true,
+                });
+            }
             skipped.push(format!("pk {pk}: {e}"));
             return Ok(lost_delete);
         }
     }
-    for (col, (hlc, _)) in &winners {
-        store::set_col_clock(book, table, pk, col, hlc).await?;
+    for (col, (change, _)) in &winners {
+        store::set_col_clock(book, table, pk, col, &change.hlc).await?;
     }
     if !deleted {
         store::unbury(book, table, pk).await?;
+    }
+    if let Some(out) = won {
+        for &col in &cols {
+            out.push(winners[col].0.clone());
+        }
     }
     Ok(lost_delete)
 }
@@ -771,4 +1256,220 @@ async fn non_null_columns(
         }
     }
     Ok(out)
+}
+
+/// Synthetic origin used for repair changes parked in `parked` or `skewed`.
+pub(crate) const REPAIR_ORIGIN: &str = "__repair__";
+
+impl Engine {
+    /// Apply repair changes received during `theuth/records/2` range-based set
+    /// reconciliation. Uses the normal per-column LWW and tombstone rules,
+    /// without `has_batch` or `outbox` bookkeeping (repair frames are not
+    /// origin/seq batches).
+    ///
+    /// Changes whose `hlc.wall_ms > now + MAX_SKEW` are partitioned out and
+    /// parked in `skewed` (incrementing `counters.skewed` and logging via
+    /// `warn_skew`) without advancing the local clock; only in-bounds changes
+    /// are applied and observed.
+    pub async fn apply_repair(&self, changes: &[Change]) -> anyhow::Result<()> {
+        self.apply_repair_from(changes, None).await
+    }
+
+    /// Like [`Self::apply_repair`], recording the peer `source` that sent the
+    /// repair so winning changes are propagated to other connected peers
+    /// without echoing back to `source`.
+    pub(crate) async fn apply_repair_from(
+        &self,
+        changes: &[Change],
+        source: Option<&crate::PeerId>,
+    ) -> anyhow::Result<()> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let _guard = self.write_lock.lock().await;
+        if let Err(e) = self.retry_skewed_locked_except(None).await {
+            tracing::warn!("replica: retry skewed: {e:#}");
+        }
+        self.apply_repair_locked(changes, source).await?;
+        Ok(())
+    }
+
+    /// Core `apply_repair` body; caller holds `write_lock`. Returns `true` when
+    /// at least one in-bounds change was processed.
+    async fn apply_repair_locked(
+        &self,
+        changes: &[Change],
+        source: Option<&crate::PeerId>,
+    ) -> anyhow::Result<bool> {
+        if changes.is_empty() {
+            return Ok(false);
+        }
+        let now = self.now_ms();
+        let max_allowed = now.saturating_add(self.max_skew_ms());
+        let mut in_bounds: Vec<Change> = Vec::with_capacity(changes.len());
+        let mut future_skewed: Vec<Change> = Vec::new();
+        for c in changes {
+            if c.hlc.wall_ms > max_allowed {
+                future_skewed.push(c.clone());
+            } else {
+                in_bounds.push(c.clone());
+            }
+        }
+
+        let repair_origin = crate::PeerId(REPAIR_ORIGIN.into());
+        if !future_skewed.is_empty() {
+            let max_wall = future_skewed
+                .iter()
+                .map(|c| c.hlc.wall_ms)
+                .max()
+                .unwrap_or(0);
+            let synthetic = ChangeBatch {
+                origin: repair_origin.clone(),
+                seq: self.next_repair_seq(),
+                changes: future_skewed,
+            };
+            self.park_skewed(&synthetic, max_wall, now).await?;
+        }
+        if in_bounds.is_empty() {
+            return Ok(false);
+        }
+
+        let mut by_table: BTreeMap<&str, BTreeMap<&str, Vec<&Change>>> = BTreeMap::new();
+        for c in &in_bounds {
+            by_table
+                .entry(c.table.as_str())
+                .or_default()
+                .entry(c.pk.as_str())
+                .or_default()
+                .push(c);
+        }
+
+        // Stamp any pending local writes on touched tables before applying
+        // incoming repair changes so stale log rows never overtake them.
+        for table in by_table.keys() {
+            let attached = self.tables.lock().get(*table).cloned();
+            if let Some(attached) = attached {
+                while self
+                    .capture_locked(&attached.pool, &[(*table).to_owned()])
+                    .await?
+                    .is_some()
+                {}
+            }
+        }
+        for c in &in_bounds {
+            self.clock.observe_at(&c.hlc, now);
+        }
+
+        let mut won: Vec<Change> = Vec::new();
+        let mut reannounce: Vec<(Attached, String, String)> = Vec::new();
+        let mut parked: Vec<String> = Vec::new();
+        let mut book = self.store.pool().begin_with("BEGIN IMMEDIATE").await?;
+        for (table, rows) in &by_table {
+            let attached = self.tables.lock().get(*table).cloned();
+            let Some(attached) = attached else {
+                let tbl_changes: Vec<&Change> = rows.values().flatten().copied().collect();
+                let synthetic = ChangeBatch {
+                    origin: repair_origin.clone(),
+                    seq: self.next_repair_seq(),
+                    changes: Vec::new(),
+                };
+                self.park(&mut book, &synthetic, table, &tbl_changes, UNATTACHED_MAX)
+                    .await?;
+                crate::sync::await_attach(table);
+                parked.push((*table).to_owned());
+                self.note(
+                    &repair_origin,
+                    table,
+                    format_args!(
+                        "repair touches unattached table {table}; parked until it attaches"
+                    ),
+                );
+                continue;
+            };
+            match self
+                .apply_table_saved(
+                    &mut book,
+                    &attached,
+                    &repair_origin,
+                    table,
+                    rows,
+                    Some(&mut won),
+                )
+                .await?
+            {
+                Ok(lost) => reannounce.extend(
+                    lost.into_iter()
+                        .map(|pk| (attached.clone(), (*table).to_owned(), pk)),
+                ),
+                Err(e) => {
+                    let tbl_changes: Vec<&Change> = rows.values().flatten().copied().collect();
+                    let synthetic = ChangeBatch {
+                        origin: repair_origin.clone(),
+                        seq: self.next_repair_seq(),
+                        changes: Vec::new(),
+                    };
+                    self.park(&mut book, &synthetic, table, &tbl_changes, PARKED_MAX)
+                        .await?;
+                    parked.push((*table).to_owned());
+                    self.note(
+                        &repair_origin,
+                        table,
+                        format_args!("repair table {table}: {e:#}; parked for retry"),
+                    );
+                }
+            }
+        }
+        let (wall, counter) = self.clock.snapshot();
+        store::save_clock(&mut *book, wall, counter).await?;
+        book.commit().await?;
+
+        self.count_applied(&in_bounds);
+        let touched_owned: Vec<String> = by_table
+            .keys()
+            .filter(|t| !parked.iter().any(|p| p == **t))
+            .map(|t| (*t).to_owned())
+            .collect();
+        drop(by_table);
+
+        // Notify local feed subscribers (e.g. file mirror projection) with seq=0;
+        // live sync streams ignore seq=0 so repair changes are not re-broadcast as batches.
+        let feed_origin = in_bounds
+            .first()
+            .map(|c| c.hlc.origin.clone())
+            .filter(|o| *o != self.origin)
+            .unwrap_or(repair_origin);
+        let _ = self.feed.send(ChangeBatch {
+            origin: feed_origin,
+            seq: 0,
+            changes: in_bounds,
+        });
+
+        // Relay winning repair changes to other connected peers (excluding `source`):
+        // v2 peers receive chunked `TAG_REPAIR` frames; v1 peers receive them via
+        // the outbox + `v1_repair_feed` path.
+        if !won.is_empty() {
+            self.push_repair_to_v2_peers(source, &won);
+            self.emit_repair_outbox_locked(won).await?;
+        }
+
+        let touched: Vec<&str> = touched_owned.iter().map(String::as_str).collect();
+        match self.retry_parked_locked(&touched).await {
+            Ok(again) => reannounce.extend(again),
+            Err(e) => tracing::warn!("replica: retry parked {touched:?}: {e:#}"),
+        }
+
+        for (attached, table, pk) in reannounce {
+            match self
+                .row_as_changes(&attached, &table, &pk, &Hlc::stand_in())
+                .await
+            {
+                Ok(changes) if !changes.is_empty() => {
+                    self.emit_locked(changes).await?;
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!("replica: re-announce {table} pk {pk}: {e:#}"),
+            }
+        }
+        Ok(true)
+    }
 }

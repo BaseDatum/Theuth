@@ -45,6 +45,7 @@ firecrawl-native = { path = "crates/firecrawl-native" }
 scrape = { path = "crates/scrape" }
 routes = { path = "crates/routes" }
 computer = { path = "crates/computer" }
+winstream = { path = "crates/winstream" }  # 240: live native window panes (`show_window`)
 surface = { path = "crates/surface" }
 link = { path = "crates/link" }
 nodes = { path = "crates/nodes" }
@@ -63,9 +64,11 @@ plugins = { path = "crates/plugins" }  # 216: external plugins (child processes,
 # over the same endpoint; iroh-mdns-address-lookup = LAN discovery (split out of iroh in 1.0); data-encoding =
 # base32 pairing strings (already in the graph under iroh).
 iroh = { version = "1.2", default-features = false, features = ["tls-aws-lc-rs"] }  # 67
+iroh-blobs = { version = "0.105", default-features = false, features = ["fs-store"] }
 iroh-gossip = { version = "0.101", default-features = false, features = ["net"] }  # 67
 iroh-mdns-address-lookup = "0.6"  # 67
 data-encoding = "2"  # 67
+negentropy = "0.5.2"  # record-replica range-based set reconciliation (theuth/records/2)
 # Public web sharing (design doc 210, building blocks in the appendix §4.6). `share-proto` = the wire contract
 # (no theuth crate), `share-edge` = the standalone `theuth-share-edge` binary, `share` = the client plugin.
 # iroh-base `key` = Ed25519 sign/verify for delegations and rekeys and `EndpointAddr` for the ticket;
@@ -98,6 +101,10 @@ dreaming = { path = "crates/dreaming" }  # nightly own-context routine: knowledg
 autoresearch = { path = "crates/autoresearch" }  # measured experiment loop: noise gate, evaluator custody, git ratchet (140)
 cells = { path = "crates/cells" }  # user-run code cells: kernels, run store, RPC (171)
 decks = { path = "crates/decks" }  # native collaborative live Decks (229)
+environments = { path = "crates/environments" }  # toggleable per-session access bundles (232)
+guard = { path = "crates/guard" }  # OS sandbox + filtering proxy for guard: sandboxed (232)
+access-rules = { path = "crates/access-rules" }  # shared path/host access matcher (232 §19.2)
+nono = "0.82"  # 232: Seatbelt/Landlock OS sandboxing for guard-exec
 evalcore = { path = "crates/evalcore" }  # 159 §13.1 the eval core prompt studies and dreaming share: split, judge, paired gate, rows
 codeindex = { path = "crates/codeindex" }  # tree-sitter tags → sqlite symbol/reference index per repo root (60)
 # Code index (design doc 60 §2.B): tree-sitter core + tags runner and the four grammar crates (each depends
@@ -398,10 +405,14 @@ xcap = { version = "0.9", default-features = false }
 enigo = "0.6"
 image = { version = "0.25", default-features = false, features = ["png"] }
 objc2-core-graphics = { version = "0.3", features = ["CGWindow"] }
-# Spike 121: in-process macOS screenshots via SCScreenshotManager. Pulls apple-cf +
+# Spike 121 + 240: in-process macOS screenshots & live SCStream capture. Pulls apple-cf +
 # apple-metal and compiles a Swift bridge in build.rs (needs `swift` + macOS SDK on
 # every macOS build host). `macos_15_0` = the desktop app's floor; `macos_14_0` would do.
-screencapturekit = { version = "11", default-features = false, features = ["macos_15_0"] }
+screencapturekit = { version = "12.0.1", default-features = false, features = ["macos_15_0"] }
+# 240: VideoToolbox hardware H.264/HEVC encoding for live window panes.
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn", "bitflags"] }  # 240
+objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMAttachment", "CMBase", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMTime", "bitflags"] }  # 240
+objc2-video-toolbox = { version = "0.3.2", default-features = false, features = ["std", "VTBase", "VTCompressionProperties", "VTCompressionSession", "VTErrors", "VTSession", "VTUtilities", "VTVideoEncoderList", "bitflags", "block2", "objc2", "objc2-core-media", "objc2-core-video"] }  # 240
 # 96: the accessibility reader behind `screen_context` (AXUIElement hit-test + attributes);
 # objc2's ApplicationServices bindings, same family and versions as the entries above.
 objc2-application-services = { version = "0.3", default-features = false, features = ["std", "HIServices", "AXUIElement", "AXError", "libc"] }  # 96

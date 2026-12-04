@@ -78,6 +78,10 @@ impl Provider for Wikipedia {
         META
     }
 
+    fn api_urls(&self) -> Vec<String> {
+        vec![self.base.clone()]
+    }
+
     async fn search(
         &self,
         client: &reqwest::Client,

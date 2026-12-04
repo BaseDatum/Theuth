@@ -151,6 +151,11 @@ impl Cache {
         )
         .await
         .context("run brief migrations")?;
+        if let Err(e) =
+            platform::startup::ensure_incremental_auto_vacuum(&pool, &db, "meeting-briefs").await
+        {
+            tracing::warn!("meeting-briefs: auto_vacuum migration failed: {e:#}; continuing");
+        }
         let cache = Self {
             pool,
             aliases: RwLock::new(Arc::new(Vec::new())),

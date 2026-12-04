@@ -4,7 +4,7 @@ import { openWhiteboardTile } from '@/components/tiles/open'
 import type * as Open from '@/components/tiles/open'
 import { tileLeaf, usePanes } from './panes'
 import { tileIds, tileProps, tiling, untile } from './panes.testing'
-import { diffViewOpened, fileViewOpened, noteViewOpened, ptyViewOpened, whiteboardViewOpened } from './tile-arrival'
+import { diffViewOpened, fileViewOpened, noteViewOpened, ptyViewOpened, whiteboardViewOpened, windowViewOpened } from './tile-arrival'
 import { tileId, tiles } from './tiles'
 import { useWebViews } from './web-views'
 
@@ -163,4 +163,41 @@ test('218: a chat that is not on screen opens nothing and moves nobody', () => {
   whiteboardViewOpened(board, false, go)
   expect(opened).not.toHaveBeenCalled()
   expect(go).not.toHaveBeenCalled()
+})
+
+test('240: a visible, tileable chat gets the window tile keyed by windowId or engine:windowId', () => {
+  onScreen('s1')
+  windowViewOpened(
+    { session: 's1', window_id: 'w-42', title: 'Untitled.txt', app: 'TextEdit', interactive: true },
+    true,
+  )
+  const localId = tileId('window', 's1', 'w-42')
+  expect(tree()).toEqual(['s1', tileLeaf(localId)])
+  expect(tile(localId)).toMatchObject({
+    kind: 'window',
+    session: 's1',
+    props: { windowId: 'w-42', title: 'Untitled.txt', app: 'TextEdit', interactive: true },
+  })
+
+  windowViewOpened(
+    { session: 's1', window_id: 'hwnd-1a04f2', title: 'Notepad', app: 'Notepad', engine: 'p50', interactive: false },
+    true,
+  )
+  const remoteId = tileId('window', 's1', 'p50:hwnd-1a04f2')
+  expect(tree()).toEqual(['s1', tileLeaf(localId), tileLeaf(remoteId)])
+  expect(tileProps(remoteId)).toEqual({
+    windowId: 'hwnd-1a04f2',
+    title: 'Notepad',
+    app: 'Notepad',
+    engine: 'p50',
+    interactive: false,
+  })
+})
+
+test('240: windowViewOpened opens nothing when hidden or outside a tiling pane', () => {
+  onScreen('s1')
+  windowViewOpened({ session: 's1', window_id: 'w-42', title: 'TextEdit', app: 'TextEdit', interactive: true }, false)
+  document.body.innerHTML = ''
+  windowViewOpened({ session: 's1', window_id: 'w-42', title: 'TextEdit', app: 'TextEdit', interactive: true }, true)
+  expect(tileIds()).toEqual([])
 })

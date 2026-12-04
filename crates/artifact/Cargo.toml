@@ -62,6 +62,9 @@ ts-rs = { workspace = true, optional = true }
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 notify-debouncer-full = { workspace = true }  # 212 §6: show_file tiles follow the file
+iroh = { workspace = true }
+iroh-blobs = { workspace = true }
+mesh = { workspace = true }
 
 [dev-dependencies]
 figment = { workspace = true }

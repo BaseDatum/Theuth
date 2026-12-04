@@ -1,0 +1,20 @@
+[package]
+name = "access-rules"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Deterministic host, URL, and filesystem path access-rule matcher shared across environments, tools, and guard (design doc 232 §19.2)"
+
+[dependencies]
+dirs = { workspace = true }
+globset = { workspace = true }
+ipnet = "2"
+serde = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

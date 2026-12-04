@@ -40,6 +40,8 @@ fn plugins() -> Vec<Box<dyn Plugin>> {
         Box::new(secrets::SecretsPlugin),
         Box::new(document::DocumentPlugin),
         Box::new(decks::DecksPlugin),
+        Box::new(guard::GuardPlugin),
+        Box::new(environments::EnvironmentsPlugin::new()),
         Box::new(knowledge::KnowledgePlugin),
         Box::new(web::WebPlugin),
         Box::new(browser::BrowserPlugin),

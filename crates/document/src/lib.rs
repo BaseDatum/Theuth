@@ -41,6 +41,7 @@ pub mod actor;
 pub mod cells;
 pub mod cite_check;
 pub mod deck;
+pub mod docsync;
 pub mod helper;
 pub mod hub;
 pub mod index;
@@ -394,17 +395,20 @@ impl runtime::Plugin for DocumentPlugin {
             .await;
         // 144 §7.1: every `DocumentChanged` this actor publishes re-indexes the document.
         rt.subscribe::<DocumentActor, DocumentChanged>(&actor).await;
-        let (a, rt2) = (actor.clone(), rt.clone());
+        let (a, s, rt2) = (actor.clone(), store.clone(), rt.clone());
         tokio::spawn(async move {
             let Some(m) = rt2.lookup_when::<mesh::Mesh>(mesh::MESH_ACTOR).await else {
                 return;
             };
             if let Ok(st) = m.ask(mesh::Status).await {
+                s.set_paired_peers(st.peers.iter().map(|p| p.id.0.clone()));
                 let _ = a.tell(hub::SelfId(st.self_id)).await;
             }
         });
         // 69 Y: the hub side of `theuth/docs/1` — forwarded client sessions land on the actor.
         tokio::spawn(relay::serve(rt.clone(), actor.clone()));
+        // Document persistence by Yjs state-vector sync over `theuth/docsync/1`.
+        tokio::spawn(docsync::serve(rt.clone(), actor.clone(), store.clone()));
         // 69: the flat mirror replicates as `doc_files` rows (disclosed replica one-liner); projections merge back.
         tokio::spawn(replica::files::mirror_at(
             store.root().join("mirror.sqlite"),

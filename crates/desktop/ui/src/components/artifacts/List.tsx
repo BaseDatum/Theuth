@@ -11,6 +11,8 @@ import { ago } from '@/components/sidebar/AgentTree'
 import { UNGROUPED } from '@/components/sidebar/SessionList'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Skeleton } from '@/components/ui/skeleton'
+import { resolveSessionRootProject } from '@/lib/cross-space'
+import { inLens, MAIN_ID, useActiveLens } from '@/lib/lens'
 import { privateOwner } from '@/lib/private'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
@@ -107,9 +109,18 @@ export function sections(groups: Group[], sessions: SessionSummary[] | undefined
 export function List({ filter, active }: { filter: Filter; active: string | undefined }) {
   const canQuery2 = useQuerySupport(["list_sessions"])
   const api = useApi()
+  const activeLens = useActiveLens()
   const list = useArtifactList()
   const sessions = useQuery({ enabled: canQuery2, queryKey: queryKeys.sessions, queryFn: () => api.list_sessions() })
-  const groups = useMemo(() => group(list.data ?? [], filter), [list.data, filter])
+  const scopedArtifacts = useMemo(() => {
+    const raw = list.data ?? []
+    if (activeLens.id === MAIN_ID || activeLens.projects === null) return raw
+    return raw.filter((a) => {
+      const proj = a.project ?? (sessions.data ? (resolveSessionRootProject(a.session, sessions.data) ?? null) : null)
+      return inLens(activeLens, proj)
+    })
+  }, [list.data, activeLens, sessions.data])
+  const groups = useMemo(() => group(scopedArtifacts, filter), [scopedArtifacts, filter])
   const split = useMemo(() => sections(groups, sessions.data), [groups, sessions.data])
 
   if (list.isPending) {

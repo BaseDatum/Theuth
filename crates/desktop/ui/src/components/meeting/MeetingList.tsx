@@ -6,7 +6,7 @@ import { useSupported, useQuerySupport } from '@/rpc/capabilities'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { AppWindow, MoreHorizontal, Paperclip, Trash2 } from 'lucide-react'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useMemo, useState } from 'react'
 import { dragSource } from '@/components/chat/AttachChip'
 import { DetectionBanner } from '@/components/meeting/DetectionBanner'
 import { SectionBand } from '@/components/nav/SectionBand'
@@ -19,6 +19,7 @@ import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { isMacDesktop, touch } from '@/lib/hotkeys'
+import { inLens, useActiveLens } from '@/lib/lens'
 import { isDesktop } from '@/lib/platform'
 import { canPopout, isSoloPopout, openPopout } from '@/lib/popout'
 import { meetingsQuery, useProjectChoices } from '@/lib/meeting-project'
@@ -97,10 +98,17 @@ const ALL = 'all'
 
 export function MeetingList() {
   const api = useApi()
+  const activeLens = useActiveLens()
   // 158 §9.2 (W3): the project filter — one project's meetings (`meeting_list(null, project)`) or all; per visit.
   const [project, setProject] = useState<string | null>(null)
-  const projects = useProjectChoices()
-  const list = useQuery(meetingsQuery(api, project))
+  const allProjects = useProjectChoices()
+  const projects = useMemo(() => allProjects.filter((p) => inLens(activeLens, p)), [allProjects, activeLens])
+  const effectiveProject = project && inLens(activeLens, project) ? project : null
+  const list = useQuery(meetingsQuery(api, effectiveProject))
+  const visibleMeetings = useMemo(
+    () => (list.data ? list.data.filter((m) => inLens(activeLens, m.project ?? null)) : undefined),
+    [list.data, activeLens],
+  )
   const canRecord = useCanRecord()
   // 66 §7.8: a row's paperclip → "Attach to chat…"; rows drag onto a composer.
   const [attaching, setAttaching] = useState<AttachRef | null>(null)
@@ -108,7 +116,7 @@ export function MeetingList() {
     <div className="flex min-h-0 flex-1 flex-col">
       {attaching && <ChatPicker open onOpenChange={(o) => !o && setAttaching(null)} item={attaching} />}
       <MeetingHeader title={<MeetingTabs />}>
-        <Select value={project === null ? ALL : `p:${project}`} onValueChange={(v) => setProject(v.startsWith('p:') ? v.slice(2) : null)}>
+        <Select value={effectiveProject === null ? ALL : `p:${effectiveProject}`} onValueChange={(v) => setProject(v.startsWith('p:') ? v.slice(2) : null)}>
           <SelectTrigger size="sm" className="hidden max-w-48 md:inline-flex" aria-label="Project filter">
             <SelectValue />
           </SelectTrigger>
@@ -133,9 +141,9 @@ export function MeetingList() {
       {/* 143 D5: the same centred column as Tools/Secrets/Notes. */}
       <Column>
         {list.isError && <Empty>{errorText(list.error)}</Empty>}
-        {list.data?.length === 0 && <Empty>{project === null ? 'No meetings yet.' : `No meetings in ${project}.`}</Empty>}
+        {visibleMeetings?.length === 0 && <Empty>{effectiveProject === null ? 'No meetings yet.' : `No meetings in ${effectiveProject}.`}</Empty>}
         <ul className="divide-y divide-border-subtle">
-          {list.data?.map((m) => (
+          {visibleMeetings?.map((m) => (
             <Row key={m.id} m={m} onAttach={() => setAttaching(toRef({ kind: 'meeting', meeting: m }))} />
           ))}
         </ul>

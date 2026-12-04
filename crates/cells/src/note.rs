@@ -48,6 +48,10 @@ pub trait Docs: Send + Sync {
     async fn put_latest(&self, row: CellLatest) -> Result<(), String>;
     /// The replicated `cell_latest` rows of a note.
     async fn latest(&self, doc: &DocId) -> Result<Vec<CellLatest>, String>;
+    /// The note's project label, if any (233 §6.2 archive enforcement).
+    async fn project(&self, _doc: &DocId) -> Option<String> {
+        None
+    }
 }
 
 /// The live `DocumentActor` / `Agents`.
@@ -148,6 +152,9 @@ impl Docs for Live {
     }
 
     async fn put_latest(&self, row: CellLatest) -> Result<(), String> {
+        if let Some(p) = self.project(&row.doc).await {
+            tools::project_gate::check_not_archived(Some(&p))?;
+        }
         docs_actor()?
             .actor()
             .ask(document::cells::PutCellLatest(row))
@@ -161,6 +168,16 @@ impl Docs for Live {
             .ask(document::cells::CellLatestOf(doc.clone()))
             .await
             .map_err(ask_err)
+    }
+
+    async fn project(&self, doc: &DocId) -> Option<String> {
+        docs_actor()
+            .ok()?
+            .actor()
+            .ask(document::actor::ProjectOf { doc: doc.clone() })
+            .await
+            .ok()
+            .flatten()
     }
 }
 
@@ -201,6 +218,15 @@ pub async fn source(
     key: &NoteKey,
     seen: Option<&str>,
 ) -> Result<NoteSource, CellsError> {
+    // 233 §6.2: `seen.is_some()` is a run press (`prepare`); read-only inspection passes `None`.
+    if seen.is_some()
+        && let Some(project) = docs().project(doc).await
+        && tools::project_gate::is_project_archived(&project)
+    {
+        return Err(CellsError::Failed(tools::project_gate::archived_error(
+            &project,
+        )));
+    }
     docs()
         .code_block(doc, key, seen)
         .await
@@ -1015,6 +1041,68 @@ mod tests {
                 .note_cell(&doc, "b1", "bash", "echo plain")
                 .is_none()
         );
+        set_docs(Arc::new(Live));
+    }
+
+    #[tokio::test]
+    async fn archived_project_refuses_note_cell_run_but_allows_read_inspect() {
+        struct ProjectFake {
+            block: NoteSource,
+            project: Option<String>,
+        }
+        #[async_trait::async_trait]
+        impl Docs for ProjectFake {
+            async fn code_block(
+                &self,
+                _: &DocId,
+                _: &NoteKey,
+                _: Option<&str>,
+            ) -> Result<NoteSource, String> {
+                Ok(self.block.clone())
+            }
+            async fn markdown(&self, _: &DocId) -> Option<String> {
+                None
+            }
+            async fn title(&self, _: &DocId) -> Option<String> {
+                None
+            }
+            async fn bound_sessions(&self, _: &DocId) -> Vec<SessionId> {
+                vec![]
+            }
+            async fn put_latest(&self, _: CellLatest) -> Result<(), String> {
+                Ok(())
+            }
+            async fn latest(&self, _: &DocId) -> Result<Vec<CellLatest>, String> {
+                Ok(vec![])
+            }
+            async fn project(&self, _: &DocId) -> Option<String> {
+                self.project.clone()
+            }
+        }
+
+        let _one = DOCS_TEST.lock().await;
+        tools::project_gate::set_archived_projects(["Frozen".to_owned()]);
+        set_docs(Arc::new(ProjectFake {
+            block: src("echo hi", OWNER),
+            project: Some("Frozen".into()),
+        }));
+        let doc = DocId("d-arch".into());
+        let key = NoteKey::Block("b1".into());
+
+        // Read-only inspect (`seen: None`) still works.
+        assert!(source(&doc, &key, None).await.is_ok());
+
+        // Run press (`seen: Some(...)`) refused with project_archived.
+        let err = source(&doc, &key, Some("digest")).await.unwrap_err();
+        assert!(
+            err.to_string()
+                .contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{err}"
+        );
+
+        // Unarchiving allows running again.
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+        assert!(source(&doc, &key, Some("digest")).await.is_ok());
         set_docs(Arc::new(Live));
     }
 }

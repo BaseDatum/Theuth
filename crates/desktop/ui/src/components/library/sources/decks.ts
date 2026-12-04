@@ -74,6 +74,7 @@ export const decksSource: LibrarySource = {
           id: d.id,
           type: 'deck',
           title: d.title || 'Untitled Deck',
+          project: d.project ?? undefined,
           meta: metaParts.join(' · ') || null,
           updatedAt: parseDateMs(d.last_frame_at) || Number(d.updated_ms) || 0,
           statusTone: tone,

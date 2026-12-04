@@ -1,7 +1,8 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, getRouteApi, useNavigate } from '@tanstack/react-router'
 import { AppWindow, Archive, ArchiveRestore, MoreHorizontal, Notebook as NotebookIcon, Pencil, Plus, Trash2 } from 'lucide-react'
-import { type KeyboardEvent, useState } from 'react'
+import { type KeyboardEvent, useMemo, useState } from 'react'
+import { inLens, useActiveLens } from '@/lib/lens'
 import { notify as toast } from '@/lib/notify'
 import { Column, Page } from '@/components/library/Page'
 import { AskDialog } from '@/components/notebooks/AskDialog'
@@ -36,7 +37,12 @@ export function NotebooksList() {
   const { archived: archivedFlag, view, ask } = route.useSearch()
   const archived = !!archivedFlag
   const navigate = useNavigate()
+  const activeLens = useActiveLens()
   const notebooks = useNotebooks(archived)
+  const visibleNotebooks = useMemo(
+    () => (notebooks.data ? notebooks.data.filter((n) => inLens(activeLens, n.project ?? n.doc.project ?? null)) : undefined),
+    [notebooks.data, activeLens],
+  )
   const create = useCreateNotebook((id) => void navigate({ to: '/notebooks/$id', params: { id }, search: { new: true } }))
   const go = (search: { archived?: true; view?: 'ask'; ask?: string | true }) => void navigate({ to: '/notebooks', search, replace: search.ask !== undefined || ask !== undefined })
   const tabs = (
@@ -96,7 +102,7 @@ export function NotebooksList() {
           </div>
         )}
         {notebooks.isError && <p className="p-2 text-sm text-danger">{notebooks.error.message}</p>}
-        {notebooks.data?.length === 0 && (
+        {visibleNotebooks?.length === 0 && (
           <p className="p-6 text-center text-sm text-fg-tertiary">
             {archived ? (
               'No archived notebooks.'
@@ -107,7 +113,7 @@ export function NotebooksList() {
             )}
           </p>
         )}
-        <ul>{notebooks.data?.map((n) => <Row key={n.doc.id} notebook={n} archived={archived} />)}</ul>
+        <ul>{visibleNotebooks?.map((n) => <Row key={n.doc.id} notebook={n} archived={archived} />)}</ul>
       </Column>
       {dialog}
     </Page>

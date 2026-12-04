@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { WorkspaceHost } from '@/components/sidebar/WorkspaceSwitcher'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { useAnimations } from '@/lib/animations'
-import { hydrateWorkspaces, STORAGE_KEY, usePanes, WORKSPACES_STORAGE_KEY } from '@/lib/panes'
+import { hydrateWorkspaces, STORAGE_KEY, usePanes, WORKSPACE_LAYOUTS_V2_KEY, WORKSPACES_STORAGE_KEY } from '@/lib/panes'
 import { tiling, untile } from '@/lib/panes.testing'
 import type { RpcClient } from '@/rpc/client'
 import { scope } from '@/store/engine-scope'
@@ -50,6 +50,7 @@ beforeEach(() => {
   untile()
   localStorage.removeItem(STORAGE_KEY)
   localStorage.removeItem(WORKSPACES_STORAGE_KEY)
+  localStorage.removeItem(WORKSPACE_LAYOUTS_V2_KEY)
   hydrateWorkspaces()
   useNotices.getState().clear()
   useEventRate.getState().reset()
@@ -69,6 +70,7 @@ afterEach(async () => {
   document.body.innerHTML = ''
   localStorage.removeItem(STORAGE_KEY)
   localStorage.removeItem(WORKSPACES_STORAGE_KEY)
+  localStorage.removeItem(WORKSPACE_LAYOUTS_V2_KEY)
   useAnimations.getState().setEnabled(true)
   vi.useRealTimers()
 })
@@ -207,13 +209,13 @@ test('horizontal swipe left/right on the chip steps workspaces with wrap-around 
 
 })
 
-test('New workspace… in the popover opens the existing NewWorkspaceDialog', async () => {
+test('New space… in the popover opens NewWorkspaceDialog and defaults to "Space N"', async () => {
   await mount(h(SidebarProvider, { defaultOpen: true }, h(WorkspaceHost), h(StatusBar)))
 
   await act(async () => document.querySelector<HTMLButtonElement>('[data-workspace-chip]')!.click())
   const newBtn = document.querySelector<HTMLButtonElement>('[data-workspace-chip-new]')!
   expect(newBtn).not.toBeNull()
-  expect(newBtn.textContent).toContain('New workspace…')
+  expect(newBtn.textContent).toContain('New space…')
   expect(newBtn.className).toContain('pointer-coarse:min-h-11')
 
   await act(async () => newBtn.click())
@@ -221,7 +223,43 @@ test('New workspace… in the popover opens the existing NewWorkspaceDialog', as
   expect(document.querySelector('[data-workspace-chip-popover]')).toBeNull()
   const nameInput = document.querySelector<HTMLInputElement>('#new-workspace-name')!
   expect(nameInput).not.toBeNull()
-  expect(nameInput.value).toBe('Workspace 2')
+  expect(nameInput.value).toBe('Space 2')
+})
+
+test('chip swipe skips archived spaces and popover lists Archived group with Restore', async () => {
+  const archived = usePanes.getState().createWorkspace('Old', { status: 'archived', activate: false })
+  const active = usePanes.getState().createWorkspace('Work', { activate: false })
+  usePanes.getState().switchWorkspace('main')
+
+  await mount(h(WorkspaceChip))
+  const chip = () => document.querySelector<HTMLButtonElement>('[data-workspace-chip]')!
+
+  // Swipe left from Main skips archived Old and lands directly on Work.
+  await act(async () => {
+    chip().dispatchEvent(pointer('pointerdown', { clientX: 120, clientY: 20, pointerType: 'touch' }))
+    chip().dispatchEvent(pointer('pointermove', { clientX: 80, clientY: 20, pointerType: 'touch' }))
+    chip().dispatchEvent(pointer('pointerup', { clientX: 80, clientY: 20, pointerType: 'touch' }))
+  })
+  expect(usePanes.getState().activeWorkspaceId).toBe(active.id)
+
+  // Swipe left again wraps to Main, skipping Old.
+  await act(async () => {
+    chip().dispatchEvent(pointer('pointerdown', { clientX: 120, clientY: 20, pointerType: 'touch' }))
+    chip().dispatchEvent(pointer('pointerup', { clientX: 80, clientY: 20, pointerType: 'touch' }))
+  })
+  expect(usePanes.getState().activeWorkspaceId).toBe('main')
+
+  // Popover shows Archived group with Restore button (wait a tick after swipe suppression clears).
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0))
+    chip().click()
+  })
+  const archivedGroup = document.querySelector('[data-workspace-chip-archived]')!
+  expect(archivedGroup).not.toBeNull()
+  expect(archivedGroup.textContent).toContain('Old')
+  const restoreBtn = archivedGroup.querySelector<HTMLButtonElement>('button[aria-label="Restore Old"]')!
+  await act(async () => restoreBtn.click())
+  expect(usePanes.getState().workspaces.find((w) => w.id === archived.id)?.status).toBe('active')
 })
 
 test('right-click and long-press on a popover item support rename and delete (disabled on last workspace)', async () => {

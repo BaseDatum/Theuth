@@ -14,7 +14,7 @@ export const TREE_CAP = 5
 export const live = (state: AgentState['state']): boolean => state === 'running' || state === 'awaiting' || state === 'approval'
 
 /** 125 §8.5: the hidden advisor child is never a tree row, a strip dot or a live session — the engine hides it; this is the belt. */
-export const notAdvisor = (r: { kind?: SessionKind }): boolean => r.kind !== 'advisor'
+export const notAdvisor = (r: { kind?: SessionKind }): boolean => r.kind !== 'advisor' && r.kind !== 'system'
 
 /** 238: parallel stream forked from a desk (`sessions.kind = 'stream'`). */
 export const isStream = (r: { kind?: SessionKind }): boolean => r.kind === 'stream'

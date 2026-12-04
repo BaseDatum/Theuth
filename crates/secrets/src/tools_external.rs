@@ -1236,6 +1236,7 @@ mod tests {
                     ::tools::secrets::ResolveCx {
                         session: SessionId::new(),
                         call_id: "2".into(),
+                        allow_interactive_unlock: true,
                     },
                 )
                 .await

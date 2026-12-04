@@ -261,13 +261,39 @@ pub async fn fan_out(
     per_provider: Duration,
     overall: Duration,
 ) -> FanoutOutcome {
+    fan_out_for_session(providers, client, q, per_provider, overall, None).await
+}
+
+/// Like [`fan_out`], enforcing `session`'s guard host rules against each provider's
+/// [`Provider::api_urls`] before spawning its request so ungranted search providers are denied
+/// with explain-style reasons without DNS lookups or network I/O (232 B4).
+pub async fn fan_out_for_session(
+    providers: &[Arc<dyn Provider>],
+    client: &reqwest::Client,
+    q: &Query,
+    per_provider: Duration,
+    overall: Duration,
+    session: Option<runtime::SessionId>,
+) -> FanoutOutcome {
     let mut outcome = FanoutOutcome::default();
-    let mut pending: HashSet<String> = providers.iter().map(|p| p.meta().name.to_owned()).collect();
+    let mut pending: HashSet<String> = HashSet::new();
     let sem = Arc::new(Semaphore::new(MAX_CONCURRENT));
     let start = Instant::now();
     let mut set = JoinSet::new();
 
     for p in providers {
+        let name = p.meta().name.to_owned();
+        if let Some(sid) = session {
+            let denied = p
+                .api_urls()
+                .into_iter()
+                .find_map(|u| tools::guard_gate::check_http_redirect_hop(sid, &u).err());
+            if let Some(reason) = denied {
+                absorb(&mut outcome, name, Err(ProviderError::Http(reason)));
+                continue;
+            }
+        }
+        pending.insert(name);
         let (p, client, q, sem) = (Arc::clone(p), client.clone(), q.clone(), Arc::clone(&sem));
         set.spawn(async move {
             let name = p.meta().name.to_owned();
@@ -507,15 +533,31 @@ pub async fn search(
     drift: &Drift,
     health: &Health,
 ) -> Result<SearchResponse, String> {
+    search_for_session(providers, client, q, names, cfg, drift, health, None).await
+}
+
+/// Session-aware [`search`] enforcing guard host rules for guarded sessions (232 B4).
+#[allow(clippy::too_many_arguments)]
+pub async fn search_for_session(
+    providers: &[Arc<dyn Provider>],
+    client: &reqwest::Client,
+    q: &Query,
+    names: Option<&[String]>,
+    cfg: &WebConfig,
+    drift: &Drift,
+    health: &Health,
+    session: Option<runtime::SessionId>,
+) -> Result<SearchResponse, String> {
     let selected = select(providers, q.category, names, cfg.keyless_fallback)?;
     let order: Vec<String> = selected.iter().map(|p| p.meta().name.to_owned()).collect();
     let start = Instant::now();
-    let mut outcome = fan_out(
+    let mut outcome = fan_out_for_session(
         &selected,
         client,
         q,
         Duration::from_millis(cfg.timeout_ms.max(1)),
         Duration::from_millis(cfg.overall_timeout_ms.max(1)),
+        session,
     )
     .await;
     if !q.text.trim().is_empty() {
@@ -530,7 +572,13 @@ pub async fn search(
     let reasons = outcome
         .failed
         .iter()
-        .map(|(n, why)| format!("{n}: {}", error_kind(why)))
+        .map(|(n, why)| {
+            if why.contains("denied by environment") {
+                format!("{n}: {why}")
+            } else {
+                format!("{n}: {}", error_kind(why))
+            }
+        })
         .collect();
     Ok(SearchResponse {
         query: q.text.clone(),

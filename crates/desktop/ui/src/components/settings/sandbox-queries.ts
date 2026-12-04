@@ -260,6 +260,7 @@ export const ARTIFACT_SIM: Record<string, Artifact> = {
     preview: null,
     pages: null,
     origin: null,
+    project: null,
     created_at: Math.round((NOW - 15_000) / 1000),
   },
 }

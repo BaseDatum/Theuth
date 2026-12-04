@@ -293,6 +293,7 @@ impl Message<SessionMoved> for Agents {
     ) {
         self.network_session_drained(session).await;
         self.draining_sessions.remove(&session);
+        crate::env_hooks::notify_session_ended(session).await;
     }
 }
 
@@ -331,6 +332,9 @@ pub async fn on_resume_here(
         return Vec::new();
     }
     child_waits::settle_on_transfer(agents, session, from).await;
+    // 232 §17.4 L4: rematerialize active environments on the new engine; missing paths or
+    // failing logins fail closed into Checks and re-apply guard.
+    crate::env_hooks::notify_session_moved(&agents.store, session).await;
     let reaped = crate::durability::jobs::settle_transferred(
         &agents.store,
         session,

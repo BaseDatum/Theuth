@@ -1,17 +1,18 @@
 import { useQuerySupport } from '@/rpc/capabilities'
 import { useQuery } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { useNavigate } from '@tanstack/react-router'
 import { BookOpen, ExternalLink, FolderOpen, ListChecks, type LucideIcon, MessageSquare, Mic, StickyNote } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { ArtifactView } from '@/components/artifacts/Viewer'
 import { Excerpt } from '@/components/chat/surface/Excerpt'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { openAcrossLenses } from '@/lib/cross-space'
 import { extOf } from '@/lib/files'
 import { openExternal } from '@/lib/platform'
 import { queryKeys, useApi } from '@/lib/rpc'
 import type { Pointer } from "@/rpc/bindings/method.roster.output"
-import { parseCodeRef, pointerRoute, urlHost } from './model'
+import { parseCodeRef, pointerRoute, pointerTarget, urlHost } from './model'
 import { UnifiedDiff } from './UnifiedDiff'
 
 const ICON: Partial<Record<Pointer['kind'], LucideIcon>> = { artifact: FolderOpen, note: StickyNote, knowledge: BookOpen, session: MessageSquare, meeting: Mic, task: ListChecks, url: ExternalLink }
@@ -56,15 +57,29 @@ function PointerBlock({ p }: { p: Pointer }) {
       </button>
     )
   }
+  const navigate = useNavigate()
   const route = pointerRoute(p)
-  if (!route) {
+  const target = pointerTarget(p)
+  if (!route || !target) {
     // A `code` ref that does not parse or a `diff` without text: the row still names what the agent meant.
     return <Row icon={ICON[p.kind] ?? ListChecks} title={p.title} note={p.note} meta={p.ref} />
   }
   return (
-    <Link {...route} className="block">
+    <button
+      type="button"
+      onClick={() =>
+        openAcrossLenses(
+          {
+            ...target,
+            open: () => void navigate(route as never),
+          },
+          { navigate: (href) => void navigate({ href }) },
+        )
+      }
+      className="block w-full text-left"
+    >
       <Row icon={ICON[p.kind] ?? ListChecks} title={p.title} note={p.note} meta={p.ref} />
-    </Link>
+    </button>
   )
 }
 
@@ -98,15 +113,30 @@ function Row({ icon: Icon, title, note, meta }: { icon: LucideIcon; title: strin
 function ArtifactPointer({ p }: { p: Pointer }) {
   const canQuery1 = useQuerySupport(["get_artifact"])
   const api = useApi()
+  const navigate = useNavigate()
   const record = useQuery({ enabled: canQuery1, queryKey: queryKeys.artifact(p.ref), queryFn: () => api.get_artifact(p.ref) })
+  const artifactProject = (record.data as { project?: string | null } | undefined)?.project
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-center gap-2">
         <p className="min-w-0 flex-1 truncate text-sm font-medium">{p.title}</p>
-        <Button asChild variant="outline" size="xs">
-          <Link to="/artifacts/$callId" params={{ callId: p.ref }}>
-            Open
-          </Link>
+        <Button
+          variant="outline"
+          size="xs"
+          onClick={() =>
+            openAcrossLenses(
+              {
+                kind: 'artifact',
+                id: p.ref,
+                project: artifactProject,
+                title: p.title,
+                open: () => void navigate({ to: '/artifacts/$callId', params: { callId: p.ref } }),
+              },
+              { navigate: (href) => void navigate({ href }) },
+            )
+          }
+        >
+          Open
         </Button>
       </div>
       {record.isPending ? (

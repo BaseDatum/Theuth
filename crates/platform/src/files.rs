@@ -4,17 +4,38 @@
 use std::io;
 use std::path::Path;
 
-/// Write `bytes` to `<path>.tmp` readable by the owner only, then rename it
-/// over `path`. On Windows the rename retries briefly when an indexer or AV
-/// holds the destination (a sharing violation), instead of failing.
+/// Write `bytes` to a unique `.<file name>.<pid>.<n>.tmp` readable by the owner
+/// only, then rename it over `path`. On Windows the rename retries briefly when
+/// an indexer or AV holds the destination (a sharing violation), instead of
+/// failing.
 pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = Path::new(&tmp);
-    imp::create(tmp, false, bytes)?;
-    imp::rename(tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(tmp);
-    })
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    let base = path.file_name().unwrap_or_default();
+
+    for attempt in 0..8u32 {
+        let mut name = std::ffi::OsString::from(".");
+        name.push(base);
+        name.push(format!(
+            ".{pid}.{}.tmp",
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let tmp = path.with_file_name(name);
+        match imp::create(&tmp, true, bytes) {
+            Ok(()) => {
+                return imp::rename(&tmp, path).inspect_err(|_| {
+                    let _ = std::fs::remove_file(&tmp);
+                });
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempt < 7 => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate unique private temp file",
+    ))
 }
 
 /// How [`clone_or_copy_private`] duplicated a file's contents.
@@ -514,6 +535,37 @@ mod tests {
             assert_eq!(mode(&p), 0o600);
             assert_eq!(mode(&d), 0o700);
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn write_private_concurrent_writers_never_collide() {
+        let d = scratch("write-private-race");
+        private_dir(&d).unwrap();
+        let p = d.join("secret.json");
+        let handles: Vec<_> = (*b"abcd")
+            .into_iter()
+            .map(|c| {
+                let p = p.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..40 {
+                        write_private(&p, &vec![c; 2048]).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let got = std::fs::read(&p).unwrap();
+        assert_eq!(got.len(), 2048);
+        assert!(got.iter().all(|b| *b == got[0]));
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            assert_eq!(file_mode(&p).unwrap(), Some(0o600));
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

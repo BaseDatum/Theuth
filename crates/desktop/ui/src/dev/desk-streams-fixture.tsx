@@ -64,6 +64,7 @@ function makeSummary(over: Partial<SessionSummary> & { id: string }): SessionSum
     cwd: '/srv/infra/production',
     desk: null,
     effort: null,
+    environments: [],
     epoch: 1,
     finished_at: null,
     harness_model: null,

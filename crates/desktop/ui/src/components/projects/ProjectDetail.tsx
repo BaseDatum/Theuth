@@ -17,6 +17,7 @@ import type { Project } from '@/rpc/bindings/method.agent.output'
 import { DeleteProjectDialog } from './DeleteProjectDialog'
 import { MetadataEditor, type Pair, sameMetadata, toMetadata, toPairs } from './MetadataEditor'
 import { type ProjectCounts, useLiveProjects, useProject, useUpdateProject } from './queries'
+import { ProjectEnvironmentsSection } from '@/components/environments/ProjectEnvironmentsSection'
 
 /**
  * 223 `/projects/$name`: one project — description and metadata editors, icon & colour, archive, delete — and what
@@ -75,6 +76,7 @@ export function ProjectDetail({ name }: { name: string }) {
               )}
               <Description key={project.description ?? ''} project={project} />
               <Metadata key={JSON.stringify(project.metadata)} project={project} />
+              <ProjectEnvironmentsSection project={name} />
             </>
           )}
           <Section icon={<Hourglass />} title="Tasks" count={tasks.length}>

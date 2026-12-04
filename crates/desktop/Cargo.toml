@@ -94,6 +94,12 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
 png = { workspace = true }
 base64 = { workspace = true }
 libc = { workspace = true }
+# 240 §2.2: macOS UDS host for live native window panes inside the signed `.app` bundle.
+winstream = { workspace = true }
+
+# 240 §2.2: Linux Wayland desktop UDS host for live native window panes (with GStreamer HW encode).
+[target.'cfg(target_os = "linux")'.dependencies]
+winstream = { workspace = true, features = ["linux-gst"] }
 
 # Windows only: the island's Win32 styles on the `HWND` `raw_window_handle` yields (58 §6.2). Same
 # `windows-sys` line as `crates/platform`. 134 D10 (`companion/windows.rs`): `Win32_System_Threading` for

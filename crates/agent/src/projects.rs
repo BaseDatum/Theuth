@@ -79,7 +79,7 @@ impl Project {
 
 /// What `project_delete` detached, per store. A store that failed counts what it achieved.
 #[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
 )]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ProjectDeleted {
@@ -93,6 +93,9 @@ pub struct ProjectDeleted {
     pub notebooks: u32,
     /// Meetings whose label was cleared.
     pub meetings: u32,
+    /// Live workspaces that belonged to this project and now have zero projects left (design 233).
+    #[serde(default)]
+    pub emptied_workspaces: Vec<String>,
 }
 
 impl ProjectDeleted {
@@ -128,9 +131,19 @@ impl wire::WireEvent for ProjectsChanged {
     }
 }
 
+/// Refresh the process-wide archived-project set (`tools::project_gate`) from `projects` rows.
+pub async fn sync_archived(store: &Store) {
+    match store.archived_project_names().await {
+        Ok(names) => tools::project_gate::set_archived_projects(names),
+        Err(e) => tracing::warn!("projects: failed to refresh archived project gate: {e:#}"),
+    }
+}
+
 /// Publish [`ProjectsChanged`] for every peer batch the replica applies to `projects` (local writes
-/// publish from their call). Ends with the feed.
+/// publish from their call), refresh the archived-project gate, and start the workspace replica
+/// watcher. Ends with the feed.
 pub(crate) fn watch(rt: Runtime, handle: &replica::ReplicaHandle) {
+    crate::workspaces::watch(rt.clone(), handle);
     let mut feed = handle.subscribe();
     let origin = handle.origin().clone();
     tokio::spawn(async move {
@@ -140,10 +153,18 @@ pub(crate) fn watch(rt: Runtime, handle: &replica::ReplicaHandle) {
                 Ok(batch) => {
                     if batch.origin != origin && batch.changes.iter().any(|c| c.table == "projects")
                     {
+                        if let Ok((store, _)) = handles().await {
+                            sync_archived(&store).await;
+                        }
                         rt.publish(ProjectsChanged {}).await;
                     }
                 }
-                Err(RecvError::Lagged(_)) => rt.publish(ProjectsChanged {}).await,
+                Err(RecvError::Lagged(_)) => {
+                    if let Ok((store, _)) = handles().await {
+                        sync_archived(&store).await;
+                    }
+                    rt.publish(ProjectsChanged {}).await;
+                }
                 Err(RecvError::Closed) => return,
             }
         }
@@ -353,14 +374,18 @@ fn sources(ext: &Extensions) -> Vec<(LabelStore, Arc<dyn LabelSource>)> {
 }
 
 /// Every row plus every label no row names (`implicit`), by name. A source that fails is logged
-/// and left out.
+/// and left out. Also refreshes the process-wide archived-project gate from the loaded rows.
 pub async fn list_projects(
     store: &Store,
     sources: &[(LabelStore, Arc<dyn LabelSource>)],
 ) -> anyhow::Result<Vec<Project>> {
-    let mut all: BTreeMap<String, Project> = store
-        .project_rows()
-        .await?
+    let rows = store.project_rows().await?;
+    tools::project_gate::set_archived_projects(
+        rows.iter()
+            .filter(|p| p.status == STATUSES[1])
+            .map(|p| p.name.clone()),
+    );
+    let mut all: BTreeMap<String, Project> = rows
         .into_iter()
         .map(|p| (p.name.clone(), p))
         .collect();
@@ -379,8 +404,9 @@ pub async fn list_projects(
     Ok(all.into_values().collect())
 }
 
-/// Detach `name` from every store, then delete its row. A failing store is logged at WARN and
-/// counts what it achieved. `Err` when there is neither a row nor a record that carried the label.
+/// Detach `name` from every store, clear its `workspace_projects` memberships (`present = 0`),
+/// then delete its row. A failing store is logged at WARN and counts what it achieved. `Err`
+/// when there is neither a row nor a record or workspace membership that carried the label.
 pub async fn delete_project(
     store: &Store,
     name: &str,
@@ -395,9 +421,12 @@ pub async fn delete_project(
             }
         }
     }
+    let (ws_cleared, emptied) = store.detach_project_from_workspaces(name).await?;
+    out.emptied_workspaces = emptied;
     let had_row = store.delete_project_row(name).await?;
+    let cleared_envs = store.clear_project_environments(name).await?;
     anyhow::ensure!(
-        had_row || out != ProjectDeleted::default(),
+        had_row || cleared_envs > 0 || ws_cleared > 0 || out != ProjectDeleted::default(),
         "no project {name:?}"
     );
     Ok(out)
@@ -425,7 +454,7 @@ impl Message<AgentsRuntime> for Agents {
     }
 }
 
-async fn handles() -> anyhow::Result<(Store, Runtime)> {
+pub(crate) async fn handles() -> anyhow::Result<(Store, Runtime)> {
     let a = agents()?;
     let store = a.ask(DurableStore).await?;
     let rt = a
@@ -446,6 +475,7 @@ pub async fn create(input: ProjectCreate) -> anyhow::Result<Project> {
     let (name, patch) = input.validate().map_err(anyhow::Error::msg)?;
     let (store, rt) = handles().await?;
     let p = store.create_project(&name, &patch).await?;
+    sync_archived(&store).await;
     rt.publish(ProjectsChanged {}).await;
     Ok(p)
 }
@@ -455,16 +485,22 @@ pub async fn update(input: ProjectUpdate) -> anyhow::Result<Project> {
     let (name, patch) = input.validate().map_err(anyhow::Error::msg)?;
     let (store, rt) = handles().await?;
     let p = store.update_project(&name, &patch).await?;
+    sync_archived(&store).await;
     rt.publish(ProjectsChanged {}).await;
     Ok(p)
 }
 
-/// `project_delete`: detach every store, drop the row. `ext` routes session writes to their owner.
+/// `project_delete`: detach every store, clear workspace memberships, drop the row. `ext` routes
+/// session writes to their owner.
 pub async fn delete(ext: &Extensions, name: &str) -> anyhow::Result<ProjectDeleted> {
     let name = check_name(name).map_err(anyhow::Error::msg)?;
     let (store, rt) = handles().await?;
     let r = delete_project(&store, &name, &sources(ext)).await;
+    sync_archived(&store).await;
     rt.publish(ProjectsChanged {}).await;
+    if r.is_ok() {
+        rt.publish(crate::workspaces::WorkspacesChanged {}).await;
+    }
     r
 }
 
@@ -820,8 +856,11 @@ mod tests {
         .1
     }
 
+    static ARCHIVE_GATE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn list_merges_rows_with_implicit_labels_and_skips_a_broken_store() {
+        let _gate_lock = ARCHIVE_GATE_TEST_LOCK.lock().await;
         let (store, _dir) = open("projects-list").await;
         store
             .create_project("Alpha", &create("Alpha"))
@@ -877,6 +916,55 @@ mod tests {
         // An implicit project (no row) deletes by detaching.
         let d = delete_project(&store, "Beta", &sources).await.unwrap();
         assert_eq!(d.tasks, 1);
+    }
+
+    #[tokio::test]
+    async fn delete_project_tombstones_project_environments_rows() {
+        let (store, _dir) = open("projects-delete-envs").await;
+        store
+            .create_project("Gamma", &create("Gamma"))
+            .await
+            .unwrap();
+        store
+            .set_project_environment("Gamma", "prod", true, Some("on"))
+            .await
+            .unwrap();
+        store
+            .set_project_environment("Gamma", "staging", true, Some("available"))
+            .await
+            .unwrap();
+        store
+            .set_project_environment("Other", "prod", true, Some("on"))
+            .await
+            .unwrap();
+
+        assert_eq!(store.project_environments("Gamma").await.unwrap().len(), 2);
+
+        delete_project(&store, "Gamma", &[]).await.unwrap();
+
+        assert!(
+            store.project_environments("Gamma").await.unwrap().is_empty(),
+            "deleted project's project_environments must be tombstoned (present = 0)"
+        );
+        // Verify tombstone rows still exist with present = 0 (replicated record tombstone).
+        let active_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_environments WHERE project = ? AND present = 1",
+        )
+        .bind("Gamma")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(active_rows, 0);
+        let tombstone_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_environments WHERE project = ? AND present = 0",
+        )
+        .bind("Gamma")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(tombstone_rows, 2);
+        // Other projects' rows remain untouched.
+        assert_eq!(store.project_environments("Other").await.unwrap().len(), 1);
     }
 
     #[test]
@@ -949,5 +1037,104 @@ mod tests {
         .validate()
         .unwrap();
         assert_eq!((p.description, p.icon, p.status), (Some(None), None, None));
+    }
+
+    #[tokio::test]
+    async fn delete_clears_workspace_memberships_and_reports_emptied_workspaces() {
+        let (store, _dir) = open("projects-delete-ws").await;
+        store
+            .create_project("Alpha", &create("Alpha"))
+            .await
+            .unwrap();
+        store
+            .create_project("Beta", &create("Beta"))
+            .await
+            .unwrap();
+        // ws-only holds only Alpha -> becomes emptied when Alpha is deleted.
+        store
+            .create_workspace("ws-only", "Only Alpha", &["Alpha".into()], None, None, None, 10)
+            .await
+            .unwrap();
+        // ws-shared holds Alpha + Beta -> stays non-empty.
+        store
+            .create_workspace(
+                "ws-shared",
+                "Both",
+                &["Alpha".into(), "Beta".into()],
+                None,
+                None,
+                None,
+                20,
+            )
+            .await
+            .unwrap();
+        // ws-dead holds Alpha but is soft-deleted -> not reported as emptied.
+        store
+            .create_workspace("ws-dead", "Dead", &["Alpha".into()], None, None, None, 30)
+            .await
+            .unwrap();
+        store.delete_workspace("ws-dead", 40).await.unwrap();
+
+        let deleted = delete_project(&store, "Alpha", &[]).await.unwrap();
+        assert_eq!(deleted.emptied_workspaces, ["ws-only"]);
+
+        // Soft toggle (present = 0), never DELETE.
+        let present = store
+            .workspace_project_present("ws-only", "Alpha")
+            .await
+            .unwrap();
+        assert_eq!(present, Some(0));
+
+        let ws_only = store.workspace_get("ws-only").await.unwrap().unwrap();
+        assert!(ws_only.projects.is_empty());
+        let ws_shared = store.workspace_get("ws-shared").await.unwrap().unwrap();
+        assert_eq!(ws_shared.projects, ["Beta"]);
+    }
+
+    #[tokio::test]
+    async fn archive_feed_updates_process_wide_project_gate() {
+        let _gate_lock = ARCHIVE_GATE_TEST_LOCK.lock().await;
+        let (store, _dir) = open("projects-archive-feed").await;
+        store
+            .create_project("ActiveProj", &create("ActiveProj"))
+            .await
+            .unwrap();
+        store
+            .create_project("ArchProj", &create("ArchProj"))
+            .await
+            .unwrap();
+
+        sync_archived(&store).await;
+        assert!(!tools::project_gate::is_project_archived("ActiveProj"));
+        assert!(!tools::project_gate::is_project_archived("ArchProj"));
+
+        store
+            .update_project(
+                "ArchProj",
+                &ProjectPatch {
+                    status: Some("archived".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        sync_archived(&store).await;
+        assert!(!tools::project_gate::is_project_archived("ActiveProj"));
+        assert!(tools::project_gate::is_project_archived("ArchProj"));
+        assert!(tools::project_gate::is_project_archived("  ArchProj "));
+
+        // Unarchiving + list_projects clears it from the gate.
+        store
+            .update_project(
+                "ArchProj",
+                &ProjectPatch {
+                    status: Some("active".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let _ = list_projects(&store, &[]).await.unwrap();
+        assert!(!tools::project_gate::is_project_archived("ArchProj"));
     }
 }

@@ -10,7 +10,7 @@
 //! An unknown static becomes a doc guest (59 §8.3) on either; on the mesh a
 //! REVOKED static (its row stays) is refused with `CLOSE 3` instead.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -522,6 +522,10 @@ async fn serve(c: &mut Conn, uplink: Uplink) -> Option<[u8; 32]> {
             run_desktop(c, &mut transport, deadline).await;
             true
         }
+        4 => {
+            run_window(c, &mut transport, &key, deadline).await;
+            true
+        }
         _ => {
             c.close(CLOSE_REFUSED).await;
             true
@@ -1011,6 +1015,794 @@ async fn send_desktop_error(
     let payload = serde_json::to_vec(&DesktopOpenAck::Error { error }).expect("ack serializes");
     let _ = c.write_records(transport, &payload, buf).await;
     c.close(CLOSE_NORMAL).await;
+}
+
+/// Maximum size of the Mode 4 / `ALPN_WINDOW` open request JSON record (64 KiB, 240 §3.7).
+const MAX_WINDOW_OPEN: usize = 64 * 1024;
+/// Maximum size of a Stream-0 JSON control message on `ALPN_WINDOW` (256 KiB).
+#[cfg(not(target_os = "ios"))]
+const MAX_WINDOW_CTRL: usize = 256 * 1024;
+/// Maximum size of one reassembled 32-byte-framed binary window message (`32 B + 8 MiB`).
+const MAX_WINDOW_FRAME: usize = winstream::HEADER_LEN + winstream::MAX_PAYLOAD_BYTES;
+/// Maximum queued non-droppable control/metadata frames in [`WindowSendQueue`].
+const MAX_WINDOW_CONTROL_FRAMES: usize = 64;
+/// Maximum time to open a local or remote mesh window stream before returning an error ack.
+const WINDOW_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Bounded outbound frame queue enforcing `winstream::MAX_QUEUED_FRAMES` (3) before Noise
+/// encryption (Mode 4) and QUIC uni-stream writes (`ALPN_WINDOW`) (240 §3.6, §3.7).
+///
+/// Non-droppable frames (`VideoConfig`, `Geometry`, `Closed`, `Error`, `ClientControl`) are
+/// coalesced (`Geometry` and superseded `VideoConfig`) and bounded by `MAX_WINDOW_CONTROL_FRAMES`
+/// so a stalled consumer cannot cause unbounded memory growth. On media overflow, queued
+/// `VideoDelta` frames are shed first and trailing deltas of the broken GOP are dropped until
+/// a fresh `VideoKey` (or `JpegFrame`) arrives; the first drop of an episode returns `true` so
+/// the caller immediately triggers `ClientControlMsg::RequestIdr`.
+#[derive(Default)]
+struct WindowSendQueue {
+    frames: VecDeque<winstream::Frame>,
+    video_count: usize,
+    awaiting_key: bool,
+    idr_requested: bool,
+}
+
+impl WindowSendQueue {
+    fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
+    fn control_count(&self) -> usize {
+        self.frames
+            .iter()
+            .filter(|f| f.header.frame_type.is_non_droppable())
+            .count()
+    }
+
+    fn take_idr_trigger(&mut self) -> bool {
+        if self.idr_requested {
+            false
+        } else {
+            self.idr_requested = true;
+            true
+        }
+    }
+
+    /// Push one outbound frame. Returns `true` when backpressure dropped delta frame(s) and
+    /// the caller should trigger an immediate IDR keyframe (and reset the active QUIC GOP
+    /// uni stream on `ALPN_WINDOW`).
+    fn push(&mut self, frame: winstream::Frame) -> bool {
+        if frame.header.frame_type.is_non_droppable() {
+            match frame.header.frame_type {
+                winstream::FrameType::Geometry => {
+                    // Coalesce superseded geometry updates; only the latest matters.
+                    self.frames
+                        .retain(|f| f.header.frame_type != winstream::FrameType::Geometry);
+                }
+                winstream::FrameType::VideoConfig => {
+                    // Coalesce any earlier VideoConfig that has no subsequent media frame
+                    // depending on it.
+                    let last_media_idx = self
+                        .frames
+                        .iter()
+                        .rposition(|f| !f.header.frame_type.is_non_droppable());
+                    let mut idx = 0usize;
+                    self.frames.retain(|f| {
+                        let keep = if f.header.frame_type == winstream::FrameType::VideoConfig {
+                            last_media_idx.is_some_and(|m| idx < m)
+                        } else {
+                            true
+                        };
+                        idx += 1;
+                        keep
+                    });
+                }
+                _ => {}
+            }
+
+            while self.control_count() >= MAX_WINDOW_CONTROL_FRAMES {
+                let evict_pos = self
+                    .frames
+                    .iter()
+                    .position(|f| {
+                        f.header.frame_type.is_non_droppable()
+                            && !matches!(
+                                f.header.frame_type,
+                                winstream::FrameType::Closed | winstream::FrameType::VideoConfig
+                            )
+                    })
+                    .or_else(|| {
+                        self.frames.iter().position(|f| {
+                            f.header.frame_type.is_non_droppable()
+                                && f.header.frame_type != winstream::FrameType::Closed
+                        })
+                    })
+                    .or_else(|| {
+                        self.frames
+                            .iter()
+                            .position(|f| f.header.frame_type.is_non_droppable())
+                    });
+                let Some(pos) = evict_pos else {
+                    break;
+                };
+                if frame.header.frame_type == winstream::FrameType::Closed
+                    && self.frames[pos].header.frame_type == winstream::FrameType::Closed
+                {
+                    // Queue is already full of Closed frames; drop duplicate Closed.
+                    return false;
+                }
+                self.frames.remove(pos);
+            }
+
+            self.frames.push_back(frame);
+            return false;
+        }
+        match frame.header.frame_type {
+            winstream::FrameType::VideoDelta => {
+                if self.awaiting_key {
+                    return self.take_idr_trigger();
+                }
+                if self.video_count >= winstream::MAX_QUEUED_FRAMES {
+                    self.drop_queued_deltas();
+                    self.awaiting_key = true;
+                    return self.take_idr_trigger();
+                }
+                self.frames.push_back(frame);
+                self.video_count += 1;
+                false
+            }
+            winstream::FrameType::VideoKey => {
+                self.awaiting_key = false;
+                self.idr_requested = false;
+                while self.video_count >= winstream::MAX_QUEUED_FRAMES {
+                    if !self.drop_oldest_droppable() {
+                        break;
+                    }
+                }
+                self.frames.push_back(frame);
+                self.video_count += 1;
+                false
+            }
+            winstream::FrameType::JpegFrame => {
+                self.awaiting_key = false;
+                self.idr_requested = false;
+                while self.video_count >= winstream::MAX_QUEUED_FRAMES {
+                    if !self.drop_oldest_droppable() {
+                        break;
+                    }
+                }
+                self.frames.push_back(frame);
+                self.video_count += 1;
+                false
+            }
+            _ => {
+                self.frames.push_back(frame);
+                false
+            }
+        }
+    }
+
+    fn pop(&mut self) -> Option<winstream::Frame> {
+        let frame = self.frames.pop_front()?;
+        if !frame.header.frame_type.is_non_droppable() {
+            self.video_count = self.video_count.saturating_sub(1);
+        }
+        Some(frame)
+    }
+
+    fn drop_queued_deltas(&mut self) {
+        let mut dropped = 0usize;
+        self.frames.retain(|f| {
+            let is_delta = f.header.frame_type.is_video_delta();
+            if is_delta {
+                dropped += 1;
+            }
+            !is_delta
+        });
+        self.video_count = self.video_count.saturating_sub(dropped);
+    }
+
+    fn drop_oldest_droppable(&mut self) -> bool {
+        if let Some(pos) = self
+            .frames
+            .iter()
+            .position(|f| f.header.frame_type.is_video_delta())
+        {
+            self.frames.remove(pos);
+            self.video_count = self.video_count.saturating_sub(1);
+            return true;
+        }
+        if let Some(pos) = self
+            .frames
+            .iter()
+            .position(|f| !f.header.frame_type.is_non_droppable())
+        {
+            self.frames.remove(pos);
+            self.video_count = self.video_count.saturating_sub(1);
+            return true;
+        }
+        false
+    }
+}
+
+/// Mode 4 (240 §3.7): live native window pane stream for authenticated owner sessions only
+/// (guests are rejected before `msg2` in [`respond`]).
+///
+/// Reads one JSON [`winstream::WindowOpenReq`] record before `deadline`, resolves the
+/// [`winstream::WindowBridge`] registered on `c.ctx.rt` via [`winstream::WindowBridgeSlot`],
+/// replies with [`winstream::WindowOpenAck`] (`{"ok":true,"reply":...}` or `{"error":"..."}`),
+/// then pumps 32-byte-framed binary packets both ways inside Noise records while enforcing a
+/// 3-frame bounded outbound queue before Noise encryption.
+async fn run_window(
+    c: &mut Conn,
+    transport: &mut TransportState,
+    key: &[u8; 32],
+    deadline: Instant,
+) {
+    let rt = c.ctx.rt.clone();
+    let dev = device_id(key);
+    run_window_with(c, transport, deadline, move |req| {
+        let rt = rt.clone();
+        async move {
+            let Some(bridge) = rt.extension(winstream::WindowBridgeSlot::default).get() else {
+                return Err("live native window panes are unavailable on this engine".to_owned());
+            };
+            tracing::debug!(device = %dev, window_id = %req.window_id, "link mode 4: opening window stream");
+            bridge
+                .open_remote_window(req)
+                .await
+                .map_err(|e| e.to_string())
+        }
+    })
+    .await;
+}
+
+async fn run_window_with<F, Fut>(
+    c: &mut Conn,
+    transport: &mut TransportState,
+    deadline: Instant,
+    open_window: F,
+) where
+    F: FnOnce(winstream::WindowOpenReq) -> Fut,
+    Fut: std::future::Future<Output = Result<winstream::BridgedWindowStream, String>>,
+{
+    let mut asm = Reassembler::with_limit(MAX_WINDOW_OPEN);
+    let mut buf = vec![0u8; MAX_MSG];
+    let first_deadline = tokio::time::sleep_until(deadline);
+    tokio::pin!(first_deadline);
+
+    let open_bytes = loop {
+        tokio::select! {
+            _ = c.cancel.cancelled() => {
+                c.close(CLOSE_NORMAL).await;
+                return;
+            }
+            _ = &mut first_deadline => {
+                c.close(CLOSE_REFUSED).await;
+                return;
+            }
+            m = c.inbound.recv() => {
+                let Some(bytes) = m else { return };
+                let Ok(n) = transport.read_message(&bytes, &mut buf) else {
+                    c.close(CLOSE_REFUSED).await;
+                    return;
+                };
+                match asm.push(&buf[..n]) {
+                    Ok(Some(msg)) => break msg,
+                    Ok(None) => continue,
+                    Err(_) => {
+                        c.close(CLOSE_REFUSED).await;
+                        return;
+                    }
+                }
+            }
+        }
+    };
+
+    let req: winstream::WindowOpenReq = match serde_json::from_slice(&open_bytes) {
+        Ok(r) => r,
+        Err(e) => {
+            send_window_error(c, transport, &mut buf, &format!("invalid window request: {e}")).await;
+            return;
+        }
+    };
+
+    let mut stream = tokio::select! {
+        _ = c.cancel.cancelled() => {
+            c.close(CLOSE_NORMAL).await;
+            return;
+        }
+        res = tokio::time::timeout(WINDOW_OPEN_TIMEOUT, open_window(req)) => match res {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(msg)) => {
+                send_window_error(c, transport, &mut buf, &msg).await;
+                return;
+            }
+            Err(_) => {
+                send_window_error(c, transport, &mut buf, "timed out opening window stream").await;
+                return;
+            }
+        },
+    };
+
+    let ack = winstream::WindowOpenAck::ok(stream.reply);
+    let ok_json = serde_json::to_vec(&ack).expect("WindowOpenAck serializes");
+    if !c.write_records(transport, &ok_json, &mut buf).await {
+        return;
+    }
+
+    let mut asm = Reassembler::with_limit(MAX_WINDOW_FRAME);
+    let mut queue = WindowSendQueue::default();
+    let mut in_flight: Option<(Bytes, usize)> = None;
+    let mut outbound_closed = false;
+
+    loop {
+        if outbound_closed && in_flight.is_none() && queue.is_empty() {
+            c.close(CLOSE_NORMAL).await;
+            break;
+        }
+        let has_pending_send = in_flight.is_some() || !queue.is_empty();
+        tokio::select! {
+            biased;
+            _ = c.cancel.cancelled() => {
+                c.close(CLOSE_NORMAL).await;
+                break;
+            }
+            // Drain outbound stream continuously even while `c.out` is backpressured so the
+            // 3-frame bounded queue sheds stale deltas before Noise encryption.
+            f = stream.outbound.recv(), if !outbound_closed => match f {
+                Some(frame) => {
+                    if queue.push(frame)
+                        && let Ok(idr) = winstream::Frame::client_control(&winstream::ClientControlMsg::RequestIdr)
+                    {
+                        let _ = stream.inbound.try_send(idr);
+                    }
+                }
+                None => {
+                    outbound_closed = true;
+                }
+            },
+            m = c.inbound.recv() => {
+                let Some(bytes) = m else { break };
+                let Ok(n) = transport.read_message(&bytes, &mut buf) else {
+                    c.close(CLOSE_REFUSED).await;
+                    break;
+                };
+                match asm.push(&buf[..n]) {
+                    Ok(Some(msg)) => match winstream::Frame::decode_bytes(Bytes::from(msg)) {
+                        Ok(frame) => {
+                            if stream.inbound.send(frame).await.is_err() {
+                                c.close(CLOSE_NORMAL).await;
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            tracing::debug!(conn = c.id, error = %e, "mode 4: invalid binary window frame");
+                            c.close(CLOSE_REFUSED).await;
+                            break;
+                        }
+                    },
+                    Ok(None) => {}
+                    Err(_) => {
+                        c.close(CLOSE_REFUSED).await;
+                        break;
+                    }
+                }
+            }
+            permit = c.out.reserve(), if has_pending_send => {
+                let Ok(permit) = permit else { break };
+                // Drain any immediately ready burst before picking the next frame so
+                // backpressure shedding sees all queued frames up front.
+                if !outbound_closed {
+                    loop {
+                        match stream.outbound.try_recv() {
+                            Ok(frame) => {
+                                if queue.push(frame)
+                                    && let Ok(idr) = winstream::Frame::client_control(&winstream::ClientControlMsg::RequestIdr)
+                                {
+                                    let _ = stream.inbound.try_send(idr);
+                                }
+                            }
+                            Err(mpsc::error::TryRecvError::Empty) => break,
+                            Err(mpsc::error::TryRecvError::Disconnected) => {
+                                outbound_closed = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if in_flight.is_none()
+                    && let Some(next_frame) = queue.pop()
+                {
+                    in_flight = Some((next_frame.encode(), 0));
+                }
+                let Some((encoded, offset)) = in_flight.take() else {
+                    continue;
+                };
+                let end = (offset + MAX_CHUNK).min(encoded.len());
+                let fin = end == encoded.len();
+                let mut rec = Vec::with_capacity(1 + (end - offset));
+                rec.push(u8::from(fin));
+                rec.extend_from_slice(&encoded[offset..end]);
+                let Ok(n) = transport.write_message(&rec, &mut buf) else {
+                    break;
+                };
+                permit.send(uplink::frame(uplink::OP_DATA, c.id, &buf[..n]));
+                if !fin {
+                    in_flight = Some((encoded, end));
+                }
+            }
+        }
+    }
+}
+
+async fn send_window_error(
+    c: &Conn,
+    transport: &mut TransportState,
+    buf: &mut [u8],
+    error: &str,
+) {
+    let payload = serde_json::to_vec(&winstream::WindowOpenAck::err(error))
+        .expect("WindowOpenAck::err serializes");
+    let _ = c.write_records(transport, &payload, buf).await;
+    c.close(CLOSE_NORMAL).await;
+}
+
+/// 240 §3.7: Build the [`mesh::WindowAlpn`] handler serving `theuth/window/1`
+/// (`replica::ALPN_WINDOW`) through [`winstream::WindowBridgeSlot`] on `rt.extension`.
+///
+/// Wire protocol on each dedicated paired-peer QUIC connection:
+/// - **Stream 0 (client-opened bidi):** `u32 BE` length-prefixed JSON `WindowOpenReq` →
+///   `WindowOpenAck`, followed by ongoing `ClientControlMsg` (client → server) and
+///   `ServerControlMsg` (`Geometry` / `Closed` / `Error`, server → client).
+/// - **Uni streams (server-opened, 1 per GOP):** raw 32-byte-framed binary packets for one
+///   `gop_id` (optional `VideoConfig` → `VideoKey` → `VideoDelta`…, or `JpegFrame`). On a
+///   new GOP or 3-frame bounded queue overflow, resets the previous uni stream with
+///   `SendStream::reset(0u32.into())` and opens a fresh uni stream for the new IDR.
+#[cfg(not(target_os = "ios"))]
+pub fn window_alpn_handler(rt: runtime::Runtime) -> Arc<dyn mesh::WindowAlpn> {
+    Arc::new(BridgeWindowAlpn { rt })
+}
+
+#[cfg(not(target_os = "ios"))]
+struct BridgeWindowAlpn {
+    rt: runtime::Runtime,
+}
+
+#[cfg(not(target_os = "ios"))]
+impl mesh::WindowAlpn for BridgeWindowAlpn {
+    fn accept(
+        &self,
+        peer: replica::PeerId,
+        conn: mesh::iroh::endpoint::Connection,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        let rt = self.rt.clone();
+        Box::pin(async move {
+            serve_window_alpn(rt, peer, conn).await;
+        })
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+async fn write_be_json<T: Serialize>(
+    send: &mut mesh::iroh::endpoint::SendStream,
+    value: &T,
+) -> anyhow::Result<()> {
+    let bytes = serde_json::to_vec(value)?;
+    let len = u32::try_from(bytes.len())?;
+    send.write_all(&len.to_be_bytes()).await?;
+    send.write_all(&bytes).await?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "ios"))]
+async fn read_be_json<T: serde::de::DeserializeOwned>(
+    recv: &mut mesh::iroh::endpoint::RecvStream,
+    max_len: usize,
+) -> anyhow::Result<Option<T>> {
+    let mut len_buf = [0u8; 4];
+    match recv.read_exact(&mut len_buf).await {
+        Ok(()) => {}
+        Err(mesh::iroh::endpoint::ReadExactError::FinishedEarly(0)) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+    let len = u32::from_be_bytes(len_buf) as usize;
+    anyhow::ensure!(len <= max_len, "control frame {len} exceeds max {max_len}");
+    let mut body = vec![0u8; len];
+    recv.read_exact(&mut body).await?;
+    Ok(Some(serde_json::from_slice(&body)?))
+}
+
+#[cfg(not(target_os = "ios"))]
+async fn serve_window_alpn(
+    rt: runtime::Runtime,
+    peer: replica::PeerId,
+    conn: mesh::iroh::endpoint::Connection,
+) {
+    let Ok(Ok((mut ctrl_send, mut ctrl_recv))) =
+        tokio::time::timeout(HANDSHAKE_DEADLINE, conn.accept_bi()).await
+    else {
+        conn.close(0u32.into(), b"missing control stream");
+        return;
+    };
+
+    let req: winstream::WindowOpenReq =
+        match tokio::time::timeout(HANDSHAKE_DEADLINE, read_be_json(&mut ctrl_recv, MAX_WINDOW_OPEN))
+            .await
+        {
+            Ok(Ok(Some(req))) => req,
+            Ok(Ok(None)) => return,
+            Ok(Err(e)) => {
+                let _ = write_be_json(
+                    &mut ctrl_send,
+                    &winstream::WindowOpenAck::err(format!("invalid window request: {e}")),
+                )
+                .await;
+                let _ = ctrl_send.finish();
+                return;
+            }
+            Err(_) => {
+                conn.close(0u32.into(), b"handshake timeout");
+                return;
+            }
+        };
+
+    let Some(bridge) = rt.extension(winstream::WindowBridgeSlot::default).get() else {
+        let _ = write_be_json(
+            &mut ctrl_send,
+            &winstream::WindowOpenAck::err(
+                "live native window panes are unavailable on this engine",
+            ),
+        )
+        .await;
+        let _ = ctrl_send.finish();
+        return;
+    };
+
+    let stream = match tokio::time::timeout(WINDOW_OPEN_TIMEOUT, bridge.open_remote_window(req))
+        .await
+    {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            let _ = write_be_json(&mut ctrl_send, &winstream::WindowOpenAck::err(e.to_string()))
+                .await;
+            let _ = ctrl_send.finish();
+            return;
+        }
+        Err(_) => {
+            let _ = write_be_json(
+                &mut ctrl_send,
+                &winstream::WindowOpenAck::err("timed out opening window stream"),
+            )
+            .await;
+            let _ = ctrl_send.finish();
+            return;
+        }
+    };
+
+    if !matches!(
+        tokio::time::timeout(
+            HANDSHAKE_DEADLINE,
+            write_be_json(&mut ctrl_send, &winstream::WindowOpenAck::ok(stream.reply)),
+        )
+        .await,
+        Ok(Ok(()))
+    ) {
+        return;
+    }
+
+    tracing::debug!(%peer, "mesh ALPN_WINDOW: stream opened");
+
+    let cancel = rt.shutdown.child_token();
+    let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<winstream::ServerControlMsg>(64);
+    let queue = Arc::new(std::sync::Mutex::new(WindowSendQueue::default()));
+    let frame_notify = Arc::new(tokio::sync::Notify::new());
+    let (drop_tx, mut drop_rx) = tokio::sync::watch::channel(0u64);
+    let (done_tx, mut done_rx) = tokio::sync::watch::channel(false);
+
+    // Task 1: client control messages from bidi Stream 0 → `stream.inbound`.
+    let in_tx = stream.inbound.clone();
+    let cancel_in = cancel.clone();
+    let ctrl_reader = tokio::spawn(async move {
+        loop {
+            let next = tokio::select! {
+                _ = cancel_in.cancelled() => break,
+                r = read_be_json::<winstream::ClientControlMsg>(&mut ctrl_recv, MAX_WINDOW_CTRL) => r,
+            };
+            match next {
+                Ok(Some(msg)) => {
+                    if let Ok(frame) = winstream::Frame::client_control(&msg)
+                        && in_tx.send(frame).await.is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok(None) | Err(_) => break,
+            }
+        }
+        cancel_in.cancel();
+    });
+
+    // Task 2: server control messages (`Geometry`/`Closed`/`Error`) → bidi Stream 0.
+    let cancel_ctrl = cancel.clone();
+    let ctrl_writer = tokio::spawn(async move {
+        loop {
+            let msg = tokio::select! {
+                _ = cancel_ctrl.cancelled() => break,
+                m = ctrl_rx.recv() => m,
+            };
+            let Some(msg) = msg else { break };
+            if write_be_json(&mut ctrl_send, &msg).await.is_err() {
+                cancel_ctrl.cancel();
+                break;
+            }
+        }
+        let _ = ctrl_send.finish();
+    });
+
+    // Task 3: drain `stream.outbound` continuously so backpressure drops deltas and resets
+    // any stalled GOP uni stream immediately.
+    let mut outbound = stream.outbound;
+    let idr_tx = stream.inbound;
+    let q_in = queue.clone();
+    let notify_in = frame_notify.clone();
+    let cancel_out = cancel.clone();
+    let intake = tokio::spawn(async move {
+        loop {
+            let frame = tokio::select! {
+                _ = cancel_out.cancelled() => break,
+                f = outbound.recv() => f,
+            };
+            let Some(frame) = frame else { break };
+            match frame.header.frame_type {
+                winstream::FrameType::Geometry => {
+                    if let Ok(g) = serde_json::from_slice::<winstream::GeometryPayload>(&frame.payload)
+                        && ctrl_tx.send(winstream::ServerControlMsg::Geometry(g)).await.is_err()
+                    {
+                        break;
+                    }
+                }
+                winstream::FrameType::Closed => {
+                    if let Ok(cl) = serde_json::from_slice::<winstream::ClosedPayload>(&frame.payload) {
+                        let _ = ctrl_tx.send(winstream::ServerControlMsg::Closed(cl)).await;
+                    }
+                    break;
+                }
+                winstream::FrameType::Error => {
+                    if let Ok(err) = serde_json::from_slice::<winstream::ErrorPayload>(&frame.payload)
+                        && ctrl_tx.send(winstream::ServerControlMsg::Error(err)).await.is_err()
+                    {
+                        break;
+                    }
+                }
+                winstream::FrameType::VideoConfig
+                | winstream::FrameType::VideoKey
+                | winstream::FrameType::VideoDelta
+                | winstream::FrameType::JpegFrame => {
+                    let dropped = q_in
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push(frame);
+                    if dropped {
+                        drop_tx.send_modify(|g| *g = g.wrapping_add(1));
+                        if let Ok(idr) =
+                            winstream::Frame::client_control(&winstream::ClientControlMsg::RequestIdr)
+                        {
+                            let _ = idr_tx.try_send(idr);
+                        }
+                    }
+                    notify_in.notify_one();
+                }
+                winstream::FrameType::ClientControl => {}
+            }
+        }
+        let _ = done_tx.send(true);
+        notify_in.notify_one();
+    });
+
+    // Task 4 (inline): uni-stream-per-GOP writer; resets stalled/superseded GOP streams.
+    struct ActiveUni {
+        gop_id: u32,
+        has_key: bool,
+        send: mesh::iroh::endpoint::SendStream,
+    }
+    let mut active_uni: Option<ActiveUni> = None;
+
+    loop {
+        if cancel.is_cancelled() {
+            if let Some(mut uni) = active_uni.take() {
+                let _ = uni.send.reset(0u32.into());
+            }
+            break;
+        }
+        if drop_rx.has_changed().unwrap_or(false) {
+            let _ = drop_rx.borrow_and_update();
+            if let Some(mut uni) = active_uni.take() {
+                let _ = uni.send.reset(0u32.into());
+            }
+        }
+        let next = queue.lock().unwrap_or_else(|p| p.into_inner()).pop();
+        let Some(frame) = next else {
+            if *done_rx.borrow() {
+                if let Some(mut uni) = active_uni.take() {
+                    let _ = uni.send.finish();
+                }
+                break;
+            }
+            tokio::select! {
+                _ = cancel.cancelled() => continue,
+                _ = drop_rx.changed() => continue,
+                _ = done_rx.changed() => continue,
+                _ = frame_notify.notified() => continue,
+            }
+        };
+
+        let ftype = frame.header.frame_type;
+        let gop_id = frame.header.gop_id;
+
+        // Open a fresh uni stream per GOP (resetting the previous uni stream on switch).
+        let need_new_uni = match (&active_uni, ftype) {
+            (None, _) => true,
+            (Some(u), winstream::FrameType::VideoConfig | winstream::FrameType::VideoKey) => {
+                u.has_key
+            }
+            (Some(u), winstream::FrameType::JpegFrame) => u.gop_id != gop_id,
+            (Some(u), winstream::FrameType::VideoDelta) => u.gop_id != gop_id && u.has_key,
+            _ => false,
+        };
+        if need_new_uni {
+            if let Some(mut prev) = active_uni.take() {
+                let _ = prev.send.reset(0u32.into());
+            }
+            let Ok(send) = conn.open_uni().await else {
+                cancel.cancel();
+                break;
+            };
+            active_uni = Some(ActiveUni {
+                gop_id,
+                has_key: matches!(
+                    ftype,
+                    winstream::FrameType::VideoKey | winstream::FrameType::JpegFrame
+                ),
+                send,
+            });
+        } else if let Some(u) = active_uni.as_mut()
+            && ftype == winstream::FrameType::VideoKey
+        {
+            u.gop_id = gop_id;
+            u.has_key = true;
+        }
+
+        let encoded = frame.encode();
+        let Some(uni) = active_uni.as_mut() else {
+            continue;
+        };
+        let write_res = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                if let Some(mut u) = active_uni.take() {
+                    let _ = u.send.reset(0u32.into());
+                }
+                break;
+            }
+            Ok(()) = drop_rx.changed() => {
+                let _ = drop_rx.borrow_and_update();
+                if let Some(mut u) = active_uni.take() {
+                    let _ = u.send.reset(0u32.into());
+                }
+                continue;
+            }
+            res = uni.send.write_all(&encoded) => res,
+        };
+        if write_res.is_err() {
+            cancel.cancel();
+            break;
+        }
+    }
+
+    // Wait briefly for intake and control writer so any final `Closed` control frame flushes.
+    let _ = intake.await;
+    let _ = ctrl_writer.await;
+    ctrl_reader.abort();
 }
 
 async fn mark_online(c: &Conn, key: &[u8; 32], uplink: Uplink) {
@@ -2153,5 +2945,665 @@ mod tests {
             (uplink::OP_CLOSE, 9, Bytes::from_static(&[CLOSE_NORMAL]))
         );
         task.await.unwrap();
+    }
+
+    fn sample_window_reply() -> winstream::WindowOpenReply {
+        winstream::WindowOpenReply {
+            stream_id: "ws-1".to_owned(),
+            ws_url: None,
+            codec: winstream::CodecKind::Avc1,
+            width_px: 1280,
+            height_px: 720,
+            logical_w: 640.0,
+            logical_h: 360.0,
+            scale: 2.0,
+            title: "TextEdit".to_owned(),
+            app: "TextEdit".to_owned(),
+            interactive: true,
+            control_mode: winstream::ControlMode::Pid,
+            degraded_inplace: false,
+            capabilities: winstream::WindowCapabilities {
+                background_input: true,
+                resize: true,
+                virtual_display: true,
+                take_control: true,
+                encoder: winstream::EncoderBackend::Videotoolbox,
+                platform: winstream::HostPlatform::Macos,
+            },
+            driver_host: winstream::DriverHostKind::Desktop,
+        }
+    }
+
+    fn sample_window_open_req() -> winstream::WindowOpenReq {
+        winstream::WindowOpenReq {
+            window_id: "w-42".to_owned(),
+            engine: None,
+            codecs: vec![winstream::CodecKind::Avc1, winstream::CodecKind::Jpeg],
+            prefer_hevc: false,
+            max_edge: Some(1440),
+            fps: Some(30),
+            scale: Some(1),
+        }
+    }
+
+    fn media_frame(
+        frame_type: winstream::FrameType,
+        gop_id: u32,
+        seq: u32,
+        payload: Vec<u8>,
+    ) -> winstream::Frame {
+        let mut hdr = winstream::FrameHeader::control(frame_type, payload.len() as u32);
+        hdr.gop_id = gop_id;
+        hdr.seq = seq;
+        hdr.width_px = 1280;
+        hdr.height_px = 720;
+        hdr.logical_w = 640;
+        hdr.logical_h = 360;
+        winstream::Frame::new(hdr, payload).unwrap()
+    }
+
+    fn noise_pair_mode(mode: u8) -> (TransportState, TransportState, [u8; 32]) {
+        let (hpriv, _) = keypair();
+        let harness = Identity::from_private(hpriv);
+        let (dpriv, dpub) = keypair();
+        let mut dev = initiator("IK", &dpriv, &harness, None);
+        let mut msg1 = vec![0u8; MAX_MSG];
+        let n = dev.write_message(&[mode], &mut msg1).unwrap();
+        let Some(Handshake::Session {
+            transport: server_t,
+            msg2,
+            mode: got_mode,
+            ..
+        }) = respond(&msg1[..n], &harness, "h", |k| k == &dpub, |_| None)
+        else {
+            panic!("expected mode {mode} session");
+        };
+        assert_eq!(got_mode, mode);
+        let mut buf = vec![0u8; MAX_MSG];
+        dev.read_message(&msg2, &mut buf).unwrap();
+        (dev.into_transport_mode().unwrap(), server_t, dpub)
+    }
+
+    type OpenWindowFn = Box<
+        dyn FnOnce(
+                winstream::WindowOpenReq,
+            ) -> Result<winstream::BridgedWindowStream, winstream::HostError>
+            + Send,
+    >;
+
+    struct MockWindowBridge {
+        on_open: std::sync::Mutex<Option<OpenWindowFn>>,
+    }
+
+    #[async_trait::async_trait]
+    impl winstream::WindowBridge for MockWindowBridge {
+        async fn open_remote_window(
+            &self,
+            req: winstream::WindowOpenReq,
+        ) -> Result<winstream::BridgedWindowStream, winstream::HostError> {
+            let f = self
+                .on_open
+                .lock()
+                .unwrap()
+                .take()
+                .expect("open_remote_window called once");
+            f(req)
+        }
+    }
+
+    #[tokio::test]
+    async fn mode_4_window_is_rejected_for_guests() {
+        use crate::mesh_uplink::testing;
+        let mesh = testing::identity();
+        let (gpriv, _) = keypair();
+        let ctx = testing::ctx("ws://x", None, Some(mesh.clone()));
+        dispatch_with_info(&ctx);
+
+        // `respond` itself refuses mode 4 for unknown statics (guests).
+        let mut hs = initiator("IK", &gpriv, &mesh, None);
+        let mut msg1 = vec![0u8; MAX_MSG];
+        let n = hs.write_message(&[4], &mut msg1).unwrap();
+        assert!(respond(&msg1[..n], &mesh, "h", |_| false, |_| None).is_none());
+
+        // Over a live conn, a guest requesting mode 4 gets CLOSE_REFUSED before msg2.
+        let mut out = mesh_conn(&ctx, 1);
+        data(&ctx, 1, &msg1[..n]).await;
+        assert_eq!(
+            frame(&mut out).await,
+            (uplink::OP_CLOSE, 1, Bytes::from_static(&[CLOSE_REFUSED]))
+        );
+        assert!(out.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn mode_4_window_handshake_pumps_frames_and_control() {
+        use crate::mesh_uplink::testing;
+        let ctx = testing::ctx("ws://x", None, None);
+        let (out_frame_tx, out_frame_rx) = mpsc::channel(16);
+        let (in_frame_tx, mut in_frame_rx) = mpsc::channel(16);
+        let reply = sample_window_reply();
+        let expected_reply = reply.clone();
+
+        ctx.rt
+            .extension(winstream::WindowBridgeSlot::default)
+            .set(Arc::new(MockWindowBridge {
+                on_open: std::sync::Mutex::new(Some(Box::new(move |req| {
+                    assert_eq!(req.window_id, "w-42");
+                    Ok(winstream::BridgedWindowStream {
+                        reply,
+                        outbound: out_frame_rx,
+                        inbound: in_frame_tx,
+                    })
+                }))),
+            }));
+
+        let (mut client_t, mut server_t, dev_key) = noise_pair_mode(4);
+        let (in_tx, in_rx) = mpsc::channel(16);
+        let (out_tx, mut out_rx) = mpsc::channel(32);
+        let mut conn = Conn {
+            ctx,
+            id: 14,
+            inbound: in_rx,
+            out: out_tx,
+            cancel: CancellationToken::new(),
+        };
+
+        let task = tokio::spawn(async move {
+            run_window(&mut conn, &mut server_t, &dev_key, Instant::now() + HANDSHAKE_DEADLINE)
+                .await;
+        });
+
+        // 1. Send WindowOpenReq and receive WindowOpenAck::Ok.
+        let req_bytes = serde_json::to_vec(&sample_window_open_req()).unwrap();
+        device_send_raw(&in_tx, &mut client_t, &req_bytes).await;
+        let ack: winstream::WindowOpenAck =
+            serde_json::from_slice(&device_recv_raw(&mut client_t, &mut out_rx).await).unwrap();
+        assert_eq!(ack, winstream::WindowOpenAck::ok(expected_reply));
+
+        // 2. Server -> client binary frames including a multi-record keyframe (> MAX_CHUNK).
+        let cfg_frame = winstream::Frame::video_config(
+            winstream::FrameHeader::control(winstream::FrameType::VideoConfig, 0),
+            &winstream::VideoConfigPayload {
+                codec: "avc1.640028".to_owned(),
+                extradata: vec![1, 2, 3, 4],
+            },
+        )
+        .unwrap();
+        let big_key = media_frame(winstream::FrameType::VideoKey, 1, 1, vec![0xAB; MAX_CHUNK + 500]);
+        out_frame_tx.send(cfg_frame.clone()).await.unwrap();
+        out_frame_tx.send(big_key.clone()).await.unwrap();
+
+        let got_cfg =
+            winstream::Frame::decode(&device_recv_raw(&mut client_t, &mut out_rx).await).unwrap();
+        assert_eq!(got_cfg, cfg_frame);
+        let got_key =
+            winstream::Frame::decode(&device_recv_raw(&mut client_t, &mut out_rx).await).unwrap();
+        assert_eq!(got_key, big_key);
+
+        // 3. Client -> server ClientControl binary frame.
+        let ctrl = winstream::Frame::client_control(&winstream::ClientControlMsg::Resize {
+            width: 1024.0,
+            height: 768.0,
+        })
+        .unwrap();
+        device_send_raw(&in_tx, &mut client_t, &ctrl.encode()).await;
+        let received_ctrl = tokio::time::timeout(Duration::from_secs(5), in_frame_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(received_ctrl, ctrl);
+
+        // 4. Server sends Closed and drops outbound -> client sees Closed then CLOSE_NORMAL.
+        let closed = winstream::Frame::closed(winstream::REASON_WINDOW_CLOSED).unwrap();
+        out_frame_tx.send(closed.clone()).await.unwrap();
+        drop(out_frame_tx);
+
+        let got_closed =
+            winstream::Frame::decode(&device_recv_raw(&mut client_t, &mut out_rx).await).unwrap();
+        assert_eq!(got_closed, closed);
+        assert_eq!(
+            frame(&mut out_rx).await,
+            (uplink::OP_CLOSE, 14, Bytes::from_static(&[CLOSE_NORMAL]))
+        );
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn mode_4_window_reports_missing_bridge_and_open_error() {
+        use crate::mesh_uplink::testing;
+        // Case A: no WindowBridge registered on Runtime::extension.
+        let ctx = testing::ctx("ws://x", None, None);
+        let (mut client_t, mut server_t, dev_key) = noise_pair_mode(4);
+        let (in_tx, in_rx) = mpsc::channel(16);
+        let (out_tx, mut out_rx) = mpsc::channel(16);
+        let mut conn = Conn {
+            ctx,
+            id: 15,
+            inbound: in_rx,
+            out: out_tx,
+            cancel: CancellationToken::new(),
+        };
+        let task = tokio::spawn(async move {
+            run_window(&mut conn, &mut server_t, &dev_key, Instant::now() + HANDSHAKE_DEADLINE)
+                .await;
+        });
+        let req_bytes = serde_json::to_vec(&sample_window_open_req()).unwrap();
+        device_send_raw(&in_tx, &mut client_t, &req_bytes).await;
+        let ack: winstream::WindowOpenAck =
+            serde_json::from_slice(&device_recv_raw(&mut client_t, &mut out_rx).await).unwrap();
+        assert!(matches!(ack, winstream::WindowOpenAck::Err { .. }));
+        assert_eq!(
+            frame(&mut out_rx).await,
+            (uplink::OP_CLOSE, 15, Bytes::from_static(&[CLOSE_NORMAL]))
+        );
+        task.await.unwrap();
+
+        // Case B: bridge returns policy error (`remote windows are disabled`).
+        let ctx = testing::ctx("ws://x", None, None);
+        ctx.rt
+            .extension(winstream::WindowBridgeSlot::default)
+            .set(Arc::new(MockWindowBridge {
+                on_open: std::sync::Mutex::new(Some(Box::new(|_| {
+                    Err(winstream::HostError::PermissionDenied(
+                        "remote windows are disabled".to_owned(),
+                    ))
+                }))),
+            }));
+        let (mut client_t, mut server_t, dev_key) = noise_pair_mode(4);
+        let (in_tx, in_rx) = mpsc::channel(16);
+        let (out_tx, mut out_rx) = mpsc::channel(16);
+        let mut conn = Conn {
+            ctx,
+            id: 16,
+            inbound: in_rx,
+            out: out_tx,
+            cancel: CancellationToken::new(),
+        };
+        let task = tokio::spawn(async move {
+            run_window(&mut conn, &mut server_t, &dev_key, Instant::now() + HANDSHAKE_DEADLINE)
+                .await;
+        });
+        device_send_raw(&in_tx, &mut client_t, &req_bytes).await;
+        let ack: winstream::WindowOpenAck =
+            serde_json::from_slice(&device_recv_raw(&mut client_t, &mut out_rx).await).unwrap();
+        assert!(
+            matches!(ack, winstream::WindowOpenAck::Err { ref error } if error.contains("remote windows are disabled")),
+            "got {ack:?}"
+        );
+        assert_eq!(
+            frame(&mut out_rx).await,
+            (uplink::OP_CLOSE, 16, Bytes::from_static(&[CLOSE_NORMAL]))
+        );
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn mode_4_window_bounded_queue_drops_deltas_under_backpressure_and_preserves_metadata() {
+        use crate::mesh_uplink::testing;
+        let ctx = testing::ctx("ws://x", None, None);
+        let (out_frame_tx, out_frame_rx) = mpsc::channel(32);
+        let (in_frame_tx, mut in_frame_rx) = mpsc::channel(16);
+        let reply = sample_window_reply();
+
+        ctx.rt
+            .extension(winstream::WindowBridgeSlot::default)
+            .set(Arc::new(MockWindowBridge {
+                on_open: std::sync::Mutex::new(Some(Box::new(move |_| {
+                    Ok(winstream::BridgedWindowStream {
+                        reply,
+                        outbound: out_frame_rx,
+                        inbound: in_frame_tx,
+                    })
+                }))),
+            }));
+
+        let (mut client_t, mut server_t, dev_key) = noise_pair_mode(4);
+        let (in_tx, in_rx) = mpsc::channel(16);
+        // Tiny outbound channel capacity = 1 so the relay sink backpressures immediately.
+        let (out_tx, mut out_rx) = mpsc::channel(1);
+        let mut conn = Conn {
+            ctx,
+            id: 17,
+            inbound: in_rx,
+            out: out_tx,
+            cancel: CancellationToken::new(),
+        };
+
+        let task = tokio::spawn(async move {
+            run_window(&mut conn, &mut server_t, &dev_key, Instant::now() + HANDSHAKE_DEADLINE)
+                .await;
+        });
+
+        let req_bytes = serde_json::to_vec(&sample_window_open_req()).unwrap();
+        device_send_raw(&in_tx, &mut client_t, &req_bytes).await;
+        let _ack = device_recv_raw(&mut client_t, &mut out_rx).await;
+
+        // While client stops reading `out_rx` (stalled WAN), burst VideoConfig + Key(1) +
+        // 6 deltas (exceeding MAX_QUEUED_FRAMES = 3) + Geometry + Key(2) + Closed.
+        let cfg = winstream::Frame::video_config(
+            winstream::FrameHeader::control(winstream::FrameType::VideoConfig, 0),
+            &winstream::VideoConfigPayload {
+                codec: "avc1.640028".to_owned(),
+                extradata: vec![9, 8, 7],
+            },
+        )
+        .unwrap();
+        let geom = winstream::Frame::geometry(&winstream::GeometryPayload {
+            logical_w: 800.0,
+            logical_h: 600.0,
+            window_x: 0.0,
+            window_y: 0.0,
+            scale: 2.0,
+            clamped: false,
+            title: "Resized".to_owned(),
+            focused: true,
+            control_mode: winstream::ControlMode::Pid,
+            degraded_inplace: false,
+            capabilities: sample_window_reply().capabilities,
+        })
+        .unwrap();
+        let key1 = media_frame(winstream::FrameType::VideoKey, 1, 1, vec![1; 32]);
+        let key2 = media_frame(winstream::FrameType::VideoKey, 2, 10, vec![2; 32]);
+        let closed = winstream::Frame::closed(winstream::REASON_WINDOW_CLOSED).unwrap();
+
+        out_frame_tx.send(cfg.clone()).await.unwrap();
+        out_frame_tx.send(key1).await.unwrap();
+        for seq in 2..=7 {
+            out_frame_tx
+                .send(media_frame(winstream::FrameType::VideoDelta, 1, seq, vec![0xD; 32]))
+                .await
+                .unwrap();
+        }
+        out_frame_tx.send(geom.clone()).await.unwrap();
+        // Wait until `run_window` drained the burst and triggered RequestIdr on backpressure.
+        let idr_frame = tokio::time::timeout(Duration::from_secs(5), in_frame_rx.recv())
+            .await
+            .expect("expected RequestIdr under backpressure")
+            .expect("idr frame");
+        assert_eq!(idr_frame.header.frame_type, winstream::FrameType::ClientControl);
+        let idr_msg: winstream::ClientControlMsg =
+            serde_json::from_slice(&idr_frame.payload).unwrap();
+        assert_eq!(idr_msg, winstream::ClientControlMsg::RequestIdr);
+
+        // Now send the recovery keyframe (GOP 2) + Closed and resume reading on the client.
+        out_frame_tx.send(key2.clone()).await.unwrap();
+        out_frame_tx.send(closed.clone()).await.unwrap();
+        drop(out_frame_tx);
+
+        let mut received = Vec::new();
+        loop {
+            let (op, _, payload) = frame(&mut out_rx).await;
+            if op == uplink::OP_CLOSE {
+                assert_eq!(payload.as_ref(), &[CLOSE_NORMAL]);
+                break;
+            }
+            assert_eq!(op, uplink::OP_DATA);
+            let mut buf = vec![0u8; MAX_MSG];
+            let n = client_t.read_message(&payload, &mut buf).unwrap();
+            let mut asm = Reassembler::default();
+            if let Some(msg) = asm.push(&buf[..n]).unwrap() {
+                received.push(winstream::Frame::decode(&msg).unwrap());
+            }
+        }
+        task.await.unwrap();
+
+        // All non-droppable metadata + recovery keyframe must arrive; deltas were shed.
+        let delta_count = received
+            .iter()
+            .filter(|f| f.header.frame_type == winstream::FrameType::VideoDelta)
+            .count();
+        assert!(
+            delta_count < 6,
+            "expected VideoDelta frames to be dropped under backpressure, got {delta_count}"
+        );
+        assert!(received.contains(&cfg), "VideoConfig must be preserved");
+        assert!(received.contains(&geom), "Geometry must be preserved");
+        assert!(received.contains(&key2), "recovery VideoKey must be delivered");
+        assert!(received.contains(&closed), "Closed must be preserved");
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn alpn_window_handler_serves_bidi_control_and_uni_per_gop_with_reset() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let rt_b = runtime::Runtime::new(Default::default(), dir_b.path().to_path_buf());
+
+        let (out_frame_tx, out_frame_rx) = mpsc::channel(16);
+        let (in_frame_tx, mut in_frame_rx) = mpsc::channel(16);
+        let reply = sample_window_reply();
+        let expected_reply = reply.clone();
+        rt_b.extension(winstream::WindowBridgeSlot::default)
+            .set(Arc::new(MockWindowBridge {
+                on_open: std::sync::Mutex::new(Some(Box::new(move |req| {
+                    assert_eq!(req.window_id, "w-42");
+                    Ok(winstream::BridgedWindowStream {
+                        reply,
+                        outbound: out_frame_rx,
+                        inbound: in_frame_tx,
+                    })
+                }))),
+            }));
+
+        let store_a = mesh::store::Store::open(
+            &dir_a.path().join("mesh.sqlite"),
+            mesh::EngineId("init".into()),
+        )
+        .await
+        .unwrap();
+        let store_b = mesh::store::Store::open(
+            &dir_b.path().join("mesh.sqlite"),
+            mesh::EngineId("init".into()),
+        )
+        .await
+        .unwrap();
+        let net_a = mesh::net::Net::bind(
+            mesh::net::BindOpts {
+                secret: mesh::iroh::SecretKey::generate(),
+                relay: String::new(),
+                discovery: false,
+                bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                storm_frames_per_sec: 10_000,
+                first_seen_ms: 1_000,
+                vault: None,
+                mdns: None,
+            },
+            store_a,
+            "a".into(),
+            mesh::HubPref::Eligible,
+        )
+        .await
+        .unwrap();
+        let net_b = mesh::net::Net::bind(
+            mesh::net::BindOpts {
+                secret: mesh::iroh::SecretKey::generate(),
+                relay: String::new(),
+                discovery: false,
+                bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                storm_frames_per_sec: 10_000,
+                first_seen_ms: 1_000,
+                vault: None,
+                mdns: None,
+            },
+            store_b,
+            "b".into(),
+            mesh::HubPref::Eligible,
+        )
+        .await
+        .unwrap();
+        // Pair A and B via pairing string.
+        let pairing = net_b.pairing_string().await;
+        net_a.add_peer(&pairing).await.unwrap();
+
+        // Install our `window_alpn_handler` on B.
+        net_b.set_window_handler(window_alpn_handler(rt_b.clone()));
+
+        // A dials B on ALPN_WINDOW.
+        let conn = net_a
+            .dial_window(&replica::PeerId(net_b.id.0.clone()))
+            .await
+            .expect("dial_window");
+        let (mut ctrl_send, mut ctrl_recv) = conn.open_bi().await.unwrap();
+
+        // Stream 0 handshake: WindowOpenReq -> WindowOpenAck::Ok.
+        write_be_json(&mut ctrl_send, &sample_window_open_req())
+            .await
+            .unwrap();
+        let ack: winstream::WindowOpenAck =
+            read_be_json(&mut ctrl_recv, MAX_WINDOW_OPEN)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(ack, winstream::WindowOpenAck::ok(expected_reply));
+
+        // Client -> Server control message on Stream 0.
+        write_be_json(
+            &mut ctrl_send,
+            &winstream::ClientControlMsg::Focus { pop_out: true },
+        )
+        .await
+        .unwrap();
+        let got_in = tokio::time::timeout(Duration::from_secs(5), in_frame_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let got_msg: winstream::ClientControlMsg =
+            serde_json::from_slice(&got_in.payload).unwrap();
+        assert_eq!(got_msg, winstream::ClientControlMsg::Focus { pop_out: true });
+
+        // Server -> Client GOP 1 (VideoConfig + VideoKey) on uni stream #1.
+        let cfg = winstream::Frame::video_config(
+            winstream::FrameHeader::control(winstream::FrameType::VideoConfig, 0),
+            &winstream::VideoConfigPayload {
+                codec: "avc1.640028".to_owned(),
+                extradata: vec![1, 2, 3],
+            },
+        )
+        .unwrap();
+        let key1 = media_frame(winstream::FrameType::VideoKey, 1, 1, vec![0x11; 24]);
+        out_frame_tx.send(cfg.clone()).await.unwrap();
+        out_frame_tx.send(key1.clone()).await.unwrap();
+
+        let mut uni1 = tokio::time::timeout(Duration::from_secs(5), conn.accept_uni())
+            .await
+            .unwrap()
+            .unwrap();
+        let read_frame = async |rx: &mut mesh::iroh::endpoint::RecvStream| -> winstream::Frame {
+            let mut hdr_buf = [0u8; winstream::HEADER_LEN];
+            rx.read_exact(&mut hdr_buf).await.unwrap();
+            let hdr = winstream::FrameHeader::decode(&hdr_buf).unwrap();
+            let mut body = vec![0u8; hdr.payload_len as usize];
+            rx.read_exact(&mut body).await.unwrap();
+            winstream::Frame::new(hdr, body).unwrap()
+        };
+        assert_eq!(read_frame(&mut uni1).await, cfg);
+        assert_eq!(read_frame(&mut uni1).await, key1);
+
+        // Server -> Client GOP 2 (VideoKey gop_id=2) resets uni1 and opens uni2!
+        let key2 = media_frame(winstream::FrameType::VideoKey, 2, 2, vec![0x22; 24]);
+        out_frame_tx.send(key2.clone()).await.unwrap();
+
+        let uni1_reset = tokio::time::timeout(Duration::from_secs(5), uni1.read_to_end(64))
+            .await
+            .expect("uni1 reset timeout");
+        assert!(uni1_reset.is_err(), "expected reset on superseded GOP 1 uni stream");
+
+        let mut uni2 = tokio::time::timeout(Duration::from_secs(5), conn.accept_uni())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(read_frame(&mut uni2).await, key2);
+
+        // Server -> Client Closed on Stream 0.
+        out_frame_tx
+            .send(winstream::Frame::closed(winstream::REASON_WINDOW_CLOSED).unwrap())
+            .await
+            .unwrap();
+        drop(out_frame_tx);
+
+        let srv_msg: winstream::ServerControlMsg =
+            tokio::time::timeout(Duration::from_secs(5), read_be_json(&mut ctrl_recv, MAX_WINDOW_CTRL))
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            srv_msg,
+            winstream::ServerControlMsg::Closed(winstream::ClosedPayload {
+                reason: winstream::REASON_WINDOW_CLOSED.to_owned(),
+            })
+        );
+
+        net_a.shutdown().await;
+        net_b.shutdown().await;
+    }
+
+    #[test]
+    fn window_send_queue_coalesces_geometry_and_caps_control_frames() {
+        let mut q = WindowSendQueue::default();
+
+        let make_geom = |w: f64| {
+            winstream::Frame::geometry(&winstream::GeometryPayload {
+                logical_w: w,
+                logical_h: 600.0,
+                window_x: 0.0,
+                window_y: 0.0,
+                scale: 1.0,
+                clamped: false,
+                title: format!("win-{w}"),
+                focused: false,
+                control_mode: winstream::ControlMode::Pid,
+                degraded_inplace: false,
+                capabilities: winstream::WindowCapabilities {
+                    background_input: true,
+                    resize: true,
+                    virtual_display: true,
+                    take_control: true,
+                    encoder: winstream::EncoderBackend::Videotoolbox,
+                    platform: winstream::HostPlatform::Macos,
+                },
+            })
+            .unwrap()
+        };
+
+        // Pushing 10 Geometry frames coalesces to a single latest Geometry.
+        for i in 1..=10 {
+            assert!(!q.push(make_geom(f64::from(i * 100))));
+        }
+        assert_eq!(q.control_count(), 1);
+        let g = q.pop().unwrap();
+        let gp: winstream::GeometryPayload = serde_json::from_slice(&g.payload).unwrap();
+        assert_eq!(gp.logical_w, 1000.0);
+
+        // Push a VideoConfig, then flood 200 Error frames, then Closed.
+        let cfg = winstream::Frame::video_config(
+            winstream::FrameHeader::control(winstream::FrameType::VideoConfig, 0),
+            &winstream::VideoConfigPayload {
+                codec: "avc1.640028".to_owned(),
+                extradata: vec![1, 2, 3],
+            },
+        )
+        .unwrap();
+        assert!(!q.push(cfg));
+        for i in 0..200 {
+            assert!(!q.push(winstream::Frame::error(format!("err-{i}"), true).unwrap()));
+        }
+        assert!(!q.push(winstream::Frame::closed(winstream::REASON_WINDOW_CLOSED).unwrap()));
+
+        assert_eq!(q.control_count(), MAX_WINDOW_CONTROL_FRAMES);
+        let mut drained = Vec::new();
+        while let Some(f) = q.pop() {
+            drained.push(f.header.frame_type);
+        }
+        assert_eq!(drained.len(), MAX_WINDOW_CONTROL_FRAMES);
+        assert!(
+            drained.contains(&winstream::FrameType::VideoConfig),
+            "VideoConfig must be preserved over Error flood"
+        );
+        assert_eq!(
+            drained.last(),
+            Some(&winstream::FrameType::Closed),
+            "Closed must be preserved at tail"
+        );
     }
 }

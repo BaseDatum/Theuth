@@ -18,7 +18,8 @@ import { active } from '@/store/engine-scope'
 import { useSessions } from '@/store/sessions'
 import type { AlwaysAskState } from '@/rpc/bindings/method.agent.output'
 import { setAlwaysAsk } from '@/lib/always-ask'
-import { EMPTY, openDraftSession, useDrafts, useSkillDraft } from '@/lib/drafts'
+import { activeSpaceDefaultProject } from '@/lib/cross-space'
+import { EMPTY, PLAIN_OPTIONS, openDraftSession, useDrafts, useSkillDraft } from '@/lib/drafts'
 import { harnessGroups, harnessOptionsKey, resolveHarnessOptionValue } from '@/lib/harness-options'
 import { rememberHarnessOptions } from '@/lib/harness-options-cache'
 import { isHarnessSession, type NativeOnlyAction, sessionCap } from '@/lib/sessionCaps'
@@ -680,7 +681,12 @@ export async function run(line: string, ctx: Ctx): Promise<void> {
       }
       // One word that names a study opens it.
       if (!rest && (await api['autoresearch.list']()).some((s) => s.slug === sub)) return navigate({ to: '/autoresearch/$slug', params: { slug: sub }, search: {} })
-      const id = session ?? (await api.new_session())
+      const project = session ? null : activeSpaceDefaultProject()
+      const id =
+        session ??
+        (project && typeof api.create_session === 'function'
+          ? (await api.create_session({ ...PLAIN_OPTIONS, project })).session
+          : await api.new_session())
       if (!session) useSessions.getState().loadHistory(id, FRESH, 'replace')
       await api.use_skill(id, 'autoresearch', arg)
       if (!session) await navigate({ to: '/c/$session', params: { session: id } })

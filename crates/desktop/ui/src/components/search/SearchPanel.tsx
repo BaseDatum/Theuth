@@ -21,7 +21,9 @@ import { useTileHost } from '@/components/tiles/host'
 import { openViewTile } from '@/components/tiles/open'
 import { type AttachRef, attachTo, chatName, cleanTitle, toRef } from '@/lib/attach'
 import { previewText, stripSnippet } from '@/lib/channel-origin'
+import { type CrossSpaceTarget, openAcrossLenses } from '@/lib/cross-space'
 import * as dictation from '@/lib/dictation'
+import { MAIN_ID, useActiveLens } from '@/lib/lens'
 import { isDraft, makeTileId, tileLeaf, tileType, usePanes } from '@/lib/panes'
 import { queryKeys, useApi } from '@/lib/rpc'
 import * as speech from '@/lib/speech'
@@ -34,12 +36,16 @@ import {
   MAX_QUERY_CHARS,
   type SearchDestination,
   type SearchView,
+  callScopedSearch,
   canonical,
   indexing,
   patch,
   sameCategories,
+  scopedSearchQueryKey,
+  searchScopeForLens,
   useSearchState,
 } from '@/lib/search'
+import { filterSessionsByLens } from '@/components/sidebar/SessionList'
 import { SearchQueue } from '@/lib/search-queue'
 import { LOCAL, useEngines } from '@/link/engines'
 import { cn } from '@/lib/utils'
@@ -142,7 +148,15 @@ export function openResultInPane(dest: SearchDestination, selfLeaf: string | nul
 }
 
 /** One activatable row: cmdk value/React key is the stable source identity (49 §2.3), never a row index. `ref` is the row as an attachment (66 §7.8). */
-type Item = { key: string; dest: SearchDestination; node: ReactNode; ref: AttachRef }
+type Item = { key: string; dest: SearchDestination; node: ReactNode; ref: AttachRef; project?: string | null; title?: string }
+
+function hitProject(v: unknown): string | null | undefined {
+  if (!v || typeof v !== 'object') return undefined
+  const p = (v as { project?: unknown }).project
+  if (typeof p === 'string') return p
+  if (p === null) return null
+  return undefined
+}
 
 function items(g: SearchGroup): Item[] {
   switch (g.category) {
@@ -152,6 +166,8 @@ function items(g: SearchGroup): Item[] {
         dest: { category: 'sessions', session: h.session, seq: h.seq },
         node: <SessionRow hit={h} />,
         ref: toRef({ kind: 'session', hit: h }),
+        project: hitProject(h),
+        title: cleanTitle(h.title),
       }))
     case 'artifacts':
       return g.page.hits.map((h) => ({
@@ -159,6 +175,8 @@ function items(g: SearchGroup): Item[] {
         dest: { category: 'artifacts', callId: h.artifact.call_id },
         node: <ArtifactRow hit={h} />,
         ref: toRef({ kind: 'artifact', artifact: h.artifact }),
+        project: hitProject(h) ?? hitProject(h.artifact),
+        title: h.artifact.title || h.artifact.name,
       }))
     case 'knowledge':
       return g.page.hits.map((h) => ({
@@ -166,6 +184,7 @@ function items(g: SearchGroup): Item[] {
         dest: { category: 'knowledge', id: h.meta.id },
         node: <ConceptRow hit={h} />,
         ref: toRef({ kind: 'knowledge', meta: h.meta }),
+        title: h.meta.title,
       }))
     case 'knowledge_history':
       return g.page.hits.map((h) => ({
@@ -173,6 +192,7 @@ function items(g: SearchGroup): Item[] {
         dest: { category: 'knowledge_history', id: h.id, commit: h.commit, snapshot: h.snapshot_commit },
         node: <HistoryRow hit={h} />,
         ref: toRef({ kind: 'knowledge', revision: h }),
+        title: h.title,
       }))
     case 'notes':
       return g.page.hits.map((h) => ({
@@ -180,6 +200,8 @@ function items(g: SearchGroup): Item[] {
         dest: { category: 'notes', id: h.doc.id, block: h.block },
         node: <NoteRow hit={h} />,
         ref: toRef({ kind: 'note', doc: h.doc }),
+        project: hitProject(h) ?? hitProject(h.doc),
+        title: h.doc.title || 'Untitled note',
       }))
     case 'meetings':
       return g.page.hits.map((h) => ({
@@ -187,6 +209,8 @@ function items(g: SearchGroup): Item[] {
         dest: { category: 'meetings', id: h.meeting.id },
         node: <MeetingRow hit={h} />,
         ref: toRef({ kind: 'meeting', meeting: h.meeting }),
+        project: hitProject(h) ?? hitProject(h.meeting),
+        title: h.meeting.title || h.meeting.process_name,
       }))
     case 'sources':
       return g.page.hits.map((h) => ({
@@ -194,6 +218,8 @@ function items(g: SearchGroup): Item[] {
         dest: { category: 'sources', id: h.doc, block: h.block },
         node: <BlockRow hit={h} kind="source" />,
         ref: toRef({ kind: 'source', hit: h }),
+        project: hitProject(h),
+        title: h.title || 'Untitled source',
       }))
     case 'notebooks':
       return g.page.hits.map((h) => ({
@@ -201,6 +227,8 @@ function items(g: SearchGroup): Item[] {
         dest: { category: 'notebooks', id: h.doc, block: h.block },
         node: <BlockRow hit={h} kind="notebook" />,
         ref: toRef({ kind: 'notebook', hit: h }),
+        project: hitProject(h),
+        title: h.title || 'Untitled notebook',
       }))
     case 'terminals':
       return g.page.hits.map((h) => ({
@@ -214,6 +242,38 @@ function items(g: SearchGroup): Item[] {
           meta: [h.cwd, h.engine || 'local'].filter(Boolean).join(' · '),
         },
       }))
+  }
+}
+
+function destinationTarget(
+  dest: SearchDestination,
+  extra?: { project?: string | null; title?: string; open?: () => void },
+): CrossSpaceTarget {
+  const href = destinationHref(dest)
+  const base = {
+    ...(extra?.project !== undefined ? { project: extra.project } : {}),
+    ...(extra?.title ? { title: extra.title } : {}),
+    href,
+    open: extra?.open,
+  }
+  switch (dest.category) {
+    case 'sessions':
+      return { kind: 'session', id: dest.session, ...base }
+    case 'artifacts':
+      return { kind: 'artifact', id: dest.callId, ...base }
+    case 'knowledge':
+    case 'knowledge_history':
+      return { kind: 'knowledge', id: dest.id, ...base }
+    case 'notes':
+      return { kind: 'note', id: dest.id, ...base }
+    case 'meetings':
+      return { kind: 'meeting', id: dest.id, ...base }
+    case 'sources':
+      return { kind: 'source', id: dest.id, ...base }
+    case 'notebooks':
+      return { kind: 'notebook', id: dest.id, ...base }
+    case 'terminals':
+      return { kind: 'terminal', id: dest.id, ...base }
   }
 }
 
@@ -261,8 +321,10 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
   const routeSession = useParams({ strict: false }).session ?? null
   const currentChat = routeSession ?? (mode === 'pane' && focusedPane && !isDraft(focusedPane) ? focusedPane : null)
 
+  const activeLens = useActiveLens()
   const remembered = useSearchState((s) => s.categories)
   const override = useSearchState((s) => s.overrideCategories)
+  const everywhere = useSearchState((s) => s.everywhere)
   const typed = useSearchState((s) => s.query)
   const debounced = useSearchState((s) => s.debouncedQuery)
   const debouncedCats = useSearchState((s) => s.debouncedCategories)
@@ -271,10 +333,12 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
   const groupsAt = useSearchState((s) => s.groupsAt)
   const groupsQuery = useSearchState((s) => s.groupsQuery)
   const groupsCategories = useSearchState((s) => s.groupsCategories)
+  const groupsScope = useSearchState((s) => s.groupsScope)
   const selected = useSearchState((s) => s.selected)
   const restoreGeneration = useSearchState((s) => s.restoreGeneration)
 
   const setRemembered = useSearchState((s) => s.setCategories)
+  const setEverywhere = useSearchState((s) => s.setEverywhere)
   const setTyped = useSearchState((s) => s.setQuery)
   const setDebouncedQuery = useSearchState((s) => s.setDebouncedQuery)
   const setDebouncedCategories = useSearchState((s) => s.setDebouncedCategories)
@@ -284,6 +348,18 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
   const setScroll = useSearchState((s) => s.setScroll)
   const clearQuery = useSearchState((s) => s.clearQuery)
   const leave = useSearchState((s) => s.leave)
+
+  const showScopeToggle = activeLens.id !== MAIN_ID
+  const scope = searchScopeForLens(activeLens, everywhere)
+  const prevSpaceIdRef = useRef(activeLens.id)
+  useEffect(() => {
+    if (prevSpaceIdRef.current !== activeLens.id) {
+      prevSpaceIdRef.current = activeLens.id
+      if (useSearchState.getState().everywhere) {
+        setEverywhere(false)
+      }
+    }
+  }, [activeLens.id, setEverywhere])
 
   const [composing, setComposing] = useState(false)
   const [refreshing, setRefreshing] = useState<SearchCategory[] | null>(null)
@@ -315,7 +391,7 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
   /** Edits or chip toggles not yet requested: rows on screen belong to the previous request and stay dimmed. */
   const pending = queryPending || catsPending
   const searching = active && debounced !== '' && debouncedCats.length > 0 && !tooLong
-  const requestKey = `${debounced}\0${debouncedCats.join(',')}`
+  const requestKey = `${debounced}\0${debouncedCats.join(',')}\0${scope.scopeKey}`
 
   // Typing debounce (200 ms via SearchQueue.type); emptying the box resets retained results at once.
   useEffect(() => {
@@ -372,15 +448,16 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
   const seedFromStore = () => {
     const s = useSearchState.getState()
     if (!s.debouncedQuery || s.groups.length === 0) return
+    if (s.groupsScope !== scope.scopeKey) return
     if (s.groupsQuery !== s.debouncedQuery || !sameCategories(s.groupsCategories, s.debouncedCategories)) return
-    const baseKey = queryKeys.search(s.debouncedQuery, s.debouncedCategories, LIMITS[0], 0)
-    if (!qc.getQueryData(baseKey)) {
-      qc.setQueryData(baseKey, { groups: s.groups }, { updatedAt: s.groupsAt || Date.now() })
+    const seedBaseKey = scopedSearchQueryKey(s.debouncedQuery, s.debouncedCategories, LIMITS[0], 0, scope.scopeKey)
+    if (!qc.getQueryData(seedBaseKey)) {
+      qc.setQueryData(seedBaseKey, { groups: s.groups }, { updatedAt: s.groupsAt || Date.now() })
     }
     for (const g of s.groups) {
       const limit = s.limits[g.category]
       if (limit === LIMITS[0]) continue
-      const key = queryKeys.search(s.debouncedQuery, [g.category], limit, 0)
+      const key = scopedSearchQueryKey(s.debouncedQuery, [g.category], limit, 0, scope.scopeKey)
       if (!qc.getQueryData(key)) {
         qc.setQueryData(key, { groups: [g] }, { updatedAt: s.groupsAt || Date.now() })
       }
@@ -419,17 +496,17 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
     }
   }, [])
 
-  const baseKey = queryKeys.search(debounced, debouncedCats, LIMITS[0], 0)
+  const baseKey = scopedSearchQueryKey(debounced, debouncedCats, LIMITS[0], 0, scope.scopeKey)
   const base = useQuery<SearchResponse>({
     queryKey: baseKey,
-    queryFn: () => queue.run(requestKey, () => api.search(debounced, debouncedCats, LIMITS[0])),
+    queryFn: () => queue.run(requestKey, () => callScopedSearch(api, debounced, debouncedCats, LIMITS[0], scope.params)),
     enabled: canQuery1 && searching,
   })
   const moreCats = debouncedCats.filter((c) => limits[c] > LIMITS[0])
   const more = useQueries({
     queries: moreCats.map((c) => ({
-      queryKey: queryKeys.search(debounced, [c], limits[c], 0),
-      queryFn: () => queue.run(requestKey, () => api.search(debounced, [c], limits[c])),
+      queryKey: scopedSearchQueryKey(debounced, [c], limits[c], 0, scope.scopeKey),
+      queryFn: () => queue.run(requestKey, () => callScopedSearch(api, debounced, [c], limits[c], scope.params)),
       enabled: canQuery1_2 && searching,
       // A one-category page re-asks only itself while it indexes.
       refetchInterval: (q: { state: { data?: { groups: SearchGroup[] } } }) =>
@@ -441,9 +518,9 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
   // fold each answer into the base page; ready groups are never re-matched. Disabling (close, edit, chip, all settled) stops the poll.
   const building = indexing(debouncedCats, base.data?.groups, limits)
   useQuery({
-    queryKey: queryKeys.search(debounced, building, LIMITS[0], 0),
+    queryKey: scopedSearchQueryKey(debounced, building, LIMITS[0], 0, scope.scopeKey),
     queryFn: async () => {
-      const fresh = await queue.run(requestKey, () => api.search(debounced, building, LIMITS[0]))
+      const fresh = await queue.run(requestKey, () => callScopedSearch(api, debounced, building, LIMITS[0], scope.params))
       qc.setQueryData<SearchResponse>(baseKey, (old) => old && { groups: patch(old.groups, fresh.groups) })
       return fresh
     },
@@ -456,6 +533,9 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
     queryFn: () => api.list_sessions(),
     enabled: canQuery1_4 && active && debounced === '' && debouncedCats.includes('sessions'),
   })
+  const scopedRecent = scope.scoped
+    ? filterSessionsByLens(recent.data ?? [], activeLens)
+    : (recent.data ?? [])
   // 183 §12.5: "New chat on <machine>" for each paired engine (this machine is the plain New chat).
   const machines = machineRows(useMesh().data).filter((m): m is typeof m & { id: string } => m.id !== null)
 
@@ -463,13 +543,16 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
    * Per settled category: the displayed group (a Show more page wins once it arrived), that page's fetch, and
    * whether its rows may open. Rows stay non-activatable and dimmed while query/chip changes are pending or while
    * the page is refetching. When a new debounced query/chip search is in flight and has not returned yet, previous
-   * retained groups stay visible (dimmed) so the results list never flashes to empty or loading.
+   * retained groups stay visible (dimmed) ONLY when they belong to the same Space/scope so switching Spaces never
+   * flashes stale hits.
    */
+  const scopeMatchesStored = groupsScope === scope.scopeKey
   const exactStoredMatch =
     storedGroups.length > 0 &&
+    scopeMatchesStored &&
     groupsQuery === debounced &&
     sameCategories(groupsCategories, debouncedCats)
-  const showingStored = searching && !base.data && !base.error && storedGroups.length > 0
+  const showingStored = searching && !base.data && !base.error && storedGroups.length > 0 && scopeMatchesStored
   const display = showingStored
     ? storedGroups.map((group) => ({
         category: group.category,
@@ -492,9 +575,9 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
       const g = m?.data?.groups[0] ?? base.data?.groups.find((x) => x.category === c)
       return g ? [g] : []
     })
-    setGroups(resolved, base.dataUpdatedAt || Date.now(), debounced, debouncedCats)
+    setGroups(resolved, base.dataUpdatedAt || Date.now(), debounced, debouncedCats, scope.scopeKey)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- sync whenever fetched search groups update
-  }, [active, searching, base.data, base.dataUpdatedAt, debounced, debouncedCats, moreUpdatedAt])
+  }, [active, searching, base.data, base.dataUpdatedAt, debounced, debouncedCats, moreUpdatedAt, scope.scopeKey])
 
   // Restore saved scroll position once results (live or retained) are rendered.
   const hasDisplayResults = Boolean(base.data) || showingStored
@@ -545,7 +628,7 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
     }
   }
 
-  const go = (dest: SearchDestination) => {
+  const go = (dest: SearchDestination, meta?: { project?: string | null; title?: string }) => {
     const view: SearchView = {
       query: debounced,
       categories: debouncedCats,
@@ -554,27 +637,31 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
       at: base.dataUpdatedAt || groupsAt || Date.now(),
       selected,
       scroll: listRef.current?.scrollTop ?? useSearchState.getState().scroll,
+      scopeKey: scope.scopeKey,
+      everywhere,
     }
     leave(view, { query: debounced, destination: dest })
     onActivate?.()
-    if (mode === 'dialog') {
-      onClose?.()
-      navigateDestination(dest)
-      return
-    }
-    if (mode === 'pane') {
-      // Sessions are intercepted by ViewTile into the outer workspace chat pane; all other views open in another pane
-      // so the Search pane stays visible with its retained state intact.
-      if (dest.category === 'sessions') {
-        navigateDestination(dest)
+    if (mode === 'dialog') onClose?.()
+    const performOpen = () => {
+      if (mode === 'pane') {
+        // Sessions are intercepted by ViewTile into the outer workspace chat pane; all other views open in another pane
+        // so the Search pane stays visible with its retained state intact.
+        if (dest.category === 'sessions') {
+          navigateDestination(dest)
+          return
+        }
+        if (!openResultInPane(dest, selfLeaf)) {
+          navigateDestination(dest)
+        }
         return
       }
-      if (!openResultInPane(dest, selfLeaf)) {
-        navigateDestination(dest)
-      }
-      return
+      navigateDestination(dest)
     }
-    navigateDestination(dest)
+    openAcrossLenses(
+      destinationTarget(dest, { project: meta?.project, title: meta?.title, open: performOpen }),
+      { navigate: (href) => void navigate({ href }) },
+    )
   }
 
   const flush = () => {
@@ -688,6 +775,33 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
           className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2"
           onKeyDown={(e) => e.stopPropagation()}
         >
+          {showScopeToggle && (
+            <ToggleGroup
+              type="single"
+              value={everywhere ? 'everywhere' : 'space'}
+              onValueChange={(v) => {
+                if (!v) return
+                setEverywhere(v === 'everywhere')
+              }}
+              aria-label="Search scope"
+              className="mr-1 rounded-full border border-border-subtle p-0.5"
+            >
+              <ToggleGroupItem
+                value="space"
+                data-testid="search-scope-space"
+                className="h-7 rounded-full px-2.5 text-xs font-medium text-fg-secondary data-[state=on]:bg-accent data-[state=on]:text-foreground"
+              >
+                {activeLens.name}
+              </ToggleGroupItem>
+              <ToggleGroupItem
+                value="everywhere"
+                data-testid="search-scope-everywhere"
+                className="h-7 rounded-full px-2.5 text-xs font-medium text-fg-secondary data-[state=on]:bg-accent data-[state=on]:text-foreground"
+              >
+                Everywhere
+              </ToggleGroupItem>
+            </ToggleGroup>
+          )}
           <span id="search-in" className="shrink-0 text-xs text-fg-tertiary">
             Search in
           </span>
@@ -802,14 +916,19 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
           ) : debounced === '' ? (
             <>
               <Notice>Type to search {debouncedCats.map((c) => CATEGORY_LABEL[c].toLowerCase()).join(', ')}.</Notice>
-              {debouncedCats.includes('sessions') && recent.data && recent.data.length > 0 && (
+              {debouncedCats.includes('sessions') && scopedRecent.length > 0 && (
                 <CommandGroup heading="Recent sessions · not matches">
-                  {recent.data.slice(0, RECENT).map((s) => (
+                  {scopedRecent.slice(0, RECENT).map((s) => (
                     <CommandItem
                       key={s.id}
                       value={`recent:${s.id}`}
                       disabled={pending}
-                      onSelect={() => go({ category: 'sessions', session: s.id, seq: null })}
+                      onSelect={() =>
+                        go(
+                          { category: 'sessions', session: s.id, seq: null },
+                          { project: s.project ?? null, title: chatName(s) },
+                        )
+                      }
                       className="min-h-11 gap-3"
                     >
                       <MessageSquare aria-hidden />
@@ -955,7 +1074,7 @@ function Group({
   onMore(): void
   onRetryMore(): void
   onRetry(): void
-  onOpen(dest: SearchDestination): void
+  onOpen(dest: SearchDestination, meta?: { project?: string | null; title?: string }): void
   /** Present while a chat is open: the row action that attaches the hit to it (66 §7.8). */
   onAttach?(ref: AttachRef): void
 }) {
@@ -980,7 +1099,8 @@ function Group({
     )
   }
   const Icon = ICON[category]
-  const heading = `${CATEGORY_LABEL[category]} · ${status(page)}${page.coverage === 'partial' ? ' · some content not searched' : ''}${refreshing ? ' · updating…' : ''}`
+  const harnessWide = category === 'knowledge' || category === 'knowledge_history'
+  const heading = `${CATEGORY_LABEL[category]}${harnessWide ? ' · Harness-wide' : ''} · ${status(page)}${page.coverage === 'partial' ? ' · some content not searched' : ''}${refreshing ? ' · updating…' : ''}`
   const atCap = !(limit in NEXT_LIMIT)
   return (
     <CommandGroup heading={heading} className={cn('pt-2', stale && 'opacity-50')}>
@@ -990,7 +1110,7 @@ function Group({
           key={it.key}
           value={it.key}
           disabled={stale}
-          onSelect={() => onOpen(it.dest)}
+          onSelect={() => onOpen(it.dest, { project: it.project, title: it.title })}
           className="group/hit min-h-11 items-start gap-3 py-2"
         >
           <Icon className="mt-0.5" aria-hidden />

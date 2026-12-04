@@ -31,7 +31,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { ResizeHandle } from '@/components/ui/resize-handle'
 import { useIsMobile } from '@/hooks/use-mobile'
-import { changeProject } from '@/lib/meeting-project'
+import { changeProject, isInferredMeetingProject } from '@/lib/meeting-project'
 import { MAX_BRIEF_WIDTH, MIN_BRIEF_WIDTH, noteSplitAt, useMeetingSettings } from '@/lib/meeting-settings'
 import { PX_STEP, RATIO_MAX, RATIO_MIN, RATIO_STEP } from '@/lib/resize-drag'
 import { queryKeys, useApi } from '@/lib/rpc'
@@ -189,6 +189,21 @@ export function ControlCenter({ id }: { id: string }) {
           )}
         </MeetingActions>
       </MeetingHeader>
+      {manifest.data &&
+        isInferredMeetingProject(manifest.data) &&
+        manifest.data.project && (
+          <div data-testid="meeting-inferred-project-chip" className="mx-6 mb-2 flex items-center gap-2 text-xs text-fg-secondary">
+            <ProjectChip
+              value={manifest.data.project}
+              onChange={(p) => setProject.mutate(p)}
+              empty="No project"
+              variant="outline"
+              disabled={setProject.isPending}
+              label={`Filed to ${manifest.data.project} · Change`}
+              className="h-7 rounded-full px-2.5 text-xs"
+            />
+          </div>
+        )}
       {manifest.isError && <Empty>{errorText(manifest.error)}</Empty>}
       {warning && (
         <div role="alert" className="mx-6 mb-2 rounded-md border border-warning-border/50 bg-warning-bg px-3 py-2 text-[13px] text-warning">

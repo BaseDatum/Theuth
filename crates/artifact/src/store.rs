@@ -314,25 +314,37 @@ async fn recover_abandoned(pool: &SqlitePool, owners: &Path) -> anyhow::Result<(
 }
 
 const COLS: &str = "call_id, id, session, name, title, kind, mime, bytes, version, \
-                    source, preview, pages, origin, created_at, media_meta";
+                    source, preview, pages, origin, created_at, media_meta, source_doc, notebook, project_snapshot";
 
-type Row = (
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    i64,
-    i64,
-    Option<String>,
-    Option<String>,
-    Option<i64>,
-    Option<String>,
-    i64,
-    Option<String>,
-);
+#[derive(sqlx::FromRow)]
+struct ArtifactDbRow {
+    call_id: String,
+    id: String,
+    session: String,
+    name: String,
+    title: String,
+    kind: String,
+    mime: String,
+    bytes: i64,
+    version: i64,
+    source: Option<String>,
+    preview: Option<String>,
+    pages: Option<i64>,
+    origin: Option<String>,
+    created_at: i64,
+    media_meta: Option<String>,
+    source_doc: Option<String>,
+    notebook: Option<String>,
+    project_snapshot: Option<String>,
+}
+
+/// Optional provenance passed when creating an artifact (`source_doc` for exports,
+/// `notebook` for notebook overview runs).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Provenance {
+    pub source_doc: Option<String>,
+    pub notebook: Option<String>,
+}
 
 const INV_COLS: &str = "request_id, session, record_call_id, statement_id, action_id, tool, \
                         args_hash, status, result, started_at, finished_at";
@@ -650,55 +662,145 @@ fn count_lines(bytes: &[u8]) -> usize {
     bytes.iter().filter(|&&b| b == b'\n').count()
 }
 
-fn row_to_artifact(dir: &Path, r: Row) -> anyhow::Result<Artifact> {
-    let (
-        call_id,
-        id,
-        session,
-        name,
-        title,
-        kind,
-        mime,
-        bytes,
-        version,
-        source,
-        preview,
-        pages,
-        origin,
-        created_at,
-        media_meta,
-    ) = r;
-    let media = media_meta
+fn row_to_record(dir: &Path, r: ArtifactDbRow) -> anyhow::Result<search::ArtifactRecord> {
+    let media = r
+        .media_meta
         .as_deref()
         .and_then(|s| serde_json::from_str::<MediaMeta>(s).ok());
-    Ok(Artifact {
-        path: dir.join(blob_name(&id, &name)),
-        id,
-        session: session
+    let artifact = Artifact {
+        path: dir.join(blob_name(&r.id, &r.name)),
+        id: r.id,
+        session: r
+            .session
             .parse()
-            .with_context(|| format!("artifacts.session {session:?}"))?,
-        call_id,
-        kind: Kind::parse(&kind).with_context(|| format!("artifacts.kind {kind:?}"))?,
-        name,
-        title,
-        mime,
-        bytes: u64::try_from(bytes).unwrap_or_default(),
-        version: u32::try_from(version).unwrap_or_default(),
-        source: source.map(|s| dir.join(s)),
-        preview: preview.map(|p| dir.join(p)),
-        pages: pages.and_then(|p| u32::try_from(p).ok()),
-        origin: origin.map(PathBuf::from),
+            .with_context(|| format!("artifacts.session {:?}", r.session))?,
+        call_id: r.call_id,
+        kind: Kind::parse(&r.kind).with_context(|| format!("artifacts.kind {:?}", r.kind))?,
+        name: r.name,
+        title: r.title,
+        mime: r.mime,
+        bytes: u64::try_from(r.bytes).unwrap_or_default(),
+        version: u32::try_from(r.version).unwrap_or_default(),
+        source: r.source.map(|s| dir.join(s)),
+        preview: r.preview.map(|p| dir.join(p)),
+        pages: r.pages.and_then(|p| u32::try_from(p).ok()),
+        origin: r.origin.map(PathBuf::from),
         media,
-        created_at,
+        created_at: r.created_at,
+        project: r.project_snapshot.clone(),
+    };
+    Ok(search::ArtifactRecord {
+        artifact,
+        source_doc: r.source_doc,
+        notebook: r.notebook,
+        project_snapshot: r.project_snapshot,
     })
 }
 
+/// Resolve `(source_doc, notebook, project_snapshot)` at artifact creation time.
+async fn capture_provenance(
+    session: SessionId,
+    mut prov: Provenance,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let mut session_project: Option<String> = None;
+    let mut session_notebook: Option<String> = None;
+    if session != crate::EXPORT_SESSION {
+        if let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+            && let Ok(store) = agents.ask(agent::DurableStore).await
+            && let Ok(Some(summary)) = store.session(session).await
+        {
+            session_project = summary.project;
+            session_notebook = summary.notebook;
+        } else {
+            session_project = tools::project_gate::session_project(session).await;
+        }
+    }
+    let source_doc = prov
+        .source_doc
+        .take()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let notebook = prov
+        .notebook
+        .take()
+        .or(session_notebook)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    let mut project_snapshot = session_project
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    if project_snapshot.is_none()
+        && let Some(ref doc_id) = source_doc
+        && let Some(docs) = document::Handle::lookup()
+        && let Ok(list) = docs
+            .actor()
+            .ask(document::ListDocs {
+                kind: None,
+                limit: Some(10_000),
+            })
+            .await
+        && let Some(found) = list.into_iter().find(|d| d.id.as_str() == doc_id.as_str())
+    {
+        project_snapshot = found
+            .project
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+    }
+
+    if project_snapshot.is_none()
+        && let Some(ref nb_id) = notebook
+        && let Some(docs) = document::Handle::lookup()
+        && let Ok(list) = docs
+            .actor()
+            .ask(document::NotebookList { archived: true })
+            .await
+        && let Some(found) = list
+            .into_iter()
+            .find(|nb| nb.doc.id.as_str() == nb_id.as_str())
+    {
+        project_snapshot = found
+            .project
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+    }
+
+    (source_doc, notebook, project_snapshot)
+}
+
+async fn hydrate_records(records: Vec<search::ArtifactRecord>) -> Vec<Artifact> {
+    if records.is_empty() {
+        return Vec::new();
+    }
+    let need_docs = records.iter().any(|r| r.source_doc.is_some());
+    let need_notebooks = records.iter().any(|r| r.notebook.is_some());
+    let lookup = search::ProjectLookup::fetch_live(
+        records.iter().map(|r| r.artifact.session),
+        need_docs,
+        need_notebooks,
+    )
+    .await;
+    records
+        .into_iter()
+        .map(|mut r| {
+            r.artifact.project = lookup.resolve(
+                r.artifact.session,
+                r.source_doc.as_deref(),
+                r.notebook.as_deref(),
+                r.project_snapshot.as_deref(),
+            );
+            r.artifact
+        })
+        .collect()
+}
+
 /// `None` → every row; `Some(&[])` → none. Newest first.
-async fn select(
+async fn select_records(
     pool: &SqlitePool,
     dir: &Path,
     sessions: Option<&[SessionId]>,
-) -> anyhow::Result<Vec<Artifact>> {
+) -> anyhow::Result<Vec<search::ArtifactRecord>> {
     if sessions.is_some_and(<[_]>::is_empty) {
         return Ok(Vec::new());
     }
@@ -707,15 +809,25 @@ async fn select(
         format!("WHERE session IN ({})", vec!["?"; s.len()].join(","))
     });
     let sql = format!("SELECT {COLS} FROM artifacts {where_} ORDER BY created_at DESC, rowid DESC");
-    let mut q = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql));
+    let mut q = sqlx::query_as::<_, ArtifactDbRow>(sqlx::AssertSqlSafe(sql));
     for s in sessions.unwrap_or_default() {
         q = q.bind(s.to_string());
     }
     q.fetch_all(pool)
         .await?
         .into_iter()
-        .map(|r| row_to_artifact(dir, r))
+        .map(|r| row_to_record(dir, r))
         .collect()
+}
+
+/// `None` → every row; `Some(&[])` → none. Newest first, with live resolved `project`.
+async fn select(
+    pool: &SqlitePool,
+    dir: &Path,
+    sessions: Option<&[SessionId]>,
+) -> anyhow::Result<Vec<Artifact>> {
+    let records = select_records(pool, dir, sessions).await?;
+    Ok(hydrate_records(records).await)
 }
 
 impl State {
@@ -1004,6 +1116,22 @@ impl State {
         args: ShowArgs,
         bind: bool,
     ) -> Result<Shown, String> {
+        let prov = Provenance {
+            source_doc: None,
+            notebook: args.notebook.clone(),
+        };
+        self.show_with_provenance(session, call_id, args, bind, prov)
+            .await
+    }
+
+    pub(crate) async fn show_with_provenance(
+        &self,
+        session: SessionId,
+        call_id: String,
+        args: ShowArgs,
+        bind: bool,
+        prov: Provenance,
+    ) -> Result<Shown, String> {
         let input = self.resolve(session, args).await?;
         let fix = input.draft.as_ref().map(|d| {
             let publish = match kind::of(&input.name) {
@@ -1026,7 +1154,7 @@ impl State {
                 }
             )
         });
-        match self.publish(session, call_id, input, bind).await {
+        match self.publish(session, call_id, input, bind, prov).await {
             Ok(shown) => Ok(shown),
             Err(ShowError { mut msg, refused }) => {
                 if let Some(f) = &fix {
@@ -1403,6 +1531,7 @@ impl State {
         call_id: String,
         input: Input,
         bind: bool,
+        prov: Provenance,
     ) -> Result<Shown, ShowError> {
         let t0 = Instant::now();
         let Input {
@@ -1893,6 +2022,7 @@ impl State {
             .transpose()
             .map_err(|e| format!("{name}: media meta: {e}"))?;
 
+        let (source_doc, notebook, project_snapshot) = capture_provenance(session, prov).await;
         let mut artifact = Artifact {
             // An image's mime follows its bytes (120 §9a); the sniff made sure there is one.
             // A demoted file's name lies about its type, so its mime says nothing.
@@ -1912,6 +2042,7 @@ impl State {
             origin,
             media: media_meta,
             created_at: chrono::Utc::now().timestamp(),
+            project: project_snapshot.clone(),
         };
         // The version is assigned inside the INSERT so two parallel `show`s of one
         // name (one assistant message, `Show` runs off the mailbox) cannot both read
@@ -1921,7 +2052,7 @@ impl State {
         let (version,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "INSERT INTO artifacts ({COLS}) VALUES (?,?,?,?,?,?,?,?,\
              (SELECT COUNT(*) + 1 FROM artifacts WHERE session = ? AND name = ?),\
-             ?,?,?,?,?,?) RETURNING version"
+             ?,?,?,?,?,?,?,?,?) RETURNING version"
         )))
         .bind(&artifact.call_id)
         .bind(&artifact.id)
@@ -1944,6 +2075,9 @@ impl State {
         )
         .bind(artifact.created_at)
         .bind(media_meta_json)
+        .bind(&source_doc)
+        .bind(&notebook)
+        .bind(&project_snapshot)
         .fetch_one(&self.pool)
         .await
         .map_err(|e| {
@@ -2043,6 +2177,8 @@ impl State {
             .source
             .as_ref()
             .map(|(suffix, src)| format!("{}.{suffix}", sha16(src)));
+        let (source_doc, notebook, project_snapshot) =
+            capture_provenance(m.session, Provenance::default()).await;
         let mut artifact = Artifact {
             mime: kind::mime(m.kind, &name),
             path: self.dir.join(blob_name(&id, &name)),
@@ -2060,6 +2196,7 @@ impl State {
             origin: None,
             media: None,
             created_at: chrono::Utc::now().timestamp(),
+            project: project_snapshot.clone(),
         };
         if let Some(recorded) = self.recorded(&artifact).await {
             return recorded;
@@ -2083,7 +2220,7 @@ impl State {
         let inserted = sqlx::query_as::<_, (i64,)>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO artifacts ({COLS}) SELECT ?,?,?,?,?,?,?,?,\
              (SELECT COUNT(*) + 1 FROM artifacts WHERE session = ? AND name = ?),\
-             ?,NULL,NULL,NULL,?,NULL \
+             ?,NULL,NULL,NULL,?,NULL,?,?,? \
              WHERE ? IS NULL OR (SELECT call_id FROM artifacts WHERE session = ? AND name = ? \
              ORDER BY version DESC LIMIT 1) = ? \
              RETURNING version"
@@ -2100,6 +2237,9 @@ impl State {
         .bind(&artifact.name)
         .bind(source_file)
         .bind(artifact.created_at)
+        .bind(&source_doc)
+        .bind(&notebook)
+        .bind(&project_snapshot)
         .bind(&m.expected_base)
         .bind(&session)
         .bind(&artifact.name)
@@ -2229,6 +2369,8 @@ impl State {
             .as_ref()
             .map(|(suffix, _)| format!("{id}.{suffix}"));
         let preview_file = m.preview.as_ref().map(|_| format!("{id}.preview.png"));
+        let (source_doc, notebook, project_snapshot) =
+            capture_provenance(m.session, Provenance::default()).await;
         let mut artifact = Artifact {
             mime: kind::mime(m.kind, &name),
             path: self.dir.join(blob_name(&id, &name)),
@@ -2246,6 +2388,7 @@ impl State {
             origin: None,
             media: None,
             created_at: chrono::Utc::now().timestamp(),
+            project: project_snapshot.clone(),
         };
         if let Some(recorded) = self.recorded(&artifact).await {
             return recorded;
@@ -2272,7 +2415,7 @@ impl State {
         let inserted = sqlx::query_as::<_, (i64,)>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO artifacts ({COLS}) VALUES (?,?,?,?,?,?,?,?,\
              (SELECT COUNT(*) + 1 FROM artifacts WHERE session = ? AND name = ?),\
-             ?,?,NULL,NULL,?,NULL) RETURNING version"
+             ?,?,NULL,NULL,?,NULL,?,?,?) RETURNING version"
         )))
         .bind(&artifact.call_id)
         .bind(&artifact.id)
@@ -2287,6 +2430,9 @@ impl State {
         .bind(source_file)
         .bind(preview_file)
         .bind(artifact.created_at)
+        .bind(&source_doc)
+        .bind(&notebook)
+        .bind(&project_snapshot)
         .fetch_one(&self.pool)
         .await;
         let (version,) = match inserted {
@@ -2332,8 +2478,17 @@ impl State {
     /// and the app plugin ([`crate::GetRecord`]) need; [`State::get`] adds
     /// the liveness check.
     pub async fn record(&self, call_id: &str) -> Result<Artifact, String> {
+        let rec = self.record_raw(call_id).await?;
+        Ok(hydrate_records(vec![rec])
+            .await
+            .into_iter()
+            .next()
+            .expect("single record"))
+    }
+
+    pub(crate) async fn record_raw(&self, call_id: &str) -> Result<search::ArtifactRecord, String> {
         // Only `COLS` (a const) is interpolated; the id is bound.
-        let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        let row: Option<ArtifactDbRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {COLS} FROM artifacts WHERE call_id = ?"
         )))
         .bind(call_id)
@@ -2341,7 +2496,7 @@ impl State {
         .await
         .map_err(|e| format!("index: {e}"))?;
         let row = row.ok_or_else(|| format!("{call_id}: no such artifact"))?;
-        row_to_artifact(&self.dir, row).map_err(|e| format!("{e:#}"))
+        row_to_record(&self.dir, row).map_err(|e| format!("{e:#}"))
     }
 
     /// Resolve an artifact card by `call_id` first, falling back to content `id` (newest row).
@@ -2349,7 +2504,7 @@ impl State {
         if let Ok(a) = self.record(card).await {
             return Ok(a);
         }
-        let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        let row: Option<ArtifactDbRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {COLS} FROM artifacts WHERE id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1"
         )))
         .bind(card)
@@ -2357,7 +2512,12 @@ impl State {
         .await
         .map_err(|e| format!("index: {e}"))?;
         let row = row.ok_or_else(|| format!("{card}: no such artifact"))?;
-        row_to_artifact(&self.dir, row).map_err(|e| format!("{e:#}"))
+        let rec = row_to_record(&self.dir, row).map_err(|e| format!("{e:#}"))?;
+        Ok(hydrate_records(vec![rec])
+            .await
+            .into_iter()
+            .next()
+            .expect("single record"))
     }
 
     /// Whether this store's markdown records are documents (59 §7.2): the
@@ -2426,8 +2586,16 @@ impl State {
 
     /// The newest version of `(session, name)`, if any.
     async fn latest(&self, session: SessionId, name: &str) -> Result<Option<Artifact>, String> {
+        Ok(self.latest_raw(session, name).await?.map(|r| r.artifact))
+    }
+
+    async fn latest_raw(
+        &self,
+        session: SessionId,
+        name: &str,
+    ) -> Result<Option<search::ArtifactRecord>, String> {
         // Only `COLS` (a const) is interpolated; the keys are bound.
-        let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        let row: Option<ArtifactDbRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {COLS} FROM artifacts WHERE session = ? AND name = ? ORDER BY version DESC LIMIT 1"
         )))
         .bind(session.to_string())
@@ -2435,7 +2603,7 @@ impl State {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| format!("index: {e}"))?;
-        row.map(|r| row_to_artifact(&self.dir, r).map_err(|e| format!("{e:#}")))
+        row.map(|r| row_to_record(&self.dir, r).map_err(|e| format!("{e:#}")))
             .transpose()
     }
 
@@ -2452,9 +2620,10 @@ impl State {
         name: &str,
         bytes: Vec<u8>,
     ) -> Result<Option<Artifact>, String> {
-        let Some(latest) = self.latest(session, name).await? else {
+        let Some(latest_rec) = self.latest_raw(session, name).await? else {
             return Err(format!("{name}: no version to edit"));
         };
+        let latest = latest_rec.artifact;
         if latest.kind != Kind::Markdown {
             return Ok(None);
         }
@@ -2473,6 +2642,15 @@ impl State {
             .and_then(doc_title)
             .unwrap_or_else(|| latest.title.clone());
         let created_at = chrono::Utc::now().timestamp();
+        let (source_doc, notebook, captured) = capture_provenance(
+            session,
+            Provenance {
+                source_doc: latest_rec.source_doc,
+                notebook: latest_rec.notebook,
+            },
+        )
+        .await;
+        let project_snapshot = captured.or(latest_rec.project_snapshot);
         // ponytail: ms + content hash; two artifacts exporting identical text in one ms collide → logged, no row.
         let mut artifact = Artifact {
             call_id: format!("edit:{}-{id}", chrono::Utc::now().timestamp_millis()),
@@ -2491,11 +2669,12 @@ impl State {
             origin: None,
             media: None,
             created_at,
+            project: project_snapshot.clone(),
         };
         let (version,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "INSERT INTO artifacts ({COLS}) VALUES (?,?,?,?,?,?,?,?,\
              (SELECT COUNT(*) + 1 FROM artifacts WHERE session = ? AND name = ?),\
-             NULL,NULL,NULL,NULL,?,NULL) RETURNING version"
+             NULL,NULL,NULL,NULL,?,NULL,?,?,?) RETURNING version"
         )))
         .bind(&artifact.call_id)
         .bind(&artifact.id)
@@ -2508,6 +2687,9 @@ impl State {
         .bind(session.to_string())
         .bind(name)
         .bind(created_at)
+        .bind(&source_doc)
+        .bind(&notebook)
+        .bind(&project_snapshot)
         .fetch_one(&self.pool)
         .await
         .map_err(|e| format!("{name}: index: {e}"))?;
@@ -2719,8 +2901,8 @@ impl State {
         Ok(artifact)
     }
 
-    /// Every retained occurrence whose owning session still exists, plus
-    /// nothing else: the search index's source (design doc 49 §3.2).
+    /// Every retained occurrence whose owning session still exists (plus `EXPORT_SESSION`
+    /// note exports), plus nothing else: the search index's source (design doc 49 §3.2).
     fn fetch(&self) -> impl Fn() -> search::Fetch + Send + 'static {
         let pool = self.pool.clone();
         let dir = self.dir.clone();
@@ -2728,13 +2910,16 @@ impl State {
             let pool = pool.clone();
             let dir = dir.clone();
             Box::pin(async move {
-                let rows = select(&pool, &dir, None)
+                let rows = select_records(&pool, &dir, None)
                     .await
                     .map_err(|e| format!("artifacts unreadable: {e:#}"))?;
                 let alive = search::alive_sessions().await?;
-                let rows: Vec<Artifact> = rows
+                let rows: Vec<search::ArtifactRecord> = rows
                     .into_iter()
-                    .filter(|a| alive.contains(&a.session))
+                    .filter(|r| {
+                        r.artifact.session == crate::EXPORT_SESSION
+                            || alive.contains(&r.artifact.session)
+                    })
                     .collect();
                 Ok(rows)
             })
@@ -2748,6 +2933,19 @@ impl State {
         query: String,
         limit: Option<u32>,
     ) -> Result<::search::SearchPage<search::ArtifactSearchHit>, String> {
+        self.search_artifacts_scoped(query, limit, ::search::SearchScope::default())
+            .await
+    }
+
+    /// [`crate::search::SearchArtifactsScoped`]: resolves each indexed artifact's live
+    /// project at query time (so session/doc/notebook project changes never go stale)
+    /// and applies `scope` before truncation.
+    pub async fn search_artifacts_scoped(
+        &self,
+        query: String,
+        limit: Option<u32>,
+        scope: ::search::SearchScope,
+    ) -> Result<::search::SearchPage<search::ArtifactSearchHit>, String> {
         ::search::validate_query(&query)?;
         let limit = ::search::limit(limit);
         if query.trim().is_empty() {
@@ -2758,9 +2956,11 @@ impl State {
             Some(Err(e)) => return Ok(::search::SearchPage::error(e)),
             Some(Ok(index)) => index,
         };
+        let (sessions, need_docs, need_notebooks) = index.lookup_inputs();
+        let lookup = search::ProjectLookup::fetch_live(sessions, need_docs, need_notebooks).await;
         Ok(self
             .search
-            .matched(move || index.search(&query, limit))
+            .matched(move || index.search_scoped(&query, limit, &scope, &lookup))
             .await
             .unwrap_or_else(::search::SearchPage::error))
     }

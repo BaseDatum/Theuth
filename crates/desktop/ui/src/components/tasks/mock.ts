@@ -92,7 +92,7 @@ export const MESH: MeshStatus = {
   ],
   lease: { holder: 'b1ea5e0000000000000000000000000000000000000000000000000000buildA', since_ms: now - 30 * H, reason: 'prefer' },
   traffic: [{ alpn: 'theuth/records/1', frames_in: 412, frames_out: 398, bytes_in: 91_204, bytes_out: 88_710 }],
-  replica: { captured: 120, applied: 233, relayed: 0, echo: 0, outbox_rows: 41 },
+  replica: { captured: 120, applied: 233, relayed: 0, echo: 0, outbox_rows: 41, reconciled_received: 0, reconciled_sent: 0, skewed: 0 },
   stats: [],
   // 183 P2: UI — the per-machine messaging switch and the Nearby switch.
   messaging_off: [],

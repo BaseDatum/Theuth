@@ -226,7 +226,11 @@ const AGENT_SNAPSHOT_MIN_REMOVED: usize = 20;
 
 /// Count `(total_body_blocks, removed_body_blocks)` in `doc`'s XML fragment for `edits`.
 /// Frontmatter blocks are excluded; deleting or replacing a block also removes its nested children.
-fn agent_edit_removal_counts(doc: &yrs::Doc, fragment: &str, edits: &[BlockEdit]) -> (usize, usize) {
+fn agent_edit_removal_counts(
+    doc: &yrs::Doc,
+    fragment: &str,
+    edits: &[BlockEdit],
+) -> (usize, usize) {
     let mut targets: HashSet<&str> = HashSet::new();
     for e in edits {
         match e {
@@ -383,6 +387,8 @@ pub struct DocumentActor {
     me: Option<WeakActorRef<Self>>,
     /// 218 §3.3: whiteboard turns, current whiteboards per session (in memory).
     pub(crate) wb: crate::wb::engine::WbState,
+    /// `theuth/docsync/1` live broadcast handle, attached once docsync starts.
+    pub(crate) docsync: Option<crate::docsync::DocSyncHandle>,
 }
 
 impl kameo::Actor for DocumentActor {
@@ -421,6 +427,14 @@ impl DocumentActor {
             rehomed_for: Vec::new(),
             me: None,
             wb: Default::default(),
+            docsync: None,
+        }
+    }
+
+    /// Notify connected `theuth/docsync/1` peers that `doc` has new persisted state.
+    pub(crate) fn notify_docsync(&self, doc: &DocId) {
+        if let Some(ds) = &self.docsync {
+            ds.notify_updated(doc.clone());
         }
     }
 
@@ -512,6 +526,9 @@ impl DocumentActor {
         from_helper: bool,
         touched: Vec<String>,
     ) -> Result<(), String> {
+        if !matches!(by, Principal::File) {
+            self.check_doc_project_active(doc).await?;
+        }
         let max = self.cfg.max_doc_bytes;
         let store = self.store.clone();
         let mut force_snapshot_after = false;
@@ -670,9 +687,7 @@ impl DocumentActor {
         if whiteboard && by != Principal::Helper {
             self.wb_bake_if_due(doc);
         }
-        if force_snapshot_after
-            && let Err(e) = self.snapshot(doc, None)
-        {
+        if force_snapshot_after && let Err(e) = self.snapshot(doc, None) {
             tracing::warn!(doc = %doc, error = %e, "post-compaction snapshot failed");
         }
         Ok(())
@@ -826,13 +841,7 @@ impl DocumentActor {
 
     /// Start a §5.2 edit through the helper. The transaction returns as a
     /// [`HelperEvent::Update`] stamped `by`; the reply as [`EditDone`].
-    fn start_edit(
-        &mut self,
-        doc: &DocId,
-        edits: Vec<BlockEdit>,
-        by: Principal,
-        reply: EditReply,
-    ) {
+    fn start_edit(&mut self, doc: &DocId, edits: Vec<BlockEdit>, by: Principal, reply: EditReply) {
         if let Err(e) = self.load(doc) {
             reply.send(Err(EditError::Other(e)));
             return;
@@ -1029,6 +1038,8 @@ impl DocumentActor {
                 None,
             );
         }
+        // Live docsync: broadcast incremental update to every connected peer (empty diffs skipped).
+        self.notify_docsync(doc);
         Ok(())
     }
 
@@ -1106,30 +1117,29 @@ impl DocumentActor {
     pub(crate) async fn delete_doc(&mut self, doc: &DocId) -> Result<(), String> {
         self.drop_claim(doc);
         self.homes.remove(doc);
-        let changed = match self.open.remove(doc) {
-            Some(o) => {
-                if !o.meta.kind.is_pure_yjs() {
-                    self.helper.close(doc).log("close");
+        let changed =
+            match self.open.remove(doc) {
+                Some(o) => {
+                    if !o.meta.kind.is_pure_yjs() {
+                        self.helper.close(doc).log("close");
+                    }
+                    Some(DocumentChanged::of(&o.meta, true))
                 }
-                Some(DocumentChanged::of(&o.meta, true))
-            }
-            None => match self.store.read_meta(doc) {
-                Ok(meta) => Some(DocumentChanged::of(&meta, true)),
-                Err(_) => self
-                    .store
-                    .summary(doc)
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|row| DocumentChanged {
-                        doc: row.id,
-                        kind: row.kind,
-                        title: row.title,
-                        updated_ms: row.updated_ms,
-                        deleted: true,
-                    }),
-            },
-        };
+                None => {
+                    match self.store.read_meta(doc) {
+                        Ok(meta) => Some(DocumentChanged::of(&meta, true)),
+                        Err(_) => self.store.summary(doc).await.ok().flatten().map(|row| {
+                            DocumentChanged {
+                                doc: row.id,
+                                kind: row.kind,
+                                title: row.title,
+                                updated_ms: row.updated_ms,
+                                deleted: true,
+                            }
+                        }),
+                    }
+                }
+            };
         if let Some(subs) = self.subs.remove(doc) {
             for s in subs {
                 let _ = s.tx.try_send(DocEvent::Closed {
@@ -1583,6 +1593,7 @@ impl Message<Ensure> for DocumentActor {
             tx.send(Err(format!("{e:#}")));
             return reply;
         }
+        self.notify_docsync(&id);
         self.start_import(
             &id,
             m.markdown,
@@ -1749,7 +1760,13 @@ impl Message<Edit> for DocumentActor {
         // server that cannot be reached answers `NotHub:<id>` — an error the caller sees and may
         // retry, never a drop.
         match self.route_doc(&m.doc, false) {
-            Ok(Route::Serve) => self.start_edit(&m.doc, m.edits, m.by, EditReply::Typed(tx)),
+            Ok(Route::Serve) => {
+                if let Err(e) = self.check_doc_project_active(&m.doc).await {
+                    tx.send(Err(EditError::Other(e)));
+                    return reply;
+                }
+                self.start_edit(&m.doc, m.edits, m.by, EditReply::Typed(tx));
+            }
             Ok(Route::Park) => {
                 let doc = m.doc.clone();
                 self.park(&doc, m, tx, None);
@@ -1942,7 +1959,7 @@ impl DocumentActor {
                 pending.waiting_undos.push((m, tx));
             } else {
                 tx.send(Err(
-                    "cannot undo: your last edit is still applying, retry".into(),
+                    "cannot undo: your last edit is still applying, retry".into()
                 ));
             }
             return;
@@ -2036,6 +2053,10 @@ impl Message<UndoSessionEdit> for DocumentActor {
         let Some((m, tx)) = self.gate_here(&doc, m, tx) else {
             return reply;
         };
+        if let Err(e) = self.check_doc_project_active(&m.doc).await {
+            tx.send(Err(e));
+            return reply;
+        }
         self.run_undo_session_edit(m, tx);
         reply
     }
@@ -2511,6 +2532,7 @@ impl DocumentActor {
             finish_reply(reply, Err(format!("{e:#}")));
             return id;
         }
+        self.notify_docsync(&id);
         if homed {
             self.claims
                 .insert(id.clone(), crate::hub::Claim::Held { epoch: 1 });
@@ -2547,6 +2569,10 @@ impl Message<Rename> for DocumentActor {
         let Some((m, tx)) = self.gate_here(&doc, m, tx) else {
             return reply;
         };
+        if let Err(e) = self.check_doc_project_active(&m.doc).await {
+            tx.send(Err(e));
+            return reply;
+        }
         let title = m.title.trim().to_owned();
         if title.is_empty() {
             tx.send(Err("title must not be empty".into()));
@@ -2641,6 +2667,48 @@ pub struct SetProject {
     pub project: Option<String>,
 }
 
+impl DocumentActor {
+    /// 233 §6.2: resolve `doc`'s project label (`notebooks.project` for notebooks,
+    /// owning meeting's project via [`tools::project_gate::meeting_project`] for meeting notes,
+    /// `docs.project` for free-standing docs).
+    pub(crate) async fn doc_project(&self, doc: &DocId) -> Result<Option<String>, String> {
+        let err = |e: anyhow::Error| format!("{e:#}");
+        let Some(row) = self.store.summary(doc).await.map_err(err)? else {
+            return Ok(None);
+        };
+        if row.kind == DocKind::Notebook {
+            let nb = self.store.notebook_row(doc).await.map_err(err)?;
+            return Ok(nb.and_then(|r| r.project));
+        }
+        if let Binding::MeetingNote(ref meeting_id) = row.binding {
+            return Ok(tools::project_gate::meeting_project(meeting_id).await);
+        }
+        Ok(row.project)
+    }
+
+    /// 233 §6.2: refuse writes to any document whose project is archived.
+    pub(crate) async fn check_doc_project_active(&self, doc: &DocId) -> Result<(), String> {
+        let project = self.doc_project(doc).await?;
+        tools::project_gate::check_not_archived(project.as_deref())
+    }
+}
+
+/// `ask` → `Result<Option<String>, String>`: resolve a document's project label (`docs.project`
+/// or `notebooks.project`), for cross-crate archive checks (`cells`, `decks`).
+#[derive(Clone, Debug)]
+pub struct ProjectOf {
+    /// Document id.
+    pub doc: DocId,
+}
+
+impl Message<ProjectOf> for DocumentActor {
+    type Reply = Result<Option<String>, String>;
+
+    async fn handle(&mut self, m: ProjectOf, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.doc_project(&m.doc).await
+    }
+}
+
 impl Message<SetProject> for DocumentActor {
     type Reply = Result<DocSummary, String>;
 
@@ -2652,11 +2720,15 @@ impl Message<SetProject> for DocumentActor {
         if !row.kind.free_standing() {
             return Err("project_owned_by_binding".into());
         }
-        if row.project == m.project {
+        let project = tools::project_gate::normalize_project(m.project.as_deref())?;
+        // 233 §6.2: moving out (to None or an active project) is always allowed;
+        // filing into an archived project is refused.
+        tools::project_gate::check_not_archived(project.as_deref())?;
+        if row.project == project {
             return Ok(row);
         }
         self.store
-            .set_project(&m.doc, m.project.as_deref())
+            .set_project(&m.doc, project.as_deref())
             .await
             .map_err(err)?;
         // The notes list refreshes on `DocumentChanged`; nothing in the document itself changed.
@@ -2668,10 +2740,7 @@ impl Message<SetProject> for DocumentActor {
             deleted: false,
         };
         self.rt.publish(changed).await;
-        Ok(DocSummary {
-            project: m.project,
-            ..row
-        })
+        Ok(DocSummary { project, ..row })
     }
 }
 
@@ -2706,6 +2775,7 @@ impl Message<DeleteNote> for DocumentActor {
             if !kind.free_standing() {
                 return Err("delete_via_owner".into());
             }
+            self.check_doc_project_active(&m.doc).await?;
             self.delete_doc(&m.doc).await
         }
         .await;
@@ -2960,6 +3030,10 @@ impl Message<Restore> for DocumentActor {
         let Some((m, tx)) = self.gate_here(&doc, m, tx) else {
             return reply;
         };
+        if let Err(e) = self.check_doc_project_active(&m.doc).await {
+            tx.send(Err(e));
+            return reply;
+        }
         let kind = match self.open.get(&m.doc) {
             Some(o) => o.meta.kind,
             None => match self.store.read_meta(&m.doc) {
@@ -3115,6 +3189,114 @@ pub struct MirrorChanged {
     pub path: PathBuf,
 }
 
+impl DocumentActor {
+    /// Merge a foreign Yjs state or incremental diff into `id` — the single merge path called by
+    /// both [`MirrorChanged`] (foreign `snapshot.yjs` from older peers) and `theuth/docsync/1`.
+    ///
+    /// - When `id` is open and served here: merges into the live `yrs::Doc` via [`Self::apply`]
+    ///   (append to log, fan out to subscribers, schedule derived export).
+    /// - When `id` is closed (or an unserved read cache, unloaded first): loads → applies →
+    ///   persists on disk via [`store::Store::merge_foreign_yjs_closed`] and publishes
+    ///   [`DocumentChanged`].
+    pub(crate) async fn merge_foreign_yjs(
+        &mut self,
+        id: &DocId,
+        bytes: &[u8],
+        meta: Option<&[u8]>,
+        is_mirror_snapshot: bool,
+    ) -> Result<(store::Applied, Option<(StateVector, u64)>), String> {
+        if !self.serves(id) && self.open.contains_key(id) {
+            self.unload(id, "unloaded");
+        }
+        if !self.open.contains_key(id) {
+            let before = self.home_peek(id);
+            let (applied, state) = self
+                .store
+                .merge_foreign_yjs_closed(id, bytes, meta, is_mirror_snapshot)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            if matches!(
+                applied,
+                store::Applied::Created(_) | store::Applied::Merged(_)
+            ) {
+                self.pending_homes.remove(id);
+                self.homes.remove(id);
+                if let Ok(m) = self.store.read_meta(id) {
+                    self.rt.publish(DocumentChanged::of(&m, false)).await;
+                }
+                if self.home_peek(id) != before {
+                    self.reroute();
+                }
+                if is_mirror_snapshot {
+                    self.notify_docsync(id);
+                }
+            }
+            return Ok((applied, state));
+        }
+        // Open and served here: merge into the live `Doc`.
+        if !is_mirror_snapshot
+            && let Some(meta_bytes) = meta
+            && let Ok((incoming, _)) = self.store.parse_meta(meta_bytes)
+            && let Some(o) = self.open.get_mut(id)
+        {
+            let vault = self.store.vault();
+            let opens = |l: &crate::meta::ShareLink| crate::share::seal_opens(vault.as_deref(), l);
+            if crate::mirror::merge_meta(&mut o.meta, &incoming, &opens) {
+                let m = o.meta.clone();
+                if let Err(e) = self.store.write_meta(&m).await {
+                    tracing::warn!(doc = %id, error = %e, "meta.json: docsync merge not saved");
+                }
+            }
+        }
+        let (diff, seq_before) = {
+            let Some(o) = self.open.get(id) else {
+                return Ok((store::Applied::Ignored, None));
+            };
+            if is_mirror_snapshot {
+                let theirs = store::decode_state(bytes).map_err(|e| format!("{e:#}"))?;
+                // Only news goes through `apply` (log, fan-out, export, then a re-snapshot that ships):
+                // the diff below is never empty once the document holds a deletion, so its length says
+                // nothing (69 E2).
+                if !store::exceeds(&theirs, &o.doc) {
+                    store::Counters::bump(&self.store.counters.unchanged);
+                    store::Counters::bump(&self.store.counters.noop_applies_avoided);
+                    return Ok((
+                        store::Applied::Unchanged,
+                        Some(store::doc_state_summary(&o.doc)),
+                    ));
+                }
+                let diff = theirs
+                    .transact()
+                    .encode_state_as_update_v1(&o.doc.transact().state_vector());
+                (diff, o.edit_seq)
+            } else {
+                (bytes.to_vec(), o.edit_seq)
+            }
+        };
+        // Into the live document like any update (log, fan-out, helper mirror); the derived
+        // file follows, which `Principal::File` alone would not schedule.
+        self.apply(id, diff, Principal::File, false, Vec::new())
+            .await?;
+        let Some(o) = self.open.get(id) else {
+            return Ok((store::Applied::Ignored, None));
+        };
+        let state = store::doc_state_summary(&o.doc);
+        if o.edit_seq == seq_before {
+            store::Counters::bump(&self.store.counters.unchanged);
+            store::Counters::bump(&self.store.counters.noop_applies_avoided);
+            return Ok((store::Applied::Unchanged, Some(state)));
+        }
+        store::Counters::bump(&self.store.counters.merged);
+        self.schedule_export(id);
+        tracing::info!(
+            doc = %id,
+            via = if is_mirror_snapshot { "mirror" } else { "docsync" },
+            "document update merged from the mesh (open)"
+        );
+        Ok((store::Applied::Merged(id.clone()), Some(state)))
+    }
+}
+
 impl Message<MirrorChanged> for DocumentActor {
     type Reply = ();
 
@@ -3132,16 +3314,45 @@ impl Message<MirrorChanged> for DocumentActor {
         if !self.serves(&id) && self.open.contains_key(&id) {
             self.unload(&id, "unloaded");
         }
+        if kind == crate::mirror::MirrorFile::Snapshot {
+            let Ok(Some(bytes)) = store::read_opt(&m.path) else {
+                if self.open.contains_key(&id) {
+                    // W-s: a served document whose files a peer's delete removed is deleted here
+                    // too, not re-snapshotted back into the mesh.
+                    let gone: Option<i64> = sqlx::query_scalar(
+                        "SELECT 1 FROM docs WHERE id = ? AND deleted_ms IS NOT NULL",
+                    )
+                    .bind(id.as_str())
+                    .fetch_optional(self.store.pool())
+                    .await
+                    .unwrap_or(None);
+                    if gone.is_some() {
+                        tracing::info!(doc = %id, "documents: deleted elsewhere while served here; deleting");
+                        if let Err(e) = self.delete_doc(&id).await {
+                            tracing::warn!(doc = %id, error = %e, "documents: delete after a peer's delete failed");
+                        }
+                    }
+                } else {
+                    let _ = self.store.mirror_apply(&m.path).await;
+                }
+                return;
+            };
+            if self
+                .store
+                .is_own_projection(&crate::mirror::file_name(&id, kind), &bytes)
+            {
+                return;
+            }
+            if let Err(e) = self.merge_foreign_yjs(&id, &bytes, None, true).await {
+                tracing::warn!(doc = %id, error = %e, "documents: foreign snapshot not merged");
+            }
+            return;
+        }
         if !self.open.contains_key(&id) {
             let before = self.home_peek(&id);
             // 213 §4: a mirrored `meta.json` that changes the members or links is a sharing change.
             let sharing = |m: &DocMeta| (m.members.clone(), m.links.clone());
-            let shared_before = match kind {
-                crate::mirror::MirrorFile::Meta => {
-                    self.store.read_meta(&id).ok().map(|m| sharing(&m))
-                }
-                crate::mirror::MirrorFile::Snapshot => None,
-            };
+            let shared_before = self.store.read_meta(&id).ok().map(|m| sharing(&m));
             match self.store.mirror_apply(&m.path).await {
                 Ok(store::Applied::Created(_)) | Ok(store::Applied::Merged(_)) => {
                     self.pending_homes.remove(&id);
@@ -3195,39 +3406,7 @@ impl Message<MirrorChanged> for DocumentActor {
             return;
         }
         match kind {
-            crate::mirror::MirrorFile::Snapshot => {
-                let Some(o) = self.open.get(&id) else { return };
-                let theirs = match store::decode_state(&bytes) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        tracing::warn!(doc = %id, error = %e, "documents: foreign snapshot undecodable");
-                        return;
-                    }
-                };
-                // Only news goes through `apply` (log, fan-out, export, then a re-snapshot that ships):
-                // the diff below is never empty once the document holds a deletion, so its length says
-                // nothing (69 E2).
-                if !store::exceeds(&theirs, &o.doc) {
-                    store::Counters::bump(&self.store.counters.unchanged);
-                    store::Counters::bump(&self.store.counters.noop_applies_avoided);
-                    return;
-                }
-                let diff = theirs
-                    .transact()
-                    .encode_state_as_update_v1(&o.doc.transact().state_vector());
-                // Into the live document like any update (log, fan-out, helper mirror); the derived
-                // file follows, which `Principal::File` alone would not schedule.
-                if let Err(e) = self
-                    .apply(&id, diff, Principal::File, false, Vec::new())
-                    .await
-                {
-                    tracing::warn!(doc = %id, error = %e, "documents: foreign snapshot not merged");
-                    return;
-                }
-                store::Counters::bump(&self.store.counters.merged);
-                self.schedule_export(&id);
-                tracing::info!(doc = %id, "document snapshot merged from the mesh (open)");
-            }
+            crate::mirror::MirrorFile::Snapshot => unreachable!(),
             crate::mirror::MirrorFile::Meta => {
                 let incoming: DocMeta = match self.store.parse_meta(&bytes) {
                     Ok((m, _)) => m,
@@ -3313,7 +3492,7 @@ impl Message<HelperEvent> for DocumentActor {
                     }
                     for (_, tx) in e.waiting_undos.drain(..) {
                         tx.send(Err(
-                            "cannot undo: edit did not finish applying, retry".into(),
+                            "cannot undo: edit did not finish applying, retry".into()
                         ));
                     }
                 }
@@ -3591,8 +3770,9 @@ impl Message<Flush> for DocumentActor {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use kameo::actor::Spawn as _;
 
     #[test]
     fn title_of_reads_the_header_or_the_first_line() {
@@ -3652,5 +3832,334 @@ mod tests {
                 (3, String::new())
             ]
         );
+    }
+
+    /// Guard for tests mutating the process-wide `tools::project_gate` state.
+    pub(crate) static ARCHIVE_TEST_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+    #[tokio::test]
+    async fn archived_project_refuses_writes_and_allows_reads_and_move_out() {
+        let _g = ARCHIVE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let store = crate::store::Store::open(dir.path()).await.unwrap();
+        let note_id = DocId::new();
+        let other_id = DocId::new();
+        let nb_id = DocId::new();
+        let meeting_note_id = DocId::new();
+        let make_meta = |id: &DocId, kind: DocKind, binding: Binding, title: &str| DocMeta {
+            id: id.clone(),
+            kind,
+            title: title.into(),
+            derived: binding.derived(id),
+            binding,
+            fragment: "blocks".into(),
+            members: vec![crate::meta::Member {
+                pub_: "guest1".into(),
+                name: "Guest".into(),
+                color: String::new(),
+                role: crate::meta::Role::Editor,
+                added_ms: 1,
+                via: None,
+                last_seen_ms: 1,
+            }],
+            links: vec![],
+            agent: crate::meta::AgentStyle::default(),
+            last_export: None,
+            authors: Default::default(),
+            created_ms: 0,
+            updated_ms: 0,
+            home: None,
+            home_ms: 0,
+            serve_epoch: 0,
+            served_by: None,
+            revoked: Default::default(),
+        };
+        store
+            .create(&make_meta(&note_id, DocKind::Note, Binding::Note, "N1"))
+            .await
+            .unwrap();
+        store
+            .create(&make_meta(&other_id, DocKind::Note, Binding::Note, "N2"))
+            .await
+            .unwrap();
+        store
+            .create(&make_meta(
+                &nb_id,
+                DocKind::Notebook,
+                Binding::Notebook,
+                "NB1",
+            ))
+            .await
+            .unwrap();
+        store
+            .notebook_upsert(&crate::store::NotebookRow {
+                id: nb_id.clone(),
+                project: Some("Frozen".into()),
+                archived_ms: None,
+            })
+            .await
+            .unwrap();
+        store
+            .create(&make_meta(
+                &meeting_note_id,
+                DocKind::MeetingNote,
+                Binding::MeetingNote("m-arch-1".into()),
+                "Meeting Notes",
+            ))
+            .await
+            .unwrap();
+
+        let meeting_proj = Arc::new(std::sync::RwLock::new(Some("Frozen".to_owned())));
+        {
+            let meeting_proj = meeting_proj.clone();
+            tools::project_gate::register_meeting_project_resolver(Arc::new(move |id| {
+                let p = if id == "m-arch-1" {
+                    meeting_proj.read().unwrap().clone()
+                } else {
+                    None
+                };
+                Box::pin(async move { p })
+            }));
+        }
+
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let helper = crate::helper::Helper::new(tx, rt.shutdown.clone());
+        let actor = DocumentActor::spawn(DocumentActor::new(
+            store,
+            helper,
+            crate::DocumentsConfig::default(),
+            rt,
+        ));
+
+        // File note under "Frozen" while active, trimming whitespace.
+        let s = actor
+            .ask(SetProject {
+                doc: note_id.clone(),
+                project: Some("  Frozen  ".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(s.project.as_deref(), Some("Frozen"));
+        assert_eq!(
+            actor.ask(ProjectOf { doc: note_id.clone() }).await.unwrap(),
+            Some("Frozen".into())
+        );
+
+        // Now archive "Frozen".
+        tools::project_gate::set_archived_projects(["Frozen".to_owned()]);
+
+        // Reads still work (owner & guest).
+        let guest = Principal::Member {
+            pub_: "guest1".into(),
+            device: None,
+        };
+        assert!(
+            actor
+                .ask(MetaOf {
+                    doc: note_id.clone(),
+                    by: guest.clone(),
+                })
+                .await
+                .is_ok()
+        );
+
+        // Content edit refused.
+        let edit_err = actor
+            .ask(Edit {
+                doc: note_id.clone(),
+                edits: vec![],
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            edit_err.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{edit_err}"
+        );
+
+        // Share guest editor Yjs update refused (read-only).
+        let upd_err = actor
+            .ask(ApplyUpdate {
+                doc: note_id.clone(),
+                update: base64::engine::general_purpose::STANDARD.encode([0u8, 0u8]),
+                by: guest,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            upd_err.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{upd_err}"
+        );
+
+        // Rename & DeleteNote refused.
+        let ren_err = actor
+            .ask(Rename {
+                doc: note_id.clone(),
+                title: "New".into(),
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            ren_err.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{ren_err}"
+        );
+        let del_err = actor
+            .ask(DeleteNote {
+                doc: note_id.clone(),
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            del_err.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{del_err}"
+        );
+
+        // Filing another doc INTO archived project refused.
+        let file_err = actor
+            .ask(SetProject {
+                doc: other_id.clone(),
+                project: Some("Frozen".into()),
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            file_err.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{file_err}"
+        );
+
+        // Notebook item add and title-only update refused while archived.
+        let nb_add_err = actor
+            .ask(crate::notebook::NotebookItemAdd {
+                notebook: nb_id.clone(),
+                kind: crate::notebook::ItemKind::Note,
+                item: other_id.to_string(),
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            nb_add_err.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{nb_add_err}"
+        );
+        let nb_upd_err = actor
+            .ask(crate::notebook::NotebookUpdate {
+                id: nb_id.clone(),
+                title: Some("Renamed".into()),
+                project: None,
+                archived: None,
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            nb_upd_err.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{nb_upd_err}"
+        );
+
+        // Moving OUT of an archived project is ALWAYS allowed (to active project or None).
+        let moved = actor
+            .ask(SetProject {
+                doc: note_id.clone(),
+                project: Some("Active".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(moved.project.as_deref(), Some("Active"));
+        assert!(
+            actor
+                .ask(Rename {
+                    doc: note_id.clone(),
+                    title: "Now Editable".into(),
+                })
+                .await
+                .is_ok()
+        );
+        // Move notebook out to Unfiled (Some(None)) is also allowed.
+        assert!(
+            actor
+                .ask(crate::notebook::NotebookUpdate {
+                    id: nb_id.clone(),
+                    title: None,
+                    project: Some(None),
+                    archived: None,
+                    by: Principal::Owner { device: None },
+                })
+                .await
+                .is_ok()
+        );
+        assert_eq!(actor.ask(ProjectOf { doc: nb_id }).await.unwrap(), None);
+
+        // 233 B3: Meeting note resolves its owning meeting's project via the registered
+        // resolver; edits/renames are refused while the meeting's project is archived,
+        // and succeed once the meeting moves out to an active project (or Unfiled).
+        assert_eq!(
+            actor
+                .ask(ProjectOf {
+                    doc: meeting_note_id.clone(),
+                })
+                .await
+                .unwrap(),
+            Some("Frozen".into())
+        );
+        let mtg_edit_err = actor
+            .ask(Edit {
+                doc: meeting_note_id.clone(),
+                edits: vec![],
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            mtg_edit_err.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{mtg_edit_err}"
+        );
+        let mtg_upd_err = actor
+            .ask(ApplyUpdate {
+                doc: meeting_note_id.clone(),
+                update: base64::engine::general_purpose::STANDARD.encode([0u8, 0u8]),
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            mtg_upd_err.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{mtg_upd_err}"
+        );
+        // Move meeting out of archived project -> meeting note becomes editable again.
+        *meeting_proj.write().unwrap() = Some("Active".into());
+        assert_eq!(
+            actor
+                .ask(ProjectOf {
+                    doc: meeting_note_id.clone(),
+                })
+                .await
+                .unwrap(),
+            Some("Active".into())
+        );
+        assert!(
+            actor
+                .ask(ApplyUpdate {
+                    doc: meeting_note_id,
+                    update: base64::engine::general_purpose::STANDARD.encode([0u8, 0u8]),
+                    by: Principal::Owner { device: None },
+                })
+                .await
+                .is_ok()
+        );
+
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
     }
 }

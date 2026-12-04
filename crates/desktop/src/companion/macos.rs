@@ -30,6 +30,10 @@ static ALIVE: AtomicBool = AtomicBool::new(false);
 
 /// In `setup`, on the main thread: take stock, launch if needed, keep watching.
 pub fn init(app: &AppHandle) -> anyhow::Result<()> {
+    if disabled() {
+        tracing::info!("companion: THEUTH_NO_COMPANION set; not launching or watching");
+        return Ok(());
+    }
     let running = !running().is_empty();
     set_alive(app, running);
     if running {
@@ -61,6 +65,9 @@ pub fn alive() -> bool {
 /// (163 D1), or `RunEvent::Exit` for an exit that bypassed it. Safe off the main thread: `NSRunningApplication`
 /// is documented thread-safe (objc2 does not mark it main-thread-only), and both calls only send an event.
 pub fn terminate() {
+    if disabled() {
+        return;
+    }
     let apps = running();
     if apps.is_empty() {
         return;
@@ -81,6 +88,12 @@ pub fn terminate() {
         tracing::warn!("companion: did not quit in {QUIT_GRACE:?}; forceTerminate");
         app.forceTerminate();
     }
+}
+
+/// `THEUTH_NO_COMPANION=1`: a side-by-side dev app must neither launch nor quit the production
+/// companion (it finds it by bundle id, so quitting the dev app would quit the user's companion).
+fn disabled() -> bool {
+    std::env::var_os("THEUTH_NO_COMPANION").is_some_and(|v| !v.is_empty() && v != "0")
 }
 
 fn running() -> Vec<objc2::rc::Retained<NSRunningApplication>> {

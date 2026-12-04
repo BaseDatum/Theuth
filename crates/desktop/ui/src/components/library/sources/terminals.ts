@@ -37,6 +37,7 @@ export const terminalsSource: LibrarySource = {
   icon: Terminal,
   tint: 'bg-[var(--project-slate)]/16 text-[var(--project-slate)]',
   aliases: ['terminals', 'term'],
+  global: true,
   subTypes: [
     { value: 'live', label: 'Live' },
     { value: 'node', label: 'Node' },

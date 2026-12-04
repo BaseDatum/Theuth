@@ -1325,6 +1325,7 @@ pub(crate) mod testing {
             mesh_id: None,
             stream_of: None,
             stream_fork_seq: None,
+            environments: Vec::new(),
         }
     }
 

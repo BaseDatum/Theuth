@@ -42,6 +42,8 @@ pub mod rpc_documents;
 pub mod rpc_engine;
 /// Session-owner forwarding and its immutable startup hooks.
 pub mod rpc_forward;
+/// 232: runtime hooks bridging `agent`/`schedule` to `environments`.
+pub mod env_hooks;
 /// 208: Attention graph RPC server and client methods.
 pub mod rpc_graph;
 /// Hub RPC methods and typed clients.
@@ -97,6 +99,8 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
         rpc_suffixes::rpc_module(server.clone()),
         rpc_whiteboards::rpc_module(server.clone()),
         projects::rpc_module(server.clone()),
+        workspaces::rpc_module(server.clone()),
+        workspace_focus::rpc_module(server.clone()),
         rpc_graph::rpc_module(server.clone()),
         rpc_turns::rpc_module(server),
     ])
@@ -172,6 +176,8 @@ pub mod tokens;
 pub mod user;
 pub mod vision;
 pub mod whiteboards;
+pub mod workspace_focus;
+pub mod workspaces;
 
 /// Tests that start the process-global `tools` registry actor hold this for
 /// their whole run: two test runtimes registering the same name race, and
@@ -273,11 +279,12 @@ pub use dreaming_ledger::{
     LedgerStop, LedgerToolError, LedgerUserMessage,
 };
 pub use endless::{
-    AgentTail, Backfill, Backlog, DescribeImages, Endless, EndlessConfig, EndlessProgress,
-    EndlessStats, GuardTrips, MemoryDefaultConfig, MemoryDefaults, MemoryMode, Profile,
-    SessionMemory, SetMode, Stalled, TailMode, TailOverride, UnitFilter, ViewLine,
+    AgentTail, Backfill, Backlog, DESK_LOG_LONG_TAIL, DescribeImages, Endless, EndlessConfig,
+    EndlessProgress, EndlessStats, GuardTrips, MemoryDefaultConfig, MemoryDefaults, MemoryMode,
+    Profile, SessionMemory, SetMode, Stalled, TailMode, TailOverride, UnitFilter, ViewLine,
     resolved_compactor_model,
 };
+pub use loop_::SUBAGENT_COMPACT_AT;
 pub use graph::{
     AgentGraph, AgentGraphChanged, GRAPH_ACTOR, Graph, GraphCursor, GraphEdge, GraphNode,
     GraphNodeKind, GraphOlder, GraphOutcome, GraphPulse, GraphPulseKind, GraphWait,
@@ -1302,6 +1309,11 @@ pub struct ListSessions;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DurableStore;
 
+/// `ask` → the [`store::Store`] that owns `session` (the private tree's in-memory store
+/// for a private session, else the durable store).
+#[derive(Clone, Copy, Debug)]
+pub struct StoreFor(pub SessionId);
+
 /// `ask` → whether a live actor was stopped. Stop the session's actor
 /// without touching its rows (68 §4.2 release / §4.3 demote): the
 /// transcript stays readable; the next input respawns an actor, whose
@@ -1309,6 +1321,15 @@ pub struct DurableStore;
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct UnloadSession {
     /// The session.
+    pub session: SessionId,
+}
+
+/// 232 §5: tear down env-bound runtime resources for `session` when an
+/// environment is turned off (kill env-bound PTYs/background jobs, close
+/// per-env MCP instances, and stop any live ACP child so it respawns clean).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct TeardownEnvSession {
+    /// The session whose env-bound runtime resources should be torn down.
     pub session: SessionId,
 }
 
@@ -3586,6 +3607,10 @@ pub enum SessionKind {
     /// desk's identity, shares the desk's log/ledger/knowledge, and keeps its
     /// own conversation.
     Stream,
+    /// A hidden system/headless session (e.g., brokered plugin calls; 233 §7.2).
+    /// Hidden from workspace lenses, session sidebars, search, and implicit
+    /// project labels; resolves environments by project only.
+    System,
 }
 
 impl SessionKind {
@@ -3831,6 +3856,9 @@ pub struct SessionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub stream_fork_seq: Option<i64>,
+    /// 232 §13.6: active environment names on this session (empty when bare).
+    #[serde(default)]
+    pub environments: Vec<String>,
 }
 
 fn one() -> u32 {
@@ -5273,6 +5301,13 @@ pub struct SubagentsConfig {
     pub max_runtime_secs: u64,
     /// How long `send_message{await_reply}` waits.
     pub reply_timeout_secs: u64,
+    /// Auto-compaction threshold for native subagents as a fraction of the
+    /// model's context window (`0` disables it); unset defaults to `0.5` (50%).
+    pub compact_at: Option<f32>,
+    /// Compaction style for native subagents (`summary` | `cut` | `snap`);
+    /// unset defaults to `snap` when the subagent's model is vision-capable,
+    /// falling back to `agent.compact_style` (default `summary`) for text-only models.
+    pub compact_style: Option<CompactStyle>,
 }
 
 impl Default for SubagentsConfig {
@@ -5285,6 +5320,8 @@ impl Default for SubagentsConfig {
             max_concurrent_external: 32,
             max_runtime_secs: 600,
             reply_timeout_secs: 120,
+            compact_at: None,
+            compact_style: None,
         }
     }
 }
@@ -5304,6 +5341,8 @@ pub async fn declare_wire(rt: &runtime::Runtime) -> anyhow::Result<()> {
     rt.register_wire_event::<rpc_suffixes::SuffixesChanged>()
         .await?;
     rt.register_wire_event::<projects::ProjectsChanged>()
+        .await?;
+    rt.register_wire_event::<workspaces::WorkspacesChanged>()
         .await?;
     Ok(())
 }
@@ -5330,6 +5369,7 @@ impl runtime::Plugin for AgentPlugin {
         let agents = kameo::actor::ActorRef::<Agents>::lookup(AGENT_ACTOR)?
             .ok_or_else(|| anyhow::anyhow!("graph: no agents actor"))?;
         let store = agents.ask(DurableStore).await?;
+        projects::sync_archived(&store).await;
         graph::Graph::start(rt, store, agents).await?;
         Ok(())
     }

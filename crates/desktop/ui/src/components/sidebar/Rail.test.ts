@@ -274,14 +274,14 @@ test('workspaceTarget: the focused chat leaf, else the newest laid-out or stored
   expect(workspaceTarget({ ...base, sessions: [] })).toBeNull()
 })
 
-test('Active: a mouse click opens the workspace at its focused chat; hover still shows the popover with "Open workspace"', async () => {
+test('Active: a mouse click opens the workspace at its focused chat; hover still shows the popover with "Open space"', async () => {
   usePanes.setState({ leaves: ['t1', 'pin'], focused: 't1' })
   await mount()
   await click(icon('h:active'))
   expect(navigate).toHaveBeenCalledExactlyOnceWith({ to: '/c/$session', params: { session: 't1' } })
   expect(popover()).toBeNull()
   await key(icon('h:active'), 'ArrowRight')
-  const open = [...popover()!.querySelectorAll('button')].find((b) => b.textContent === 'Open workspace')!
+  const open = [...popover()!.querySelectorAll('button')].find((b) => b.textContent === 'Open space')!
   await click(open)
   expect(navigate).toHaveBeenCalledTimes(2)
   expect(popover()).toBeNull()

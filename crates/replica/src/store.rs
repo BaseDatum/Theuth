@@ -43,6 +43,11 @@ impl Store {
         platform::startup::migrate::run("replica", &sqlx::migrate!("./migrations"), &pool)
             .await
             .context("run migrations")?;
+        if let Err(e) =
+            platform::startup::ensure_incremental_auto_vacuum(&pool, path, "replica").await
+        {
+            tracing::warn!("replica: auto_vacuum migration failed: {e:#}; continuing");
+        }
         Ok(Self { pool })
     }
 
@@ -125,7 +130,9 @@ impl Store {
     }
 
     /// Load every persisted remote peer version vector and its last-seen timestamp.
-    pub async fn load_peer_vv(&self) -> anyhow::Result<HashMap<PeerId, (HashMap<PeerId, u64>, u64)>> {
+    pub async fn load_peer_vv(
+        &self,
+    ) -> anyhow::Result<HashMap<PeerId, (HashMap<PeerId, u64>, u64)>> {
         let rows: Vec<(String, String, i64, i64)> =
             sqlx::query_as("SELECT peer, origin, seq, last_seen_ms FROM peer_vv")
                 .fetch_all(&self.pool)
@@ -201,6 +208,47 @@ impl Store {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Load each remote peer's highest negotiated replication protocol version.
+    pub async fn load_peer_protos(&self) -> anyhow::Result<HashMap<PeerId, u8>> {
+        let rows: Vec<(String, i64)> = sqlx::query_as("SELECT peer, protocol FROM peer_proto")
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(peer, proto)| (PeerId(peer), proto.clamp(0, u8::MAX as i64) as u8))
+            .collect())
+    }
+
+    /// Persist `peer`'s highest negotiated replication protocol version.
+    pub async fn record_peer_proto(&self, peer: &PeerId, protocol: u8) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO peer_proto (peer, protocol) VALUES (?, ?)
+             ON CONFLICT (peer) DO UPDATE SET protocol = max(peer_proto.protocol, excluded.protocol)",
+        )
+        .bind(&peer.0)
+        .bind(i64::from(protocol))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Next synthetic sequence number for `'__repair__'` entries in `parked` and
+    /// `skewed`, seeded above any persisted row so restarts never collide on
+    /// `INSERT OR IGNORE`.
+    pub async fn next_repair_seq(&self) -> anyhow::Result<u64> {
+        let parked_max: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(seq), 0) FROM parked WHERE origin = '__repair__'",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        let skewed_max: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(seq), 0) FROM skewed WHERE origin = '__repair__'",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        Ok((parked_max.max(skewed_max).max(0) as u64) + 1)
     }
 
     /// Run periodic WAL checkpoint, incremental vacuum, and query planner optimization.
@@ -339,4 +387,256 @@ pub(crate) async fn unbury(
         .execute(&mut *conn)
         .await?;
     Ok(())
+}
+
+/// One parked future-skewed batch loaded from `skewed`.
+pub(crate) struct SkewedRow {
+    pub(crate) origin: String,
+    pub(crate) seq: i64,
+    pub(crate) batch: Vec<u8>,
+}
+
+/// Persist a future-skewed batch without recording it in `outbox`.
+/// Uses `INSERT OR IGNORE` so resends of an already-parked `(origin, seq)`
+/// keep the original `parked_at` timestamp for TTL expiry.
+pub(crate) async fn park_skewed(
+    conn: &mut SqliteConnection,
+    origin: &PeerId,
+    seq: u64,
+    max_wall_ms: u64,
+    batch_bytes: &[u8],
+    parked_at: u64,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO skewed (origin, seq, max_wall_ms, batch, parked_at) \
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&origin.0)
+    .bind(i64::try_from(seq)?)
+    .bind(i64::try_from(max_wall_ms)?)
+    .bind(batch_bytes)
+    .bind(i64::try_from(parked_at)?)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Expire skewed batches older than `ttl_ms` and keep at most `max_per_origin`
+/// per origin (oldest `seq` dropped first). Returns `(expired, over_cap)`.
+pub(crate) async fn bound_skewed(
+    conn: &mut SqliteConnection,
+    origin: &PeerId,
+    now_ms: u64,
+    ttl_ms: u64,
+    max_per_origin: i64,
+) -> anyhow::Result<(u64, u64)> {
+    let cutoff = i64::try_from(now_ms.saturating_sub(ttl_ms))?;
+    let expired = sqlx::query("DELETE FROM skewed WHERE parked_at < ?")
+        .bind(cutoff)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+    let over = sqlx::query(
+        "DELETE FROM skewed WHERE origin = ?1 AND seq IN \
+         (SELECT seq FROM skewed WHERE origin = ?1 ORDER BY seq DESC LIMIT -1 OFFSET ?2)",
+    )
+    .bind(&origin.0)
+    .bind(max_per_origin)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    Ok((expired, over))
+}
+
+/// Expire skewed batches older than `ttl_ms`.
+pub(crate) async fn expire_skewed(
+    pool: &SqlitePool,
+    now_ms: u64,
+    ttl_ms: u64,
+) -> anyhow::Result<u64> {
+    let cutoff = i64::try_from(now_ms.saturating_sub(ttl_ms))?;
+    Ok(sqlx::query("DELETE FROM skewed WHERE parked_at < ?")
+        .bind(cutoff)
+        .execute(pool)
+        .await?
+        .rows_affected())
+}
+
+/// Skewed batches whose `max_wall_ms` is now within `max_allowed_wall_ms`,
+/// ordered by `(origin, seq)` so earlier batches apply first.
+pub(crate) async fn ready_skewed(
+    pool: &SqlitePool,
+    max_allowed_wall_ms: u64,
+) -> anyhow::Result<Vec<SkewedRow>> {
+    let rows = sqlx::query(
+        "SELECT origin, seq, batch FROM skewed WHERE max_wall_ms <= ? ORDER BY origin, seq",
+    )
+    .bind(i64::try_from(max_allowed_wall_ms)?)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| SkewedRow {
+            origin: r.get(0),
+            seq: r.get(1),
+            batch: r.get(2),
+        })
+        .collect())
+}
+
+/// Delete one entry from `skewed`.
+pub(crate) async fn delete_skewed(
+    exec: impl SqliteExecutor<'_>,
+    origin: &str,
+    seq: i64,
+) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM skewed WHERE origin = ? AND seq = ?")
+        .bind(origin)
+        .bind(seq)
+        .execute(exec)
+        .await?;
+    Ok(())
+}
+
+/// Whether `skewed` holds any rows at all.
+pub(crate) async fn has_any_skewed(pool: &SqlitePool) -> anyhow::Result<bool> {
+    Ok(sqlx::query("SELECT 1 FROM skewed LIMIT 1")
+        .fetch_optional(pool)
+        .await?
+        .is_some())
+}
+
+/// One stashed unknown-column write loaded from `stash`.
+pub(crate) struct StashRow {
+    pub(crate) pk: String,
+    pub(crate) column_name: String,
+    pub(crate) hlc: String,
+    pub(crate) value: Option<Vec<u8>>,
+    pub(crate) stashed_at: i64,
+}
+
+/// Stash an unknown column write, keeping only the highest HLC per
+/// `(table_name, pk, column_name)`.
+pub(crate) async fn stash_put(
+    conn: &mut SqliteConnection,
+    table: &str,
+    pk: &str,
+    column: &str,
+    hlc: &Hlc,
+    value: Option<&[u8]>,
+    stashed_at: u64,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO stash (table_name, pk, column_name, hlc, value, stashed_at) \
+         VALUES (?, ?, ?, ?, ?, ?) \
+         ON CONFLICT (table_name, pk, column_name) DO UPDATE SET \
+             hlc        = excluded.hlc, \
+             value      = excluded.value, \
+             stashed_at = excluded.stashed_at \
+         WHERE excluded.hlc > stash.hlc",
+    )
+    .bind(table)
+    .bind(pk)
+    .bind(column)
+    .bind(hlc.to_text())
+    .bind(value)
+    .bind(i64::try_from(stashed_at)?)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Expire stashed entries older than `ttl_ms` and enforce the global `max_rows`
+/// cap (dropping oldest by `stashed_at ASC, hlc ASC`). Returns `(expired, over_cap)`.
+pub(crate) async fn bound_stash(
+    conn: &mut SqliteConnection,
+    now_ms: u64,
+    ttl_ms: u64,
+    max_rows: i64,
+) -> anyhow::Result<(u64, u64)> {
+    let cutoff = i64::try_from(now_ms.saturating_sub(ttl_ms))?;
+    let expired = sqlx::query("DELETE FROM stash WHERE stashed_at < ?")
+        .bind(cutoff)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM stash")
+        .fetch_one(&mut *conn)
+        .await?;
+    let over = if total > max_rows {
+        let excess = total - max_rows;
+        sqlx::query(
+            "DELETE FROM stash WHERE rowid IN \
+             (SELECT rowid FROM stash ORDER BY stashed_at ASC, hlc ASC LIMIT ?)",
+        )
+        .bind(excess)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected()
+    } else {
+        0
+    };
+    Ok((expired, over))
+}
+
+/// All stashed unknown-column entries for `table`.
+pub(crate) async fn stash_for_table(
+    pool: &SqlitePool,
+    table: &str,
+) -> anyhow::Result<Vec<StashRow>> {
+    let rows = sqlx::query(
+        "SELECT pk, column_name, hlc, value, stashed_at FROM stash \
+         WHERE table_name = ? ORDER BY pk, column_name",
+    )
+    .bind(table)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| StashRow {
+            pk: r.get(0),
+            column_name: r.get(1),
+            hlc: r.get(2),
+            value: r.get(3),
+            stashed_at: r.get(4),
+        })
+        .collect())
+}
+
+/// Delete one replayed or invalid entry from `stash`.
+pub(crate) async fn stash_delete(
+    conn: &mut SqliteConnection,
+    table: &str,
+    pk: &str,
+    column: &str,
+) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM stash WHERE table_name = ? AND pk = ? AND column_name = ?")
+        .bind(table)
+        .bind(pk)
+        .bind(column)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// Every `(table_name, pk, column_name, hlc)` row in `col_clock`, for
+/// `theuth/records/2` range-based set reconciliation.
+pub(crate) async fn all_col_clocks(
+    conn: &mut SqliteConnection,
+) -> anyhow::Result<Vec<(String, String, String, String)>> {
+    let rows = sqlx::query_as("SELECT table_name, pk, column_name, hlc FROM col_clock")
+        .fetch_all(&mut *conn)
+        .await?;
+    Ok(rows)
+}
+
+/// Every `(table_name, pk, hlc)` row in `tombstone`, for `theuth/records/2`
+/// range-based set reconciliation.
+pub(crate) async fn all_tombstones(
+    conn: &mut SqliteConnection,
+) -> anyhow::Result<Vec<(String, String, String)>> {
+    let rows = sqlx::query_as("SELECT table_name, pk, hlc FROM tombstone")
+        .fetch_all(&mut *conn)
+        .await?;
+    Ok(rows)
 }

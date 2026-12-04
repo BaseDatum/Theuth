@@ -264,6 +264,14 @@ pub enum ProviderError {
 
 impl From<reqwest::Error> for ProviderError {
     fn from(e: reqwest::Error) -> Self {
+        let mut source = std::error::Error::source(&e);
+        while let Some(s) = source {
+            let msg = s.to_string();
+            if msg.contains("denied by environment") {
+                return ProviderError::Http(msg);
+            }
+            source = s.source();
+        }
         if e.is_timeout() {
             ProviderError::Timeout
         } else {
@@ -279,6 +287,12 @@ impl From<reqwest::Error> for ProviderError {
 pub trait Provider: Send + Sync + 'static {
     /// Static facts: name, categories, feature kinds, render/billing flags.
     fn meta(&self) -> ProviderMeta;
+
+    /// API endpoint URLs this provider contacts (used by guarded sessions to deny
+    /// ungranted provider hosts before any DNS lookup or HTTP request).
+    fn api_urls(&self) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Own deadline for one `search`, when configured (external providers
     /// carry `timeout_ms`); `None` = the aggregator's `web.timeout_ms`.

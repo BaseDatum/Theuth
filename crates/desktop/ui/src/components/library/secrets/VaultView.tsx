@@ -1,16 +1,24 @@
 import { useQuery } from '@tanstack/react-query'
 import { open as pickFile } from '@tauri-apps/plugin-dialog'
+import { KeyRound, Layers } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
+import { VaultEnvironmentsView } from '@/components/environments/VaultEnvironmentsView'
+import { environmentsRequirements } from '@/components/environments/requirements'
 import { errorText } from '@/components/settings/shared'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { notify } from '@/lib/notify'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { isTauri } from '@/lib/tauri'
 import { useQuerySupport } from '@/rpc/capabilities'
+import { supports } from '@/rpc/discovery'
+import { useConnection } from '@/store/connection'
 import { AddConnectionModal, AddSecretModal } from './AddSecretModal'
 import { SendDialog, type SendSource } from './SendDialog'
 import { VaultDetailPane } from './VaultDetailPane'
 import { VaultListPane } from './VaultListPane'
 import type { VaultFilter, VaultSelection } from './vaultFilter'
+
+export type VaultTab = 'secrets' | 'environments'
 
 /** Methods the external connections surface needs before rendering (matches legacy `Connections.tsx`). */
 export const CONNECTION_METHODS = [
@@ -24,13 +32,76 @@ export const CONNECTION_METHODS = [
 ] as const
 
 /**
+ * Vault content host with top-level tabs (`Secrets` and `Environments`).
+ * `Secrets` renders the Keychain Split View (local vault, external managers, Bitwarden Sends).
+ * `Environments` renders per-machine environment management controls.
+ */
+export function VaultView({
+  tab,
+  onTabChange,
+}: {
+  tab?: VaultTab
+  onTabChange?: (next: VaultTab) => void
+}) {
+  const [localTab, setLocalTab] = useState<VaultTab>(tab ?? 'secrets')
+  const activeTab = tab ?? localTab
+  const showEnvironments = useConnection(
+    (s) => s.discovery.phase !== 'ready' || supports(s.discovery, environmentsRequirements),
+  )
+
+  const handleTabChange = useCallback(
+    (next: string) => {
+      if (next !== 'secrets' && next !== 'environments') return
+      if (onTabChange) onTabChange(next)
+      else setLocalTab(next)
+    },
+    [onTabChange],
+  )
+
+  return (
+    <div data-vault-view className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <Tabs
+        value={activeTab}
+        onValueChange={handleTabChange}
+        data-vault-tabs=""
+        className="shrink-0 gap-0 border-b border-border-subtle"
+      >
+        <TabsList
+          variant="line"
+          className="h-10 w-full justify-start gap-1 rounded-none bg-transparent px-3 py-0"
+        >
+          <TabsTrigger
+            value="secrets"
+            className="h-full flex-none rounded-none px-3 text-fg-tertiary hover:text-foreground data-[state=active]:text-foreground dark:text-fg-tertiary dark:hover:text-foreground group-data-[orientation=horizontal]/tabs:after:bottom-0"
+          >
+            <KeyRound className="size-3.5" />
+            <span>Secrets</span>
+          </TabsTrigger>
+          {(showEnvironments || activeTab === 'environments') && (
+            <TabsTrigger
+              value="environments"
+              className="h-full flex-none rounded-none px-3 text-fg-tertiary hover:text-foreground data-[state=active]:text-foreground dark:text-fg-tertiary dark:hover:text-foreground group-data-[orientation=horizontal]/tabs:after:bottom-0"
+            >
+              <Layers className="size-3.5" />
+              <span>Environments</span>
+            </TabsTrigger>
+          )}
+        </TabsList>
+      </Tabs>
+
+      {activeTab === 'environments' ? <VaultEnvironmentsView /> : <VaultSecretsView />}
+    </div>
+  )
+}
+
+/**
  * Design A — Keychain Split View for `/vault` and `/secrets`.
  * Left pane: search, filter chips, namespace-grouped local vault (virtualized for large lists),
  * lazy-loaded external connections, and Bitwarden Sends.
  * Right pane: contextual detail view (local secret, external item, connection settings/auth, Send, or empty state).
  * Collapses to list -> detail with a Back button on narrow panes / iPad.
  */
-export function VaultView() {
+function VaultSecretsView() {
   const api = useApi()
   const canLocal = useQuerySupport(['list_secrets'])
   const canConns = useQuerySupport(CONNECTION_METHODS)

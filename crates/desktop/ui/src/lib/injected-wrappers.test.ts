@@ -34,6 +34,7 @@ const NOT_A_ROW: Record<string, string> = {
   time: 'the `<time …/>` stamp (clock.rs), stripped by `splitTime` from every user text and tool result, never shown',
   ledger_snapshot: "the endless frame's state ledger (endless/ledger.rs), part of the request's system frame, never a session row",
   log: "a log-mode trim marker (log_index/markers.rs), part of the request's view frame or inside `<context_summary>`, never a session row",
+  session_context: "the per-turn project/environments/lens context line injected into the request frame (232 §21.4), never a session row",
 }
 
 function rustFiles(dir: string): string[] {

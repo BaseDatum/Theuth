@@ -78,9 +78,9 @@ Settings › Network › Machines in this mesh › **Agents can message** is per
 Every durable session is mirrored to every engine as a changeset log written only by its owner. Besides sessions, these replicate:
 
 - **Records**, merged column by column (last writer wins): tasks and their wakes and review packets; agents, budgets and handoffs; projects and cost owners; contacts; saved prompt suffixes; recorded terminal history; paired devices; shares; mesh members and their stats; the secrets vault and the shared browser profile (both sealed with the mesh key); the document index, notebooks and sources.
-- **Documents** — notes, boards, whiteboards, Deck sections, meeting notes, task threads — as Yjs states that merge, so edits from both sides of a partition survive.
+- **Documents** — notes, boards, whiteboards, Deck sections, meeting notes, task threads — by incremental Yjs state-vector sync (`theuth/docsync/1`, with mirror fallback for older machines), so edits from both sides of a partition merge.
 - **Files**: the top-level files of `skills/`, `schedules/` and `mcp/` (`mcp/*.json`, `config.yaml`, `homes.yaml`), last writer wins per file; and the knowledge repository, merged per concept file over its own protocol.
-- **On demand**: artifacts, attachments and spilled tool output are not copied ahead; a machine fetches one from a peer the first time it is opened.
+- **On demand**: artifacts, attachments and spilled tool output are not copied ahead; a machine fetches one from a paired peer (BLAKE3-verified and resumable over `iroh-blobs`, with chunked fallback for older machines) the first time it is opened.
 
 These stay on each machine: `config.yaml`, `providers.yaml`, `prompt.md`, document version history, meeting recordings and transcripts, Deck runtime and trust, plugins, webhook endpoints, cloned skill and MCP repositories, and private sessions (the **Private** switch in a new chat), which live in memory only. [Mesh sync and replication](/docs/reference/sync) has the full map: every table, its mechanism, its conflict rule, catch-up, version skew and limits.
 

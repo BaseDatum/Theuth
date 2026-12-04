@@ -4,6 +4,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 vi.hoisted(() => {
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined })
 })
+import { Route as SettingsEnvDetailRoute } from '@/routes/settings.environments.$name'
 import { Route as ToolsRoute } from '@/routes/tools'
 import { CATEGORY_TABS } from './tab-meta'
 import { routeTarget } from './route-target'
@@ -36,7 +37,24 @@ test('1: tabs that became pages leave Settings, keeping a legacy session', () =>
   hide()
   expect(routeTarget('skills', { session: 's1', focus: 'x' })).toEqual({ kind: 'page', to: '/skills', search: { session: 's1' } })
   expect(routeTarget('secrets', {})).toEqual({ kind: 'page', to: '/secrets', search: {} })
+  expect(routeTarget('environments', {})).toEqual({ kind: 'page', to: '/vault/environments', search: {} })
+  expect(routeTarget('environments', { session: 's1' })).toEqual({ kind: 'page', to: '/vault/environments', search: { session: 's1' } })
   expect(routeTarget('schedules', {})).toEqual({ kind: 'page', to: '/routines', search: {} })
+})
+
+test('legacy /settings/environments/$name redirects (replace) to /vault/environments/$name', () => {
+  let caught: unknown
+  try {
+    SettingsEnvDetailRoute.options.beforeLoad!({ params: { name: 'prod-aws' } } as never)
+  } catch (e) {
+    caught = e
+  }
+  expect(isRedirect(caught)).toBe(true)
+  expect((caught as { options: unknown }).options).toMatchObject({
+    to: '/vault/environments/$name',
+    params: { name: 'prod-aws' },
+    replace: true,
+  })
 })
 
 /** Where `/tools?<raw>` sends the router: the redirect its `beforeLoad` throws for the validated search. */
@@ -111,5 +129,6 @@ test('Network and Compute tabs have no desktop-local visible gate: routeTarget w
   expect(routeTarget('machines', { progress: 'alpha-cloud' })).toEqual({ kind: 'tab', tab: 'cloud-nodes', search: { progress: 'alpha-cloud' } })
   expect(routeTarget('devices', {})).toEqual({ kind: 'render' })
   expect(routeTarget('external-secrets', {})).toEqual({ kind: 'render' })
+  expect(routeTarget('environment-settings', {})).toEqual({ kind: 'render' })
   expect(routeTarget('network', {})).toEqual({ kind: 'tab', tab: 'machine', search: {} })
 })

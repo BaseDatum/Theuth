@@ -10,7 +10,7 @@ import { ModePicker } from '@/components/chat/ModePicker'
 import { Header } from '@/components/chat/Header'
 import { EclipseMark } from '@/components/Mark'
 import { LinkBanner } from '@/components/link/LinkFailure'
-import { useProjects } from '@/components/chat/ProjectPicker'
+import { useArchivedProjectNames, useProjects } from '@/components/chat/ProjectPicker'
 import { projectsKey } from '@/components/projects/list'
 import { errorText } from '@/components/settings/shared'
 import { ProjectIcon } from '@/components/sidebar/ProjectStyle'
@@ -26,9 +26,11 @@ import { SidebarMenuAction } from '@/components/ui/sidebar'
 import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { activeSpaceDefaultProject, resolveDefaultProject } from '@/lib/cross-space'
 import { useDraftTarget, useDrafts } from '@/lib/drafts'
 import { useKeyboardInset, usePointerCoarse } from '@/lib/mobile'
 import { notify } from '@/lib/notify'
+import { lastProject, rememberProject, useActiveLens } from '@/lib/lens'
 import { draftProject, newDraft, usePanes } from '@/lib/panes'
 import { BOOTSTRAPPING_HINT, bootstrappingLabel, isPeerBootstrapping, usePeerSync } from '@/lib/peer-sync'
 import { promoteDraft } from '@/lib/tiles'
@@ -901,6 +903,8 @@ export function NewChat({
   const privateSupported = useSupported(privateRequirements)
   // 137 §11.3: the ∞ switch starts at `agent.endless.default_chat` and is remembered per draft only.
   const api = useApi()
+  const activeLens = useActiveLens()
+  const archivedProjects = useArchivedProjectNames()
   const active = useEngines((s) => s.active)
   const engines = useEngines((s) => s.engines)
   const create = useDrafts((s) => s.settings.create)
@@ -908,7 +912,14 @@ export function NewChat({
   const harness = isHarnessSession(create?.harness) ? create!.harness!.trim() : null
   const caps = sessionCaps(harness)
   const priv = caps.can('privateRetention') && create?.retention === 'private'
-  const project = create?.project ?? null
+  const spaceDefaultProject = resolveDefaultProject(activeLens, {
+    lastProject: lastProject(activeLens.id),
+    archivedProjects,
+  })
+  const project =
+    create && 'project' in create
+      ? (create.project ?? null)
+      : (preset ?? spaceDefaultProject)
   const pairedMeshes = pairedMeshesOf(engines)
   const rawMeshId = create?.mesh_id
   const meshId = active === LOCAL && !priv && pairedMeshes.length > 1 ? rawMeshId : undefined
@@ -938,6 +949,7 @@ export function NewChat({
     project: project?.trim() || null,
     memory: draftMemory,
     harness,
+    ...(create?.environments !== undefined ? { environments: create.environments } : {}),
     ...(meshId !== undefined ? { meshId } : {}),
     ...(needsMeshChoice ? { needsMeshChoice: true } : {}),
     ...(syncingNote ? { waitingReason: syncingNote } : {}),
@@ -959,7 +971,10 @@ export function NewChat({
             if (v) useDraftTarget.getState().set({ engine: null, cwd: null })
           }}
           project={project}
-          onProject={(project) => setCreate({ project })}
+          onProject={(picked) => {
+            rememberProject(activeLens.id, picked)
+            setCreate({ project: picked })
+          }}
           memory={mode}
           onMemory={(memory) => setCreate({ memory })}
           harness={harness}
@@ -983,15 +998,16 @@ export function NewChat({
  * focused pane becomes a draft and the URL stays put; a single pane goes to the whole-window `/new`.
  */
 export function openNewChat(navigate: UseNavigateResult<string>, project?: string | null): void {
+  const effectiveProject = project !== undefined ? project : activeSpaceDefaultProject()
   // Panes are drawn only under `/c/$session`: anywhere else (costs, settings, agents…) a draft pane would be made
   // off screen and the press would do nothing visible, so every other page goes to the whole-window `/new`.
   if (!window.location.pathname.startsWith('/c/')) {
-    void navigate({ to: '/new', search: project ? { project } : {} })
+    void navigate({ to: '/new', search: effectiveProject ? { project: effectiveProject } : {} })
     return
   }
   const panes = usePanes.getState()
-  const draft = panes.fresh(project)
-  if (!draft) void navigate({ to: '/new', search: project ? { project } : {} })
+  const draft = panes.fresh(effectiveProject)
+  if (!draft) void navigate({ to: '/new', search: effectiveProject ? { project: effectiveProject } : {} })
   // A new draft's pane takes the caret on mount; a kept one has to be told.
   else if (draft === panes.focused) window.dispatchEvent(new Event('theuth:focus-composer'))
 }

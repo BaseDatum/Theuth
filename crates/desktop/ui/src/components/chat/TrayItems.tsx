@@ -34,6 +34,8 @@ import { TerminalLink } from './SubagentStrip'
 import { usePayloadDrag } from './Panes'
 import { artifactDrag, browserDrag, codemapDrag, type TrayDrag, terminalsDrag, vmDrag } from './tray-drag'
 import { TerminalButton, useHasTerminals, useTerminals } from './TerminalViewer'
+import { useSessionEnvironments } from '@/components/environments/api'
+import type { ActiveEnvSummary } from '@/components/environments/types'
 
 export type Tray = {
   session: string
@@ -47,6 +49,10 @@ export type Tray = {
   /** The owner engine is a sandbox VM with a desktop this window can show. */
   vm: { name: string; open(): void } | null
   codemap: boolean
+  /** 232 §10: environments active on this session (shown as chips above the composer). */
+  environments: ActiveEnvSummary[]
+  /** 232 §10: environment names inherited from a parent session. */
+  inheritedEnvironments: string[]
 }
 
 /** Everything the tray shows for `session`, behind the same gates the header used. */
@@ -94,7 +100,10 @@ export function useTray(session: string): Tray {
       openAgent: () => (host === null ? useSessions.getState().setBrowserLive(session, true) : void openBrowserTile(host)),
       route: (w) => void navigate({ to: '/web/$id', params: { id: w.id }, search: { url: w.url, title: w.title } }),
     })
-  return { session, terminals, browsers, browserBusy, openBrowser, artifacts, vm, codemap }
+  const sessionEnvs = useSessionEnvironments(session)
+  const environments = sessionEnvs.data?.active ?? []
+  const inheritedEnvironments = sessionEnvs.data?.inherited ?? []
+  return { session, terminals, browsers, browserBusy, openBrowser, artifacts, vm, codemap, environments, inheritedEnvironments }
 }
 
 /** The tray has something besides the background work `BackgroundArea` counts itself. */

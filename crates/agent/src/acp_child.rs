@@ -99,6 +99,8 @@ pub struct AcpChild {
     rt: Runtime,
     /// How to start the process; taken by `on_start`.
     connect: Option<Connect>,
+    /// Disable the external harness's inner sandbox under theuth's outer OS guard (232 §8).
+    disable_inner_sandbox: bool,
     /// `Some` once `initialize` + `session/new|load` succeeded.
     harness: Option<Harness>,
     /// Why the connection failed; the next input is failed with it.
@@ -624,6 +626,7 @@ impl AcpChild {
             store,
             rt,
             connect: Some(connect),
+            disable_inner_sandbox: false,
             harness: None,
             dead: None,
             remote,
@@ -682,6 +685,14 @@ impl AcpChild {
             c.harness_key = Some(harness_key);
             c.claude_plugin_dir = claude_plugin_dir;
         }
+        self
+    }
+
+    /// 232 §8: disable the external harness's inner sandbox (Claude Code settings JSON,
+    /// Codex full-access mode) when running inside theuth's outer OS guard.
+    #[must_use]
+    pub fn with_disable_inner_sandbox(mut self, disable: bool) -> Self {
+        self.disable_inner_sandbox = disable;
         self
     }
 
@@ -2120,11 +2131,17 @@ impl Actor for AcpChild {
                 }
             });
             let connect_timeout = child.connect_timeout;
+            let disable_inner_sandbox = child.disable_inner_sandbox;
             tokio::spawn(async move {
                 // R2.1: a harness that never answers `initialize` /
                 // `session/new` errors out like any failed connect, which
                 // drains the queue and frees the child's permit.
-                let r = match tokio::time::timeout(connect_timeout, Harness::connect(c, tx)).await {
+                let r = match tokio::time::timeout(
+                    connect_timeout,
+                    Harness::connect_with_disable_inner_sandbox(c, tx, disable_inner_sandbox),
+                )
+                .await
+                {
                     Ok(r) => r,
                     Err(_) => Err(format!(
                         "harness did not connect within {}s",

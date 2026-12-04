@@ -1,11 +1,12 @@
 //! The replicated mirror of the document store (69 §5, contract `69-contract-docs.md` §3).
 //!
-//! `<data_dir>/documents/mirror/` is flat — one `<id>.meta.json` and one `<id>.snapshot.yjs` per
-//! document — because `replica::files::mirror` is flat, non-recursive and last-writer-wins on whole
-//! bytes: it must never see the per-document directories (`updates.log` is fsynced per update and
-//! truncated at each snapshot; kept `snapshots/` are history, not state). The store writes both files
-//! on every snapshot and meta change ([`crate::store::Store::mirror_write`]); the replica ships them as
-//! rows of `doc_files` and projects peers' rows back into the directory.
+//! `<data_dir>/documents/mirror/` is flat — one `<id>.meta.json` and (while any paired peer lacks
+//! `theuth/docsync/1`) one `<id>.snapshot.yjs` per document — because `replica::files::mirror` is
+//! flat, non-recursive and last-writer-wins on whole bytes: it must never see the per-document
+//! directories (`updates.log` is fsynced per update and truncated at each snapshot; kept
+//! `snapshots/` are history, not state). Once every paired peer has proven docsync support, Yjs
+//! state replicates incrementally over `theuth/docsync/1` ([`crate::docsync`]) and only `meta.json`
+//! is written to the mirror; incoming `snapshot.yjs` files from older peers keep merging as before.
 //!
 //! **Merge-on-apply**: this watcher sees every file the replica projects and tells the actor
 //! ([`MirrorChanged`]); the actor skips the store's own writes by sha ([`crate::store::Store::last_projected`])
@@ -80,13 +81,14 @@ pub fn start(mirror_dir: &Path, actor: ActorRef<DocumentActor>) -> anyhow::Resul
     #[cfg(not(target_os = "ios"))]
     {
         let (tx, mut rx) = mpsc::unbounded_channel::<PathBuf>();
-        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            if let Ok(ev) = res {
-                for p in ev.paths {
-                    let _ = tx.send(p);
+        let mut watcher =
+            notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                if let Ok(ev) = res {
+                    for p in ev.paths {
+                        let _ = tx.send(p);
+                    }
                 }
-            }
-        })?;
+            })?;
         watcher.watch(mirror_dir, notify::RecursiveMode::NonRecursive)?;
         tokio::spawn(async move {
             let _watcher = watcher;

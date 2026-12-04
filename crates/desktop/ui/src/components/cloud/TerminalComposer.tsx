@@ -12,6 +12,7 @@ import { openFloatingSession } from '@/components/chat/floating/openSession'
 import { useLoadedSession, useTurnReply } from '@/components/chat/floating/useTurnReply'
 import { useMesh } from '@/components/tasks/queries'
 import { useTileHost } from '@/components/tiles/host'
+import { activeSpaceDefaultProject } from '@/lib/cross-space'
 import { useDrafts } from '@/lib/drafts'
 import { useEngineLabel } from '@/lib/owner'
 import { queryKeys, useApi } from '@/lib/rpc'
@@ -178,7 +179,10 @@ export function TerminalComposer({ engine, shell, title, popped, inTile }: Termi
     const result = await sendTerminalMessage(
       {
         shellCwd: canShellCwd ? () => api.shell_cwd(shell, engine || null) : undefined,
-        createSession: async (opts) => (await api.create_session(opts)).session,
+        createSession: async (opts) => {
+          const project = opts.project ?? activeSpaceDefaultProject()
+          return (await api.create_session({ ...opts, ...(project ? { project } : {}) })).session
+        },
         harnessOptions: typeof api.harness_options === 'function' ? (s) => api.harness_options(s) : undefined,
         setHarnessOption: typeof api.set_harness_option === 'function' ? (s, id, v) => api.set_harness_option(s, id, v) : undefined,
         sendInput: (s, body, files, id) => api.send_input(s, body, files, null, id),

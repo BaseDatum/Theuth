@@ -21,6 +21,7 @@ const ROUTE_TITLES: readonly [prefix: string, title: string][] = [
   ['/costs', 'Costs'],
   ['/settings', 'Settings'],
   ['/secrets', 'Vault'],
+  ['/vault/environments', 'Environments'],
   ['/vault', 'Vault'],
   ['/search', 'Search'],
   ['/library', 'Library'],

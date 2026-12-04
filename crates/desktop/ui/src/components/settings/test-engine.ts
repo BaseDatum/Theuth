@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { useStore } from 'zustand'
 import { capabilitiesSchema, documentSchema, validateDocument } from '@/rpc/discovery'
 import type { ConnectionApi } from '@/store/connection'
 
-const raw = JSON.parse(readFileSync(new URL('../../../../../../bindings/openrpc.json', import.meta.url), 'utf8'))
+const exported = new URL('../../../../../../bindings/openrpc.json', import.meta.url)
+const fixture = new URL('../../../../../../crates/theuth/tests/fixtures/wire/openrpc-v1.json', import.meta.url)
+const raw = JSON.parse(readFileSync(existsSync(exported) ? exported : fixture, 'utf8'))
 const document = documentSchema.parse(raw)
 validateDocument(document)
 const capabilities = capabilitiesSchema.parse({

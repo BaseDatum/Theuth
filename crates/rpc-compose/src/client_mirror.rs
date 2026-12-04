@@ -113,6 +113,16 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
             }
             return;
         }
+        // 240 §3.1: match `WindowViewOpened` by tag so no struct sharing `{ session, call_id, title }`
+        // in `republish!` can swallow it.
+        Some("WindowViewOpened") => {
+            if let Ok(ev) =
+                <computer::show_window::ComputerWindowEvent as serde::Deserialize>::deserialize(v)
+            {
+                rt.publish(ev).await;
+            }
+            return;
+        }
         _ => {}
     }
     macro_rules! republish {
@@ -154,6 +164,7 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
         artifact::WhiteboardViewOpened,
         artifact::FileViewOpened,
         artifact::DiffViewOpened,
+        computer::show_window::ComputerWindowEvent,
         artifact::WebViewCallRequested,
         artifact::WebViewCallResolved,
         artifact::LayoutCommandRequested,
@@ -174,6 +185,7 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
         dreaming::DreamNightFinished,
         dreaming::DreamUndone,
         autoresearch::StudyEvent,
+        environments::EnvironmentsEvent,
         plugins::PluginUi,
         plugins::PluginEvent,
     );
@@ -181,4 +193,69 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
         tag = v["type"].as_str().unwrap_or("?"),
         "event with no bus type"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use computer::show_window::ComputerWindowEvent;
+    use kameo::Actor;
+    use kameo::actor::Spawn as _;
+    use kameo::message::{Context, Message};
+    use runtime::SessionId;
+    use tokio::sync::mpsc;
+
+    #[derive(Actor)]
+    struct Sink(mpsc::UnboundedSender<ComputerWindowEvent>);
+
+    impl Message<ComputerWindowEvent> for Sink {
+        type Reply = ();
+
+        async fn handle(
+            &mut self,
+            ev: ComputerWindowEvent,
+            _: &mut Context<Self, ()>,
+        ) {
+            let _ = self.0.send(ev);
+        }
+    }
+
+    #[tokio::test]
+    async fn republishes_window_view_opened_event_onto_local_bus() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::new(Default::default(), dir.path().to_path_buf());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let actor = Sink::spawn_with_mailbox(Sink(tx), runtime::subscriber_mailbox());
+        rt.subscribe::<Sink, ComputerWindowEvent>(&actor).await;
+
+        let session = SessionId::new();
+        let raw = serde_json::json!({
+            "type": "WindowViewOpened",
+            "session": session,
+            "call_id": "call-42",
+            "window_id": "w-99",
+            "title": "TextEdit",
+            "app": "TextEdit",
+            "engine": "p50",
+            "interactive": true,
+        });
+        publish(&rt, &raw).await;
+
+        let got = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("timed out waiting for WindowViewOpened on bus")
+            .expect("channel closed");
+        assert_eq!(
+            got,
+            ComputerWindowEvent::WindowViewOpened {
+                session,
+                call_id: "call-42".to_owned(),
+                window_id: "w-99".to_owned(),
+                title: "TextEdit".to_owned(),
+                app: "TextEdit".to_owned(),
+                engine: Some("p50".to_owned()),
+                interactive: true,
+            }
+        );
+    }
 }

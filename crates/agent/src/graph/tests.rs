@@ -39,6 +39,7 @@ fn row(parent: Option<SessionId>, updated: u64) -> SessionSummary {
         mesh_id: None,
         stream_of: None,
         stream_fork_seq: None,
+        environments: Vec::new(),
     }
 }
 

@@ -14,6 +14,7 @@ import { ScrapeCard } from './ScrapeCard'
 import { WebViewCard } from './WebViewCard'
 import { ElementFormCard } from './ElementFormCard'
 import { PtyViewCard } from './PtyViewCard'
+import { WindowViewCard } from './WindowViewCard'
 import { NoteViewCard } from './NoteViewCard'
 import { WhiteboardViewCard } from './WhiteboardViewCard'
 import { FileViewCard } from './FileViewCard'
@@ -29,6 +30,11 @@ import { DesktopHandoffCard } from './DesktopHandoffCard'
 import { SecretShowCard } from './SecretShowCard'
 import { SharePublishCard } from '@/components/public-share/SharePublishCard'
 import { toolCardFill } from './tool-card'
+import { EnvDraftCard } from '@/components/environments/EnvDraftCard'
+import { EnvLoginCard } from '@/components/environments/EnvLoginCard'
+import { EnvRequestCard } from '@/components/environments/EnvRequestCard'
+import { AccessRequestCard } from '@/components/environments/AccessRequestCard'
+import { ToolEnvChips, extractToolCallEnvs } from './ToolEnvChips'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 
@@ -109,7 +115,9 @@ export const MessageTool = memo(function MessageTool({ tool, session, readOnly }
     ) : tool.name === 'show_view' || tool.name === 'show_deck' ? (
       <ViewOpenedCard tool={tool} session={session} />
     ) : tool.name === 'show_pty' ? (
-      <PtyViewCard tool={tool} />
+      <PtyViewCard tool={tool} session={session} />
+    ) : tool.name === 'show_window' ? (
+      <WindowViewCard tool={tool} session={session} />
     ) : tool.name === 'show_note' ? (
       <NoteViewCard tool={tool} />
     ) : tool.name === 'show_whiteboard' || tool.name === 'wb_create' ? (
@@ -126,6 +134,14 @@ export const MessageTool = memo(function MessageTool({ tool, session, readOnly }
       <SharePublishCard tool={tool} session={session} />
     ) : tool.name === 'secret_show' ? (
       <SecretShowCard tool={tool} session={session} />
+    ) : tool.name === 'env_draft' ? (
+      <EnvDraftCard tool={tool} session={session} readOnly={readOnly} />
+    ) : tool.name === 'env_request' ? (
+      <EnvRequestCard tool={tool} session={session} readOnly={readOnly} />
+    ) : tool.name === 'env_login' ? (
+      <EnvLoginCard tool={tool} session={session} readOnly={readOnly} />
+    ) : tool.name === 'env_request_access' ? (
+      <AccessRequestCard tool={tool} session={session} readOnly={readOnly} />
     ) : tool.name === 'remind_me_in' ? (
       <ReminderCard tool={tool} session={session} />
     ) : isBoardCreate(tool) ? (
@@ -149,6 +165,7 @@ function PlainTool({ tool, session, readOnly }: { tool: Tool; session: string; r
   const { result } = tool
   const running = !tool.interrupted && (tool.pending || !result)
   const edit = useMemo(() => toolDiff(tool.name, tool.args, result), [tool.name, tool.args, result])
+  const callEnvs = useMemo(() => extractToolCallEnvs(tool.args), [tool.args])
   const expandable = !!(source || edit || result || tool.job)
   // 197 §5.1: a `page_preview` card carries its call's source piece; its header keeps the control beside the fold button.
   const header = (
@@ -161,6 +178,7 @@ function PlainTool({ tool, session, readOnly }: { tool: Tool; session: string; r
         <div className="flex flex-wrap items-center gap-2 font-medium">
           {tool.child ? <span className="shrink-0 text-fg-secondary">↳</span> : <Wrench className="size-3.5 shrink-0 text-fg-secondary" />}
           <span className="wrap-anywhere">{tool.name}</span>
+          {callEnvs.length > 0 && <ToolEnvChips envs={callEnvs} session={session} />}
           {edit && <><span className="min-w-0 break-all font-mono text-xs text-fg-secondary">{edit.path}</span><DiffStats {...edit} /></>}
           {edit && result && <span className={cn('ml-auto truncate font-mono text-xs', result.isError ? 'text-danger' : 'text-success')}>{result.isError ? '✗' : '✓'} {result.output.split('\n')[0]}</span>}
           {running && <ToolSpinner />}

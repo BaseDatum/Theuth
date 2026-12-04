@@ -86,6 +86,22 @@ pub struct CreateSessionOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub mesh_id: Option<String>,
+    /// Explicit environment names selected at session creation (overrides project/workspace
+    /// defaults per 232 §21.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub environments: Option<Vec<String>>,
+    /// Optional workspace lens id/name in which this session was created (used for workspace
+    /// default resolution and §21.4 `created in lens <name>` provenance).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub workspace: Option<String>,
+    /// Mark the session as a hidden system/headless session (`SessionKind::System`, 233 §7.2).
+    /// Hidden from workspace lenses, session sidebars, search, and implicit project labels;
+    /// resolves environments by project only (ignoring `workspace`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub system: bool,
 }
 
 /// Reply to `create_session` / `resume_private`: the opened session, its

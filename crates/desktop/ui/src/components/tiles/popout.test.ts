@@ -122,6 +122,7 @@ vi.mock('@/components/chat/TerminalViewer', () => ({
   useTerminals: () => [{ session: 's1', id: 'j1' }],
 }))
 vi.mock('@/components/whiteboard/WhiteboardView', () => ({ WhiteboardView: Stub }))
+vi.mock('@/components/window/WindowViewer', () => ({ WindowViewer: Stub }))
 
 const { TILE_KINDS, PoppedTile } = await import('./registry')
 const { popoutTarget, popoutUrl, stashTileProps } = await import('@/lib/popout')
@@ -149,6 +150,7 @@ const SAMPLES: Record<string, unknown> = {
   view: { path: '/tasks', title: 'Tasks' },
   vm: { name: 'box' },
   whiteboard: { doc: 'w1', title: 'Sketch' },
+  window: { windowId: 'w-42', title: 'Untitled.txt', app: 'TextEdit', interactive: true },
 }
 /** The window each kind opens: a dedicated route where one exists, else the generic tile window. */
 const WINDOW: Record<string, string> = {

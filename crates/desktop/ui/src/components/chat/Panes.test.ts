@@ -5,7 +5,19 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { TileFrame } from '@/components/tiles/TileFrame'
 import { SidebarProvider } from '@/components/ui/sidebar'
-import { hydrateWorkspaces, isDraft, newDraft, placePayload, STORAGE_KEY, tileLeaf, usePanes, useRoutedPane, WORKSPACES_STORAGE_KEY } from '@/lib/panes'
+import {
+  hydrateWorkspaces,
+  isDraft,
+  newDraft,
+  placePayload,
+  STORAGE_KEY,
+  tileLeaf,
+  usePanes,
+  useRoutedPane,
+  WORKSPACE_LAYOUTS_V2_KEY,
+  WORKSPACES_STORAGE_KEY,
+} from '@/lib/panes'
+import { rememberProject } from '@/lib/lens'
 import { untile } from '@/lib/panes.testing'
 import { closeTile, openTile, tileId } from '@/lib/tiles'
 import { Panes } from './Panes'
@@ -30,6 +42,7 @@ beforeEach(() => {
   Object.assign(globalThis, { AbortController: window.AbortController, AbortSignal: window.AbortSignal })
   localStorage.removeItem(STORAGE_KEY)
   localStorage.removeItem(WORKSPACES_STORAGE_KEY)
+  localStorage.removeItem(WORKSPACE_LAYOUTS_V2_KEY)
   hydrateWorkspaces()
   for (const k of Object.keys(mounts)) delete mounts[k]
   navigate.mockClear()
@@ -38,6 +51,7 @@ afterEach(() => {
   untile()
   localStorage.removeItem(STORAGE_KEY)
   localStorage.removeItem(WORKSPACES_STORAGE_KEY)
+  localStorage.removeItem(WORKSPACE_LAYOUTS_V2_KEY)
   document.body.innerHTML = ''
 })
 
@@ -281,4 +295,27 @@ test('on phone (isMobile): switching chats always renders the routed chat full s
     host.remove()
     restoreMedia()
   }
+})
+
+test('EmptyWorkspace shows project multi-select when a custom space has 0 projects, and "New chat in <last project>" when it has projects', async () => {
+  const emptySpace = usePanes.getState().createWorkspace('Client A', { projects: [], activate: true })
+  const first = await mount(null)
+  expect(first.host.querySelector('[data-project-multi-select]')).not.toBeNull()
+  expect(first.host.textContent).toContain('Choose projects for Client A')
+  await act(async () => first.root.unmount())
+
+  // Space with projects + remembered last project shows "New chat in <last project>".
+  const scopedSpace = usePanes.getState().createWorkspace('Client B', { projects: ['alpha', 'beta'], activate: true })
+  rememberProject(scopedSpace.id, 'beta')
+  const second = await mount(null)
+  expect(second.host.querySelector('[data-project-multi-select]')).toBeNull()
+  const btn = [...second.host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+    b.textContent?.includes('New chat in beta'),
+  )!
+  expect(btn).toBeDefined()
+  await act(async () => btn.click())
+  expect(usePanes.getState().leaves).toHaveLength(1)
+  expect(usePanes.getState().leaves[0]).toContain('project=beta')
+  expect(emptySpace.id).not.toBe(scopedSpace.id)
+  await act(async () => second.root.unmount())
 })

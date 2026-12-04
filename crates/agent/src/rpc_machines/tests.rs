@@ -156,13 +156,68 @@ fn the_allowlist_is_sorted_and_carries_no_secret_values() {
 
 /// 227 §2 review: no settings call reaching another machine is a session action, carries
 /// content, a credential or controls the mesh/vault.
+///
+/// 232 §25: `check_environment_logins` and `run_environment_login` carry no secrets/tokens
+/// and are strictly press-gated (`needs_press == true`), so they are explicitly carved out
+/// from the `"login"` substring rule while credential login methods remain denied.
 #[test]
 fn no_allowlisted_name_matches_the_deny_patterns() {
+    const ENV_LOGIN_EXCEPTIONS: &[&str] = &["check_environment_logins", "run_environment_login"];
+    for m in ENV_LOGIN_EXCEPTIONS {
+        assert!(
+            needs_press(m, &Value::Null),
+            "{m} must be press-gated in needs_press"
+        );
+    }
+    for denied_login in [
+        "login",
+        "acp_login",
+        "cancel_login",
+        "connection_login",
+        "list_logins",
+        "mcp_login",
+    ] {
+        assert!(!forwardable(denied_login), "{denied_login} must stay denied");
+    }
     let hits: Vec<_> = SETTINGS_FORWARDABLE
         .iter()
-        .filter(|m| NEVER_FORWARDABLE.iter().any(|p| m.contains(p)))
+        .filter(|m| {
+            !ENV_LOGIN_EXCEPTIONS.contains(m) && NEVER_FORWARDABLE.iter().any(|p| m.contains(p))
+        })
         .collect();
     assert!(hits.is_empty(), "denied names on the allowlist: {hits:?}");
+}
+
+#[test]
+fn environments_rpcs_are_forwardable_with_press_gating() {
+    let read_or_draft = [
+        "list_environments",
+        "get_environment",
+        "put_environment",
+        "archive_environment",
+        "delete_environment",
+        "test_environment",
+        "explain_environment",
+        "get_machine_inventory",
+        "put_machine_inventory",
+        "list_access_requests",
+    ];
+    let press_gated = [
+        "approve_environment",
+        "unarchive_environment",
+        "check_environment_logins",
+        "run_environment_login",
+        "resolve_access_request",
+        "extend_session_environment",
+    ];
+    for m in read_or_draft {
+        assert!(forwardable(m), "{m} must be forwardable");
+        assert!(!needs_press(m, &Value::Null), "{m} must not require press");
+    }
+    for m in press_gated {
+        assert!(forwardable(m), "{m} must be forwardable");
+        assert!(needs_press(m, &Value::Null), "{m} must require press");
+    }
 }
 
 /// A typo in the list would be a method no engine has: every name is on the accepted wire.
