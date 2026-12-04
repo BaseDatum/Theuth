@@ -4,6 +4,7 @@ import { notify as toast } from '@/lib/notify'
 import { create } from 'zustand'
 import { disclosureKey, useToolRuns } from '@/lib/tool-runs'
 import type { Entry } from '@/store/sessions'
+import { activityEntries, activityKey } from './activity-key'
 import type { Row } from './rows'
 
 type JumpStore = {
@@ -31,9 +32,15 @@ export const JUMP_TTL_MS = 3_000
 
 export const NOT_LOADED = "The answer isn't loaded in this view"
 
-/** The rendered row holding `entryId` (a plain entry, or a member of a folded run), `-1` when no row does. */
+/** The rendered row holding `entryId` (a plain entry, or a member of a folded run/activity group), `-1` when no row does. */
 export function jumpIndex(rows: readonly Row[], entryId: string): number {
-  return rows.findIndex((r) => ('entry' in r ? r.entry.id === entryId : 'run' in r && r.run.some((e) => e.id === entryId)))
+  return rows.findIndex((r) =>
+    'entry' in r
+      ? r.entry.id === entryId
+      : 'run' in r
+        ? r.run.some((e) => e.id === entryId)
+        : 'activity' in r && activityEntries(r.activity).some((e) => e.id === entryId),
+  )
 }
 
 /**
@@ -48,12 +55,21 @@ export function takeJump(session: string, rows: readonly Row[], now = Date.now()
   if (now - at > JUMP_TTL_MS) return null
   const index = jumpIndex(rows, entryId)
   const row = rows[index]
-  const entry = row && ('entry' in row ? row.entry : 'run' in row ? row.run.find((e) => e.id === entryId) : undefined)
+  const entry =
+    row &&
+    ('entry' in row
+      ? row.entry
+      : 'run' in row
+        ? row.run.find((e) => e.id === entryId)
+        : 'activity' in row
+          ? activityEntries(row.activity).find((e) => e.id === entryId)
+          : undefined)
   if (!row || !entry) {
     toast.message(NOT_LOADED)
     return null
   }
   if ('run' in row) useToolRuns.getState().setDisclosed(disclosureKey(entryId, 'line'), true)
+  if ('activity' in row) useToolRuns.getState().setDisclosed(activityKey(row.activity), true)
   return { index, entry }
 }
 

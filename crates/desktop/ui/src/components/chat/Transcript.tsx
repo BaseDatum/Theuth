@@ -30,6 +30,7 @@ import { type Row, buildRows } from './rows'
 import { type Anchor, step } from './scroll-anchor'
 import { motionAllowed } from '@/lib/animations'
 import { LiveRowTracker } from './entrance'
+import { ActivityGroupCard, firstEntry } from './ActivityGroupCard'
 import { ToolRunCard } from './ToolRunCard'
 import { useTranscriptFollow } from './follow'
 import { settleOn, takeJump, useTranscriptJump } from './jump'
@@ -106,9 +107,21 @@ export function mergeVisibleAndDeferred(
 }
 
 /** What a row is anchored by across re-keying: its (first) entry id; a prompt or gap row has only its key. */
-const rowEntry = (row: Row): string => ('entry' in row ? row.entry.id : 'run' in row ? (row.run[0]?.id ?? row.key) : row.key)
+const rowEntry = (row: Row): string =>
+  'entry' in row
+    ? row.entry.id
+    : 'run' in row
+      ? (row.run[0]?.id ?? row.key)
+      : 'activity' in row
+        ? (firstEntry(row.activity[0])?.id ?? row.key)
+        : row.key
 const rowHas = (row: Row | undefined, id: string): boolean =>
-  row !== undefined && ('run' in row ? row.run.some((e) => e.id === id) : rowEntry(row) === id)
+  row !== undefined &&
+  ('run' in row
+    ? row.run.some((e) => e.id === id)
+    : 'activity' in row
+      ? row.activity.some((item) => (Array.isArray(item) ? item.some((e) => e.id === id) : item.id === id))
+      : rowEntry(row) === id)
 
 /**
  * The anchor element: inside `root` (the anchor row's element), the deepest descendant whose box straddles the
@@ -846,6 +859,8 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
       <Message entry={row.entry} prompts={row.prompts} session={session} />
     ) : 'run' in row ? (
       <ToolRunCard run={row.run} prompts={row.prompts} session={session} />
+    ) : 'activity' in row ? (
+      <ActivityGroupCard items={row.activity} prompts={row.prompts} session={session} />
     ) : 'gap' in row ? (
       <div className="flex items-center gap-3 py-2 text-xs text-fg-tertiary">
         <span className="h-px flex-1 bg-border-subtle" />

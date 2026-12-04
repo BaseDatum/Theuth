@@ -36,11 +36,13 @@ const shape = (rows: Row[]) =>
       ? r.entry.id
       : 'run' in r
         ? `run:${r.run[0]!.id}`
-        : 'prompt' in r
-          ? `p:${r.prompt.id}`
-          : 'batch' in r
-            ? r.batch.id
-            : 'gap',
+        : 'activity' in r
+          ? `activity:${r.key}`
+          : 'prompt' in r
+            ? `p:${r.prompt.id}`
+            : 'batch' in r
+              ? r.batch.id
+              : 'gap',
   )
 
 const T = 1_000_000
@@ -108,4 +110,21 @@ test('batched secret-read approvals (>= 2) collapse into one batch row; single-a
   const single = buildRows(entries, [a1], 'desk', child, false, undefined, [], [batch1])
   expect(shape(single)).toEqual(['u1', 't1', 'u2', 't2'])
   expect((single[3] as Extract<Row, { entry: Entry }>).prompts?.map((p) => p.id)).toEqual(['a1'])
+})
+
+test('buildRows collapses consecutive mixed activity items into one activity row when collapse is on and attaches pending prompts to it', () => {
+  const recalled: Entry = { id: 'n1', kind: 'info', label: 'Recalled from log', text: 'hit', at: T + 5 }
+  const think: Entry = { id: 'r1', kind: 'reasoning', text: 'plan', done: true, at: T + 10 }
+  const pendingShell = tool('t2', 'shell', T + 20, false)
+  const reply: Entry = { id: 'a1', kind: 'assistant', text: 'answer', open: false, at: T + 30 }
+  const es = [user('u1', T), recalled, think, pendingShell, reply]
+
+  const collapsed = buildRows(es, [approval('ap1', 'shell')], 'desk', undefined, true)
+  expect(shape(collapsed)).toEqual(['u1', 'activity:n1', 'a1'])
+  expect((collapsed[1] as Extract<Row, { activity: unknown }>).prompts?.map((p) => p.id)).toEqual(['ap1'])
+
+  // With collapse off, activity rows stay separate.
+  const expanded = buildRows(es, [approval('ap1', 'shell')], 'desk', undefined, false)
+  expect(shape(expanded)).toEqual(['u1', 'n1', 'r1', 't2', 'a1'])
+  expect((expanded[3] as Extract<Row, { entry: Entry }>).prompts?.map((p) => p.id)).toEqual(['ap1'])
 })

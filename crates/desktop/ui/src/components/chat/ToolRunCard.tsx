@@ -42,7 +42,7 @@ export function isDeliverable(tool: Tool): boolean {
 type Peer = Extract<Entry, { kind: 'peer' }>
 const foldsPeer = (e: Entry | undefined): e is Peer => e?.kind === 'peer' && !e.context?.removed
 /** A job's result (`job j4`, `j4 · cmd · exit 0`): read from the sender, like `MessagePeer` does, never from the body. */
-const isJob = (e: Entry | undefined): e is Peer => foldsPeer(e) && labelKind(e.origin?.from ?? e.from) === 'job'
+export const isJob = (e: Entry | undefined): e is Peer => foldsPeer(e) && labelKind(e.origin?.from ?? e.from) === 'job'
 /** A row a tool run is made of: a tool call that is no deliverable and carries no restart note, or a job result. */
 const foldsTool = (e: Entry | undefined): boolean => isJob(e) || (e?.kind === 'tool' && !isDeliverable(e) && !e.restart && !isPythonCall(e))
 
@@ -52,7 +52,7 @@ const foldsTool = (e: Entry | undefined): boolean => isJob(e) || (e?.kind === 't
 const isQuietStatus = (e: Entry): boolean => e.kind === 'tool' && e.name === 'set_status' && !e.callId.includes('.') && !e.result?.isError
 
 /** A `python` call (without a restart note) heads its own group: the call, then the runtime calls its cell made (call ids `<id>.<n>`). */
-const isPythonCall = (e: Entry | undefined): e is Tool => e?.kind === 'tool' && e.name === 'python' && !e.restart
+export const isPythonCall = (e: Entry | undefined): e is Tool => e?.kind === 'tool' && e.name === 'python' && !e.restart
 /** A group: one python call and only the calls its cell made. */
 export const isPythonGroup = (run: Run): boolean => {
   const head = run[0]
@@ -302,7 +302,7 @@ export const ToolRunCard = memo(function ToolRunCard({ run, prompts, session }: 
 })
 
 /** Status line under a collapsed run header: muted like a collapsed Thought row, except the leading ✓/✗ keeps its tone. */
-function RunHint({ hint, tick }: { hint: string; tick: boolean }) {
+export function RunHint({ hint, tick }: { hint: string; tick: boolean }) {
   const glyph = hint[0] === '✗' || hint[0] === '✓' ? hint[0] : null
   return (
     <div data-tool-hint="" className={cn('w-full truncate pl-6 font-mono text-xs text-fg-secondary', tick && 'tool-hint-tick')}>
@@ -511,7 +511,7 @@ const FOLD_CLOSE_MS = 240
  * together, pulses `tool-run-absorb` as later consecutive calls join or when an expanded stack folds shut, and glides
  * updated hint lines in.
  */
-function useRunStackMotion(count: number, running: boolean, hint: string | null) {
+export function useRunStackMotion(count: number, running: boolean, hint: string | null) {
   const headerRef = useRef<HTMLDivElement>(null)
   const foldIn = useRef<boolean | null>(null)
   if (foldIn.current === null) foldIn.current = running && motionAllowed()
@@ -541,7 +541,7 @@ function useRunStackMotion(count: number, running: boolean, hint: string | null)
  * through the 240 ms fold-shut exit in real browsers, and settles synchronously under reduced motion, Appearance ›
  * Animations off, SSR or zero-height jsdom layouts.
  */
-function useToolFold(open: boolean, onCollapse?: () => void) {
+export function useToolFold(open: boolean, onCollapse?: () => void) {
   const [phase, setPhase] = useState<FoldPhase>(open ? 'open' : 'closed')
   const shellRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)

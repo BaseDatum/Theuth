@@ -25,6 +25,7 @@ import { RosterCard } from './chat/RosterCard'
 import { EngineRestartCard, MovedCard } from './chat/HarnessCards'
 import { Excerpt } from './chat/surface/Excerpt'
 import { JsonRenderFence } from './chat/surface/JsonRenderFence'
+import { ActivityGroupCard, activityKey } from './chat/ActivityGroupCard'
 import { ToolRunCard } from './chat/ToolRunCard'
 
 vi.mock('@tanstack/react-router', () => ({ Link: ({ children }: { children: unknown }) => children, useNavigate: () => () => {} }))
@@ -111,6 +112,18 @@ const rows: Row[] = [
   { name: 'scrape card', key: toolKey('c2'), el: row(tool(2, { name: 'scrape_url', args: { url: 'https://x.test' } })), open: expanded },
   { name: 'tool run (its own key)', key: disclosureKey('run', 'c1'), el: h(ToolRunCard, { run: [tool(1), tool(2)], prompts: null, session: 's' }), open: (html) => html.includes('>t2<') },
   { name: 'tool run (a member card open)', key: toolKey('c2'), el: h(ToolRunCard, { run: [tool(1), tool(2)], prompts: null, session: 's' }), open: (html) => html.includes('>t2<') },
+  {
+    name: 'activity group (its own key)',
+    key: activityKey([{ id: 'n1', kind: 'info', label: 'Recalled from log', text: 'hit' }, [tool(1), tool(2)]]),
+    el: h(ActivityGroupCard, { items: [{ id: 'n1', kind: 'info', label: 'Recalled from log', text: 'hit' }, [tool(1), tool(2)]], prompts: null, session: 's' }),
+    open: (html) => html.includes('Recalled from log'),
+  },
+  {
+    name: 'activity group (a member card open)',
+    key: toolKey('c2'),
+    el: h(ActivityGroupCard, { items: [{ id: 'n1', kind: 'info', label: 'Recalled from log', text: 'hit' }, [tool(1), tool(2)]], prompts: null, session: 's' }),
+    open: (html) => html.includes('>t2<'),
+  },
   {
     name: 'roster card',
     key: toolKey('c3'),

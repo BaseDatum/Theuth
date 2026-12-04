@@ -93,6 +93,7 @@ test('estimateRow: per-kind floors (gap 32, collapsed reasoning 32, run 64, tool
   expect(estimateRow({ key: 'g', gap: '1 h later' }, 736)).toBe(32)
   expect(estimateRow(assistant('hi'), 736)).toBe(96)
   expect(estimateRow({ key: 'r', run: [], prompts: null }, 736)).toBe(64)
+  expect(estimateRow({ key: 'a', activity: [], prompts: null }, 736)).toBe(64)
   expect(estimateRow({ key: 't', entry: { id: 't1', kind: 'tool', callId: 'c1', name: 'shell', args: {} } as Entry, prompts: null }, 736)).toBe(64)
   expect(estimateRow({ key: 'p', prompt: { id: 'p' } as never }, 736)).toBe(160)
   // Collapsed reasoning returns 32 regardless of hidden text length; expanded reasoning estimates its text.
