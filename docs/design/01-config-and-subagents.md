@@ -60,6 +60,8 @@ agent:
     max_concurrent_external: 32  # ACP harness / mesh-node child spawn turns per orchestrator tree
     max_runtime_secs: 600
     reply_timeout_secs: 120
+    compact_at: null           # default: 0.5 (50% of model context window; 0 = off)
+    compact_style: null        # default: snap when model is vision-capable, else agent.compact_style (summary)
 tools:
   policy: { read_only: allow, mutating: ask, destructive: ask }
   approvals: true   # false: never prompt (`/approvals off always` writes this)

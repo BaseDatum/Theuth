@@ -597,7 +597,7 @@ fn compactor_chain_and_meeting_filter() {
     cfg.endless.model = Some("e".into());
     assert_eq!(resolved_compactor_model(&cfg, "s"), "e");
     assert_eq!(cfg.endless.view_bytes, 128_000);
-    assert!(cfg.endless.default_desk && !cfg.endless.default_chat && !cfg.endless.default_meeting);
+    assert!(!cfg.endless.default_desk && !cfg.endless.default_chat && !cfg.endless.default_meeting);
     let unit = |kind: Kind, text: &str| Unit {
         i: 0,
         seq: 0,
@@ -4415,21 +4415,23 @@ async fn meeting_long_units_run_through_the_batch_path() {
 fn memory_defaults_resolve_over_legacy_booleans() {
     use super::{MemoryDefaultConfig, MemoryDefaults};
 
-    // With no `agent.memory_default`, resolution matches the legacy booleans exactly.
+    // With no `agent.memory_default`, chats & meetings default to Epochs and
+    // hired-agent desks default to Log (NOT Endless).
     let endless = EndlessConfig::default();
     assert_eq!(
         MemoryDefaultConfig::default().resolve(&endless),
         MemoryDefaults {
             chat: MemoryMode::Epochs,
-            desk: MemoryMode::Endless,
+            desk: MemoryMode::Log,
             meeting: MemoryMode::Epochs,
         }
     );
 
-    // Legacy booleans flipped without `memory_default` still resolve accurately.
+    // Explicit legacy `default_desk: true` still resolves to Endless when
+    // `agent.memory_default.desk` is unset.
     let legacy_flipped = EndlessConfig {
         default_chat: true,
-        default_desk: false,
+        default_desk: true,
         default_meeting: true,
         ..EndlessConfig::default()
     };
@@ -4437,12 +4439,12 @@ fn memory_defaults_resolve_over_legacy_booleans() {
         MemoryDefaultConfig::default().resolve(&legacy_flipped),
         MemoryDefaults {
             chat: MemoryMode::Endless,
-            desk: MemoryMode::Epochs,
+            desk: MemoryMode::Endless,
             meeting: MemoryMode::Endless,
         }
     );
 
-    // Explicit `memory_default.*` overrides legacy booleans, including `Log`.
+    // Explicit `memory_default.*` overrides legacy booleans, including Epochs for desk.
     let overrides = MemoryDefaultConfig {
         chat: Some(MemoryMode::Log),
         desk: Some(MemoryMode::Epochs),
@@ -4457,14 +4459,107 @@ fn memory_defaults_resolve_over_legacy_booleans() {
         }
     );
 
-    // YAML deserialization accepts partial overrides.
+    // YAML deserialization accepts partial overrides while keeping desk=Log default.
     let parsed: MemoryDefaultConfig = serde_yaml::from_str("chat: log\n").unwrap();
     assert_eq!(
         parsed.resolve(&endless),
         MemoryDefaults {
             chat: MemoryMode::Log,
-            desk: MemoryMode::Endless,
+            desk: MemoryMode::Log,
             meeting: MemoryMode::Epochs,
         }
+    );
+}
+
+#[test]
+fn desk_log_long_tail_default_and_override_precedence() {
+    use super::{AgentTail, DESK_LOG_LONG_TAIL, Profile, TailMode, TailOverride};
+
+    DESK_LOG_LONG_TAIL.validate().unwrap();
+    let base = EndlessConfig::default();
+    assert!(!base.has_custom_tail());
+
+    // Desk/stream Log sessions get the long-tail default (Fixed 256 KB / 512 KB).
+    let desk_log = base.resolved_tail_config(MemoryMode::Log, true, None, None);
+    assert_eq!(desk_log.tail_mode, TailMode::Fixed);
+    assert_eq!(
+        (desk_log.tail_low_bytes, desk_log.tail_high_bytes),
+        (256_000, 512_000)
+    );
+    // Large-window (1M-token) model hits the full 256 KB / 512 KB marks;
+    // smaller-window (200k-token ≈ 600 KB allowance) scales down to 25% / 50%.
+    assert_eq!(desk_log.tail_marks(2_000_000), (256_000, 512_000));
+    assert_eq!(desk_log.tail_marks(600_000), (150_000, 300_000));
+
+    // Top-level chat in Log mode keeps the unchanged 24 KB / 64 KB default.
+    let chat_log = base.resolved_tail_config(MemoryMode::Log, false, None, None);
+    assert_eq!(
+        (chat_log.tail_low_bytes, chat_log.tail_high_bytes),
+        (24_000, 64_000)
+    );
+
+    // Desk in Endless mode keeps the unchanged 24 KB / 64 KB default.
+    let desk_endless = base.resolved_tail_config(MemoryMode::Endless, true, None, None);
+    assert_eq!(
+        (desk_endless.tail_low_bytes, desk_endless.tail_high_bytes),
+        (24_000, 64_000)
+    );
+
+    // AgentTail with only `profile` keeps the desk long tail and applies profile.
+    let profile_only = AgentTail {
+        profile: Some(Profile::Small),
+        ..AgentTail::default()
+    };
+    let with_profile = base.resolved_tail_config(MemoryMode::Log, true, Some(&profile_only), None);
+    assert_eq!(
+        (with_profile.tail_low_bytes, with_profile.tail_high_bytes),
+        (256_000, 512_000)
+    );
+    assert_eq!(with_profile.profile, Profile::Small);
+
+    // Explicit config.yaml tail override beats the built-in desk long-tail default.
+    let custom_cfg = EndlessConfig {
+        tail_low_bytes: 32_000,
+        tail_high_bytes: 96_000,
+        ..EndlessConfig::default()
+    };
+    assert!(custom_cfg.has_custom_tail());
+    let from_cfg = custom_cfg.resolved_tail_config(MemoryMode::Log, true, None, None);
+    assert_eq!(
+        (from_cfg.tail_low_bytes, from_cfg.tail_high_bytes),
+        (32_000, 96_000)
+    );
+
+    // Agent file `tail_*:` beats both the built-in desk default and config.yaml.
+    let agent_tail = AgentTail {
+        mode: Some(TailMode::Scaled),
+        low_share: Some(0.15),
+        high_share: Some(0.35),
+        ..AgentTail::default()
+    };
+    let from_agent =
+        custom_cfg.resolved_tail_config(MemoryMode::Log, true, Some(&agent_tail), None);
+    assert_eq!(from_agent.tail_mode, TailMode::Scaled);
+    assert_eq!(
+        (from_agent.tail_low_share, from_agent.tail_high_share),
+        (0.15, 0.35)
+    );
+
+    // Per-session `TailOverride` beats everything (agent file, config.yaml, built-in).
+    let session_tail = TailOverride {
+        mode: TailMode::Fixed,
+        low: 16_000.0,
+        high: 48_000.0,
+    };
+    let from_session = custom_cfg.resolved_tail_config(
+        MemoryMode::Log,
+        true,
+        Some(&agent_tail),
+        Some(&session_tail),
+    );
+    assert_eq!(from_session.tail_mode, TailMode::Fixed);
+    assert_eq!(
+        (from_session.tail_low_bytes, from_session.tail_high_bytes),
+        (16_000, 48_000)
     );
 }

@@ -9,6 +9,8 @@
 
 use std::time::Duration;
 
+use kameo::actor::Spawn as _;
+
 use super::vision_fallback_tests::{Fake, Harness, system, texts};
 use super::*;
 
@@ -385,4 +387,201 @@ fn listed_queue_carries_attached_files() {
     // An input without files serializes as before (no `files` key).
     let plain = serde_json::to_value(&listed[1]).unwrap();
     assert!(plain.get("files").is_none(), "{plain}");
+}
+
+#[test]
+fn subagent_compaction_defaults_and_overrides() {
+    crate::with_test_registry(subagent_compaction_scenarios());
+}
+
+async fn subagent_compaction_scenarios() {
+    let scratch = crate::test_dir("subagent-compact-reg");
+    let reg_dir = scratch.path().to_path_buf();
+    let reg_rt = Runtime::new(figment::Figment::new(), reg_dir.clone());
+    tools::registry::start(&reg_rt).await.unwrap();
+
+    // 1. Thresholds: root chat stays 80%, native subagent defaults to 50%,
+    //    desk stream is NOT treated as a subagent, and explicit config /
+    //    per-session overrides win.
+    {
+        let h = Harness::new(Fake::compact_refused()).await;
+        let cfg = AgentConfig {
+            suggestions: false,
+            ..AgentConfig::default()
+        };
+        let mut root = h
+            .session_with("openai/eyes", CompactStyle::Summary, cfg.clone())
+            .await;
+        let mut root_turn = Turn::new(
+            root.shared.clone(),
+            None,
+            CancellationToken::new(),
+            root.state.take().unwrap(),
+        );
+        assert_eq!(root_turn.threshold(100_000), Some(80_000));
+        assert_eq!(root_turn.effective_compact_style(true), CompactStyle::Summary);
+
+        let mut sub = h
+            .session_with("openai/eyes", CompactStyle::Summary, cfg.clone())
+            .await;
+        sub.shared.depth = 1;
+        let mut sub_turn = Turn::new(
+            sub.shared.clone(),
+            None,
+            CancellationToken::new(),
+            sub.state.take().unwrap(),
+        );
+        assert_eq!(sub_turn.threshold(100_000), Some(50_000));
+        assert_eq!(sub_turn.effective_compact_style(true), CompactStyle::Snap);
+        assert_eq!(sub_turn.effective_compact_style(false), CompactStyle::Summary);
+
+        // Per-session CompactionOverride wins over the 50% subagent default.
+        *sub.shared.compaction.write() = CompactionOverride {
+            at_tokens: Some(40_000),
+            hint: None,
+            head: None,
+        };
+        assert_eq!(sub_turn.threshold(100_000), Some(40_000));
+
+        // Desk stream (depth = 1, kind = Stream) is NOT a subagent.
+        let desk_id = SessionId::new();
+        let mut stream = h
+            .session_with("openai/eyes", CompactStyle::Summary, cfg.clone())
+            .await;
+        stream.shared.depth = 1;
+        stream = stream
+            .with_kind(SessionKind::Stream)
+            .with_stream(Some(desk_id), Some("s1".into()));
+        let mut stream_turn = Turn::new(
+            stream.shared.clone(),
+            None,
+            CancellationToken::new(),
+            stream.state.take().unwrap(),
+        );
+        assert_eq!(stream_turn.threshold(100_000), Some(80_000));
+        assert_eq!(
+            stream_turn.effective_compact_style(true),
+            CompactStyle::Summary
+        );
+
+        // Explicit `agent.subagents.compact_at` and `compact_style` win over defaults.
+        let mut override_cfg = cfg;
+        override_cfg.subagents.compact_at = Some(0.75);
+        override_cfg.subagents.compact_style = Some(CompactStyle::Cut);
+        let mut sub_ov = h
+            .session_with("openai/eyes", CompactStyle::Summary, override_cfg)
+            .await;
+        sub_ov.shared.depth = 1;
+        let mut sub_ov_turn = Turn::new(
+            sub_ov.shared.clone(),
+            None,
+            CancellationToken::new(),
+            sub_ov.state.take().unwrap(),
+        );
+        assert_eq!(sub_ov_turn.threshold(100_000), Some(75_000));
+        assert_eq!(sub_ov_turn.effective_compact_style(true), CompactStyle::Cut);
+    }
+
+    // 2. End-to-end: vision-capable subagent (`openai/eyes`) with default
+    //    `agent.compact_style = Summary` compacts via `CompactStyle::Snap`
+    //    and writes PNG archive frames without calling the summariser.
+    {
+        let mut h = Harness::new(Fake::compact_refused()).await;
+        let cfg = AgentConfig {
+            suggestions: false,
+            ..AgentConfig::default()
+        };
+        let mut s = h
+            .session_with("openai/eyes", CompactStyle::Summary, cfg)
+            .await;
+        s.shared.depth = 1;
+        let actor = Session::spawn(s);
+        for text in ["First subagent turn.", "Second subagent turn."] {
+            actor.tell(user_input(None, text)).await.unwrap();
+            h.drain().await;
+        }
+        let epoch = actor
+            .ask(CompactNow {
+                style: None,
+                head: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(epoch, 1);
+        let (stored_epoch, head, _) = h.store.frame(h.id).await.unwrap();
+        assert_eq!(stored_epoch, 1);
+        let head = head.expect("snap head stored");
+        assert!(
+            !head.content.binaries().is_empty(),
+            "vision-capable subagent must rasterise snap PNG frames"
+        );
+        let head_text = head.content.joined_texts().unwrap_or_default();
+        assert_eq!(compact::style_of_head(&head_text), CompactStyle::Snap);
+    }
+
+    // 3. End-to-end: text-only subagent (`openai/textonly`) falls back to
+    //    classic `CompactStyle::Summary` (no error, no snap frames).
+    {
+        let mut h = Harness::new(Fake::compact_held(Duration::ZERO)).await;
+        let cfg = AgentConfig {
+            suggestions: false,
+            ..AgentConfig::default()
+        };
+        let mut s = h
+            .session_with("openai/textonly", CompactStyle::Summary, cfg)
+            .await;
+        s.shared.depth = 1;
+        let actor = Session::spawn(s);
+        for text in ["First text-only turn.", "Second text-only turn."] {
+            actor.tell(user_input(None, text)).await.unwrap();
+            h.drain().await;
+        }
+        let epoch = actor
+            .ask(CompactNow {
+                style: None,
+                head: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(epoch, 1);
+        let (stored_epoch, head, _) = h.store.frame(h.id).await.unwrap();
+        assert_eq!(stored_epoch, 1);
+        let head = head.expect("summary head stored");
+        assert!(head.content.binaries().is_empty(), "no snap frames");
+        let head_text = head.content.joined_texts().unwrap_or_default();
+        assert_eq!(compact::style_of_head(&head_text), CompactStyle::Summary);
+    }
+
+    // 4. End-to-end: explicit `agent.subagents.compact_style: Cut` overrides
+    //    the vision-capable subagent's Snap default.
+    {
+        let mut h = Harness::new(Fake::compact_refused()).await;
+        let mut cfg = AgentConfig {
+            suggestions: false,
+            ..AgentConfig::default()
+        };
+        cfg.subagents.compact_style = Some(CompactStyle::Cut);
+        let mut s = h
+            .session_with("openai/eyes", CompactStyle::Summary, cfg)
+            .await;
+        s.shared.depth = 1;
+        let actor = Session::spawn(s);
+        for text in ["First cut turn.", "Second cut turn."] {
+            actor.tell(user_input(None, text)).await.unwrap();
+            h.drain().await;
+        }
+        let epoch = actor
+            .ask(CompactNow {
+                style: None,
+                head: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(epoch, 1);
+        let (_, head, _) = h.store.frame(h.id).await.unwrap();
+        let head = head.expect("cut head stored");
+        assert!(head.content.binaries().is_empty(), "cut produces no snap frames");
+        let head_text = head.content.joined_texts().unwrap_or_default();
+        assert_eq!(compact::style_of_head(&head_text), CompactStyle::Cut);
+    }
 }

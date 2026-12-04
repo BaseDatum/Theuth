@@ -576,6 +576,10 @@ pub struct ContextHistoryNow {
     pub settled_only: bool,
 }
 
+/// Default auto-compaction threshold (fraction of the model's context window)
+/// for native theuth subagent sessions when `agent.subagents.compact_at` is unset.
+pub const SUBAGENT_COMPACT_AT: f32 = 0.5;
+
 /// Refusal text for context edits while the state is owned by a task (48 §2.3).
 const BUSY: &str = "Session is busy; wait or stop it, then retry.";
 
@@ -5354,11 +5358,56 @@ impl Turn {
         self.shared.compaction.read().at_tokens
     }
 
+    /// Whether this session is a native theuth subagent (`spawn_subagent` child):
+    /// `depth > 0`, `kind == Chat`, and not a desk stream (`stream_of.is_none()`).
+    fn is_subagent(&self) -> bool {
+        self.shared.depth > 0
+            && self.shared.kind == SessionKind::Chat
+            && self.shared.stream_of.is_none()
+    }
+
+    /// Auto-compaction fraction of the model's context window for this session:
+    /// native subagents default to [`SUBAGENT_COMPACT_AT`] (50%) unless
+    /// `agent.subagents.compact_at` is set; all other sessions use the live
+    /// `agent.compact_at` (default 80%).
+    fn effective_compact_at(&self) -> f32 {
+        if self.is_subagent() {
+            self.shared
+                .cfg
+                .subagents
+                .compact_at
+                .unwrap_or(SUBAGENT_COMPACT_AT)
+        } else {
+            self.shared.epochs_settings.read().compact_at
+        }
+    }
+
+    /// Default compaction style before any explicit one-shot override:
+    /// native subagents default to [`CompactStyle::Snap`] when the model is
+    /// vision-capable (else `agent.compact_style`), unless `agent.subagents.compact_style`
+    /// is explicitly set; all other sessions use `agent.compact_style`.
+    fn effective_compact_style(&self, vision: bool) -> CompactStyle {
+        let cfg_style = *self
+            .shared
+            .compact_style
+            .read()
+            .unwrap_or_else(|p| p.into_inner());
+        if self.is_subagent() {
+            match self.shared.cfg.subagents.compact_style {
+                Some(s) => s,
+                None if vision => CompactStyle::Snap,
+                None => cfg_style,
+            }
+        } else {
+            cfg_style
+        }
+    }
+
     /// Auto-compaction trigger in tokens (07 §8.1): the session's
     /// [`CompactionOverride`] when set — raised to `fixed + MIN_HEADROOM` so
     /// a fold can get back under it (81 COMPACT-FLOOR), logged once — else
-    /// `compact_at × window`; `None` = off (unknown window or `compact_at:
-    /// 0`). The fold's budgets are shares of the headroom over it
+    /// `effective_compact_at() × window`; `None` = off (unknown window or `0`).
+    /// The fold's budgets are shares of the headroom over it
     /// ([`compact::fold_budget`]); the tool-batch budget is a quarter of it.
     fn threshold(&mut self, window: u32) -> Option<u32> {
         if let Some(at) = self.override_tokens() {
@@ -5370,7 +5419,7 @@ impl Turn {
             }
             return Some(limit);
         }
-        let compact_at = self.shared.epochs_settings.read().compact_at;
+        let compact_at = self.effective_compact_at();
         (window > 0 && compact_at > 0.0).then_some((compact_at * window as f32) as u32)
     }
 
@@ -6356,23 +6405,37 @@ impl Turn {
     }
 
     /// 235 §8: tail marks `(low, high)` in bytes for a log-mode session, reusing
-    /// 201's `agent.endless.tail_*`, agent tail overrides and per-session override.
+    /// 201's `agent.endless.tail_*`, agent tail overrides, per-session override,
+    /// and [`crate::endless::DESK_LOG_LONG_TAIL`] as the default for desk and
+    /// desk-stream Log sessions.
     async fn log_tail_marks(&self, allowance: usize) -> (u32, u32) {
-        let meta_tail = self
+        let meta = self
             .shared
             .store
             .endless_meta(self.shared.id)
             .await
-            .ok()
-            .and_then(|m| m.tail);
-        let base = self
+            .unwrap_or_default();
+        let is_desk_or_stream = meta.is_desk_or_stream
+            || self.shared.kind == SessionKind::Stream
+            || self.shared.stream_of.is_some();
+        let tail_owner = self
+            .shared
+            .stream_of
+            .or(meta.stream_of)
+            .unwrap_or(self.shared.id);
+        let agent_tail = self
             .shared
             .endless
             .as_ref()
-            .map(|e| e.tail_config(self.shared.id))
-            .unwrap_or_else(|| self.shared.cfg.endless.clone());
-        base.with_tail(meta_tail.as_ref())
-            .tail_marks(allowance as u64)
+            .and_then(|e| e.agent_tail(tail_owner));
+        let base = self.endless_cfg();
+        base.resolved_tail_config(
+            MemoryMode::Log,
+            is_desk_or_stream,
+            agent_tail.as_ref(),
+            meta.tail.as_ref(),
+        )
+        .tail_marks(allowance as u64)
     }
 
     /// 235 §7: allowed session set for `log_*` tools when this session's desk has
@@ -9491,10 +9554,7 @@ impl Turn {
                 match self.shared.endless.as_ref().filter(|_| endless) {
                     Some(e) => e.config().view_bytes / 4,
                     None => self.threshold(window).unwrap_or_else(|| {
-                        crate::notebook_context::default_limit(
-                            window,
-                            self.shared.epochs_settings.read().compact_at,
-                        )
+                        crate::notebook_context::default_limit(window, self.effective_compact_at())
                     }),
                 }
             };
@@ -11287,14 +11347,10 @@ impl Turn {
                 None => (None, r#override),
             }
         };
-        let cfg_style = *self
-            .shared
-            .compact_style
-            .read()
-            .unwrap_or_else(|p| p.into_inner());
         // `can_see`, not `vision`: images that go as text only until the next
         // compaction (`images_off`) do not turn a snap into a cut.
         let vision = current.can_see();
+        let cfg_style = self.effective_compact_style(vision);
         let mut style = compact::resolve(r#override, cfg_style, reason, vision)?;
         // 52 §7.2: a summary reads the images, so pending ones are inspected
         // first (and the notes counted below); cut/clear/snap discard or keep
@@ -18367,5 +18423,125 @@ mod tests {
                 "stream notice must not appear in system prompt"
             );
         });
+    }
+
+    /// Agents (desks) and desk streams in Log mode default to [`DESK_LOG_LONG_TAIL`]
+    /// (Fixed 256 KB / 512 KB), while plain chats keep the unchanged 24 KB / 64 KB
+    /// default; agent-file `AgentTail` and per-session `TailOverride` still win
+    /// (and streams inherit their parent desk's `AgentTail`).
+    #[tokio::test]
+    async fn desk_and_stream_log_tail_marks_use_long_tail_and_respect_overrides() {
+        let dir = crate::test_dir("desk-stream-long-tail");
+        let db = dir.path().join("sessions.sqlite");
+        let store = Store::open(&db, None).await.unwrap();
+        let log = crate::log_index::LogIndex::open(
+            dir.path().join("log.sqlite"),
+            db,
+            crate::LogConfig::default(),
+        )
+        .await
+        .unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let endless = crate::Endless::new(
+            store.clone(),
+            rt,
+            Client::new().unwrap(),
+            Auth::stub(dir.path()),
+            Arc::new(models::Catalog::load(dir.path())),
+            crate::EndlessConfig::default(),
+            None,
+        );
+
+        let chat = SessionId::new();
+        store
+            .create_session(chat, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        store
+            .set_session_memory(chat, MemoryMode::Log)
+            .await
+            .unwrap();
+
+        let desk = SessionId::new();
+        store
+            .create_session(desk, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        store.set_desk(desk, Some("ops")).await.unwrap();
+        store
+            .set_session_memory(desk, MemoryMode::Log)
+            .await
+            .unwrap();
+        let (stream, _) = store.fork_stream(desk, "s1").await.unwrap();
+
+        let mk_turn = |id: SessionId, kind: SessionKind, stream_of: Option<SessionId>| {
+            let store = store.clone();
+            let log = log.clone();
+            let endless = endless.clone();
+            let dir_path = dir.path().to_path_buf();
+            async move {
+                let (mut s, _rx) =
+                    gateway_session(&dir_path, store, id, "http://127.0.0.1:1".into()).await;
+                s = s
+                    .with_kind(kind)
+                    .with_stream(stream_of, None)
+                    .with_log(log)
+                    .with_endless(endless);
+                Turn::new(
+                    s.shared.clone(),
+                    Some(TurnId::new()),
+                    CancellationToken::new(),
+                    s.state.take().unwrap(),
+                )
+            }
+        };
+
+        let t_chat = mk_turn(chat, SessionKind::Chat, None).await;
+        let t_desk = mk_turn(desk, SessionKind::Chat, None).await;
+        let t_stream = mk_turn(stream, SessionKind::Stream, Some(desk)).await;
+
+        // Default tail marks: plain chat unchanged (24 KB / 64 KB); desk & stream use long tail (256 KB / 512 KB).
+        assert_eq!(t_chat.log_tail_marks(2_000_000).await, (24_000, 64_000));
+        assert_eq!(t_desk.log_tail_marks(2_000_000).await, (256_000, 512_000));
+        assert_eq!(t_stream.log_tail_marks(2_000_000).await, (256_000, 512_000));
+        // Smaller allowance scales proportionally to 25% / 50%.
+        assert_eq!(t_desk.log_tail_marks(600_000).await, (150_000, 300_000));
+        assert_eq!(t_stream.log_tail_marks(600_000).await, (150_000, 300_000));
+
+        // SessionMemoryQuery (`endless.memory`) reports the exact same defaults.
+        let m_chat = endless.memory(chat).await.unwrap();
+        let m_desk = endless.memory(desk).await.unwrap();
+        let m_stream = endless.memory(stream).await.unwrap();
+        assert_eq!((m_chat.tail_low, m_chat.tail_high), (24_000, 64_000));
+        assert_eq!((m_desk.tail_low, m_desk.tail_high), (256_000, 512_000));
+        assert_eq!((m_stream.tail_low, m_stream.tail_high), (256_000, 512_000));
+
+        // Agent file tail keys on the desk override both desk and forked stream.
+        endless.set_agent_tail(
+            desk,
+            crate::AgentTail {
+                mode: Some(crate::TailMode::Fixed),
+                low_bytes: Some(32_000),
+                high_bytes: Some(96_000),
+                ..Default::default()
+            },
+        );
+        assert_eq!(t_desk.log_tail_marks(2_000_000).await, (32_000, 96_000));
+        assert_eq!(t_stream.log_tail_marks(2_000_000).await, (32_000, 96_000));
+
+        // Per-session TailOverride on the stream beats the agent file override.
+        store
+            .set_endless_tail(
+                stream,
+                Some(crate::TailOverride {
+                    mode: crate::TailMode::Fixed,
+                    low: 16_000.0,
+                    high: 48_000.0,
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(t_stream.log_tail_marks(2_000_000).await, (16_000, 48_000));
+        assert_eq!(t_desk.log_tail_marks(2_000_000).await, (32_000, 96_000));
     }
 }

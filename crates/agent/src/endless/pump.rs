@@ -4495,10 +4495,17 @@ pub(crate) async fn set_mode(
 
 pub(crate) async fn memory(inner: &Inner, session: SessionId) -> anyhow::Result<SessionMemory> {
     let store = inner.store_for(session);
-    let mode = store.session_memory(session).await?;
+    let meta = store.endless_meta(session).await?;
+    let mode = meta.mode;
+    let tail_owner = meta.stream_of.unwrap_or(session);
+    let agent_tail = inner.agent_tails.lock().get(&tail_owner).copied();
     let Some(state) = state_of(inner, session) else {
-        let tail = store.endless_meta(session).await?.tail;
-        let cfg = with_agent_tail(inner, session, &inner.cfg.read());
+        let cfg = inner.cfg.read().resolved_tail_config(
+            mode,
+            meta.is_desk_or_stream,
+            agent_tail.as_ref(),
+            None,
+        );
         let mut out = tail_status(
             SessionMemory {
                 mode,
@@ -4506,7 +4513,7 @@ pub(crate) async fn memory(inner: &Inner, session: SessionId) -> anyhow::Result<
                 ..Default::default()
             },
             &cfg,
-            tail,
+            meta.tail,
             turn_allowance_bytes(inner, session),
         );
         if mode == MemoryMode::Log {
@@ -4591,7 +4598,7 @@ pub(crate) async fn memory(inner: &Inner, session: SessionId) -> anyhow::Result<
     };
     let mut out = tail_status(
         m,
-        &with_agent_tail(inner, session, &full_cfg),
+        &full_cfg.resolved_tail_config(mode, meta.is_desk_or_stream, agent_tail.as_ref(), None),
         tail,
         turn_allowance_bytes(inner, session),
     );

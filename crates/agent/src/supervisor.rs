@@ -23810,12 +23810,12 @@ pub(crate) mod tests {
         let dir = a.rt.data_dir.clone();
         let agents = Agents::spawn(a);
 
-        // Initial defaults match legacy booleans (chat=epochs, desk=endless, meeting=epochs).
+        // Initial defaults: chat=epochs, desk=log, meeting=epochs.
         assert_eq!(
             agents.ask(GetMemoryDefaults).await.unwrap(),
             MemoryDefaults {
                 chat: MemoryMode::Epochs,
-                desk: MemoryMode::Endless,
+                desk: MemoryMode::Log,
                 meeting: MemoryMode::Epochs,
             }
         );
@@ -24128,6 +24128,48 @@ pub(crate) mod tests {
                 .mode,
             MemoryMode::Endless
         );
+    }
+
+    /// Native subagents (`SpawnChild`) default to classic `MemoryMode::Epochs`
+    /// even when spawned from a `MemoryMode::Log` desk, and per-session
+    /// `SetSessionMemory` still overrides them.
+    #[tokio::test]
+    async fn spawned_subagent_defaults_to_epochs_and_allows_memory_override() {
+        let (_scratch, a) = agents_with(false).await;
+        let store = a.store.clone();
+        let agents = Agents::spawn(a);
+
+        // Open a desk session (defaulting to Log) and mark it as a desk.
+        let desk = agents
+            .ask(CreateSession {
+                options: crate::CreateSessionOptions {
+                    memory: Some(MemoryMode::Log),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap()
+            .session;
+        store.set_desk(desk, Some("ops")).await.unwrap();
+        assert_eq!(store.session_memory(desk).await.unwrap(), MemoryMode::Log);
+
+        // Spawn a native theuth subagent under the Log desk: defaults to Epochs.
+        let (_, child, _) = agents
+            .ask(spawn(desk, "worker", "check something"))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.session_memory(child).await.unwrap(),
+            MemoryMode::Epochs
+        );
+
+        // Per-session `set_session_memory` override still wins on the subagent.
+        store
+            .set_session_memory(child, MemoryMode::Log)
+            .await
+            .unwrap();
+        assert_eq!(store.session_memory(child).await.unwrap(), MemoryMode::Log);
     }
 
     /// `epochs_settings_get/set` validates bounds, persists `agent.compact_at`

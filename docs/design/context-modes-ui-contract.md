@@ -31,7 +31,7 @@ pub struct MemoryDefaults { pub chat: MemoryMode, pub desk: MemoryMode, pub meet
   - `NewRootSession` (`api.new_session`, supervisor ~L9090) also applies `defaults.chat` with the same fallbacks (today it always makes epochs).
   - desk (`Roster::desk_mode`, roster lib.rs ~L1221): `memory:` in the agent file wins, else `defaults.desk`; subscribe to `MemoryDefaultsChanged`.
   - meeting (`meeting::endless::Config`, meeting endless.rs/lib.rs): `defaults.meeting`, and **Log is allowed for meetings** (pass it through to the meeting session; fall back to Epochs when the index is off). Subscribe to `MemoryDefaultsChanged`.
-- No default value changes: with no `agent.memory_default` in config.yaml everything resolves exactly as today.
+- Default values (`context-defaults`, 2026-12-04): with no `agent.memory_default` in `config.yaml`, `chat` resolves to `epochs`, `desk` resolves to `log` (unless legacy `agent.endless.default_desk: true` is set, which resolves to `endless`), and `meeting` resolves to `epochs`. Desk and desk-stream `log` sessions default to a long tail (`fixed`, 256 KB low / 512 KB high) unless overridden by `config.yaml`, agent front matter, or per-session tail override.
 
 ### Epochs settings (so the Epochs sub-tab is real)
 ```rust

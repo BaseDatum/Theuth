@@ -279,11 +279,12 @@ pub use dreaming_ledger::{
     LedgerStop, LedgerToolError, LedgerUserMessage,
 };
 pub use endless::{
-    AgentTail, Backfill, Backlog, DescribeImages, Endless, EndlessConfig, EndlessProgress,
-    EndlessStats, GuardTrips, MemoryDefaultConfig, MemoryDefaults, MemoryMode, Profile,
-    SessionMemory, SetMode, Stalled, TailMode, TailOverride, UnitFilter, ViewLine,
+    AgentTail, Backfill, Backlog, DESK_LOG_LONG_TAIL, DescribeImages, Endless, EndlessConfig,
+    EndlessProgress, EndlessStats, GuardTrips, MemoryDefaultConfig, MemoryDefaults, MemoryMode,
+    Profile, SessionMemory, SetMode, Stalled, TailMode, TailOverride, UnitFilter, ViewLine,
     resolved_compactor_model,
 };
+pub use loop_::SUBAGENT_COMPACT_AT;
 pub use graph::{
     AgentGraph, AgentGraphChanged, GRAPH_ACTOR, Graph, GraphCursor, GraphEdge, GraphNode,
     GraphNodeKind, GraphOlder, GraphOutcome, GraphPulse, GraphPulseKind, GraphWait,
@@ -5300,6 +5301,13 @@ pub struct SubagentsConfig {
     pub max_runtime_secs: u64,
     /// How long `send_message{await_reply}` waits.
     pub reply_timeout_secs: u64,
+    /// Auto-compaction threshold for native subagents as a fraction of the
+    /// model's context window (`0` disables it); unset defaults to `0.5` (50%).
+    pub compact_at: Option<f32>,
+    /// Compaction style for native subagents (`summary` | `cut` | `snap`);
+    /// unset defaults to `snap` when the subagent's model is vision-capable,
+    /// falling back to `agent.compact_style` (default `summary`) for text-only models.
+    pub compact_style: Option<CompactStyle>,
 }
 
 impl Default for SubagentsConfig {
@@ -5312,6 +5320,8 @@ impl Default for SubagentsConfig {
             max_concurrent_external: 32,
             max_runtime_secs: 600,
             reply_timeout_secs: 120,
+            compact_at: None,
+            compact_style: None,
         }
     }
 }

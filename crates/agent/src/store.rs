@@ -7235,6 +7235,8 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
                 effort_override: Some("high".into()),
                 agent_effort: Some("low".into()),
                 tail: Some(tail),
+                is_desk_or_stream: false,
+                stream_of: None,
             }
         );
         assert_eq!(store.endless_units(fork).await.unwrap(), units);

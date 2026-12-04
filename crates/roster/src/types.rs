@@ -243,7 +243,7 @@ pub struct AgentFile {
     #[cfg_attr(feature = "ts", ts(type = "\"any\" | \"vm\" | `vm:${string}`"))]
     pub runs_in: RunsIn,
     /// 137 D12 / §10: the memory mode of every desk session it opens;
-    /// `None` = `agent.endless.default_desk`.
+    /// `None` = `agent.memory_default.desk` (default `log`).
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub memory: Option<agent::MemoryMode>,

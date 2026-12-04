@@ -469,7 +469,7 @@ compaction cannot help and why (window or override, `fixed`, `avail`),
 and no attempt until `limit` or `fixed` moves by more than 10 % of the
 trigger. The overflow path (§8.5) is unaffected.
 
-`compact_at` defaults to 0.8. The results of the batch that just ran are
+`compact_at` defaults to 0.8 for top-level sessions. Native theuth subagents (`spawn_subagent` children, `depth > 0`, `kind == chat`, non-stream) default to classic `epochs` compaction at **0.5** (50 % of the model's context window) using `snap` when the model is vision-capable (and `agent.compact_style`, default `summary`, when text-only); explicit `agent.subagents.compact_at`, `agent.subagents.compact_style`, per-session `SetCompaction`, and `set_session_memory` overrides win. The results of the batch that just ran are
 in `appended`, so the 20 % headroom is not for them; it covers the next
 completion (bounded by the model's output limit) and the `chars/4` error
 on the appended slice. On a 200k window that is 40k tokens. No separate
