@@ -4,7 +4,8 @@ import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { LayoutDashboard, Plus } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useSidebarIsMobile } from '@/components/ui/sidebar'
+import { useSidebar, useSidebarIsMobile } from '@/components/ui/sidebar'
+import { headerToggle } from '@/lib/sidebar-corner'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { type PressDragProps, usePressDrag } from '@/hooks/use-press-drag'
 import { active } from '@/store/engine-scope'
@@ -492,6 +493,8 @@ function CornerTabs() {
 /** Shown inside the space container when the active space has zero panes; backdrop stays drop-transparent. */
 function EmptyWorkspace() {
   const navigate = useNavigate()
+  // Same rule as every pane header: only when no rail or sidebar already offers the toggle.
+  const showToggle = headerToggle(useSidebar())
   const workspaces = usePanes((s) => s.workspaces)
   const activeLens = useActiveLens()
   const activeList = activeSpacesOf(workspaces)
@@ -514,9 +517,11 @@ function EmptyWorkspace() {
       data-empty-workspace=""
       className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-6 text-center"
     >
-      <div className="pointer-events-auto absolute top-2 left-2">
-        <SidebarToggle />
-      </div>
+      {showToggle && (
+        <div className="pointer-events-auto absolute top-2 left-2">
+          <SidebarToggle />
+        </div>
+      )}
       <div className="pointer-events-auto flex w-full max-w-sm flex-col items-center gap-3">
         <div className="flex size-10 items-center justify-center rounded-xl border border-border bg-surface-muted text-fg-secondary">
           <LayoutDashboard className="size-5" />
