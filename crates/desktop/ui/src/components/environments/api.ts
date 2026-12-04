@@ -9,7 +9,7 @@ import { useDraftTarget, useDrafts } from '@/lib/drafts'
 import { forEngine, isEngineCallError, namedParams } from '@/lib/engine-call'
 import { lastProject, MAIN_ID } from '@/lib/lens'
 import { usePanes } from '@/lib/panes'
-import { queryKeys } from '@/lib/rpc'
+import { queryKeys, useApi } from '@/lib/rpc'
 import { createWorkspacesApi, type NewItemDefaults } from '@/lib/workspaces-api'
 import type { Api } from '@/rpc/bindings/client'
 import { RpcError, type RpcClient } from '@/rpc/client'
@@ -287,20 +287,28 @@ export function useSessionOwnerEngine(
   session: string | null | undefined,
   targetEngine?: string | null,
 ): string | null {
-  const rpcApi = useConnection((s) => s.api)
+  let hookApi: Api | null = null
+  try {
+    hookApi = typeof useApi === 'function' ? useApi() : null
+  } catch {
+    hookApi = null
+  }
+  const connApi = useConnection((s) => s.api)
+  const rpcApi = connApi ?? hookApi
   const client = useConnection((s) => s.client)
+  const hasApiList =
+    !!rpcApi && typeof (rpcApi as unknown as Record<string, unknown>).list_sessions === 'function'
   const canListSessions = useConnection(
     (s) =>
       !!session &&
       (s.discovery.phase === 'legacy' || supports(s.discovery, { methods: ['list_sessions'], topics: [] })) &&
-      ((!!s.api && typeof (s.api as unknown as Record<string, unknown>).list_sessions === 'function') ||
-        s.client !== null),
+      (hasApiList || s.client !== null),
   )
   const { data: rows } = useQuery({
     queryKey: queryKeys.sessions,
     queryFn: () => {
-      if (rpcApi && typeof (rpcApi as unknown as Record<string, unknown>).list_sessions === 'function') {
-        return rpcApi.list_sessions()
+      if (hasApiList) {
+        return rpcApi!.list_sessions()
       }
       return client!.call<Array<{ id: string; here?: boolean; owner?: string }>>('list_sessions', [])
     },
