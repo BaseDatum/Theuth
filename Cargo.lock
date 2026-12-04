@@ -5941,7 +5941,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "2.36.0"
+version = "2.37.0"
 dependencies = [
  "agent",
  "anstream",
@@ -18976,7 +18976,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "relay"
-version = "2.36.0"
+version = "2.37.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -23797,7 +23797,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-ink"
-version = "2.36.0"
+version = "2.37.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -23849,7 +23849,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-push"
-version = "2.36.0"
+version = "2.37.0"
 dependencies = [
  "block2",
  "hex",
@@ -24246,7 +24246,7 @@ dependencies = [
 
 [[package]]
 name = "theuth"
-version = "2.36.0"
+version = "2.37.0"
 dependencies = [
  "a2a",
  "agent",
@@ -24330,7 +24330,7 @@ dependencies = [
 
 [[package]]
 name = "theuth-3d"
-version = "2.36.0"
+version = "2.37.0"
 dependencies = [
  "anyhow",
  "artifact",
@@ -24361,7 +24361,7 @@ dependencies = [
 
 [[package]]
 name = "theuth-3d-spec"
-version = "2.36.0"
+version = "2.37.0"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -27260,7 +27260,7 @@ dependencies = [
 
 [[package]]
 name = "webhooks"
-version = "2.36.0"
+version = "2.37.0"
 dependencies = [
  "agent",
  "anyhow",
