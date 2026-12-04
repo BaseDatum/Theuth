@@ -108,10 +108,49 @@ mod tests {
             s.contains("desktop='1'")
                 && s.contains("theuth-xvnc.service")
                 && s.contains("websockify 127.0.0.1:6080")
+                && s.contains("openbox-session")
+                && s.contains("x11-xserver-utils")
+                && s.contains("tint2")
+                && s.contains("-AlwaysShared")
         );
 
         let empty = render("lab", DEV, "", MANIFEST, false).unwrap();
         assert!(empty.contains("ticket=''") && empty.contains("desktop='0'"));
+    }
+
+    #[test]
+    fn repair_script_matches_cloud_init_desktop_configs() {
+        const REPAIR_SH: &str = include_str!("../../../../deploy/computer/repair-desktop.sh");
+        fn heredoc<'a>(script: &'a str, target: &str) -> &'a str {
+            let marker = format!("cat >{target} <<'EOF'\n");
+            let start = script
+                .find(&marker)
+                .unwrap_or_else(|| panic!("missing {marker}"))
+                + marker.len();
+            let end = script[start..]
+                .find("\nEOF\n")
+                .unwrap_or_else(|| panic!("unterminated heredoc for {target}"));
+            &script[start..start + end]
+        }
+
+        for path in [
+            "/home/engine/.config/openbox/autostart",
+            "/home/engine/.config/openbox/menu.xml",
+            "/home/engine/.config/tint2/tint2rc",
+        ] {
+            let from_init = heredoc(TEMPLATE, path);
+            let from_repair = heredoc(REPAIR_SH, path);
+            assert!(!from_init.is_empty(), "{path} empty");
+            assert_eq!(from_init, from_repair, "mismatch in {path}");
+        }
+        assert_eq!(
+            heredoc(TEMPLATE, "/etc/systemd/system/theuth-xvnc.service"),
+            heredoc(REPAIR_SH, "\"$tmpdir/theuth-xvnc.service\"")
+        );
+        assert_eq!(
+            heredoc(TEMPLATE, "/etc/systemd/system/theuth-wm.service"),
+            heredoc(REPAIR_SH, "\"$tmpdir/theuth-wm.service\"")
+        );
     }
 
     #[test]

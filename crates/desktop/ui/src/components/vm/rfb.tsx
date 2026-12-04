@@ -30,6 +30,8 @@ const RETRY_MS = [1000, 2000, 4000, 8000, 15000]
 const MAX_CONSECUTIVE_FAILURES = 5
 
 export type RfbAccess = { ws_url: string; password: string; engine?: string | null }
+export type FitMode = 'scale' | 'resize'
+export type UseRfbOptions = { fitMode?: FitMode }
 
 export type Rfb = {
   /** The element the canvas mounts in. */
@@ -44,12 +46,22 @@ export type Rfb = {
 }
 
 /**
- * One RFB per access grant and attempt; the cleanup disconnects and drops the canvas. `scaleViewport: false`,
- * `resizeSession: fit` (the box's size is the guest's geometry), `clipViewport: false`. `viewOnly` and `fit` are pushed
- * without a reconnect. A dropped socket retries with backoff up to `MAX_CONSECUTIVE_FAILURES` before entering `failed`
- * (or immediately on permanent errors such as server rejection, unsupported engine mode, or security failure).
+ * One RFB per access grant and attempt; the cleanup disconnects and drops the canvas.
+ * - `fitMode: 'resize'` (default, used by `VmDesktop`): `scaleViewport: false`, `resizeSession: fit` (the box's size is
+ *   the guest's geometry).
+ * - `fitMode: 'scale'` (used by `NodeDesktop`): `scaleViewport: fit`, `resizeSession: false` (keeps the remote
+ *   framebuffer at a fixed size while scaling the canvas to fit the viewport).
+ * `clipViewport: false`, `showDotCursor: true`. `viewOnly`, `fit`, and `fitMode` are pushed without a reconnect. A
+ * dropped socket retries with backoff up to `MAX_CONSECUTIVE_FAILURES` before entering `failed` (or immediately on
+ * permanent errors such as server rejection, unsupported engine mode, or security failure).
  */
-export function useRfb(access: RfbAccess | null | undefined, viewOnly: boolean, fit: boolean): Rfb {
+export function useRfb(
+  access: RfbAccess | null | undefined,
+  viewOnly: boolean,
+  fit: boolean,
+  options?: UseRfbOptions,
+): Rfb {
+  const fitMode: FitMode = options?.fitMode ?? 'resize'
   const box = useRef<HTMLDivElement>(null)
   const rfb = useRef<RFB | null>(null)
   const client = useConnection((s) => s.client)
@@ -61,9 +73,10 @@ export function useRfb(access: RfbAccess | null | undefined, viewOnly: boolean, 
   const [desktopName, setDesktopName] = useState('')
   const consecutiveFailures = useRef(0)
   const prevAccess = useRef<RfbAccess | null | undefined>(access)
-  // The latest `viewOnly` / `fit`, for a session that connects after noVNC loads.
-  const latest = useRef({ viewOnly, fit })
-  latest.current = { viewOnly, fit }
+  const prevViewOnly = useRef(viewOnly)
+  // The latest `viewOnly` / `fit` / `fitMode`, for a session that connects after noVNC loads.
+  const latest = useRef({ viewOnly, fit, fitMode })
+  latest.current = { viewOnly, fit, fitMode }
 
   useEffect(() => {
     const target = box.current
@@ -76,6 +89,7 @@ export function useRfb(access: RfbAccess | null | undefined, viewOnly: boolean, 
     setConn(consecutiveFailures.current === 0 ? 'connecting' : 'reconnecting')
     let r: RFB | null = null
     let ro: ResizeObserver | null = null
+    let mo: MutationObserver | null = null
     let timer: number | undefined
     let dead = false
     let connected = false
@@ -93,16 +107,31 @@ export function useRfb(access: RfbAccess | null | undefined, viewOnly: boolean, 
       }
       const s = new Rfb(target, source, { credentials: { password: access.password } })
       r = s
-      s.scaleViewport = false
+      const cur = latest.current
       s.clipViewport = false
-      s.resizeSession = latest.current.fit
-      s.viewOnly = latest.current.viewOnly
+      s.showDotCursor = true
       s.background = 'transparent'
+      // Set `viewOnly` before `resizeSession` so noVNC's `_requestRemoteResize()` sees the right `_viewOnly`.
+      s.viewOnly = cur.viewOnly
+      if (cur.fitMode === 'scale') {
+        s.resizeSession = false
+        s.scaleViewport = cur.fit
+      } else {
+        s.scaleViewport = false
+        s.resizeSession = cur.fit
+      }
+      // The framebuffer size is the canvas's own width/height (unscaled): watch both layout resize and attribute
+      // updates so geometry stays accurate when `scaleViewport` holds the CSS box constant.
+      const canvas = target.querySelector('canvas')
+      const syncGeometry = () => {
+        if (canvas && canvas.width > 0) setGeometry(`${canvas.width}×${canvas.height}`)
+      }
       s.addEventListener('connect', () => {
         connected = true
         consecutiveFailures.current = 0
         setConn('connected')
         setReason(null)
+        syncGeometry()
       })
       s.addEventListener('securityfailure', (e) => {
         const msg = e.detail.reason ?? `security failure ${e.detail.status}`
@@ -136,28 +165,51 @@ export function useRfb(access: RfbAccess | null | undefined, viewOnly: boolean, 
         timer = window.setTimeout(() => setAttempt((n) => n + 1), RETRY_MS[delayIdx])
       })
       rfb.current = s
-      // The framebuffer size is the canvas's own size (unscaled): watch it for the geometry readout.
-      const canvas = target.querySelector('canvas')
-      ro = new ResizeObserver(() => {
-        if (canvas && canvas.width > 0) setGeometry(`${canvas.width}×${canvas.height}`)
-      })
-      if (canvas) ro.observe(canvas)
+      if (canvas) {
+        ro = new ResizeObserver(syncGeometry)
+        ro.observe(canvas)
+        if (typeof MutationObserver !== 'undefined') {
+          mo = new MutationObserver(syncGeometry)
+          mo.observe(canvas, { attributes: true, attributeFilter: ['width', 'height'] })
+        }
+        syncGeometry()
+      }
     })
     return () => {
       dead = true
       clearTimeout(timer)
       ro?.disconnect()
+      mo?.disconnect()
       rfb.current = null
       r?.disconnect()
       channel?.close()
     }
   }, [access, attempt, linkEngine])
   useEffect(() => {
-    if (rfb.current) rfb.current.viewOnly = viewOnly
-  }, [viewOnly])
-  useEffect(() => {
-    if (rfb.current) rfb.current.resizeSession = fit
-  }, [fit])
+    const s = rfb.current
+    const wasViewOnly = prevViewOnly.current
+    prevViewOnly.current = viewOnly
+    if (!s) return
+    // Set `viewOnly` before `resizeSession`: noVNC ignores `_requestRemoteResize()` while `_viewOnly` is true.
+    s.viewOnly = viewOnly
+    s.showDotCursor = true
+    if (fitMode === 'scale') {
+      s.resizeSession = false
+      s.scaleViewport = fit
+    } else {
+      s.scaleViewport = false
+      if (wasViewOnly && !viewOnly && fit) {
+        // Re-trigger remote resize now that input is enabled.
+        s.resizeSession = false
+        s.resizeSession = fit
+      } else {
+        s.resizeSession = fit
+      }
+    }
+    if (wasViewOnly && !viewOnly) {
+      s.focus()
+    }
+  }, [viewOnly, fit, fitMode])
 
   return {
     box,

@@ -14,7 +14,7 @@ import type { NodeDesktop } from './types'
 export function NodeDesktopView({ name, access, placeholder }: { name: string; access: NodeDesktop | null; /** Fixture only: drawn instead of a VNC session. */ placeholder?: ReactNode }) {
   const [taken, setTaken] = useState(false)
   const [fit, setFit] = useState(true)
-  const { box, rfb, conn, reason, geometry, desktopName, reconnect } = useRfb(placeholder ? null : access, !taken, fit)
+  const { box, rfb, conn, reason, geometry, desktopName, reconnect } = useRfb(placeholder ? null : access, !taken, fit, { fitMode: 'scale' })
   const shown = placeholder ? 'connected' : conn
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-lg bg-black">
