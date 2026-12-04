@@ -150,7 +150,7 @@ function activeServesHubTab(tab: Pick<SettingsTab, 'id' | 'required'>, discovery
 /**
  * How SettingsPage binds a tab's body when a paired hub (`meshClient`) differs from the active engine:
  * - Other categories, `meshClient === active`, or tabs the active engine already serves: standard `aimedAt(tab, target)`.
- * - `everywhere` Network tabs (`mesh`, `devices`): wrap in `StoresProvider stores={scope(meshClient)}` (`aimed: null`).
+ * - `everywhere` Network and Compute tabs (`mesh`, `devices`, `cloud-nodes`): wrap in `StoresProvider stores={scope(meshClient)}` (`aimed: null`).
  * - `machine` Network and Compute tabs (`machine`, `messaging`, `vms`): when `picked === null` (default) and the hub can serve it,
  *   aim at the hub's own machine (`client === meshClient && !forwarded`), running directly on the hub without `engine_call`.
  *   An explicit user pick (`picked !== null`, including This iPhone) is never overridden.

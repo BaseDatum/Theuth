@@ -1,5 +1,5 @@
 // Remote node self-update query (`update_status`) and action (`update_apply`) via `engine_call`.
-// Shared by Settings › Network › Machines and Settings › Network › Machines › Cloud nodes so
+// Shared by Settings › Network › Mesh and Settings › Compute › Cloud nodes so
 // both lists deduplicate `update_status` queries for the same online peer and never block rendering.
 
 import { useQueries, useQueryClient } from '@tanstack/react-query'

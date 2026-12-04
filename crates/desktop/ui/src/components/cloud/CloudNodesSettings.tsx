@@ -1,4 +1,4 @@
-// 224: Settings › Machines › Cloud nodes — the hosted nodes on the user's own provider accounts, with their status,
+// 224: Settings › Compute › Cloud nodes — the hosted nodes on the user's own provider accounts, with their status,
 // version and monthly price, and the ⋯ menu (Restart · Resize · Update now · Open terminal · View desktop · View logs · Destroy…).
 // Provider errors from `cloud_list` show inline here; every other status goes to the status bar (`notify`).
 
@@ -52,13 +52,14 @@ export type NodeUpdateControl = {
   onApply: () => void
 }
 
-/** The section, shown only on an engine with `cloudnodes` (the rest of the Machines tab never depends on it). */
+/** The section, shown only on an engine with `cloudnodes`. */
 export function CloudNodesSettings({
   initial,
   progress,
   mesh,
 }: {
   initial?: { dialog: CloudDialog; node: string; adding?: boolean } | { adding: true }
+  focus?: string | null
   progress?: string | null
   mesh?: MeshStatus
 }) {
@@ -195,7 +196,7 @@ export function CloudNodesSection({ initial, progress, mesh }: { initial?: { dia
   }
   const closeProgress = () => {
     setOpen(null)
-    if (progress) void navigate({ to: '/settings/$tab', params: { tab: 'mesh' }, search: {}, replace: true })
+    if (progress) void navigate({ to: '/settings/$tab', params: { tab: 'cloud-nodes' }, search: {}, replace: true })
   }
 
   const openTerminal = (name: string) =>

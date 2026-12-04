@@ -20,7 +20,7 @@ import { supports, type Discovery } from '@/rpc/discovery'
 
 export { MOVED_TABS, TAB_IDS, type SettingsTabId, isTab }
 
-/** 188: the categories column, top to bottom. Compute (Sandbox VMs) after Network; 210: Sharing after Compute (public web sharing, §7.4 item 4); 213: its hub. 225: Security (vault + external secrets) after Sharing. 216: Plugins last. */
+/** 188: the categories column, top to bottom. Compute (Sandbox VMs, Cloud nodes) after Network; 210: Sharing after Compute (public web sharing, §7.4 item 4); 213: its hub. 225: Security (vault + external secrets) after Sharing. 216: Plugins last. */
 export const CATEGORIES: readonly SettingsCategory[] = [general, models, agent, prompt, learning, voice, meetings, calendar, network, compute, sharing, security, channels, tools, plugins]
 
 /** A tab id and the category it belongs to. */

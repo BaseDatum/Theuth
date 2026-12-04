@@ -4,7 +4,7 @@ import { QRCodeSVG } from 'qrcode.react'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CLASS } from '@/components/chat/NewChatPane'
 import { Terminal as ShellView } from '@/components/chat/TerminalViewer'
-import { CloudNodesSettings, dispatchTerminalOpen } from '@/components/cloud/CloudNodesSettings'
+import { dispatchTerminalOpen } from '@/components/cloud/CloudNodesSettings'
 import { isNewerUpdate, usePeerUpdateApply, usePeerUpdates } from '@/components/cloud/nodeUpdate'
 import type { TerminalOpen } from '@/components/cloud/types'
 import { ConfigFlagRow } from '@/components/settings/ConfigFlagRow'
@@ -93,9 +93,9 @@ export function MachineTab() {
 
 /**
  * Settings › Network › Mesh: mesh-wide overview (name, hub lease, vault rotation), live topology diagram,
- * per-node hub/class/action table, cloud nodes, Nearby pairing, pairing string and SSH nodes.
+ * per-node hub/class/action table, Nearby pairing, pairing string and SSH nodes.
  */
-export function MeshTab({ progress }: { focus?: string | null; progress?: string | null } = {}) {
+export function MeshTab() {
   const api = useApi()
   const open = useConnection((c) => c.state === 'open')
   const status = useMesh({ refetchInterval: open ? TOPOLOGY_REFETCH_MS : false })
@@ -132,7 +132,6 @@ export function MeshTab({ progress }: { focus?: string | null; progress?: string
       <MeshOverview s={s} />
       <MeshTopology status={s} selectedId={selectedId} onSelectNode={selectNode} />
       <Machines s={s} selectedId={selectedId} registerRow={registerRow} onUnpair={setUnpair} />
-      <CloudNodesSettings progress={progress} mesh={s} />
       <NearbyList on={s.nearby} onPair={pairing.start} />
       <PairString />
       <OverSsh />
