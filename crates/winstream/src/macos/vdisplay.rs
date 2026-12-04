@@ -21,9 +21,8 @@ use objc2_core_foundation::{CFRunLoop, CGPoint, CGRect, CGSize, kCFRunLoopDefaul
 use objc2_core_graphics::{
     CGBeginDisplayConfiguration, CGCancelDisplayConfiguration, CGCompleteDisplayConfiguration,
     CGConfigureDisplayMirrorOfDisplay, CGConfigureDisplayOrigin, CGConfigureOption,
-    CGDirectDisplayID, CGDisplayBounds, CGDisplayConfigRef, CGDisplayIsInMirrorSet,
-    CGDisplayIsOnline, CGError, CGGetActiveDisplayList, CGMainDisplayID,
-    kCGNullDirectDisplay,
+    CGDirectDisplayID, CGDisplayBounds, CGDisplayConfigRef, CGDisplayIsInMirrorSet, CGError,
+    CGGetActiveDisplayList, CGMainDisplayID, kCGNullDirectDisplay,
 };
 use objc2_foundation::{NSArray, NSString};
 
@@ -37,9 +36,14 @@ const MAX_VDISP_LOGICAL_W: u32 = 5120;
 const MAX_VDISP_LOGICAL_H: u32 = 2880;
 /// Default refresh rate in Hz.
 const DEFAULT_REFRESH_HZ: f64 = 60.0;
-/// How long to wait for WindowServer to report the newly created display online.
-const ONLINE_WAIT_TIMEOUT: Duration = Duration::from_millis(800);
+/// How long to wait for WindowServer to report the newly created display active.
+const ONLINE_WAIT_TIMEOUT: Duration = Duration::from_millis(1500);
 const ONLINE_POLL_INTERVAL: Duration = Duration::from_millis(20);
+/// How long to wait inside [`VirtualDisplay::destroy`] for WindowServer and the
+/// in-process CoreGraphics display table to unregister the destroyed virtual display.
+const DESTROY_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
+const DESTROY_SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_millis(500);
+const DESTROY_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// Error returned when virtual display creation or reconfiguration fails.
 #[derive(Debug, thiserror::Error)]
@@ -226,7 +230,42 @@ impl Drop for SerialQueue {
 }
 
 /// Sendable wrapper for a retained `CGVirtualDisplay` Objective-C object.
-struct SendObj(Retained<AnyObject>);
+///
+/// Always releases the underlying object inside an `autoreleasepool` so any
+/// autoreleased temporaries allocated inside `-[CGVirtualDisplay dealloc]` are
+/// drained immediately regardless of which thread drops it.
+struct SendObj(Option<Retained<AnyObject>>);
+
+impl SendObj {
+    fn new(obj: Retained<AnyObject>) -> Self {
+        Self(Some(obj))
+    }
+
+    fn as_ref(&self) -> &AnyObject {
+        self.0
+            .as_deref()
+            .expect("SendObj accessed after drop")
+    }
+
+    fn clone_retained(&self) -> Self {
+        Self(Some(
+            self.0
+                .as_ref()
+                .expect("SendObj cloned after drop")
+                .clone(),
+        ))
+    }
+}
+
+impl Drop for SendObj {
+    fn drop(&mut self) {
+        if let Some(obj) = self.0.take() {
+            autoreleasepool(|_| {
+                drop(obj);
+            });
+        }
+    }
+}
 
 // SAFETY: `CGVirtualDisplay` is only mutated via `run_on_display_thread`, and releasing
 // an ObjC object is thread-safe (we also drop it on the display thread).
@@ -255,7 +294,7 @@ pub struct VirtualDisplayInfo {
 /// causing WindowServer to remove the virtual monitor immediately.
 pub struct VirtualDisplay {
     obj: Mutex<Option<SendObj>>,
-    _queue: SerialQueue,
+    queue: Mutex<Option<SerialQueue>>,
     info: Mutex<VirtualDisplayInfo>,
     orig_main_display: CGDirectDisplayID,
     hi_dpi: AtomicBool,
@@ -280,6 +319,11 @@ impl VirtualDisplay {
             ));
         }
 
+        // Pull fresh display topology from WindowServer before querying active displays
+        // (essential in headless `t` where no main-thread AppKit CFRunLoop drains
+        // SkyLight display-reconfiguration notifications).
+        refresh_cg_display_table();
+
         let orig_main = CGMainDisplayID();
         if orig_main == 0 {
             return Err(VDisplayError::Unavailable(
@@ -296,9 +340,17 @@ impl VirtualDisplay {
         let created = run_on_display_thread(move || create_on_thread(queue_ptr))??;
         let (obj, display_id, logical_w, logical_h, is_hidpi) = created;
 
-        // Wait for WindowServer to bring the display online.
+        // Wait for WindowServer and CoreGraphics' in-process display table to include
+        // `display_id` in `CGGetActiveDisplayList`. Do NOT rely on `CGDisplayIsOnline`
+        // alone: for an unregistered display ID, CoreGraphics returns `0xffffffff` which
+        // converts to `true` as `bool`, skipping the wait and causing `CGConfigureDisplayOrigin`
+        // to fail with `kCGErrorIllegalArgument` (1001).
         let deadline = Instant::now() + ONLINE_WAIT_TIMEOUT;
-        while !CGDisplayIsOnline(display_id) && Instant::now() < deadline {
+        while !active_display_list_contains(display_id) {
+            refresh_cg_display_table();
+            if active_display_list_contains(display_id) || Instant::now() >= deadline {
+                break;
+            }
             thread::sleep(ONLINE_POLL_INTERVAL);
         }
 
@@ -311,6 +363,13 @@ impl VirtualDisplay {
             let _ = run_on_display_thread(move || {
                 drop(obj);
             });
+            drop(queue);
+            let _ = wait_until_display_gone(
+                DESTROY_SHUTDOWN_WAIT_TIMEOUT,
+                DESTROY_POLL_INTERVAL,
+                || active_display_list_contains(display_id),
+                refresh_cg_display_table,
+            );
             return Err(err);
         }
 
@@ -348,7 +407,7 @@ impl VirtualDisplay {
 
         Ok(Self {
             obj: Mutex::new(Some(obj)),
-            _queue: queue,
+            queue: Mutex::new(Some(queue)),
             info: Mutex::new(info),
             orig_main_display: orig_main,
             hi_dpi: AtomicBool::new(is_hidpi),
@@ -400,11 +459,11 @@ impl VirtualDisplay {
                     "virtual display already destroyed".to_owned(),
                 ));
             };
-            SendObj(send_obj.0.clone())
+            send_obj.clone_retained()
         };
 
         let applied = run_on_display_thread(move || {
-            let res = apply_display_settings(&display_obj.0, target_w, target_h, want_hidpi);
+            let res = apply_display_settings(display_obj.as_ref(), target_w, target_h, want_hidpi);
             drop(display_obj);
             res
         })??;
@@ -436,9 +495,11 @@ impl VirtualDisplay {
         Ok(*guard)
     }
 
-    /// Explicitly tear down the virtual display now.
+    /// Explicitly tear down the virtual display now and wait for WindowServer and the
+    /// in-process CoreGraphics display table to unregister it.
     pub fn destroy(&self) {
         let taken = self.obj.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let taken_queue = self.queue.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(obj) = taken {
             let display_id = self.display_id();
             if let Err(e) = run_on_display_thread(move || {
@@ -449,9 +510,37 @@ impl VirtualDisplay {
                     error = %e,
                     "failed to destroy CGVirtualDisplay on display thread; dropped on caller thread"
                 );
-            } else {
-                tracing::info!(display_id, "destroyed macOS CGVirtualDisplay");
             }
+            drop(taken_queue);
+
+            let wait_timeout = if SHUTTING_DOWN.load(Ordering::SeqCst) {
+                DESTROY_SHUTDOWN_WAIT_TIMEOUT
+            } else {
+                DESTROY_WAIT_TIMEOUT
+            };
+            match wait_until_display_gone(
+                wait_timeout,
+                DESTROY_POLL_INTERVAL,
+                || active_display_list_contains(display_id),
+                refresh_cg_display_table,
+            ) {
+                Some(elapsed) => {
+                    tracing::info!(
+                        display_id,
+                        elapsed_ms = elapsed.as_millis() as u64,
+                        "destroyed macOS CGVirtualDisplay"
+                    );
+                }
+                None => {
+                    tracing::warn!(
+                        display_id,
+                        timeout_ms = wait_timeout.as_millis() as u64,
+                        "CGVirtualDisplay released but still listed in CGGetActiveDisplayList after timeout"
+                    );
+                }
+            }
+        } else {
+            drop(taken_queue);
         }
     }
 }
@@ -603,7 +692,7 @@ fn create_on_thread(
                 // SAFETY: `displayID` selector verified above.
                 let display_id: CGDirectDisplayID = unsafe { msg_send![&*disp, displayID] };
                 if display_id != 0 {
-                    return Ok((SendObj(disp), display_id, mode_w, mode_h, hidpi));
+                    return Ok((SendObj::new(disp), display_id, mode_w, mode_h, hidpi));
                 }
                 last_err = format!("CGVirtualDisplay.displayID returned 0 for {mode_w}x{mode_h}");
             }
@@ -850,6 +939,64 @@ fn apply_display_origin(
     Ok(())
 }
 
+/// Synchronously refresh CoreGraphics' in-process display table from WindowServer.
+///
+/// Once AppKit (`NSWorkspace` / `FocusGuard`) and `ScreenCaptureKit` initialize in a process
+/// whose main thread is not pumping an AppKit `CFRunLoop` (such as headless `t --serve`, CLI
+/// harnesses, or unit tests), SkyLight caches `CGGetActiveDisplayList` / `CGDisplayIsOnline`
+/// in-process and expects main-runloop display reconfiguration notifications to invalidate it.
+/// Committing an empty `CGDisplayConfigRef` for the session synchronously pulls the current
+/// display list from WindowServer (~1–2 ms) without altering display geometry or emitting
+/// external reconfiguration callbacks.
+pub(crate) fn refresh_cg_display_table() {
+    let mut cfg: CGDisplayConfigRef = ptr::null_mut();
+    // SAFETY: `cfg` receives a session display configuration handle committed below.
+    let err = unsafe { CGBeginDisplayConfiguration(&mut cfg) };
+    if err == CGError::Success && !cfg.is_null() {
+        // SAFETY: Committing an empty configuration frees `cfg` and refreshes SkyLight's
+        // in-process display table from WindowServer.
+        let _ = unsafe { CGCompleteDisplayConfiguration(cfg, CGConfigureOption::ForSession) };
+    }
+}
+
+fn active_display_list_contains(display_id: CGDirectDisplayID) -> bool {
+    let mut ids = [0u32; 32];
+    let mut count = 0u32;
+    // SAFETY: `ids` has capacity 32; `count` receives the active display count.
+    let err = unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) };
+    if err != CGError::Success {
+        return false;
+    }
+    ids[..(count as usize).min(ids.len())].contains(&display_id)
+}
+
+/// Poll until `is_present()` returns `false` (or `timeout` elapses), invoking `refresh()`
+/// whenever the display is still reported present so stale in-process CoreGraphics display
+/// caches cannot mask teardown.
+fn wait_until_display_gone(
+    timeout: Duration,
+    poll_interval: Duration,
+    mut is_present: impl FnMut() -> bool,
+    mut refresh: impl FnMut(),
+) -> Option<Duration> {
+    let start = Instant::now();
+    if !is_present() {
+        return Some(start.elapsed());
+    }
+    loop {
+        refresh();
+        if !is_present() {
+            return Some(start.elapsed());
+        }
+        let elapsed = start.elapsed();
+        if elapsed >= timeout {
+            return None;
+        }
+        let remaining = timeout.saturating_sub(elapsed);
+        thread::sleep(poll_interval.min(remaining));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -938,13 +1085,13 @@ mod tests {
         // and cloning a Retained<AnyObject> under a lock keeps the object alive even if the slot
         // is concurrently cleared before the worker runs.
         let worker = RunLoopWorker::spawn().expect("spawn RunLoopWorker");
-        let slot: Mutex<Option<SendObj>> = Mutex::new(Some(SendObj(
+        let slot: Mutex<Option<SendObj>> = Mutex::new(Some(SendObj::new(
             Retained::into_super(NSString::from_str("vdisplay-clone-test")).into(),
         )));
 
         let cloned = {
             let guard = slot.lock().unwrap();
-            SendObj(guard.as_ref().unwrap().0.clone())
+            guard.as_ref().unwrap().clone_retained()
         };
         // Simulate concurrent `destroy()` taking and dropping the original slot.
         drop(slot.lock().unwrap().take());
@@ -953,8 +1100,8 @@ mod tests {
             .run(move || {
                 // Allocate an autoreleased NSArray inside the worker job too.
                 let arr_cls = AnyClass::get(c"NSArray").unwrap();
-                let ptr = Retained::as_ptr(&cloned.0);
-                // SAFETY: `cloned.0` is an `NSString`, valid as an NSArray element.
+                let ptr: *const AnyObject = cloned.as_ref();
+                // SAFETY: `cloned` wraps an `NSString`, valid as an NSArray element.
                 let count: usize = unsafe {
                     let raw: *mut NSArray<AnyObject> = msg_send![
                         arr_cls,
@@ -968,6 +1115,74 @@ mod tests {
             })
             .expect("worker job should succeed");
         assert_eq!(len, 1);
+    }
+
+    #[test]
+    fn wait_until_display_gone_handles_immediate_stale_refresh_and_timeout() {
+        // Immediate disappearance does not call refresh unnecessarily.
+        let mut refreshes = 0usize;
+        let gone = wait_until_display_gone(
+            Duration::from_millis(200),
+            Duration::from_millis(5),
+            || false,
+            || refreshes += 1,
+        );
+        assert!(gone.is_some());
+        assert_eq!(refreshes, 0);
+
+        // Stale in-process cache clears once `refresh` runs twice.
+        let present = AtomicBool::new(true);
+        let mut refresh_count = 0usize;
+        let gone_after_refresh = wait_until_display_gone(
+            Duration::from_millis(200),
+            Duration::from_millis(5),
+            || present.load(Ordering::SeqCst),
+            || {
+                refresh_count += 1;
+                if refresh_count >= 2 {
+                    present.store(false, Ordering::SeqCst);
+                }
+            },
+        );
+        assert!(gone_after_refresh.is_some());
+        assert_eq!(refresh_count, 2);
+
+        // Bounded timeout when the display remains present.
+        let mut stuck_refreshes = 0usize;
+        let timed_out = wait_until_display_gone(
+            Duration::from_millis(20),
+            Duration::from_millis(5),
+            || true,
+            || stuck_refreshes += 1,
+        );
+        assert!(timed_out.is_none());
+        assert!(stuck_refreshes >= 1);
+    }
+
+    #[test]
+    fn main_thread_runner_and_worker_both_release_send_obj_on_drop() {
+        // Verify both execution paths (registered MainThreadRunner and RunLoopWorker) drop
+        // `SendObj` cleanly inside an autoreleasepool.
+        let obj1 = SendObj::new(Retained::into_super(NSString::from_str("runner-drop")).into());
+        let executed = std::sync::Arc::new(AtomicBool::new(false));
+        let executed_clone = std::sync::Arc::clone(&executed);
+        let runner: MainThreadRunner = Box::new(move |job| {
+            executed_clone.store(true, Ordering::SeqCst);
+            job();
+        });
+        run_with_runner(&runner, move || {
+            drop(obj1);
+        })
+        .expect("runner drop should succeed");
+        assert!(executed.load(Ordering::SeqCst));
+
+        let obj2 = SendObj::new(Retained::into_super(NSString::from_str("worker-drop")).into());
+        let worker = RunLoopWorker::spawn().expect("spawn worker");
+        worker
+            .run(move || {
+                drop(obj2);
+            })
+            .expect("worker drop should succeed");
     }
 
     /// Hardware integration test exercising live `CGVirtualDisplay` creation and teardown.
@@ -985,6 +1200,16 @@ mod tests {
         assert_eq!(CGMainDisplayID(), orig_main, "main display must be preserved");
         assert!(info.origin_x >= 1.0 && info.origin_y >= 1.0);
         assert!(info.logical_w >= 1000.0 && info.logical_h >= 600.0);
+        assert!(
+            active_display_list_contains(info.display_id),
+            "virtual display {} should appear in CGGetActiveDisplayList while active",
+            info.display_id
+        );
         vdisp.destroy();
+        assert!(
+            !active_display_list_contains(info.display_id),
+            "virtual display {} should already be gone from CGGetActiveDisplayList when destroy() returns",
+            info.display_id
+        );
     }
 }

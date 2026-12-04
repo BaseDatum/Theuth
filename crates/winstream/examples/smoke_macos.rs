@@ -52,7 +52,9 @@ mod macos_smoke {
     const CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
     const INITIAL_MEDIA_TIMEOUT: Duration = Duration::from_secs(3);
     const IDR_TIMEOUT: Duration = Duration::from_secs(2);
-    const RESTORE_WAIT: Duration = Duration::from_secs(1);
+    const VDISPLAY_TEARDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+    const RESTORE_POLL_TIMEOUT: Duration = Duration::from_secs(1);
+    const TEARDOWN_POLL_INTERVAL: Duration = Duration::from_millis(50);
     const RESTORE_TOLERANCE_PT: f64 = 4.0;
     const TARGET_RESIZE_W: f64 = 900.0;
     const TARGET_RESIZE_H: f64 = 620.0;
@@ -273,6 +275,8 @@ mod macos_smoke {
         displays_before: Vec<u32>,
         displays_during: Vec<u32>,
         displays_after: Vec<u32>,
+        vdisplay_gone_ms: Option<u64>,
+        close_stream_ms: Option<u64>,
         after_bounds: Option<WindowBounds>,
         restore_delta_pt: Option<[f64; 4]>,
         checks: SmokeChecks,
@@ -303,6 +307,8 @@ mod macos_smoke {
                 displays_before: Vec::new(),
                 displays_during: Vec::new(),
                 displays_after: Vec::new(),
+                vdisplay_gone_ms: None,
+                close_stream_ms: None,
                 after_bounds: None,
                 restore_delta_pt: None,
                 checks: SmokeChecks {
@@ -874,26 +880,36 @@ mod macos_smoke {
             );
         }
 
-        // Step 6: close_stream, wait 1 s, check restored bounds (4 pt tolerance) and virtual display gone.
+        // Step 6: close_stream, poll up to 3 s for virtual display teardown, and check restored bounds (4 pt tolerance).
         log_step(start, format!("step 6: closing stream {stream_id}"));
         {
             let mut guard = active_stream_id.lock().unwrap_or_else(|e| e.into_inner());
             guard.take();
         }
+        let close_started_at = Instant::now();
         host.close_stream(&stream_id)
             .await
             .map_err(|e| format!("close_stream failed: {e}"))?;
+        let close_stream_ms = close_started_at.elapsed().as_millis() as u64;
+        let close_returned_at = Instant::now();
         drop(frames);
         {
             let mut rep = report_lock.lock().unwrap_or_else(|e| e.into_inner());
             rep.checks.stream_closed = true;
+            rep.close_stream_ms = Some(close_stream_ms);
         }
-
-        log_step(start, "step 6: waiting 1s before checking window restore and displays");
-        tokio::time::sleep(RESTORE_WAIT).await;
+        log_step(
+            start,
+            format!(
+                "step 6: close_stream returned in {close_stream_ms}ms; polling up to {}s for virtual display teardown and window restore",
+                VDISPLAY_TEARDOWN_TIMEOUT.as_secs()
+            ),
+        );
 
         verify_restore_and_displays(
             start,
+            close_started_at,
+            close_returned_at,
             &host,
             &target.window_id,
             orig_bounds,
@@ -915,6 +931,8 @@ mod macos_smoke {
     #[allow(clippy::too_many_arguments)]
     async fn verify_restore_and_displays(
         start: Instant,
+        close_started_at: Instant,
+        close_returned_at: Instant,
         host: &Arc<dyn Host>,
         target_id: &WindowId,
         orig_bounds: WindowBounds,
@@ -923,15 +941,83 @@ mod macos_smoke {
         displays_during: &[u32],
         report_lock: &Arc<Mutex<SmokeReport>>,
     ) -> Result<(), String> {
-        let after_windows = host
-            .list_windows(None)
-            .await
-            .map_err(|e| format!("post-close list_windows failed: {e}"))?;
-        let after_win = after_windows.into_iter().find(|w| &w.window_id == target_id);
-        let after_bounds = after_win.as_ref().and_then(|w| w.bounds);
+        let added_during: Vec<u32> = displays_during
+            .iter()
+            .copied()
+            .filter(|id| !displays_before.contains(id))
+            .collect();
 
-        let (restored_ok, delta) = match after_bounds {
-            Some(b) => {
+        // Poll up to 3 s after close_stream for the virtual display to disappear.
+        let mut displays_after: Vec<u32>;
+        let mut vdisplay_gone_ms: Option<u64> = None;
+        let vdisplay_gone_ok = if used_vdisplay {
+            let poll_deadline = close_returned_at + VDISPLAY_TEARDOWN_TIMEOUT;
+            let mut ok = false;
+            let mut lingering: Vec<u32>;
+            loop {
+                displays_after = active_display_ids()?;
+                lingering = added_during
+                    .iter()
+                    .copied()
+                    .filter(|id| displays_after.contains(id))
+                    .collect();
+                if displays_after.len() <= displays_before.len() && lingering.is_empty() {
+                    ok = true;
+                    vdisplay_gone_ms = Some(close_returned_at.elapsed().as_millis() as u64);
+                    break;
+                }
+                if Instant::now() >= poll_deadline {
+                    break;
+                }
+                tokio::time::sleep(TEARDOWN_POLL_INTERVAL).await;
+            }
+            let total_ms = close_started_at.elapsed().as_millis() as u64;
+            let verdict = if ok { "PASS" } else { "FAIL" };
+            let timing = match vdisplay_gone_ms {
+                Some(post_ms) => format!("post_close={post_ms}ms, total={total_ms}ms"),
+                None => format!("timed_out_after={}ms", VDISPLAY_TEARDOWN_TIMEOUT.as_millis()),
+            };
+            log_step(
+                start,
+                format!(
+                    "step 6: {verdict}: virtual display gone ({timing}; before={} {:?}, during={} {:?}, after={} {:?}, lingering={:?})",
+                    displays_before.len(),
+                    displays_before,
+                    displays_during.len(),
+                    displays_during,
+                    displays_after.len(),
+                    displays_after,
+                    lingering
+                ),
+            );
+            ok
+        } else {
+            displays_after = active_display_ids()?;
+            log_step(
+                start,
+                format!(
+                    "step 6: PASS: no virtual display used (degraded_inplace=true; displays before={} after={})",
+                    displays_before.len(),
+                    displays_after.len()
+                ),
+            );
+            true
+        };
+
+        // Poll briefly (up to 1 s) for window bounds to settle back to the original frame.
+        let restore_deadline = Instant::now() + RESTORE_POLL_TIMEOUT;
+        let mut after_bounds: Option<WindowBounds>;
+        let mut restored_ok;
+        let mut delta: Option<[f64; 4]>;
+        loop {
+            let after_windows = host
+                .list_windows(None)
+                .await
+                .map_err(|e| format!("post-close list_windows failed: {e}"))?;
+            let after_win = after_windows.into_iter().find(|w| &w.window_id == target_id);
+            after_bounds = after_win.as_ref().and_then(|w| w.bounds);
+
+            if let Some(b) = after_bounds {
                 let dx = (b.x - orig_bounds.x).abs();
                 let dy = (b.y - orig_bounds.y).abs();
                 let dw = (b.width - orig_bounds.width).abs();
@@ -940,7 +1026,24 @@ mod macos_smoke {
                     && dy <= RESTORE_TOLERANCE_PT
                     && dw <= RESTORE_TOLERANCE_PT
                     && dh <= RESTORE_TOLERANCE_PT;
-                let verdict = if ok { "PASS" } else { "FAIL" };
+                restored_ok = ok;
+                delta = Some([dx, dy, dw, dh]);
+                if ok || Instant::now() >= restore_deadline {
+                    break;
+                }
+            } else {
+                restored_ok = false;
+                delta = None;
+                if Instant::now() >= restore_deadline {
+                    break;
+                }
+            }
+            tokio::time::sleep(TEARDOWN_POLL_INTERVAL).await;
+        }
+
+        match (after_bounds, delta) {
+            (Some(b), Some([dx, dy, dw, dh])) => {
+                let verdict = if restored_ok { "PASS" } else { "FAIL" };
                 log_step(
                     start,
                     format!(
@@ -955,65 +1058,23 @@ mod macos_smoke {
                         b.height
                     ),
                 );
-                (ok, Some([dx, dy, dw, dh]))
             }
-            None => {
+            _ => {
                 log_step(
                     start,
                     format!(
                         "step 6: FAIL: restored to original frame (window {target_id} missing or bounds unavailable after close)"
                     ),
                 );
-                (false, None)
             }
-        };
-
-        let displays_after = active_display_ids()?;
-        let added_during: Vec<u32> = displays_during
-            .iter()
-            .copied()
-            .filter(|id| !displays_before.contains(id))
-            .collect();
-        let lingering: Vec<u32> = added_during
-            .iter()
-            .copied()
-            .filter(|id| displays_after.contains(id))
-            .collect();
-
-        let vdisplay_gone_ok = if used_vdisplay {
-            let ok = displays_after.len() <= displays_before.len() && lingering.is_empty();
-            let verdict = if ok { "PASS" } else { "FAIL" };
-            log_step(
-                start,
-                format!(
-                    "step 6: {verdict}: virtual display gone (before={} {:?}, during={} {:?}, after={} {:?}, lingering={:?})",
-                    displays_before.len(),
-                    displays_before,
-                    displays_during.len(),
-                    displays_during,
-                    displays_after.len(),
-                    displays_after,
-                    lingering
-                ),
-            );
-            ok
-        } else {
-            log_step(
-                start,
-                format!(
-                    "step 6: PASS: no virtual display used (degraded_inplace=true; displays before={} after={})",
-                    displays_before.len(),
-                    displays_after.len()
-                ),
-            );
-            true
-        };
+        }
 
         {
             let mut rep = report_lock.lock().unwrap_or_else(|e| e.into_inner());
             rep.after_bounds = after_bounds;
             rep.restore_delta_pt = delta;
             rep.displays_after = displays_after;
+            rep.vdisplay_gone_ms = vdisplay_gone_ms;
             rep.checks.restored_to_original_frame = restored_ok;
             rep.checks.vdisplay_gone = vdisplay_gone_ok;
         }

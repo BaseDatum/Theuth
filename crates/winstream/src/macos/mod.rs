@@ -778,11 +778,17 @@ impl Host for MacOsHost {
             };
 
             if let Some((active, pid_still_active, any_on_vdisp)) = removed_window {
+                let active_pid = active.pid;
+                let saved_frame = active.saved_frame.clone();
+                // Stop and fully release `WindowCapture` / `SCStream` (and its display content
+                // filter) BEFORE restoring the window and destroying the virtual display.
                 active.capture.stop();
+                drop(active);
+
                 if !pid_still_active {
-                    focus_guard.unwatch_pid(active.pid);
+                    focus_guard.unwatch_pid(active_pid);
                 }
-                if let Some(ref saved) = active.saved_frame {
+                if let Some(ref saved) = saved_frame {
                     let _ = restore_single_window(saved, true);
                     let _ = journal.remove(saved.native_wid, saved.pid);
                 }
@@ -1620,5 +1626,61 @@ mod tests {
             assert!(taken.is_some());
         }
         assert!(journal.load().unwrap().is_some());
+    }
+
+    /// Hardware regression test covering headless teardown and recreation after AppKit
+    /// (`FocusGuard`) + `ScreenCaptureKit` (`SCShareableContent`) freeze SkyLight's
+    /// in-process `CGGetActiveDisplayList` cache when no main-thread `CFRunLoop` runs.
+    ///
+    /// Run manually on a desktop macOS session:
+    /// `cargo test -p winstream --lib -- --ignored vdisplay_teardown_and_recreate_after_focus_guard_and_screencapturekit`
+    #[test]
+    #[ignore = "requires an active macOS WindowServer session with Screen Recording permission"]
+    fn vdisplay_teardown_and_recreate_after_focus_guard_and_screencapturekit() {
+        use objc2_core_graphics::{CGError, CGGetActiveDisplayList};
+        use screencapturekit::shareable_content::SCShareableContent;
+
+        let active_list = || {
+            let mut ids = [0u32; 32];
+            let mut count = 0u32;
+            let err =
+                unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) };
+            assert_eq!(err, CGError::Success);
+            ids[..(count as usize).min(ids.len())].to_vec()
+        };
+
+        let _fg = skylight::FocusGuard::install();
+
+        // Cycle 1: create vdisplay, exercise SCShareableContent + CGGetActiveDisplayList, destroy.
+        let vd1 = vdisplay::VirtualDisplay::create().expect("create first CGVirtualDisplay");
+        let id1 = vd1.display_id();
+        let content = SCShareableContent::get().expect("SCShareableContent::get");
+        let _ = content.displays();
+        drop(content);
+        assert!(
+            active_list().contains(&id1),
+            "first vdisplay {id1} should be in CGGetActiveDisplayList while live"
+        );
+        vd1.destroy();
+        drop(vd1);
+        assert!(
+            !active_list().contains(&id1),
+            "first vdisplay {id1} must be absent from CGGetActiveDisplayList immediately after destroy()"
+        );
+
+        // Cycle 2: creating a second vdisplay in the same headless process must also see the
+        // new display online and succeed in CGConfigureDisplayOrigin, then vanish on destroy.
+        let vd2 = vdisplay::VirtualDisplay::create().expect("create second CGVirtualDisplay");
+        let id2 = vd2.display_id();
+        assert!(
+            active_list().contains(&id2),
+            "second vdisplay {id2} should be in CGGetActiveDisplayList while live"
+        );
+        vd2.destroy();
+        drop(vd2);
+        assert!(
+            !active_list().contains(&id2),
+            "second vdisplay {id2} must be absent from CGGetActiveDisplayList immediately after destroy()"
+        );
     }
 }

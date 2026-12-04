@@ -171,6 +171,7 @@ pub struct WindowCapture {
     encoder: Arc<Mutex<MacEncoder>>,
     params: Arc<Mutex<CaptureParams>>,
     using_display_filter: AtomicBool,
+    stopped: AtomicBool,
 }
 
 impl WindowCapture {
@@ -232,6 +233,7 @@ impl WindowCapture {
             encoder,
             params: shared_params,
             using_display_filter: AtomicBool::new(using_display_filter),
+            stopped: AtomicBool::new(false),
         })
     }
 
@@ -322,8 +324,11 @@ impl WindowCapture {
         }
     }
 
-    /// Stop ScreenCaptureKit capture cleanly.
+    /// Stop ScreenCaptureKit capture cleanly (idempotent).
     pub fn stop(&self) {
+        if self.stopped.swap(true, Ordering::AcqRel) {
+            return;
+        }
         if let Err(e) = self.stream.stop_capture() {
             tracing::debug!(error = %e, "SCStream::stop_capture returned error during teardown");
         }
