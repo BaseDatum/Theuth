@@ -42,7 +42,9 @@ pub use tree::{Kind, Node, Unit};
 pub struct EndlessConfig {
     /// New chat ∞ switch initial state.
     pub default_chat: bool,
-    /// Desks without an explicit `memory:` field (R1-D7: on).
+    /// Legacy Endless boolean for desks without an explicit `memory:` or
+    /// `agent.memory_default.desk` (`true` = `Endless`; default `false`, so
+    /// desks default to `MemoryMode::Log` with a long tail).
     pub default_desk: bool,
     /// Meeting sessions (R1-D6).
     pub default_meeting: bool,
@@ -148,7 +150,7 @@ impl Default for EndlessConfig {
     fn default() -> Self {
         Self {
             default_chat: false,
-            default_desk: true,
+            default_desk: false,
             default_meeting: false,
             view_bytes: 128_000,
             meeting_view_bytes: 32_000,
@@ -319,6 +321,51 @@ impl EndlessConfig {
         c
     }
 
+    /// Whether any tail-sizing key differs from [`EndlessConfig::default`].
+    pub fn has_custom_tail(&self) -> bool {
+        let d = Self::default();
+        self.tail_mode != d.tail_mode
+            || self.tail_low_bytes != d.tail_low_bytes
+            || self.tail_high_bytes != d.tail_high_bytes
+            || self.tail_low_share != d.tail_low_share
+            || self.tail_high_share != d.tail_high_share
+    }
+
+    /// Resolve the effective tail config for a session:
+    /// 1. Per-session `TailOverride` (`sessions.endless_tail_*`) always wins.
+    /// 2. Per-agent `AgentTail` (`agents/<name>.md` `tail_*:` keys) overrides defaults.
+    /// 3. Explicit `config.yaml` `agent.endless.tail_*` overrides built-in defaults.
+    /// 4. Built-in default: desk (agent) and stream Log sessions use [`DESK_LOG_LONG_TAIL`]
+    ///    (`Fixed`, 256 KB low / 512 KB high); all other sessions keep `self`
+    ///    (default `Fixed`, 24 KB low / 64 KB high).
+    pub fn resolved_tail_config(
+        &self,
+        mode: MemoryMode,
+        is_desk_or_stream: bool,
+        agent_tail: Option<&AgentTail>,
+        session_tail: Option<&TailOverride>,
+    ) -> Self {
+        let use_desk_long_tail =
+            mode == MemoryMode::Log && is_desk_or_stream && !self.has_custom_tail();
+        let mut c = match agent_tail {
+            Some(a) if a.has_tail() => self.with_agent_tail(a),
+            Some(a) if use_desk_long_tail => {
+                let mut c = self.with_tail(Some(&DESK_LOG_LONG_TAIL));
+                if let Some(p) = a.profile {
+                    c.profile = p;
+                }
+                c
+            }
+            Some(a) => self.with_agent_tail(a),
+            None if use_desk_long_tail => self.with_tail(Some(&DESK_LOG_LONG_TAIL)),
+            None => self.clone(),
+        };
+        if session_tail.is_some() {
+            c = c.with_tail(session_tail);
+        }
+        c
+    }
+
     /// 201 §4.2: the tail's (low, high) marks in bytes for a session whose
     /// model allows `allowance_bytes` per turn. `fixed` takes the byte keys,
     /// `scaled` the shares of `allowance_bytes`; both clamped to
@@ -355,6 +402,16 @@ const TAIL_LOW_SHARE: (f64, f64) = (0.02, 0.40);
 const TAIL_HIGH_SHARE: (f64, f64) = (0.05, 0.60);
 /// 201 §4.2: both marks, in bytes, before the allowance scale-down.
 const TAIL_MARK: (f64, f64) = (8_000.0, 512_000.0);
+
+/// Default long-tail setting for hired-agent desk and desk-stream Log sessions:
+/// `TailMode::Fixed` at the upper end of the 201 §12.1 byte range (256 KB low /
+/// 512 KB high, ≈ 64k–128k tokens). On smaller-window models, [`EndlessConfig::tail_marks`]
+/// scales both marks down proportionally to 25% / 50% of the turn allowance.
+pub const DESK_LOG_LONG_TAIL: TailOverride = TailOverride {
+    mode: TailMode::Fixed,
+    low: TAIL_LOW_BYTES.1 as f64,
+    high: TAIL_HIGH_BYTES.1 as f64,
+};
 
 /// Clamp; a NaN reads as the low end.
 fn clamp_f(v: f64, (lo, hi): (f64, f64)) -> f64 {
@@ -501,6 +558,17 @@ pub struct AgentTail {
     pub high_share: Option<f64>,
     /// `profile:` (201 §7.1, P3).
     pub profile: Option<Profile>,
+}
+
+impl AgentTail {
+    /// Whether the agent file explicitly set any `tail_*:` key.
+    pub fn has_tail(&self) -> bool {
+        self.mode.is_some()
+            || self.low_bytes.is_some()
+            || self.high_bytes.is_some()
+            || self.low_share.is_some()
+            || self.high_share.is_some()
+    }
 }
 
 /// 201 §4.2: a per-session (or per-agent) tail override: the mode and its two
@@ -666,7 +734,9 @@ pub struct MemoryDefaultConfig {
 
 impl MemoryDefaultConfig {
     /// Resolve optional overrides against the legacy `agent.endless.default_*`
-    /// booleans (`true` = `Endless`, `false` = `Epochs`).
+    /// booleans. Chats and meetings default to `Epochs` (or `Endless` when their
+    /// legacy boolean is `true`); desks default to `Log` (or `Endless` when
+    /// `default_desk` is explicitly `true`, unless `memory_default.desk` is set).
     pub fn resolve(&self, e: &EndlessConfig) -> MemoryDefaults {
         let legacy = |b: bool| {
             if b {
@@ -677,7 +747,11 @@ impl MemoryDefaultConfig {
         };
         MemoryDefaults {
             chat: self.chat.unwrap_or_else(|| legacy(e.default_chat)),
-            desk: self.desk.unwrap_or_else(|| legacy(e.default_desk)),
+            desk: self.desk.unwrap_or(if e.default_desk {
+                MemoryMode::Endless
+            } else {
+                MemoryMode::Log
+            }),
             meeting: self.meeting.unwrap_or_else(|| legacy(e.default_meeting)),
         }
     }
@@ -1276,6 +1350,11 @@ impl Endless {
     /// 235: the session's `EndlessConfig` with any desk-agent tail override applied.
     pub fn tail_config(&self, session: SessionId) -> EndlessConfig {
         pump::with_agent_tail(&self.inner, session, &self.config())
+    }
+
+    /// 201 §4.2: the desk agent's `tail_*:` keys currently registered for `session`, if any.
+    pub fn agent_tail(&self, session: SessionId) -> Option<AgentTail> {
+        self.inner.agent_tails.lock().get(&session).copied()
     }
 
     /// 201 §4.2: the desk agent's tail keys for `session` (all `None` clears).

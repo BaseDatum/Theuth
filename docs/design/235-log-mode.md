@@ -1,6 +1,8 @@
 # 235 — Log mode: the raw event log as the memory
 
-Status: design v1 · 2026-12-03 · not built · written against `cb5b051cf` (v2.36.0). A third memory mode beside `epochs` (07/11) and `endless` (201). Changes nothing about either of them or about any default. Reuses 201's frame, verbatim tail, trim, ledger and cache rules; replaces the summary tree with a searchable index over the raw log.
+Status: design v1 · 2026-12-03 · built · written against `cb5b051cf` (v2.36.0). A third memory mode beside `epochs` (07/11) and `endless` (201). Reuses 201's frame, verbatim tail, trim, ledger and cache rules; replaces the summary tree with a searchable index over the raw log.
+
+> **Default amendment (`context-defaults`, 2026-12-04):** Hired-agent desks (`agents/<name>.md` without `memory:`) and desk streams (`SessionKind::Stream`) now default to `MemoryMode::Log` with a long tail (`DESK_LOG_LONG_TAIL`: `TailMode::Fixed`, `256_000` low / `512_000` high bytes; scaled proportionally to 25 % / 50 % of turn allowance on smaller windows), degrading to `epochs` when `agent.log.index` is `false`. Top-level user chats remain `epochs` by default (`24_000` / `64_000` tail if switched to `log`), and explicit overrides (`memory:`, `tail_*:` in agent files, per-session `set_session_memory` / `set_session_tail`, and `config.yaml` keys) always win.
 
 ## The ask
 
@@ -226,7 +228,7 @@ Before a turn, `log_search` runs over the new input's rare words (terms with doc
 | `query_rows` | 200 | 10–2,000 | `log_query` row cap |
 | `query_bytes` | 16,000 | 2,000–64,000 | cap on any one tool result |
 
-The tail keys are 201's (`agent.endless.tail_*`, `cold_after_secs`) and apply to log-mode sessions unchanged; the ledger keys (`ledger`, `ledger_bytes`) too, with `ledger_suggestions` off (there is no summary model to make them).
+The tail keys are 201's (`agent.endless.tail_*`, `cold_after_secs`) and apply to log-mode sessions unchanged; desk and desk-stream log sessions default to `DESK_LOG_LONG_TAIL` (`fixed`, `256_000` low / `512_000` high bytes) when no `config.yaml`, agent-file `tail_*`, or per-session override is set. The ledger keys (`ledger`, `ledger_bytes`) apply too, with `ledger_suggestions` off (there is no summary model to make them).
 
 Per agent: `memory: log` in `agents/<name>.md`. Per session: `/log on`, `/log off` (back to the session's previous mode), and the Memory panel's mode picker.
 

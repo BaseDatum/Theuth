@@ -1213,7 +1213,7 @@ impl Roster {
                 existing = None;
             }
         }
-        // 137 D12: the file's `memory:`, else `agent.endless.default_desk`.
+        // 137 D12 / per-kind defaults: the file's `memory:`, else `memory_defaults.desk` (default Log).
         let wanted = self.desk_mode(f);
         // 148 F7: a `model:` the catalog no longer resolves does not keep
         // the desk shut — the default stands in (warned).
@@ -8090,21 +8090,34 @@ mod tests {
 
         let plain = file::parse("ops", "Ops.\n").unwrap();
         let pinned = file::parse("ops", "---\nmemory: epochs\n---\nOps.\n").unwrap();
+        let pinned_endless = file::parse("ops", "---\nmemory: endless\n---\nOps.\n").unwrap();
 
-        // Default config: desk resolves to Endless.
+        // Default config: desk resolves to Log (NOT Endless); explicit `memory:` in agent file wins.
         let r_default = roster(&data).await;
-        assert_eq!(r_default.desk_mode(&plain), agent::MemoryMode::Endless);
+        assert_eq!(r_default.desk_mode(&plain), agent::MemoryMode::Log);
         assert_eq!(r_default.desk_mode(&pinned), agent::MemoryMode::Epochs);
+        assert_eq!(
+            r_default.desk_mode(&pinned_endless),
+            agent::MemoryMode::Endless
+        );
 
-        // `agent.memory_default.desk: log` resolves to Log when index is on,
+        // Explicit `agent.memory_default.desk: endless` and `epochs` override the Log default,
         // while an explicit `memory:` in the agent file still wins.
+        let r_endless = roster_on(
+            rt_yaml("agent:\n  memory_default:\n    desk: endless\n"),
+            &data,
+        )
+        .await;
+        assert_eq!(r_endless.desk_mode(&plain), agent::MemoryMode::Endless);
+        assert_eq!(r_endless.desk_mode(&pinned), agent::MemoryMode::Epochs);
+
         let r_log = roster_on(rt_yaml("agent:\n  memory_default:\n    desk: log\n"), &data).await;
         assert_eq!(r_log.desk_mode(&plain), agent::MemoryMode::Log);
         assert_eq!(r_log.desk_mode(&pinned), agent::MemoryMode::Epochs);
 
-        // When `agent.log.index` is false, a default `Log` desk degrades to `Epochs`.
+        // When `agent.log.index` is false, the default `Log` desk degrades to `Epochs`.
         let r_index_off = roster_on(
-            rt_yaml("agent:\n  memory_default:\n    desk: log\n  log:\n    index: false\n"),
+            rt_yaml("agent:\n  log:\n    index: false\n"),
             &data,
         )
         .await;
