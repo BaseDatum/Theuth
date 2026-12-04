@@ -161,18 +161,18 @@ A script is untrusted text. forma's evaluator is a tree of arithmetic and mesh o
 | Bound | Default | Hard max | Refusal |
 |---|---|---|---|
 | `max_statements` | 512 | 4,096 | the statement that crossed it, from forma |
-| `max_faces_per_part` | 50,000 | 200,000 | "part X has N faces; raise max_faces or simplify" |
-| wall clock per eval | 2 s | 10 s | "eval abandoned after 2 s (3 evals still running)" |
+| `max_faces_per_part` | 500,000 | 500,000 | "part X has N faces; raise max_faces or simplify" |
+| wall clock per eval | 10 s | 60 s | "eval abandoned after 10 s (3 evals still running)" |
 | concurrent evals per engine | 2 | 4 | queued, 10 s wait, then refused |
 | evals per session per minute | 30 (burst 5) | 120 | "slow down: 30 evals/min" |
-| GLB bytes | 16 MiB | 32 MiB | "reduce faces: N MiB > 16 MiB" |
+| GLB bytes | 100 MiB | 100 MiB | "reduce faces: N MiB > 100 MiB" |
 | abandoned evals (zombies) | 2 | 2 | "3 evals are still running; wait or raise max_zombies" |
 
 Mechanics:
 
 - Each call builds a fresh `Scene` with `allow_fs_import = false`, `max_statements` and `max_faces_per_part` from config, and `unit` from the request. Nothing is shared between calls, so a panic or an abandoned thread cannot corrupt the next call.
 - The eval runs on `tokio::task::spawn_blocking` inside `std::panic::catch_unwind(AssertUnwindSafe(..))`. A panic becomes `Err("forma panicked: …")`, not a dead engine.
-- **A timeout cannot kill a Rust thread.** On timeout the handle is dropped, the eval is counted as a zombie and the caller gets an error. The zombie cap is what keeps that honest: two abandoned evals and the third call refuses instead of quietly piling up threads. In practice the caps bite long before the clock does — a 5-statement part evaluates in 3.44 ms, and the largest legal script (4,096 statements, 200k faces) is a few hundred milliseconds.
+- **A timeout cannot kill a Rust thread.** On timeout the handle is dropped, the eval is counted as a zombie and the caller gets an error. The zombie cap is what keeps that honest: two abandoned evals and the third call refuses instead of quietly piling up threads. In practice the caps bite long before the clock does — a 5-statement part evaluates in 3.44 ms, and the largest legal script (4,096 statements, 500k faces) finishes well within the 10 s default timeout.
 - `allow_fs_import = false` is not a preference: the default is `true` (`forma-core/src/scene.rs#L87`) and a script may call `load("anything.glb")`. With it false, `load` resolves only against `Scene::assets`, which we fill explicitly (`insert_asset`) from the `base` artifact (§5.1).
 - One `Semaphore` per engine bounds concurrency; the token bucket bounds a loop in a session. Both are process-local, so a mesh of engines does not multiply the caps per session.
 
@@ -264,7 +264,7 @@ Design rules for the tool surface:
 - **The model looks at what it made.** With `render=true`, `ToolOutput.files` carries the preview PNG path (`crates/tools/src/lib.rs#L343-L346`), so the picture arrives as an image part of the tool result and the model can criticise its own part and iterate. One image per call, ≤ 1024 px.
 - **`base` composes without hidden state.** `base` is a previous model artifact id; the facade loads its GLB into `Scene::assets` and the script may `load("base.glb")`. There is no server-side scene to get out of sync, and a checkpoint/rollback story is unnecessary.
 - **`render=false`** exists for loops: an agent that makes 40 variants should render one.
-- **Refusals name the fix.** "part `flange` has 84,120 faces; max_faces_per_part is 50,000 — cut the array or raise the cap" beats a stack trace.
+- **Refusals name the fix.** "part `flange` has 584,120 faces; max_faces_per_part is 500,000 — cut the array or raise the cap" beats a stack trace.
 
 ### 5.2 The skill
 
@@ -337,7 +337,7 @@ Every host uses the same camera presets and the same materials, so a part looks 
 
 ### 6.4 iOS and web
 
-- **iOS (WKWebView).** WebGL2 is available on every iOS the app supports; the same chunk runs. `<Html>` labels and OrbitControls work with touch (drei's controls handle pinch). The one iOS-specific piece is that a 50k-triangle scene must not fight the chat for memory: the viewer disposes geometries and textures on unmount, and the artifact cap (16 MiB GLB) bounds what can arrive.
+- **iOS (WKWebView).** WebGL2 is available on every iOS the app supports; the same chunk runs. `<Html>` labels and OrbitControls work with touch (drei's controls handle pinch). The one iOS-specific piece is that a large mesh scene must not fight the chat for memory: the viewer disposes geometries and textures on unmount, and the artifact cap (100 MiB GLB) bounds what can arrive.
 - **Web client.** The browser build has no asset protocol at all, so the IPC bytes path is the only one and it already works there.
 - **No GPU.** If `WebGL2RenderingContext` is missing or the context is lost twice, the host falls back to the preview PNG and says why (`fallback.tsx`). A phone in Low Power Mode that drops the context gets a still, not a black rectangle.
 
@@ -394,7 +394,7 @@ Each subsection is a lane in the build (§13) and a file list a builder can be h
 - `crates/artifact/src/kind.rs#L20-L40`: `glb|gltf|stl|3mf` → `Kind::Model`; `scene3d` → `Kind::Scene` (the `.mmd` precedent). `.obj` and `.step` stay `Kind::File`: they are exports, not something the viewer opens.
 - `crates/artifact/src/lib.rs#L113-L175`: two variants, `as_str`/`parse`, mime (`model/gltf-binary`, `model/stl`, `application/vnd.ms-package.3dmanufacturing-3dmodel+xml`, `application/x-theuth-scene3d`).
 - `crates/artifact/src/sniff.rs#L11`: `demote` checks the magic — `glTF` for GLB, `solid`/binary STL length for STL, `PK\x03\x04` for 3MF, `{` + `"v"` for a scene — so a `.glb` that is really a PNG shows as a file, not a black stage.
-- `crates/artifact/src/store.rs#L750-L797`: `show` accepts a binary path for these kinds (no UTF-8 read), stores `preview` and `source` sidecars, and refuses > 16 MiB with the reduce-faces line.
+- `crates/artifact/src/store.rs#L750-L797`: `show` accepts a binary path for these kinds (no UTF-8 read), stores `preview` and `source` sidecars, and refuses > 100 MiB with the reduce-faces line.
 - `crates/artifact/src/export_bundle.rs#L1219-L1236`: `.glb`/`.3mf`/`.stl` stored (already compressed or binary), `.obj`/`.step`/`.scene3d` deflated.
 - `Viewer.tsx#L421-L453`: `model` and `scene` branches; `TEXT_KINDS` must not claim them.
 - `crates/tui/src/components/artifacts_apps.rs#L430-L438`: the two kinds as above.
@@ -464,7 +464,7 @@ A board or a note draws 3D through the **fence**, not through a new block type:
 
 ### 9.3 What we accept
 
-- A legal script can still be *slow* (4,096 statements × 200k faces). The wall clock bounds the wait, not the CPU; two zombies per engine is the budget.
+- A legal script can still be *slow* (4,096 statements × 500k faces). The wall clock bounds the wait, not the CPU; two zombies per engine is the budget.
 - A mesh can be non-manifold or self-intersecting; we render it anyway and report `strict_manifold` warnings rather than refusing.
 - The painter of the picture is us: a `.scene3d` can be ugly (overlapping layers, a bad camera). The validator checks legality, not taste.
 
@@ -487,12 +487,12 @@ Also noted, not bugs: the renderer is orthographic only, aliased, has no transpa
 |---|---|---|---|
 | `enabled` | true | bool | the tools and the viewer; off = fences render their text fallback |
 | `max_statements` | 512 | 16–4,096 | per eval |
-| `max_faces_per_part` | 50,000 | 1,000–200,000 | per part |
-| `eval_ms` | 2,000 | 200–10,000 | wall clock per eval |
+| `max_faces_per_part` | 500,000 | 1,000–500,000 | per part |
+| `eval_ms` | 10,000 | 200–60,000 | wall clock per eval |
 | `max_zombies` | 2 | 0–4 | abandoned evals before refusal |
 | `concurrent` | 2 | 1–4 | evals at once per engine |
 | `evals_per_min` | 30 | 1–120 | per session |
-| `glb_max_bytes` | 16 MiB | 1–32 MiB | artifact ceiling |
+| `glb_max_bytes` | 100 MiB | 1–100 MiB | artifact ceiling |
 | `png_max_bytes` | 4 MiB | 256 KiB–4 MiB | every picture |
 | `scene_max_bytes` | 256 KiB | 16 KiB–1 MiB | fence / section spec ceiling |
 | `renderer` | `auto` | `auto`/`cpu`/`gpu` | `cpu` forces forma for everything (no wgpu device) |

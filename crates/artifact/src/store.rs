@@ -1038,18 +1038,28 @@ impl State {
                 if !meta.is_file() {
                     return Err(format!("{}: not a regular file", path.display()));
                 }
-                if meta.len() > MAX_BYTES {
-                    return Err(format!(
-                        "{}: {} exceeds {}",
-                        path.display(),
-                        platform::fmt::bytes(meta.len()),
-                        platform::fmt::bytes(MAX_BYTES)
-                    ));
-                }
                 let name = args
                     .name
                     .or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()))
                     .ok_or_else(|| format!("{}: no file name", path.display()))?;
+                let is_model = kind::of(&name) == Kind::Model;
+                let max_bytes = if is_model { MAX_MODEL_BYTES } else { MAX_BYTES };
+                if meta.len() > max_bytes {
+                    return Err(if is_model {
+                        format!(
+                            "{name}: reduce faces: {} > {}",
+                            platform::fmt::bytes(meta.len()),
+                            platform::fmt::bytes(MAX_MODEL_BYTES)
+                        )
+                    } else {
+                        format!(
+                            "{}: {} exceeds {}",
+                            path.display(),
+                            platform::fmt::bytes(meta.len()),
+                            platform::fmt::bytes(MAX_BYTES)
+                        )
+                    });
+                }
                 let bytes = tokio::fs::read(&path)
                     .await
                     .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1178,26 +1188,30 @@ impl State {
             edits,
             base_inlined,
         } = input;
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_BYTES {
-            return Err(format!(
-                "{name}: {} exceeds {}",
-                platform::fmt::bytes(bytes.len() as u64),
-                platform::fmt::bytes(MAX_BYTES)
-            )
-            .into());
-        }
-
         // 120 §9a: a compiled `.pdf` is sniffed by its compiler; everything else by its bytes.
         let (kind, demoted) = match (kind::of(&name), &content) {
             (Kind::Pdf, Some(_)) => (Kind::Pdf, None),
             (k, _) => sniff::demote(k, &bytes),
         };
-        if kind == Kind::Model && u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_MODEL_BYTES {
-            return Err(format!(
-                "{name}: reduce faces: {} > {}",
-                platform::fmt::bytes(bytes.len() as u64),
-                platform::fmt::bytes(MAX_MODEL_BYTES)
-            )
+        let max_bytes = if kind == Kind::Model {
+            MAX_MODEL_BYTES
+        } else {
+            MAX_BYTES
+        };
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
+            return Err(if kind == Kind::Model {
+                format!(
+                    "{name}: reduce faces: {} > {}",
+                    platform::fmt::bytes(bytes.len() as u64),
+                    platform::fmt::bytes(MAX_MODEL_BYTES)
+                )
+            } else {
+                format!(
+                    "{name}: {} exceeds {}",
+                    platform::fmt::bytes(bytes.len() as u64),
+                    platform::fmt::bytes(MAX_BYTES)
+                )
+            }
             .into());
         }
         let text_kind = matches!(
@@ -4142,11 +4156,14 @@ mod tests {
         assert_eq!(demoted.artifact.kind, Kind::File);
         assert!(demoted.receipt.demoted.is_some());
 
-        // Oversized model (> 16 MiB) refuses with the reduce-faces message.
-        let mut huge = b"glTF".to_vec();
-        huge.resize((MAX_MODEL_BYTES as usize) + 1024, 0);
+        // Oversized model (> 100 MiB) refuses with the reduce-faces message.
         let huge_path = dir.path().join("huge.glb");
-        tokio::fs::write(&huge_path, &huge).await.unwrap();
+        {
+            use std::io::Write as _;
+            let mut f = std::fs::File::create(&huge_path).unwrap();
+            f.write_all(b"glTF").unwrap();
+            f.set_len(MAX_MODEL_BYTES + 1024).unwrap();
+        }
         let err = state
             .show(
                 session,

@@ -87,7 +87,7 @@ pub struct ModelEvalArgs {
     /// Script dialect: `"pipe"` (default) or `"compact"`.
     #[serde(default)]
     pub dialect: Option<String>,
-    /// Reject non-manifold or invalid solids when `true` (default `false`).
+    /// Reject non-manifold/invalid solids and clamped primitive resolutions when `true` (default `false`).
     #[serde(default)]
     pub strict: Option<bool>,
     /// Coordinate unit (`"m"`, `"cm"`, `"mm"`, `"um"`, `"in"`, `"ft"`).
@@ -190,11 +190,12 @@ impl Tool for ModelEvalTool {
             None => None,
         };
 
+        let strict = a.strict.unwrap_or(false);
         let opts = EvalOpts {
             max_statements: self.0.limits().max_statements,
             max_faces_per_part: self.0.limits().max_faces_per_part,
             unit,
-            strict_manifold: a.strict.unwrap_or(false),
+            strict_manifold: strict,
             base_glb,
         };
 
@@ -209,6 +210,34 @@ impl Tool for ModelEvalTool {
 
         let part_count = eval_out.model.parts.len();
         let face_count = eval_out.model.total_faces();
+        let clamps = clamp_warnings(&eval_out.warnings);
+        let observation = prepend_clamp_warnings(eval_out.observation, &clamps);
+
+        if strict && !clamps.is_empty() {
+            let ms = t0.elapsed().as_millis() as u64;
+            let err_msg = format!(
+                "strict mode refused resolution clamp: {}",
+                clamps.join("; ")
+            );
+            let receipt = Receipt {
+                ok: false,
+                artifact: None,
+                preview: None,
+                observation,
+                parts: Some(part_count),
+                faces: Some(face_count),
+                layers: None,
+                ms,
+                notes: eval_out.warnings,
+            };
+            return Ok(ToolOutput {
+                content: err_msg,
+                is_error: true,
+                structured: serde_json::to_value(&receipt).ok(),
+                files: Vec::new(),
+            });
+        }
+
         let glb_bytes = match self.0.export_model(eval_out.model.clone(), Format::Glb).await {
             Ok(b) => b,
             Err(e) => return Ok(ToolOutput::err(format_kernel_error(&e))),
@@ -299,7 +328,7 @@ impl Tool for ModelEvalTool {
             ok: true,
             artifact: Some(ArtifactRef::from_artifact(&stored)),
             preview: preview_ref,
-            observation: eval_out.observation,
+            observation,
             parts: Some(part_count),
             faces: Some(face_count),
             layers: None,
@@ -378,7 +407,10 @@ impl Tool for ModelRenderTool {
                     .eval_script(cx.session, script, Dialect::Pipe, opts)
                     .await
                 {
-                    Ok(out) => (out.model, "model".to_owned()),
+                    Ok(out) => {
+                        notes.extend(out.warnings);
+                        (out.model, "model".to_owned())
+                    }
                     Err(e) => return Ok(ToolOutput::err(format_kernel_error(&e))),
                 }
             }
@@ -768,5 +800,297 @@ fn slug_from_title(title: Option<&str>) -> String {
         "model".to_owned()
     } else {
         trimmed.to_owned()
+    }
+}
+
+fn clamp_warnings(warnings: &[String]) -> Vec<&str> {
+    warnings
+        .iter()
+        .map(String::as_str)
+        .filter(|w| w.contains(" clamped to "))
+        .collect()
+}
+
+fn prepend_clamp_warnings(observation: Option<String>, clamps: &[&str]) -> Option<String> {
+    if clamps.is_empty() {
+        return observation;
+    }
+    let banner = format!("WARNING: resolution clamped — {}", clamps.join("; "));
+    match observation {
+        Some(obs) if !obs.is_empty() => Some(format!("{banner}\n{obs}")),
+        _ => Some(banner),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::limits::ThreeDConfig;
+    use artifact::{State, Stores};
+    use kameo::actor::Spawn as _;
+    use tempfile::TempDir;
+    use tools::SessionResources;
+
+    async fn test_eval_tool() -> (ModelEvalTool, TempDir) {
+        let dir = TempDir::new().unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let state = Arc::new(State::open(dir.path(), rt, Vec::new()).await.unwrap());
+        let stores = Arc::new(Stores::new(state));
+        let actor = ArtifactActor::spawn(ArtifactActor::new(stores));
+        let engine = Arc::new(ThreeD::new(&ThreeDConfig::default()).with_artifact_actor(actor));
+        (ModelEvalTool(engine), dir)
+    }
+
+    fn test_cx(session: SessionId, call_id: &str, dir: &std::path::Path) -> ToolCx {
+        ToolCx {
+            session,
+            call_id: call_id.to_owned(),
+            quiet: false,
+            resources: SessionResources::durable_arc(dir),
+            cancel: tokio_util::sync::CancellationToken::new(),
+            promote_after: None,
+        }
+    }
+
+    #[test]
+    fn clamp_warning_helper_only_prepends_clamp_lines() {
+        let warnings = vec![
+            "mesh is non-manifold".to_owned(),
+            "cone: segs=320 clamped to 128 (supported range 3..=128)".to_owned(),
+        ];
+        let clamps = clamp_warnings(&warnings);
+        assert_eq!(
+            clamps,
+            vec!["cone: segs=320 clamped to 128 (supported range 3..=128)"]
+        );
+        let obs = prepend_clamp_warnings(Some("OK parts=1".to_owned()), &clamps).unwrap();
+        assert_eq!(
+            obs,
+            "WARNING: resolution clamped — cone: segs=320 clamped to 128 (supported range 3..=128)\nOK parts=1"
+        );
+        assert_eq!(
+            prepend_clamp_warnings(Some("OK parts=1".to_owned()), &[]),
+            Some("OK parts=1".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn model_eval_prepends_clamp_warning_to_observation() {
+        let (tool, dir) = test_eval_tool().await;
+        let session = SessionId::new();
+
+        let out = tool
+            .call(
+                ModelEvalArgs {
+                    script: "c = cyl(1, 1, segs=100000)".to_owned(),
+                    dialect: None,
+                    strict: Some(false),
+                    unit: None,
+                    base: None,
+                    title: Some("Clamped Cyl".into()),
+                    render: Some(false),
+                    size: None,
+                },
+                test_cx(session, "call-clamp-warn", dir.path()),
+            )
+            .await
+            .unwrap();
+
+        assert!(!out.is_error, "non-strict eval should succeed: {}", out.content);
+        let receipt: Receipt = serde_json::from_value(out.structured.unwrap()).unwrap();
+        assert!(receipt.ok);
+        assert!(
+            receipt.notes.iter().any(|w| w.contains(" clamped to ")),
+            "expected clamp warning in notes, got: {:?}",
+            receipt.notes
+        );
+
+        let obs = receipt.observation.as_deref().expect("observation present");
+        let first_line = obs.lines().next().expect("first line");
+        assert!(
+            first_line.starts_with("WARNING: resolution clamped — "),
+            "expected clamp banner on first line, got: {obs}"
+        );
+        assert!(
+            first_line.contains(" clamped to "),
+            "expected clamp details on first line, got: {first_line}"
+        );
+        assert!(
+            obs.lines().count() >= 2,
+            "expected original observation preserved after banner, got: {obs}"
+        );
+    }
+
+    #[tokio::test]
+    async fn model_eval_strict_fails_on_resolution_clamp_and_names_each_clamp() {
+        let (tool, dir) = test_eval_tool().await;
+        let session = SessionId::new();
+
+        let out = tool
+            .call(
+                ModelEvalArgs {
+                    script: "c = cyl(1, 1, segs=100000)\nk = cone(1, 0.5, 1, segs=100000)"
+                        .to_owned(),
+                    dialect: None,
+                    strict: Some(true),
+                    unit: None,
+                    base: None,
+                    title: Some("Strict Clamped".into()),
+                    render: Some(false),
+                    size: None,
+                },
+                test_cx(session, "call-clamp-strict", dir.path()),
+            )
+            .await
+            .unwrap();
+
+        assert!(
+            out.is_error,
+            "strict=true must fail when primitive resolution is clamped"
+        );
+        assert!(out.files.is_empty(), "failed strict eval must attach no files");
+
+        let receipt: Receipt = serde_json::from_value(out.structured.unwrap()).unwrap();
+        assert!(!receipt.ok, "receipt.ok must be false on strict clamp failure");
+        assert!(receipt.artifact.is_none());
+        assert!(receipt.preview.is_none());
+
+        let clamp_notes: Vec<&str> = receipt
+            .notes
+            .iter()
+            .map(String::as_str)
+            .filter(|w| w.contains(" clamped to "))
+            .collect();
+        assert!(
+            clamp_notes.len() >= 2,
+            "expected at least 2 clamp warnings (cyl + cone), got: {:?}",
+            receipt.notes
+        );
+        for clamp in &clamp_notes {
+            assert!(
+                out.content.contains(clamp),
+                "error content must name each clamp ({clamp}), got: {}",
+                out.content
+            );
+        }
+
+        let obs = receipt.observation.as_deref().expect("observation present");
+        let first_line = obs.lines().next().expect("first line");
+        assert!(
+            first_line.starts_with("WARNING: resolution clamped — "),
+            "expected clamp banner in observation, got: {obs}"
+        );
+        for clamp in &clamp_notes {
+            assert!(
+                first_line.contains(clamp),
+                "observation banner must name each clamp ({clamp}), got: {first_line}"
+            );
+        }
+    }
+
+    fn parse_observation_faces(obs: &str) -> Option<usize> {
+        let (_, tail) = obs.split_once("F=")?;
+        let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+        digits.parse().ok()
+    }
+
+    #[tokio::test]
+    async fn forma_fork_supports_high_segs_and_tol() {
+        let (tool, dir) = test_eval_tool().await;
+        let session = SessionId::new();
+
+        // 1. segs=1024 evaluates cleanly with no clamp warning and >= 1024 side faces.
+        let out_segs = tool
+            .call(
+                ModelEvalArgs {
+                    script: "c = cyl(1, 1, segs=1024)".to_owned(),
+                    dialect: None,
+                    strict: Some(true),
+                    unit: None,
+                    base: None,
+                    title: Some("High Segs Cyl".into()),
+                    render: Some(false),
+                    size: None,
+                },
+                test_cx(session, "call-fork-segs-1024", dir.path()),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !out_segs.is_error,
+            "cyl(1, 1, segs=1024) should evaluate cleanly: {}",
+            out_segs.content
+        );
+        let r_segs: Receipt = serde_json::from_value(out_segs.structured.unwrap()).unwrap();
+        assert!(r_segs.ok);
+        assert!(
+            !r_segs.notes.iter().any(|w| w.contains(" clamped to ")),
+            "expected no clamp warning for segs=1024, got: {:?}",
+            r_segs.notes
+        );
+        let obs_segs = r_segs
+            .observation
+            .as_deref()
+            .expect("observation present for segs=1024");
+        assert!(
+            !obs_segs.contains("WARNING: resolution clamped"),
+            "unexpected clamp banner in observation: {obs_segs}"
+        );
+        let obs_faces = parse_observation_faces(obs_segs)
+            .unwrap_or_else(|| panic!("expected F=<count> in observation: {obs_segs}"));
+        assert!(
+            obs_faces >= 1024,
+            "expected >= 1024 faces in observation F=, got {obs_faces} ({obs_segs})"
+        );
+        assert!(
+            r_segs.faces.unwrap_or(0) >= 1024,
+            "expected >= 1024 triangulated faces in receipt, got {:?}",
+            r_segs.faces
+        );
+
+        // 2. tol=0.0001 evaluates cleanly without error.
+        let out_tol = tool
+            .call(
+                ModelEvalArgs {
+                    script: "t = cyl(0.7, 3, tol=0.0001)".to_owned(),
+                    dialect: None,
+                    strict: Some(true),
+                    unit: None,
+                    base: None,
+                    title: Some("Tol Cyl".into()),
+                    render: Some(false),
+                    size: None,
+                },
+                test_cx(session, "call-fork-tol", dir.path()),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !out_tol.is_error,
+            "cyl(0.7, 3, tol=0.0001) should evaluate cleanly: {}",
+            out_tol.content
+        );
+        let r_tol: Receipt = serde_json::from_value(out_tol.structured.unwrap()).unwrap();
+        assert!(r_tol.ok);
+        assert!(
+            !r_tol.notes.iter().any(|w| w.contains(" clamped to ")),
+            "expected no clamp warning for tol=0.0001, got: {:?}",
+            r_tol.notes
+        );
+        let obs_tol = r_tol
+            .observation
+            .as_deref()
+            .expect("observation present for tol=0.0001");
+        assert!(
+            !obs_tol.contains("WARNING: resolution clamped"),
+            "unexpected clamp banner in observation: {obs_tol}"
+        );
+        let tol_faces = parse_observation_faces(obs_tol)
+            .unwrap_or_else(|| panic!("expected F=<count> in observation: {obs_tol}"));
+        assert!(
+            tol_faces > 0 && r_tol.faces.unwrap_or(0) > 0,
+            "expected positive face counts for tol=0.0001, got F={tol_faces}, receipt.faces={:?}",
+            r_tol.faces
+        );
     }
 }

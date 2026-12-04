@@ -224,7 +224,7 @@ pub struct ThreeDConfig {
 | `Model` | `glb`, `gltf`, `stl`, `3mf` | `"model"` | `model/gltf-binary`, `model/gltf+json`, `model/stl`, `application/vnd.ms-package.3dmanufacturing-3dmodel+xml` |
 | `Scene` | `scene3d` | `"scene"` | `application/x-theuth-scene3d` |
 
-Sidecars, same blob stem: `<stem>.preview.png` (model contact sheet), `<stem>.source.forma` (the script, when one was given). `sniff::demote`: `glTF` magic for GLB, `PK\x03\x04` + `[Content_Types].xml` for 3MF, `solid ` or a 80-byte header + `u32` triangle count for STL, `{"v":1` for a scene; a mismatch → `Kind::File`. Caps: `MAX_MODEL_BYTES 16 MiB` (config), `MAX_PNG 4 MiB` (existing).
+Sidecars, same blob stem: `<stem>.preview.png` (model contact sheet), `<stem>.source.forma` (the script, when one was given). `sniff::demote`: `glTF` magic for GLB, `PK\x03\x04` + `[Content_Types].xml` for 3MF, `solid ` or a 80-byte header + `u32` triangle count for STL, `{"v":1` for a scene; a mismatch → `Kind::File`. Caps: `MAX_MODEL_BYTES 100 MiB` (config), `MAX_PNG 4 MiB` (existing).
 
 ## 7. Surface additions
 

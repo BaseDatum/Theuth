@@ -149,7 +149,8 @@ del("shank")
 - **Strictness & warnings:** Non-manifold shells are warnings when `strict=False` and hard rollbacks when `strict=True`. Check `WT=ok NM=0` in `observation` before shipping printable/CAD parts.
 - **Sandbox & caps (`agent.three_d`):**
   - Filesystem `load(...)` is always refused except `load("base.glb")` backed by `base=`.
-  - Default caps (hard max): `max_statements` 512 (4,096), `max_faces_per_part` 50,000 (200,000), `eval_ms` 2 s (10 s), `glb_max_bytes` 16 MiB (32 MiB), `evals_per_min` 30 (burst 5), `max_zombies` 2.
+  - Default caps (hard max): `max_statements` 512 (4,096), `max_faces_per_part` 500,000 (500,000), `eval_ms` 10 s (60 s), `glb_max_bytes` 100 MiB (100 MiB), `evals_per_min` 30 (burst 5), `max_zombies` 2.
+  - Primitives clamp `segs` to a supported range and report it as `WARNING: resolution clamped` in the observation; check face counts (F=) to confirm the resolution you asked for.
   - If refused for faces or GLB bytes: reduce `segs`, lower `subsurf` levels, or pipe through `decimate(faces=...)`.
 
 ---

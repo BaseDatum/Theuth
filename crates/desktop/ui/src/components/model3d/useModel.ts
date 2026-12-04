@@ -46,10 +46,10 @@ export interface UseModelResult {
   resolvedName: string | null
 }
 
-// Bounded byte-only LRU cache (8 models / 32 MiB max) so re-opening avoids another RPC hop
+// Bounded byte-only LRU cache (8 models / 128 MiB max) so re-opening avoids another RPC hop
 // without keeping GPU buffers alive after unmount.
 const BYTE_CACHE_MAX_ITEMS = 8
-const BYTE_CACHE_MAX_BYTES = 32 * 1024 * 1024
+const BYTE_CACHE_MAX_BYTES = 128 * 1024 * 1024
 interface CachedBytes {
   buffer: ArrayBuffer
   mime: string

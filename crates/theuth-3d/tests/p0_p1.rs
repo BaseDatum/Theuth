@@ -156,11 +156,11 @@ async fn face_cap_and_statement_cap_refused_with_named_caps() {
     let engine = ThreeD::new(&ThreeDConfig::default());
     let session = SessionId::new();
 
-    // 6 faces * 15,000 linear array = 90,000 faces (> 50,000 default cap).
+    // 6 faces * 100,000 linear array = 600,000 faces (> 500,000 default cap).
     let err = engine
         .eval_script(
             session,
-            "big = box(1, 1, 1) | array(15000, (2, 0, 0))".to_owned(),
+            "big = box(1, 1, 1) | array(100000, (2, 0, 0))".to_owned(),
             Dialect::Pipe,
             EvalOpts::default(),
         )
