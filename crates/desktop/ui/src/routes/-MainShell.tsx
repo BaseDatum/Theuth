@@ -22,7 +22,6 @@ import { CostsPrefetch } from '@/lib/costs/queries'
 import { PendingSettingsRetry } from '@/components/settings/copy/PendingRetry'
 import { CostsResident, ResidentCtx } from '@/components/costs/Resident'
 import { type SearchRequest, isAppliedSearchEvent, useSearchState } from '@/lib/search'
-import { remeasureViewport } from '@/lib/viewport'
 import { PhoneStatusLine } from '@/components/status/PhoneStatusLine'
 import { StatusBar } from '@/components/status/StatusBar'
 import { OnboardingHost } from '@/components/onboarding/OnboardingHost'
@@ -37,9 +36,7 @@ export function MainShell() {
   const navigate = useNavigate()
   useHotkeys()
   useLiveTasks()
-  // Opening a chat re-reads the viewport: an iPad window that changed size with no event left since keeps its old band.
   const pathname = useRouterState({ select: (s) => s.location.pathname })
-  useEffect(remeasureViewport, [pathname])
 
   // Mount the resident costs page and cube bridge lazily on first visit to `/costs`, keeping them resident afterwards.
   const onCosts = pathname === '/costs'

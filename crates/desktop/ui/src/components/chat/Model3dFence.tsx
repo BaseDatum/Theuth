@@ -7,11 +7,12 @@
  */
 
 import { Box } from 'lucide-react'
-import { Suspense, lazy, useMemo, useState } from 'react'
+import { Suspense, lazy, useMemo } from 'react'
 import type { CustomRendererProps } from 'streamdown'
 import type { Scene3d, SceneLayer } from '@/components/model3d/useScene'
 import { Button } from '@/components/ui/button'
 import { useSnapshot } from '@/lib/snapshot-mode'
+import { FenceScope, useScopedDisclosure } from './disclosure'
 import { FenceFallback } from './surface/FenceContext'
 
 const LazyScene3DView = lazy(() => import('@/components/model3d/Scene3DView'))
@@ -482,9 +483,17 @@ export type Model3dFenceProps = CustomRendererProps & {
   height?: number
 }
 
-export function Model3dFence({ code, isIncomplete, clickToOpen = false, bare = false, height = 420 }: Model3dFenceProps) {
+export function Model3dFence(props: Model3dFenceProps) {
+  return (
+    <FenceScope code={props.code}>
+      <Model3dFenceBody {...props} />
+    </FenceScope>
+  )
+}
+
+function Model3dFenceBody({ code, isIncomplete, clickToOpen = false, bare = false, height = 420 }: Model3dFenceProps) {
   const snap = useSnapshot()
-  const [opened, setOpened] = useState(!clickToOpen)
+  const [opened, setOpened] = useScopedDisclosure('open', !clickToOpen)
   const result = useMemo(() => (isIncomplete ? null : parseScene3dJson(code)), [code, isIncomplete])
 
   if (isIncomplete || !result) {

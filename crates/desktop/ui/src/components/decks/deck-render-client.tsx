@@ -62,7 +62,7 @@ let renderersCache: DeckRenderers | null = null
 let renderersPromise: Promise<DeckRenderers> | null = null
 
 /** Lazily load the heavy Deck section renderers (OpenUI, json-render, markdown/Streamdown, HTML) on first render request. */
-function loadDeckRenderers(): Promise<DeckRenderers> {
+export function loadDeckRenderers(): Promise<DeckRenderers> {
   if (renderersCache) return Promise.resolve(renderersCache)
   return (renderersPromise ??= Promise.all([
     import('@/components/chat/FenceSnapshot'),

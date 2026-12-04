@@ -2,8 +2,8 @@ import '../settings/test-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
 import { act, createElement as h } from 'react'
-import { createRoot } from 'react-dom/client'
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import { InsideTileProvider } from '@/components/tiles/tile-context'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { costCallsFixture, costsFixture, limitsFixture } from '@/dev/costs-fixture'
@@ -72,12 +72,25 @@ async function flush(steps = 10, stepMs = 50) {
   }
 }
 
+let mountedRoot: Root | null = null
+
+beforeAll(async () => {
+  // TanStack Router autoCodeSplitting wraps `/costs` in a lazyRouteComponent; warm it up before fake timers and per-test 5s timeouts.
+  const comp = CostsRoute.options.component as { preload?: () => Promise<unknown> } | undefined
+  await comp?.preload?.()
+}, 30_000)
+
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW })
   useConnection.getState().setDiscovery({ phase: 'legacy', capabilities: null, document: null, unavailable: new Set() })
 })
 
-afterEach(() => {
+afterEach(async () => {
+  if (mountedRoot) {
+    const r = mountedRoot
+    mountedRoot = null
+    await act(async () => r.unmount())
+  }
   vi.useRealTimers()
   document.body.innerHTML = ''
 })
@@ -90,7 +103,7 @@ test('Costs mounted inside a workspace pane without prior /costs visit loads the
   await router.load()
 
   const host = document.body.appendChild(document.createElement('div'))
-  const root = createRoot(host)
+  const root = (mountedRoot = createRoot(host))
   await act(async () => {
     root.render(h(QueryClientProvider, { client: qc }, h(TooltipProvider, null, h(RouterProvider, { router }))))
   })
@@ -131,6 +144,7 @@ test('Costs mounted inside a workspace pane without prior /costs visit loads the
   expect(api.cost_cube).toHaveBeenLastCalledWith({ epoch: expect.any(String), rev: expect.any(Number) })
 
   await act(async () => root.unmount())
+  mountedRoot = null
 })
 
 test('Costs pane shares the cube bridge with a hidden shell CostsPrefetch, receives live deltas, and keeps resident refresh intact on close', async () => {
@@ -142,7 +156,7 @@ test('Costs pane shares the cube bridge with a hidden shell CostsPrefetch, recei
   await router.load()
 
   const host = document.body.appendChild(document.createElement('div'))
-  const root = createRoot(host)
+  const root = (mountedRoot = createRoot(host))
 
   // Step 1: hidden shell CostsPrefetch (user previously visited /costs, then left to a chat workspace).
   await act(async () => {
@@ -184,4 +198,5 @@ test('Costs pane shares the cube bridge with a hidden shell CostsPrefetch, recei
   expect(api.cost_cube).toHaveBeenCalledTimes(3)
 
   await act(async () => root.unmount())
+  mountedRoot = null
 })

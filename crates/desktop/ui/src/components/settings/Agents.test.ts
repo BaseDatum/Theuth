@@ -89,12 +89,16 @@ test('single agent method shows Log in button, waits for browser, and refreshes 
   await act(async () => {
     deferred.resolve('ok')
     await deferred.promise
-    await new Promise((r) => setTimeout(r, 0))
   })
-  expect(api.list_acp).toHaveBeenCalledWith(true)
-  expect(notify.success).toHaveBeenCalledWith('Logged in to claude')
-  expect([...host.querySelectorAll('button')].some((b) => b.textContent === 'Log in')).toBe(false)
-  expect(host.textContent).toContain('ok')
+  await vi.waitFor(async () => {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    expect(api.list_acp).toHaveBeenCalledWith(true)
+    expect(notify.success).toHaveBeenCalledWith('Logged in to claude')
+    expect([...host.querySelectorAll('button')].some((b) => b.textContent === 'Log in')).toBe(false)
+    expect(host.textContent).toContain('ok')
+  })
   await unmount()
 })
 
@@ -187,11 +191,15 @@ test('legacy antigravity row with migration hint shows Switch to agy acp button 
 
   await act(async () => {
     switchBtns[0]!.click()
-    await new Promise((r) => setTimeout(r, 0))
   })
-  expect(api.add_acp).toHaveBeenCalledTimes(1)
-  expect(api.add_acp).toHaveBeenCalledWith('agy')
-  expect(api.remove_acp).not.toHaveBeenCalled()
-  expect(notify.success).toHaveBeenCalledWith('Added agy')
+  await vi.waitFor(async () => {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    expect(api.add_acp).toHaveBeenCalledTimes(1)
+    expect(api.add_acp).toHaveBeenCalledWith('agy')
+    expect(api.remove_acp).not.toHaveBeenCalled()
+    expect(notify.success).toHaveBeenCalledWith('Added agy')
+  })
   await unmount()
 })

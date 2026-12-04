@@ -1,11 +1,12 @@
 import '../settings/test-dom'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { dispatch } from '@/store/sessions'
 import { DECK_BRIDGE_CHANNEL } from './deck-html-bridge'
 import {
   DECK_RENDER_REQUESTED_TOPIC,
   DECK_RENDER_RESOLVED_TOPIC,
   installDeckRender,
+  loadDeckRenderers,
   MAX_RENDER_SECTIONS,
   renderDeckOffscreen,
   type DeckRenderAnswer,
@@ -66,6 +67,11 @@ function makeRequest(
 }
 
 const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT
+
+beforeAll(async () => {
+  // Preload the lazily-imported section renderers (OpenUI, json-render, Streamdown, HTML) before per-test 5s timeouts.
+  await loadDeckRenderers()
+}, 30_000)
 
 beforeEach(() => {
   // Offscreen renderer manages its own real React roots and async settle timers.

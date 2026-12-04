@@ -167,6 +167,8 @@ class FakeSocket {
   onclose: (() => void) | null = null
   onerror: (() => void) | null = null
   url: string
+  /** Mirror `LinkTransport.#inbound`: frames must reach `FakeEngine.fromDevice` strictly in FIFO order so AES-GCM nonces and record reassembly never race. */
+  #inbound: Promise<void> = Promise.resolve()
 
   constructor(url: string, protocols: string[]) {
     this.url = url
@@ -188,7 +190,7 @@ class FakeSocket {
   }
 
   send(bytes: Uint8Array<ArrayBuffer>) {
-    void FakeSocket.engine.fromDevice(this, bytes)
+    this.#inbound = this.#inbound.then(() => FakeSocket.engine.fromDevice(this, bytes))
   }
 
   deliver(bytes: Uint8Array<ArrayBuffer>) {

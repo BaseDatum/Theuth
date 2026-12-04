@@ -43,12 +43,13 @@ const render = () => renderToStaticMarkup(createElement(QueryClientProvider, { c
 
 test('the shell shows the Library band and the phone back control; a popped window (Sky\'s ruling) shows neither, and all three columns still render', () => {
   const shell = render()
-  expect(shell).toContain('aria-label="Notebooks"')
+  expect(shell).toContain('data-library-back-band')
+  expect(shell).toContain('Notebooks')
   expect(shell).toContain('aria-label="Back to notebooks"')
   expect(shell).toContain('data-actions')
   env.popped = true
   const popped = render()
-  expect(popped).not.toContain('aria-label="Notebooks"')
+  expect(popped).not.toContain('data-library-back-band')
   expect(popped).not.toContain('aria-label="Back to notebooks"')
   for (const col of ['sources', 'chat', 'notes']) expect(popped).toContain(`data-col="${col}"`)
   expect(popped).toContain('data-actions')

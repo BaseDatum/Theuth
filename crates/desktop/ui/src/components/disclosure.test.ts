@@ -203,14 +203,24 @@ test.each(rows)('$name: a preset store shows its other state on the first render
 test('through streamdown, a fence keeps its scope from mid-stream to settled, in either mode', () => {
   const text = `Intro.\n\n${md(accordion)}\nAfter.`
   const key = disclosureKey('r1', 'fence', text.indexOf(accordion), 'accordion|0|One')
+  // Production `plugins` wraps `JsonRenderFenceImpl` in `React.lazy` (lazy prod chunk); swap in the sync export
+  // for `renderToStaticMarkup` while exercising Streamdown's real plugin pipeline.
+  const syncPlugins = {
+    ...plugins,
+    renderers: plugins.renderers?.map((r) => (r.language === 'json-render' ? { ...r, component: JsonRenderFence } : r)),
+  }
   const render = (t: string, mode: 'static' | undefined, isAnimating: boolean) =>
-    renderToStaticMarkup(h(DisclosureScope, { value: 'r1' }, h(FenceText, { value: t }, h(Streamdown, { mode, isAnimating, plugins, rehypePlugins, components: markdownComponents, shikiTheme }, t))))
+    renderToStaticMarkup(h(DisclosureScope, { value: 'r1' }, h(FenceText, { value: t }, h(Streamdown, { mode, isAnimating, plugins: syncPlugins, rehypePlugins, components: markdownComponents, shikiTheme }, t))))
   // The reader closed the accordion; an open fence (its body cut short, streamdown appends a newline) and the closed one
   // both find it.
   useToolRuns.setState({ disclosed: { [key]: false } })
   for (const mode of ['static', undefined] as const) {
-    expect(render(text.slice(0, text.indexOf(accordion) + accordion.length - 3), mode, true)).not.toContain('first body')
-    expect(render(text, mode, false)).not.toContain('first body')
+    const mid = render(text.slice(0, text.indexOf(accordion) + accordion.length - 3), mode, true)
+    expect(mid).toContain('One')
+    expect(mid).not.toContain('first body')
+    const settled = render(text, mode, false)
+    expect(settled).toContain('One')
+    expect(settled).not.toContain('first body')
   }
   useToolRuns.setState({ disclosed: {} })
   expect(render(text, undefined, false)).toContain('first body')

@@ -8,6 +8,7 @@ import { ResidentCtx } from '@/components/costs/Resident'
 import { pageTitle } from '@/lib/nav'
 import { POPOUT, isPopout } from '@/lib/popout'
 import { isIsland, isOverlay } from '@/lib/tauri'
+import { remeasureViewport } from '@/lib/viewport'
 import { useInsideTile } from '@/components/tiles/tile-context'
 
 const LazyMainShell = lazy(() => import('./-MainShell').then((m) => ({ default: m.MainShell })))
@@ -37,7 +38,14 @@ function RootSwitch() {
       </ResidentCtx>
     )
   }
-  if (isPopout()) return <Popped />
+  return <WindowRoot />
+}
+
+/** Runs viewport re-measurement on every route change for both the main shell and pop-out windows (skipping embedded view tiles). */
+function WindowRoot() {
+  const pathname = useRouterState({ select: (s) => s.location.pathname })
+  useEffect(remeasureViewport, [pathname])
+  if (isPopout()) return <Popped pathname={pathname} />
   return (
     <Suspense fallback={null}>
       <LazyMainShell />
@@ -84,9 +92,8 @@ function DeferredNewTaskHost() {
 /** One chat, one artifact or one sidebar page (`page`) in its own window: the column without sidebar, search, drag
  * targets or the meeting bar. `SidebarProvider` stays because the headers read it, `open` because there is no rail to
  * reopen: no page shows a "Show sidebar" toggle or clears traffic lights (a popped window has its own OS title bar). */
-function Popped() {
+function Popped({ pathname }: { pathname: string }) {
   const isPage = POPOUT?.kind === 'page'
-  const pathname = useRouterState({ select: (s) => s.location.pathname })
   useEffect(() => {
     const title = isPage ? pageTitle(pathname) : undefined
     if (title !== undefined) document.title = title
