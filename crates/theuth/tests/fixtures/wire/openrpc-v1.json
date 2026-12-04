@@ -42159,6 +42159,13 @@
                 ],
                 "description": "How it ended."
               },
+              "files": {
+                "description": "Files produced by a promoted tool call (e.g. MCP-materialized media/images).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "id": {
                 "allOf": [
                   {
@@ -42201,6 +42208,9 @@
                   }
                 ],
                 "description": "Owning session."
+              },
+              "structured": {
+                "description": "Structured JSON payload returned by a promoted tool call, when any."
               },
               "type": {
                 "const": "JobFinished",
@@ -42553,6 +42563,13 @@
                 ],
                 "description": "How it ended."
               },
+              "files": {
+                "description": "Files produced by a promoted tool call (e.g. MCP-materialized media/images).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "id": {
                 "allOf": [
                   {
@@ -42595,6 +42612,9 @@
                   }
                 ],
                 "description": "Owning session."
+              },
+              "structured": {
+                "description": "Structured JSON payload returned by a promoted tool call, when any."
               },
               "type": {
                 "const": "JobFinished",
@@ -47647,6 +47667,13 @@
                 ],
                 "description": "How it ended."
               },
+              "files": {
+                "description": "Files produced by a promoted tool call (e.g. MCP-materialized media/images).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "id": {
                 "allOf": [
                   {
@@ -47689,6 +47716,9 @@
                   }
                 ],
                 "description": "Owning session."
+              },
+              "structured": {
+                "description": "Structured JSON payload returned by a promoted tool call, when any."
               },
               "type": {
                 "const": "JobFinished",

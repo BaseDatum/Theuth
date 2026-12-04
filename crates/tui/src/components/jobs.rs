@@ -259,6 +259,7 @@ fn ring_loss_resnapshot_reconciles_active_jobs_with_inflight_events() {
     registry.reply(message(Msg::Event(JobEvent::Finished {
         session, id: tools::JobId("j1".into()), command: "sleep 9".into(), exit: tools::JobExit::Exited(0),
         secs: 1, output: String::new(), inline: false, pty: false, kind: tools::JobKind::Shell,
+        files: Vec::new(), structured: None,
     })), &core);
     registry.reply(message(started("j2")), &core);
     registry.reply(message(Msg::Snapshot { session, snapshot, result: Ok(vec!["j1".into(), "kernel".into()]) }), &core);

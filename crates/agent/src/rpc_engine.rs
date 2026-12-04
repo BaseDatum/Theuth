@@ -835,10 +835,25 @@ fn redact_job_event(event: &tools::JobEvent) -> tools::JobEvent {
             *output = tools::secrets::redact(output).into_owned();
         }
         tools::JobEvent::Finished {
-            command, output, ..
+            command,
+            output,
+            structured,
+            ..
         } => {
             *command = tools::secrets::redact(command).into_owned();
             *output = tools::secrets::redact(output).into_owned();
+            if let Some(val) = structured.as_mut() {
+                let mut tmp = tools::ToolOutput {
+                    content: String::new(),
+                    is_error: false,
+                    structured: Some(std::mem::take(val)),
+                    files: Vec::new(),
+                };
+                tools::secrets::redact_output(&mut tmp);
+                if let Some(clean) = tmp.structured {
+                    *val = clean;
+                }
+            }
         }
         _ => {}
     }

@@ -2242,7 +2242,21 @@ impl Agents {
         wrapped: String,
         scope: Option<Uuid>,
     ) {
-        self.inject_as(to, from, text, wrapped, scope, true).await;
+        self.inject_as(to, from, text, wrapped, Vec::new(), scope, true)
+            .await;
+    }
+
+    async fn inject_with_files(
+        &mut self,
+        to: SessionId,
+        from: &str,
+        text: String,
+        wrapped: String,
+        files: Vec<PathBuf>,
+        scope: Option<Uuid>,
+    ) {
+        self.inject_as(to, from, text, wrapped, files, scope, true)
+            .await;
     }
 
     /// [`Self::inject`] with 171 §9.3's wake rule: `wake: false` parks the result in the
@@ -2250,12 +2264,14 @@ impl Agents {
     /// ledger ticket meanwhile; a session owned elsewhere gets the [`QUIET_KIND`] marker on
     /// its `harness_outbox` row so the owner parks it too. An ACP runner has no quiet
     /// input: the result wakes it as before.
+    #[allow(clippy::too_many_arguments)]
     async fn inject_as(
         &mut self,
         to: SessionId,
         from: &str,
         text: String,
         mut wrapped: String,
+        files: Vec<PathBuf>,
         scope: Option<Uuid>,
         wake: bool,
     ) {
@@ -2324,11 +2340,11 @@ impl Agents {
         }
         // 145 §0.3: an idle talk session hears results when its window opens.
         if self.parks(to) {
-            self.park(to, wrapped, Vec::new(), ticket, scope).await;
+            self.park(to, wrapped, files, ticket, scope).await;
         } else {
             // A failure is already an `AgentEvent::Error` on `to`.
             let _ = self
-                .route(to, None, wrapped, Vec::new(), None, ticket, scope, false)
+                .route(to, None, wrapped, files, None, ticket, scope, false)
                 .await;
         }
         self.rt
@@ -4111,7 +4127,7 @@ impl Message<HarnessDeliver> for Agents {
             Some(kind) => (kind, false),
             None => (m.kind.as_str(), m.wake),
         };
-        self.inject_as(m.session, kind, m.text, m.wrapped, None, wake)
+        self.inject_as(m.session, kind, m.text, m.wrapped, Vec::new(), None, wake)
             .await;
     }
 }
@@ -4295,14 +4311,29 @@ impl Agents {
                         output,
                         inline: false,
                         kind,
+                        files,
+                        structured,
                         ..
                     } = result
                 {
+                    let combined = match structured {
+                        Some(val) => {
+                            let json = val.to_string();
+                            if output.trim().is_empty() {
+                                json
+                            } else if output.contains(&json) {
+                                output
+                            } else {
+                                format!("{output}\n{json}")
+                            }
+                        }
+                        None => output,
+                    };
                     // Same cap and dir as tool results in the loop (07 §6).
                     let text = spill::cap(
                         session,
                         &format!("job-{id}"),
-                        &output,
+                        &combined,
                         self.cfg.max_tool_output_chars,
                         &self.rt.data_dir.join("spill"),
                     );
@@ -4318,7 +4349,7 @@ impl Agents {
                     // A job an exported task's turn started reports to that
                     // task's scope, never to a private turn (50 §6.3).
                     let scope = self.network_operation_scope(op);
-                    self.inject(session, &format!("job {id}"), text, wrapped, scope)
+                    self.inject_with_files(session, &format!("job {id}"), text, wrapped, files, scope)
                         .await;
                 }
                 // An inline result was the `shell` tool's own reply (14 §3);
@@ -21507,6 +21538,8 @@ pub(crate) mod tests {
                 inline,
                 pty: false,
                 kind: JobKind::Shell,
+                files: Vec::new(),
+                structured: None,
             },
         };
         let op = |owner: SessionId| tools::Operation {
@@ -21680,6 +21713,8 @@ pub(crate) mod tests {
                 inline: false,
                 pty: true,
                 kind: JobKind::Pty,
+                files: Vec::new(),
+                structured: None,
             },
         })
         .await;
@@ -21768,6 +21803,8 @@ pub(crate) mod tests {
                 inline: false,
                 pty: true,
                 kind: JobKind::Pty,
+                files: Vec::new(),
+                structured: None,
             },
         })
         .await;
@@ -21841,6 +21878,8 @@ pub(crate) mod tests {
                 inline: false,
                 pty: true,
                 kind: JobKind::Pty,
+                files: Vec::new(),
+                structured: None,
             },
         })
         .await;
@@ -22159,6 +22198,8 @@ pub(crate) mod tests {
             inline: false,
             pty: true,
             kind: JobKind::Pty,
+            files: Vec::new(),
+            structured: None,
         };
         a.settle(Settle::FinishedWithResult {
             op: op.id,
@@ -22196,6 +22237,57 @@ pub(crate) mod tests {
         );
         assert!(att_texts[0].contains("<job_idle "), "{}", att_texts[0]);
         assert!(att_texts[1].contains("<job_result "), "{}", att_texts[1]);
+    }
+
+    /// Promoted MCP tool calls carry `files` and `structured` through
+    /// `Settle::FinishedWithResult` into the routed `<job_result>` input.
+    #[tokio::test]
+    async fn promoted_job_result_delivers_files_and_structured() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let (s, _) = in_turn(&mut a).await;
+        a.parking.insert(s, Vec::new());
+
+        let op = tools::Operation {
+            id: tools::Activity::untracked(s, tools::Kind::Command("genmedia")).id(),
+            owner: s,
+            kind: tools::Kind::Command("genmedia"),
+        };
+        a.ledger.admit_op(&op);
+
+        let img = PathBuf::from("/tmp/mcp/images/frame.png");
+        let structured = serde_json::json!({
+            "media": [{"kind": "video", "path": "/tmp/mcp/media/clip.mp4"}]
+        });
+        a.settle(Settle::FinishedWithResult {
+            op: op.id,
+            result: JobEvent::Finished {
+                session: s,
+                id: JobId("j1".into()),
+                command: "genmedia_video".into(),
+                exit: JobExit::Exited(0),
+                secs: 12,
+                output: "generated".into(),
+                inline: false,
+                pty: false,
+                kind: JobKind::Promoted,
+                files: vec![img.clone()],
+                structured: Some(structured.clone()),
+            },
+        })
+        .await;
+
+        let held = a.parking.get(&s).unwrap();
+        assert_eq!(held.len(), 1);
+        match &held[0] {
+            Held::Routed { text, files, .. } => {
+                assert!(text.contains("<job_result "), "{text}");
+                assert!(text.contains("tool=\"genmedia_video\""), "{text}");
+                assert!(text.contains("generated"), "{text}");
+                assert!(text.contains(&structured.to_string()), "{text}");
+                assert_eq!(files, &vec![img]);
+            }
+            _ => panic!("expected Held::Routed"),
+        }
     }
 
     /// 62 §3.2: a root whose model is idle but that owns a running PTY is
@@ -26408,6 +26500,8 @@ pub(crate) mod tests {
                     inline: false,
                     pty: false,
                     kind: JobKind::Shell,
+                    files: Vec::new(),
+                    structured: None,
                 },
             })
             .await
@@ -26796,6 +26890,8 @@ pub(crate) mod tests {
                 inline: false,
                 pty: true,
                 kind: JobKind::Pty,
+                files: Vec::new(),
+                structured: None,
             },
         };
         a.cell_jobs.observe(&JobEvent::Started {
