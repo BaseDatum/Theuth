@@ -1,44 +1,179 @@
-//! macOS native window streaming driver placeholder (replaced by Lane 1b).
+//! macOS native window streaming driver (design 240 §2.1, §5).
+//!
+//! Assembles:
+//! - [`vdisplay`]: On-demand runtime-resolved `CGVirtualDisplay` (diagonal origin, `keep_main`)
+//! - [`ax_resize`]: Direct `AXUIElement` window enumeration, `AXEnhancedUserInterface` guard,
+//!   `Size → Position → Size` move/resize, and post-move readback
+//! - [`skylight`]: Runtime `dlopen`/`dlsym` SkyLight `SLEventPostToPid` background input,
+//!   HID "Take control" input, `FocusGuard`, and W3C `dom_code` → `CGKeyCode` mapping
+//! - [`encoder`]: VideoToolbox H.264/HEVC low-latency hardware encoder + CPU JPEG fallback
+//! - [`capture`]: `screencapturekit 12.0.1` `SCStream` manager with zero-copy pixel handoff
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{CGDisplayBounds, CGMainDisplayID};
+use tokio::sync::mpsc;
 
-use crate::fallback::UnsupportedHost;
+use crate::frame::{
+    CodecKind, Frame, GeometryPayload, REASON_DRIVER_EXITED,
+};
 use crate::host::{
     ControlMode, ControlModeReply, DriverHostKind, Host, HostConfig, HostError, HostPlatform,
-    OpenedStream, QualityUpdate, StreamConfig, WindowId, WindowInfo, WindowInputEvent,
-    WindowInputReply, WindowResizeResult,
+    OpenedStream, QualityUpdate, StreamConfig, StreamMeta, WindowBounds, WindowCapabilities,
+    WindowId, WindowInfo, WindowInputEvent, WindowInputReply, WindowResizeResult,
+    check_input_allowed,
 };
-use crate::restore::SavedWindowFrame;
+use crate::restore::{RestoreJournal, SavedWindowFrame};
 
-/// macOS [`Host`] driver (Wave 0 placeholder delegating to [`UnsupportedHost`] until Lane 1b lands).
+pub mod ax_resize;
+pub mod capture;
+pub mod encoder;
+pub mod skylight;
+pub mod vdisplay;
+
+pub use vdisplay::{MainThreadRunner, register_main_thread_executor};
+
+/// Outbound per-subscriber channel capacity inside `MacOsHost`.
+/// The hub enforces the 3-frame drop policy; this small bound keeps local memory bounded.
+const SUBSCRIBER_CHANNEL_CAP: usize = 16;
+
+static NEXT_STREAM_ID: AtomicU64 = AtomicU64::new(1);
+
+fn alloc_stream_id(wid: u32) -> String {
+    let n = NEXT_STREAM_ID.fetch_add(1, Ordering::Relaxed);
+    let rand_suffix: u32 = rand::random();
+    format!("mac-{wid}-{n}-{rand_suffix:08x}")
+}
+
+struct Subscriber {
+    stream_id: String,
+    tx: mpsc::Sender<Frame>,
+}
+
+struct ActiveWindow {
+    pid: u32,
+    title: String,
+    app: String,
+    codec: CodecKind,
+    capabilities: WindowCapabilities,
+    control_mode: ControlMode,
+    degraded_inplace: bool,
+    bounds: WindowBounds,
+    scale: f32,
+    saved_frame: Option<SavedWindowFrame>,
+    /// True once AppKit background activation + `(-1,-1)` decoy has been sent in PID mode.
+    pid_activated: bool,
+    capture: capture::WindowCapture,
+    subscribers: Arc<Mutex<Vec<Subscriber>>>,
+}
+
+#[derive(Default)]
+struct DriverState {
+    vdisplay: Option<vdisplay::VirtualDisplay>,
+    windows: HashMap<u32, ActiveWindow>,
+    stream_to_wid: HashMap<String, u32>,
+}
+
+/// macOS [`Host`] driver implementing virtual display parking, ScreenCaptureKit capture,
+/// VideoToolbox H.264/HEVC encoding (with JPEG fallback), AX resize, SkyLight PID input,
+/// and HID "Take control".
 pub struct MacOsHost {
-    inner: UnsupportedHost,
+    config: HostConfig,
+    journal: RestoreJournal,
+    focus_guard: Arc<skylight::FocusGuard>,
+    state: Arc<Mutex<DriverState>>,
 }
 
 impl MacOsHost {
     /// Construct the macOS window host driver.
-    pub fn new(_config: HostConfig) -> Result<Self, HostError> {
+    pub fn new(config: HostConfig) -> Result<Self, HostError> {
+        let journal = RestoreJournal::new(&config.data_dir);
+        let focus_guard = Arc::new(skylight::FocusGuard::install());
         Ok(Self {
-            inner: UnsupportedHost::new(
-                HostPlatform::Macos,
-                "macOS window driver not yet implemented (Lane 1b)",
-            ),
+            config,
+            journal,
+            focus_guard,
+            state: Arc::new(Mutex::new(DriverState::default())),
         })
     }
+
+    fn require_mac_wid(window_id: &WindowId) -> Result<u32, HostError> {
+        match window_id {
+            WindowId::MacOs(wid) => Ok(*wid),
+            other => Err(HostError::Other(format!(
+                "macOS host requires 'w-<CGWindowID>' window id, got '{other}'"
+            ))),
+        }
+    }
+
+    fn emit_geometry(active: &ActiveWindow, clamped: bool) {
+        let payload = GeometryPayload {
+            logical_w: active.bounds.width,
+            logical_h: active.bounds.height,
+            window_x: active.bounds.x,
+            window_y: active.bounds.y,
+            scale: active.scale,
+            clamped,
+            title: active.title.clone(),
+            focused: false,
+            control_mode: active.control_mode,
+            degraded_inplace: active.degraded_inplace,
+            capabilities: active.capabilities,
+        };
+        if let Ok(frame) = Frame::geometry(&payload) {
+            broadcast_frame(&active.subscribers, frame);
+        }
+    }
+}
+
+fn broadcast_frame(subs: &Arc<Mutex<Vec<Subscriber>>>, frame: Frame) {
+    let mut guard = subs.lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|sub| {
+        match sub.tx.try_send(frame.clone()) {
+            Ok(()) => true,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                // Drop delta frames under saturation rather than blocking capture/encode threads.
+                !frame.header.frame_type.is_video_delta() || true
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        }
+    });
+}
+
+fn compute_vdisplay_slot(
+    vdisp: &vdisplay::VirtualDisplayInfo,
+    existing_on_vdisp: usize,
+    win_w: f64,
+    win_h: f64,
+) -> (f64, f64) {
+    let offset = (existing_on_vdisp as f64) * 48.0;
+    let max_x = (vdisp.origin_x + vdisp.logical_w - win_w.min(vdisp.logical_w)).max(vdisp.origin_x);
+    let max_y = (vdisp.origin_y + vdisp.logical_h - win_h.min(vdisp.logical_h)).max(vdisp.origin_y);
+    (
+        (vdisp.origin_x + 20.0 + offset).min(max_x),
+        (vdisp.origin_y + 20.0 + offset).min(max_y),
+    )
 }
 
 #[async_trait]
 impl Host for MacOsHost {
     fn driver_host(&self) -> DriverHostKind {
-        self.inner.driver_host()
+        DriverHostKind::Engine
     }
 
     fn platform(&self) -> HostPlatform {
-        self.inner.platform()
+        HostPlatform::Macos
     }
 
     async fn list_windows(&self, app_filter: Option<&str>) -> Result<Vec<WindowInfo>, HostError> {
-        self.inner.list_windows(app_filter).await
+        let filter = app_filter.map(str::to_owned);
+        tokio::task::spawn_blocking(move || ax_resize::list_windows(filter.as_deref()))
+            .await
+            .map_err(|e| HostError::Other(format!("list_windows task failed: {e}")))
     }
 
     async fn open_stream(
@@ -46,11 +181,433 @@ impl Host for MacOsHost {
         window_id: &WindowId,
         config: StreamConfig,
     ) -> Result<OpenedStream, HostError> {
-        self.inner.open_stream(window_id, config).await
+        let wid = Self::require_mac_wid(window_id)?;
+        let state = Arc::clone(&self.state);
+        let journal = self.journal.clone();
+        let focus_guard = Arc::clone(&self.focus_guard);
+        let allow_hevc_host = self.config.window_hevc && config.allow_hevc;
+
+        tokio::task::spawn_blocking(move || {
+            // Fast path: attach another subscriber if `wid` is already streaming.
+            {
+                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(active) = guard.windows.get(&wid) {
+                    let stream_id = alloc_stream_id(wid);
+                    let (tx, rx) = mpsc::channel(SUBSCRIBER_CHANNEL_CAP);
+                    {
+                        let mut subs = active.subscribers.lock().unwrap_or_else(|e| e.into_inner());
+                        subs.push(Subscriber {
+                            stream_id: stream_id.clone(),
+                            tx: tx.clone(),
+                        });
+                    }
+                    let params = active.capture.params();
+                    active.capture.request_idr();
+                    let meta = StreamMeta {
+                        stream_id: stream_id.clone(),
+                        window_id: WindowId::MacOs(wid),
+                        codec: active.codec,
+                        width_px: params.width_px,
+                        height_px: params.height_px,
+                        logical_w: active.bounds.width,
+                        logical_h: active.bounds.height,
+                        scale: active.scale,
+                        title: active.title.clone(),
+                        app: active.app.clone(),
+                        control_mode: active.control_mode,
+                        degraded_inplace: active.degraded_inplace,
+                        capabilities: active.capabilities,
+                    };
+                    let geom = GeometryPayload {
+                        logical_w: active.bounds.width,
+                        logical_h: active.bounds.height,
+                        window_x: active.bounds.x,
+                        window_y: active.bounds.y,
+                        scale: active.scale,
+                        clamped: false,
+                        title: active.title.clone(),
+                        focused: false,
+                        control_mode: active.control_mode,
+                        degraded_inplace: active.degraded_inplace,
+                        capabilities: active.capabilities,
+                    };
+                    if let Ok(frame) = Frame::geometry(&geom) {
+                        let _ = tx.try_send(frame);
+                    }
+                    guard.stream_to_wid.insert(stream_id, wid);
+                    return Ok(OpenedStream { meta, frames: rx });
+                }
+            }
+
+            // Screen Recording preflight check (non-prompting).
+            if !ax_resize::screen_capture_trusted() {
+                return Err(HostError::PermissionDenied(
+                    "Screen Recording permission is not granted (enable in System Settings → Privacy & Security → Screen & System Audio Recording)".to_owned(),
+                ));
+            }
+
+            let win_info = ax_resize::lookup_cg_window(wid).ok_or_else(|| {
+                HostError::WindowNotFound(format!("macOS window w-{wid} not found"))
+            })?;
+            let pid = win_info.pid;
+            let orig_bounds = win_info.bounds.unwrap_or(WindowBounds {
+                x: 100.0,
+                y: 100.0,
+                width: 800.0,
+                height: 600.0,
+            });
+            let orig_display_id = win_info
+                .display_id
+                .unwrap_or_else(|| u64::from(CGMainDisplayID()));
+
+            let ax_trusted = ax_resize::accessibility_trusted();
+            let was_minimized =
+                win_info.minimized || (ax_trusted && ax_resize::is_window_minimized(pid, wid));
+
+            // Ensure or create virtual display on demand (only when AX is trusted so we can move/restore).
+            let mut vdisp_info: Option<vdisplay::VirtualDisplayInfo> = None;
+            let mut existing_on_vdisp = 0usize;
+            let mut same_pid_on_vdisp = false;
+            if ax_trusted {
+                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.vdisplay.is_none() {
+                    match vdisplay::VirtualDisplay::create() {
+                        Ok(vd) => {
+                            guard.vdisplay = Some(vd);
+                        }
+                        Err(e) => {
+                            tracing::info!(
+                                error = %e,
+                                wid,
+                                "CGVirtualDisplay unavailable; degrading to in-place streaming"
+                            );
+                        }
+                    }
+                }
+                if let Some(ref vd) = guard.vdisplay {
+                    existing_on_vdisp = guard
+                        .windows
+                        .values()
+                        .filter(|w| !w.degraded_inplace)
+                        .count();
+                    same_pid_on_vdisp = guard
+                        .windows
+                        .values()
+                        .any(|w| !w.degraded_inplace && w.pid == pid);
+                    vdisp_info = Some(vd.info());
+                }
+            } else {
+                tracing::info!(
+                    wid,
+                    "Accessibility permission missing; streaming in-place (view-only resize/parking disabled)"
+                );
+            }
+
+            // Persist pre-stream window frame to restore journal BEFORE un-minimizing or moving (§2.3).
+            let mut saved_frame: Option<SavedWindowFrame> = None;
+            let mut live_bounds = orig_bounds;
+            let mut degraded_inplace = true;
+
+            if ax_trusted && (was_minimized || vdisp_info.is_some()) {
+                let saved = SavedWindowFrame {
+                    native_wid: u64::from(wid),
+                    pid,
+                    x: orig_bounds.x,
+                    y: orig_bounds.y,
+                    width: orig_bounds.width,
+                    height: orig_bounds.height,
+                    display_id: orig_display_id,
+                    was_minimized,
+                    vdd_activated: false,
+                };
+                if let Err(e) = journal.upsert(saved.clone()) {
+                    tracing::warn!(error = %e, wid, "failed to write window-pane-restore.json");
+                }
+                saved_frame = Some(saved);
+
+                if was_minimized {
+                    let _ = ax_resize::set_window_minimized(pid, wid, false);
+                }
+
+                if let Some(vd) = vdisp_info {
+                    // Grow virtual display if the window is wider/taller than its current logical mode.
+                    if orig_bounds.width + 40.0 > vd.logical_w
+                        || orig_bounds.height + 40.0 > vd.logical_h
+                    {
+                        let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(ref vdisplay_handle) = guard.vdisplay
+                            && let Ok(updated) = vdisplay_handle
+                                .ensure_size(orig_bounds.width + 40.0, orig_bounds.height + 40.0)
+                        {
+                            vdisp_info = Some(updated);
+                        }
+                    }
+
+                    let vd = vdisp_info.unwrap_or(vd);
+                    let (slot_x, slot_y) = compute_vdisplay_slot(
+                        &vd,
+                        existing_on_vdisp,
+                        orig_bounds.width,
+                        orig_bounds.height,
+                    );
+                    let vd_rect = CGRect::new(
+                        CGPoint::new(vd.origin_x, vd.origin_y),
+                        CGSize::new(vd.logical_w, vd.logical_h),
+                    );
+                    match ax_resize::move_and_resize_window(
+                        pid,
+                        wid,
+                        slot_x,
+                        slot_y,
+                        orig_bounds.width,
+                        orig_bounds.height,
+                        Some(vd_rect),
+                    ) {
+                        Ok((moved_bounds, _)) => {
+                            live_bounds = moved_bounds;
+                            degraded_inplace = false;
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                error = %e,
+                                wid,
+                                "failed to move window to CGVirtualDisplay; falling back to in-place"
+                            );
+                            degraded_inplace = true;
+                        }
+                    }
+                }
+            }
+
+            let effective_scale = if !degraded_inplace {
+                let vd_scale = vdisp_info.map_or(1.0, |v| v.scale);
+                (config.scale.clamp(1, 2) as f32).min(vd_scale)
+            } else {
+                (config.scale.clamp(1, 2) as f32).min(win_info.scale.max(1.0))
+            };
+            let (width_px, height_px) = capture::CaptureParams::compute_pixel_dims(
+                live_bounds,
+                effective_scale,
+                config.max_edge,
+            );
+            let fps = config.fps.clamp(1, 120);
+
+            let stream_id = alloc_stream_id(wid);
+            let (tx, rx) = mpsc::channel(SUBSCRIBER_CHANNEL_CAP);
+            let subscribers = Arc::new(Mutex::new(vec![Subscriber {
+                stream_id: stream_id.clone(),
+                tx: tx.clone(),
+            }]));
+            let sink_subs = Arc::clone(&subscribers);
+            let sink: encoder::FrameSink = Arc::new(move |frame| {
+                broadcast_frame(&sink_subs, frame);
+            });
+
+            // Negotiate codec with graceful fallback: preferred -> Avc1 -> Jpeg.
+            let mut eff_cfg = config.clone();
+            eff_cfg.allow_hevc = allow_hevc_host;
+            let target_codec = eff_cfg.negotiate_codec(true, allow_hevc_host);
+            let enc = encoder::MacEncoder::new(
+                target_codec,
+                width_px,
+                height_px,
+                fps,
+                Arc::clone(&sink),
+            )
+            .or_else(|e| {
+                if target_codec == CodecKind::Hvc1 && eff_cfg.codecs.contains(&CodecKind::Avc1) {
+                    tracing::warn!(error = %e, "HEVC VideoToolbox init failed; falling back to H.264");
+                    encoder::MacEncoder::new(
+                        CodecKind::Avc1,
+                        width_px,
+                        height_px,
+                        fps,
+                        Arc::clone(&sink),
+                    )
+                } else {
+                    Err(e)
+                }
+            })
+            .or_else(|e| {
+                tracing::warn!(error = %e, "VideoToolbox init failed; falling back to JPEG");
+                encoder::MacEncoder::new(
+                    CodecKind::Jpeg,
+                    width_px,
+                    height_px,
+                    fps,
+                    Arc::clone(&sink),
+                )
+            })?;
+
+            let active_codec = enc.codec();
+            let active_backend = enc.backend();
+            let enc_arc = Arc::new(Mutex::new(enc));
+
+            let bg_input = ax_trusted && skylight::SkyLight::global().pid_input_available();
+            let capabilities = WindowCapabilities {
+                background_input: bg_input,
+                resize: ax_trusted,
+                virtual_display: !degraded_inplace,
+                take_control: ax_trusted,
+                encoder: active_backend,
+                platform: HostPlatform::Macos,
+            };
+            let control_mode = capabilities.default_control_mode();
+
+            // Use display+app filter only when the window is isolated on the virtual display
+            // and no other streamed window of the same app shares it (§2.1).
+            let isolated_vdisplay = if !degraded_inplace && !same_pid_on_vdisp {
+                vdisp_info.map(|v| v.display_id)
+            } else {
+                None
+            };
+            let capture_params = capture::CaptureParams {
+                bounds: live_bounds,
+                vdisp_origin: if !degraded_inplace {
+                    vdisp_info.map(|v| (v.origin_x, v.origin_y))
+                } else {
+                    None
+                },
+                width_px,
+                height_px,
+                scale: effective_scale,
+                fps,
+                max_edge: config.max_edge,
+                degraded_inplace,
+                control_mode,
+            };
+
+            let capture_handle = match capture::WindowCapture::start(
+                wid,
+                pid,
+                isolated_vdisplay,
+                capture_params,
+                enc_arc,
+                sink,
+            ) {
+                Ok(cap) => cap,
+                Err(e) => {
+                    // Roll back moved window & journal if SCStream start failed.
+                    if let Some(ref saved) = saved_frame {
+                        restore_single_window(saved);
+                        let _ = journal.remove(saved.native_wid, saved.pid);
+                    }
+                    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                    if guard.windows.is_empty() {
+                        guard.vdisplay.take();
+                    }
+                    return Err(e);
+                }
+            };
+
+            if control_mode == ControlMode::Pid {
+                focus_guard.watch_pid(pid);
+            }
+
+            let active = ActiveWindow {
+                pid,
+                title: win_info.title.clone(),
+                app: win_info.app.clone(),
+                codec: active_codec,
+                capabilities,
+                control_mode,
+                degraded_inplace,
+                bounds: live_bounds,
+                scale: effective_scale,
+                saved_frame,
+                pid_activated: false,
+                capture: capture_handle,
+                subscribers,
+            };
+
+            Self::emit_geometry(&active, false);
+
+            let meta = StreamMeta {
+                stream_id: stream_id.clone(),
+                window_id: WindowId::MacOs(wid),
+                codec: active_codec,
+                width_px,
+                height_px,
+                logical_w: live_bounds.width,
+                logical_h: live_bounds.height,
+                scale: effective_scale,
+                title: win_info.title,
+                app: win_info.app,
+                control_mode,
+                degraded_inplace,
+                capabilities,
+            };
+
+            {
+                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.windows.insert(wid, active);
+                guard.stream_to_wid.insert(stream_id, wid);
+            }
+
+            Ok(OpenedStream { meta, frames: rx })
+        })
+        .await
+        .map_err(|e| HostError::Other(format!("open_stream task failed: {e}")))?
     }
 
     async fn close_stream(&self, stream_id: &str) -> Result<(), HostError> {
-        self.inner.close_stream(stream_id).await
+        let stream_id = stream_id.to_owned();
+        let state = Arc::clone(&self.state);
+        let journal = self.journal.clone();
+        let focus_guard = Arc::clone(&self.focus_guard);
+
+        tokio::task::spawn_blocking(move || {
+            let removed_window: Option<(ActiveWindow, bool, bool)> = {
+                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(wid) = guard.stream_to_wid.remove(&stream_id) else {
+                    return Ok(());
+                };
+                let last_sub = if let Some(active) = guard.windows.get(&wid) {
+                    let mut subs = active.subscribers.lock().unwrap_or_else(|e| e.into_inner());
+                    subs.retain(|s| s.stream_id != stream_id);
+                    subs.is_empty()
+                } else {
+                    false
+                };
+                if last_sub {
+                    let removed = guard.windows.remove(&wid);
+                    let pid_still_active = removed
+                        .as_ref()
+                        .is_some_and(|r| guard.windows.values().any(|w| w.pid == r.pid));
+                    let any_on_vdisp = guard.windows.values().any(|w| !w.degraded_inplace);
+                    removed.map(|w| (w, pid_still_active, any_on_vdisp))
+                } else {
+                    None
+                }
+            };
+
+            if let Some((active, pid_still_active, any_on_vdisp)) = removed_window {
+                active.capture.stop();
+                if !pid_still_active {
+                    focus_guard.unwatch_pid(active.pid);
+                }
+                if let Some(ref saved) = active.saved_frame {
+                    restore_single_window(saved);
+                    let _ = journal.remove(saved.native_wid, saved.pid);
+                }
+                if !any_on_vdisp {
+                    let vdisp = {
+                        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                        if guard.windows.values().all(|w| w.degraded_inplace) {
+                            guard.vdisplay.take()
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(vd) = vdisp {
+                        vd.destroy();
+                    }
+                }
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| HostError::Other(format!("close_stream task failed: {e}")))?
     }
 
     async fn send_input(
@@ -58,7 +615,73 @@ impl Host for MacOsHost {
         window_id: &WindowId,
         event: WindowInputEvent,
     ) -> Result<WindowInputReply, HostError> {
-        self.inner.send_input(window_id, event).await
+        check_input_allowed(&event, HostPlatform::Macos)?;
+        let wid = Self::require_mac_wid(window_id)?;
+        let state = Arc::clone(&self.state);
+        let focus_guard = Arc::clone(&self.focus_guard);
+
+        tokio::task::spawn_blocking(move || {
+            if !ax_resize::accessibility_trusted() {
+                return Err(HostError::PermissionDenied(
+                    "Accessibility permission is required to send input events".to_owned(),
+                ));
+            }
+
+            let is_key_event = matches!(
+                event,
+                WindowInputEvent::KeyDown { .. }
+                    | WindowInputEvent::TypeText { .. }
+                    | WindowInputEvent::Chord { .. }
+            );
+
+            let (pid, bounds, mode, degraded_inplace, needs_activation) = {
+                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(active) = guard.windows.get_mut(&wid) {
+                    let needs_act = is_key_event && !active.pid_activated;
+                    if needs_act {
+                        active.pid_activated = true;
+                    }
+                    (
+                        active.pid,
+                        active.bounds,
+                        active.control_mode,
+                        active.degraded_inplace,
+                        needs_act,
+                    )
+                } else {
+                    let info = ax_resize::lookup_cg_window(wid).ok_or_else(|| {
+                        HostError::WindowNotFound(format!("macOS window w-{wid} not found"))
+                    })?;
+                    let bounds = info.bounds.ok_or_else(|| {
+                        HostError::WindowNotFound(format!("macOS window w-{wid} has no bounds"))
+                    })?;
+                    let mode = if skylight::SkyLight::global().pid_input_available() {
+                        ControlMode::Pid
+                    } else {
+                        ControlMode::Hid
+                    };
+                    (info.pid, bounds, mode, true, is_key_event)
+                }
+            };
+
+            if mode == ControlMode::Pid {
+                focus_guard.note_background_input();
+            }
+
+            skylight::SkyLight::global().dispatch_input(
+                skylight::InputTarget {
+                    pid,
+                    wid,
+                    bounds,
+                    mode,
+                    degraded_inplace,
+                    needs_activation,
+                },
+                &event,
+            )
+        })
+        .await
+        .map_err(|e| HostError::Other(format!("send_input task failed: {e}")))?
     }
 
     async fn resize_window(
@@ -67,11 +690,151 @@ impl Host for MacOsHost {
         width: f64,
         height: f64,
     ) -> Result<WindowResizeResult, HostError> {
-        self.inner.resize_window(window_id, width, height).await
+        let wid = Self::require_mac_wid(window_id)?;
+        let state = Arc::clone(&self.state);
+
+        tokio::task::spawn_blocking(move || {
+            let (pid, cur_bounds, on_vdisp) = {
+                let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(active) = guard.windows.get(&wid) {
+                    (active.pid, active.bounds, !active.degraded_inplace)
+                } else {
+                    let info = ax_resize::lookup_cg_window(wid).ok_or_else(|| {
+                        HostError::WindowNotFound(format!("macOS window w-{wid} not found"))
+                    })?;
+                    let b = info.bounds.unwrap_or(WindowBounds {
+                        x: 0.0,
+                        y: 0.0,
+                        width,
+                        height,
+                    });
+                    (info.pid, b, false)
+                }
+            };
+
+            if !ax_resize::accessibility_trusted() {
+                return Ok(WindowResizeResult {
+                    requested_w: width,
+                    requested_h: height,
+                    actual_w: cur_bounds.width,
+                    actual_h: cur_bounds.height,
+                    clamped: true,
+                });
+            }
+
+            // Expand virtual display dynamically if the requested resize exceeds its current bounds.
+            let display_bounds = if on_vdisp {
+                let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.vdisplay.as_ref().map(|vd| {
+                    let info = vd
+                        .ensure_size(width + 40.0, height + 40.0)
+                        .unwrap_or_else(|_| vd.info());
+                    CGRect::new(
+                        CGPoint::new(info.origin_x, info.origin_y),
+                        CGSize::new(info.logical_w, info.logical_h),
+                    )
+                })
+            } else {
+                let (did, _) = ax_resize::display_for_bounds(cur_bounds);
+                Some(CGDisplayBounds(did))
+            };
+
+            let (new_bounds, res) =
+                ax_resize::resize_window_in_place(pid, wid, width, height, display_bounds)?;
+
+            // Update live capture config + force IDR + emit Geometry frame.
+            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(active) = guard.windows.get_mut(&wid) {
+                active.bounds = new_bounds;
+                let mut next = active.capture.params();
+                next.bounds = new_bounds;
+                let (w_px, h_px) = capture::CaptureParams::compute_pixel_dims(
+                    new_bounds,
+                    next.scale,
+                    next.max_edge,
+                );
+                next.width_px = w_px;
+                next.height_px = h_px;
+                let _ = active.capture.update_params(next);
+                Self::emit_geometry(active, res.clamped);
+            }
+
+            Ok(res)
+        })
+        .await
+        .map_err(|e| HostError::Other(format!("resize_window task failed: {e}")))?
     }
 
     async fn focus_window(&self, window_id: &WindowId, pop_out: bool) -> Result<(), HostError> {
-        self.inner.focus_window(window_id, pop_out).await
+        let wid = Self::require_mac_wid(window_id)?;
+        let state = Arc::clone(&self.state);
+        let focus_guard = Arc::clone(&self.focus_guard);
+
+        tokio::task::spawn_blocking(move || {
+            let (pid, bounds, saved_for_popout, mode) = {
+                let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(active) = guard.windows.get(&wid) {
+                    (
+                        active.pid,
+                        active.bounds,
+                        if pop_out && !active.degraded_inplace {
+                            active.saved_frame.clone()
+                        } else {
+                            None
+                        },
+                        active.control_mode,
+                    )
+                } else {
+                    let info = ax_resize::lookup_cg_window(wid).ok_or_else(|| {
+                        HostError::WindowNotFound(format!("macOS window w-{wid} not found"))
+                    })?;
+                    let b = info.bounds.unwrap_or(WindowBounds {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 800.0,
+                        height: 600.0,
+                    });
+                    (info.pid, b, None, ControlMode::Hid)
+                }
+            };
+
+            if pop_out {
+                focus_guard.unwatch_pid(pid);
+                if let Some(ref saved) = saved_for_popout {
+                    restore_single_window(saved);
+                    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(active) = guard.windows.get_mut(&wid) {
+                        active.degraded_inplace = true;
+                        active.capabilities.virtual_display = false;
+                        active.bounds = WindowBounds {
+                            x: saved.x,
+                            y: saved.y,
+                            width: saved.width,
+                            height: saved.height,
+                        };
+                        let mut next = active.capture.params();
+                        next.bounds = active.bounds;
+                        next.vdisp_origin = None;
+                        next.degraded_inplace = true;
+                        let _ = active.capture.update_params(next);
+                        Self::emit_geometry(active, false);
+                    }
+                }
+                ax_resize::activate_app(pid);
+                let _ = ax_resize::raise_window(pid, wid);
+            } else if mode == ControlMode::Pid && skylight::SkyLight::global().pid_input_available() {
+                focus_guard.note_background_input();
+                let _ = skylight::SkyLight::global().send_pid_appkit_activation(pid, wid, bounds);
+                let _ = ax_resize::raise_window(pid, wid);
+            } else {
+                ax_resize::activate_app(pid);
+                let _ = ax_resize::raise_window(pid, wid);
+            }
+
+            Ok(())
+        })
+        .await
+        .map_err(|e| HostError::Other(format!("focus_window task failed: {e}")))?
     }
 
     async fn set_control_mode(
@@ -79,11 +842,46 @@ impl Host for MacOsHost {
         window_id: &WindowId,
         mode: ControlMode,
     ) -> Result<ControlModeReply, HostError> {
-        self.inner.set_control_mode(window_id, mode).await
+        let wid = Self::require_mac_wid(window_id)?;
+        let state = Arc::clone(&self.state);
+        let focus_guard = Arc::clone(&self.focus_guard);
+
+        tokio::task::spawn_blocking(move || {
+            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            let active = guard.windows.get_mut(&wid).ok_or_else(|| {
+                HostError::WindowNotFound(format!("no active macOS stream for w-{wid}"))
+            })?;
+
+            let effective = active.capabilities.clamp_control_mode(mode);
+            active.control_mode = effective;
+            if effective == ControlMode::Pid {
+                focus_guard.watch_pid(active.pid);
+            } else {
+                focus_guard.unwatch_pid(active.pid);
+            }
+
+            let mut next = active.capture.params();
+            next.control_mode = effective;
+            let _ = active.capture.update_params(next);
+            Self::emit_geometry(active, false);
+
+            Ok(ControlModeReply {
+                mode: effective,
+                degraded_inplace: active.degraded_inplace,
+                capabilities: active.capabilities,
+            })
+        })
+        .await
+        .map_err(|e| HostError::Other(format!("set_control_mode task failed: {e}")))?
     }
 
     async fn request_idr(&self, window_id: &WindowId) -> Result<(), HostError> {
-        self.inner.request_idr(window_id).await
+        let wid = Self::require_mac_wid(window_id)?;
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(active) = guard.windows.get(&wid) {
+            active.capture.request_idr();
+        }
+        Ok(())
     }
 
     async fn update_quality(
@@ -91,14 +889,199 @@ impl Host for MacOsHost {
         window_id: &WindowId,
         quality: QualityUpdate,
     ) -> Result<(), HostError> {
-        self.inner.update_quality(window_id, quality).await
+        let wid = Self::require_mac_wid(window_id)?;
+        let state = Arc::clone(&self.state);
+
+        tokio::task::spawn_blocking(move || {
+            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(active) = guard.windows.get_mut(&wid) else {
+                return Ok(());
+            };
+
+            if let Some(factor) = quality.bitrate_factor {
+                active.capture.scale_bitrate(factor);
+            }
+
+            let mut next = active.capture.params();
+            let mut changed = false;
+            if let Some(fps) = quality.fps {
+                let fps = fps.clamp(1, 120);
+                if next.fps != fps {
+                    next.fps = fps;
+                    changed = true;
+                }
+            }
+            if let Some(max_edge) = quality.max_edge {
+                let max_edge = max_edge.max(128);
+                if next.max_edge != max_edge {
+                    next.max_edge = max_edge;
+                    changed = true;
+                }
+            }
+            if let Some(scale) = quality.scale {
+                let s = scale.clamp(1, 2) as f32;
+                if (next.scale - s).abs() > 0.01 {
+                    next.scale = s;
+                    active.scale = s;
+                    changed = true;
+                }
+            }
+            if changed {
+                let (w_px, h_px) = capture::CaptureParams::compute_pixel_dims(
+                    next.bounds,
+                    next.scale,
+                    next.max_edge,
+                );
+                next.width_px = w_px;
+                next.height_px = h_px;
+                let _ = active.capture.update_params(next);
+                Self::emit_geometry(active, false);
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| HostError::Other(format!("update_quality task failed: {e}")))?
     }
 
     async fn restore_orphaned(&self, entries: &[SavedWindowFrame]) -> Result<(), HostError> {
-        self.inner.restore_orphaned(entries).await
+        let entries = entries.to_vec();
+        tokio::task::spawn_blocking(move || {
+            for entry in &entries {
+                restore_single_window(entry);
+            }
+        })
+        .await
+        .map_err(|e| HostError::Other(format!("restore_orphaned task failed: {e}")))?;
+        Ok(())
     }
 
     async fn shutdown(&self) -> Result<(), HostError> {
-        self.inner.shutdown().await
+        let state = Arc::clone(&self.state);
+        let journal = self.journal.clone();
+        let focus_guard = Arc::clone(&self.focus_guard);
+
+        tokio::task::spawn_blocking(move || {
+            let (windows, vdisp) = {
+                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.stream_to_wid.clear();
+                let windows: Vec<ActiveWindow> = guard.windows.drain().map(|(_, w)| w).collect();
+                let vdisp = guard.vdisplay.take();
+                (windows, vdisp)
+            };
+
+            for active in windows {
+                if let Ok(frame) = Frame::closed(REASON_DRIVER_EXITED) {
+                    broadcast_frame(&active.subscribers, frame);
+                }
+                active.capture.stop();
+                focus_guard.unwatch_pid(active.pid);
+                if let Some(ref saved) = active.saved_frame {
+                    restore_single_window(saved);
+                }
+            }
+
+            if let Some(vd) = vdisp {
+                vd.destroy();
+            }
+
+            let _ = journal.clear();
+        })
+        .await
+        .map_err(|e| HostError::Other(format!("shutdown task failed: {e}")))?;
+        Ok(())
+    }
+}
+
+/// Restore a single window from its persisted [`SavedWindowFrame`] after verifying
+/// the surviving `CGWindowID` still belongs to the recorded `pid`.
+fn restore_single_window(saved: &SavedWindowFrame) {
+    let wid = saved.native_wid as u32;
+    if wid == 0 || saved.pid == 0 {
+        return;
+    }
+    let Some(current) = ax_resize::lookup_cg_window(wid) else {
+        tracing::debug!(wid, pid = saved.pid, "window already gone; skipping restore");
+        return;
+    };
+    if current.pid != saved.pid {
+        tracing::warn!(
+            wid,
+            expected_pid = saved.pid,
+            actual_pid = current.pid,
+            "CGWindowID reused by another process; refusing restore"
+        );
+        return;
+    }
+
+    let orig_did = saved.display_id as u32;
+    let display_bounds = if orig_did != 0 {
+        let b = CGDisplayBounds(orig_did);
+        if b.size.width > 1.0 && b.size.height > 1.0 {
+            Some(b)
+        } else {
+            Some(CGDisplayBounds(CGMainDisplayID()))
+        }
+    } else {
+        Some(CGDisplayBounds(CGMainDisplayID()))
+    };
+
+    if let Err(e) = ax_resize::move_and_resize_window(
+        saved.pid,
+        wid,
+        saved.x,
+        saved.y,
+        saved.width,
+        saved.height,
+        display_bounds,
+    ) {
+        tracing::warn!(error = %e, wid, pid = saved.pid, "failed to restore window frame");
+    }
+
+    if saved.was_minimized {
+        let _ = ax_resize::set_window_minimized(saved.pid, wid, true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vdisplay_slot_offsets_windows_within_bounds() {
+        let vd = vdisplay::VirtualDisplayInfo {
+            display_id: 99,
+            origin_x: 1920.0,
+            origin_y: 1080.0,
+            logical_w: 3840.0,
+            logical_h: 2160.0,
+            scale: 2.0,
+        };
+        let (x0, y0) = compute_vdisplay_slot(&vd, 0, 800.0, 600.0);
+        let (x1, y1) = compute_vdisplay_slot(&vd, 1, 800.0, 600.0);
+        assert_eq!((x0, y0), (1940.0, 1100.0));
+        assert_eq!((x1, y1), (1988.0, 1148.0));
+    }
+
+    #[tokio::test]
+    async fn macos_host_rejects_non_macos_window_id_and_refused_chord() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = MacOsHost::new(HostConfig::new(dir.path().to_path_buf())).unwrap();
+        assert_eq!(host.platform(), HostPlatform::Macos);
+        assert_eq!(host.driver_host(), DriverHostKind::Engine);
+
+        let bad_id = WindowId::Windows(0x1234);
+        assert!(host.request_idr(&bad_id).await.is_err());
+
+        let refused = host
+            .send_input(
+                &WindowId::MacOs(1),
+                WindowInputEvent::Chord {
+                    chord: "cmd+q".to_owned(),
+                },
+            )
+            .await;
+        assert!(matches!(refused, Err(HostError::RefusedInput(_))));
+
+        host.shutdown().await.unwrap();
     }
 }
