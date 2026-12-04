@@ -2014,6 +2014,7 @@ impl Agents {
             }
         }
         let is_owner_input = channel.is_none();
+        let text = crate::attach::expand_media_feedback(&text).await;
         let (text, announced_terminals) = if is_owner_input {
             self.prepare_attached_terminals(sid, &text)
         } else {

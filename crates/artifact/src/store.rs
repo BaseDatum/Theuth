@@ -19,12 +19,13 @@ use tools::SessionResources;
 
 use crate::archive;
 use crate::kind::{self, Check, Receipt};
+use crate::media::{self, MediaCaption, MediaGalleryItem, MediaMeta};
 use crate::pdf::{self, Source};
 use crate::search;
 use crate::tools::ShowArgs;
 use crate::{
     Artifact, ArtifactShown, ClaimInvocation, Commit, CommitWithSidecars, CompleteInvocation, Kind,
-    MAX_BYTES, MAX_MODEL_BYTES, MAX_PNG_BYTES, MarkInvocationUnknown, svg,
+    MAX_BYTES, MAX_MEDIA_BYTES, MAX_MODEL_BYTES, MAX_PNG_BYTES, MarkInvocationUnknown, svg,
 };
 use crate::{inline, sniff};
 
@@ -310,7 +311,7 @@ async fn recover_abandoned(pool: &SqlitePool, owners: &Path) -> anyhow::Result<(
 }
 
 const COLS: &str = "call_id, id, session, name, title, kind, mime, bytes, version, \
-                    source, preview, pages, origin, created_at";
+                    source, preview, pages, origin, created_at, media_meta";
 
 type Row = (
     String,
@@ -327,6 +328,7 @@ type Row = (
     Option<i64>,
     Option<String>,
     i64,
+    Option<String>,
 );
 
 const INV_COLS: &str = "request_id, session, record_call_id, statement_id, action_id, tool, \
@@ -464,6 +466,12 @@ struct Input {
     edits: Option<usize>,
     /// `show{edits}` started from a published HTML blob.
     base_inlined: bool,
+    /// Additional paths from `show{paths: [...]}` after the primary item.
+    extra_paths: Vec<PathBuf>,
+    /// Companion image path from `show{path, compare_to}`.
+    compare_to: Option<PathBuf>,
+    /// Gallery group id for images shown together.
+    group: Option<String>,
 }
 
 /// A failure inside [`State::publish`]; `refused` = the page check said no (150 §D4).
@@ -613,7 +621,11 @@ fn row_to_artifact(dir: &Path, r: Row) -> anyhow::Result<Artifact> {
         pages,
         origin,
         created_at,
+        media_meta,
     ) = r;
+    let media = media_meta
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<MediaMeta>(s).ok());
     Ok(Artifact {
         path: dir.join(blob_name(&id, &name)),
         id,
@@ -631,6 +643,7 @@ fn row_to_artifact(dir: &Path, r: Row) -> anyhow::Result<Artifact> {
         preview: preview.map(|p| dir.join(p)),
         pages: pages.and_then(|p| u32::try_from(p).ok()),
         origin: origin.map(PathBuf::from),
+        media,
         created_at,
     })
 }
@@ -968,6 +981,9 @@ impl State {
             check: args.check.unwrap_or(true),
             edits: None,
             base_inlined: false,
+            extra_paths: Vec::new(),
+            compare_to: None,
+            group: args.group,
         };
         let too_big = |name: &str, len: usize| {
             format!(
@@ -976,12 +992,31 @@ impl State {
                 platform::fmt::bytes(MAX_BYTES)
             )
         };
-        match (args.path, args.content, args.edits) {
+        let (path_arg, extra_paths, auto_group) = match (args.path, args.paths) {
+            (Some(_), Some(_)) => return Err("pass either path or paths, not both".into()),
+            (Some(p), None) => (Some(p), Vec::new(), None),
+            (None, Some(mut ps)) => {
+                if ps.is_empty() {
+                    return Err("paths must not be empty".into());
+                }
+                if args.compare_to.is_some() {
+                    return Err("compare_to cannot be combined with paths".into());
+                }
+                let first = ps.remove(0);
+                let grp = (!ps.is_empty()).then(|| format!("gallery-{}", uuid::Uuid::now_v7()));
+                (Some(first), ps, grp)
+            }
+            (None, None) => (None, Vec::new(), None),
+        };
+        if args.compare_to.is_some() && path_arg.is_none() {
+            return Err("compare_to requires path".into());
+        }
+        match (path_arg, args.content, args.edits) {
             (Some(_), Some(_), _) | (Some(_), _, Some(_)) | (_, Some(_), Some(_)) => {
-                Err("pass one of path, content or edits".into())
+                Err("pass one of path, paths, content or edits".into())
             }
             (None, None, None) => {
-                Err("pass path (an existing file), content + name, or name + edits".into())
+                Err("pass path (an existing file), paths, content + name, or name + edits".into())
             }
             (None, Some(content), None) => {
                 let name = args.name.filter(|n| kind::ext(n).is_some());
@@ -1042,10 +1077,14 @@ impl State {
                     .name
                     .or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()))
                     .ok_or_else(|| format!("{}: no file name", path.display()))?;
-                let is_model = kind::of(&name) == Kind::Model;
-                let max_bytes = if is_model { MAX_MODEL_BYTES } else { MAX_BYTES };
+                let kind_hint = kind::of(&name);
+                let max_bytes = match kind_hint {
+                    Kind::Model => MAX_MODEL_BYTES,
+                    Kind::Video | Kind::Audio => MAX_MEDIA_BYTES,
+                    _ => MAX_BYTES,
+                };
                 if meta.len() > max_bytes {
-                    return Err(if is_model {
+                    return Err(if kind_hint == Kind::Model {
                         format!(
                             "{name}: reduce faces: {} > {}",
                             platform::fmt::bytes(meta.len()),
@@ -1056,7 +1095,7 @@ impl State {
                             "{}: {} exceeds {}",
                             path.display(),
                             platform::fmt::bytes(meta.len()),
-                            platform::fmt::bytes(MAX_BYTES)
+                            platform::fmt::bytes(max_bytes)
                         )
                     });
                 }
@@ -1079,12 +1118,16 @@ impl State {
                     }
                     None => (None, base.source),
                 };
+                let group = base.group.or(auto_group);
                 Ok(Input {
                     name,
                     bytes,
                     content,
                     origin: Some(path),
                     source,
+                    extra_paths,
+                    compare_to: args.compare_to,
+                    group,
                     ..base
                 })
             }
@@ -1187,16 +1230,19 @@ impl State {
             check,
             edits,
             base_inlined,
+            extra_paths,
+            compare_to,
+            group,
         } = input;
         // 120 §9a: a compiled `.pdf` is sniffed by its compiler; everything else by its bytes.
         let (kind, demoted) = match (kind::of(&name), &content) {
             (Kind::Pdf, Some(_)) => (Kind::Pdf, None),
             (k, _) => sniff::demote(k, &bytes),
         };
-        let max_bytes = if kind == Kind::Model {
-            MAX_MODEL_BYTES
-        } else {
-            MAX_BYTES
+        let max_bytes = match kind {
+            Kind::Model => MAX_MODEL_BYTES,
+            Kind::Video | Kind::Audio => MAX_MEDIA_BYTES,
+            _ => MAX_BYTES,
         };
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
             return Err(if kind == Kind::Model {
@@ -1209,7 +1255,7 @@ impl State {
                 format!(
                     "{name}: {} exceeds {}",
                     platform::fmt::bytes(bytes.len() as u64),
-                    platform::fmt::bytes(MAX_BYTES)
+                    platform::fmt::bytes(max_bytes)
                 )
             }
             .into());
@@ -1399,15 +1445,241 @@ impl State {
             None => None,
         };
 
+        let mime = match kind {
+            Kind::Image => inline::raster_mime(&bytes)
+                .map_or_else(|| kind::mime(kind, &name), str::to_owned),
+            Kind::File if demoted.is_some() => "application/octet-stream".to_owned(),
+            _ => kind::mime(kind, &name),
+        };
+
+        let mut media_meta: Option<MediaMeta> = None;
+        if matches!(kind, Kind::Video | Kind::Audio | Kind::Image) {
+            let ext = kind::ext(&name).unwrap_or_default();
+            let raw = bytes.clone();
+            let probe = tokio::task::spawn_blocking(move || media::probe_media(kind, &raw, &ext))
+                .await
+                .unwrap_or_default();
+
+            if let (Some(w), Some(h)) = (probe.width, probe.height) {
+                receipt.dims = Some((w, h));
+            }
+            if let Some(ms) = probe.duration_ms {
+                receipt.duration_ms = Some(ms);
+            }
+
+            let peaks_url = if let Some(peaks) = &probe.peaks {
+                let json = serde_json::to_vec(peaks).map_err(|e| format!("{name}: {e}"))?;
+                let peaks_path = self
+                    .put_blob(&format!("{id}.peaks.json"), &json)
+                    .await
+                    .map_err(|e| format!("{name}: {e:#}"))?;
+                Some(peaks_path.to_string_lossy().into_owned())
+            } else {
+                None
+            };
+
+            let mut captions: Vec<MediaCaption> = Vec::new();
+            let mut poster: Option<PathBuf> = None;
+            if let Some(orig) = &origin
+                && matches!(kind, Kind::Video | Kind::Audio)
+            {
+                let orig_for_scan = orig.clone();
+                let found_caps =
+                    tokio::task::spawn_blocking(move || media::discover_captions(&orig_for_scan))
+                        .await
+                        .unwrap_or_default();
+                for (idx, cap) in found_caps.into_iter().enumerate() {
+                    let Ok(cmeta) = tokio::fs::metadata(&cap.source_path).await else {
+                        continue;
+                    };
+                    if !cmeta.is_file() || cmeta.len() > media::MAX_CAPTION_BYTES {
+                        continue;
+                    }
+                    if let Ok(cbytes) = tokio::fs::read(&cap.source_path).await {
+                        let safe_lang: String = cap
+                            .lang
+                            .chars()
+                            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                            .collect();
+                        let lang_tag = if safe_lang.is_empty() {
+                            "und"
+                        } else {
+                            safe_lang.as_str()
+                        };
+                        let sidecar_name = format!("{id}.caption.{idx}.{lang_tag}.{}", cap.ext);
+                        if let Ok(stored) = self.put_blob(&sidecar_name, &cbytes).await {
+                            captions.push(MediaCaption {
+                                lang: cap.lang,
+                                label: cap.label,
+                                path: stored,
+                            });
+                        }
+                    }
+                }
+                if kind == Kind::Video {
+                    let orig_for_poster = orig.clone();
+                    let found_poster = tokio::task::spawn_blocking(move || {
+                        media::discover_poster(&orig_for_poster)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    if let Some(p_src) = found_poster
+                        && let Ok(pmeta) = tokio::fs::metadata(&p_src).await
+                        && pmeta.is_file()
+                        && pmeta.len() <= media::MAX_POSTER_BYTES
+                        && let Ok(pbytes) = tokio::fs::read(&p_src).await
+                    {
+                        let pext = p_src
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(str::to_ascii_lowercase)
+                            .unwrap_or_else(|| "jpg".to_owned());
+                        if let Ok(stored) = self.put_blob(&format!("{id}.poster.{pext}"), &pbytes).await {
+                            poster = Some(stored);
+                        }
+                    }
+                }
+            }
+
+            let compare_to_blob = if let Some(cmp_path) = &compare_to {
+                if kind != Kind::Image {
+                    return Err(format!("{name}: compare_to is only supported for images").into());
+                }
+                let cmeta = tokio::fs::metadata(cmp_path)
+                    .await
+                    .map_err(|e| format!("{}: {e}", cmp_path.display()))?;
+                if !cmeta.is_file() {
+                    return Err(format!("{}: not a regular file", cmp_path.display()).into());
+                }
+                if cmeta.len() > MAX_BYTES {
+                    return Err(format!(
+                        "{}: {} exceeds {}",
+                        cmp_path.display(),
+                        platform::fmt::bytes(cmeta.len()),
+                        platform::fmt::bytes(MAX_BYTES)
+                    )
+                    .into());
+                }
+                let cbytes = tokio::fs::read(cmp_path)
+                    .await
+                    .map_err(|e| format!("{}: {e}", cmp_path.display()))?;
+                if inline::raster_mime(&cbytes).is_none() {
+                    return Err(format!(
+                        "{}: compare_to must be a PNG, JPEG, GIF or WebP image",
+                        cmp_path.display()
+                    )
+                    .into());
+                }
+                let cext = cmp_path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_else(|| "png".to_owned());
+                let stored = self
+                    .put_blob(&format!("{id}.compare.{cext}"), &cbytes)
+                    .await
+                    .map_err(|e| format!("{name}: {e:#}"))?;
+                Some(stored)
+            } else {
+                None
+            };
+
+            let items = if !extra_paths.is_empty() {
+                if kind != Kind::Image {
+                    return Err(format!("{name}: paths gallery is only supported for images").into());
+                }
+                let mut gallery = vec![MediaGalleryItem {
+                    path: path.clone(),
+                    name: name.clone(),
+                    mime: mime.clone(),
+                    bytes: bytes.len() as u64,
+                    width: probe.width,
+                    height: probe.height,
+                }];
+                for (idx, extra) in extra_paths.iter().enumerate() {
+                    let emeta = tokio::fs::metadata(extra)
+                        .await
+                        .map_err(|e| format!("{}: {e}", extra.display()))?;
+                    if !emeta.is_file() {
+                        return Err(format!("{}: not a regular file", extra.display()).into());
+                    }
+                    if emeta.len() > MAX_BYTES {
+                        return Err(format!(
+                            "{}: {} exceeds {}",
+                            extra.display(),
+                            platform::fmt::bytes(emeta.len()),
+                            platform::fmt::bytes(MAX_BYTES)
+                        )
+                        .into());
+                    }
+                    let ebytes = tokio::fs::read(extra)
+                        .await
+                        .map_err(|e| format!("{}: {e}", extra.display()))?;
+                    let Some(emime) = inline::raster_mime(&ebytes) else {
+                        return Err(format!(
+                            "{}: gallery item must be a PNG, JPEG, GIF or WebP image",
+                            extra.display()
+                        )
+                        .into());
+                    };
+                    let dims = media::probe_image_dims(&ebytes);
+                    let eext = extra
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(str::to_ascii_lowercase)
+                        .unwrap_or_else(|| "png".to_owned());
+                    let stored = self
+                        .put_blob(&format!("{id}.gallery.{}.{eext}", idx + 1), &ebytes)
+                        .await
+                        .map_err(|e| format!("{name}: {e:#}"))?;
+                    let ename = extra
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| format!("image-{}.{eext}", idx + 2));
+                    gallery.push(MediaGalleryItem {
+                        path: stored,
+                        name: ename,
+                        mime: emime.to_owned(),
+                        bytes: ebytes.len() as u64,
+                        width: dims.map(|(w, _)| w),
+                        height: dims.map(|(_, h)| h),
+                    });
+                }
+                Some(gallery)
+            } else {
+                None
+            };
+
+            media_meta = Some(MediaMeta {
+                kind: kind.as_str().to_owned(),
+                path: path.clone(),
+                mime: mime.clone(),
+                bytes: bytes.len() as u64,
+                duration_ms: probe.duration_ms,
+                width: probe.width,
+                height: probe.height,
+                fps: probe.fps,
+                sample_rate: probe.sample_rate,
+                channels: probe.channels,
+                peaks_url,
+                captions: (!captions.is_empty()).then_some(captions),
+                poster,
+                group,
+                compare_to: compare_to_blob,
+                items,
+            });
+        }
+        let media_meta_json = media_meta
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| format!("{name}: media meta: {e}"))?;
+
         let mut artifact = Artifact {
             // An image's mime follows its bytes (120 §9a); the sniff made sure there is one.
             // A demoted file's name lies about its type, so its mime says nothing.
-            mime: match kind {
-                Kind::Image => inline::raster_mime(&bytes)
-                    .map_or_else(|| kind::mime(kind, &name), str::to_owned),
-                Kind::File if demoted.is_some() => "application/octet-stream".to_owned(),
-                _ => kind::mime(kind, &name),
-            },
+            mime,
             id,
             session,
             call_id,
@@ -1421,6 +1693,7 @@ impl State {
             preview: preview_file.as_deref().map(|p| self.dir.join(p)),
             pages,
             origin,
+            media: media_meta,
             created_at: chrono::Utc::now().timestamp(),
         };
         // The version is assigned inside the INSERT so two parallel `show`s of one
@@ -1431,7 +1704,7 @@ impl State {
         let (version,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "INSERT INTO artifacts ({COLS}) VALUES (?,?,?,?,?,?,?,?,\
              (SELECT COUNT(*) + 1 FROM artifacts WHERE session = ? AND name = ?),\
-             ?,?,?,?,?) RETURNING version"
+             ?,?,?,?,?,?) RETURNING version"
         )))
         .bind(&artifact.call_id)
         .bind(&artifact.id)
@@ -1453,6 +1726,7 @@ impl State {
                 .map(|p| p.to_string_lossy().into_owned()),
         )
         .bind(artifact.created_at)
+        .bind(media_meta_json)
         .fetch_one(&self.pool)
         .await
         .map_err(|e| {
@@ -1564,6 +1838,7 @@ impl State {
             preview: None,
             pages: None,
             origin: None,
+            media: None,
             created_at: chrono::Utc::now().timestamp(),
         };
         if let Some(recorded) = self.recorded(&artifact).await {
@@ -1588,7 +1863,7 @@ impl State {
         let inserted = sqlx::query_as::<_, (i64,)>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO artifacts ({COLS}) SELECT ?,?,?,?,?,?,?,?,\
              (SELECT COUNT(*) + 1 FROM artifacts WHERE session = ? AND name = ?),\
-             ?,NULL,NULL,NULL,? \
+             ?,NULL,NULL,NULL,?,NULL \
              WHERE ? IS NULL OR (SELECT call_id FROM artifacts WHERE session = ? AND name = ? \
              ORDER BY version DESC LIMIT 1) = ? \
              RETURNING version"
@@ -1749,6 +2024,7 @@ impl State {
             version: 0,
             pages: None,
             origin: None,
+            media: None,
             created_at: chrono::Utc::now().timestamp(),
         };
         if let Some(recorded) = self.recorded(&artifact).await {
@@ -1776,7 +2052,7 @@ impl State {
         let inserted = sqlx::query_as::<_, (i64,)>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO artifacts ({COLS}) VALUES (?,?,?,?,?,?,?,?,\
              (SELECT COUNT(*) + 1 FROM artifacts WHERE session = ? AND name = ?),\
-             ?,?,NULL,NULL,?) RETURNING version"
+             ?,?,NULL,NULL,?,NULL) RETURNING version"
         )))
         .bind(&artifact.call_id)
         .bind(&artifact.id)
@@ -1845,6 +2121,22 @@ impl State {
         .await
         .map_err(|e| format!("index: {e}"))?;
         let row = row.ok_or_else(|| format!("{call_id}: no such artifact"))?;
+        row_to_artifact(&self.dir, row).map_err(|e| format!("{e:#}"))
+    }
+
+    /// Resolve an artifact card by `call_id` first, falling back to content `id` (newest row).
+    pub async fn record_by_card(&self, card: &str) -> Result<Artifact, String> {
+        if let Ok(a) = self.record(card).await {
+            return Ok(a);
+        }
+        let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {COLS} FROM artifacts WHERE id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1"
+        )))
+        .bind(card)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| format!("index: {e}"))?;
+        let row = row.ok_or_else(|| format!("{card}: no such artifact"))?;
         row_to_artifact(&self.dir, row).map_err(|e| format!("{e:#}"))
     }
 
@@ -1977,12 +2269,13 @@ impl State {
             preview: None,
             pages: None,
             origin: None,
+            media: None,
             created_at,
         };
         let (version,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "INSERT INTO artifacts ({COLS}) VALUES (?,?,?,?,?,?,?,?,\
              (SELECT COUNT(*) + 1 FROM artifacts WHERE session = ? AND name = ?),\
-             NULL,NULL,NULL,NULL,?) RETURNING version"
+             NULL,NULL,NULL,NULL,?,NULL) RETURNING version"
         )))
         .bind(&artifact.call_id)
         .bind(&artifact.id)
@@ -4113,13 +4406,7 @@ mod tests {
                 "call-model-1".into(),
                 ShowArgs {
                     path: Some(glb_path),
-                    content: None,
-                    name: None,
-                    title: None,
-                    source: None,
-                    height: None,
-                    edits: None,
-                    check: None,
+                    ..ShowArgs::default()
                 },
             )
             .await
@@ -4142,13 +4429,7 @@ mod tests {
                 "call-model-2".into(),
                 ShowArgs {
                     path: Some(fake_glb),
-                    content: None,
-                    name: None,
-                    title: None,
-                    source: None,
-                    height: None,
-                    edits: None,
-                    check: None,
+                    ..ShowArgs::default()
                 },
             )
             .await
@@ -4170,13 +4451,7 @@ mod tests {
                 "call-model-3".into(),
                 ShowArgs {
                     path: Some(huge_path),
-                    content: None,
-                    name: None,
-                    title: None,
-                    source: None,
-                    height: None,
-                    edits: None,
-                    check: None,
+                    ..ShowArgs::default()
                 },
             )
             .await
@@ -4214,5 +4489,116 @@ mod tests {
         assert_eq!(tokio::fs::read(p).await.unwrap(), preview);
         assert_eq!(tokio::fs::read(s).await.unwrap(), script);
         assert_eq!(state.sweep().await.unwrap(), 0, "sweep must keep sidecars");
+    }
+
+    #[tokio::test]
+    async fn show_media_audio_gallery_and_compare_to_populate_media_meta() {
+        let (state, dir) = open().await;
+        let session = SessionId::new();
+
+        // 1. Generated 16 kHz mono 16-bit PCM WAV (0.5 s) + sibling caption.
+        let sr = 16_000u32;
+        let frames = 8_000usize;
+        let data_bytes = (frames * 2) as u32;
+        let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&sr.to_le_bytes());
+        wav.extend_from_slice(&(sr * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        for i in 0..frames {
+            let s = (((i as f32 / sr as f32) * 440.0 * std::f32::consts::TAU).sin() * 20000.0) as i16;
+            wav.extend_from_slice(&s.to_le_bytes());
+        }
+        let wav_path = dir.path().join("voice.wav");
+        tokio::fs::write(&wav_path, &wav).await.unwrap();
+        tokio::fs::write(dir.path().join("voice.en.vtt"), b"WEBVTT\n\n00:00.000 --> 00:00.500\nHi\n")
+            .await
+            .unwrap();
+
+        let shown_audio = state
+            .show(session, "call-audio-1".into(), by_path(wav_path))
+            .await
+            .unwrap();
+        assert_eq!(shown_audio.artifact.kind, Kind::Audio);
+        let am = shown_audio.artifact.media.as_ref().expect("audio MediaMeta");
+        assert_eq!(am.kind, "audio");
+        assert_eq!(am.sample_rate, Some(16_000));
+        assert_eq!(am.channels, Some(1));
+        assert_eq!(am.duration_ms, Some(500));
+        let peaks_path = PathBuf::from(am.peaks_url.as_ref().expect("peaks_url"));
+        let peaks_json: crate::media::WaveformPeaks =
+            serde_json::from_slice(&tokio::fs::read(&peaks_path).await.unwrap()).unwrap();
+        assert!(!peaks_json.peaks.is_empty());
+        assert_eq!(peaks_json.per_second, crate::media::DEFAULT_PEAKS_PER_SECOND);
+        let caps = am.captions.as_ref().expect("sibling captions");
+        assert_eq!(caps.len(), 1);
+        assert_eq!(caps[0].lang, "en");
+        assert!(caps[0].path.is_file());
+
+        // Persisted in sqlite and round-trips through record_by_card.
+        let loaded = state.record_by_card("call-audio-1").await.unwrap();
+        assert_eq!(loaded.media, shown_audio.artifact.media);
+
+        // 2. Gallery via show{paths: [a.png, b.png]}.
+        let make_png = |w: u32, h: u32| {
+            let mut p = b"\x89PNG\r\n\x1a\n".to_vec();
+            p.extend_from_slice(&13u32.to_be_bytes());
+            p.extend_from_slice(b"IHDR");
+            p.extend_from_slice(&w.to_be_bytes());
+            p.extend_from_slice(&h.to_be_bytes());
+            p.extend_from_slice(&[8, 2, 0, 0, 0]);
+            p
+        };
+        let img1 = dir.path().join("a.png");
+        let img2 = dir.path().join("b.png");
+        tokio::fs::write(&img1, make_png(640, 480)).await.unwrap();
+        tokio::fs::write(&img2, make_png(800, 600)).await.unwrap();
+        let shown_gal = state
+            .show(
+                session,
+                "call-gal-1".into(),
+                ShowArgs {
+                    paths: Some(vec![img1.clone(), img2.clone()]),
+                    ..ShowArgs::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(shown_gal.artifact.kind, Kind::Image);
+        let gm = shown_gal.artifact.media.as_ref().expect("gallery MediaMeta");
+        assert!(gm.group.as_deref().is_some_and(|g| g.starts_with("gallery-")));
+        let items = gm.items.as_ref().expect("gallery items");
+        assert_eq!(items.len(), 2);
+        assert_eq!((items[0].width, items[0].height), (Some(640), Some(480)));
+        assert_eq!((items[1].width, items[1].height), (Some(800), Some(600)));
+        assert!(items[1].path.is_file());
+
+        // 3. Before/after compare slider via show{path, compare_to}.
+        let shown_cmp = state
+            .show(
+                session,
+                "call-cmp-1".into(),
+                ShowArgs {
+                    path: Some(img1),
+                    compare_to: Some(img2),
+                    ..ShowArgs::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(shown_cmp.artifact.kind, Kind::Image);
+        let cm = shown_cmp.artifact.media.as_ref().expect("compare MediaMeta");
+        assert!(cm.compare_to.as_ref().is_some_and(|p| p.is_file()));
+
+        // Sweep must keep all media sidecars (peaks, captions, gallery items, compare image).
+        assert_eq!(state.sweep().await.unwrap(), 0);
     }
 }

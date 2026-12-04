@@ -11,12 +11,24 @@ use crate::pdf::Source;
 use crate::store::Stores;
 use crate::{Artifact, ExportDoc, ExportFormat, Kind, kind};
 
-/// Arguments of `show`. Exactly one of `path` / `content` / `edits`; `content` and `edits` require `name`.
+/// Arguments of `show`. Exactly one of `path` / `paths` / `content` / `edits`; `content` and `edits` require `name`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ShowArgs {
-    /// Absolute path of an existing file to show (a file you wrote, a screenshot, a document, the
-    /// `file` a previous result named). A `.md`/`.typ` path with a `.pdf` `name` is compiled.
+    /// Absolute path of an existing file to show (a file you wrote, a screenshot, a document, a
+    /// video/audio clip, or the `file` a previous result named). A `.md`/`.typ` path with a `.pdf`
+    /// `name` is compiled.
     pub path: Option<PathBuf>,
+    /// Multiple absolute image paths to show together as one gallery card (lightbox). Excludes
+    /// `path`, `content`, and `edits`.
+    #[serde(default)]
+    pub paths: Option<Vec<PathBuf>>,
+    /// Companion image path to compare against `path` in a before/after compare slider. Only valid
+    /// alongside an image `path`.
+    #[serde(default)]
+    pub compare_to: Option<PathBuf>,
+    /// Optional gallery group id so images shown in separate calls share one gallery card.
+    #[serde(default)]
+    pub group: Option<String>,
     /// Text to write and show instead of `path`, ONCE per file. Requires `name`. For `.pdf` names
     /// this is the document source (markdown by default; `source: typst` for Typst). To change a
     /// file you already sent, use `edits` or `path` — never resend the text.
@@ -61,6 +73,7 @@ Two browsers, two jobs. `show_web{url, title?}` is the user's browser: it opens 
 `show_pty{job?, engine?, command?, cwd?, name?, title?}` and `show_note{doc, block?, title?}` open a tile beside the chat: `show_pty` shows any terminal — one you started with `start()`, an owner-opened terminal, or one on another engine (`<engine>:<id>`) — or a `shell()` job's live log, or starts a new terminal (a command, or with no arguments the user's own shell) and shows it (showing a terminal you did not open also subscribes this chat to its `<job_idle>`/`<job_result>` wake-ups); `show_note` shows a note, board or knowledge page for the user to read or edit alongside the chat. The same terminal or document again reuses its tile. Use them when the user should see it now; `start()` stays the way to run a terminal nobody needs to watch.\n\
 `show_file{path, line?, end_line?, title?}` opens a source file in a tile, raw and syntax highlighted with line numbers, scrolled to and marking the lines you name — for code the user should look at, not rendered documents (`show` renders markdown, PDFs and images). `show_diff{commit? | range? | staged? | file_a+file_b, paths?, title?}` opens a colorized diff in a tile: the working tree against HEAD by default, staged changes, one commit, a range like `main..HEAD`, or two files. Use them when you point the user at code or a change instead of pasting it into the reply.\n\
 `show_view{path, title?, placement?, target?, focus?}` opens any app route (`/tasks`, `/notebooks`, `/notes`, `/knowledge`, `/agents`, `/routines`, `/meetings`, `/whiteboards`, `/decks`, `/artifacts`, `/autoresearch`, `/skills`, `/attention`, `/costs`, `/settings/appearance`) or a past chat (`/c/<session id>`, ids from `search()` / `session_read()`) in a workspace pane beside the chat; `pane_list()` lists open panes and their ids, and `pane_manage{action, pane, target?, edge?, share?}` closes, focuses, moves or resizes them.\n\
+Media cards: `show{path}` of a video (`.mp4`, `.webm`, `.mov`, `.m4v`), audio (`.mp3`, `.wav`, `.ogg`, `.m4a`, `.flac`, `.aac`), or image renders an interactive media card with probed metadata, waveform peaks, sibling captions (`.vtt`/`.srt`) and poster; `show{paths: [...]}` shows multiple images as one lightbox gallery card; `show{path, compare_to}` shows an interactive before/after compare slider. Drive any shown media card with `media_control(card, action, ...)` (`play`, `pause`, `seek`, `frame_step`, `rate`, `loop`, `mute`, `volume`, `captions`, `zoom`, `region`, `open`, `compare`, `snapshot`, `state`). Inspect user Annotorious/timeline feedback with `media_notes(card)` and place agent-authored pins with `media_notes_add(card, notes)`.\n\
 To post a diagram, chart, OpenUI panel, HTML page, or SVG to Slack/Telegram/Signal or any external channel as an image file, render it with `render_visual{kind, source|source_path, format?, width?, scale?, appearance?, name?}` and pass `png_path` to `message_user(files=[...])` (or `show{path}`). `kind: \"svg\"` renders headlessly; other kinds draw through the connected desktop or web app.";
 
 /// `show`: snapshot a file (or write `content`) under the harness and show it
@@ -82,16 +95,19 @@ impl Tool for ShowTool {
 
     fn description(&self) -> String {
         "Show a file to the user in the chat, as a card they can read, open and save: markdown, \
-         text and code render inline; images and SVGs show as pictures; CSV as a table; `.pdf` \
-         names compile the markdown (or Typst) in `content` into a real PDF; `.html` names \
-         render as live pages (scripts, CDN libraries) inline, checked in the connected app \
-         first (a page whose console logs an error is not published), and the optional `height` \
-         caps the inline frame. Pass `path` for a file that exists, or `content` + `name` to \
-         write one under the harness first — once: every text you send is saved as a file the \
-         result names, so a fix is `edits: [{old, new}]` with the same `name` (or `edit()` that \
-         file and `path`), never the whole text again. The result tells you the version and, \
-         for PDFs and SVGs, includes a picture of the result. Use this instead of pasting a \
-         file's content into your reply."
+         text and code render inline; images and SVGs show as pictures (pass `paths` for a \
+         multi-image gallery lightbox, or `path` + `compare_to` for a before/after compare \
+         slider); video (`.mp4`, `.webm`, `.mov`, `.m4v`) and audio (`.mp3`, `.wav`, `.ogg`, \
+         `.m4a`, `.flac`, `.aac`) render as interactive players with probed metadata, waveform \
+         peaks, sibling captions and posters; CSV as a table; `.pdf` names compile the markdown \
+         (or Typst) in `content` into a real PDF; `.html` names render as live pages (scripts, \
+         CDN libraries) inline, checked in the connected app first (a page whose console logs an \
+         error is not published), and the optional `height` caps the inline frame. Pass `path` \
+         for a file that exists, or `content` + `name` to write one under the harness first — \
+         once: every text you send is saved as a file the result names, so a fix is \
+         `edits: [{old, new}]` with the same `name` (or `edit()` that file and `path`), never \
+         the whole text again. The result tells you the version and, for PDFs and SVGs, includes \
+         a picture of the result. Use this instead of pasting a file's content into your reply."
             .into()
     }
 
@@ -231,6 +247,32 @@ impl Tool for ReadTool {
                     platform::fmt::bytes(art.bytes)
                 ))
             }),
+            Kind::Video | Kind::Audio => {
+                let mut details = vec![art.kind.as_str().to_owned(), platform::fmt::bytes(art.bytes)];
+                if let Some(m) = &art.media {
+                    if let Some(ms) = m.duration_ms {
+                        details.push(format!("{:.1} s", (ms as f64) / 1_000.0));
+                    }
+                    if let (Some(w), Some(h)) = (m.width, m.height) {
+                        details.push(format!("{w}×{h}"));
+                    }
+                    if let Some(fps) = m.fps {
+                        details.push(format!("{fps:.2} fps"));
+                    }
+                    if let Some(sr) = m.sample_rate {
+                        details.push(format!("{sr} Hz"));
+                    }
+                    if let Some(ch) = m.channels {
+                        details.push(format!("{ch} ch"));
+                    }
+                }
+                Ok(ToolOutput::ok(format!(
+                    "[artifact_read {shown}: {}; drive with media_control(\"{}\", ...) and inspect annotations with media_notes(\"{}\")]",
+                    details.join(", "),
+                    art.call_id,
+                    art.call_id,
+                )))
+            }
             Kind::Archive => {
                 let listing = match crate::archive::read_listing(&art.path).await {
                     Ok(l) => l,

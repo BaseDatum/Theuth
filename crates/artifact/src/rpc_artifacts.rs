@@ -118,6 +118,41 @@ pub trait ArtifactArtifactsApi {
         answer: artifact::layout::LayoutCommandAnswer,
         session: Option<SessionId>,
     ) -> RpcResult<bool>;
+    /// A UI media card's reply (`media:reply`) to a `media:control` request (`MediaControlRequested`).
+    /// Returns `true` if the request was still pending. Forwarded to the session's owner when
+    /// another engine issued the request.
+    #[method(name = "media_control_reply", with_extensions)]
+    async fn media_control_reply(
+        &self,
+        reply: artifact::media_control::MediaControlReply,
+        session: Option<SessionId>,
+    ) -> RpcResult<bool>;
+    /// Read persisted W3C Web Annotation notes (`<artifact>.notes.json`) for a media card
+    /// (`card` = artifact `call_id` or `id`).
+    #[method(name = "media_notes_get", with_extensions)]
+    async fn media_notes_get(
+        &self,
+        card: String,
+        session: Option<SessionId>,
+    ) -> RpcResult<Vec<artifact::media_notes::MediaNote>>;
+    /// Replace all persisted W3C Web Annotation notes (`<artifact>.notes.json`) for a media card
+    /// and broadcast `media:notes`.
+    #[method(name = "media_notes_put", with_extensions)]
+    async fn media_notes_put(
+        &self,
+        card: String,
+        notes: Vec<artifact::media_notes::MediaNote>,
+        session: Option<SessionId>,
+    ) -> RpcResult<Vec<artifact::media_notes::MediaNote>>;
+    /// Append (or update by id) W3C Web Annotation notes on a media card (`<artifact>.notes.json`)
+    /// and broadcast `media:notes`.
+    #[method(name = "media_notes_add", with_extensions)]
+    async fn media_notes_add(
+        &self,
+        card: String,
+        notes: Vec<artifact::media_notes::NewMediaNote>,
+        session: Option<SessionId>,
+    ) -> RpcResult<Vec<artifact::media_notes::MediaNote>>;
     /// 192: draw one fence through the 164 renderer (a connected desktop/web client) and
     /// return the PNG — the native companions' pictures. `width` is clamped to 240..=1200
     /// CSS px, `scale` to 1..=3. Read-only; guest peers are refused.
@@ -430,6 +465,96 @@ impl ArtifactArtifactsApiServer for Server {
             return Ok(r);
         }
         Ok(artifact::layout::answer(id, answer))
+    }
+
+    async fn media_control_reply(
+        &self,
+        ext: &Extensions,
+        reply: artifact::media_control::MediaControlReply,
+        session: Option<SessionId>,
+    ) -> RpcResult<bool> {
+        owner(ext)?;
+        if !artifact::media_control::pending_here(&reply.request_id)
+            && let Some(session) = session
+            && let Some(r) = forward::route(
+                ext,
+                session,
+                "media_control_reply",
+                (&reply, Some(session)),
+            )
+            .await?
+        {
+            return Ok(r);
+        }
+        Ok(artifact::media_control::reply(reply))
+    }
+
+    async fn media_notes_get(
+        &self,
+        ext: &Extensions,
+        card: String,
+        session: Option<SessionId>,
+    ) -> RpcResult<Vec<artifact::media_notes::MediaNote>> {
+        self.authorize_opt(ext, session).await?;
+        if let Some(s) = session
+            && let Some(r) = forward::route(ext, s, "media_notes_get", (&card, Some(s))).await?
+        {
+            return Ok(r);
+        }
+        send(&artifact()?, artifact::GetMediaNotes { card, session }).await
+    }
+
+    async fn media_notes_put(
+        &self,
+        ext: &Extensions,
+        card: String,
+        notes: Vec<artifact::media_notes::MediaNote>,
+        session: Option<SessionId>,
+    ) -> RpcResult<Vec<artifact::media_notes::MediaNote>> {
+        owner(ext)?;
+        self.authorize_opt(ext, session).await?;
+        if let Some(s) = session
+            && let Some(r) =
+                forward::route(ext, s, "media_notes_put", (&card, &notes, Some(s))).await?
+        {
+            return Ok(r);
+        }
+        send(
+            &artifact()?,
+            artifact::PutMediaNotes {
+                card,
+                notes,
+                session,
+            },
+        )
+        .await
+    }
+
+    async fn media_notes_add(
+        &self,
+        ext: &Extensions,
+        card: String,
+        notes: Vec<artifact::media_notes::NewMediaNote>,
+        session: Option<SessionId>,
+    ) -> RpcResult<Vec<artifact::media_notes::MediaNote>> {
+        owner(ext)?;
+        self.authorize_opt(ext, session).await?;
+        if let Some(s) = session
+            && let Some(r) =
+                forward::route(ext, s, "media_notes_add", (&card, &notes, Some(s))).await?
+        {
+            return Ok(r);
+        }
+        send(
+            &artifact()?,
+            artifact::AddMediaNotes {
+                card,
+                notes,
+                default_author: artifact::MediaNoteAuthor::User,
+                session,
+            },
+        )
+        .await
     }
 
     async fn fence_snapshot(
