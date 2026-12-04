@@ -4,6 +4,9 @@ import { useQuery } from '@tanstack/react-query'
 import { Check, ExternalLink, Link2, Plus, Unlink } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
+import { useIsMobile } from '@/hooks/use-mobile'
+import { useKeyboardInset } from '@/lib/mobile'
 import { useApi } from '@/lib/rpc'
 import { useDark } from '@/lib/theme'
 import type { SessionSummary } from '@/rpc/bindings/method.agent.output'
@@ -64,6 +67,29 @@ export type SessionChipProps = {
 /** Ink green matching `whiteboard/ink/colour.ts` `INK_COLOURS.green` (≥ 3:1 contrast on light & dark). */
 const ACTIVE_DOT = { light: '#2a8e3d', dark: '#5fd27a' } as const
 
+function SessionSheet({ open, onOpenChange, trigger, children }: { open: boolean; onOpenChange(open: boolean): void; trigger: ReactNode; children: ReactNode }) {
+  const inset = useKeyboardInset()
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetTrigger asChild>{trigger}</SheetTrigger>
+      <SheetContent
+        side="bottom"
+        showCloseButton={false}
+        style={inset > 0 ? { bottom: inset } : undefined}
+        onOpenAutoFocus={(e) => e.preventDefault()}
+        className="flex max-h-[min(75dvh,calc(var(--visible-band,100dvh)-2rem))] flex-col gap-0 rounded-t-2xl px-0 pt-0 pb-[calc(0.75rem+var(--safe-bottom))]"
+      >
+        <div className="mx-auto mt-2 mb-1 h-1 w-10 shrink-0 rounded-full bg-border" aria-hidden="true" />
+        <SheetTitle className="px-4 py-2 text-sm font-semibold">Sessions</SheetTitle>
+        <SheetDescription className="sr-only">Choose or manage the session</SheetDescription>
+        <ul className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2" aria-label="Sessions">
+          {children}
+        </ul>
+      </SheetContent>
+    </Sheet>
+  )
+}
+
 /** The session picker: New session, bound/project sessions, recent others, open in chat, optional detach. */
 export function SessionChip({
   session,
@@ -80,6 +106,7 @@ export function SessionChip({
   locked = false,
 }: SessionChipProps) {
   const dark = useDark()
+  const mobile = useIsMobile()
   const [open, setOpen] = useState(false)
   useCloseOnCanvas(open, () => setOpen(false), canvasSelector)
   const api = useApi()
@@ -106,43 +133,56 @@ export function SessionChip({
       </button>
     </li>
   )
+  const trigger = (
+    <button
+      type="button"
+      aria-label={
+        session
+          ? locked
+            ? `Session: ${title ?? 'untitled'}`
+            : `Session: ${title ?? 'untitled'}. Change session`
+          : 'New session. Choose a session'
+      }
+      className="wb-glass flex h-8 min-w-0 max-w-[14rem] shrink touch-manipulation items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold pointer-coarse:min-h-10"
+    >
+      <span className="wb-dot" data-busy={busy} style={session ? { background: dark ? ACTIVE_DOT.dark : ACTIVE_DOT.light } : undefined} aria-hidden />
+      <span className="min-w-0 truncate">{session ? shortName(title, 28) : 'New session'}</span>
+      {session && <Link2 className="size-3.5 shrink-0 opacity-60" aria-hidden />}
+    </button>
+  )
+  const listContent = (
+    <>
+      {!locked && (
+        <>
+          {row('new', 'New session', session === null, onNew, <Plus className="size-4" />)}
+          {bound.length > 0 && <li className="wb-muted px-3 pt-1 pb-0.5 text-[11px] font-semibold uppercase tracking-wide">{boundLabel}</li>}
+          {bound.map((b) => row(b.session, shortName(b.title, 34), b.session === session, () => onPick(b.session)))}
+          {others.length > 0 && <li className="wb-muted px-3 pt-2 pb-0.5 text-[11px] font-semibold uppercase tracking-wide">Other sessions</li>}
+          {others.map((s) => row(s.session, shortName(s.title, 34), s.session === session, () => onPick(s.session)))}
+        </>
+      )}
+      {session && (onOpen || (!locked && onDetach)) && (
+        <>
+          {!locked && <li className="my-1 h-px bg-current opacity-10" aria-hidden />}
+          {onOpen && row('open', 'Open in chat', false, () => onOpen(session), <ExternalLink className="size-4" />)}
+          {!locked && onDetach && row('detach', 'Detach this session', false, () => onDetach(session), <Unlink className="size-4" />)}
+        </>
+      )}
+    </>
+  )
+  if (mobile) {
+    return (
+      <SessionSheet open={open} onOpenChange={setOpen} trigger={trigger}>
+        {listContent}
+      </SessionSheet>
+    )
+  }
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          aria-label={
-            session
-              ? locked
-                ? `Session: ${title ?? 'untitled'}`
-                : `Session: ${title ?? 'untitled'}. Change session`
-              : 'New session. Choose a session'
-          }
-          className="wb-glass flex h-8 min-w-0 max-w-[14rem] shrink items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold"
-        >
-          <span className="wb-dot" data-busy={busy} style={session ? { background: dark ? ACTIVE_DOT.dark : ACTIVE_DOT.light } : undefined} aria-hidden />
-          <span className="min-w-0 truncate">{session ? shortName(title, 28) : 'New session'}</span>
-          {session && <Link2 className="size-3.5 shrink-0 opacity-60" aria-hidden />}
-        </button>
-      </PopoverTrigger>
-      <PopoverContent side="top" align="start" collisionPadding={12} className="wb-glass w-72 rounded-2xl border-0 p-1.5">
-        <ul className="flex flex-col" aria-label="Sessions">
-          {!locked && (
-            <>
-              {row('new', 'New session', session === null, onNew, <Plus className="size-4" />)}
-              {bound.length > 0 && <li className="wb-muted px-3 pt-1 pb-0.5 text-[11px] font-semibold uppercase tracking-wide">{boundLabel}</li>}
-              {bound.map((b) => row(b.session, shortName(b.title, 34), b.session === session, () => onPick(b.session)))}
-              {others.length > 0 && <li className="wb-muted px-3 pt-2 pb-0.5 text-[11px] font-semibold uppercase tracking-wide">Other sessions</li>}
-              {others.map((s) => row(s.session, shortName(s.title, 34), s.session === session, () => onPick(s.session)))}
-            </>
-          )}
-          {session && (onOpen || (!locked && onDetach)) && (
-            <>
-              {!locked && <li className="my-1 h-px bg-current opacity-10" aria-hidden />}
-              {onOpen && row('open', 'Open in chat', false, () => onOpen(session), <ExternalLink className="size-4" />)}
-              {!locked && onDetach && row('detach', 'Detach this session', false, () => onDetach(session), <Unlink className="size-4" />)}
-            </>
-          )}
+      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+      <PopoverContent side="top" align="start" collisionPadding={12} className="wb-glass w-72 max-w-[calc(100vw-1.5rem)] rounded-2xl border-0 p-1.5">
+        <ul className="flex max-h-[min(22rem,calc(var(--visible-band,100dvh)-10rem))] flex-col overflow-y-auto overscroll-contain" aria-label="Sessions">
+          {listContent}
         </ul>
       </PopoverContent>
     </Popover>

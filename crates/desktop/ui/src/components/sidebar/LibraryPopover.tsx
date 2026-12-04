@@ -42,6 +42,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { SidebarMenuButton, SidebarMenuItem, useSidebar } from '@/components/ui/sidebar'
 import { requirements as whiteboardRequirements } from '@/components/whiteboard/requirements'
 import { useCreateWhiteboard, useWhiteboards } from '@/components/whiteboard/useWhiteboards'
+import { usePointerCoarse } from '@/lib/mobile'
 import { GROUPS, sectionOf } from '@/lib/nav'
 import { notify as toast } from '@/lib/notify'
 import { type DragPayload, type DropPlacement, usePanes } from '@/lib/panes'
@@ -214,9 +215,10 @@ function OpenModeMenu({
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
-      <DropdownMenuContent align="end" side="right" aria-label={`Open options for ${title}`} data-library-row-menu>
+      <DropdownMenuContent align="end" side="right" collisionPadding={8} className="max-w-[calc(100vw-1rem)]" aria-label={`Open options for ${title}`} data-library-row-menu>
         <DropdownMenuItem
           data-open-mode="beside"
+          className="pointer-coarse:min-h-11"
           onSelect={() => {
             onOpenChange(false)
             onSelect('beside')
@@ -226,6 +228,7 @@ function OpenModeMenu({
         </DropdownMenuItem>
         <DropdownMenuItem
           data-open-mode="replace"
+          className="pointer-coarse:min-h-11"
           onSelect={() => {
             onOpenChange(false)
             onSelect('replace')
@@ -235,6 +238,7 @@ function OpenModeMenu({
         </DropdownMenuItem>
         <DropdownMenuItem
           data-open-mode="tab"
+          className="pointer-coarse:min-h-11"
           onSelect={() => {
             onOpenChange(false)
             onSelect('tab')
@@ -245,6 +249,7 @@ function OpenModeMenu({
         <DropdownMenuItem
           data-open-mode="window"
           disabled={!allowWindow}
+          className="pointer-coarse:min-h-11"
           onSelect={() => {
             onOpenChange(false)
             onSelect('window')
@@ -522,6 +527,7 @@ export function LibraryPopoverBody({
   const navigate = useNavigate()
   const discovery = useConnection((s) => s.discovery)
   const { isMobile, setOpenMobile } = useSidebar()
+  const coarse = usePointerCoarse()
 
   const [query, setQuery] = useState('')
   const [highlightedIndex, setHighlightedIndex] = useState(0)
@@ -919,12 +925,12 @@ export function LibraryPopoverBody({
         <Search className="size-3.5 shrink-0 text-fg-tertiary" aria-hidden />
         <input
           ref={inputRef}
-          autoFocus
+          autoFocus={!coarse}
           type="text"
           value={query}
           aria-label="Search library or create"
           placeholder="Search library or create…"
-          className="h-7 min-w-0 flex-1 bg-transparent text-[13px] text-foreground placeholder:text-fg-tertiary outline-none"
+          className="h-9 min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-fg-tertiary outline-none md:h-7 md:text-[13px]"
           onChange={(e) => {
             setQuery(e.target.value)
             setHighlightedIndex(0)
@@ -933,7 +939,7 @@ export function LibraryPopoverBody({
       </div>
 
       {/* Liquid Glass: keep overflow-y-auto on the inner list, never on PopoverContent. */}
-      <div className="max-h-80 overflow-y-auto" data-library-scroll>
+      <div className="max-h-[min(20rem,calc(var(--visible-band,100dvh)-12rem))] overflow-y-auto overscroll-contain" data-library-scroll>
         {filteredNew.length > 0 && (
           <div className="mb-1">
             <div className="px-2 py-1 text-[11px] font-medium text-fg-tertiary">New</div>
@@ -1122,7 +1128,7 @@ export function LibraryRow({ className }: { className?: string }) {
           collisionPadding={8}
           aria-label="Library"
           data-dragging={dragging || undefined}
-          className={cn('w-80 rounded-xl p-1.5', dragging && 'pointer-events-none invisible')}
+          className={cn('w-80 max-w-[calc(100vw-1rem)] rounded-xl p-1.5', dragging && 'pointer-events-none invisible')}
         >
           <LibraryPopoverBody open={open} libraryPath={path} onClose={() => setOpen(false)} />
         </PopoverContent>
@@ -1241,7 +1247,7 @@ export function LibraryRail({ itemClass, wrap }: { itemClass: string; wrap(trigg
         collisionPadding={8}
         aria-label="Library"
         data-dragging={dragging || undefined}
-        className={cn('w-80 rounded-xl p-1.5', dragging && 'pointer-events-none invisible')}
+        className={cn('w-80 max-w-[calc(100vw-1rem)] rounded-xl p-1.5', dragging && 'pointer-events-none invisible')}
         onPointerEnter={onEnter}
         onPointerLeave={onLeave}
       >

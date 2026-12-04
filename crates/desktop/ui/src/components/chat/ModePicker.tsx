@@ -63,7 +63,7 @@ export function ModePicker({
           const itemDisabled = disabled || Boolean(block)
           const title = typeof block === 'string' && block ? block : (titles?.[mode] ?? DEFAULT_TITLES[mode])
           return (
-            <ToggleGroupItem key={mode} value={mode} disabled={itemDisabled} title={title}>
+            <ToggleGroupItem key={mode} value={mode} disabled={itemDisabled} title={title} className="touch-manipulation pointer-coarse:min-h-10">
               {MEMORY_MODE_LABELS[mode]}
             </ToggleGroupItem>
           )
@@ -97,7 +97,7 @@ export function ModePicker({
             data-slot="toggle-group-item"
             data-variant="flat"
             data-size={size}
-            className="cursor-pointer border-b-[1.5px] border-transparent bg-transparent py-1 text-[13px] leading-none font-medium text-fg-tertiary transition-colors outline-none hover:text-fg-secondary focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-45 data-[state=on]:border-foreground data-[state=on]:text-foreground"
+            className="cursor-pointer touch-manipulation border-b-[1.5px] border-transparent bg-transparent py-1 text-[13px] leading-none font-medium text-fg-tertiary transition-colors outline-none hover:text-fg-secondary focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-45 data-[state=on]:border-foreground data-[state=on]:text-foreground pointer-coarse:min-h-10 pointer-coarse:px-1.5"
           >
             {MEMORY_MODE_LABELS[mode]}
           </ToggleGroupPrimitive.Item>

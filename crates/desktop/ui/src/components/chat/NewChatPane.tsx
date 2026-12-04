@@ -3,7 +3,7 @@ import { privateRequirements, endlessRequirements, logRequirements } from './req
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type UseNavigateResult, useNavigate } from '@tanstack/react-router'
 import { Box, Check, ChevronDown, ChevronRight, Cpu, Folder, HatGlasses, Loader2, Plus, Pyramid } from 'lucide-react'
-import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { createContext, type ReactNode, useContext, useEffect, useId, useRef, useState } from 'react'
 import { Composer, type DraftCreate } from '@/components/chat/Composer'
 import { ModePicker } from '@/components/chat/ModePicker'
 import { Header } from '@/components/chat/Header'
@@ -20,10 +20,13 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { SidebarMenuAction } from '@/components/ui/sidebar'
 import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { useDraftTarget, useDrafts } from '@/lib/drafts'
+import { useKeyboardInset, usePointerCoarse } from '@/lib/mobile'
 import { notify } from '@/lib/notify'
 import { draftProject, newDraft, usePanes } from '@/lib/panes'
 import { BOOTSTRAPPING_HINT, bootstrappingLabel, isPeerBootstrapping, usePeerSync } from '@/lib/peer-sync'
@@ -46,62 +49,177 @@ import type { PeerSync } from '@/rpc/bindings/method.sessionsync.receiver'
 import { tilde } from './HarnessCards'
 
 const ICON_PICKER_BTN =
-  'h-7 gap-1 rounded-md px-1.5 has-[>svg]:px-1.5 text-fg-secondary hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground dark:data-[state=open]:bg-accent/50'
+  'h-7 gap-1 rounded-md px-1.5 has-[>svg]:px-1.5 touch-manipulation text-fg-secondary hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground dark:data-[state=open]:bg-accent/50 pointer-coarse:min-h-10 pointer-coarse:px-2'
 
 const MENU_HEADER = 'text-[11px] font-semibold tracking-wider text-fg-tertiary uppercase'
 
 const ROW_SEP = <span aria-hidden="true" className="mx-1.5 h-3.5 w-px shrink-0 bg-border" />
 
-/** Borderless ghost icon button with tooltip + dropdown menu for the compact new-chat control row. */
+/** Present (a close callback) when a new-chat picker renders inside a mobile bottom `Sheet` rather than a `DropdownMenu`. */
+const PickerSheetContext = createContext<(() => void) | null>(null)
+
+function PickerLabel({ children }: { children: ReactNode }) {
+  const close = useContext(PickerSheetContext)
+  if (close) return null
+  return <DropdownMenuLabel className={MENU_HEADER}>{children}</DropdownMenuLabel>
+}
+
+function PickerItem({
+  disabled,
+  className,
+  onSelect,
+  children,
+}: {
+  disabled?: boolean
+  className?: string
+  onSelect(): void
+  children: ReactNode
+}) {
+  const close = useContext(PickerSheetContext)
+  if (close) {
+    return (
+      <button
+        type="button"
+        disabled={disabled}
+        className={cn(
+          'flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50',
+          className,
+        )}
+        onClick={() => {
+          close()
+          onSelect()
+        }}
+      >
+        {children}
+      </button>
+    )
+  }
+  return (
+    <DropdownMenuItem disabled={disabled} onSelect={onSelect} className={cn('pointer-coarse:min-h-11', className)}>
+      {children}
+    </DropdownMenuItem>
+  )
+}
+
+function PickerSeparator() {
+  const close = useContext(PickerSheetContext)
+  if (close) return <div className="my-1 h-px bg-border" aria-hidden="true" />
+  return <DropdownMenuSeparator />
+}
+
+function PickerBottomSheet({
+  open,
+  onOpenChange,
+  title,
+  description,
+  trigger,
+  children,
+}: {
+  open: boolean
+  onOpenChange(open: boolean): void
+  title: string
+  description: string
+  trigger: ReactNode
+  children: ReactNode
+}) {
+  const inset = useKeyboardInset()
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetTrigger asChild>{trigger}</SheetTrigger>
+      <SheetContent
+        side="bottom"
+        showCloseButton={false}
+        style={inset > 0 ? { bottom: inset } : undefined}
+        onOpenAutoFocus={(e) => e.preventDefault()}
+        className="flex max-h-[min(75dvh,calc(var(--visible-band,100dvh)-2rem))] flex-col gap-0 rounded-t-2xl px-0 pt-0 pb-[calc(0.75rem+var(--safe-bottom))]"
+      >
+        <div className="mx-auto mt-2 mb-1 h-1 w-10 shrink-0 rounded-full bg-border" aria-hidden="true" />
+        <SheetTitle className="px-4 py-2 text-sm font-semibold">{title}</SheetTitle>
+        <SheetDescription className="sr-only">{description}</SheetDescription>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2">
+          <PickerSheetContext value={() => onOpenChange(false)}>{children}</PickerSheetContext>
+        </div>
+      </SheetContent>
+    </Sheet>
+  )
+}
+
+/** Borderless ghost icon button with tooltip + dropdown menu (desktop) or bottom sheet (mobile) for the compact new-chat control row. */
 function IconPickerMenu({
   id,
+  title,
   ariaLabel,
   tooltip,
+  active = false,
+  activeValue,
   disabled = false,
   trigger,
   contentClassName,
   children,
 }: {
   id?: string
+  title: string
   ariaLabel: string
   tooltip: string
+  active?: boolean
+  activeValue?: string
   disabled?: boolean
   trigger: ReactNode
   contentClassName?: string
   children: ReactNode
 }) {
-  const [open, setOpen] = useState(false)
-  const [tipOpen, setTipOpen] = useState(false)
+  const mobile = useIsMobile()
+  const coarse = usePointerCoarse()
+  const [menu, setMenu] = useState(false)
+  const [tip, setTip] = useState(false)
+  const button = (
+    <Button
+      id={id}
+      variant="ghost"
+      size="sm"
+      disabled={disabled}
+      aria-label={ariaLabel}
+      className={cn(ICON_PICKER_BTN, active && 'text-foreground')}
+    >
+      {trigger}
+      {active && !mobile && <span data-active-dot="" aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-fg-accent" />}
+      {active && mobile && activeValue && (
+        <span data-active-value="" className="max-w-20 truncate text-xs font-medium text-foreground">
+          {activeValue}
+        </span>
+      )}
+      <ChevronDown className="size-3 shrink-0 opacity-70" aria-hidden="true" />
+    </Button>
+  )
+  if (mobile) {
+    return (
+      <PickerBottomSheet open={menu} onOpenChange={setMenu} title={title} description={tooltip} trigger={button}>
+        {children}
+      </PickerBottomSheet>
+    )
+  }
   return (
     <DropdownMenu
-      open={open}
+      open={menu}
       onOpenChange={(next) => {
-        setOpen(next)
-        if (next) setTipOpen(false)
+        setMenu(next)
+        if (next) setTip(false)
       }}
     >
-      <Tooltip open={!open && tipOpen} onOpenChange={setTipOpen}>
-        <TooltipTrigger asChild>
-          <span className="inline-flex">
-            <DropdownMenuTrigger asChild>
-              <Button
-                id={id}
-                variant="ghost"
-                size="sm"
-                disabled={disabled}
-                aria-label={ariaLabel}
-                className={ICON_PICKER_BTN}
-              >
-                {trigger}
-                <ChevronDown className="size-3 shrink-0 opacity-70" aria-hidden="true" />
-              </Button>
-            </DropdownMenuTrigger>
-          </span>
-        </TooltipTrigger>
-        <TooltipContent side="bottom">{tooltip}</TooltipContent>
-      </Tooltip>
-      <DropdownMenuContent align="center" className={contentClassName}>
-        {children}
+      {coarse ? (
+        <DropdownMenuTrigger asChild>{button}</DropdownMenuTrigger>
+      ) : (
+        <Tooltip open={!menu && tip} onOpenChange={setTip}>
+          <TooltipTrigger asChild>
+            <span className="inline-flex">
+              <DropdownMenuTrigger asChild>{button}</DropdownMenuTrigger>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">{tooltip}</TooltipContent>
+        </Tooltip>
+      )}
+      <DropdownMenuContent align="center" collisionPadding={8} className={cn('max-w-[calc(100vw-1rem)]', contentClassName)}>
+        <div className="max-h-[min(22rem,calc(var(--visible-band,100dvh)-10rem))] overflow-y-auto">{children}</div>
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -190,28 +308,31 @@ function NewChatProjectMenu({
     <>
       <IconPickerMenu
         id={id}
+        title="Project"
         ariaLabel={label}
         tooltip={label}
+        active={current !== null}
+        activeValue={current ?? undefined}
         contentClassName="w-[min(16rem,calc(100vw-2rem))]"
         trigger={<Pyramid className="size-4 shrink-0" aria-hidden="true" />}
       >
-        <DropdownMenuLabel className={MENU_HEADER}>Project</DropdownMenuLabel>
-        <DropdownMenuItem onSelect={() => onChange(null)}>
+        <PickerLabel>Project</PickerLabel>
+        <PickerItem onSelect={() => onChange(null)}>
           <span className="flex-1">None</span>
           {current === null && <Check className="size-3.5" aria-hidden="true" />}
-        </DropdownMenuItem>
+        </PickerItem>
         {projects.map((p) => (
-          <DropdownMenuItem key={p} onSelect={() => onChange(p)}>
+          <PickerItem key={p} onSelect={() => onChange(p)}>
             <ProjectIcon project={p} className="size-3.5" />
             <span className="min-w-0 flex-1 truncate">{p}</span>
             {current === p && <Check className="size-3.5" aria-hidden="true" />}
-          </DropdownMenuItem>
+          </PickerItem>
         ))}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => setCreating(true)} className="text-fg-secondary">
+        <PickerSeparator />
+        <PickerItem onSelect={() => setCreating(true)} className="text-fg-secondary">
           <Plus className="size-3.5" aria-hidden="true" />
           <span>New project…</span>
-        </DropdownMenuItem>
+        </PickerItem>
       </IconPickerMenu>
       {creating && <NewProjectDialog open onOpenChange={setCreating} existing={projects} onSelect={(p) => onChange(p)} />}
     </>
@@ -353,6 +474,8 @@ export function HarnessBar({
   const storeHarness = useDrafts((s) => s.settings.create?.harness ?? null)
   const harness = harnessProp !== undefined ? harnessProp : storeHarness
   const hid = useId()
+  const mobile = useIsMobile()
+  const [compactMenu, setCompactMenu] = useState(false)
   const remote = targetEngine !== null && targetEngine !== '' && targetEngine !== mesh?.self_id
   const query = useQuery({
     queryKey: remote ? [...queryKeys.acp, targetEngine] : queryKeys.acp,
@@ -371,9 +494,9 @@ export function HarnessBar({
   const select = onPick ?? pickHarness
   const menuItems = (
     <>
-      <DropdownMenuLabel className={MENU_HEADER}>Harness</DropdownMenuLabel>
+      <PickerLabel>Harness</PickerLabel>
       {rows.map((r) => (
-        <DropdownMenuItem key={r.id ?? 'theuth'} onSelect={() => select(r.id)} className="items-start gap-2.5">
+        <PickerItem key={r.id ?? 'theuth'} onSelect={() => select(r.id)} className="items-start gap-2.5">
           <HarnessGlyph agent={r.id} className="mt-0.5 size-4 shrink-0 text-fg-secondary" />
           <span className="min-w-0 flex-1">
             <span className="block font-medium">{r.name}</span>
@@ -388,27 +511,41 @@ export function HarnessBar({
             )}
             {r.id === (harness ?? null) && <Check className="size-3.5" aria-hidden="true" />}
           </span>
-        </DropdownMenuItem>
+        </PickerItem>
       ))}
     </>
   )
   if (compact) {
-    return (
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button
-            id={hid}
-            type="button"
-            aria-label={`Harness: ${chosen.name}`}
-            className="wb-glass flex h-8 min-w-0 max-w-[9.5rem] shrink items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold"
-          >
-            <HarnessGlyph agent={chosen.id} className="size-3.5 shrink-0" />
-            <span className="min-w-0 truncate">{chosen.name}</span>
-            <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden="true" />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent side="top" align="start" className="w-[min(22rem,calc(100vw-2rem))]">
+    const compactBtn = (
+      <button
+        id={hid}
+        type="button"
+        aria-label={`Harness: ${chosen.name}`}
+        className="wb-glass flex h-8 min-w-0 max-w-[9.5rem] shrink touch-manipulation items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold pointer-coarse:min-h-10"
+      >
+        <HarnessGlyph agent={chosen.id} className="size-3.5 shrink-0" />
+        <span className="min-w-0 truncate">{chosen.name}</span>
+        <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden="true" />
+      </button>
+    )
+    if (mobile) {
+      return (
+        <PickerBottomSheet
+          open={compactMenu}
+          onOpenChange={setCompactMenu}
+          title="Harness"
+          description="Choose the agent harness for this session"
+          trigger={compactBtn}
+        >
           {menuItems}
+        </PickerBottomSheet>
+      )
+    }
+    return (
+      <DropdownMenu open={compactMenu} onOpenChange={setCompactMenu}>
+        <DropdownMenuTrigger asChild>{compactBtn}</DropdownMenuTrigger>
+        <DropdownMenuContent side="top" align="start" collisionPadding={8} className="w-[min(22rem,calc(100vw-2rem))] max-w-[calc(100vw-1rem)]">
+          <div className="max-h-[min(22rem,calc(var(--visible-band,100dvh)-10rem))] overflow-y-auto">{menuItems}</div>
         </DropdownMenuContent>
       </DropdownMenu>
     )
@@ -416,8 +553,11 @@ export function HarnessBar({
   return (
     <IconPickerMenu
       id={hid}
+      title="Harness"
       ariaLabel={`Harness: ${chosen.name}`}
       tooltip={`Harness: ${chosen.name}`}
+      active={chosen.id !== null}
+      activeValue={chosen.id !== null ? chosen.name : undefined}
       contentClassName="w-[min(22rem,calc(100vw-2rem))]"
       trigger={
         <>
@@ -521,6 +661,8 @@ export function MachineBar({
   useEffect(() => {
     if (vanished) pickMachine(null)
   }, [vanished])
+  const mobile = useIsMobile()
+  const coarse = usePointerCoarse()
   if (!chosen) return null
   const nodeTooltip = priv
     ? `Node: ${chosen.name} — A private chat runs on this machine`
@@ -533,9 +675,12 @@ export function MachineBar({
     <>
       <IconPickerMenu
         id={nid}
+        title="Node"
         disabled={priv}
         ariaLabel={`Node: ${chosen.name}`}
         tooltip={nodeTooltip}
+        active={chosen.id !== null}
+        activeValue={chosen.id !== null ? chosen.name : undefined}
         contentClassName="w-[min(21rem,calc(100vw-2rem))]"
         trigger={
           <>
@@ -544,10 +689,10 @@ export function MachineBar({
           </>
         }
       >
-        <DropdownMenuLabel className={MENU_HEADER}>Node</DropdownMenuLabel>
+        <PickerLabel>Node</PickerLabel>
         {rows.map((r) => {
           const item = (
-            <DropdownMenuItem key={r.id ?? 'self'} disabled={!r.online} onSelect={() => pickMachine(r.id)} className="items-start gap-2.5">
+            <PickerItem key={r.id ?? 'self'} disabled={!r.online} onSelect={() => pickMachine(r.id)} className="items-start gap-2.5">
               {r.syncing ? (
                 <Loader2 className="mt-1 size-3 shrink-0 animate-spin text-warning" aria-hidden="true" />
               ) : (
@@ -567,9 +712,17 @@ export function MachineBar({
                 {r.status}
                 {r === chosen && <Check className="size-3.5" aria-hidden="true" />}
               </span>
-            </DropdownMenuItem>
+            </PickerItem>
           )
-          if (!r.syncing) return item
+          if (!r.syncing || mobile || coarse) {
+            return r.syncing ? (
+              <span key={r.id ?? 'self'} className="block" title={BOOTSTRAPPING_HINT}>
+                {item}
+              </span>
+            ) : (
+              item
+            )
+          }
           return (
             <Tooltip key={r.id ?? 'self'}>
               <TooltipTrigger asChild>
@@ -583,34 +736,37 @@ export function MachineBar({
         })}
       </IconPickerMenu>
       <IconPickerMenu
+        title={`Folder on ${chosen.name}`}
         ariaLabel={folderLabel}
         tooltip={folderLabel}
+        active={cwd !== null}
+        activeValue={cwd ? tilde(cwd).split('/').filter(Boolean).at(-1) ?? tilde(cwd) : undefined}
         contentClassName="w-[min(21rem,calc(100vw-2rem))]"
         trigger={<Folder className="size-4 shrink-0" aria-hidden="true" />}
       >
-        <DropdownMenuLabel className={MENU_HEADER}>Folder on {chosen.name}</DropdownMenuLabel>
-        <DropdownMenuItem onSelect={() => set({ cwd: null })}>
+        <PickerLabel>Folder on {chosen.name}</PickerLabel>
+        <PickerItem onSelect={() => set({ cwd: null })}>
           <span className="flex-1">Default folder</span>
           {cwd === null && <Check className="size-3.5" aria-hidden="true" />}
-        </DropdownMenuItem>
+        </PickerItem>
         {customCwd && (
-          <DropdownMenuItem onSelect={() => set({ cwd })}>
+          <PickerItem onSelect={() => set({ cwd })}>
             <Folder className="size-4 text-fg-secondary" aria-hidden="true" />
             <span className="min-w-0 flex-1 truncate font-mono text-[13px]">{tilde(cwd)}</span>
             <Check className="size-3.5" aria-hidden="true" />
-          </DropdownMenuItem>
+          </PickerItem>
         )}
         {chosen.repos.map((r) => (
-          <DropdownMenuItem key={r} onSelect={() => set({ cwd: r })}>
+          <PickerItem key={r} onSelect={() => set({ cwd: r })}>
             <Folder className="size-4 text-fg-secondary" aria-hidden="true" />
             <span className="min-w-0 flex-1 truncate font-mono text-[13px]">{tilde(r)}</span>
             {cwd === r && <Check className="size-3.5" aria-hidden="true" />}
-          </DropdownMenuItem>
+          </PickerItem>
         ))}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => setBrowse(true)} className="text-fg-secondary">
+        <PickerSeparator />
+        <PickerItem onSelect={() => setBrowse(true)} className="text-fg-secondary">
           Browse {chosen.name}…
-        </DropdownMenuItem>
+        </PickerItem>
       </IconPickerMenu>
       {browse && <BrowseDialog machine={chosen} open onOpenChange={setBrowse} onPick={(c) => set({ cwd: c })} />}
     </>
@@ -651,6 +807,8 @@ export function MeshBar({ priv, active: activeProp, engines: enginesProp, meshId
   const engines = enginesProp ?? storeEngines
   const meshId = meshIdProp !== undefined ? meshIdProp : storeMeshId
   const setCreate = useDrafts((s) => s.setCreate)
+  const mobile = useIsMobile()
+  const [menu, setMenu] = useState(false)
   const mid = useId()
   const paired = pairedMeshesOf(engines)
   const stale = typeof meshId === 'string' && !paired.some((m) => m.id === meshId)
@@ -661,43 +819,55 @@ export function MeshBar({ priv, active: activeProp, engines: enginesProp, meshId
   const chosen = typeof meshId === 'string' ? paired.find((m) => m.id === meshId) : undefined
   const label = meshId === null ? 'This device only' : chosen ? (chosen.meshName ?? chosen.name) : 'Choose mesh…'
   const unchosen = !priv && meshId !== null && !chosen
+  const triggerBtn = (
+    <Button
+      id={mid}
+      variant="outline"
+      size="sm"
+      disabled={priv}
+      title={priv ? 'A private chat stays on this device' : undefined}
+      aria-label={`Mesh: ${label}`}
+      className={cn('touch-manipulation pointer-coarse:min-h-10', unchosen && 'border-fg-accent/50 text-foreground')}
+    >
+      {label}
+      <ChevronDown className="size-4" aria-hidden="true" />
+    </Button>
+  )
+  const items = (
+    <>
+      {paired.map((m) => {
+        const name = m.meshName ?? m.name
+        return (
+          <PickerItem key={m.id} onSelect={() => setCreate({ mesh_id: m.id })}>
+            <span className="min-w-0 flex-1 truncate">{name}</span>
+            {meshId === m.id && <Check className="size-3.5" aria-hidden="true" />}
+          </PickerItem>
+        )
+      })}
+      <PickerSeparator />
+      <PickerItem onSelect={() => setCreate({ mesh_id: null })}>
+        <span className="min-w-0 flex-1 truncate">This device only</span>
+        {meshId === null && <Check className="size-3.5" aria-hidden="true" />}
+      </PickerItem>
+    </>
+  )
   return (
     <div className="flex min-w-0 items-center gap-2">
       <Label htmlFor={mid} className="text-fg-secondary">
         Mesh
       </Label>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            id={mid}
-            variant="outline"
-            size="sm"
-            disabled={priv}
-            title={priv ? 'A private chat stays on this device' : undefined}
-            aria-label={`Mesh: ${label}`}
-            className={cn(unchosen && 'border-fg-accent/50 text-foreground')}
-          >
-            {label}
-            <ChevronDown className="size-4" aria-hidden="true" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="center" className="w-[min(18rem,calc(100vw-2rem))]">
-          {paired.map((m) => {
-            const name = m.meshName ?? m.name
-            return (
-              <DropdownMenuItem key={m.id} onSelect={() => setCreate({ mesh_id: m.id })}>
-                <span className="min-w-0 flex-1 truncate">{name}</span>
-                {meshId === m.id && <Check className="size-3.5" aria-hidden="true" />}
-              </DropdownMenuItem>
-            )
-          })}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => setCreate({ mesh_id: null })}>
-            <span className="min-w-0 flex-1 truncate">This device only</span>
-            {meshId === null && <Check className="size-3.5" aria-hidden="true" />}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      {mobile ? (
+        <PickerBottomSheet open={menu} onOpenChange={setMenu} title="Mesh" description="Choose which mesh this chat belongs to" trigger={triggerBtn}>
+          {items}
+        </PickerBottomSheet>
+      ) : (
+        <DropdownMenu open={menu} onOpenChange={setMenu}>
+          <DropdownMenuTrigger asChild>{triggerBtn}</DropdownMenuTrigger>
+          <DropdownMenuContent side="top" align="center" collisionPadding={8} className="w-[min(18rem,calc(100vw-2rem))] max-w-[calc(100vw-1rem)]">
+            <div className="max-h-[min(20rem,calc(var(--visible-band,100dvh)-10rem))] overflow-y-auto">{items}</div>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
     </div>
   )
 }
@@ -844,10 +1014,10 @@ export function NewChatOnMenu() {
           <ChevronRight />
         </SidebarMenuAction>
       </DropdownMenuTrigger>
-      <DropdownMenuContent side="right" align="start" className="w-[min(18rem,calc(100vw-2rem))]">
+      <DropdownMenuContent side="right" align="start" collisionPadding={8} className="w-[min(18rem,calc(100vw-2rem))] max-w-[calc(100vw-1rem)]">
         <DropdownMenuLabel>New chat on</DropdownMenuLabel>
         {rows.map((r) => (
-          <DropdownMenuItem key={r.id ?? 'self'} disabled={!r.online} title={r.syncing ? BOOTSTRAPPING_HINT : undefined} onSelect={() => openNewChatOn(navigate, r.id)}>
+          <DropdownMenuItem key={r.id ?? 'self'} disabled={!r.online} title={r.syncing ? BOOTSTRAPPING_HINT : undefined} className="pointer-coarse:min-h-11" onSelect={() => openNewChatOn(navigate, r.id)}>
             {r.syncing && <Loader2 className="size-3 shrink-0 animate-spin text-warning" aria-hidden="true" />}
             <span className="min-w-0 flex-1 truncate">{r.name}</span>
             <span className={cn('text-xs text-fg-tertiary', r.syncing && 'text-warning')}>{r.status}</span>
@@ -933,7 +1103,7 @@ export function CreateOptions({
           <Capability required={privateRequirements} hide>
             <Tooltip>
               <TooltipTrigger asChild>
-                <label className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-1 text-fg-secondary transition-colors hover:bg-accent hover:text-foreground dark:hover:bg-accent/50">
+                <label className="inline-flex h-7 cursor-pointer touch-manipulation items-center gap-1.5 rounded-md px-1 text-fg-secondary transition-colors hover:bg-accent hover:text-foreground dark:hover:bg-accent/50 pointer-coarse:min-h-10 pointer-coarse:px-2">
                   <Switch size="sm" checked={priv} disabled={opening !== null} onCheckedChange={onPriv} aria-label="Private session" />
                   <HatGlasses aria-hidden className={cn('size-4 shrink-0', priv && 'text-foreground')} />
                 </label>

@@ -6,6 +6,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { STATE_FG, TONE, consultsLine, contextLine, detailLine, pillLabel, tokensLine } from '@/lib/advisor-format'
+import { useKeyboardInset } from '@/lib/mobile'
 import { costShort } from '@/lib/money'
 import { cn } from '@/lib/utils'
 import type { AdvisorStatus } from "@/rpc/bindings/method.agent.output"
@@ -18,6 +19,28 @@ import { openAdvisorPicker } from './ModelMenu'
  * (a bottom sheet under the mobile breakpoint) with model, state, context, tokens, cost, the last note and the two
  * actions: `Change model…` (the composer's model picker on its Advisor level, 215 C1) and `Turn advisor off`.
  */
+function AdvisorSheet({ open, onOpenChange, status, session }: { open: boolean; onOpenChange(open: boolean): void; status: AdvisorStatus; session: string }) {
+  const inset = useKeyboardInset()
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent
+        side="bottom"
+        showCloseButton={false}
+        style={inset > 0 ? { bottom: inset } : undefined}
+        onOpenAutoFocus={(e) => e.preventDefault()}
+        className="flex max-h-[min(75dvh,calc(var(--visible-band,100dvh)-2rem))] flex-col gap-0 rounded-t-2xl px-0 pt-0 pb-[calc(1rem+var(--safe-bottom))]"
+      >
+        <div className="mx-auto mt-2 mb-1 h-1 w-10 shrink-0 rounded-full bg-border" aria-hidden="true" />
+        <SheetTitle className="px-4 py-2 text-base font-semibold">Advisor</SheetTitle>
+        <SheetDescription className="sr-only">The advisor's model, state and spend for this session</SheetDescription>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-1 pb-2 text-sm">
+          <Body status={status} session={session} onDone={() => onOpenChange(false)} />
+        </div>
+      </SheetContent>
+    </Sheet>
+  )
+}
+
 export function AdvisorPill({ session }: { session: string }) {
   const status = useAdvisor(session)
   const [open, setOpen] = useState(false)
@@ -27,7 +50,10 @@ export function AdvisorPill({ session }: { session: string }) {
   const trigger = (
     <button
       type="button"
-      className={cn('flex h-6 items-center gap-1.5 rounded-full border border-border-subtle px-2.5 text-xs whitespace-nowrap tabular-nums', STATE_FG[status.state])}
+      className={cn(
+        'relative flex h-6 touch-manipulation items-center gap-1.5 rounded-full border border-border-subtle px-2.5 text-xs whitespace-nowrap tabular-nums after:absolute after:-inset-y-2 after:-inset-x-1',
+        STATE_FG[status.state],
+      )}
       aria-label={`Advisor: ${status.state}`}
       title={detailLine(status) ?? `Advisor · ${status.model ?? ''}`}
       onClick={mobile ? () => setOpen(true) : undefined}
@@ -40,21 +66,17 @@ export function AdvisorPill({ session }: { session: string }) {
     return (
       <>
         {trigger}
-        <Sheet open={open} onOpenChange={setOpen}>
-          <SheetContent side="bottom" className="gap-3 px-4 pb-6">
-            <SheetTitle>Advisor</SheetTitle>
-            <SheetDescription className="sr-only">The advisor's model, state and spend for this session</SheetDescription>
-            <Body status={status} session={session} onDone={() => setOpen(false)} />
-          </SheetContent>
-        </Sheet>
+        <AdvisorSheet open={open} onOpenChange={setOpen} status={status} session={session} />
       </>
     )
   }
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent align="center" side="top" className="w-80 text-sm">
-        <Body status={status} session={session} onDone={() => setOpen(false)} />
+      <PopoverContent align="center" side="top" collisionPadding={8} className="w-80 max-w-[calc(100vw-1rem)] text-sm">
+        <div className="max-h-[min(26rem,calc(var(--visible-band,100dvh)-10rem))] overflow-y-auto">
+          <Body status={status} session={session} onDone={() => setOpen(false)} />
+        </div>
       </PopoverContent>
     </Popover>
   )

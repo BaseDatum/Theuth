@@ -144,18 +144,20 @@ export function ChatColumn({ notebook, title, notes, composerOnly = false }: { n
         )}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="outline" size="sm">
+            <Button variant="outline" size="sm" className="touch-manipulation pointer-coarse:min-h-9">
               Chats · {chats.length} <ChevronDown />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {chats.length === 0 && <DropdownMenuItem disabled>No chats yet</DropdownMenuItem>}
-            {chats.map((c) => (
-              <DropdownMenuItem key={c.id} onSelect={() => remember(notebook, c.id)}>
-                <span className="min-w-0 flex-1 truncate">{c.title || 'Untitled'}</span>
-                <span className="text-xs text-fg-tertiary">{ago(c.updated_at)}</span>
-              </DropdownMenuItem>
-            ))}
+          <DropdownMenuContent align="end" collisionPadding={8} className="max-w-[calc(100vw-1rem)]">
+            <div className="max-h-[min(22rem,calc(var(--visible-band,100dvh)-10rem))] overflow-y-auto">
+              {chats.length === 0 && <DropdownMenuItem disabled className="pointer-coarse:min-h-11">No chats yet</DropdownMenuItem>}
+              {chats.map((c) => (
+                <DropdownMenuItem key={c.id} className="pointer-coarse:min-h-11" onSelect={() => remember(notebook, c.id)}>
+                  <span className="min-w-0 flex-1 truncate">{c.title || 'Untitled'}</span>
+                  <span className="text-xs text-fg-tertiary">{ago(c.updated_at)}</span>
+                </DropdownMenuItem>
+              ))}
+            </div>
           </DropdownMenuContent>
         </DropdownMenu>
         <Button size="sm" variant="ghost" aria-label="New chat" title="New chat" onClick={() => remember(notebook, null)}>

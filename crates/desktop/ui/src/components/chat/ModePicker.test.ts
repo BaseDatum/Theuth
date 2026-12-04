@@ -59,4 +59,5 @@ test('ModePicker applies custom titles and aria-label when provided', () => {
   )
   expect(html).toContain('aria-label="Meeting context mode"')
   expect(html).toContain('title="Fractal context · compactor: haiku"')
+  expect(html).toContain('pointer-coarse:min-h-10')
 })

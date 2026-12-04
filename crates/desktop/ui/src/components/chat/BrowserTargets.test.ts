@@ -129,3 +129,33 @@ test('several targets: a click lists them, picking one opens it; a right-click l
   act(() => (items()[0] as HTMLElement).click())
   expect(onOpen).toHaveBeenLastCalledWith({ kind: 'agent' })
 })
+
+test('several targets on mobile (<768px): opens a bottom Sheet with safe-bottom + visible-band cap and picking one calls onOpen', () => {
+  const prev = window.matchMedia
+  window.matchMedia = ((q: string) => ({
+    matches: q.includes('max-width: 767px'),
+    media: q,
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia
+  try {
+    const other: BrowserTarget = { kind: 'web', id: B, url: 'http://localhost:3000', title: 'Local' }
+    const { onOpen, button } = mount([{ kind: 'agent' }, page, other])
+    act(() => button.click())
+    const sheet = document.querySelector('[data-slot="sheet-content"]')!
+    expect(sheet).not.toBeNull()
+    expect(sheet.className).toContain('var(--visible-band,100dvh)')
+    expect(sheet.className).toContain('var(--safe-bottom)')
+    const rows = [...sheet.querySelectorAll<HTMLButtonElement>('button[data-browser-target]')]
+    expect(rows.map((r) => r.getAttribute('data-browser-target'))).toEqual(['agent', A, B])
+    act(() => rows[1]!.click())
+    expect(onOpen).toHaveBeenCalledWith(page)
+    expect(document.querySelector('[data-slot="sheet-content"]')).toBeNull()
+  } finally {
+    window.matchMedia = prev
+  }
+})

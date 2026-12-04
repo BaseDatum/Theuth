@@ -63,6 +63,8 @@ test('the flat 3-way ModePicker sits in the options row after Private and before
 
   const picked = render({ project: 'theuth' })
   expect(picked).toContain('aria-label="Project: theuth"')
+  expect(picked).toContain('data-active-dot=""')
+  expect(picked).toContain('pointer-coarse:min-h-10')
   expect(picked).not.toMatch(/>theuth</)
 })
 
