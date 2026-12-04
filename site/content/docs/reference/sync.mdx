@@ -1,22 +1,22 @@
 ---
 title: Mesh sync and replication
-description: What moves between the machines of a mesh, by which of the six mechanisms, under which conflict rule — and what never leaves the machine it was made on. Catch-up, version skew, limits and how to diagnose a stall.
+description: What moves between the machines of a mesh, by which of the six mechanisms, under which conflict rule — and what never leaves the machine it was made on. Catch-up, version skew, clocks, storage maintenance, limits and how to diagnose a stall.
 ---
 
-A [mesh](/docs/automation/mesh) is not one database copied everywhere. Each kind of state travels by the mechanism that fits how it changes: records merge column by column, sessions are shipped from the one machine that owns them, documents merge as Yjs states, knowledge merges as files in git, and big files are fetched only when something asks for them. This page is the map: what syncs, how, who wins a conflict, and what stays put.
+A [mesh](/docs/automation/mesh) is not one database copied everywhere. Each kind of state travels by the mechanism that fits how it changes: records merge column by column, sessions are shipped from the one machine that owns them, documents exchange incremental Yjs diffs, knowledge merges as files in git, and big files are fetched on demand over `iroh-blobs` only when something asks for them. This page is the map: what syncs, how, who wins a conflict, and what stays put.
 
-Everything below rides one iroh QUIC connection per pair of paired machines (direct, or through `mesh.relay` when no direct path exists), encrypted in transit. Each kind of traffic is its own protocol on that connection. [Contacts](/docs/automation/contacts) — other people's theuth — never reach any of these protocols; they only speak `theuth/a2a/1`.
+Everything below rides iroh QUIC connections between paired machines (direct, or through `mesh.relay` when no direct path exists), encrypted in transit. Each kind of traffic is its own protocol on that transport. [Contacts](/docs/automation/contacts) — other people's theuth — never reach any of these protocols (including `iroh-blobs`); they only speak `theuth/a2a/1`.
 
 ## The six mechanisms
 
 | Mechanism | Protocol | Carries | Conflict rule | Catch-up |
 |---|---|---|---|---|
-| **Record replica** | `theuth/records/1` | small records: tasks, agents, projects, contacts, devices, the vault, shares, the web profile, the document index… | per column, last writer wins under a hybrid logical clock; deletes are tombstones | replays missed batches; a machine too far behind gets the whole state once |
-| **File mirror** (on the record replica) | `theuth/records/1` | the flat files of `skills/`, `schedules/` and `mcp/`, and the document mirror | per file, last writer wins (a file's modification time is its clock) | as the record replica |
+| **Record replica** | `theuth/records/2` (`theuth/records/1` fallback) | small records: tasks, agents, projects, contacts, devices, the vault, shares, the web profile, the document index… | per column, last writer wins under a hybrid logical clock; deletes are tombstones | Negentropy range-based set reconciliation over column clocks and tombstones, plus chunked `TAG_REPAIR` frames (`records/1` peers replay the outbox or receive a full-state snapshot batch) |
+| **File mirror** (on the record replica) | `theuth/records/2` (`theuth/records/1` fallback) | the flat files of `skills/`, `schedules/` and `mcp/`, plus `documents/mirror/` for metadata and pre-docsync fallback | per file, last writer wins (a file's modification time is its clock) | as the record replica |
 | **Session log** | `theuth/sessions/1` | every durable session: transcript, tool calls, jobs, questions, costs, terminal screens | none needed: only the session's **owner** writes it | log rows after the last acknowledged position, or a snapshot |
-| **Documents** | file mirror for state, `theuth/docs/1` for live editing | notes, boards, whiteboards, Decks' sections, meeting notes, task threads, notebook sources | Yjs CRDT: concurrent edits merge, nothing is lost | the latest Yjs state of every document |
+| **Documents** | `theuth/docsync/1` for state (`documents/mirror/` fallback), `theuth/docs/1` for live editing | notes, boards, whiteboards, Decks' sections, meeting notes, task threads, notebook sources | Yjs CRDT: concurrent edits merge, nothing is lost | manifest exchange of Yjs state vectors and delete-set hashes, then incremental Yjs diffs (full state + `meta.json` for missing docs) |
 | **Knowledge** | `theuth/knowledge/1` | the concept files of the knowledge repository | per file: the side that changed it since the last agreement wins; both changed → the hub's version, else the newer commit; the loser stays in git history | manifest exchange on connect and every `knowledge.sync_secs` (300 s) |
-| **On demand** | `theuth/artifacts/1` | artifact files and previews, attachments, spilled tool output | content-addressed, nothing to merge | fetched from any machine that has it the first time it is opened, then cached |
+| **On demand** | `iroh-blobs` (`/iroh-bytes/4`), with `theuth/artifacts/1` for `Locate` and chunked fallback | artifact files and previews, attachments, spilled tool output | content-addressed, nothing to merge | located by BLAKE3 hash and fetched (verified, resumable) from paired peers the first time it is opened, then cached |
 
 Live views are not replication; they ride their own streams and leave nothing behind: a session owned elsewhere streams its events and approval cards to the machine you are watching from (the log delivers the rows a moment later), terminal output streams from the machine running the job (`theuth/pty/1`), every write to a remote-owned session is forwarded to its owner as a JSON-RPC call (`theuth/rpc/1`), and the hub lease and presence travel by gossip.
 
@@ -24,14 +24,16 @@ Live views are not replication; they ride their own streams and leave nothing be
 
 Every plugin that keeps small records in SQLite marks its shared tables as replicated. Triggers on those tables log each changed column in the writer's own transaction; every 200 ms the log becomes one batch, stamped with a hybrid logical clock (wall time, a counter and the machine's id), stored in the machine's outbox in `replica.sqlite` and sent to every connected peer. Peers relay what they receive, so a machine catches up from whichever peer it reaches first.
 
-- **Merge.** Each column keeps the clock of its last write; an incoming value lands only if its clock is newer. Two machines changing different columns of one row both keep their change. Two machines changing the same column: the later clock wins, everywhere.
+- **Merge.** Each column keeps the clock of its last write (`col_clock`); an incoming value lands only if its clock is newer. Two machines changing different columns of one row both keep their change. Two machines changing the same column: the later clock wins, everywhere.
 - **Deletes.** A delete wins only if it is newer than every column write of the row; an edit made after a delete brings the row back.
-- **Catch-up.** On connect both sides exchange what they hold per origin and send the difference. The outbox keeps at most 10,000 batches and 32 MiB per origin, and a peer unseen for 7 days stops holding batches back; a machine that returns behind that point first receives the whole replicated state as one batch.
-- **Late tables.** Changes for a table whose plugin has not started yet are parked (up to 7 days) and applied when it attaches.
+- **Catch-up (`theuth/records/2`).** On connect, dialers try `theuth/records/2` first and fall back to `theuth/records/1` if opening or the pre-`Hello` handshake fails; acceptors serve both. On `theuth/records/2`, both sides exchange `Hello` and run Negentropy range-based set reconciliation once per connection over their current per-column clocks (`col_clock`) and `tombstone` rows for all attached tables — without replaying the outbox or sending the whole state as one batch. Differences travel bidirectionally as chunked `TAG_REPAIR` frames (at most 2,000 changes and 4 MiB per frame, keeping whole rows atomic so `NOT NULL` inserts succeed). Once reconciliation finishes, the stream enters live mode for new `TAG_BATCH` frames. Winning repair changes are also relayed to other connected peers (excluding the sender): directly as `TAG_REPAIR` chunks to connected `records/2` peers, and via the outbox and `v1_repair_feed` as `TAG_BATCH` frames to `records/1` peers.
+- **Outbox pruning and `records/1` fallback.** Each peer's highest negotiated protocol is persisted in `peer_proto` in `replica.sqlite`. When every known non-stale peer (seen within 7 days) has proven `theuth/records/2` and no connected peer speaks `records/1`, the outbox prunes aggressively to at most 512 batches, 2 MiB and 24 hours per origin (it is only needed for live relay deduplication). While any known non-stale peer still speaks `theuth/records/1` (even offline) or has an unknown protocol, the full `records/1` window stays in effect: 10,000 batches and 32 MiB per origin, with a peer unseen for 7 days no longer holding batches back. A `records/1` peer that returns behind the pruned outbox still receives the whole replicated state first as one snapshot batch, followed by the tail.
+- **Late tables.** Changes for a table whose plugin has not attached yet are parked (up to 7 days) and applied when it attaches. On attach, pre-existing live rows whose columns lack a `col_clock` entry (and are not tombstoned) are backfilled with a stand-in clock (wall time 0, beaten by any real write) so they participate in `records/2` reconciliation. Because initial reconciliation only covers already-attached tables, newly attached tables also push their current rows and tombstones as `TAG_REPAIR` chunks to any already-connected `records/2` peers.
+- **Unknown columns.** If an incoming batch or repair carries a column this engine's table schema does not have yet, the value is stashed in `stash` in `replica.sqlite` (keeping only the highest HLC per `(table_name, pk, column_name)`, bounded to 100,000 rows and 30 days) instead of dropped. When this engine upgrades and re-attaches the table, matching stashed values replay automatically through the normal per-column LWW path.
 
 ### File mirror
 
-`skills/`, `schedules/` and `mcp/` are mirrored as rows of one record each: path, bytes, modification time, a deleted flag. A hand edit is picked up by a watcher (and a rescan every 2 minutes) and lands everywhere; a row from a peer is written back to disk atomically. Only top-level files mirror: a cloned skill repository (`skills/<repo>/`) or MCP repository (`mcp/repos/`) does not, and names starting with `.` are ignored. The whole file is the unit, so two machines editing one file at once keep the later one. Schedules add two rules: a routine owned by a plugin stays local, and two different routines created under the same name on two machines keep both ([Schedules](/docs/automation/schedules)).
+`skills/`, `schedules/` and `mcp/` are mirrored as rows of one record each: path, bytes, modification time, a deleted flag. A hand edit is picked up by a filesystem watcher (300 ms debounce; if the watcher cannot start, hand edits need a restart) and lands everywhere; a row from a peer is written back to disk atomically. Only top-level files mirror: a cloned skill repository (`skills/<repo>/`) or MCP repository (`mcp/repos/`) does not, and names starting with `.` are ignored. The whole file is the unit, so two machines editing one file at once keep the later one. Schedules add two rules: a routine owned by a plugin stays local, and two different routines created under the same name on two machines keep both ([Schedules](/docs/automation/schedules)).
 
 ### Session log
 
@@ -43,7 +45,14 @@ Ownership moves only by a take: **Move to**, **Continue here** (or `/take`), or 
 
 ### Documents
 
-Every document is a Yjs document. Live editing is served by one machine per document — the machine it lives on for notes, boards, meeting notes and task threads, the hub for the rest ([Documents](/docs/workspace/documents#notes-across-your-machines)) — and every other machine forwards its editors there over `theuth/docs/1`. Persistence replicates separately: a moment after the last edit (`documents.snapshot_quiet_ms`, 2000 ms) the serving machine writes the document's full Yjs state and its `meta.json` into the document mirror, which travels as two files per document. A machine that receives a state **merges** it into its own copy rather than replacing it, so edits made on both sides of a partition both survive. The metadata (title, kind, home, links) merges by its own rule: the newer edit's fields win.
+Every document is a Yjs document. Live editing is served by one machine per document — the machine it lives on for notes, boards, meeting notes and task threads, the hub for the rest ([Documents](/docs/workspace/documents#notes-across-your-machines)) — and every other machine forwards its editors there over `theuth/docs/1`.
+
+Persistence replicates separately over `theuth/docsync/1` (lower peer id dials):
+
+- **Manifest and catch-up.** On connect both sides concurrently exchange a manifest of live documents — each document's Yjs v1 state vector and canonical delete-set hash (closed documents are cached by on-disk file identity in `docsync_manifest_cache` so unchanged files are not decoded). Each side then sends only the Yjs diff for documents the peer is behind on, or the full Yjs state plus `meta.json` for documents the peer lacks (inserting a stand-in `docs` index row so fresh engines bootstrap through docsync alone).
+- **Live diffs.** When the document actor snapshots — after `documents.snapshot_quiet_ms` (2000 ms), when `updates.log` reaches 1 MiB or 1,000 records, or on unload — docsync broadcasts the incremental diff since each connected peer's last acknowledged state vector and skips empty diffs. Receiving machines merge incoming updates into their own copy rather than replacing it, acknowledge the post-merge state vector, and relay changes to other connected docsync peers.
+- **Framing and oversized updates.** Wire frames are capped at 4 MiB; larger updates split into 3 MiB chunks up to a 32 MiB reassembled limit (`MAX_REASSEMBLED_BYTES`). An update larger than 32 MiB is skipped on the sender with a one-time warning per document instead of tearing down the stream.
+- **Metadata and mirror fallback.** `meta.json` continues to replicate through `documents/mirror/` (`doc_files`), merging by field rules (newer scalars win, revocations are monotone). Full `<id>.snapshot.yjs` files are written to `documents/mirror/` only as fallback until every paired peer has completed a `theuth/docsync/1` handshake (persisted in `docsync_peers`). If a pre-docsync peer pairs later, or a connected peer downgrades and refuses the ALPN, mirror snapshot writes turn back on and backfill all live documents.
 
 Kept version history (`snapshots/`) and the per-update log stay on each machine: **History** shows the versions taken where you look.
 
@@ -53,7 +62,13 @@ The knowledge directory is a git repository on every machine. On connect and eve
 
 ### On demand
 
-A replicated transcript names files it does not carry. The first time one is needed — an artifact or its preview, an attachment, a tool result that spilled to disk — theuth asks the session's owner first, then every other connected machine, and caches the answer under its own data dir. No machine has it: `unavailable: …`.
+A replicated transcript names files it does not carry. Each non-iOS engine runs a persistent `iroh-blobs` `FsStore` under `blobs/` and serves it on ALPN `/iroh-bytes/4`, gated strictly to paired mesh peers (contacts and strangers are refused before reaching the store).
+
+The first time a missing artifact (or its preview), attachment or spilled tool output is needed, theuth asks the session's owner first, then every other connected peer:
+
+- **Locate and verified transfer.** The fetcher sends `Locate` over `theuth/artifacts/1` (120 s timeout per peer to allow first-time BLAKE3 + bao hashing of large files). The responder imports the local file on demand by reference (`TryReference`, no extra copy; concurrent requests for the same file share one import) and replies with its 32-byte BLAKE3 hash and byte size. The fetcher then downloads the blob over `/iroh-bytes/4` (trying the locating peer first and other connected peers as additional providers, resuming any partial data already in `blobs/`, with a 60 s idle timeout), verifies the size and expected SHA-256 prefix, and moves or atomically exports it into `artifacts/`, `attachments/` or `spill/`.
+- **Legacy fallback.** If a peer does not understand `Locate`, refuses `/iroh-bytes/4`, is on iOS, or fails the blob transfer, the fetcher falls back per peer to streaming 4 MiB chunks over `theuth/artifacts/1`. Verification mismatches do not fall back to the same peer. No machine has it: `unavailable: …`.
+- **Garbage collection.** `FsStore` runs automatic garbage collection every 300 s, and stale `theuth:` tags and path-to-hash cache entries whose files were removed are pruned on startup and every 600 s.
 
 ## What replicates
 
@@ -72,12 +87,12 @@ A replicated transcript names files it does not carry. The first time one is nee
 | Shares, share names, edges and rekeys | `share.sqlite` | record replica | column |
 | Mesh members, their stats and availability, the mesh name | `mesh.sqlite` | record replica | column |
 | Document index, notebooks and their items, sources, latest cell outputs | `documents/index.sqlite` | record replica | column |
-| Document contents and metadata | `documents/mirror/` | file mirror, merged as Yjs | none: CRDT merge |
+| Document contents and metadata | `documents/<id>/`, `documents/mirror/` | `theuth/docsync/1` (Yjs diffs) + file mirror (`meta.json`, pre-docsync fallback) | none: CRDT merge (metadata by field rules) |
 | Skills (top-level files) | `skills/` | file mirror | file |
 | Routines and watchers (except plugin-owned ones and `dreaming.md`) | `schedules/` | file mirror | file |
 | MCP servers, `mcp/config.yaml`, `mcp/homes.yaml` | `mcp/` | file mirror | file |
 | Knowledge concepts | `knowledge/` (git) | knowledge sync | file |
-| Artifacts, attachments, spilled output | `artifacts/`, `attachments/`, `spill/` | on demand | none: content-addressed |
+| Artifacts, attachments, spilled output | `artifacts/`, `attachments/`, `spill/` (`blobs/` store) | on demand (`iroh-blobs`, `theuth/artifacts/1` fallback) | none: content-addressed |
 
 ## What never replicates
 
@@ -103,12 +118,22 @@ A replicated transcript names files it does not carry. The first time one is nee
 Upgrade every machine of a mesh together. What happens meanwhile:
 
 - **Sessions.** Each side announces its session schema. A machine on an older schema is shipped no session rows and cannot take sessions until it is upgraded; nothing is lost, its copy just stops moving.
-- **Records.** A column the receiving machine does not have yet is skipped with a warning while the batch counts as applied. The owning plugin re-announces such columns on connect where it knows to (agent lists, for example); otherwise the value arrives with the next write to that column.
+- **Records.** New engines accept both `theuth/records/2` and `theuth/records/1` and fall back to `theuth/records/1` when dialling an older peer. Outbox pruning stays in the full `records/1` window (7 days / 10,000 batches / 32 MiB) until every known non-stale peer has proven `records/2`. On a new engine, a column missing from its local schema is stashed in `stash` (with a warning) and replayed automatically once it upgrades and re-attaches the table; an older peer still skips unknown columns until a plugin re-announces them or they are written again.
+- **Documents.** New engines talk `theuth/docsync/1` to each other, but keep writing full `<id>.snapshot.yjs` files into `documents/mirror/` until every paired peer has completed a docsync handshake (and backfill them if a pre-docsync peer pairs or a connected peer downgrades), so older engines keep receiving full Yjs snapshots.
+- **Artifacts, attachments and spill files.** New engines try `Locate` + `iroh-blobs` (`/iroh-bytes/4`) and fall back per peer to legacy `theuth/artifacts/1` 4 MiB chunk streams when talking to an older peer (or iOS).
 - **Tasks and schedules.** An older machine ignores task homes and lists schedule files with unknown keys as broken ([Tasks](/docs/automation/tasks), [Schedules](/docs/automation/schedules)).
 
 ## Clocks
 
-Record and file merges compare hybrid logical clocks, so they stay correct when two machines' clocks disagree by a little: every machine moves its clock past any stamp it sees. A machine whose wall clock runs far ahead still wins every conflict it takes part in until the others' clocks pass it; keep NTP on. A hand-edited file is stamped with its modification time, so a file restored with an old timestamp (`cp -p`, an archive) loses to the version already in the mesh.
+Record and file merges compare hybrid logical clocks, so they stay correct when two machines' clocks disagree by a little: every machine moves its clock past any stamp it sees, up to `MAX_SKEW` (5 minutes) ahead of its own wall clock.
+
+Incoming record batches — and `theuth/records/2` repair changes — carrying a stamp more than 5 minutes ahead of local wall time are not applied and do not advance the local clock. They are parked in the `skewed` table in `replica.sqlite` (up to 1,024 per origin, 7-day TTL) and retried automatically once local time catches up (on subsequent applies, table attach and periodic 60 s maintenance). Within the 5-minute window, a fast wall clock still wins conflicts it takes part in, so keep NTP on. A hand-edited file is stamped with its modification time, so a file restored with an old timestamp (`cp -p`, an archive) loses to the version already in the mesh.
+
+## Storage and SQLite vacuum
+
+SQLite stores (`replica.sqlite`, `sessions.sqlite`, `documents/index.sqlite`, `tasks.sqlite`, `roster.sqlite`, `schedule.sqlite`, `link.sqlite`, `share.sqlite`, the file-mirror stores, and local stores such as knowledge, webhooks, codeindex and meeting) enable `PRAGMA auto_vacuum = INCREMENTAL` so periodic maintenance (`PRAGMA incremental_vacuum`) can return freed pages to the OS without a full rewrite.
+
+Existing databases created before `auto_vacuum = INCREMENTAL` was enabled are migrated once at store open with `VACUUM` followed by `PRAGMA wal_checkpoint(TRUNCATE)`. During that one-time `VACUUM`, the connection temporarily switches to `PRAGMA temp_store = FILE` (restoring the previous setting afterwards) so the temporary copy stays off RAM. Before vacuuming, the engine checks free disk space against the database plus WAL size: it requires at least **2× DB+WAL size + 10%** free on the database volume and **1× DB+WAL size + 10%** free on the system temporary directory. If either volume is short, the migration is skipped with a warning and retried on the next start.
 
 ## Limits
 
@@ -116,20 +141,34 @@ Record and file merges compare hybrid logical clocks, so they stay correct when 
 |---|---|
 | Record capture interval | 200 ms |
 | Reconnect backoff for replication streams | 1 s → 60 s |
-| Outbox kept per origin | 10,000 batches or 32 MiB |
-| Peer that stops holding the outbox | unseen for 7 days |
-| Parked changes for a table that has not attached | 7 days |
-| Largest record-replica frame (the full-state batch included) | 64 MiB |
-| File-mirror rescan | 2 min (60 s for the document mirror) |
-| Document snapshot after the last edit | `documents.snapshot_quiet_ms` (2000 ms) |
+| Maximum future HLC clock skew accepted (`MAX_SKEW`) | 5 min (300 s); skewed batches parked up to 1,024 per origin / 7 days |
+| Outbox kept per origin (`records/1` or mixed mesh) | 10,000 batches or 32 MiB; peer retention 7 days |
+| Outbox kept per origin (all non-stale peers on `records/2`) | 512 batches, 2 MiB, or 24 h |
+| `records/2` Negentropy frame / `TAG_REPAIR` chunk | 512 KiB Negentropy frame; 2,000 changes or 4 MiB per `TAG_REPAIR` chunk |
+| Largest record-replica frame (`records/1` full-state batch included) | 64 MiB |
+| Parked changes for a table that has not attached | 7 days (up to 65,536 per `(origin, table)`; 256 for failing tables) |
+| Stashed unknown-column values (`stash`) | 100,000 rows or 30 days |
+| File-mirror watcher debounce | 300 ms |
+| Document snapshot after the last edit | `documents.snapshot_quiet_ms` (2000 ms), or 1 MiB / 1,000 log records |
+| `docsync` wire frame / max reassembled update | 4 MiB frame (3 MiB chunk payload); 32 MiB max reassembled update (larger updates skipped on sender); 16 concurrent chunked transfers; 30 s handshake and write timeout |
+| On-demand artifact `Locate` / transfer idle timeout | 120 s (`Locate`) / 60 s (download idle or legacy chunk fetch) |
+| `iroh-blobs` GC / stale tag and cache prune | 300 s (`FsStore` GC) / 600 s (stale tag and cache prune) |
 | Knowledge sync | on connect and every `knowledge.sync_secs` (300 s) |
 | Orphaned session turns kept | `sessions.orphan_keep_days` (7 days) |
+| SQLite `auto_vacuum` migration headroom | 2× DB+WAL size + 10% on DB volume; 1× DB+WAL size + 10% on temp directory |
 
 ## Diagnosing a stall
 
-- `t mesh status` shows each peer's connection. The `mesh_status` RPC also reports the record replica's counters under `replica`: column changes `captured` and `applied`, `relayed` for other machines, `echo` (a plugin writing back what replication just wrote; it should stay near zero) and `outbox_rows`.
+- `t mesh status` shows each peer's connection. The `mesh_status` RPC also reports the record replica's counters under `replica`: column changes `captured` and `applied`, `relayed` for other machines, `echo` (a plugin writing back what replication just wrote; it should stay near zero), `outbox_rows`, `skewed` (batches or repair sets parked for exceeding the 5-minute HLC skew bound), and `reconciled_sent` / `reconciled_received` (repair items exchanged over `theuth/records/2`).
 - A new or reconnected machine shows **`Syncing mesh history…`** until session bootstrap completes; it cannot be picked for **New chat on** until then.
-- The process log (`logs/theuth.log.<date>`) names every skipped row (`… row(s) of <table> skipped: …`), every peer sent a full-state snapshot (`… is behind the pruned outbox; sent a snapshot …`) and every session-sync failure, rate-limited per peer.
+- The process log (`logs/theuth.log.<date>`) records:
+  - `replica: reconciled with <peer> (sent=<N> received=<M>)` and `replica: caught up with <peer> (reconciled)` when `theuth/records/2` finishes catch-up.
+  - `replica: parked batch <origin>#<seq> with HLC <N>s ahead of local clock (max skew 300s)` (rate-limited to once every 10 minutes per origin) when a peer's clock runs too far ahead, and `replica: skewed batch <origin>#<seq> applied after clock caught up` when it lands.
+  - `… row(s) of <table> skipped: <table>.<col> is not a replicated column here (stashed)` when an unknown column is stashed, and `replica: replayed <N> stashed column value(s) into <table>` after an upgrade.
+  - `replica: <peer> is behind the pruned outbox; sent a snapshot of <N> change(s) as seq <S>` when a `theuth/records/1` peer falls behind the pruned outbox.
+  - `docsync: skipping update exceeding MAX_REASSEMBLED_BYTES` if a document update exceeds 32 MiB, and `docsync: peer refused ALPN while connected; dropping from docsync_peers` (followed by `documents: backfilled mirror snapshots for pre-docsync fallback`) if a peer downgrades off docsync.
+  - `iroh-blobs store unavailable, continuing on legacy artifacts protocol: …` if `blobs/` cannot open, and `skipping SQLite auto_vacuum migration: insufficient free disk space (will retry next start)` if a store lacks headroom for its one-time vacuum.
+  - Session-sync failures, rate-limited per peer.
 - Session sync between two machines on different schemas waits silently for the upgrade; check that every machine runs the same version.
 
 ## Related
