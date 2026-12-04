@@ -346,5 +346,5 @@ export type EnvironmentsEvent =
       login_expires_at_ms?: number | null
     }
 
-/** Extension of `AlwaysAskWhy` for 232 §13.2 (`AlwaysAskWhy::Environment { name }`). */
-export type EnvironmentAlwaysAskWhy = { kind: 'environment'; name: string }
+/** Extension of `AlwaysAskWhy` for 232 §13.2 & §26.2 (`AlwaysAskWhy::Environment { name, envs }`). */
+export type EnvironmentAlwaysAskWhy = { kind: 'environment'; name: string; envs?: string[] }

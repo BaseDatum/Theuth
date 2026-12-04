@@ -15,6 +15,7 @@ import { PeerGroup } from './PeerGroup'
 import { toolKey, useDisclosed } from './disclosure'
 import { labelKind } from './peer-identity'
 import { toolCardFill } from './tool-card'
+import { ToolEnvChips, extractToolCallEnvs } from './ToolEnvChips'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 
@@ -327,6 +328,22 @@ function runShellClass(open: boolean, failed: boolean, foldIn: boolean) {
   )
 }
 
+const EMPTY_ENVS: readonly string[] = []
+
+function collectRunEnvs(run: Run): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const e of run) {
+    if (e.kind !== 'tool') continue
+    for (const env of extractToolCallEnvs(e.args)) {
+      if (seen.has(env)) continue
+      seen.add(env)
+      out.push(env)
+    }
+  }
+  return out
+}
+
 function RunToggle({
   open,
   onToggle,
@@ -335,6 +352,8 @@ function RunToggle({
   failed,
   hint,
   hintTick,
+  envs = EMPTY_ENVS,
+  session,
 }: {
   open: boolean
   onToggle: () => void
@@ -343,13 +362,16 @@ function RunToggle({
   failed: boolean
   hint: string | null
   hintTick: boolean
+  envs?: readonly string[]
+  session?: string
 }) {
   return (
     <button type="button" className="group flex w-full min-w-0 flex-col gap-1 text-left" aria-expanded={open} onClick={onToggle}>
-      <div className={cn('flex items-center gap-2', open ? ['font-medium', failed && 'text-danger'] : 'text-fg-secondary group-hover:text-foreground')}>
+      <div className={cn('flex flex-wrap items-center gap-2', open ? ['font-medium', failed && 'text-danger'] : 'text-fg-secondary group-hover:text-foreground')}>
         <ChevronRight className={cn('size-4 shrink-0 transition-transform duration-200', open && 'rotate-90')} />
         {open && <Wrench className="size-3.5 shrink-0 text-fg-secondary" />}
         <span className="min-w-0 truncate">{text}</span>
+        {!open && envs.length > 0 && <ToolEnvChips envs={envs} session={session} />}
         {running && <ToolSpinner />}
       </div>
       {hint && !open && <RunHint key={hintTick ? hint : undefined} hint={hint} tick={hintTick} />}
@@ -378,12 +400,13 @@ function ToolRun({ run, prompts, session }: { run: Run; prompts: Prompt[] | null
   )
   const [open, setOpen] = useDisclosure(disclosureKey('run', first.kind === 'tool' ? first.callId : first.id), member)
   const { text, running, failed, hint } = summarize(run)
+  const runEnvs = collectRunEnvs(run)
   const { headerRef, foldIn, hintTick, pulseAbsorb } = useRunStackMotion(run.length, running, hint)
   const fold = useToolFold(open, pulseAbsorb)
   return (
     <>
       <div ref={headerRef} className={runShellClass(open, failed, foldIn)}>
-        <RunToggle open={open} onToggle={() => setOpen(!open)} text={text} running={running} failed={failed} hint={hint} hintTick={hintTick} />
+        <RunToggle open={open} onToggle={() => setOpen(!open)} text={text} running={running} failed={failed} hint={hint} hintTick={hintTick} envs={runEnvs} session={session} />
         {run.map(
           (e) =>
             isPythonCall(e) &&
@@ -462,13 +485,14 @@ function PythonGroup({ group, prompts, session }: { group: Run; prompts: Prompt[
   const member = useDisclosed((open) => calls.some((e) => e.kind === 'tool' && open[toolKey(e.callId)] === true))
   const [open, setOpen] = useDisclosure(disclosureKey('run', call.callId), member)
   const { text, running, failed, hint } = summarizeGroup(group)
+  const runEnvs = collectRunEnvs(group)
   const { result } = call
   const { headerRef, foldIn, hintTick, pulseAbsorb } = useRunStackMotion(group.length, running, hint)
   const fold = useToolFold(open, pulseAbsorb)
   return (
     <>
       <div ref={headerRef} className={runShellClass(open, failed, foldIn)}>
-        <RunToggle open={open} onToggle={() => setOpen(!open)} text={text} running={running} failed={failed} hint={hint} hintTick={hintTick} />
+        <RunToggle open={open} onToggle={() => setOpen(!open)} text={text} running={running} failed={failed} hint={hint} hintTick={hintTick} envs={runEnvs} session={session} />
         {open && (
           <div className="tool-code-reveal">
             <CellCode call={call} />

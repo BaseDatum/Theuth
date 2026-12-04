@@ -2,7 +2,7 @@ import { useQuerySupport } from '@/rpc/capabilities'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { AlertCircle, AlertTriangle, Sparkles } from 'lucide-react'
-import { memo, useState } from 'react'
+import { Fragment, memo, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -13,7 +13,14 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
-import { alwaysAskWhyText, environmentAlwaysAskName, setAlwaysAsk, useInvalidateAlwaysAsk, type AnyAlwaysAskWhy } from '@/lib/always-ask'
+import {
+  alwaysAskWhyText,
+  environmentAlwaysAskName,
+  environmentAlwaysAskNames,
+  setAlwaysAsk,
+  useInvalidateAlwaysAsk,
+  type AnyAlwaysAskWhy,
+} from '@/lib/always-ask'
 import {
   type ApprovalUxApi,
   useApprovalUxApi,
@@ -132,7 +139,8 @@ export const ApprovalCard = memo(function ApprovalCard({
   const double = useDoubleCard([approval.id])
   const always = approval.always_ask === true
   const why = approval.always_ask_why as AnyAlwaysAskWhy | null | undefined
-  const envName = environmentAlwaysAskName(why)
+  const envNames = environmentAlwaysAskNames(why)
+  const envName = environmentAlwaysAskName(why) || envNames[0] || null
   const allowPrefix =
     envName && approval.risk !== 'destructive' && approval.session !== NIL_SESSION
       ? extractAllowPatternPrefix(approval.tool, approval.args)
@@ -143,7 +151,8 @@ export const ApprovalCard = memo(function ApprovalCard({
   const sessionEnvApi = useOptionalEnvironmentsApi()
   const invalidateEnvs = useInvalidateEnvironments()
   const sessionEnvs = useSessionEnvironments(approval.session, !!envName && approval.session !== NIL_SESSION)
-  const envActive = envName ? sessionEnvs.data?.active.find((e) => e.name === envName) : undefined
+  const activeByName = new Map((sessionEnvs.data?.active ?? []).map((e) => [e.name, e]))
+  const envActive = envName ? activeByName.get(envName) : undefined
   const envRuleLabel = envActive ? POLICY_RULES_LABEL[envActive.rules] : 'ask all'
   const selectOwnerMachine = () => {
     usePickedMachine.getState().pick(ownerEngine ?? null)
@@ -234,6 +243,11 @@ export const ApprovalCard = memo(function ApprovalCard({
         )}
       </div>
       {relayed && <div className="mt-0.5 text-xs text-fg-secondary">{relayedLine(approval.risk, owner, deadline)}</div>}
+      {envNames.length > 0 && (
+        <div data-env-approval-uses="" className="mt-0.5 text-xs text-fg-secondary">
+          {`Asked because this call uses ${envNames.join(', ')}.`}
+        </div>
+      )}
       {always && why && (
         <div data-always-ask-why="" className="mt-0.5 text-xs text-fg-secondary">
           {alwaysAskWhyText(why, approval.tool)}
@@ -367,14 +381,24 @@ export const ApprovalCard = memo(function ApprovalCard({
       >
         <div data-env-approval-band="" className={cn('flex flex-wrap items-center gap-1.5 px-4 py-1.5 text-xs font-semibold', ASK_ALL_BAND_CLASS)}>
           <span aria-hidden="true">◈</span>
-          <Link
-            to="/vault/environments/$name"
-            params={{ name: envName }}
-            onClick={selectOwnerMachine}
-            className="hover:underline"
-          >
-            {envActive?.title ?? envName}
-          </Link>
+          <span className="inline-flex flex-wrap items-center">
+            {envNames.map((name, idx) => {
+              const active = activeByName.get(name)
+              return (
+                <Fragment key={name}>
+                  {idx > 0 && <span aria-hidden="true">,&nbsp;</span>}
+                  <Link
+                    to="/vault/environments/$name"
+                    params={{ name }}
+                    onClick={selectOwnerMachine}
+                    className="hover:underline"
+                  >
+                    {active?.title || name}
+                  </Link>
+                </Fragment>
+              )
+            })}
+          </span>
           <span aria-hidden="true">·</span>
           <span>{envRuleLabel}</span>
           <span className="ml-auto font-normal opacity-80">approvals: off does not skip this</span>

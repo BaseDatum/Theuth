@@ -15,10 +15,28 @@ import { backendLabel, parseAskKey } from '@/components/library/secrets/labels'
 /** 232 §13.2: extends generated `AlwaysAskWhy` with the `environment` variant until bindings regenerate. */
 export type AnyAlwaysAskWhy = AlwaysAskWhy | EnvironmentAlwaysAskWhy
 
-/** Extract the environment name when an approval was triggered by an active environment's policy. */
+/** Extract the primary (strictest) environment name when an approval was triggered by an active environment's policy. */
 export function environmentAlwaysAskName(why: AnyAlwaysAskWhy | null | undefined): string | null {
   if (!why || why.kind !== 'environment') return null
   return why.name
+}
+
+/** Extract all active environment names used by a call that triggered an environment approval (falls back to `[why.name]`). */
+export function environmentAlwaysAskNames(why: AnyAlwaysAskWhy | null | undefined): string[] {
+  if (!why || why.kind !== 'environment') return []
+  const raw = Array.isArray(why.envs) ? why.envs : []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+  if (out.length > 0) return out
+  const fallback = why.name.trim()
+  return fallback ? [fallback] : []
 }
 
 /** A tool row's control: not marked, marked for this chat, marked harness-wide. */
@@ -104,8 +122,15 @@ export function alwaysAskWhyText(why: AnyAlwaysAskWhy, tool: string): string {
       return 'Always asks: it changes MCP servers, and always-ask entries exist (re-adding a server must not shed them).'
     case 'unreadable':
       return "Always asks: this chat's always-ask list could not be read, so every change asks until it can."
-    case 'environment':
-      return `Always asks: environment "${why.name}" requires approval for this call. Turn it off above the composer or edit it in Settings › Security › Environments.`
+    case 'environment': {
+      const envs = environmentAlwaysAskNames(why)
+      if (envs.length > 1) {
+        const list = envs.map((e) => `"${e}"`).join(', ')
+        return `Always asks: environments ${list} require approval for this call. Turn them off above the composer or edit them in Settings › Security › Environments.`
+      }
+      const single = envs[0] ?? why.name
+      return `Always asks: environment "${single}" requires approval for this call. Turn it off above the composer or edit it in Settings › Security › Environments.`
+    }
   }
 }
 

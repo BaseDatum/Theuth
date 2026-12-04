@@ -33,6 +33,7 @@ import { EnvDraftCard } from '@/components/environments/EnvDraftCard'
 import { EnvLoginCard } from '@/components/environments/EnvLoginCard'
 import { EnvRequestCard } from '@/components/environments/EnvRequestCard'
 import { AccessRequestCard } from '@/components/environments/AccessRequestCard'
+import { ToolEnvChips, extractToolCallEnvs } from './ToolEnvChips'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 
@@ -113,7 +114,7 @@ export const MessageTool = memo(function MessageTool({ tool, session, readOnly }
     ) : tool.name === 'show_view' || tool.name === 'show_deck' ? (
       <ViewOpenedCard tool={tool} session={session} />
     ) : tool.name === 'show_pty' ? (
-      <PtyViewCard tool={tool} />
+      <PtyViewCard tool={tool} session={session} />
     ) : tool.name === 'show_note' ? (
       <NoteViewCard tool={tool} />
     ) : tool.name === 'show_whiteboard' || tool.name === 'wb_create' ? (
@@ -161,6 +162,7 @@ function PlainTool({ tool, session, readOnly }: { tool: Tool; session: string; r
   const { result } = tool
   const running = !tool.interrupted && (tool.pending || !result)
   const edit = useMemo(() => toolDiff(tool.name, tool.args, result), [tool.name, tool.args, result])
+  const callEnvs = useMemo(() => extractToolCallEnvs(tool.args), [tool.args])
   const expandable = !!(source || edit || result || tool.job)
   // 197 §5.1: a `page_preview` card carries its call's source piece; its header keeps the control beside the fold button.
   const header = (
@@ -173,6 +175,7 @@ function PlainTool({ tool, session, readOnly }: { tool: Tool; session: string; r
         <div className="flex flex-wrap items-center gap-2 font-medium">
           {tool.child ? <span className="shrink-0 text-fg-secondary">↳</span> : <Wrench className="size-3.5 shrink-0 text-fg-secondary" />}
           <span className="wrap-anywhere">{tool.name}</span>
+          {callEnvs.length > 0 && <ToolEnvChips envs={callEnvs} session={session} />}
           {edit && <><span className="min-w-0 break-all font-mono text-xs text-fg-secondary">{edit.path}</span><DiffStats {...edit} /></>}
           {edit && result && <span className={cn('ml-auto truncate font-mono text-xs', result.isError ? 'text-danger' : 'text-success')}>{result.isError ? '✗' : '✓'} {result.output.split('\n')[0]}</span>}
           {running && <ToolSpinner />}
