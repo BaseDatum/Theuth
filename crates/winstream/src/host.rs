@@ -489,6 +489,151 @@ pub struct KeyModifiers {
     pub meta: bool,
 }
 
+impl KeyModifiers {
+    /// Bitwise union of two modifier masks.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self {
+            shift: self.shift || other.shift,
+            ctrl: self.ctrl || other.ctrl,
+            alt: self.alt || other.alt,
+            meta: self.meta || other.meta,
+        }
+    }
+}
+
+/// Modifier key family corresponding to W3C DOM modifier `code` values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ModifierKey {
+    /// Shift (`ShiftLeft` / `ShiftRight`).
+    Shift,
+    /// Control (`ControlLeft` / `ControlRight`).
+    Ctrl,
+    /// Alt / Option (`AltLeft` / `AltRight`).
+    Alt,
+    /// Meta / Command / Super / Win / OS (`MetaLeft` / `MetaRight` / `OSLeft` / `OSRight`).
+    Meta,
+}
+
+/// Map a W3C DOM physical `code` string to its [`ModifierKey`] family, if it is a modifier key.
+#[must_use]
+pub fn modifier_key_for_dom_code(dom_code: &str) -> Option<ModifierKey> {
+    match dom_code {
+        "ShiftLeft" | "ShiftRight" | "Shift" => Some(ModifierKey::Shift),
+        "ControlLeft" | "ControlRight" | "Control" => Some(ModifierKey::Ctrl),
+        "AltLeft" | "AltRight" | "Alt" => Some(ModifierKey::Alt),
+        "MetaLeft" | "MetaRight" | "OSLeft" | "OSRight" | "Meta" | "SuperLeft" | "SuperRight" => {
+            Some(ModifierKey::Meta)
+        }
+        _ => None,
+    }
+}
+
+/// Per-stream tracker of held modifier keys (`Control`/`Alt`/`Shift`/`Meta`/`OS`).
+///
+/// Prevents refused-chord bypass via split `KeyDown` sequences whose `modifiers`
+/// field omits previously pressed modifiers (e.g. `KeyDown("MetaLeft")` followed
+/// by `KeyDown("KeyL")` with zeroed modifiers on Windows), and generates synthetic
+/// `KeyUp` events on stream close so modifiers never remain stuck down on the host.
+#[derive(Clone, Debug, Default)]
+pub struct HeldModifiers {
+    held_codes: std::collections::BTreeSet<String>,
+}
+
+impl HeldModifiers {
+    /// Returns `true` when no modifier keys are currently tracked as held.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.held_codes.is_empty()
+    }
+
+    /// Aggregate [`KeyModifiers`] implied by all currently held modifier keys.
+    #[must_use]
+    pub fn modifiers(&self) -> KeyModifiers {
+        let mut mods = KeyModifiers::default();
+        for code in &self.held_codes {
+            match modifier_key_for_dom_code(code) {
+                Some(ModifierKey::Shift) => mods.shift = true,
+                Some(ModifierKey::Ctrl) => mods.ctrl = true,
+                Some(ModifierKey::Alt) => mods.alt = true,
+                Some(ModifierKey::Meta) => mods.meta = true,
+                None => {}
+            }
+        }
+        mods
+    }
+
+    /// Check `event` against the refused-chord policy using `event.modifiers ∪ held`
+    /// and update tracked held modifier state if the event is allowed.
+    ///
+    /// On refusal, tracked modifier state is left unchanged.
+    pub fn check_and_apply(
+        &mut self,
+        event: &WindowInputEvent,
+        platform: HostPlatform,
+    ) -> Result<(), HostError> {
+        self.check_and_apply_with_extra(event, KeyModifiers::default(), platform)
+    }
+
+    /// Same as [`Self::check_and_apply`], also unioning `extra_held` (e.g. modifiers
+    /// held by sibling streams or RPC calls targeting the same window) into the check.
+    pub fn check_and_apply_with_extra(
+        &mut self,
+        event: &WindowInputEvent,
+        extra_held: KeyModifiers,
+        platform: HostPlatform,
+    ) -> Result<(), HostError> {
+        let held = self.modifiers().union(extra_held);
+        match event {
+            WindowInputEvent::Chord { chord } => {
+                if let Some(reason) = is_refused_chord_with_modifiers(chord, held, platform) {
+                    return Err(HostError::RefusedInput(reason.to_owned()));
+                }
+            }
+            WindowInputEvent::KeyDown {
+                dom_code,
+                modifiers,
+                ..
+            } => {
+                let effective = modifiers.union(held);
+                if let Some(reason) = is_refused_key_event(dom_code, effective, platform) {
+                    return Err(HostError::RefusedInput(reason.to_owned()));
+                }
+                if modifier_key_for_dom_code(dom_code).is_some() {
+                    self.held_codes.insert(dom_code.clone());
+                }
+            }
+            WindowInputEvent::KeyUp { dom_code, .. } => {
+                if let Some(kind) = modifier_key_for_dom_code(dom_code) {
+                    if matches!(dom_code.as_str(), "Shift" | "Control" | "Alt" | "Meta") {
+                        self.held_codes
+                            .retain(|c| modifier_key_for_dom_code(c) != Some(kind));
+                    } else {
+                        self.held_codes.remove(dom_code);
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Drain all currently held modifier keys into synthetic [`WindowInputEvent::KeyUp`]
+    /// release events (used on stream close / disconnect / shutdown).
+    pub fn drain_release_events(&mut self) -> Vec<WindowInputEvent> {
+        let codes: Vec<String> = self.held_codes.iter().cloned().collect();
+        let mut events = Vec::with_capacity(codes.len());
+        for code in codes {
+            self.held_codes.remove(&code);
+            events.push(WindowInputEvent::KeyUp {
+                dom_code: code,
+                modifiers: self.modifiers(),
+            });
+        }
+        events
+    }
+}
+
 /// Mouse button identifier for [`WindowInputEvent`] (§3.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -921,7 +1066,17 @@ pub trait Host: Send + Sync {
 /// refused on `platform`. Returns a canonical label describing the refused chord.
 #[must_use]
 pub fn is_refused_chord(chord: &str, platform: HostPlatform) -> Option<&'static str> {
-    let mut mods = KeyModifiers::default();
+    is_refused_chord_with_modifiers(chord, KeyModifiers::default(), platform)
+}
+
+/// Check whether a textual chord combined with already-`held` modifiers is refused on `platform`.
+#[must_use]
+pub fn is_refused_chord_with_modifiers(
+    chord: &str,
+    held: KeyModifiers,
+    platform: HostPlatform,
+) -> Option<&'static str> {
+    let mut mods = held;
     let mut key: Option<String> = None;
 
     for raw_part in chord.split('+') {
@@ -1222,6 +1377,90 @@ mod tests {
             check_input_allowed(&bad_ev, HostPlatform::Macos),
             Err(HostError::RefusedInput(_))
         ));
+    }
+
+    #[test]
+    fn held_modifiers_blocks_split_keydown_refused_chords_and_releases_on_close() {
+        let key_down = |code: &str| WindowInputEvent::KeyDown {
+            dom_code: code.to_owned(),
+            text: None,
+            modifiers: KeyModifiers::default(),
+            repeat: false,
+        };
+        let key_up = |code: &str| WindowInputEvent::KeyUp {
+            dom_code: code.to_owned(),
+            modifiers: KeyModifiers::default(),
+        };
+
+        // Windows: MetaLeft + KeyL (with zeroed event.modifiers) must be refused.
+        let mut win_held = HeldModifiers::default();
+        win_held
+            .check_and_apply(&key_down("MetaLeft"), HostPlatform::Windows)
+            .unwrap();
+        let err = win_held
+            .check_and_apply(&key_down("KeyL"), HostPlatform::Windows)
+            .unwrap_err();
+        assert!(matches!(err, HostError::RefusedInput(ref r) if r == "win+l"));
+
+        // OSLeft alias on Windows also blocks KeyL.
+        let mut os_held = HeldModifiers::default();
+        os_held
+            .check_and_apply(&key_down("OSLeft"), HostPlatform::Windows)
+            .unwrap();
+        assert!(matches!(
+            os_held.check_and_apply(&key_down("KeyL"), HostPlatform::Windows),
+            Err(HostError::RefusedInput(ref r)) if r == "win+l"
+        ));
+
+        // Releasing MetaLeft allows KeyL again.
+        win_held
+            .check_and_apply(&key_up("MetaLeft"), HostPlatform::Windows)
+            .unwrap();
+        assert!(win_held.is_empty());
+        win_held
+            .check_and_apply(&key_down("KeyL"), HostPlatform::Windows)
+            .unwrap();
+
+        // All platforms: ControlLeft + AltLeft + Delete (with zeroed modifiers) must be refused.
+        for plat in [
+            HostPlatform::Macos,
+            HostPlatform::Windows,
+            HostPlatform::LinuxX11,
+            HostPlatform::LinuxWayland,
+        ] {
+            let mut held = HeldModifiers::default();
+            held.check_and_apply(&key_down("ControlLeft"), plat)
+                .unwrap();
+            held.check_and_apply(&key_down("AltLeft"), plat).unwrap();
+            let err = held
+                .check_and_apply(&key_down("Delete"), plat)
+                .unwrap_err();
+            assert!(
+                matches!(err, HostError::RefusedInput(ref r) if r == "ctrl+alt+del"),
+                "plat={plat:?} err={err:?}"
+            );
+
+            // Draining on stream close releases both held modifiers cleanly.
+            let releases = held.drain_release_events();
+            assert_eq!(releases.len(), 2);
+            assert!(held.is_empty());
+            assert!(releases.iter().all(|e| matches!(e, WindowInputEvent::KeyUp { .. })));
+        }
+
+        // Linux: ControlLeft + AltLeft + Backspace (with zeroed modifiers) must be refused.
+        for plat in [HostPlatform::LinuxX11, HostPlatform::LinuxWayland] {
+            let mut held = HeldModifiers::default();
+            held.check_and_apply(&key_down("ControlLeft"), plat)
+                .unwrap();
+            held.check_and_apply(&key_down("AltLeft"), plat).unwrap();
+            let err = held
+                .check_and_apply(&key_down("Backspace"), plat)
+                .unwrap_err();
+            assert!(
+                matches!(err, HostError::RefusedInput(ref r) if r == "ctrl+alt+backspace"),
+                "plat={plat:?} err={err:?}"
+            );
+        }
     }
 
     #[test]

@@ -9,8 +9,10 @@
 
 #![cfg(unix)]
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -21,8 +23,8 @@ use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::frame::{Frame, FrameHeader, HEADER_LEN};
 use crate::host::{
-    ControlMode, ControlModeReply, DriverHostKind, Host, HostError, HostPlatform, OpenedStream,
-    QualityUpdate, StreamConfig, StreamMeta, WindowId, WindowInfo, WindowInputEvent,
+    ControlMode, ControlModeReply, DriverHostKind, HeldModifiers, Host, HostError, HostPlatform,
+    OpenedStream, QualityUpdate, StreamConfig, StreamMeta, WindowId, WindowInfo, WindowInputEvent,
     WindowInputReply, WindowResizeResult,
 };
 use crate::restore::SavedWindowFrame;
@@ -33,6 +35,8 @@ pub const UDS_SOCK_FILE: &str = "window-driver.sock";
 pub const UDS_META_FILE: &str = "window-driver.json";
 /// UDS wire protocol version.
 pub const UDS_PROTOCOL_VERSION: u32 = 1;
+/// Maximum time allowed for the initial UDS authentication handshake (hello + ack).
+pub const UDS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Maximum JSON control message size over UDS (`4 MiB`).
 const MAX_JSON_MSG_BYTES: usize = 4 * 1024 * 1024;
 /// Channel buffer depth for decoded frames on a [`RemoteHost`] stream subscription.
@@ -305,12 +309,127 @@ async fn read_binary_frame(stream: &mut UnixStream) -> Result<Option<Frame>, Hos
     }))
 }
 
+/// Server-side held-modifier and active-stream tracker so direct UDS callers
+/// cannot bypass refused-chord checks via split `KeyDown` sequences and never
+/// leave modifiers stuck down on stream close or shutdown.
+#[derive(Default)]
+struct UdsInputTracker {
+    held: HashMap<WindowId, HeldModifiers>,
+    stream_windows: HashMap<String, WindowId>,
+}
+
+impl UdsInputTracker {
+    fn register_stream(&mut self, stream_id: String, window_id: WindowId) {
+        self.stream_windows.insert(stream_id, window_id);
+    }
+
+    fn check_and_apply(
+        &mut self,
+        window_id: &WindowId,
+        event: &WindowInputEvent,
+        platform: HostPlatform,
+    ) -> Result<(), HostError> {
+        self.held
+            .entry(window_id.clone())
+            .or_default()
+            .check_and_apply(event, platform)
+    }
+
+    fn unregister_stream_and_drain_releases(
+        &mut self,
+        stream_id: &str,
+    ) -> Option<(WindowId, Vec<WindowInputEvent>)> {
+        let wid = self.stream_windows.remove(stream_id)?;
+        let still_active = self.stream_windows.values().any(|w| w == &wid);
+        if still_active {
+            return None;
+        }
+        let mut held = self.held.remove(&wid)?;
+        let events = held.drain_release_events();
+        (!events.is_empty()).then_some((wid, events))
+    }
+
+    fn drain_all_releases(&mut self) -> Vec<(WindowId, Vec<WindowInputEvent>)> {
+        self.stream_windows.clear();
+        let mut out = Vec::new();
+        for (wid, mut held) in self.held.drain() {
+            let events = held.drain_release_events();
+            if !events.is_empty() {
+                out.push((wid, events));
+            }
+        }
+        out
+    }
+}
+
+async fn release_modifiers_for_window(
+    host: &Arc<dyn Host>,
+    window_id: &WindowId,
+    events: Vec<WindowInputEvent>,
+) {
+    for ev in events {
+        let _ = host.send_input(window_id, ev).await;
+    }
+}
+
+async fn cleanup_uds_stream(
+    host: &Arc<dyn Host>,
+    tracker: &Arc<Mutex<UdsInputTracker>>,
+    stream_id: &str,
+) {
+    let to_release = tracker
+        .lock()
+        .await
+        .unregister_stream_and_drain_releases(stream_id);
+    if let Some((wid, events)) = to_release {
+        release_modifiers_for_window(host, &wid, events).await;
+    }
+    let _ = host.close_stream(stream_id).await;
+}
+
+/// RAII cleanup guard ensuring an opened UDS stream is always closed on the host
+/// even if the connection task is aborted or returns early.
+struct UdsStreamCleanupGuard {
+    host: Option<Arc<dyn Host>>,
+    tracker: Option<Arc<Mutex<UdsInputTracker>>>,
+    stream_id: String,
+}
+
+impl UdsStreamCleanupGuard {
+    fn new(host: Arc<dyn Host>, tracker: Arc<Mutex<UdsInputTracker>>, stream_id: String) -> Self {
+        Self {
+            host: Some(host),
+            tracker: Some(tracker),
+            stream_id,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.host = None;
+        self.tracker = None;
+    }
+}
+
+impl Drop for UdsStreamCleanupGuard {
+    fn drop(&mut self) {
+        if let (Some(host), Some(tracker)) = (self.host.take(), self.tracker.take()) {
+            let stream_id = std::mem::take(&mut self.stream_id);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    cleanup_uds_stream(&host, &tracker, &stream_id).await;
+                });
+            }
+        }
+    }
+}
+
 /// Private Unix domain socket server exposing a [`Host`] implementation to the
 /// local `t` engine daemon.
 pub struct UdsServer {
     data_dir: PathBuf,
     meta: DriverMeta,
     host: Arc<dyn Host>,
+    tracker: Arc<Mutex<UdsInputTracker>>,
     stop_tx: watch::Sender<bool>,
     accept_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -319,6 +438,14 @@ impl UdsServer {
     /// Bind `<data_dir>/window-driver.sock` (mode `0600`), publish `<data_dir>/window-driver.json`,
     /// and spawn the authenticated accept loop serving `host`.
     pub fn bind(data_dir: &Path, host: Arc<dyn Host>) -> Result<Self, HostError> {
+        Self::bind_with_handshake_timeout(data_dir, host, UDS_HANDSHAKE_TIMEOUT)
+    }
+
+    fn bind_with_handshake_timeout(
+        data_dir: &Path,
+        host: Arc<dyn Host>,
+        handshake_timeout: Duration,
+    ) -> Result<Self, HostError> {
         platform::files::private_dir(data_dir)?;
         let sock_path = data_dir.join(UDS_SOCK_FILE);
         // Remove any stale socket file left by an earlier process.
@@ -340,6 +467,8 @@ impl UdsServer {
 
         let (stop_tx, mut stop_rx) = watch::channel(false);
         let server_host = Arc::clone(&host);
+        let tracker = Arc::new(Mutex::new(UdsInputTracker::default()));
+        let server_tracker = Arc::clone(&tracker);
         let expected_token = Arc::<str>::from(meta.token.as_str());
 
         let handle = tokio::spawn(async move {
@@ -354,9 +483,18 @@ impl UdsServer {
                         match accepted {
                             Ok((stream, _addr)) => {
                                 let host = Arc::clone(&server_host);
+                                let tracker = Arc::clone(&server_tracker);
                                 let token = Arc::clone(&expected_token);
                                 tokio::spawn(async move {
-                                    if let Err(e) = handle_connection(stream, host, &token).await {
+                                    if let Err(e) = handle_connection(
+                                        stream,
+                                        host,
+                                        tracker,
+                                        &token,
+                                        handshake_timeout,
+                                    )
+                                    .await
+                                    {
                                         tracing::debug!(error = %e, "winstream UDS connection ended");
                                     }
                                 });
@@ -374,6 +512,7 @@ impl UdsServer {
             data_dir: data_dir.to_path_buf(),
             meta,
             host,
+            tracker,
             stop_tx,
             accept_task: Mutex::new(Some(handle)),
         })
@@ -392,6 +531,10 @@ impl UdsServer {
             handle.abort();
             let _ = handle.await;
         }
+        let to_release = self.tracker.lock().await.drain_all_releases();
+        for (wid, events) in to_release {
+            release_modifiers_for_window(&self.host, &wid, events).await;
+        }
         let _ = std::fs::remove_file(&self.meta.sock);
         DriverMeta::remove(&self.data_dir);
         self.host.shutdown().await
@@ -409,49 +552,61 @@ impl Drop for UdsServer {
 async fn handle_connection(
     mut stream: UnixStream,
     host: Arc<dyn Host>,
+    tracker: Arc<Mutex<UdsInputTracker>>,
     expected_token: &str,
+    handshake_timeout: Duration,
 ) -> Result<(), HostError> {
     let _cred = verify_peer_uid(&stream)?;
 
-    let Some(hello) = read_json::<UdsHello>(&mut stream).await? else {
-        return Ok(());
+    let handshake = async {
+        let Some(hello) = read_json::<UdsHello>(&mut stream).await? else {
+            return Ok(false);
+        };
+        if hello.version != UDS_PROTOCOL_VERSION {
+            let _ = write_json(
+                &mut stream,
+                &UdsHelloAck {
+                    ok: false,
+                    platform: host.platform(),
+                    error: Some(format!(
+                        "unsupported UDS protocol version {} (expected {UDS_PROTOCOL_VERSION})",
+                        hello.version
+                    )),
+                },
+            )
+            .await;
+            return Err(HostError::Protocol("UDS version mismatch".to_owned()));
+        }
+        if !constant_time_eq(hello.token.as_bytes(), expected_token.as_bytes()) {
+            let _ = write_json(
+                &mut stream,
+                &UdsHelloAck {
+                    ok: false,
+                    platform: host.platform(),
+                    error: Some("invalid UDS auth token".to_owned()),
+                },
+            )
+            .await;
+            return Err(HostError::PermissionDenied("invalid UDS token".to_owned()));
+        }
+        write_json(
+            &mut stream,
+            &UdsHelloAck {
+                ok: true,
+                platform: host.platform(),
+                error: None,
+            },
+        )
+        .await?;
+        Ok(true)
     };
-    if hello.version != UDS_PROTOCOL_VERSION {
-        let _ = write_json(
-            &mut stream,
-            &UdsHelloAck {
-                ok: false,
-                platform: host.platform(),
-                error: Some(format!(
-                    "unsupported UDS protocol version {} (expected {UDS_PROTOCOL_VERSION})",
-                    hello.version
-                )),
-            },
-        )
-        .await;
-        return Err(HostError::Protocol("UDS version mismatch".to_owned()));
+
+    let authed = tokio::time::timeout(handshake_timeout, handshake)
+        .await
+        .map_err(|_| HostError::Unavailable("UDS handshake timed out".to_owned()))??;
+    if !authed {
+        return Ok(());
     }
-    if !constant_time_eq(hello.token.as_bytes(), expected_token.as_bytes()) {
-        let _ = write_json(
-            &mut stream,
-            &UdsHelloAck {
-                ok: false,
-                platform: host.platform(),
-                error: Some("invalid UDS auth token".to_owned()),
-            },
-        )
-        .await;
-        return Err(HostError::PermissionDenied("invalid UDS token".to_owned()));
-    }
-    write_json(
-        &mut stream,
-        &UdsHelloAck {
-            ok: true,
-            platform: host.platform(),
-            error: None,
-        },
-    )
-    .await?;
 
     while let Some(req) = read_json::<UdsRequest>(&mut stream).await? {
         match req {
@@ -459,15 +614,33 @@ async fn handle_connection(
                 match host.open_stream(&window_id, config).await {
                     Ok(mut opened) => {
                         let stream_id = opened.meta.stream_id.clone();
-                        write_json(&mut stream, &UdsResponse::StreamOpened { meta: opened.meta })
-                            .await?;
-                        // Switch this dedicated connection into raw 32-byte-framed binary streaming.
-                        while let Some(frame) = opened.frames.recv().await {
-                            if write_binary_frame(&mut stream, &frame).await.is_err() {
-                                break;
+                        let resolved_wid = opened.meta.window_id.clone();
+                        tracker
+                            .lock()
+                            .await
+                            .register_stream(stream_id.clone(), resolved_wid);
+                        let mut guard = UdsStreamCleanupGuard::new(
+                            Arc::clone(&host),
+                            Arc::clone(&tracker),
+                            stream_id.clone(),
+                        );
+
+                        let ack_res = tokio::time::timeout(
+                            handshake_timeout,
+                            write_json(&mut stream, &UdsResponse::StreamOpened { meta: opened.meta }),
+                        )
+                        .await;
+                        if matches!(ack_res, Ok(Ok(()))) {
+                            // Switch this dedicated connection into raw 32-byte-framed binary streaming.
+                            while let Some(frame) = opened.frames.recv().await {
+                                if write_binary_frame(&mut stream, &frame).await.is_err() {
+                                    break;
+                                }
                             }
                         }
-                        let _ = host.close_stream(&stream_id).await;
+
+                        guard.disarm();
+                        cleanup_uds_stream(&host, &tracker, &stream_id).await;
                         return Ok(());
                     }
                     Err(err) => {
@@ -476,7 +649,7 @@ async fn handle_connection(
                 }
             }
             other => {
-                let resp = dispatch_unary(&host, other).await;
+                let resp = dispatch_unary(&host, &tracker, other).await;
                 write_json(&mut stream, &resp).await?;
             }
         }
@@ -484,17 +657,37 @@ async fn handle_connection(
     Ok(())
 }
 
-async fn dispatch_unary(host: &Arc<dyn Host>, req: UdsRequest) -> UdsResponse {
+async fn dispatch_unary(
+    host: &Arc<dyn Host>,
+    tracker: &Arc<Mutex<UdsInputTracker>>,
+    req: UdsRequest,
+) -> UdsResponse {
     match req {
         UdsRequest::ListWindows { app_filter } => match host.list_windows(app_filter.as_deref()).await {
             Ok(windows) => UdsResponse::Windows { windows },
             Err(e) => UdsResponse::from_host_error(e),
         },
-        UdsRequest::CloseStream { stream_id } => match host.close_stream(&stream_id).await {
-            Ok(()) => UdsResponse::Ok,
-            Err(e) => UdsResponse::from_host_error(e),
-        },
+        UdsRequest::CloseStream { stream_id } => {
+            let to_release = tracker
+                .lock()
+                .await
+                .unregister_stream_and_drain_releases(&stream_id);
+            if let Some((wid, events)) = to_release {
+                release_modifiers_for_window(host, &wid, events).await;
+            }
+            match host.close_stream(&stream_id).await {
+                Ok(()) => UdsResponse::Ok,
+                Err(e) => UdsResponse::from_host_error(e),
+            }
+        }
         UdsRequest::SendInput { window_id, event } => {
+            if let Err(e) = tracker
+                .lock()
+                .await
+                .check_and_apply(&window_id, &event, host.platform())
+            {
+                return UdsResponse::from_host_error(e);
+            }
             match host.send_input(&window_id, event).await {
                 Ok(reply) => UdsResponse::Input { reply },
                 Err(e) => UdsResponse::from_host_error(e),
@@ -534,10 +727,16 @@ async fn dispatch_unary(host: &Arc<dyn Host>, req: UdsRequest) -> UdsResponse {
             Ok(()) => UdsResponse::Ok,
             Err(e) => UdsResponse::from_host_error(e),
         },
-        UdsRequest::Shutdown => match host.shutdown().await {
-            Ok(()) => UdsResponse::Ok,
-            Err(e) => UdsResponse::from_host_error(e),
-        },
+        UdsRequest::Shutdown => {
+            let to_release = tracker.lock().await.drain_all_releases();
+            for (wid, events) in to_release {
+                release_modifiers_for_window(host, &wid, events).await;
+            }
+            match host.shutdown().await {
+                Ok(()) => UdsResponse::Ok,
+                Err(e) => UdsResponse::from_host_error(e),
+            }
+        }
         UdsRequest::OpenStream { .. } => {
             UdsResponse::from_host_error(HostError::Protocol("unexpected OpenStream".to_owned()))
         }
@@ -626,31 +825,35 @@ impl RemoteHost {
 async fn open_authenticated_stream(
     meta: &DriverMeta,
 ) -> Result<(UnixStream, HostPlatform), HostError> {
-    let mut stream = UnixStream::connect(&meta.sock).await.map_err(|e| {
-        HostError::Unavailable(format!(
-            "failed to connect to {}: {e}",
-            meta.sock.display()
-        ))
-    })?;
-    let _cred = verify_peer_uid(&stream)?;
-    write_json(
-        &mut stream,
-        &UdsHello {
-            token: meta.token.clone(),
-            version: UDS_PROTOCOL_VERSION,
-        },
-    )
-    .await?;
-    let ack: UdsHelloAck = read_json(&mut stream)
-        .await?
-        .ok_or_else(|| HostError::Unavailable("UDS driver closed during handshake".to_owned()))?;
-    if !ack.ok {
-        return Err(HostError::PermissionDenied(
-            ack.error
-                .unwrap_or_else(|| "UDS handshake rejected".to_owned()),
-        ));
-    }
-    Ok((stream, ack.platform))
+    tokio::time::timeout(UDS_HANDSHAKE_TIMEOUT, async {
+        let mut stream = UnixStream::connect(&meta.sock).await.map_err(|e| {
+            HostError::Unavailable(format!(
+                "failed to connect to {}: {e}",
+                meta.sock.display()
+            ))
+        })?;
+        let _cred = verify_peer_uid(&stream)?;
+        write_json(
+            &mut stream,
+            &UdsHello {
+                token: meta.token.clone(),
+                version: UDS_PROTOCOL_VERSION,
+            },
+        )
+        .await?;
+        let ack: UdsHelloAck = read_json(&mut stream).await?.ok_or_else(|| {
+            HostError::Unavailable("UDS driver closed during handshake".to_owned())
+        })?;
+        if !ack.ok {
+            return Err(HostError::PermissionDenied(
+                ack.error
+                    .unwrap_or_else(|| "UDS handshake rejected".to_owned()),
+            ));
+        }
+        Ok((stream, ack.platform))
+    })
+    .await
+    .map_err(|_| HostError::Unavailable("UDS client handshake timed out".to_owned()))?
 }
 
 #[async_trait]
@@ -1075,5 +1278,260 @@ mod tests {
         server.shutdown().await.unwrap();
         assert!(!dir.path().join(UDS_SOCK_FILE).exists());
         assert!(!dir.path().join(UDS_META_FILE).exists());
+    }
+
+    struct RecordingHost {
+        platform: HostPlatform,
+        inputs: Mutex<Vec<WindowInputEvent>>,
+        closed: Mutex<Vec<String>>,
+        frame_tx: Mutex<Option<mpsc::Sender<Frame>>>,
+        open_delay: Duration,
+    }
+
+    impl RecordingHost {
+        fn new(platform: HostPlatform, open_delay: Duration) -> Arc<Self> {
+            Arc::new(Self {
+                platform,
+                inputs: Mutex::new(Vec::new()),
+                closed: Mutex::new(Vec::new()),
+                frame_tx: Mutex::new(None),
+                open_delay,
+            })
+        }
+    }
+
+    #[async_trait]
+    impl Host for RecordingHost {
+        fn driver_host(&self) -> DriverHostKind {
+            DriverHostKind::Desktop
+        }
+
+        fn platform(&self) -> HostPlatform {
+            self.platform
+        }
+
+        async fn list_windows(&self, _app: Option<&str>) -> Result<Vec<WindowInfo>, HostError> {
+            Ok(Vec::new())
+        }
+
+        async fn open_stream(
+            &self,
+            window_id: &WindowId,
+            _config: StreamConfig,
+        ) -> Result<OpenedStream, HostError> {
+            if !self.open_delay.is_zero() {
+                tokio::time::sleep(self.open_delay).await;
+            }
+            let (tx, rx) = mpsc::channel(4);
+            *self.frame_tx.lock().await = Some(tx);
+            Ok(OpenedStream {
+                meta: StreamMeta {
+                    stream_id: "rec-1".to_owned(),
+                    window_id: window_id.clone(),
+                    codec: CodecKind::Avc1,
+                    width_px: 640,
+                    height_px: 480,
+                    logical_w: 640.0,
+                    logical_h: 480.0,
+                    scale: 1.0,
+                    title: "Rec".to_owned(),
+                    app: "RecApp".to_owned(),
+                    control_mode: ControlMode::Pid,
+                    degraded_inplace: false,
+                    capabilities: WindowCapabilities {
+                        background_input: true,
+                        resize: true,
+                        virtual_display: false,
+                        take_control: true,
+                        encoder: EncoderBackend::Openh264,
+                        platform: self.platform,
+                    },
+                },
+                frames: rx,
+            })
+        }
+
+        async fn close_stream(&self, stream_id: &str) -> Result<(), HostError> {
+            self.closed.lock().await.push(stream_id.to_owned());
+            Ok(())
+        }
+
+        async fn send_input(
+            &self,
+            _window_id: &WindowId,
+            event: WindowInputEvent,
+        ) -> Result<WindowInputReply, HostError> {
+            self.inputs.lock().await.push(event);
+            Ok(WindowInputReply {
+                ok: true,
+                occluded_by_self: None,
+            })
+        }
+
+        async fn resize_window(
+            &self,
+            _window_id: &WindowId,
+            width: f64,
+            height: f64,
+        ) -> Result<WindowResizeResult, HostError> {
+            Ok(WindowResizeResult {
+                requested_w: width,
+                requested_h: height,
+                actual_w: width,
+                actual_h: height,
+                clamped: false,
+            })
+        }
+
+        async fn focus_window(&self, _window_id: &WindowId, _pop_out: bool) -> Result<(), HostError> {
+            Ok(())
+        }
+
+        async fn set_control_mode(
+            &self,
+            _window_id: &WindowId,
+            mode: ControlMode,
+        ) -> Result<ControlModeReply, HostError> {
+            Ok(ControlModeReply {
+                mode,
+                degraded_inplace: false,
+                capabilities: WindowCapabilities {
+                    background_input: true,
+                    resize: true,
+                    virtual_display: false,
+                    take_control: true,
+                    encoder: EncoderBackend::Openh264,
+                    platform: self.platform,
+                },
+            })
+        }
+
+        async fn request_idr(&self, _window_id: &WindowId) -> Result<(), HostError> {
+            Ok(())
+        }
+
+        async fn shutdown(&self) -> Result<(), HostError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn uds_handshake_times_out_for_silent_peer() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = UdsServer::bind_with_handshake_timeout(
+            dir.path(),
+            Arc::new(MockHost),
+            Duration::from_millis(80),
+        )
+        .unwrap();
+
+        // Connect and send nothing; server must close the socket after handshake timeout.
+        let mut raw = UnixStream::connect(&server.meta().sock).await.unwrap();
+        let mut buf = [0u8; 16];
+        let n = tokio::time::timeout(Duration::from_secs(2), raw.read(&mut buf))
+            .await
+            .expect("server should disconnect silent client")
+            .unwrap();
+        assert_eq!(n, 0, "expected EOF after handshake timeout");
+
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn uds_open_stream_cleans_up_when_client_drops_before_ack() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = RecordingHost::new(HostPlatform::Macos, Duration::from_millis(80));
+        let server = UdsServer::bind(dir.path(), Arc::clone(&host) as Arc<dyn Host>).unwrap();
+
+        let (mut raw, _) = open_authenticated_stream(server.meta()).await.unwrap();
+        write_json(
+            &mut raw,
+            &UdsRequest::OpenStream {
+                window_id: WindowId::MacOs(42),
+                config: StreamConfig {
+                    codecs: vec![CodecKind::Avc1],
+                    prefer_hevc: false,
+                    allow_hevc: false,
+                    max_edge: 1280,
+                    fps: 30,
+                    scale: 1,
+                },
+            },
+        )
+        .await
+        .unwrap();
+        // Disconnect immediately while open_stream is still running so StreamOpened write fails.
+        drop(raw);
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while host.closed.lock().await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("server must close leaked stream when client drops before ack");
+        assert_eq!(host.closed.lock().await.as_slice(), &["rec-1"]);
+
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn uds_blocks_split_modifier_refused_chords_and_releases_on_close() {
+        use crate::host::KeyModifiers;
+
+        let dir = tempfile::tempdir().unwrap();
+        let host = RecordingHost::new(HostPlatform::LinuxX11, Duration::ZERO);
+        let server = UdsServer::bind(dir.path(), Arc::clone(&host) as Arc<dyn Host>).unwrap();
+        let remote = RemoteHost::connect(dir.path()).await.unwrap();
+        let wid = WindowId::X11(100);
+
+        let opened = remote
+            .open_stream(
+                &wid,
+                StreamConfig {
+                    codecs: vec![CodecKind::Avc1],
+                    prefer_hevc: false,
+                    allow_hevc: false,
+                    max_edge: 1280,
+                    fps: 30,
+                    scale: 1,
+                },
+            )
+            .await
+            .unwrap();
+
+        let kd = |code: &str| WindowInputEvent::KeyDown {
+            dom_code: code.to_owned(),
+            text: None,
+            modifiers: KeyModifiers::default(),
+            repeat: false,
+        };
+        remote.send_input(&wid, kd("ControlLeft")).await.unwrap();
+        remote.send_input(&wid, kd("AltLeft")).await.unwrap();
+
+        // Both Delete and Backspace with zeroed modifiers must be refused via held modifiers.
+        assert!(matches!(
+            remote.send_input(&wid, kd("Delete")).await,
+            Err(HostError::RefusedInput(_))
+        ));
+        assert!(matches!(
+            remote.send_input(&wid, kd("Backspace")).await,
+            Err(HostError::RefusedInput(_))
+        ));
+
+        // Closing the stream releases held ControlLeft and AltLeft via synthetic KeyUp.
+        remote.close_stream(&opened.meta.stream_id).await.unwrap();
+        let inputs = host.inputs.lock().await.clone();
+        let key_ups: Vec<&str> = inputs
+            .iter()
+            .filter_map(|e| match e {
+                WindowInputEvent::KeyUp { dom_code, .. } => Some(dom_code.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(key_ups.contains(&"ControlLeft"), "key_ups={key_ups:?}");
+        assert!(key_ups.contains(&"AltLeft"), "key_ups={key_ups:?}");
+
+        server.shutdown().await.unwrap();
     }
 }

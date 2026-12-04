@@ -38,11 +38,12 @@ pub use frame::{
 pub use host::{
     ControlMode, ControlModeReply, DEFAULT_LOCAL_FPS, DEFAULT_LOCAL_MAX_EDGE, DEFAULT_LOCAL_SCALE,
     DEFAULT_REMOTE_FPS, DEFAULT_REMOTE_MAX_EDGE, DEFAULT_REMOTE_SCALE, DriverHostKind,
-    EncoderBackend, Host, HostConfig, HostError, HostPlatform, KeyModifiers, MouseButton,
-    OpenedStream, QualityUpdate, StreamConfig, StreamMeta, WindowBounds, WindowCapabilities,
-    WindowId, WindowIdError, WindowInfo, WindowInputEvent, WindowInputReply, WindowOpenReply,
-    WindowOpenReq, WindowResizeReply, WindowResizeResult, WindowSummary, check_input_allowed,
-    is_refused_chord, is_refused_key_event, split_engine_prefix,
+    EncoderBackend, HeldModifiers, Host, HostConfig, HostError, HostPlatform, KeyModifiers,
+    ModifierKey, MouseButton, OpenedStream, QualityUpdate, StreamConfig, StreamMeta, WindowBounds,
+    WindowCapabilities, WindowId, WindowIdError, WindowInfo, WindowInputEvent, WindowInputReply,
+    WindowOpenReply, WindowOpenReq, WindowResizeReply, WindowResizeResult, WindowSummary,
+    check_input_allowed, is_refused_chord, is_refused_chord_with_modifiers, is_refused_key_event,
+    modifier_key_for_dom_code, split_engine_prefix,
 };
 pub use restore::{
     RESTORE_JOURNAL_FILE, RESTORE_JOURNAL_VERSION, RestoreJournal, RestoreJournalData,
@@ -50,8 +51,8 @@ pub use restore::{
 };
 #[cfg(unix)]
 pub use uds::{
-    DriverMeta, PeerCred, RemoteHost, UDS_META_FILE, UDS_PROTOCOL_VERSION, UDS_SOCK_FILE,
-    UdsServer, verify_peer_uid,
+    DriverMeta, PeerCred, RemoteHost, UDS_HANDSHAKE_TIMEOUT, UDS_META_FILE, UDS_PROTOCOL_VERSION,
+    UDS_SOCK_FILE, UdsServer, verify_peer_uid,
 };
 
 /// Platform-dispatched in-process [`Host`] implementation.

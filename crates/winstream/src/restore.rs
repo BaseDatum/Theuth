@@ -2,8 +2,10 @@
 //! pre-stream window positions, minimized state, and Windows VDD activation
 //! atomically with mode `0600` (design 240 §2.1, §2.3).
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +51,20 @@ pub struct RestoreJournalData {
     pub windows: Vec<SavedWindowFrame>,
 }
 
+/// Per-path in-process lock registry so concurrent [`RestoreJournal`] handles targeting
+/// the same file serialize read-modify-write and clear operations cleanly.
+static JOURNAL_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn lock_for_path(path: &Path) -> Arc<Mutex<()>> {
+    let map = JOURNAL_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(
+        guard
+            .entry(path.to_path_buf())
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
+
 /// Atomic owner-only manager for `<data_dir>/window-pane-restore.json`.
 #[derive(Clone, Debug)]
 pub struct RestoreJournal {
@@ -78,8 +94,7 @@ impl RestoreJournal {
         &self.path
     }
 
-    /// Load the current journal from disk, returning `Ok(None)` if no journal exists.
-    pub fn load(&self) -> io::Result<Option<RestoreJournalData>> {
+    fn load_locked(&self) -> io::Result<Option<RestoreJournalData>> {
         match std::fs::read(&self.path) {
             Ok(bytes) => {
                 let data: RestoreJournalData = serde_json::from_slice(&bytes)
@@ -91,12 +106,9 @@ impl RestoreJournal {
         }
     }
 
-    /// Atomically replace the journal file with `windows` (mode `0600` on Unix / owner DACL on Windows).
-    ///
-    /// If `windows` is empty, removes the journal file cleanly.
-    pub fn save(&self, windows: &[SavedWindowFrame]) -> io::Result<()> {
+    fn save_locked(&self, windows: &[SavedWindowFrame]) -> io::Result<()> {
         if windows.is_empty() {
-            return self.clear();
+            return self.clear_locked();
         }
         if let Some(parent) = self.path.parent() {
             platform::files::private_dir(parent)?;
@@ -111,9 +123,41 @@ impl RestoreJournal {
         platform::files::write_private(&self.path, &bytes)
     }
 
+    fn clear_locked(&self) -> io::Result<()> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Load the current journal from disk, returning `Ok(None)` if no journal exists.
+    pub fn load(&self) -> io::Result<Option<RestoreJournalData>> {
+        let lock = lock_for_path(&self.path);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.load_locked()
+    }
+
+    /// Atomically replace the journal file with `windows` (mode `0600` on Unix / owner DACL on Windows).
+    ///
+    /// If `windows` is empty, removes the journal file cleanly.
+    pub fn save(&self, windows: &[SavedWindowFrame]) -> io::Result<()> {
+        let lock = lock_for_path(&self.path);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.save_locked(windows)
+    }
+
     /// Insert or update a single [`SavedWindowFrame`] keyed by `(native_wid, pid)` and persist atomically.
     pub fn upsert(&self, frame: SavedWindowFrame) -> io::Result<()> {
-        let mut windows = match self.load()? {
+        let lock = lock_for_path(&self.path);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut windows = match self.load_locked()? {
             Some(data) if data.host_pid == self.host_pid => data.windows,
             _ => Vec::new(),
         };
@@ -125,14 +169,21 @@ impl RestoreJournal {
         } else {
             windows.push(frame);
         }
-        self.save(&windows)
+        self.save_locked(&windows)
     }
 
     /// Remove the saved frame for `(native_wid, pid)`, deleting the file if no entries remain.
     pub fn remove(&self, native_wid: u64, pid: u32) -> io::Result<Option<SavedWindowFrame>> {
-        let Some(mut data) = self.load()? else {
+        let lock = lock_for_path(&self.path);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut data) = self.load_locked()? else {
             return Ok(None);
         };
+        if data.host_pid != self.host_pid {
+            return Ok(None);
+        }
         let Some(idx) = data
             .windows
             .iter()
@@ -141,24 +192,44 @@ impl RestoreJournal {
             return Ok(None);
         };
         let removed = data.windows.remove(idx);
-        self.save(&data.windows)?;
+        self.save_locked(&data.windows)?;
         Ok(Some(removed))
     }
 
     /// Delete the restore journal file if it exists.
     pub fn clear(&self) -> io::Result<()> {
-        match std::fs::remove_file(&self.path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
+        let lock = lock_for_path(&self.path);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.clear_locked()
+    }
+
+    /// Delete the restore journal file ONLY if its on-disk `host_pid` matches `expected_host_pid`.
+    ///
+    /// Returns `Ok(true)` if a matching journal was deleted, or `Ok(false)` if the file
+    /// was absent or already owned by a different host process (preventing a slow startup
+    /// sweep from deleting a newly started live host's journal).
+    pub fn clear_if_host_pid(&self, expected_host_pid: u32) -> io::Result<bool> {
+        let lock = lock_for_path(&self.path);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(data) = self.load_locked()? else {
+            return Ok(false);
+        };
+        if data.host_pid != expected_host_pid {
+            return Ok(false);
         }
+        self.clear_locked()?;
+        Ok(true)
     }
 
     /// Inspect the journal for orphaned entries left by a dead host process.
     ///
     /// Returns `Ok(Some(data))` only when a journal exists, its `host_pid` differs from
     /// the current process, and `platform::process::pid_alive(data.host_pid)` is `false`.
-    /// Call [`Self::clear`] after restoring those windows.
+    /// Call [`Self::clear_if_host_pid`] after successfully restoring those windows.
     pub fn read_stale(&self) -> io::Result<Option<RestoreJournalData>> {
         self.read_stale_with(platform::process::pid_alive)
     }
@@ -168,7 +239,11 @@ impl RestoreJournal {
         &self,
         is_alive: impl Fn(u32) -> bool,
     ) -> io::Result<Option<RestoreJournalData>> {
-        let Some(data) = self.load()? else {
+        let lock = lock_for_path(&self.path);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(data) = self.load_locked()? else {
             return Ok(None);
         };
         if data.host_pid == self.host_pid || is_alive(data.host_pid) {
@@ -266,7 +341,38 @@ mod tests {
         assert!(stale.windows[0].was_minimized);
         assert!(stale.windows[0].vdd_activated);
 
-        boot_reader.clear().unwrap();
+        // Mismatched host_pid must NOT clear the journal.
+        assert!(!boot_reader.clear_if_host_pid(999_999).unwrap());
+        assert!(boot_reader.load().unwrap().is_some());
+
+        // Matching host_pid clears it cleanly.
+        assert!(boot_reader.clear_if_host_pid(999_001).unwrap());
         assert!(boot_reader.load().unwrap().is_none());
+        assert!(!boot_reader.clear_if_host_pid(999_001).unwrap());
+    }
+
+    #[test]
+    fn concurrent_upserts_are_serialized_without_lost_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let handles: Vec<_> = (0..8u64)
+            .map(|i| {
+                let d = dir.path().to_path_buf();
+                std::thread::spawn(move || {
+                    let j = RestoreJournal::new(&d);
+                    for k in 0..4u64 {
+                        j.upsert(sample_frame(i * 100 + k, 5000 + i as u32))
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let loaded = RestoreJournal::new(dir.path())
+            .load()
+            .unwrap()
+            .expect("journal should exist");
+        assert_eq!(loaded.windows.len(), 32);
     }
 }

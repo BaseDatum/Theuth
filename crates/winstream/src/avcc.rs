@@ -104,6 +104,10 @@ pub fn split_annex_b(data: &[u8]) -> Vec<&[u8]> {
 
 /// Find the next Annex-B start code at or after `from`.
 /// Returns `(start_code_begin, first_nal_byte_index)`.
+///
+/// Consumes any run of `>= 2` consecutive `0x00` bytes immediately preceding `0x01`
+/// as a single start code (covering 3-byte `00 00 01`, 4-byte `00 00 00 01`, and
+/// Annex-B `zero_byte`-padded prefixes like `00 00 00 00 01`).
 fn find_start_code(data: &[u8], from: usize) -> Option<(usize, usize)> {
     let len = data.len();
     if len < 3 || from >= len {
@@ -111,15 +115,19 @@ fn find_start_code(data: &[u8], from: usize) -> Option<(usize, usize)> {
     }
     let mut i = from;
     while i + 2 < len {
-        if data[i] == 0 && data[i + 1] == 0 {
-            if data[i + 2] == 1 {
-                return Some((i, i + 3));
+        if data[i] == 0 {
+            let run_start = i;
+            let mut j = i;
+            while j < len && data[j] == 0 {
+                j += 1;
             }
-            if i + 3 < len && data[i + 2] == 0 && data[i + 3] == 1 {
-                return Some((i, i + 4));
+            if j - run_start >= 2 && j < len && data[j] == 1 {
+                return Some((run_start, j + 1));
             }
+            i = j + 1;
+        } else {
+            i += 1;
         }
-        i += 1;
     }
     None
 }
@@ -161,6 +169,35 @@ pub fn avc1_codec_string(sps: &[u8]) -> Result<String, AvccError> {
     Ok(format!("avc1.{:02X}{:02X}{:02X}", sps[1], sps[2], sps[3]))
 }
 
+/// Best-effort extraction of `(chroma_format_idc, bit_depth_luma_minus8, bit_depth_chroma_minus8)`
+/// from a High-profile H.264 SPS NAL unit (`profile_idc` in `{100, 110, 122, 144}`), falling back
+/// to 4:2:0 8-bit `(1, 0, 0)` when trailing fields are absent in minimal/synthetic SPS inputs.
+fn parse_h264_high_profile_ext(sps: &[u8]) -> (u8, u8, u8) {
+    let defaults = (1u8, 0u8, 0u8);
+    if sps.len() <= 4 {
+        return defaults;
+    }
+    let rbsp = ebsp_to_rbsp(&sps[4..]);
+    let mut br = BitReader::new(&rbsp);
+    let parsed = (|| -> Option<(u8, u8, u8)> {
+        let _sps_id = br.read_ue()?;
+        let chroma = br.read_ue()?;
+        if chroma > 3 {
+            return None;
+        }
+        if chroma == 3 {
+            br.skip_bits(1)?; // separate_colour_plane_flag
+        }
+        let luma_m8 = br.read_ue()?;
+        let chroma_m8 = br.read_ue()?;
+        if luma_m8 > 7 || chroma_m8 > 7 {
+            return None;
+        }
+        Some((chroma as u8, luma_m8 as u8, chroma_m8 as u8))
+    })();
+    parsed.unwrap_or(defaults)
+}
+
 /// Synthesize an ISO/IEC 14496-15 `AVCDecoderConfigurationRecord` (`avcC`) box
 /// from raw H.264 SPS and PPS NAL units (without start codes).
 pub fn build_avcc_box(sps_list: &[&[u8]], pps_list: &[&[u8]]) -> Result<Vec<u8>, AvccError> {
@@ -182,12 +219,15 @@ pub fn build_avcc_box(sps_list: &[&[u8]], pps_list: &[&[u8]]) -> Result<Vec<u8>,
         ));
     }
 
+    let profile_idc = first_sps[1];
+    let has_high_ext = matches!(profile_idc, 100 | 110 | 122 | 144);
     let mut out = Vec::with_capacity(
-        7 + sps_list.iter().map(|s| 2 + s.len()).sum::<usize>()
+        7 + usize::from(has_high_ext) * 4
+            + sps_list.iter().map(|s| 2 + s.len()).sum::<usize>()
             + pps_list.iter().map(|p| 2 + p.len()).sum::<usize>(),
     );
     out.push(1); // configurationVersion
-    out.push(first_sps[1]); // AVCProfileIndication
+    out.push(profile_idc); // AVCProfileIndication
     out.push(first_sps[2]); // profile_compatibility
     out.push(first_sps[3]); // AVCLevelIndication
     out.push(0xFF); // reserved(6)=111111 | lengthSizeMinusOne(2)=3 (4-byte lengths)
@@ -208,6 +248,15 @@ pub fn build_avcc_box(sps_list: &[&[u8]], pps_list: &[&[u8]]) -> Result<Vec<u8>,
         let len = u16::try_from(pps.len()).map_err(|_| AvccError::ParameterSetTooLarge(pps.len()))?;
         out.extend_from_slice(&len.to_be_bytes());
         out.extend_from_slice(pps);
+    }
+    // ISO/IEC 14496-15 §5.3.3.1.2 High-profile chroma/bit-depth extension.
+    if has_high_ext {
+        let (chroma_format, bit_depth_luma_minus8, bit_depth_chroma_minus8) =
+            parse_h264_high_profile_ext(first_sps);
+        out.push(0xFC | (chroma_format & 0x03));
+        out.push(0xF8 | (bit_depth_luma_minus8 & 0x07));
+        out.push(0xF8 | (bit_depth_chroma_minus8 & 0x07));
+        out.push(0x00); // numOfSequenceParameterSetExt
     }
     Ok(out)
 }
@@ -698,7 +747,24 @@ mod tests {
     }
 
     #[test]
+    fn split_annex_b_handles_zero_run_padded_start_codes() {
+        let mut stream = Vec::new();
+        stream.extend_from_slice(&[0, 0, 0, 0, 0, 1, 0x67, 0x64, 0x00, 0x28]); // 6-byte zero-padded SPS
+        stream.extend_from_slice(&[0, 0, 0, 0, 1, 0x68, 0xEE, 0x3C, 0x80]); // 5-byte zero-padded PPS
+        stream.extend_from_slice(&[0, 0, 1, 0x65, 0x00, 0x00, 0x03, 0x01]); // EPB inside IDR
+
+        let nals = split_annex_b(&stream);
+        assert_eq!(nals.len(), 3);
+        assert_eq!(nals[0], &[0x67, 0x64, 0x00, 0x28]);
+        assert_eq!(nals[1], &[0x68, 0xEE, 0x3C, 0x80]);
+        assert_eq!(nals[2], &[0x65, 0x00, 0x00, 0x03, 0x01]);
+    }
+
+    #[test]
     fn build_avcc_box_and_avc1_codec_string() {
+        // High profile (0x64 = 100): appends 4-byte ISO/IEC 14496-15 §5.3.3.1.2 extension.
+        // RBSP bytes after [0x67, 0x64, 0x00, 0x28]: 0xAC = 1010_1100 ->
+        // sps_id=0 (1), chroma=1 (010), luma_m8=0 (1), chroma_m8=0 (1) -> 4:2:0 8-bit.
         let sps: &[u8] = &[0x67, 0x64, 0x00, 0x28, 0xAC, 0xD9];
         let pps: &[u8] = &[0x68, 0xEE, 0x3C, 0x80];
 
@@ -716,7 +782,28 @@ mod tests {
             u16::from_be_bytes([avcc[pps_idx + 1], avcc[pps_idx + 2]]),
             pps.len() as u16
         );
-        assert_eq!(&avcc[pps_idx + 3..], pps);
+        assert_eq!(&avcc[pps_idx + 3..pps_idx + 3 + pps.len()], pps);
+        assert_eq!(
+            &avcc[pps_idx + 3 + pps.len()..],
+            &[0xFD, 0xF8, 0xF8, 0x00]
+        );
+
+        // Baseline profile (0x42 = 66): no High-profile extension bytes.
+        let base_sps: &[u8] = &[0x67, 0x42, 0xE0, 0x28, 0xDA];
+        let base_avcc = build_avcc_box(&[base_sps], &[pps]).unwrap();
+        let base_pps_idx = 8 + base_sps.len();
+        assert_eq!(&base_avcc[base_pps_idx + 3..], pps);
+
+        // High 10 4:2:2 (profile_idc = 122): parses non-default chroma=2 and 10-bit (minus8=2).
+        // Bits: sps_id=0 (1), chroma=2 (011), luma_m8=2 (011), chroma_m8=2 (011), pad 000000
+        // = 1011_0110 1100_0000 = 0xB6, 0xC0.
+        let high422_sps: &[u8] = &[0x67, 122, 0x00, 0x28, 0xB6, 0xC0];
+        let high422_avcc = build_avcc_box(&[high422_sps], &[pps]).unwrap();
+        let ext_start = 8 + high422_sps.len() + 3 + pps.len();
+        assert_eq!(
+            &high422_avcc[ext_start..],
+            &[0xFC | 2, 0xF8 | 2, 0xF8 | 2, 0x00]
+        );
     }
 
     #[test]
