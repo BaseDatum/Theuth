@@ -2,7 +2,8 @@ import { container } from '@/lib/platform'
 import type { Engine } from '@/link/engines'
 import { SUBSCRIPTIONS, type MethodMap, type TopicEvent } from '@/rpc/bindings/client'
 import { receiveStream } from '@/rpc/bindings/receive'
-import { capabilitiesSchema, disconnected, rawResult, ready, supports, supportsTopic, UnsupportedCapability, validateDocument, verifyHash, type Capabilities, type Discovery, type DiscoveryDocument } from '@/rpc/discovery'
+import { capabilitiesSchema, disconnected, rawResult, ready, supports, supportsTopic, UnsupportedCapability, validateDocument, verifyHash, type Capabilities, type Discovery } from '@/rpc/discovery'
+import { discoveryCacheKey, sharedDiscoveryCache, type DiscoveryCache } from '@/rpc/discovery-cache'
 import { readLegacy, readTopic } from '@/rpc/topics'
 import { type ConnState, type DropReason, type LocalEndpoint, LocalTransport, type Transport } from '@/rpc/transport'
 
@@ -83,7 +84,7 @@ export class RpcClient {
   #generation = 0
   #discovery = disconnected()
   #discoveryListeners = new Set<(d: Discovery) => void>()
-  #documents = new Map<string, DiscoveryDocument>()
+  #documents: DiscoveryCache = sharedDiscoveryCache
   #barrier = Promise.withResolvers<void>()
   #diagnostics = 0
 
@@ -315,9 +316,17 @@ export class RpcClient {
       if (generation !== this.#generation) return
       capabilities = capabilitiesSchema.parse(value)
       if (capabilities.protocolVersion.major !== 1) throw new Error(`Unsupported wire protocol ${capabilities.protocolVersion.major}`)
-      let document = this.#documents.get(capabilities.schemaHash)
+      const cacheKey = discoveryCacheKey(capabilities)
+      let document = this.#documents.getSync(cacheKey)
+      let raw: string | undefined
+      let fromCache = document !== undefined
       if (!document) {
-        const raw = await this.#request<string>('rpc.discover', [], true)
+        document = await this.#documents.getPersisted(cacheKey)
+        if (generation !== this.#generation) return
+        fromCache = document !== undefined
+      }
+      if (!document) {
+        raw = await this.#request<string>('rpc.discover', [], true)
         if (generation !== this.#generation) return
         await verifyHash(raw, capabilities.schemaHash)
         if (generation !== this.#generation) return
@@ -327,9 +336,9 @@ export class RpcClient {
       const declared = document['x-theuth'].plugins, advertised = capabilities.plugins
       if (declared.length !== advertised.length || declared.some((name, i) => name !== advertised[i]!.name)) throw new Error('Capabilities/document plugin mismatch')
       if (generation !== this.#generation || this.#discovery.phase !== 'discovering') return
-      if (!this.#documents.has(capabilities.schemaHash)) {
-        if (this.#documents.size >= 2) this.#documents.delete(this.#documents.keys().next().value!)
-        this.#documents.set(capabilities.schemaHash, document)
+      if (!fromCache) {
+        this.#documents.setMemory(cacheKey, document)
+        void this.#documents.setPersisted(cacheKey, document, raw)
       }
       discovery = { phase: 'ready', capabilities, document, unavailable: new Set() }
     } catch (e) {

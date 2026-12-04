@@ -156,28 +156,141 @@ function hasField(doc: DiscoveryDocument, root: unknown, path: readonly string[]
   }
   return at(root, 0)
 }
+const REF_MAP_KEYS = ['properties', 'patternProperties', 'definitions', '$defs'] as const
+const REF_CHILD_KEYS = ['allOf', 'anyOf', 'oneOf', 'items', 'additionalProperties', 'additionalItems', 'not', 'contains', 'if', 'then', 'else'] as const
+
+function isSchemaValue(value: unknown): value is boolean | Record<string, unknown> {
+  return typeof value === 'boolean' || object(value)
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+}
+
+function isPositiveInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0
+}
+
 export function validateDocument(value: unknown): DiscoveryDocument {
-  const doc = documentSchema.parse(value)
-  const unique = (values: string[]) => { if (new Set(values).size !== values.length) throw new Error('Duplicate discovery identity') }
-  unique(doc.methods.map(m => m.name))
-  unique(doc['x-theuth'].plugins)
-  for (const method of doc.methods) unique(method.params.map(p => p.name))
-  unique(doc['x-theuth'].events.map(e => `${e.topic}@${e.version}`))
-  unique(doc['x-theuth'].subscriptions.map(s => s.subscribe))
-  const refs = (s: unknown): void => {
-    if (Array.isArray(s)) { s.forEach(refs); return }
-    if (!object(s)) return
-    if ('$ref' in s && (typeof s.$ref !== 'string' || !s.$ref.startsWith('#/components/schemas/') || !Object.hasOwn(doc.components.schemas, s.$ref.slice(21)))) throw new Error('Invalid discovery reference')
-    for (const key of ['properties', 'patternProperties', 'definitions', '$defs']) {
-      if (key in s && object(s[key])) Object.values(s[key]).forEach(refs)
-    }
-    for (const key of ['allOf', 'anyOf', 'oneOf', 'items', 'additionalProperties', 'additionalItems', 'not', 'contains', 'if', 'then', 'else']) if (key in s) refs(s[key])
+  if (!object(value) || value.openrpc !== '1.3.2') throw new Error('Invalid discovery document')
+  const info = value.info
+  if (!object(info) || typeof info.title !== 'string' || typeof info.version !== 'string') throw new Error('Invalid discovery info')
+  const methods = value.methods
+  if (!Array.isArray(methods)) throw new Error('Invalid discovery methods')
+  const components = value.components
+  if (!object(components) || !object(components.schemas)) throw new Error('Invalid discovery components')
+  const schemas = components.schemas
+  for (const key in schemas) {
+    if (Object.hasOwn(schemas, key) && !isSchemaValue(schemas[key])) throw new Error('Invalid discovery schema')
   }
-  Object.values(doc.components.schemas).forEach(refs)
-  for (const method of doc.methods) { method.params.forEach(p => refs(p.schema)); refs(method.result.schema); refs(method.result['x-theuth-receiverSchema']) }
-  for (const event of doc['x-theuth'].events) { refs(event.schema); refs(event.receiverSchema) }
-  for (const sub of doc['x-theuth'].subscriptions) { refs(sub.itemSchema); refs(sub.receiverSchema) }
-  return doc
+  const ext = value['x-theuth']
+  if (!object(ext)) throw new Error('Invalid discovery x-theuth')
+  const pv = ext.protocolVersion
+  if (!object(pv) || !isNonNegativeInt(pv.major) || !isNonNegativeInt(pv.minor)) throw new Error('Invalid discovery protocolVersion')
+  const plugins = ext.plugins
+  if (!Array.isArray(plugins)) throw new Error('Invalid discovery plugins')
+  const pluginSet = new Set<string>()
+  for (let i = 0; i < plugins.length; i++) {
+    const p = plugins[i]
+    if (typeof p !== 'string') throw new Error('Invalid discovery plugin')
+    if (pluginSet.has(p)) throw new Error('Duplicate discovery identity')
+    pluginSet.add(p)
+  }
+  const events = ext.events
+  if (!Array.isArray(events)) throw new Error('Invalid discovery events')
+  const eventSet = new Set<string>()
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i]
+    if (!object(e) || typeof e.topic !== 'string' || !isPositiveInt(e.version) || !isSchemaValue(e.schema) || !isSchemaValue(e.receiverSchema)) {
+      throw new Error('Invalid discovery event')
+    }
+    const id = `${e.topic}@${e.version}`
+    if (eventSet.has(id)) throw new Error('Duplicate discovery identity')
+    eventSet.add(id)
+  }
+  const subscriptions = ext.subscriptions
+  if (!Array.isArray(subscriptions)) throw new Error('Invalid discovery subscriptions')
+  const subSet = new Set<string>()
+  for (let i = 0; i < subscriptions.length; i++) {
+    const s = subscriptions[i]
+    if (
+      !object(s) ||
+      typeof s.subscribe !== 'string' ||
+      typeof s.unsubscribe !== 'string' ||
+      typeof s.notification !== 'string' ||
+      !isSchemaValue(s.itemSchema) ||
+      !isSchemaValue(s.receiverSchema)
+    ) {
+      throw new Error('Invalid discovery subscription')
+    }
+    if (subSet.has(s.subscribe)) throw new Error('Duplicate discovery identity')
+    subSet.add(s.subscribe)
+  }
+  const methodSet = new Set<string>()
+  for (let i = 0; i < methods.length; i++) {
+    const m = methods[i]
+    if (!object(m) || typeof m.name !== 'string' || !Array.isArray(m.params) || !object(m.result)) {
+      throw new Error('Invalid discovery method')
+    }
+    if (!isSchemaValue(m.result.schema) || !isSchemaValue(m.result['x-theuth-receiverSchema'])) {
+      throw new Error('Invalid discovery method result')
+    }
+    if (methodSet.has(m.name)) throw new Error('Duplicate discovery identity')
+    methodSet.add(m.name)
+    const paramSet = new Set<string>()
+    for (let j = 0; j < m.params.length; j++) {
+      const p = m.params[j]
+      if (!object(p) || typeof p.name !== 'string' || typeof p.required !== 'boolean' || !isSchemaValue(p.schema)) {
+        throw new Error('Invalid discovery param')
+      }
+      if (paramSet.has(p.name)) throw new Error('Duplicate discovery identity')
+      paramSet.add(p.name)
+    }
+  }
+  const refs = (s: unknown): void => {
+    if (Array.isArray(s)) {
+      for (let i = 0; i < s.length; i++) refs(s[i])
+      return
+    }
+    if (!object(s)) return
+    if ('$ref' in s && (typeof s.$ref !== 'string' || !s.$ref.startsWith('#/components/schemas/') || !Object.hasOwn(schemas, s.$ref.slice(21)))) {
+      throw new Error('Invalid discovery reference')
+    }
+    for (let i = 0; i < REF_MAP_KEYS.length; i++) {
+      const map = s[REF_MAP_KEYS[i]!]
+      if (map !== undefined && object(map)) {
+        for (const k in map) {
+          if (Object.hasOwn(map, k)) refs(map[k])
+        }
+      }
+    }
+    for (let i = 0; i < REF_CHILD_KEYS.length; i++) {
+      const child = s[REF_CHILD_KEYS[i]!]
+      if (child !== undefined) refs(child)
+    }
+  }
+  for (const key in schemas) {
+    if (Object.hasOwn(schemas, key)) refs(schemas[key])
+  }
+  for (let i = 0; i < methods.length; i++) {
+    const method = methods[i] as Record<string, unknown>
+    const params = method.params as Record<string, unknown>[]
+    for (let j = 0; j < params.length; j++) refs(params[j]!.schema)
+    const result = method.result as Record<string, unknown>
+    refs(result.schema)
+    refs(result['x-theuth-receiverSchema'])
+  }
+  for (let i = 0; i < events.length; i++) {
+    const event = events[i] as Record<string, unknown>
+    refs(event.schema)
+    refs(event.receiverSchema)
+  }
+  for (let i = 0; i < subscriptions.length; i++) {
+    const sub = subscriptions[i] as Record<string, unknown>
+    refs(sub.itemSchema)
+    refs(sub.receiverSchema)
+  }
+  return value as DiscoveryDocument
 }
 
 /** Extract the already-canonical cached document without rounding JSON number tokens

@@ -1,5 +1,7 @@
+import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { RpcClient } from './client'
+import { sharedDiscoveryCache } from './discovery-cache'
 import type { ConnState, DropReason, Transport } from './transport'
 
 /** A transport the test drives by hand. */
@@ -43,8 +45,10 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.stubGlobal('document', doc)
   vi.stubGlobal('window', new EventTarget())
+  sharedDiscoveryCache.reset()
 })
 afterEach(() => {
+  sharedDiscoveryCache.reset()
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
@@ -267,7 +271,12 @@ test('probe() on a silent socket resets it, which fails the call parked on it', 
   await send
 })
 
-async function makeDiscoveryTransport(methods: string[]): Promise<Fake> {
+async function makeDiscoveryTransport(
+  methods: string[],
+  opts?: { minor?: number; plugins?: string[]; tamperHash?: boolean },
+): Promise<Fake> {
+  const minor = opts?.minor ?? 0
+  const plugins = opts?.plugins ?? []
   const doc = {
     openrpc: '1.3.2' as const,
     info: { title: 'theuth', version: '1.0.0' },
@@ -278,20 +287,21 @@ async function makeDiscoveryTransport(methods: string[]): Promise<Fake> {
     })),
     components: { schemas: {} },
     'x-theuth': {
-      protocolVersion: { major: 1, minor: 0 },
-      plugins: [],
+      protocolVersion: { major: 1, minor },
+      plugins,
       events: [],
       subscriptions: [],
     },
   }
   const raw = JSON.stringify(doc)
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw))
-  const schemaHash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
+  const computedHash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
+  const schemaHash = opts?.tamperHash ? '0'.repeat(64) : computedHash
   const capabilities = {
     serverVersion: '1.0.0',
-    protocolVersion: { major: 1, minor: 0 },
+    protocolVersion: { major: 1, minor },
     schemaHash,
-    plugins: [],
+    plugins: plugins.map((name) => ({ name })),
   }
   class ReadyFake extends Fake {
     override send(text: string): void {
@@ -347,4 +357,107 @@ test('a -32601 error for a method NOT advertised in rpc.discover still marks it 
   expect(c.discovery.unavailable.has('ping')).toBe(true)
   c.close()
 })
+
+test('cross-window discovery cache: cold miss fetches rpc.discover, warm pop-out skips rpc.discover via IndexedDB', async () => {
+  vi.useRealTimers()
+  vi.stubGlobal('indexedDB', new IDBFactory())
+
+  // Window 1: cold miss -> calls rpc.capabilities and rpc.discover.
+  const t1 = await makeDiscoveryTransport(['engine_shell', 'ping'], { plugins: ['alpha'] })
+  const c1 = new RpcClient(t1)
+  t1.state('open')
+  await vi.waitFor(() => expect(c1.discovery.phase).toBe('ready'))
+  expect(t1.sent.map((s) => (JSON.parse(s) as Request).method)).toEqual(['rpc.capabilities', 'rpc.discover'])
+  await sharedDiscoveryCache.flush()
+  c1.close()
+
+  // Simulate a new pop-out WebviewWindow: empty in-memory cache, same IndexedDB origin.
+  sharedDiscoveryCache.clearMemory()
+
+  const t2 = await makeDiscoveryTransport(['engine_shell', 'ping'], { plugins: ['alpha'] })
+  const c2 = new RpcClient(t2)
+  t2.state('open')
+  await vi.waitFor(() => expect(c2.discovery.phase).toBe('ready'))
+  // Still calls rpc.capabilities, completely skips rpc.discover!
+  expect(t2.sent.map((s) => (JSON.parse(s) as Request).method)).toEqual(['rpc.capabilities'])
+  expect(c2.discovery.document?.methods.map((m) => m.name)).toEqual(['engine_shell', 'ping'])
+  c2.close()
+})
+
+test('discovery cache misses on schemaHash, protocolVersion, or plugin change and never reuses stale docs', async () => {
+  vi.useRealTimers()
+  vi.stubGlobal('indexedDB', new IDBFactory())
+
+  const t1 = await makeDiscoveryTransport(['method_a'], { minor: 0, plugins: ['alpha'] })
+  const c1 = new RpcClient(t1)
+  t1.state('open')
+  await vi.waitFor(() => expect(c1.discovery.phase).toBe('ready'))
+  await sharedDiscoveryCache.flush()
+  c1.close()
+
+  // New window connects to an engine with a different schemaHash (different methods).
+  sharedDiscoveryCache.clearMemory()
+  const t2 = await makeDiscoveryTransport(['method_b'], { minor: 0, plugins: ['alpha'] })
+  const c2 = new RpcClient(t2)
+  t2.state('open')
+  await vi.waitFor(() => expect(c2.discovery.phase).toBe('ready'))
+  expect(t2.sent.map((s) => (JSON.parse(s) as Request).method)).toEqual(['rpc.capabilities', 'rpc.discover'])
+  expect(c2.discovery.document?.methods.map((m) => m.name)).toEqual(['method_b'])
+  await sharedDiscoveryCache.flush()
+  c2.close()
+
+  // Engine switches minor protocol version or plugin set -> misses and fetches fresh doc.
+  sharedDiscoveryCache.clearMemory()
+  const t3 = await makeDiscoveryTransport(['method_a'], { minor: 1, plugins: ['alpha', 'beta'] })
+  const c3 = new RpcClient(t3)
+  t3.state('open')
+  await vi.waitFor(() => expect(c3.discovery.phase).toBe('ready'))
+  expect(t3.sent.map((s) => (JSON.parse(s) as Request).method)).toEqual(['rpc.capabilities', 'rpc.discover'])
+  expect(c3.discovery.document?.['x-theuth'].protocolVersion.minor).toBe(1)
+  expect(c3.discovery.document?.['x-theuth'].plugins).toEqual(['alpha', 'beta'])
+  c3.close()
+})
+
+test('discovery falls back silently to rpc.discover when IndexedDB is unavailable or throws', async () => {
+  vi.useRealTimers()
+  vi.stubGlobal('indexedDB', {
+    open: () => { throw new Error('SecurityError') },
+  })
+
+  const t = await makeDiscoveryTransport(['engine_shell'])
+  const c = new RpcClient(t)
+  t.state('open')
+  await vi.waitFor(() => expect(c.discovery.phase).toBe('ready'))
+  expect(t.sent.map((s) => (JSON.parse(s) as Request).method)).toEqual(['rpc.capabilities', 'rpc.discover'])
+  c.close()
+
+  // Same-window memory cache still serves a subsequent client without needing IndexedDB.
+  const tMem = await makeDiscoveryTransport(['engine_shell'])
+  const cMem = new RpcClient(tMem)
+  tMem.state('open')
+  await vi.waitFor(() => expect(cMem.discovery.phase).toBe('ready'))
+  expect(tMem.sent.map((s) => (JSON.parse(s) as Request).method)).toEqual(['rpc.capabilities'])
+  cMem.close()
+})
+
+test('a discovery response that fails hash verification is never cached', async () => {
+  vi.useRealTimers()
+  vi.stubGlobal('indexedDB', new IDBFactory())
+
+  const bad = await makeDiscoveryTransport(['engine_shell'], { tamperHash: true })
+  const cBad = new RpcClient(bad)
+  bad.state('open')
+  await vi.waitFor(() => expect(cBad.discovery.phase).toBe('failed'))
+  await sharedDiscoveryCache.flush()
+  cBad.close()
+
+  // Even for the same tampered hash, nothing was cached, so a retry still calls rpc.discover.
+  const retry = await makeDiscoveryTransport(['engine_shell'], { tamperHash: true })
+  const cRetry = new RpcClient(retry)
+  retry.state('open')
+  await vi.waitFor(() => expect(cRetry.discovery.phase).toBe('failed'))
+  expect(retry.sent.map((s) => (JSON.parse(s) as Request).method)).toEqual(['rpc.capabilities', 'rpc.discover'])
+  cRetry.close()
+})
+
 
