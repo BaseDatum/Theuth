@@ -163,7 +163,7 @@ checksum = "415ed64958754dbe991900f3940677e6a7eefb4d7367afd70d642677b0c7d19d"
 
 [[package]]
 name = "access-rules"
-version = "2.37.0"
+version = "2.38.0"
 dependencies = [
  "dirs 7.0.0",
  "globset",
@@ -6949,7 +6949,7 @@ dependencies = [
 
 [[package]]
 name = "environments"
-version = "2.37.0"
+version = "2.38.0"
 dependencies = [
  "access-rules",
  "agent",
@@ -9536,7 +9536,7 @@ dependencies = [
 
 [[package]]
 name = "guard"
-version = "2.37.0"
+version = "2.38.0"
 dependencies = [
  "access-rules",
  "anyhow",
