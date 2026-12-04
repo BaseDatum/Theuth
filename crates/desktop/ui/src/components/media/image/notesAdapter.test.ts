@@ -313,6 +313,23 @@ describe('extractImageMediaSpec', () => {
     expect(spec.items.map((i) => i.path)).toEqual(['/a.png', '/b.png', '/c.png'])
   })
 
+  it('detects gallery mode from Lane A MediaMeta.items', () => {
+    const spec = extractImageMediaSpec(
+      baseArtifact({
+        media: {
+          group: 'gallery-1',
+          items: [
+            { path: '/art/1.png', name: '1.png', mime: 'image/png', bytes: 100, width: 800, height: 600 },
+            { path: '/art/2.png', name: '2.png', mime: 'image/png', bytes: 200, width: 800, height: 600 },
+          ],
+        },
+      }),
+    )
+    expect(spec.mode).toBe('gallery')
+    expect(spec.group).toBe('gallery-1')
+    expect(spec.items.map((i) => i.path)).toEqual(['/art/1.png', '/art/2.png'])
+  })
+
   it('detects gallery mode from MediaMeta.group across session artifacts', () => {
     const a1 = baseArtifact({ call_id: 'c1', path: '/g1.png', created_at: 10, media: { group: 'batch-1' } })
     const a2 = baseArtifact({ call_id: 'c2', path: '/g2.png', created_at: 20, media: { group: 'batch-1' } })

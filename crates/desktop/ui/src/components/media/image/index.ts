@@ -8,6 +8,8 @@ export {
 export { ImageMediaCard, type ImageMediaCardProps } from './ImageMediaCard'
 export {
   MEDIA_CONTROL_EVENT,
+  MEDIA_CONTROL_RESOLVED_TOPIC,
+  MEDIA_CONTROL_TOPIC,
   MEDIA_REPLY_EVENT,
   createMediaControlDispatcher,
   defaultMediaControlTransport,
@@ -18,6 +20,7 @@ export {
   type MediaControlTransport,
 } from './controlBus'
 export {
+  MEDIA_NOTES_TOPIC,
   annotoriousToMediaNote,
   defaultNotesTransport,
   formatMediaFeedbackMessage,
@@ -32,8 +35,10 @@ export {
   selectorToAnnotoriousShape,
   sendMediaFeedbackToChat,
   setNotesTransport,
+  subscribeCardNotes,
   type ChatSendDeps,
   type MediaNotesTransport,
+  type NotesTransportContext,
 } from './notesAdapter'
 export {
   extractImageMediaSpec,
@@ -43,6 +48,7 @@ export {
   type MediaCaptionTrack,
   type MediaControlReply,
   type MediaControlRequest,
+  type MediaGalleryItem,
   type MediaImageState,
   type MediaMeta,
   type MediaNote,

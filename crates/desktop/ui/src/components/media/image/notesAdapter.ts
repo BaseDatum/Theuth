@@ -1,7 +1,7 @@
 import { ShapeType, boundsFromPoints, type ImageAnnotation, type Polygon, type Polyline, type Rectangle } from '@annotorious/annotorious'
 import { requestFollowBottom } from '@/components/chat/follow'
 import { useConnection } from '@/store/connection'
-import { useSessions } from '@/store/sessions'
+import { onTopic, useSessions } from '@/store/sessions'
 import type {
   MediaNote,
   MediaNoteAuthor,
@@ -9,6 +9,8 @@ import type {
   W3CFragmentSelector,
   W3CSvgSelector,
 } from './types'
+
+export const MEDIA_NOTES_TOPIC = 'media:notes@1'
 
 const MEDIA_FRAGS_URI = 'http://www.w3.org/TR/media-frags/'
 const STORAGE_PREFIX = 'theuth.media.notes.'
@@ -407,21 +409,32 @@ export function formatMediaFeedbackMessage(card: string, notes: readonly MediaNo
   return `${header}\n${lines.join('\n')}\n\n\`\`\`json\n${JSON.stringify(notes, null, 2)}\n\`\`\``
 }
 
+export interface NotesTransportContext {
+  session?: string | null
+  artifactPath?: string
+}
+
 /**
  * Single swappable IPC transport for loading/saving per-card `MediaNote[]`.
- * When Lane A's Rust RPC methods (`media_notes` / `media_notes_save` / `media_notes_add`) are available
- * on `useConnection.getState().api`, the default transport invokes them automatically; otherwise it falls
- * back to in-memory + localStorage persistence so annotations work seamlessly offline and during parallel build.
+ * Wired to Lane A's RPC methods (`media_notes_get`, `media_notes_put`, `media_notes_add`)
+ * and Tauri desktop commands (`media_notes_read`, `media_notes_write`), with automatic
+ * in-memory + localStorage fallback when offline or running in unit tests.
  */
 export interface MediaNotesTransport {
-  load(card: string): Promise<MediaNote[]>
-  save(card: string, notes: MediaNote[]): Promise<MediaNote[]>
+  load(card: string, ctx?: NotesTransportContext): Promise<MediaNote[]>
+  save(card: string, notes: MediaNote[], ctx?: NotesTransportContext): Promise<MediaNote[]>
 }
 
 type LaneANotesApi = {
-  media_notes?: (card: string) => Promise<MediaNote[]>
-  media_notes_save?: (card: string, notes: MediaNote[]) => Promise<MediaNote[] | void>
-  media_notes_add?: (card: string, notes: MediaNote[]) => Promise<MediaNote[] | void>
+  media_notes_get?: (card: string, session?: string | null) => Promise<MediaNote[]>
+  media_notes_put?: (card: string, notes: MediaNote[], session?: string | null) => Promise<MediaNote[]>
+  media_notes?: (card: string, session?: string | null) => Promise<MediaNote[]>
+  media_notes_save?: (card: string, notes: MediaNote[], session?: string | null) => Promise<MediaNote[] | void>
+  media_notes_add?: (card: string, notes: MediaNote[], session?: string | null) => Promise<MediaNote[] | void>
+}
+
+function isTauriWindow(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 }
 
 const memoryStore = new Map<string, MediaNote[]>()
@@ -456,41 +469,76 @@ function writeFallbackNotes(card: string, notes: MediaNote[]): MediaNote[] {
 }
 
 /**
- * Default notes transport: one place to swap when Lane A finalizes the exact IPC method signature.
+ * Default notes transport: one place to swap or mock.
+ * Prefers Lane A's WebSocket RPC (`media_notes_get` / `media_notes_put`), then Tauri IPC
+ * (`media_notes_read` / `media_notes_write`), then local fallback cache.
  */
 export const defaultNotesTransport: MediaNotesTransport = {
-  async load(card: string): Promise<MediaNote[]> {
+  async load(card: string, ctx?: NotesTransportContext): Promise<MediaNote[]> {
     const api = useConnection.getState().api as unknown as LaneANotesApi | null
-    if (typeof api?.media_notes === 'function') {
+    const session = ctx?.session ?? null
+    if (typeof api?.media_notes_get === 'function') {
       try {
-        const remote = await api.media_notes(card)
-        if (Array.isArray(remote)) {
-          writeFallbackNotes(card, remote)
-          return remote
-        }
+        const remote = await api.media_notes_get(card, session)
+        if (Array.isArray(remote)) return writeFallbackNotes(card, remote)
       } catch {
-        // Fall through to local cache while IPC endpoint is rolling out.
+        // Fall through to next transport.
+      }
+    } else if (typeof api?.media_notes === 'function') {
+      try {
+        const remote = await api.media_notes(card, session)
+        if (Array.isArray(remote)) return writeFallbackNotes(card, remote)
+      } catch {
+        // Fall through to next transport.
+      }
+    }
+    if (ctx?.artifactPath && isTauriWindow()) {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core')
+        const remote = await invoke<unknown>('media_notes_read', { artifactPath: ctx.artifactPath })
+        if (Array.isArray(remote)) return writeFallbackNotes(card, remote as MediaNote[])
+      } catch {
+        // Fall through to local cache.
       }
     }
     return readFallbackNotes(card)
   },
 
-  async save(card: string, notes: MediaNote[]): Promise<MediaNote[]> {
+  async save(card: string, notes: MediaNote[], ctx?: NotesTransportContext): Promise<MediaNote[]> {
     const saved = writeFallbackNotes(card, notes)
     const api = useConnection.getState().api as unknown as LaneANotesApi | null
-    if (typeof api?.media_notes_save === 'function') {
+    const session = ctx?.session ?? null
+    if (typeof api?.media_notes_put === 'function') {
       try {
-        const result = await api.media_notes_save(card, saved)
+        const result = await api.media_notes_put(card, saved, session)
         if (Array.isArray(result)) return writeFallbackNotes(card, result)
+        return saved
       } catch {
-        // Keep local write on fallback.
+        // Fall through to fallback transports.
+      }
+    } else if (typeof api?.media_notes_save === 'function') {
+      try {
+        const result = await api.media_notes_save(card, saved, session)
+        if (Array.isArray(result)) return writeFallbackNotes(card, result)
+        return saved
+      } catch {
+        // Fall through to fallback transports.
       }
     } else if (typeof api?.media_notes_add === 'function') {
       try {
-        const result = await api.media_notes_add(card, saved)
+        const result = await api.media_notes_add(card, saved, session)
         if (Array.isArray(result)) return writeFallbackNotes(card, result)
+        return saved
       } catch {
-        // Keep local write on fallback.
+        // Fall through to fallback transports.
+      }
+    }
+    if (ctx?.artifactPath && isTauriWindow()) {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core')
+        await invoke('media_notes_write', { artifactPath: ctx.artifactPath, notes: saved })
+      } catch {
+        // Local cache already updated.
       }
     }
     return saved
@@ -510,12 +558,29 @@ export function resetNotesTransport(clearCache = false): void {
   if (clearCache) memoryStore.clear()
 }
 
-export function loadCardNotes(card: string): Promise<MediaNote[]> {
-  return activeTransport.load(card)
+export function loadCardNotes(card: string, ctx?: NotesTransportContext): Promise<MediaNote[]> {
+  return activeTransport.load(card, ctx)
 }
 
-export function saveCardNotes(card: string, notes: MediaNote[]): Promise<MediaNote[]> {
-  return activeTransport.save(card, notes)
+export function saveCardNotes(card: string, notes: MediaNote[], ctx?: NotesTransportContext): Promise<MediaNote[]> {
+  return activeTransport.save(card, notes, ctx)
+}
+
+type RawOnTopic = (topic: string, cb: (event: unknown) => void) => () => void
+
+/**
+ * Subscribe to live `media:notes@1` (`MediaNotesUpdated`) events emitted by Lane A when an agent
+ * calls `media_notes_add(card, notes)` or another window updates notes on this card.
+ */
+export function subscribeCardNotes(card: string, onUpdate: (notes: MediaNote[]) => void): () => void {
+  const subscribeTopic = onTopic as unknown as RawOnTopic
+  return subscribeTopic(MEDIA_NOTES_TOPIC, (raw) => {
+    if (typeof raw !== 'object' || raw === null) return
+    const ev = raw as { card?: unknown; notes?: unknown }
+    if (ev.card !== card || !Array.isArray(ev.notes)) return
+    const updated = writeFallbackNotes(card, ev.notes as MediaNote[])
+    onUpdate(updated)
+  })
 }
 
 export interface ChatSendDeps {

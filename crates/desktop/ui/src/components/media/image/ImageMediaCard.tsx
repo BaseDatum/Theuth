@@ -26,7 +26,7 @@ import { AnnotationLayer } from './AnnotationLayer'
 import { useMediaImageControl } from './controlBus'
 import { ImageCompareCard } from './ImageCompareCard'
 import { ImageGalleryLightbox, type LightboxSlideItem } from './ImageGalleryLightbox'
-import { loadCardNotes } from './notesAdapter'
+import { loadCardNotes, subscribeCardNotes } from './notesAdapter'
 import { extractImageMediaSpec, type MediaArtifact, type MediaImageState, type MediaNote } from './types'
 
 const MIN_ZOOM = 0.5
@@ -213,18 +213,24 @@ export function ImageMediaCard({
     setActiveIndex((prev) => Math.min(Math.max(0, prev), Math.max(0, spec.items.length - 1)))
   }, [spec.items.length])
 
-  // Preload notes count on mount so pre-existing or agent-authored notes show immediately.
+  // Preload notes on mount and subscribe to live `media:notes@1` updates (e.g. agent `media_notes_add`).
   useEffect(() => {
     let live = true
-    void loadCardNotes(artifact.call_id).then((loaded) => {
+    void loadCardNotes(artifact.call_id, { session: artifact.session, artifactPath: artifact.path }).then((loaded) => {
       if (!live) return
       setNotes(loaded)
       if (loaded.length > 0) setAnnotateOpen(true)
     })
+    const off = subscribeCardNotes(artifact.call_id, (updated) => {
+      if (!live) return
+      setNotes(updated)
+      if (updated.length > 0) setAnnotateOpen(true)
+    })
     return () => {
       live = false
+      off()
     }
-  }, [artifact.call_id])
+  }, [artifact.call_id, artifact.session, artifact.path])
 
   useEffect(() => {
     return () => {
@@ -585,6 +591,7 @@ export function ImageMediaCard({
                 <AnnotationLayer
                   card={artifact.call_id}
                   session={artifact.session}
+                  artifactPath={artifact.path}
                   notes={notes}
                   onNotesChange={setNotes}
                   enabled

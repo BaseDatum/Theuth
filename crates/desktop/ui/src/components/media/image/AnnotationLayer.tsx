@@ -47,6 +47,7 @@ import {
   mediaNoteToAnnotorious,
   saveCardNotes,
   sendMediaFeedbackToChat,
+  subscribeCardNotes,
 } from './notesAdapter'
 import type { MediaNote } from './types'
 
@@ -55,8 +56,10 @@ export type AnnotationTool = 'select' | 'rectangle' | 'polygon' | 'freehand'
 export interface AnnotationLayerProps {
   /** Artifact call_id / card id that owns these annotations. */
   card: string
-  /** Chat session id used by "Send feedback to agent". */
+  /** Chat session id used by "Send feedback to agent" and RPC note scoping. */
   session?: string
+  /** Optional artifact blob path for Tauri sidecar IPC fallback. */
+  artifactPath?: string
   /** Optional video timestamp in ms (used by Lane B on paused video frames). */
   tMs?: number
   /** Optional image src when `children` is not provided. */
@@ -345,6 +348,7 @@ interface InnerProps extends AnnotationLayerProps {
 function AnnotationLayerInner({
   card,
   session,
+  artifactPath,
   tMs,
   src,
   alt,
@@ -388,27 +392,35 @@ function AnnotationLayerInner({
       notesRef.current = next
       onNotesChange?.(next)
       if (persist) {
-        void saveCardNotes(card, next)
+        void saveCardNotes(card, next, { session, artifactPath })
       }
     },
-    [card, controlledNotes, onNotesChange],
+    [card, session, artifactPath, controlledNotes, onNotesChange],
   )
 
-  // Load persisted notes on mount / card change (uncontrolled mode).
+  // Load persisted notes on mount / card change and subscribe to live `media:notes@1` updates (uncontrolled mode).
   useEffect(() => {
     if (controlledNotes) return
     let live = true
-    void loadCardNotes(card).then((loaded) => {
+    void loadCardNotes(card, { session, artifactPath }).then((loaded) => {
       if (!live) return
       lastEmittedSigRef.current = ''
       setLocalNotes(loaded)
       notesRef.current = loaded
       onNotesChange?.(loaded)
     })
+    const off = subscribeCardNotes(card, (updated) => {
+      if (!live) return
+      lastEmittedSigRef.current = ''
+      setLocalNotes(updated)
+      notesRef.current = updated
+      onNotesChange?.(updated)
+    })
     return () => {
       live = false
+      off()
     }
-  }, [card, controlledNotes, onNotesChange])
+  }, [card, session, artifactPath, controlledNotes, onNotesChange])
 
   // Hydrate Annotorious canvas whenever external notes or intrinsic media dimensions update.
   useEffect(() => {

@@ -8,22 +8,32 @@ import type { MediaControlReply, MediaControlRequest, MediaImageState } from './
 
 function createMockTransport() {
   let listener: ((req: MediaControlRequest) => void) | null = null
-  const replies: MediaControlReply[] = []
+  let resolvedListener: ((requestId: string) => void) | null = null
+  const replies: Array<{ payload: MediaControlReply; session?: string | null }> = []
   const transport: MediaControlTransport = {
-    subscribe: vi.fn((cb) => {
+    subscribe: vi.fn((cb, onResolved) => {
       listener = cb
+      resolvedListener = onResolved ?? null
       return () => {
         if (listener === cb) listener = null
+        if (resolvedListener === onResolved) resolvedListener = null
       }
     }),
-    reply: vi.fn((payload) => {
-      replies.push(payload)
+    reply: vi.fn((payload, session) => {
+      replies.push({ payload, session })
     }),
   }
   return {
     transport,
-    replies,
+    replies: new Proxy([] as MediaControlReply[], {
+      get(_target, prop) {
+        const list = replies.map((r) => r.payload)
+        return Reflect.get(list, prop)
+      },
+    }),
+    rawReplies: replies,
     emit: (req: MediaControlRequest) => listener?.(req),
+    resolve: (requestId: string) => resolvedListener?.(requestId),
   }
 }
 
@@ -255,6 +265,37 @@ describe('MediaControlDispatcher', () => {
     })
     expect(replies[0]).toMatchObject({ request_id: 'cmp-oob', ok: false })
     expect(handlers.compare).not.toHaveBeenCalled()
+
+    dispatcher.dispose()
+  })
+
+  it('forwards session to reply transport and clears deduplication on resolve', async () => {
+    const { transport, rawReplies, resolve } = createMockTransport()
+    const dispatcher = createMediaControlDispatcher(transport)
+    const handlers = createSampleHandlers()
+    dispatcher.register(['card-s'], handlers)
+
+    await dispatcher.handleRequest({
+      card: 'card-s',
+      session: 'sess-xyz',
+      action: 'zoom',
+      args: { factor: 2 },
+      request_id: 'req-s1',
+    })
+    expect(rawReplies[0]).toEqual({
+      payload: { request_id: 'req-s1', ok: true, result: { factor: 2 } },
+      session: 'sess-xyz',
+    })
+
+    resolve('req-s1')
+    await dispatcher.handleRequest({
+      card: 'card-s',
+      session: 'sess-xyz',
+      action: 'zoom',
+      args: { factor: 3 },
+      request_id: 'req-s1',
+    })
+    expect(rawReplies).toHaveLength(2)
 
     dispatcher.dispose()
   })

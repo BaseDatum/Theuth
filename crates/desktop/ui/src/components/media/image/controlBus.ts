@@ -5,9 +5,11 @@ import type { MediaControlReply, MediaControlRequest, MediaImageState } from './
 
 export const MEDIA_CONTROL_EVENT = 'media:control'
 export const MEDIA_REPLY_EVENT = 'media:reply'
+export const MEDIA_CONTROL_TOPIC = 'media:control@1'
+export const MEDIA_CONTROL_RESOLVED_TOPIC = 'media:control-resolved@1'
 
-/** RPC topic names that Lane A may use when forwarding `media:control` over the engine event stream. */
-const RPC_CONTROL_TOPICS = ['media:control', 'media.control@1', 'artifact.media-control@1'] as const
+/** RPC topic names used when forwarding `media:control` over the engine event stream (Lane A emits `media:control@1`). */
+const RPC_CONTROL_TOPICS = [MEDIA_CONTROL_TOPIC, 'media:control', 'media.control@1', 'artifact.media-control@1'] as const
 
 export interface ImageControlHandlers {
   open: (index: number) => Promise<{ index: number; count: number; opened: boolean }> | { index: number; count: number; opened: boolean }
@@ -18,8 +20,8 @@ export interface ImageControlHandlers {
 }
 
 export interface MediaControlTransport {
-  subscribe(listener: (req: MediaControlRequest) => void): () => void
-  reply(payload: MediaControlReply): void | Promise<void>
+  subscribe(listener: (req: MediaControlRequest) => void, onResolved?: (requestId: string) => void): () => void
+  reply(payload: MediaControlReply, session?: string | null): void | Promise<void>
 }
 
 export interface MediaControlDispatcher {
@@ -126,7 +128,7 @@ export function createMediaControlDispatcher(transport: MediaControlTransport): 
       }
     }
 
-    await transport.reply(reply)
+    await transport.reply(reply, req.session ?? null)
     return reply
   }
 
@@ -134,9 +136,14 @@ export function createMediaControlDispatcher(transport: MediaControlTransport): 
 
   const ensureSubscribed = () => {
     if (!unsubscribeTransport && registry.size > 0) {
-      unsubscribeTransport = transport.subscribe((req) => {
-        void handleRequest(req)
-      })
+      unsubscribeTransport = transport.subscribe(
+        (req) => {
+          void handleRequest(req)
+        },
+        (requestId) => {
+          handledRequests.delete(requestId)
+        },
+      )
     }
   }
 
@@ -173,8 +180,9 @@ export function createMediaControlDispatcher(transport: MediaControlTransport): 
 
 type RawOnTopic = (topic: string, cb: (event: unknown) => void) => () => void
 type MediaReplyApi = {
-  media_reply?: (reply: MediaControlReply) => Promise<unknown>
-  answer_media_control?: (requestId: string, reply: MediaControlReply) => Promise<unknown>
+  media_control_reply?: (reply: MediaControlReply, session?: string | null) => Promise<unknown>
+  media_reply?: (reply: MediaControlReply, session?: string | null) => Promise<unknown>
+  answer_media_control?: (requestId: string, reply: MediaControlReply, session?: string | null) => Promise<unknown>
 }
 
 function isTauriWindow(): boolean {
@@ -183,11 +191,12 @@ function isTauriWindow(): boolean {
 
 /**
  * Production transport reusing the existing Rust<->UI event channels:
- * 1. Tauri event bus (`listen('media:control')` / `emit('media:reply')`) when inside the desktop shell.
- * 2. Engine RPC event stream (`store/sessions` `onTopic` + `api.media_reply` / `api.answer_media_control`).
+ * 1. Engine RPC event stream (`store/sessions` `onTopic` on `media:control@1` + `media:control-resolved@1`,
+ *    replying via `api.media_control_reply(reply, session)`).
+ * 2. Tauri event bus (`listen('media:control')` / `emit('media:reply')`) when inside the desktop shell.
  */
 export const defaultMediaControlTransport: MediaControlTransport = {
-  subscribe(listener) {
+  subscribe(listener, onResolved) {
     let active = true
     const cleanups: Array<() => void> = []
 
@@ -203,10 +212,19 @@ export const defaultMediaControlTransport: MediaControlTransport = {
       }
     }
 
-    // 1. Existing engine RPC topic bus (`store/sessions.ts`)
+    // 1. Existing engine RPC topic bus (`store/sessions.ts` — Lane A's `media:control@1`)
     const subscribeTopic = onTopic as unknown as RawOnTopic
     for (const topic of RPC_CONTROL_TOPICS) {
       cleanups.push(subscribeTopic(topic, forward))
+    }
+    if (onResolved) {
+      cleanups.push(
+        subscribeTopic(MEDIA_CONTROL_RESOLVED_TOPIC, (raw) => {
+          if (!active || typeof raw !== 'object' || raw === null) return
+          const id = (raw as { request_id?: unknown }).request_id
+          if (typeof id === 'string' && id.length > 0) onResolved(id)
+        }),
+      )
     }
 
     // 2. Existing Tauri desktop event channel (`@tauri-apps/api/event`)
@@ -226,8 +244,17 @@ export const defaultMediaControlTransport: MediaControlTransport = {
     }
   },
 
-  async reply(payload) {
+  async reply(payload, session) {
     const tasks: Array<Promise<unknown>> = []
+
+    const api = useConnection.getState().api as unknown as MediaReplyApi | null
+    if (typeof api?.media_control_reply === 'function') {
+      tasks.push(api.media_control_reply(payload, session ?? null).catch(() => undefined))
+    } else if (typeof api?.media_reply === 'function') {
+      tasks.push(api.media_reply(payload, session ?? null).catch(() => undefined))
+    } else if (typeof api?.answer_media_control === 'function') {
+      tasks.push(api.answer_media_control(payload.request_id, payload, session ?? null).catch(() => undefined))
+    }
 
     if (isTauriWindow()) {
       tasks.push(
@@ -235,13 +262,6 @@ export const defaultMediaControlTransport: MediaControlTransport = {
           .then(({ emit }) => emit(MEDIA_REPLY_EVENT, payload))
           .catch(() => undefined),
       )
-    }
-
-    const api = useConnection.getState().api as unknown as MediaReplyApi | null
-    if (typeof api?.media_reply === 'function') {
-      tasks.push(api.media_reply(payload).catch(() => undefined))
-    } else if (typeof api?.answer_media_control === 'function') {
-      tasks.push(api.answer_media_control(payload.request_id, payload).catch(() => undefined))
     }
 
     await Promise.all(tasks)

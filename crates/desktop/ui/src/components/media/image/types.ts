@@ -11,6 +11,15 @@ export interface MediaCaptionTrack {
   path: string
 }
 
+export interface MediaGalleryItem {
+  path: string
+  name: string
+  mime: string
+  bytes: number
+  width?: number
+  height?: number
+}
+
 export interface MediaMeta {
   kind: 'video' | 'audio' | 'image'
   path: string
@@ -26,6 +35,8 @@ export interface MediaMeta {
   captions?: MediaCaptionTrack[]
   poster?: string
   group?: string
+  /** Multi-image gallery items emitted by Lane A for `show{paths:[...]}`. */
+  items?: MediaGalleryItem[]
   /** Optional multi-image paths when `show{paths:[...]}` stores them on metadata. */
   paths?: string[]
   /** Optional comparison image path when `show{path, compare_to}` stores it on metadata. */
@@ -54,8 +65,10 @@ export type MediaNoteSelector = W3CFragmentSelector | W3CSvgSelector
 
 export interface MediaNoteTarget {
   selector: MediaNoteSelector
-  /** Coordinate space marker (always normalized 0..1 / percentage). */
-  normalized?: true
+  /** Optional normalized 0..1 geometry metadata (`{ x, y, w, h }` from Lane A, or `true` marker). */
+  normalized?: true | Record<string, unknown>
+  /** Optional W3C target source URI. */
+  source?: string
 }
 
 export interface MediaNoteBody {
@@ -79,12 +92,13 @@ export interface MediaNote {
   created: string
 }
 
-/** Contract §2: Rust -> UI control event payload (`media:control`). */
+/** Contract §2: Rust -> UI control event payload (`media:control` / `media:control@1`). */
 export interface MediaControlRequest {
   card: string
   action: string
   args?: Record<string, unknown>
   request_id: string
+  session?: string
 }
 
 /** Contract §2: UI -> Rust reply payload (`media:reply`). */
@@ -184,7 +198,24 @@ export function extractImageMediaSpec(
     }
   }
 
-  // 2. Explicit gallery paths (`show{paths:[...]}` or `meta.paths`)
+  // 2. Lane A gallery items (`artifact.media.items` emitted by `show{paths:[...]}`)
+  if (Array.isArray(meta?.items) && meta.items.length > 1) {
+    return {
+      mode: 'gallery',
+      items: meta.items.map((item, idx) => ({
+        path: item.path,
+        name: item.name || basename(item.path),
+        title: idx === 0 && artifact.title ? artifact.title : item.name || basename(item.path),
+        callId: idx === 0 ? artifact.call_id : undefined,
+        width: item.width,
+        height: item.height,
+      })),
+      group: asNonEmptyString(meta.group) ?? asNonEmptyString(args?.group),
+      initialIndex: 0,
+    }
+  }
+
+  // 3. Explicit gallery paths (`show{paths:[...]}` or `meta.paths`)
   const explicitPaths = [
     ...asStringArray(meta?.paths),
     ...asStringArray(args?.paths),
