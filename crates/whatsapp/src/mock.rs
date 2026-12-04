@@ -325,7 +325,7 @@ impl WhatsAppTransport for MockTransport {
                 LinkState::Linked { jid } => jid,
                 _ => to.clone(),
             };
-            self.push_event(TransportEvent::Message(InboundMessage {
+            self.push_event(TransportEvent::Message(Box::new(InboundMessage {
                 id: id.clone(),
                 chat: to.clone(),
                 sender,
@@ -340,7 +340,7 @@ impl WhatsAppTransport for MockTransport {
                 text: Some(text.to_owned()),
                 reply_to: reply_to.cloned(),
                 media: None,
-            }));
+            })));
         }
         Ok(id)
     }
@@ -456,7 +456,7 @@ mod tests {
                 code: "ABCD1234".into(),
                 timeout_secs: 180,
             }),
-            TransportEvent::Message(InboundMessage {
+            TransportEvent::Message(Box::new(InboundMessage {
                 id: MessageId::new("MSG-1"),
                 chat: Jid::parse("120363040237990503@g.us").unwrap(),
                 sender: Jid::parse("15551234567@s.whatsapp.net").unwrap(),
@@ -484,7 +484,7 @@ mod tests {
                     file_sha256_b64: Some("BBBB".into()),
                     file_enc_sha256_b64: Some("CCCC".into()),
                 }),
-            }),
+            })),
             TransportEvent::Reaction(InboundReaction {
                 chat: Jid::parse("15551234567@s.whatsapp.net").unwrap(),
                 sender: Jid::parse("15551234567@s.whatsapp.net").unwrap(),

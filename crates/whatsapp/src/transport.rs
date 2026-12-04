@@ -501,7 +501,7 @@ pub enum TransportEvent {
     /// An 8-character phone-number pairing code was generated.
     PairCode(PairCode),
     /// An inbound text or media message arrived.
-    Message(InboundMessage),
+    Message(Box<InboundMessage>),
     /// An inbound emoji reaction arrived.
     Reaction(InboundReaction),
     /// A delivery, read, or played receipt arrived.
