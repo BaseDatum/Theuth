@@ -38,9 +38,11 @@ fn esc(token: &str) -> String {
     token.replace('~', "~0").replace('/', "~1")
 }
 
-/// Validate a JSON value as a [`Spec`]; `Err` carries every problem found.
-pub(crate) fn validate(v: &Value) -> Result<Spec, Vec<SpecError>> {
+/// Validate a JSON value as a [`Spec`]; `Err` carries every fatal problem found, while `Ok`
+/// returns `(spec, warnings)` where `warnings` holds non-fatal cosmetic display-text overruns.
+pub(crate) fn validate(v: &Value) -> Result<(Spec, Vec<SpecError>), Vec<SpecError>> {
     let mut errs = Vec::new();
+    let mut warnings = Vec::new();
     let Some(top) = v.as_object() else {
         return Err(vec![err(
             "",
@@ -201,19 +203,21 @@ pub(crate) fn validate(v: &Value) -> Result<Spec, Vec<SpecError>> {
                     format!("{} titles, {n_children} children", a.titles.len()),
                 ));
             }
-            Component::Graph(g) => graph(g, &format!("{p}/props"), &mut errs),
-            Component::Sequence(s) => sequence(s, &format!("{p}/props"), &mut errs),
+            Component::Graph(g) => graph(g, &format!("{p}/props"), &mut errs, &mut warnings),
+            Component::Sequence(s) => sequence(s, &format!("{p}/props"), &mut errs, &mut warnings),
             Component::Excerpt(x) => excerpt(x, &format!("{p}/props"), &mut errs),
-            Component::Timeline(t) => timeline(t, &format!("{p}/props"), &mut errs),
-            Component::Tree(t) => tree_props(t, &format!("{p}/props"), &mut errs),
-            Component::Kanban(k) => kanban(k, &format!("{p}/props"), &mut errs),
+            Component::Timeline(t) => timeline(t, &format!("{p}/props"), &mut errs, &mut warnings),
+            Component::Tree(t) => tree_props(t, &format!("{p}/props"), &mut errs, &mut warnings),
+            Component::Kanban(k) => kanban(k, &format!("{p}/props"), &mut errs, &mut warnings),
             // ---- 123 ELK family (W1) ----
-            Component::StateMachine(m) => state_machine(m, &format!("{p}/props"), &mut errs),
-            Component::Entities(e) => entities(e, &format!("{p}/props"), &mut errs),
-            Component::Swimlane(s) => swimlane(s, &format!("{p}/props"), &mut errs),
+            Component::StateMachine(m) => {
+                state_machine(m, &format!("{p}/props"), &mut errs, &mut warnings)
+            }
+            Component::Entities(e) => entities(e, &format!("{p}/props"), &mut errs, &mut warnings),
+            Component::Swimlane(s) => swimlane(s, &format!("{p}/props"), &mut errs, &mut warnings),
             Component::GraphDelta(d) => {
                 let p = format!("{p}/props");
-                title(&p, d.title.as_deref(), &mut errs);
+                title(&p, d.title.as_deref(), &mut warnings);
                 for (side, g) in [("before", &d.before), ("after", &d.after)] {
                     graph_side(
                         &g.nodes,
@@ -221,26 +225,35 @@ pub(crate) fn validate(v: &Value) -> Result<Spec, Vec<SpecError>> {
                         g.groups.as_deref(),
                         &format!("{p}/{side}"),
                         &mut errs,
+                        &mut warnings,
                     );
                 }
             }
             // ---- 123 chart family (W2) ----
-            Component::BarChart(c) => bar_chart(c, &format!("{p}/props"), &mut errs),
-            Component::LineChart(c) => line_chart(c, &format!("{p}/props"), &mut errs),
-            Component::ScatterChart(c) => scatter_chart(c, &format!("{p}/props"), &mut errs),
-            Component::RadarChart(c) => radar_chart(c, &format!("{p}/props"), &mut errs),
-            Component::Waterfall(w) => waterfall(w, &format!("{p}/props"), &mut errs),
-            Component::Funnel(f) => funnel(f, &format!("{p}/props"), &mut errs),
-            Component::Gantt(g) => gantt(g, &format!("{p}/props"), &mut errs),
-            Component::Quadrant(q) => quadrant(q, &format!("{p}/props"), &mut errs),
+            Component::BarChart(c) => bar_chart(c, &format!("{p}/props"), &mut errs, &mut warnings),
+            Component::LineChart(c) => {
+                line_chart(c, &format!("{p}/props"), &mut errs, &mut warnings)
+            }
+            Component::ScatterChart(c) => {
+                scatter_chart(c, &format!("{p}/props"), &mut errs, &mut warnings)
+            }
+            Component::RadarChart(c) => {
+                radar_chart(c, &format!("{p}/props"), &mut errs, &mut warnings)
+            }
+            Component::Waterfall(w) => {
+                waterfall(w, &format!("{p}/props"), &mut errs, &mut warnings)
+            }
+            Component::Funnel(f) => funnel(f, &format!("{p}/props"), &mut errs, &mut warnings),
+            Component::Gantt(g) => gantt(g, &format!("{p}/props"), &mut errs, &mut warnings),
+            Component::Quadrant(q) => quadrant(q, &format!("{p}/props"), &mut errs, &mut warnings),
             // ---- 123 part-of-whole + misc (W3) ----
-            Component::Treemap(t) => treemap(t, &format!("{p}/props"), &mut errs),
-            Component::Sankey(s) => sankey(s, &format!("{p}/props"), &mut errs),
-            Component::Venn(v) => venn(v, &format!("{p}/props"), &mut errs),
-            Component::Loop(l) => loop_(l, &format!("{p}/props"), &mut errs),
-            Component::Layers(l) => layers(l, &format!("{p}/props"), &mut errs),
-            Component::Journey(j) => journey(j, &format!("{p}/props"), &mut errs),
-            Component::Fishbone(f) => fishbone(f, &format!("{p}/props"), &mut errs),
+            Component::Treemap(t) => treemap(t, &format!("{p}/props"), &mut errs, &mut warnings),
+            Component::Sankey(s) => sankey(s, &format!("{p}/props"), &mut errs, &mut warnings),
+            Component::Venn(v) => venn(v, &format!("{p}/props"), &mut errs, &mut warnings),
+            Component::Loop(l) => loop_(l, &format!("{p}/props"), &mut errs, &mut warnings),
+            Component::Layers(l) => layers(l, &format!("{p}/props"), &mut errs, &mut warnings),
+            Component::Journey(j) => journey(j, &format!("{p}/props"), &mut errs, &mut warnings),
+            Component::Fishbone(f) => fishbone(f, &format!("{p}/props"), &mut errs, &mut warnings),
             Component::Heatmap(h) => {
                 if h.cells.len() != h.rows.len() {
                     errs.push(err(
@@ -291,8 +304,10 @@ pub(crate) fn validate(v: &Value) -> Result<Spec, Vec<SpecError>> {
                     }
                 }
             }
-            Component::Model3D(m) => model3d(m, &format!("{p}/props"), &mut errs),
-            Component::Scene3D(s) => scene3d_props(s, &format!("{p}/props"), &mut errs),
+            Component::Model3D(m) => model3d(m, &format!("{p}/props"), &mut errs, &mut warnings),
+            Component::Scene3D(s) => {
+                scene3d_props(s, &format!("{p}/props"), &mut errs, &mut warnings)
+            }
             _ => {}
         }
         elements.insert(
@@ -331,10 +346,13 @@ pub(crate) fn validate(v: &Value) -> Result<Spec, Vec<SpecError>> {
     }
 
     match root {
-        Some(root) if errs.is_empty() => Ok(Spec {
-            root: root.to_owned(),
-            elements,
-        }),
+        Some(root) if errs.is_empty() => Ok((
+            Spec {
+                root: root.to_owned(),
+                elements,
+            },
+            warnings,
+        )),
         _ => Err(errs),
     }
 }
@@ -354,11 +372,11 @@ fn is_image_src(src: &str) -> bool {
             .eq_ignore_ascii_case("data:image/")
 }
 
-/// A `Graph` or `Sequence` label: ≤ [`MAX_GRAPH_LABEL_CHARS`].
-fn label(path: String, text: &str, errs: &mut Vec<SpecError>) {
+/// Soft cosmetic check on a display label: records a warning when > [`MAX_GRAPH_LABEL_CHARS`].
+fn label(path: String, text: &str, warnings: &mut Vec<SpecError>) {
     let n = text.chars().count();
     if n > MAX_GRAPH_LABEL_CHARS {
-        errs.push(err(
+        warnings.push(err(
             &path,
             format!("{n} characters, limit {MAX_GRAPH_LABEL_CHARS}"),
         ));
@@ -397,20 +415,21 @@ fn within(
     }
 }
 
-/// A text ≤ `max` characters (`sub`, `tag`, `guard`).
-fn short(path: String, text: Option<&str>, max: usize, errs: &mut Vec<SpecError>) {
+/// Soft cosmetic check on short display text (`sub`, `tag`, `guard`, `caption`): records a warning
+/// when > `max` characters. Never fatal.
+fn short(path: String, text: Option<&str>, max: usize, warnings: &mut Vec<SpecError>) {
     if let Some(t) = text {
         let n = t.chars().count();
         if n > max {
-            errs.push(err(&path, format!("{n} characters, limit {max}")));
+            warnings.push(err(&path, format!("{n} characters, limit {max}")));
         }
     }
 }
 
-/// An optional `title` ≤ [`MAX_GRAPH_LABEL_CHARS`].
-fn title(p: &str, text: Option<&str>, errs: &mut Vec<SpecError>) {
+/// Soft cosmetic check on an optional `title` ≤ [`MAX_GRAPH_LABEL_CHARS`].
+fn title(p: &str, text: Option<&str>, warnings: &mut Vec<SpecError>) {
     if let Some(t) = text {
-        label(format!("{p}/title"), t, errs);
+        label(format!("{p}/title"), t, warnings);
     }
 }
 
@@ -517,9 +536,9 @@ fn iso(path: String, s: &str, errs: &mut Vec<SpecError>) -> Option<[u32; 6]> {
 
 /// `Graph` checks serde cannot express (65 §3.2, 123 §4.1): the shared [`graph_side`] checks,
 /// then the legend cap and labels.
-fn graph(g: &GraphProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, g.title.as_deref(), errs);
-    graph_side(&g.nodes, &g.edges, g.groups.as_deref(), p, errs);
+fn graph(g: &GraphProps, p: &str, errs: &mut Vec<SpecError>, warnings: &mut Vec<SpecError>) {
+    title(p, g.title.as_deref(), warnings);
+    graph_side(&g.nodes, &g.edges, g.groups.as_deref(), p, errs, warnings);
     let legend = g.legend.as_deref().unwrap_or_default();
     cap(
         format!("{p}/legend"),
@@ -529,13 +548,13 @@ fn graph(g: &GraphProps, p: &str, errs: &mut Vec<SpecError>) {
         errs,
     );
     for (i, l) in legend.iter().enumerate() {
-        label(format!("{p}/legend/{i}/label"), &l.label, errs);
+        label(format!("{p}/legend/{i}/label"), &l.label, warnings);
     }
 }
 
 /// One graph (a `Graph` or a `GraphDelta` side): unique node and group ids, edge endpoints and
 /// node groups that exist, group `parent` resolving without a cycle and within
-/// [`MAX_GRAPH_GROUP_DEPTH`], the caps, label/`sub`/`tag` lengths and the `ref` grammar.
+/// [`MAX_GRAPH_GROUP_DEPTH`], the caps, soft label/`sub`/`tag` lengths and the `ref` grammar.
 /// Self-loops are fine.
 fn graph_side(
     nodes: &[GraphNode],
@@ -543,6 +562,7 @@ fn graph_side(
     groups: Option<&[GraphGroup]>,
     p: &str,
     errs: &mut Vec<SpecError>,
+    warnings: &mut Vec<SpecError>,
 ) {
     cap(
         format!("{p}/nodes"),
@@ -577,7 +597,7 @@ fn graph_side(
         .filter_map(|g| Some((g.id.as_str(), g.parent.as_deref()?)))
         .collect();
     for (i, grp) in groups.iter().enumerate() {
-        label(format!("{p}/groups/{i}/label"), &grp.label, errs);
+        label(format!("{p}/groups/{i}/label"), &grp.label, warnings);
         let Some(parent) = grp.parent.as_deref() else {
             continue;
         };
@@ -624,18 +644,18 @@ fn graph_side(
                 errs,
             );
         }
-        label(format!("{p}/nodes/{i}/label"), &n.label, errs);
+        label(format!("{p}/nodes/{i}/label"), &n.label, warnings);
         short(
             format!("{p}/nodes/{i}/sub"),
             n.sub.as_deref(),
             MAX_SUB_CHARS,
-            errs,
+            warnings,
         );
         short(
             format!("{p}/nodes/{i}/tag"),
             n.tag.as_deref(),
             MAX_TAG_CHARS,
-            errs,
+            warnings,
         );
         anchor_ref(format!("{p}/nodes/{i}/ref"), n.r#ref.as_deref(), errs);
     }
@@ -644,15 +664,15 @@ fn graph_side(
             resolves(format!("{p}/edges/{i}/{end}"), id, &node_ids, "node", errs);
         }
         if let Some(l) = &e.label {
-            label(format!("{p}/edges/{i}/label"), l, errs);
+            label(format!("{p}/edges/{i}/label"), l, warnings);
         }
     }
 }
 
 /// `Sequence` checks (71 §2.4, 123 §4.1): 2..=12 actors with unique ids, 1..=40 steps whose
-/// `from`/`to` name an actor, the label length and the `ref` grammar; ≤ 2 notes; ≤ 2 fragments
+/// `from`/`to` name an actor, soft label length and the `ref` grammar; ≤ 2 notes; ≤ 2 fragments
 /// over in-range, ordered, disjoint step indices, `else` inside an `alt`.
-fn sequence(s: &SequenceProps, p: &str, errs: &mut Vec<SpecError>) {
+fn sequence(s: &SequenceProps, p: &str, errs: &mut Vec<SpecError>, warnings: &mut Vec<SpecError>) {
     within(
         format!("{p}/actors"),
         s.actors.len(),
@@ -667,7 +687,7 @@ fn sequence(s: &SequenceProps, p: &str, errs: &mut Vec<SpecError>) {
         "steps",
         errs,
     );
-    title(p, s.title.as_deref(), errs);
+    title(p, s.title.as_deref(), warnings);
     let ids = unique(
         &format!("{p}/actors"),
         s.actors.iter().map(|a| a.id.as_str()),
@@ -675,17 +695,17 @@ fn sequence(s: &SequenceProps, p: &str, errs: &mut Vec<SpecError>) {
         errs,
     );
     for (i, a) in s.actors.iter().enumerate() {
-        label(format!("{p}/actors/{i}/label"), &a.label, errs);
+        label(format!("{p}/actors/{i}/label"), &a.label, warnings);
     }
     let mut notes = 0;
     for (i, st) in s.steps.iter().enumerate() {
         for (end, id) in [("from", &st.from), ("to", &st.to)] {
             resolves(format!("{p}/steps/{i}/{end}"), id, &ids, "actor", errs);
         }
-        label(format!("{p}/steps/{i}/label"), &st.label, errs);
+        label(format!("{p}/steps/{i}/label"), &st.label, warnings);
         anchor_ref(format!("{p}/steps/{i}/ref"), st.r#ref.as_deref(), errs);
         if let Some(n) = &st.note {
-            label(format!("{p}/steps/{i}/note"), n, errs);
+            label(format!("{p}/steps/{i}/note"), n, warnings);
             notes += 1;
             if notes > MAX_SEQUENCE_NOTES {
                 errs.push(err(
@@ -727,7 +747,7 @@ fn sequence(s: &SequenceProps, p: &str, errs: &mut Vec<SpecError>) {
             }
         }
         if let Some(l) = &f.label {
-            label(format!("{fp}/label"), l, errs);
+            label(format!("{fp}/label"), l, warnings);
         }
         if let Some((j, _)) = fragments[..i]
             .iter()
@@ -740,8 +760,8 @@ fn sequence(s: &SequenceProps, p: &str, errs: &mut Vec<SpecError>) {
 }
 
 /// `Timeline` (123 §4.1): `scale: time` needs ISO `when`/`until`; unique ids; the `ref` grammar.
-fn timeline(t: &TimelineProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, t.title.as_deref(), errs);
+fn timeline(t: &TimelineProps, p: &str, errs: &mut Vec<SpecError>, warnings: &mut Vec<SpecError>) {
+    title(p, t.title.as_deref(), warnings);
     let timed = t.scale == Some(TimelineScale::Time);
     unique(
         &format!("{p}/items"),
@@ -767,8 +787,8 @@ fn timeline(t: &TimelineProps, p: &str, errs: &mut Vec<SpecError>) {
 }
 
 /// `Tree` (123 §4.1): unique ids and the `ref` grammar.
-fn tree_props(t: &TreeProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, t.title.as_deref(), errs);
+fn tree_props(t: &TreeProps, p: &str, errs: &mut Vec<SpecError>, warnings: &mut Vec<SpecError>) {
+    title(p, t.title.as_deref(), warnings);
     unique(
         &format!("{p}/items"),
         t.items.iter().filter_map(|i| i.id.as_deref()),
@@ -781,8 +801,8 @@ fn tree_props(t: &TreeProps, p: &str, errs: &mut Vec<SpecError>) {
 }
 
 /// `Kanban` (123 §4.1): `cards[].row` and `cut` index `rows`; unique card ids; the `ref` grammar.
-fn kanban(k: &KanbanProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, k.title.as_deref(), errs);
+fn kanban(k: &KanbanProps, p: &str, errs: &mut Vec<SpecError>, warnings: &mut Vec<SpecError>) {
+    title(p, k.title.as_deref(), warnings);
     let rows = k.rows.as_ref().map_or(0, Vec::len);
     if let Some(c) = k.cut
         && c >= rows
@@ -820,9 +840,14 @@ fn kanban(k: &KanbanProps, p: &str, errs: &mut Vec<SpecError>) {
 // ---- 123 ELK family (W1) ----
 
 /// `StateMachine` (123 §4.3): caps, unique ids, ≤ 1 `initial`, transitions that resolve,
-/// `guard`/`sub` ≤ 40, labels, refs.
-fn state_machine(m: &StateMachineProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, m.title.as_deref(), errs);
+/// soft `guard`/`sub`/label lengths, refs.
+fn state_machine(
+    m: &StateMachineProps,
+    p: &str,
+    errs: &mut Vec<SpecError>,
+    warnings: &mut Vec<SpecError>,
+) {
+    title(p, m.title.as_deref(), warnings);
     cap(
         format!("{p}/states"),
         m.states.len(),
@@ -845,12 +870,12 @@ fn state_machine(m: &StateMachineProps, p: &str, errs: &mut Vec<SpecError>) {
     );
     let mut initial = None;
     for (i, s) in m.states.iter().enumerate() {
-        label(format!("{p}/states/{i}/label"), &s.label, errs);
+        label(format!("{p}/states/{i}/label"), &s.label, warnings);
         short(
             format!("{p}/states/{i}/sub"),
             s.sub.as_deref(),
             MAX_SUB_CHARS,
-            errs,
+            warnings,
         );
         anchor_ref(format!("{p}/states/{i}/ref"), s.r#ref.as_deref(), errs);
         if s.kind == Some(MachineStateKind::Initial) {
@@ -874,21 +899,21 @@ fn state_machine(m: &StateMachineProps, p: &str, errs: &mut Vec<SpecError>) {
             );
         }
         if let Some(l) = &t.label {
-            label(format!("{p}/transitions/{i}/label"), l, errs);
+            label(format!("{p}/transitions/{i}/label"), l, warnings);
         }
         short(
             format!("{p}/transitions/{i}/guard"),
             t.guard.as_deref(),
             MAX_SUB_CHARS,
-            errs,
+            warnings,
         );
     }
 }
 
 /// `Entities` (123 §4.3): caps, unique entity ids and field names, `methods` only on
-/// `class|interface`, relations whose ends and `*_field`s resolve, labels, refs.
-fn entities(e: &EntitiesProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, e.title.as_deref(), errs);
+/// `class|interface`, relations whose ends and `*_field`s resolve, soft labels, refs.
+fn entities(e: &EntitiesProps, p: &str, errs: &mut Vec<SpecError>, warnings: &mut Vec<SpecError>) {
+    title(p, e.title.as_deref(), warnings);
     cap(
         format!("{p}/entities"),
         e.entities.len(),
@@ -912,7 +937,7 @@ fn entities(e: &EntitiesProps, p: &str, errs: &mut Vec<SpecError>) {
     let mut fields_of: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for (i, en) in e.entities.iter().enumerate() {
         let ep = format!("{p}/entities/{i}");
-        label(format!("{ep}/label"), &en.label, errs);
+        label(format!("{ep}/label"), &en.label, warnings);
         anchor_ref(format!("{ep}/ref"), en.r#ref.as_deref(), errs);
         cap(
             format!("{ep}/fields"),
@@ -955,15 +980,15 @@ fn entities(e: &EntitiesProps, p: &str, errs: &mut Vec<SpecError>) {
             }
         }
         if let Some(l) = &r.label {
-            label(format!("{rp}/label"), l, errs);
+            label(format!("{rp}/label"), l, warnings);
         }
     }
 }
 
 /// `Swimlane` (123 §4.3): caps, unique lane and step ids, `step.lane` and edge ends that resolve,
-/// labels, `sub` ≤ 40, refs.
-fn swimlane(s: &SwimlaneProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, s.title.as_deref(), errs);
+/// soft labels/`sub`, refs.
+fn swimlane(s: &SwimlaneProps, p: &str, errs: &mut Vec<SpecError>, warnings: &mut Vec<SpecError>) {
+    title(p, s.title.as_deref(), warnings);
     cap(
         format!("{p}/lanes"),
         s.lanes.len(),
@@ -992,7 +1017,7 @@ fn swimlane(s: &SwimlaneProps, p: &str, errs: &mut Vec<SpecError>) {
         errs,
     );
     for (i, l) in s.lanes.iter().enumerate() {
-        label(format!("{p}/lanes/{i}/label"), &l.label, errs);
+        label(format!("{p}/lanes/{i}/label"), &l.label, warnings);
     }
     let steps = unique(
         &format!("{p}/steps"),
@@ -1008,12 +1033,12 @@ fn swimlane(s: &SwimlaneProps, p: &str, errs: &mut Vec<SpecError>) {
             "lane",
             errs,
         );
-        label(format!("{p}/steps/{i}/label"), &st.label, errs);
+        label(format!("{p}/steps/{i}/label"), &st.label, warnings);
         short(
             format!("{p}/steps/{i}/sub"),
             st.sub.as_deref(),
             MAX_SUB_CHARS,
-            errs,
+            warnings,
         );
         anchor_ref(format!("{p}/steps/{i}/ref"), st.r#ref.as_deref(), errs);
     }
@@ -1022,17 +1047,24 @@ fn swimlane(s: &SwimlaneProps, p: &str, errs: &mut Vec<SpecError>) {
             resolves(format!("{p}/edges/{i}/{end}"), id, &steps, "step", errs);
         }
         if let Some(l) = &e.label {
-            label(format!("{p}/edges/{i}/label"), l, errs);
+            label(format!("{p}/edges/{i}/label"), l, warnings);
         }
     }
 }
 
 // ---- 123 chart family (W2) ----
 
-/// Every series has `n` values (`{m} values, {n} {unit}`) and a label-length name.
-fn series_lengths(series: &[Series], n: usize, unit: &str, p: &str, errs: &mut Vec<SpecError>) {
+/// Every series has `n` values (`{m} values, {n} {unit}`) and a soft label-length name.
+fn series_lengths(
+    series: &[Series],
+    n: usize,
+    unit: &str,
+    p: &str,
+    errs: &mut Vec<SpecError>,
+    warnings: &mut Vec<SpecError>,
+) {
     for (i, s) in series.iter().enumerate() {
-        label(format!("{p}/series/{i}/name"), &s.name, errs);
+        label(format!("{p}/series/{i}/name"), &s.name, warnings);
         if s.values.len() != n {
             errs.push(err(
                 &format!("{p}/series/{i}/values"),
@@ -1043,8 +1075,8 @@ fn series_lengths(series: &[Series], n: usize, unit: &str, p: &str, errs: &mut V
 }
 
 /// `BarChart` (123 §4.3): ≤ 8 series × ≤ 40 labels, equal lengths, `dumbbell` = exactly 2 series.
-fn bar_chart(c: &BarChartProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, c.title.as_deref(), errs);
+fn bar_chart(c: &BarChartProps, p: &str, errs: &mut Vec<SpecError>, warnings: &mut Vec<SpecError>) {
+    title(p, c.title.as_deref(), warnings);
     cap(
         format!("{p}/labels"),
         c.labels.len(),
@@ -1059,7 +1091,7 @@ fn bar_chart(c: &BarChartProps, p: &str, errs: &mut Vec<SpecError>) {
         "series",
         errs,
     );
-    series_lengths(&c.series, c.labels.len(), "labels", p, errs);
+    series_lengths(&c.series, c.labels.len(), "labels", p, errs, warnings);
     if c.variant == Some(BarVariant::Dumbbell) && c.series.len() != 2 {
         errs.push(err(
             &format!("{p}/series"),
@@ -1070,8 +1102,13 @@ fn bar_chart(c: &BarChartProps, p: &str, errs: &mut Vec<SpecError>) {
 
 /// `LineChart` (123 §4.3): ≤ 8 series × ≤ 60 labels, equal lengths, `slope` = exactly 2 labels,
 /// `bump` values integer ranks ≥ 1.
-fn line_chart(c: &LineChartProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, c.title.as_deref(), errs);
+fn line_chart(
+    c: &LineChartProps,
+    p: &str,
+    errs: &mut Vec<SpecError>,
+    warnings: &mut Vec<SpecError>,
+) {
+    title(p, c.title.as_deref(), warnings);
     cap(
         format!("{p}/labels"),
         c.labels.len(),
@@ -1086,7 +1123,7 @@ fn line_chart(c: &LineChartProps, p: &str, errs: &mut Vec<SpecError>) {
         "series",
         errs,
     );
-    series_lengths(&c.series, c.labels.len(), "labels", p, errs);
+    series_lengths(&c.series, c.labels.len(), "labels", p, errs, warnings);
     match c.variant {
         Some(LineVariant::Slope) if c.labels.len() != 2 => errs.push(err(
             &format!("{p}/labels"),
@@ -1109,9 +1146,14 @@ fn line_chart(c: &LineChartProps, p: &str, errs: &mut Vec<SpecError>) {
 }
 
 /// `ScatterChart` (123 §4.3): ≤ 200 points, ≤ 8 groups with unique ids, `group` resolves,
-/// `bubble` needs `size` everywhere, labels, refs.
-fn scatter_chart(c: &ScatterChartProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, c.title.as_deref(), errs);
+/// `bubble` needs `size` everywhere, soft labels, refs.
+fn scatter_chart(
+    c: &ScatterChartProps,
+    p: &str,
+    errs: &mut Vec<SpecError>,
+    warnings: &mut Vec<SpecError>,
+) {
+    title(p, c.title.as_deref(), warnings);
     cap(
         format!("{p}/points"),
         c.points.len(),
@@ -1134,7 +1176,7 @@ fn scatter_chart(c: &ScatterChartProps, p: &str, errs: &mut Vec<SpecError>) {
         errs,
     );
     for (i, g) in groups.iter().enumerate() {
-        label(format!("{p}/groups/{i}/label"), &g.label, errs);
+        label(format!("{p}/groups/{i}/label"), &g.label, warnings);
     }
     let bubble = c.variant == Some(ScatterVariant::Bubble);
     for (i, pt) in c.points.iter().enumerate() {
@@ -1148,15 +1190,20 @@ fn scatter_chart(c: &ScatterChartProps, p: &str, errs: &mut Vec<SpecError>) {
             ));
         }
         if let Some(l) = &pt.label {
-            label(format!("{p}/points/{i}/label"), l, errs);
+            label(format!("{p}/points/{i}/label"), l, warnings);
         }
         anchor_ref(format!("{p}/points/{i}/ref"), pt.r#ref.as_deref(), errs);
     }
 }
 
 /// `RadarChart` (123 §4.3): 3..=8 axes, ≤ 5 series of `axes.len()` values, `polar` = 1 series.
-fn radar_chart(c: &RadarChartProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, c.title.as_deref(), errs);
+fn radar_chart(
+    c: &RadarChartProps,
+    p: &str,
+    errs: &mut Vec<SpecError>,
+    warnings: &mut Vec<SpecError>,
+) {
+    title(p, c.title.as_deref(), warnings);
     within(format!("{p}/axes"), c.axes.len(), RADAR_AXES, "axes", errs);
     cap(
         format!("{p}/series"),
@@ -1165,7 +1212,7 @@ fn radar_chart(c: &RadarChartProps, p: &str, errs: &mut Vec<SpecError>) {
         "series",
         errs,
     );
-    series_lengths(&c.series, c.axes.len(), "axes", p, errs);
+    series_lengths(&c.series, c.axes.len(), "axes", p, errs, warnings);
     if c.variant == Some(RadarVariant::Polar) && c.series.len() != 1 {
         errs.push(err(
             &format!("{p}/series"),
@@ -1174,9 +1221,14 @@ fn radar_chart(c: &RadarChartProps, p: &str, errs: &mut Vec<SpecError>) {
     }
 }
 
-/// `Waterfall` (123 §4.3): ≤ 20 steps, labels.
-fn waterfall(w: &WaterfallProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, w.title.as_deref(), errs);
+/// `Waterfall` (123 §4.3): ≤ 20 steps, soft labels.
+fn waterfall(
+    w: &WaterfallProps,
+    p: &str,
+    errs: &mut Vec<SpecError>,
+    warnings: &mut Vec<SpecError>,
+) {
+    title(p, w.title.as_deref(), warnings);
     cap(
         format!("{p}/steps"),
         w.steps.len(),
@@ -1185,13 +1237,13 @@ fn waterfall(w: &WaterfallProps, p: &str, errs: &mut Vec<SpecError>) {
         errs,
     );
     for (i, s) in w.steps.iter().enumerate() {
-        label(format!("{p}/steps/{i}/label"), &s.label, errs);
+        label(format!("{p}/steps/{i}/label"), &s.label, warnings);
     }
 }
 
-/// `Funnel` (123 §4.3): ≤ 10 stages, values on all stages or none, labels.
-fn funnel(f: &FunnelProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, f.title.as_deref(), errs);
+/// `Funnel` (123 §4.3): ≤ 10 stages, values on all stages or none, soft labels.
+fn funnel(f: &FunnelProps, p: &str, errs: &mut Vec<SpecError>, warnings: &mut Vec<SpecError>) {
+    title(p, f.title.as_deref(), warnings);
     cap(
         format!("{p}/stages"),
         f.stages.len(),
@@ -1214,14 +1266,14 @@ fn funnel(f: &FunnelProps, p: &str, errs: &mut Vec<SpecError>) {
         }
     }
     for (i, s) in f.stages.iter().enumerate() {
-        label(format!("{p}/stages/{i}/label"), &s.label, errs);
+        label(format!("{p}/stages/{i}/label"), &s.label, warnings);
     }
 }
 
 /// `Gantt` (123 §4.3): ≤ 60 tasks with unique ids, ISO `start`/`end`/`today`, `end ≥ start`,
-/// `depends` resolving and not self, labels, refs.
-fn gantt(g: &GanttProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, g.title.as_deref(), errs);
+/// `depends` resolving and not self, soft labels, refs.
+fn gantt(g: &GanttProps, p: &str, errs: &mut Vec<SpecError>, warnings: &mut Vec<SpecError>) {
+    title(p, g.title.as_deref(), warnings);
     cap(
         format!("{p}/tasks"),
         g.tasks.len(),
@@ -1240,7 +1292,7 @@ fn gantt(g: &GanttProps, p: &str, errs: &mut Vec<SpecError>) {
     );
     for (i, t) in g.tasks.iter().enumerate() {
         let tp = format!("{p}/tasks/{i}");
-        label(format!("{tp}/label"), &t.label, errs);
+        label(format!("{tp}/label"), &t.label, warnings);
         anchor_ref(format!("{tp}/ref"), t.r#ref.as_deref(), errs);
         let start = iso(format!("{tp}/start"), &t.start, errs);
         let end = iso(format!("{tp}/end"), &t.end, errs);
@@ -1266,9 +1318,9 @@ fn gantt(g: &GanttProps, p: &str, errs: &mut Vec<SpecError>) {
 }
 
 /// `Quadrant` (123 §4.3): ≤ 40 items with unique ids, `quadrants` exactly 4, ticks exactly 2,
-/// labels, refs (`x`/`y` ∈ 0..=1 come from the schema).
-fn quadrant(q: &QuadrantProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, q.title.as_deref(), errs);
+/// soft labels, refs (`x`/`y` ∈ 0..=1 come from the schema).
+fn quadrant(q: &QuadrantProps, p: &str, errs: &mut Vec<SpecError>, warnings: &mut Vec<SpecError>) {
+    title(p, q.title.as_deref(), warnings);
     cap(
         format!("{p}/items"),
         q.items.len(),
@@ -1297,16 +1349,16 @@ fn quadrant(q: &QuadrantProps, p: &str, errs: &mut Vec<SpecError>) {
         errs,
     );
     for (i, it) in q.items.iter().enumerate() {
-        label(format!("{p}/items/{i}/label"), &it.label, errs);
+        label(format!("{p}/items/{i}/label"), &it.label, warnings);
         anchor_ref(format!("{p}/items/{i}/ref"), it.r#ref.as_deref(), errs);
     }
 }
 
 // ---- 123 part-of-whole + misc (W3) ----
 
-/// `Treemap` (123 §4.3): ≤ 60 cells over ≤ 12 groups, `value > 0`, labels, refs.
-fn treemap(t: &TreemapProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, t.title.as_deref(), errs);
+/// `Treemap` (123 §4.3): ≤ 60 cells over ≤ 12 groups, `value > 0`, soft labels, refs.
+fn treemap(t: &TreemapProps, p: &str, errs: &mut Vec<SpecError>, warnings: &mut Vec<SpecError>) {
+    title(p, t.title.as_deref(), warnings);
     cap(
         format!("{p}/items"),
         t.items.len(),
@@ -1329,15 +1381,15 @@ fn treemap(t: &TreemapProps, p: &str, errs: &mut Vec<SpecError>) {
                 format!("{} is not > 0", c.value),
             ));
         }
-        label(format!("{p}/items/{i}/label"), &c.label, errs);
+        label(format!("{p}/items/{i}/label"), &c.label, warnings);
         anchor_ref(format!("{p}/items/{i}/ref"), c.r#ref.as_deref(), errs);
     }
 }
 
 /// `Sankey` (123 §4.3): ≤ 24 nodes with unique ids, ≤ 48 flows whose ends resolve, `from ≠ to`,
 /// `value > 0`, no cycle — a DFS names the flow that closes one (`circular flow a → b → a`).
-fn sankey(s: &SankeyProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, s.title.as_deref(), errs);
+fn sankey(s: &SankeyProps, p: &str, errs: &mut Vec<SpecError>, warnings: &mut Vec<SpecError>) {
+    title(p, s.title.as_deref(), warnings);
     cap(
         format!("{p}/nodes"),
         s.nodes.len(),
@@ -1359,7 +1411,7 @@ fn sankey(s: &SankeyProps, p: &str, errs: &mut Vec<SpecError>) {
         errs,
     );
     for (i, n) in s.nodes.iter().enumerate() {
-        label(format!("{p}/nodes/{i}/label"), &n.label, errs);
+        label(format!("{p}/nodes/{i}/label"), &n.label, warnings);
     }
     let mut out: BTreeMap<&str, Vec<(usize, &str)>> = BTreeMap::new();
     for (i, f) in s.flows.iter().enumerate() {
@@ -1383,7 +1435,7 @@ fn sankey(s: &SankeyProps, p: &str, errs: &mut Vec<SpecError>) {
             ));
         }
         if let Some(l) = &f.label {
-            label(format!("{p}/flows/{i}/label"), l, errs);
+            label(format!("{p}/flows/{i}/label"), l, warnings);
         }
     }
     // Iterative DFS from every node in authored order; the first back edge is the error.
@@ -1423,8 +1475,8 @@ fn sankey(s: &SankeyProps, p: &str, errs: &mut Vec<SpecError>) {
 
 /// `Venn` (123 §4.3): exactly 2 or 3 sets with unique ids; each overlap names 2..=3 distinct
 /// known sets; no two overlaps name the same sets.
-fn venn(v: &VennProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, v.title.as_deref(), errs);
+fn venn(v: &VennProps, p: &str, errs: &mut Vec<SpecError>, warnings: &mut Vec<SpecError>) {
+    title(p, v.title.as_deref(), warnings);
     within(format!("{p}/sets"), v.sets.len(), VENN_SETS, "sets", errs);
     let ids = unique(
         &format!("{p}/sets"),
@@ -1433,12 +1485,12 @@ fn venn(v: &VennProps, p: &str, errs: &mut Vec<SpecError>) {
         errs,
     );
     for (i, s) in v.sets.iter().enumerate() {
-        label(format!("{p}/sets/{i}/label"), &s.label, errs);
+        label(format!("{p}/sets/{i}/label"), &s.label, warnings);
     }
     let mut seen: BTreeSet<Vec<&str>> = BTreeSet::new();
     for (i, o) in v.overlaps.iter().flatten().enumerate() {
         let op = format!("{p}/overlaps/{i}");
-        label(format!("{op}/label"), &o.label, errs);
+        label(format!("{op}/label"), &o.label, warnings);
         let mut key: Vec<&str> = o.sets.iter().map(String::as_str).collect();
         key.sort_unstable();
         key.dedup();
@@ -1457,9 +1509,9 @@ fn venn(v: &VennProps, p: &str, errs: &mut Vec<SpecError>) {
     }
 }
 
-/// `Loop` (123 §4.3): 2..=8 steps, labels, refs.
-fn loop_(l: &LoopProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, l.title.as_deref(), errs);
+/// `Loop` (123 §4.3): 2..=8 steps, soft labels, refs.
+fn loop_(l: &LoopProps, p: &str, errs: &mut Vec<SpecError>, warnings: &mut Vec<SpecError>) {
+    title(p, l.title.as_deref(), warnings);
     within(
         format!("{p}/steps"),
         l.steps.len(),
@@ -1468,14 +1520,14 @@ fn loop_(l: &LoopProps, p: &str, errs: &mut Vec<SpecError>) {
         errs,
     );
     for (i, s) in l.steps.iter().enumerate() {
-        label(format!("{p}/steps/{i}/label"), &s.label, errs);
+        label(format!("{p}/steps/{i}/label"), &s.label, warnings);
         anchor_ref(format!("{p}/steps/{i}/ref"), s.r#ref.as_deref(), errs);
     }
 }
 
-/// `Layers` (123 §4.3): ≤ 12 layers × ≤ 12 items, labels, refs.
-fn layers(l: &LayersProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, l.title.as_deref(), errs);
+/// `Layers` (123 §4.3): ≤ 12 layers × ≤ 12 items, soft labels, refs.
+fn layers(l: &LayersProps, p: &str, errs: &mut Vec<SpecError>, warnings: &mut Vec<SpecError>) {
+    title(p, l.title.as_deref(), warnings);
     cap(
         format!("{p}/layers"),
         l.layers.len(),
@@ -1484,7 +1536,7 @@ fn layers(l: &LayersProps, p: &str, errs: &mut Vec<SpecError>) {
         errs,
     );
     for (i, layer) in l.layers.iter().enumerate() {
-        label(format!("{p}/layers/{i}/label"), &layer.label, errs);
+        label(format!("{p}/layers/{i}/label"), &layer.label, warnings);
         anchor_ref(format!("{p}/layers/{i}/ref"), layer.r#ref.as_deref(), errs);
         cap(
             format!("{p}/layers/{i}/items"),
@@ -1498,8 +1550,8 @@ fn layers(l: &LayersProps, p: &str, errs: &mut Vec<SpecError>) {
 
 /// `Journey` (123 §4.3): ≤ 8 stages, ≤ 4 rows of `stages.len()` cells, `mood` one per stage in
 /// −1..=1, `pains[].stage` in range.
-fn journey(j: &JourneyProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, j.title.as_deref(), errs);
+fn journey(j: &JourneyProps, p: &str, errs: &mut Vec<SpecError>, warnings: &mut Vec<SpecError>) {
+    title(p, j.title.as_deref(), warnings);
     let n = j.stages.len();
     cap(format!("{p}/stages"), n, MAX_JOURNEY_STAGES, "stages", errs);
     cap(
@@ -1542,14 +1594,14 @@ fn journey(j: &JourneyProps, p: &str, errs: &mut Vec<SpecError>) {
                 format!("stage {} does not exist ({n} stages)", pain.stage),
             ));
         }
-        label(format!("{p}/pains/{i}/text"), &pain.text, errs);
+        label(format!("{p}/pains/{i}/text"), &pain.text, warnings);
     }
 }
 
-/// `Fishbone` (123 §4.3): ≤ 8 categories × ≤ 6 items, labels.
-fn fishbone(f: &FishboneProps, p: &str, errs: &mut Vec<SpecError>) {
-    title(p, f.title.as_deref(), errs);
-    label(format!("{p}/effect"), &f.effect, errs);
+/// `Fishbone` (123 §4.3): ≤ 8 categories × ≤ 6 items, soft labels.
+fn fishbone(f: &FishboneProps, p: &str, errs: &mut Vec<SpecError>, warnings: &mut Vec<SpecError>) {
+    title(p, f.title.as_deref(), warnings);
+    label(format!("{p}/effect"), &f.effect, warnings);
     cap(
         format!("{p}/causes"),
         f.causes.len(),
@@ -1558,7 +1610,7 @@ fn fishbone(f: &FishboneProps, p: &str, errs: &mut Vec<SpecError>) {
         errs,
     );
     for (i, c) in f.causes.iter().enumerate() {
-        label(format!("{p}/causes/{i}/category"), &c.category, errs);
+        label(format!("{p}/causes/{i}/category"), &c.category, warnings);
         cap(
             format!("{p}/causes/{i}/items"),
             c.items.len(),
@@ -1644,7 +1696,7 @@ const MAX_3D_CAPTION_CHARS: usize = 400;
 const MIN_3D_HEIGHT: u32 = 160;
 const MAX_3D_HEIGHT: u32 = 1200;
 
-fn model3d(m: &Model3DProps, p: &str, errs: &mut Vec<SpecError>) {
+fn model3d(m: &Model3DProps, p: &str, errs: &mut Vec<SpecError>, warnings: &mut Vec<SpecError>) {
     let trimmed = m.artifact.trim();
     if trimmed.is_empty() {
         errs.push(err(&format!("{p}/artifact"), "artifact must not be empty"));
@@ -1673,20 +1725,20 @@ fn model3d(m: &Model3DProps, p: &str, errs: &mut Vec<SpecError>) {
             format!("expected {MIN_3D_HEIGHT}..={MAX_3D_HEIGHT}"),
         ));
     }
-    if let Some(c) = &m.caption
-        && c.chars().count() > MAX_3D_CAPTION_CHARS
-    {
-        errs.push(err(
-            &format!("{p}/caption"),
-            format!(
-                "{} characters, limit {MAX_3D_CAPTION_CHARS}",
-                c.chars().count()
-            ),
-        ));
-    }
+    short(
+        format!("{p}/caption"),
+        m.caption.as_deref(),
+        MAX_3D_CAPTION_CHARS,
+        warnings,
+    );
 }
 
-fn scene3d_props(s: &Scene3DProps, p: &str, errs: &mut Vec<SpecError>) {
+fn scene3d_props(
+    s: &Scene3DProps,
+    p: &str,
+    errs: &mut Vec<SpecError>,
+    warnings: &mut Vec<SpecError>,
+) {
     if let Some(h) = s.height
         && !(MIN_3D_HEIGHT..=MAX_3D_HEIGHT).contains(&h)
     {
@@ -1695,17 +1747,12 @@ fn scene3d_props(s: &Scene3DProps, p: &str, errs: &mut Vec<SpecError>) {
             format!("expected {MIN_3D_HEIGHT}..={MAX_3D_HEIGHT}"),
         ));
     }
-    if let Some(c) = &s.caption
-        && c.chars().count() > MAX_3D_CAPTION_CHARS
-    {
-        errs.push(err(
-            &format!("{p}/caption"),
-            format!(
-                "{} characters, limit {MAX_3D_CAPTION_CHARS}",
-                c.chars().count()
-            ),
-        ));
-    }
+    short(
+        format!("{p}/caption"),
+        s.caption.as_deref(),
+        MAX_3D_CAPTION_CHARS,
+        warnings,
+    );
     if let Ok(bytes) = serde_json::to_vec(&s.spec)
         && bytes.len() > MAX_SCENE3D_BYTES
     {
@@ -2046,11 +2093,8 @@ mod tests {
         assert_eq!(
             got,
             [
-                "/elements/g/props/edges/0/label",
                 "/elements/g/props/edges/1/from",
                 "/elements/g/props/groups/1/id",
-                "/elements/g/props/groups/1/label",
-                "/elements/g/props/nodes/0/label",
             ]
         );
         let errs = errors(&body.to_string());
@@ -2059,11 +2103,28 @@ mod tests {
                 .any(|e| e.to_string() == "/elements/g/props/edges/1/from: unknown node \"zz\""),
             "{errs:?}"
         );
-        assert!(
-            errs.iter().any(
-                |e| e.to_string() == "/elements/g/props/nodes/0/label: 81 characters, limit 80"
-            ),
-            "{errs:?}"
+        // Cosmetic length overruns on valid topology parse Ok with warnings, never fatal errors.
+        let sub41 = "s".repeat(MAX_SUB_CHARS + 1);
+        let tag13 = "t".repeat(MAX_TAG_CHARS + 1);
+        let soft = json!({ "root": "g", "elements": { "g": { "type": "Graph", "props": {
+            "title": long,
+            "groups": [{ "id": "a", "label": long }],
+            "nodes": [{ "id": "n", "label": long, "sub": sub41, "tag": tag13, "group": "a" }],
+            "edges": [{ "from": "n", "to": "n", "label": long }]
+        } } } });
+        let parsed = crate::parse(&soft.to_string()).expect("cosmetic overruns must validate");
+        let mut warns: Vec<String> = parsed.warnings.iter().map(ToString::to_string).collect();
+        warns.sort();
+        assert_eq!(
+            warns,
+            [
+                "/elements/g/props/edges/0/label: 81 characters, limit 80",
+                "/elements/g/props/groups/0/label: 81 characters, limit 80",
+                "/elements/g/props/nodes/0/label: 81 characters, limit 80",
+                "/elements/g/props/nodes/0/sub: 41 characters, limit 40",
+                "/elements/g/props/nodes/0/tag: 13 characters, limit 12",
+                "/elements/g/props/title: 81 characters, limit 80",
+            ]
         );
     }
 
@@ -2428,9 +2489,21 @@ mod tests {
             ),
             [
                 "/elements/x/props/artifact: artifact must not be empty",
-                "/elements/x/props/caption: 401 characters, limit 400",
                 "/elements/x/props/view: expected one of iso, front, back, left, right, top, hero",
             ]
+        );
+        let long_model_caption = crate::parse(&body(
+            "Model3D",
+            json!({ "artifact": "a.glb", "caption": "x".repeat(401) }),
+        ))
+        .expect("401-char Model3D caption is a soft warning, not a fatal error");
+        assert_eq!(
+            long_model_caption
+                .warnings
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["/elements/x/props/caption: 401 characters, limit 400"]
         );
         assert_eq!(
             paths(&body(
@@ -2440,10 +2513,7 @@ mod tests {
             ["/elements/x/props/height"]
         );
         assert_eq!(
-            paths(&body(
-                "Model3D",
-                json!({ "artifact": "a".repeat(513) })
-            )),
+            paths(&body("Model3D", json!({ "artifact": "a".repeat(513) }))),
             ["/elements/x/props/artifact"]
         );
 
@@ -2461,6 +2531,19 @@ mod tests {
                 json!({ "spec": valid_scene, "height": 380, "caption": "Station residuals" })
             ))
             .is_ok()
+        );
+        let long_scene_caption = crate::parse(&body(
+            "Scene3D",
+            json!({ "spec": valid_scene, "caption": "x".repeat(401) }),
+        ))
+        .expect("401-char Scene3D caption is a soft warning, not a fatal error");
+        assert_eq!(
+            long_scene_caption
+                .warnings
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["/elements/x/props/caption: 401 characters, limit 400"]
         );
 
         let bad_version = json!({
@@ -2502,5 +2585,63 @@ mod tests {
             messages("Scene3D", json!({ "spec": bad_graph_edge })),
             ["/elements/x/props/spec/layers/0/edges/0/to: edge references unknown node 'missing'"]
         );
+    }
+
+    #[test]
+    fn soft_display_length_overruns_warn_across_diagrams_without_erroring() {
+        let sub41 = "a".repeat(MAX_SUB_CHARS + 1);
+        let label81 = "b".repeat(MAX_GRAPH_LABEL_CHARS + 1);
+
+        // Regression: Graph node with 41-char `sub` validates with no errors.
+        let g = crate::parse(&body(
+            "Graph",
+            json!({
+                "nodes": [{ "id": "api", "label": "API", "sub": sub41 }],
+                "edges": []
+            }),
+        ))
+        .expect("Graph with 41-char sub must validate");
+        assert_eq!(
+            g.warnings,
+            vec![err(
+                "/elements/x/props/nodes/0/sub",
+                "41 characters, limit 40"
+            )]
+        );
+
+        // StateMachine `sub` and `guard` > 40 chars, `label` > 80 chars.
+        let sm = crate::parse(&body(
+            "StateMachine",
+            json!({
+                "title": label81,
+                "states": [{ "id": "s1", "label": label81, "sub": sub41 }],
+                "transitions": [{ "from": "s1", "to": "s1", "label": label81, "guard": sub41 }]
+            }),
+        ))
+        .expect("StateMachine with over-long display strings must validate");
+        assert_eq!(sm.warnings.len(), 5, "{:?}", sm.warnings);
+
+        // Swimlane `sub` > 40 chars.
+        let sw = crate::parse(&body(
+            "Swimlane",
+            json!({
+                "lanes": [{ "id": "l1", "label": label81 }],
+                "steps": [{ "id": "st1", "lane": "l1", "label": label81, "sub": sub41 }],
+                "edges": []
+            }),
+        ))
+        .expect("Swimlane with 41-char sub must validate");
+        assert_eq!(sw.warnings.len(), 3, "{:?}", sw.warnings);
+
+        // Sequence `label` and `note` > 80 chars.
+        let seq = crate::parse(&body(
+            "Sequence",
+            json!({
+                "actors": [{ "id": "a", "label": label81 }, { "id": "b", "label": "B" }],
+                "steps": [{ "from": "a", "to": "b", "label": label81, "note": label81 }]
+            }),
+        ))
+        .expect("Sequence with over-long label/note must validate");
+        assert_eq!(seq.warnings.len(), 3, "{:?}", seq.warnings);
     }
 }

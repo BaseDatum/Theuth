@@ -14167,6 +14167,27 @@ mod tests {
         );
         let valid = "```json-render\n{\"root\": \"r\", \"elements\": {\"r\": {\"type\": \"Separator\", \"props\": {}}}}\n```";
         assert!(check_fences(None, valid, &mut warned).await.is_empty());
+        // Regression: cosmetic display-text overruns (e.g. 41-char Graph node `sub`, soft limit 40)
+        // must never fail `check_fences` or trigger a `<surface_error>` correction round.
+        let soft_overrun = format!(
+            "```json-render\n{}\n```",
+            serde_json::json!({
+                "root": "g",
+                "elements": {
+                    "g": {
+                        "type": "Graph",
+                        "props": {
+                            "nodes": [{ "id": "n", "label": "API", "sub": "a".repeat(surface::MAX_SUB_CHARS + 1) }],
+                            "edges": []
+                        }
+                    }
+                }
+            })
+        );
+        let soft_failing = check_fences(None, &soft_overrun, &mut warned).await;
+        assert!(soft_failing.is_empty(), "{soft_failing:?}");
+        assert!(correction_message(&on, &mut state.surface_rounds, &soft_failing).is_none());
+        assert_eq!(state.surface_rounds, 0);
         // No registry: mermaid/openui count as valid, an unclosed one still fails.
         assert!(
             check_fences(None, "```mermaid\ngraph TD\nA-->B[\n```\n", &mut warned)
@@ -17118,7 +17139,10 @@ mod tests {
         std::fs::write(&bad_docx, b"not a valid zip or docx").unwrap();
         match attachment_part(&bad_docx).await.unwrap() {
             ContentPart::Text(s) => {
-                let prefix = format!("the user attached: {} (could not convert: ", bad_docx.display());
+                let prefix = format!(
+                    "the user attached: {} (could not convert: ",
+                    bad_docx.display()
+                );
                 assert!(s.starts_with(&prefix), "expected error note, got: {s}");
                 assert!(s.ends_with(')'), "{s}");
                 assert_ne!(s, format!("the user attached: {}", bad_docx.display()));

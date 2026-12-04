@@ -141,12 +141,14 @@ export function SequenceSvg({
         )}
         {data.actors.map((ac) => {
           const x = laneX[ac.id]!
+          const shownActor = truncate(ac.label, 24)
           return (
             <g key={ac.id} data-actor={ac.id}>
               <line x1={x} y1={top + 8 + HEAD_H} x2={x} y2={H - 12} stroke={t.border} strokeWidth={1} />
               <rect x={x - HEAD_W / 2} y={top + 8} width={HEAD_W} height={HEAD_H} rx={6} fill={t.card} stroke={t.border} />
               <text x={x} y={top + 8 + HEAD_H / 2} textAnchor="middle" dominantBaseline="central" fontFamily={t.font} fontSize={FONT_PX} fill={t.foreground}>
-                {ac.label}
+                {shownActor !== ac.label && <title>{ac.label}</title>}
+                {shownActor}
               </text>
             </g>
           )
@@ -207,9 +209,10 @@ export function SequenceSvg({
           const d = self ? `M${x1} ${y} H${x1 + LOOP_W} V${y + LOOP_H} H${x1 + 6}` : `M${x1} ${y} H${x2}`
           const { style: ustyle, role, tabIndex, ...unit } = u.unit(id, unitLabel(`${i + 1}. ${name(st.from)} → ${name(st.to)}: ${st.label}`, st.note, st.state))
           // Note beside the arrow's right end when the lane has room, else left of its left end (§4.1).
+          const shownLabel = truncate(st.label, 80)
           const shown = st.note ? truncate(st.note, 24) : ''
           const noteW = Math.ceil(shown.length * SMALL_CH) + 8
-          const right = self ? x1 + LOOP_W + 8 + Math.ceil(st.label.length * 11.5 * 0.6) : Math.max(x1, x2)
+          const right = self ? x1 + LOOP_W + 8 + Math.ceil(shownLabel.length * 11.5 * 0.6) : Math.max(x1, x2)
           const noteX = right + 12 + noteW <= W - M ? right + 12 : Math.min(x1, x2) - 12 - noteW
           const noteY = self ? y + LOOP_H / 2 : y
           return (
@@ -227,7 +230,8 @@ export function SequenceSvg({
                 fontWeight={active ? 700 : 650}
                 fill={strong ? c : t.mutedForeground}
               >
-                {st.label}
+                {shownLabel !== st.label && <title>{st.label}</title>}
+                {shownLabel}
               </text>
               {shown && (
                 <>

@@ -61,7 +61,7 @@ pub const MAX_GRAPH_NODES: usize = 120;
 pub const MAX_GRAPH_EDGES: usize = 240;
 /// Most groups in one `Graph`.
 pub const MAX_GRAPH_GROUPS: usize = 12;
-/// Longest `Graph` node, edge or group label, in characters.
+/// Soft advisory length for `Graph` / diagram labels, in characters (warns, never fails).
 pub const MAX_GRAPH_LABEL_CHARS: usize = 80;
 /// Fewest and most `Sequence` actors.
 pub const SEQUENCE_ACTORS: std::ops::RangeInclusive<usize> = 2..=12;
@@ -71,10 +71,10 @@ pub const SEQUENCE_STEPS: std::ops::RangeInclusive<usize> = 1..=40;
 pub const MAX_EXCERPT_LINES: usize = 120;
 /// Largest `Excerpt.text`, in bytes.
 pub const MAX_EXCERPT_BYTES: usize = 16 * 1024;
-// ---- 123 diagram grammars (§4.3 hard caps) ----
-/// Longest `sub` (mono second line), in characters.
+// ---- 123 diagram grammars (§4.3 caps; display-text lengths are soft warnings) ----
+/// Soft advisory length for `sub`/`guard` (mono second line), in characters (warns, never fails).
 pub const MAX_SUB_CHARS: usize = 40;
-/// Longest `Graph` node `tag`, in characters.
+/// Soft advisory length for `Graph` node `tag`, in characters (warns, never fails).
 pub const MAX_TAG_CHARS: usize = 12;
 /// Deepest `Graph` group nesting through `parent` (a group with no parent is depth 1).
 pub const MAX_GRAPH_GROUP_DEPTH: usize = 3;
@@ -168,12 +168,16 @@ pub struct Parsed {
     pub spec: Spec,
     /// Whether `jsonrepair` had to fix the JSON before it parsed.
     pub repaired: bool,
+    /// Non-fatal cosmetic warnings (e.g. display-string length overruns).
+    /// Never cause validation to fail and never trigger a `<surface_error>`.
+    pub warnings: Vec<SpecError>,
 }
 
 /// Parse and validate one `json-render` fence body.
 ///
 /// Strict `serde_json` first; on failure `jsonrepair` then `serde_json` again (logged at
-/// `info` on target `surface`); then typed validation collecting every error.
+/// `info` on target `surface`); then typed validation collecting every error. Cosmetic
+/// display-text length overruns are recorded on [`Parsed::warnings`] and do not fail parsing.
 pub fn parse(body: &str) -> Result<Parsed, Vec<SpecError>> {
     if body.len() > MAX_FENCE_BYTES {
         return Err(vec![err(
@@ -195,7 +199,11 @@ pub fn parse(body: &str) -> Result<Parsed, Vec<SpecError>> {
             (v, true)
         }
     };
-    validate::validate(&value).map(|spec| Parsed { spec, repaired })
+    validate::validate(&value).map(|(spec, warnings)| Parsed {
+        spec,
+        repaired,
+        warnings,
+    })
 }
 
 /// What a streaming `show` call is doing, read off its cumulative partial argument JSON
@@ -229,6 +237,7 @@ pub fn partial_show(partial_json: &str) -> Option<PartialShow> {
 
 /// Validate every `json-render` fence in a markdown text; `(ordinal, errors)` for each
 /// failing fence, ordinal 1-based over the `json-render` fences only. Empty = nothing to fix.
+/// Cosmetic warnings (`Parsed::warnings`) are non-fatal and never appear here.
 ///
 /// Fences are found the way CommonMark does: an opening line of three or more `` ` `` or
 /// `~` (up to three spaces of indent) with the info string `json-render`, closed by a line
@@ -389,7 +398,7 @@ mod tests {
 
     const TRUNCATED: (&str, &str) = fixture!("broken-truncated");
 
-    const LOCATED: [((&str, &str), &str); 61] = [
+    const LOCATED: [((&str, &str), &str); 60] = [
         (fixture!("broken-unknown-type"), "/elements/t/type"),
         (fixture!("broken-missing-child"), "/elements/r/children/1"),
         (fixture!("broken-shared-child"), "/"),
@@ -567,10 +576,6 @@ mod tests {
             "/elements/g/props/groups/1/parent",
         ),
         (
-            fixture!("broken-graph-tag-length"),
-            "/elements/g/props/nodes/1/tag",
-        ),
-        (
             fixture!("broken-graph-legend-cap"),
             "/elements/g/props/legend",
         ),
@@ -735,5 +740,48 @@ mod tests {
         );
         assert_eq!(quote_line(body, "line:0"), None);
         assert_eq!(quote_line(body, "/root"), None);
+    }
+
+    #[test]
+    fn cosmetic_length_overruns_warn_without_failing_parse_or_check() {
+        let (_, tag_body) = fixture!("broken-graph-tag-length");
+        let parsed = parse(tag_body).expect("over-long tag is a warning, not an error");
+        assert!(
+            parsed
+                .warnings
+                .iter()
+                .any(|w| w.path == "/elements/g/props/nodes/1/tag"
+                    && w.message == "15 characters, limit 12"),
+            "{:#?}",
+            parsed.warnings
+        );
+        let reply = format!("Here is the graph:\n\n```json-render\n{tag_body}\n```\n");
+        assert!(check(&reply).is_empty(), "{:?}", check(&reply));
+
+        // Regression for the observed bug: 41-char Graph node `sub` (soft limit 40).
+        let sub41 = "a".repeat(MAX_SUB_CHARS + 1);
+        let graph_body = serde_json::json!({
+            "root": "g",
+            "elements": {
+                "g": {
+                    "type": "Graph",
+                    "props": {
+                        "nodes": [{ "id": "n", "label": "API", "sub": sub41 }],
+                        "edges": []
+                    }
+                }
+            }
+        })
+        .to_string();
+        let parsed = parse(&graph_body).expect("41-char sub must not fail validation");
+        assert_eq!(
+            parsed.warnings,
+            vec![err(
+                "/elements/g/props/nodes/0/sub",
+                "41 characters, limit 40"
+            )]
+        );
+        let reply = format!("```json-render\n{graph_body}\n```\n");
+        assert!(check(&reply).is_empty(), "{:?}", check(&reply));
     }
 }

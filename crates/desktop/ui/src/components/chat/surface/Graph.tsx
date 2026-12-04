@@ -7,7 +7,7 @@
 import { AppWindow, Bot, Box, Clock, Cloud, Code, Cpu, Database, File, Folder, GitBranch, Globe, Key, Laptop, ListOrdered, Lock, type LucideIcon, Mail, Package, Phone, Server, Settings, Shield, Terminal, User, Users } from 'lucide-react'
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef } from 'react'
 import { describe, svgA11y, unitLabel } from '@/lib/diagram/a11y'
-import { MaskedLabel } from '@/lib/diagram/label'
+import { MaskedLabel, truncate } from '@/lib/diagram/label'
 import { LEGEND_H, Legend, type LegendItem } from '@/lib/diagram/legend'
 import { type Arrow, markers, pointAt, sectionsPath } from '@/lib/diagram/path'
 import { DiagramTooltip } from '@/lib/diagram/tooltip'
@@ -282,21 +282,25 @@ function NodeBody({ node, x, y, w, h, t, fill }: { node: Node; x: number; y: num
   const total = lines + extra
   const top = y + h / 2 - ((total - 1) * LINE_PX) / 2
   const cx = x + w / 2 + (node.icon ? ICON_W / 2 : 0)
-  const tagW = node.tag ? node.tag.length * 6.6 + 8 : 0
+  const shownSub = node.sub ? truncate(node.sub, 40) : undefined
+  const shownTag = node.tag ? truncate(node.tag, 12) : undefined
+  const tagW = shownTag ? shownTag.length * 6.6 + 8 : 0
   return (
     <>
       {node.icon && <NodeIcon icon={node.icon} x={x + 10} y={y + h / 2 - 8} color={fill} />}
       <Label text={node.label} cx={cx} cy={top + ((lines - 1) * LINE_PX) / 2} fill={fill} t={t} weight={600} />
-      {node.sub && (
+      {shownSub && (
         <text x={cx} y={top + lines * LINE_PX} textAnchor="middle" dominantBaseline="central" fontFamily={MONO} fontSize={11} fill={t.mutedForeground}>
-          {node.sub}
+          {shownSub !== node.sub && <title>{node.sub}</title>}
+          {shownSub}
         </text>
       )}
-      {node.tag && (
+      {shownTag && (
         <g data-tag={node.tag}>
           <rect x={cx - tagW / 2} y={top + (lines + (node.sub ? 1 : 0)) * LINE_PX - 8} width={tagW} height={16} rx={2} fill={t.muted} />
           <text x={cx} y={top + (lines + (node.sub ? 1 : 0)) * LINE_PX} textAnchor="middle" dominantBaseline="central" fontFamily={MONO} fontSize={10} fill={t.mutedForeground}>
-            {node.tag}
+            {shownTag !== node.tag && <title>{node.tag}</title>}
+            {shownTag}
           </text>
         </g>
       )}

@@ -149,3 +149,71 @@ test('Deck interactive components (ActionButton, StreamControls, ResultBanner) m
       .r?.type,
   ).toBe('ResultBanner')
 })
+
+test('cosmetic display-text overruns are accepted while structural and artifact-ref limits stay hard', () => {
+  const long81 = 'x'.repeat(81)
+  const sub41 = 's'.repeat(41)
+  const tag15 = 'A VERY LONG TAG'
+  const caption401 = 'c'.repeat(401)
+  expect(
+    ok(
+      JSON.stringify({
+        root: 'g',
+        elements: {
+          g: {
+            type: 'Graph',
+            props: {
+              title: long81,
+              groups: [{ id: 'grp', label: long81 }],
+              nodes: [{ id: 'n', label: long81, sub: sub41, tag: tag15, group: 'grp' }],
+              edges: [{ from: 'n', to: 'n', label: long81 }],
+            },
+          },
+        },
+      }),
+    ).spec.elements.g?.type,
+  ).toBe('Graph')
+  expect(
+    ok(
+      JSON.stringify({
+        root: 's',
+        elements: {
+          s: {
+            type: 'Sequence',
+            props: {
+              actors: [
+                { id: 'a', label: long81 },
+                { id: 'b', label: 'B' },
+              ],
+              steps: [{ from: 'a', to: 'b', label: long81, note: long81 }],
+            },
+          },
+        },
+      }),
+    ).spec.elements.s?.type,
+  ).toBe('Sequence')
+  expect(
+    ok(
+      JSON.stringify({
+        root: 'm',
+        elements: { m: { type: 'Model3D', props: { artifact: 'flange.glb', caption: caption401 } } },
+      }),
+    ).spec.elements.m?.type,
+  ).toBe('Model3D')
+  expect(
+    ok(
+      JSON.stringify({
+        root: 's',
+        elements: { s: { type: 'Scene3D', props: { spec: { v: 1 }, caption: caption401 } } },
+      }),
+    ).spec.elements.s?.type,
+  ).toBe('Scene3D')
+  expect(
+    err(
+      JSON.stringify({
+        root: 'm',
+        elements: { m: { type: 'Model3D', props: { artifact: 'a'.repeat(513) } } },
+      }),
+    ),
+  ).toBe('/elements/m/props/artifact: 513 characters, limit 512')
+})

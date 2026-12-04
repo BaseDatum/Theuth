@@ -363,7 +363,10 @@ function Scene3DStageInner({
 
       {/* Caption strip */}
       {effectiveCaption && (
-        <div className="border-t border-border-subtle bg-layer-1 px-3 py-1.5 text-xs text-fg-secondary">
+        <div
+          className="line-clamp-3 border-t border-border-subtle bg-layer-1 px-3 py-1.5 text-xs text-fg-secondary"
+          title={effectiveCaption}
+        >
           {effectiveCaption}
         </div>
       )}
