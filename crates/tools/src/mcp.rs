@@ -2313,8 +2313,13 @@ impl Message<Progress> for Mcp {
 /// sentinel so the shell / env-var pass never sees secret values (or `$` / `` ` ``
 /// inside an external `#field` selector) and env/command output cannot inject
 /// secret lookups.
+///
+/// The sentinel starts and ends with `.` (not an identifier character, not a
+/// shell metacharacter, and not special inside unquoted heredocs or `${...}`)
+/// so an adjacent unbraced `$VAR{{secret:tok}}` terminates `$VAR` cleanly in
+/// both POSIX shells and the iOS pure-Rust `expand_env_vars` pass.
 fn extract_secret_placeholders(raw: &str) -> (String, String, Vec<String>) {
-    let prefix = format!("__theuth_sec_{}_", uuid::Uuid::new_v4().simple());
+    let prefix = format!(".__theuth_sec_{}_", uuid::Uuid::new_v4().simple());
     let mut masked = String::with_capacity(raw.len());
     let mut placeholders = Vec::new();
     let mut rest = raw;
@@ -2336,7 +2341,7 @@ fn extract_secret_placeholders(raw: &str) -> (String, String, Vec<String>) {
             placeholders.push(after_start[..len].to_owned());
             masked.push_str(&prefix);
             masked.push_str(&idx.to_string());
-            masked.push_str("__");
+            masked.push_str("__.");
             rest = &after_start[len..];
         } else {
             masked.push_str(open);
@@ -2347,7 +2352,7 @@ fn extract_secret_placeholders(raw: &str) -> (String, String, Vec<String>) {
     (masked, prefix, placeholders)
 }
 
-/// Replace each `{prefix}{idx}__` sentinel in `text` with `values[idx]` in one
+/// Replace each `{prefix}{idx}__.` sentinel in `text` with `values[idx]` in one
 /// forward pass so substituted secret values are never rescanned.
 fn splice_sentinels(text: &str, prefix: &str, values: &[String]) -> String {
     let mut out = String::with_capacity(text.len());
@@ -2355,12 +2360,12 @@ fn splice_sentinels(text: &str, prefix: &str, values: &[String]) -> String {
     while let Some(pos) = rest.find(prefix) {
         out.push_str(&rest[..pos]);
         let after = &rest[pos + prefix.len()..];
-        if let Some(end) = after.find("__")
+        if let Some(end) = after.find("__.")
             && let Ok(idx) = after[..end].parse::<usize>()
             && let Some(val) = values.get(idx)
         {
             out.push_str(val);
-            rest = &after[end + 2..];
+            rest = &after[end + 3..];
         } else {
             out.push_str(prefix);
             rest = after;
@@ -2411,7 +2416,37 @@ where
         return shell_pass(raw.to_owned()).await;
     }
     let expanded_masked = shell_pass(masked).await?;
-    let values = expand_secret_placeholders(placeholders).await?;
+    let mut used = vec![false; placeholders.len()];
+    let mut scan = expanded_masked.as_str();
+    while let Some(pos) = scan.find(&prefix) {
+        let after = &scan[pos + prefix.len()..];
+        if let Some(end) = after.find("__.")
+            && let Ok(idx) = after[..end].parse::<usize>()
+            && let Some(slot) = used.get_mut(idx)
+        {
+            *slot = true;
+            scan = &after[end + 3..];
+        } else {
+            scan = after;
+        }
+    }
+    let active_indices: Vec<usize> = used
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &u)| u.then_some(i))
+        .collect();
+    if active_indices.is_empty() {
+        return Ok(expanded_masked);
+    }
+    let active_placeholders: Vec<String> = active_indices
+        .iter()
+        .map(|&i| placeholders[i].clone())
+        .collect();
+    let resolved = expand_secret_placeholders(active_placeholders).await?;
+    let mut values = vec![String::new(); placeholders.len()];
+    for (idx, val) in active_indices.into_iter().zip(resolved) {
+        values[idx] = val;
+    }
     Ok(splice_sentinels(&expanded_masked, &prefix, &values))
 }
 
@@ -5409,6 +5444,27 @@ mod tests {
                 .unwrap(),
             format!("{{{{secret:tricky}}}} {tricky_secret}")
         );
+
+        // 4. Unbraced $VAR immediately adjacent to a placeholder (and literal dots)
+        // must terminate $VAR cleanly without merging into the sentinel.
+        let adjacent = "$THEUTH_MCP_SEC_ENV{{secret:tricky}}";
+        let want_adjacent = format!("outer_val{tricky_secret}");
+        assert_eq!(expand(adjacent).await.unwrap(), want_adjacent);
+        assert_eq!(expand_ios(adjacent).await.unwrap(), want_adjacent);
+
+        let dotted = "$THEUTH_MCP_SEC_ENV.{{secret:tricky}}.tail";
+        let want_dotted = format!("outer_val.{tricky_secret}.tail");
+        assert_eq!(expand(dotted).await.unwrap(), want_dotted);
+        assert_eq!(expand_ios(dotted).await.unwrap(), want_dotted);
+
+        // 5. Fallback `${VAR:-{{secret:...}}}` resolves only when the fallback branch is taken.
+        let taken = "${THEUTH_MCP_SEC_DEFINITELY_UNSET:-{{secret:tricky}}}";
+        assert_eq!(expand(taken).await.unwrap(), tricky_secret);
+        assert_eq!(expand_ios(taken).await.unwrap(), tricky_secret);
+
+        let untaken = "${THEUTH_MCP_SEC_ENV:-{{secret:missing_fallback}}}";
+        assert_eq!(expand(untaken).await.unwrap(), "outer_val");
+        assert_eq!(expand_ios(untaken).await.unwrap(), "outer_val");
     }
 
     /// Bug 3 regression: OAuth fields (`client_id`, `client_secret`, `scopes`,
