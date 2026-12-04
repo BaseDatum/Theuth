@@ -1681,6 +1681,7 @@ fn first_run(data_dir: &Path, config_path: &Path) -> std::io::Result<()> {
         ("native-apps.md", computer::NATIVE_APPS_SKILL.to_owned()),
         ("cells.md", cells::prompt::SKILL.to_owned()), // 171:A1
         ("forma.md", theuth_3d::FORMA_SKILL.to_owned()), // 236
+        ("svg-craft.md", svg_toolkit::SVG_CRAFT_SKILL.to_owned()),
     ] {
         let path = skills.join(name);
         if std::fs::read_to_string(&path).ok().as_deref() != Some(body.as_str()) {
@@ -2263,6 +2264,7 @@ async fn run() -> anyhow::Result<()> {
             Box::new(routes::RoutesPlugin),
             Box::new(computer::ComputerPlugin),
             Box::new(artifact::ArtifactPlugin),
+            Box::new(svg_toolkit::SvgToolkitPlugin),
             Box::new(theuth_3d::ThreeDPlugin),
             Box::new(app::AppPlugin),
             Box::new(search_providers::SearchProvidersPlugin),
@@ -2626,6 +2628,7 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
         Box::new(routes::RoutesPlugin),
         Box::new(computer::ComputerPlugin),
         Box::new(artifact::ArtifactPlugin),
+        Box::new(svg_toolkit::SvgToolkitPlugin),
         Box::new(theuth_3d::ThreeDPlugin),
         Box::new(app::AppPlugin),
         Box::new(search_providers::SearchProvidersPlugin),

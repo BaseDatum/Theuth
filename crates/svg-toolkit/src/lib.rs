@@ -17,7 +17,20 @@ use std::sync::Arc;
 
 use kameo::actor::ActorRef;
 use runtime::Runtime;
-use tools::{RegisterTool, ToolRegistry};
+use tools::{RegisterPrompt, RegisterTool, ToolRegistry};
+
+/// Bundled SVG & image craft system skill (installed into `<data_dir>/skills/svg-craft.md`).
+pub const SVG_CRAFT_SKILL: &str = include_str!("../../../skills/system/svg-craft/SKILL.md");
+
+/// System-prompt paragraph registered as `RegisterPrompt { plugin: "svg_toolkit" }`.
+pub const PROMPT: &str = "## SVG & image toolkit\n\
+Create, verify, animate, trace, and export SVGs and edit raster images in-process with the \
+Python runtime tools `svg_build`, `svg_verify`, `svg_export`, `svg_trace`, `svg_animate`, \
+`svg_frames`, and `image_edit` (load `load_skill(\"svg-craft\")` for icon-grid discipline, \
+JSON specs, and build → verify → iterate → export recipes). Never hand-write raw `<path d>` \
+coordinates when `svg_build` primitives, `boolean` ops, `stroke_to_outline`, or outlined `text` \
+can generate clean vector geometry; always inspect the preview PNGs and `svg_verify` contact \
+sheet before handing off with `show{path}`.";
 
 /// Register all SVG & image toolkit runtime tools on the engine's [`ToolRegistry`].
 pub async fn register(rt: &Runtime) {
@@ -43,6 +56,12 @@ pub async fn register_on(reg: &ActorRef<ToolRegistry>) {
         .await;
     let _ = reg
         .ask(RegisterTool(Arc::new(image_edit::ImageEditTool)))
+        .await;
+    let _ = reg
+        .ask(RegisterPrompt {
+            plugin: "svg_toolkit",
+            text: PROMPT.to_owned(),
+        })
         .await;
 }
 
