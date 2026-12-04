@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::io::Cursor;
 use std::ptr::{self, NonNull};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use bytes::Bytes;
 use image::ExtendedColorType;
@@ -51,6 +51,8 @@ const JPEG_QUALITY: u8 = 75;
 const MIN_BITRATE_BPS: u32 = 500_000;
 /// Maximum encoder bitrate ceiling in bits per second (`24 Mbps`).
 const MAX_BITRATE_BPS: u32 = 24_000_000;
+/// Consecutive VideoToolbox resize/rebuild failures before explicitly transitioning to JPEG.
+const MAX_VT_REBUILD_FAILURES: u32 = 3;
 
 /// Per-frame metadata attached to each `encode_image_buffer` call and propagated into
 /// the emitted [`FrameHeader`].
@@ -95,19 +97,54 @@ impl EncodeFrameMeta {
 /// `VideoDelta`, or `JpegFrame`).
 pub type FrameSink = Arc<dyn Fn(Frame) + Send + Sync>;
 
-/// Shared state owned by the encoder and passed to the VideoToolbox C output callback.
+/// Callback invoked when the encoder transitions codec/backend at runtime
+/// (e.g. VideoToolbox rebuild failure falling back to JPEG) so the host can
+/// update `ActiveWindow` capabilities and emit a fresh `Geometry (0x05)` frame.
+pub type CodecChangeCallback = Arc<dyn Fn(CodecKind, EncoderBackend) + Send + Sync>;
+
+const fn codec_to_u8(codec: CodecKind) -> u8 {
+    match codec {
+        CodecKind::Avc1 => 0,
+        CodecKind::Hvc1 => 1,
+        CodecKind::Jpeg => 2,
+    }
+}
+
+const fn codec_from_u8(raw: u8) -> CodecKind {
+    match raw {
+        1 => CodecKind::Hvc1,
+        2 => CodecKind::Jpeg,
+        _ => CodecKind::Avc1,
+    }
+}
+
+/// Shared state owned by the encoder via a raw heap pointer (`Box::into_raw`) and passed
+/// to the VideoToolbox C output callback.
+///
+/// Using `NonNull<OutputState>` instead of `Box<OutputState>` avoids violating Rust's
+/// `Box` `noalias` uniqueness invariant when `MacEncoder` is moved by value while a
+/// VideoToolbox session holds `refcon`.
 ///
 /// Lifetime invariant: `VTCompressionSession::complete_frames` + `invalidate` are ALWAYS
-/// called before `OutputState` is dropped, so the C callback can never outlive `OutputState`.
+/// called in `MacEncoder::teardown_vt_session` before `OutputState` is reclaimed in `Drop`.
 struct OutputState {
-    codec: CodecKind,
+    codec: AtomicU8,
     sink: FrameSink,
     gop_id: AtomicU32,
     seq: AtomicU32,
     last_extradata: std::sync::Mutex<Option<Vec<u8>>>,
+    last_video_config: std::sync::Mutex<Option<Frame>>,
 }
 
 impl OutputState {
+    fn codec(&self) -> CodecKind {
+        codec_from_u8(self.codec.load(Ordering::Acquire))
+    }
+
+    fn set_codec(&self, codec: CodecKind) {
+        self.codec.store(codec_to_u8(codec), Ordering::Release);
+    }
+
     fn next_seq(&self) -> u32 {
         self.seq.fetch_add(1, Ordering::Relaxed)
     }
@@ -118,6 +155,19 @@ impl OutputState {
 
     fn current_gop(&self) -> u32 {
         self.gop_id.load(Ordering::Relaxed)
+    }
+
+    fn clear_extradata(&self) {
+        if let Ok(mut guard) = self.last_extradata.lock() {
+            *guard = None;
+        }
+    }
+
+    fn clear_video_config(&self) {
+        self.clear_extradata();
+        if let Ok(mut guard) = self.last_video_config.lock() {
+            *guard = None;
+        }
     }
 }
 
@@ -136,12 +186,15 @@ pub struct MacEncoder {
     fps: u32,
     bitrate_bps: u32,
     force_idr: AtomicBool,
+    consecutive_vt_rebuild_failures: u32,
+    on_codec_change: Option<CodecChangeCallback>,
     session: Option<CFRetained<VTCompressionSession>>,
-    output_state: Box<OutputState>,
+    /// Owned via `Box::into_raw`; reclaimed in `Drop` strictly after `teardown_vt_session()`.
+    output_state: NonNull<OutputState>,
 }
 
 // SAFETY: `VTCompressionSession` is thread-safe when access is serialized behind `&mut self`
-// (or a `Mutex<MacEncoder>`), and `OutputState` uses atomics/mutexes.
+// (or a `Mutex<MacEncoder>`), and `OutputState` is `Send + Sync` (all fields use atomics/mutexes).
 unsafe impl Send for MacEncoder {}
 
 impl MacEncoder {
@@ -161,13 +214,16 @@ impl MacEncoder {
         let fps = fps.clamp(1, 120);
         let bitrate_bps = default_bitrate_bps(width, height, fps, codec);
 
-        let output_state = Box::new(OutputState {
-            codec,
+        let raw_state = Box::into_raw(Box::new(OutputState {
+            codec: AtomicU8::new(codec_to_u8(codec)),
             sink,
             gop_id: AtomicU32::new(0),
             seq: AtomicU32::new(1),
             last_extradata: std::sync::Mutex::new(None),
-        });
+            last_video_config: std::sync::Mutex::new(None),
+        }));
+        // SAFETY: `Box::into_raw` never returns a null pointer.
+        let output_state = unsafe { NonNull::new_unchecked(raw_state) };
 
         let mut enc = Self {
             codec,
@@ -181,15 +237,28 @@ impl MacEncoder {
             fps,
             bitrate_bps,
             force_idr: AtomicBool::new(true),
+            consecutive_vt_rebuild_failures: 0,
+            on_codec_change: None,
             session: None,
             output_state,
         };
 
         if codec != CodecKind::Jpeg {
-            enc.rebuild_vt_session()?;
+            enc.rebuild_vt_session_for(width, height, bitrate_bps)?;
         }
 
         Ok(enc)
+    }
+
+    fn output_state(&self) -> &OutputState {
+        // SAFETY: `self.output_state` is valid for the entire lifetime of `self` and only
+        // reclaimed in `Drop` after `teardown_vt_session()`.
+        unsafe { self.output_state.as_ref() }
+    }
+
+    /// Register a callback invoked whenever the encoder transitions codec/backend at runtime.
+    pub fn set_on_codec_change(&mut self, cb: CodecChangeCallback) {
+        self.on_codec_change = Some(cb);
     }
 
     /// Active wire codec (`Avc1`, `Hvc1`, or `Jpeg`).
@@ -204,9 +273,60 @@ impl MacEncoder {
         self.backend
     }
 
-    /// Schedule an immediate IDR keyframe on the next encoded frame.
+    /// Return the most recently emitted `VideoConfig (0x01)` frame, if any.
+    #[must_use]
+    pub fn latest_video_config(&self) -> Option<Frame> {
+        self.output_state()
+            .last_video_config
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+    }
+
+    /// Schedule an immediate IDR keyframe on the next encoded frame and clear cached
+    /// extradata so the forced IDR always emits a fresh `VideoConfig (0x01)` first.
     pub fn request_idr(&self) {
+        self.output_state().clear_extradata();
         self.force_idr.store(true, Ordering::Release);
+    }
+
+    /// Dynamically switch this encoder to `target` codec (e.g. when a new subscriber
+    /// requires a lower common codec such as `Avc1` or `Jpeg`).
+    pub fn switch_codec(
+        &mut self,
+        target: CodecKind,
+    ) -> Result<(CodecKind, EncoderBackend), HostError> {
+        if self.codec == target {
+            self.request_idr();
+            return Ok((self.codec, self.backend));
+        }
+        if target == CodecKind::Jpeg {
+            self.teardown_vt_session();
+            self.codec = CodecKind::Jpeg;
+            self.backend = EncoderBackend::Jpeg;
+            self.consecutive_vt_rebuild_failures = 0;
+            self.output_state().set_codec(CodecKind::Jpeg);
+            self.output_state().clear_video_config();
+            return Ok((self.codec, self.backend));
+        }
+
+        let new_bitrate = default_bitrate_bps(self.width, self.height, self.fps, target);
+        let prev_codec = self.codec;
+        let prev_backend = self.backend;
+        self.teardown_vt_session();
+        self.codec = target;
+        self.backend = EncoderBackend::Videotoolbox;
+        self.output_state().set_codec(target);
+        if let Err(err) = self.rebuild_vt_session_for(self.width, self.height, new_bitrate) {
+            self.codec = prev_codec;
+            self.backend = prev_backend;
+            self.output_state().set_codec(prev_codec);
+            if prev_codec != CodecKind::Jpeg {
+                let _ = self.rebuild_vt_session_for(self.width, self.height, self.bitrate_bps);
+            }
+            return Err(err);
+        }
+        Ok((self.codec, self.backend))
     }
 
     /// Update target frame rate (affects VideoToolbox expected frame rate & keyframe interval).
@@ -255,15 +375,29 @@ impl MacEncoder {
 
         let buf_w = align_even(CVPixelBufferGetWidth(image_buffer) as u32);
         let buf_h = align_even(CVPixelBufferGetHeight(image_buffer) as u32);
-        if buf_w != self.width || buf_h != self.height {
-            self.width = buf_w;
-            self.height = buf_h;
-            self.bitrate_bps = default_bitrate_bps(buf_w, buf_h, self.fps, self.codec);
-            self.rebuild_vt_session()?;
+        if buf_w != self.width || buf_h != self.height || self.session.is_none() {
+            let new_bitrate = default_bitrate_bps(buf_w, buf_h, self.fps, self.codec);
+            if let Err(err) = self.rebuild_vt_session_for(buf_w, buf_h, new_bitrate) {
+                self.consecutive_vt_rebuild_failures =
+                    self.consecutive_vt_rebuild_failures.saturating_add(1);
+                if self.consecutive_vt_rebuild_failures >= MAX_VT_REBUILD_FAILURES {
+                    tracing::warn!(
+                        error = %err,
+                        width = buf_w,
+                        height = buf_h,
+                        "VideoToolbox rebuild failed repeatedly; transitioning stream explicitly to JPEG"
+                    );
+                    self.transition_to_jpeg(buf_w, buf_h);
+                    return self.encode_jpeg(image_buffer, pts_us, meta);
+                }
+                return Err(err);
+            }
         }
 
         let Some(ref session) = self.session else {
-            return self.encode_jpeg(image_buffer, pts_us, meta);
+            return Err(HostError::Other(
+                "VTCompressionSession unavailable for video encode".to_owned(),
+            ));
         };
 
         let want_idr = self.force_idr.swap(false, Ordering::AcqRel);
@@ -323,33 +457,53 @@ impl MacEncoder {
         }
     }
 
-    fn rebuild_vt_session(&mut self) -> Result<(), HostError> {
+    fn transition_to_jpeg(&mut self, width: u32, height: u32) {
         self.teardown_vt_session();
-        if let Ok(mut guard) = self.output_state.last_extradata.lock() {
-            *guard = None;
+        self.codec = CodecKind::Jpeg;
+        self.backend = EncoderBackend::Jpeg;
+        self.width = width;
+        self.height = height;
+        self.consecutive_vt_rebuild_failures = 0;
+        self.output_state().set_codec(CodecKind::Jpeg);
+        self.output_state().clear_video_config();
+        if let Some(ref cb) = self.on_codec_change {
+            cb(CodecKind::Jpeg, EncoderBackend::Jpeg);
         }
-        self.force_idr.store(true, Ordering::Release);
+    }
 
+    fn rebuild_vt_session_for(
+        &mut self,
+        width: u32,
+        height: u32,
+        bitrate_bps: u32,
+    ) -> Result<(), HostError> {
         let codec_type = match self.codec {
             CodecKind::Avc1 => kCMVideoCodecType_H264,
             CodecKind::Hvc1 => kCMVideoCodecType_HEVC,
             CodecKind::Jpeg => return Ok(()),
         };
 
-        let refcon = (&*self.output_state as *const OutputState).cast_mut().cast::<c_void>();
+        let refcon = self.output_state.as_ptr().cast::<c_void>();
 
+        // Create the replacement VTCompressionSession BEFORE committing width/height or
+        // tearing down the old session so a failed resize never leaves stale committed dims.
         // Try low-latency rate control first; fall back to standard RC if rejected (§2.1).
-        let session = create_vt_session(self.width, self.height, codec_type, true, refcon)
+        let session = create_vt_session(width, height, codec_type, true, refcon)
             .or_else(|err| {
                 tracing::debug!(
                     error = %err,
                     codec = ?self.codec,
                     "EnableLowLatencyRateControl rejected; retrying standard rate control"
                 );
-                create_vt_session(self.width, self.height, codec_type, false, refcon)
+                create_vt_session(width, height, codec_type, false, refcon)
             })?;
 
-        configure_vt_session(&session, self.codec, self.fps, self.bitrate_bps);
+        // Flush and invalidate the previous session before exposing the new one.
+        self.teardown_vt_session();
+        self.output_state().clear_video_config();
+        self.force_idr.store(true, Ordering::Release);
+
+        configure_vt_session(&session, self.codec, self.fps, bitrate_bps);
 
         // SAFETY: Pre-allocate encoder resources.
         let prep = unsafe { session.prepare_to_encode_frames() };
@@ -357,6 +511,10 @@ impl MacEncoder {
             tracing::debug!(status = prep, "VTCompressionSessionPrepareToEncodeFrames returned non-zero");
         }
 
+        self.width = width;
+        self.height = height;
+        self.bitrate_bps = bitrate_bps;
+        self.consecutive_vt_rebuild_failures = 0;
         self.session = Some(session);
         Ok(())
     }
@@ -368,12 +526,13 @@ impl MacEncoder {
         meta: EncodeFrameMeta,
     ) -> Result<(), HostError> {
         let jpeg_bytes = cv_pixel_buffer_to_jpeg(image_buffer, JPEG_QUALITY)?;
+        let state = self.output_state();
         let header = FrameHeader {
             version: WIRE_VERSION,
             frame_type: FrameType::JpegFrame,
             flags: meta.to_flags(CodecKind::Jpeg),
-            gop_id: self.output_state.current_gop(),
-            seq: self.output_state.next_seq(),
+            gop_id: state.current_gop(),
+            seq: state.next_seq(),
             pts_us,
             width_px: meta.width_px,
             height_px: meta.height_px,
@@ -382,7 +541,7 @@ impl MacEncoder {
             payload_len: jpeg_bytes.len() as u32,
         };
         if let Ok(frame) = Frame::new(header, Bytes::from(jpeg_bytes)) {
-            (self.output_state.sink)(frame);
+            (state.sink)(frame);
         }
         Ok(())
     }
@@ -390,8 +549,13 @@ impl MacEncoder {
 
 impl Drop for MacEncoder {
     fn drop(&mut self) {
-        // Must complete & invalidate VTCompressionSession BEFORE `output_state` is dropped.
+        // Must complete & invalidate VTCompressionSession BEFORE `output_state` is reclaimed.
         self.teardown_vt_session();
+        // SAFETY: `self.output_state` was allocated with `Box::into_raw` in `MacEncoder::new`
+        // and `teardown_vt_session()` guarantees VideoToolbox can no longer access it.
+        unsafe {
+            drop(Box::from_raw(self.output_state.as_ptr()));
+        }
     }
 }
 
@@ -616,11 +780,12 @@ unsafe extern "C-unwind" fn vt_output_callback(
             },
         ),
     };
-    let flags = meta.to_flags(state.codec);
+    let state_codec = state.codec();
+    let flags = meta.to_flags(state_codec);
 
     let gop_id = if is_key {
         let new_gop = state.bump_gop();
-        if let Some(extradata) = extract_codec_extradata(sample, state.codec) {
+        if let Some(extradata) = extract_codec_extradata(sample, state_codec) {
             let changed = state
                 .last_extradata
                 .lock()
@@ -634,9 +799,10 @@ unsafe extern "C-unwind" fn vt_output_callback(
                 })
                 .unwrap_or(true);
 
-            // Emit `VideoConfig (0x01)` before the first IDR and whenever extradata changes (§3.4).
+            // Emit `VideoConfig (0x01)` before the first IDR, on any extradata change,
+            // and on every forced IDR (where `request_idr` clears `last_extradata`).
             if changed || new_gop == 1 {
-                let codec_str = format_rfc6381_codec(state.codec, &extradata);
+                let codec_str = format_rfc6381_codec(state_codec, &extradata);
                 let cfg_payload = VideoConfigPayload {
                     codec: codec_str,
                     extradata,
@@ -655,6 +821,9 @@ unsafe extern "C-unwind" fn vt_output_callback(
                     payload_len: 0,
                 };
                 if let Ok(cfg_frame) = Frame::video_config(cfg_hdr, &cfg_payload) {
+                    if let Ok(mut guard) = state.last_video_config.lock() {
+                        *guard = Some(cfg_frame.clone());
+                    }
                     (state.sink)(cfg_frame);
                 }
             }
@@ -818,7 +987,17 @@ pub fn format_rfc6381_codec(codec: CodecKind, extradata: &[u8]) -> String {
                 .reverse_bits();
                 let level_idc = extradata[12];
                 // Strictly `hvc1.*`, never `hev1.*` (§3.6).
-                format!("hvc1.{profile_space}{profile_idc}.{compat:X}.{tier}{level_idc}.B0")
+                // Format `general_constraint_indicator_flags` (`extradata[6..12]`) up to the
+                // last non-zero byte, matching `crate::avcc::hvc1_codec_string`.
+                let mut s = format!("hvc1.{profile_space}{profile_idc}.{compat:X}.{tier}{level_idc}");
+                let constraints = &extradata[6..12];
+                if let Some(last) = constraints.iter().rposition(|&b| b != 0) {
+                    use std::fmt::Write as _;
+                    for &b in &constraints[..=last] {
+                        let _ = write!(s, ".{b:02X}");
+                    }
+                }
+                s
             } else {
                 "hvc1.1.6.L123.B0".to_owned()
             }
@@ -911,14 +1090,61 @@ mod tests {
         let avcc = [1u8, 0x64, 0x00, 0x28, 0xFF];
         assert_eq!(format_rfc6381_codec(CodecKind::Avc1, &avcc), "avc1.640028");
 
+        // Standard Main profile with constraint byte 0xB0.
         let mut hvcc = [0u8; 23];
         hvcc[0] = 1;
         hvcc[1] = 1; // Main profile, Main tier
         hvcc[2..6].copy_from_slice(&0x6000_0000u32.to_be_bytes());
+        hvcc[6] = 0xB0;
         hvcc[12] = 123;
-        let s = format_rfc6381_codec(CodecKind::Hvc1, &hvcc);
-        assert!(s.starts_with("hvc1.1."), "unexpected hvc1 string: {s}");
-        assert!(s.contains(".L123."));
+        assert_eq!(
+            format_rfc6381_codec(CodecKind::Hvc1, &hvcc),
+            "hvc1.1.6.L123.B0"
+        );
+
+        // Non-B0 multi-byte constraint flags must be formatted from extradata[6..12].
+        hvcc[6..12].copy_from_slice(&[0x90, 0x00, 0x01, 0x00, 0x00, 0x00]);
+        assert_eq!(
+            format_rfc6381_codec(CodecKind::Hvc1, &hvcc),
+            "hvc1.1.6.L123.90.00.01"
+        );
+
+        // All-zero constraint flags omit trailing zeros, matching `avcc::hvc1_codec_string`.
+        hvcc[6..12].copy_from_slice(&[0u8; 6]);
+        assert_eq!(
+            format_rfc6381_codec(CodecKind::Hvc1, &hvcc),
+            "hvc1.1.6.L123"
+        );
+    }
+
+    #[test]
+    fn request_idr_clears_last_extradata_and_transition_to_jpeg_notifies_callback() {
+        let sink: FrameSink = Arc::new(|_| {});
+        let mut enc = MacEncoder::new(CodecKind::Jpeg, 320, 240, 30, sink).expect("init jpeg");
+
+        // Simulate cached extradata and verify `request_idr()` clears it so next IDR emits VideoConfig.
+        *enc.output_state().last_extradata.lock().unwrap() = Some(vec![1, 0x64, 0x00, 0x28]);
+        enc.request_idr();
+        assert!(enc.output_state().last_extradata.lock().unwrap().is_none());
+        assert!(enc.force_idr.load(Ordering::Acquire));
+
+        // Verify `transition_to_jpeg` updates codec/backend, dimensions, and notifies callback.
+        let notified: Arc<Mutex<Option<(CodecKind, EncoderBackend)>>> = Arc::new(Mutex::new(None));
+        let notified_cb = Arc::clone(&notified);
+        enc.set_on_codec_change(Arc::new(move |codec, backend| {
+            *notified_cb.lock().unwrap() = Some((codec, backend));
+        }));
+        enc.codec = CodecKind::Avc1;
+        enc.backend = EncoderBackend::Videotoolbox;
+        enc.transition_to_jpeg(640, 480);
+
+        assert_eq!(enc.codec(), CodecKind::Jpeg);
+        assert_eq!(enc.backend(), EncoderBackend::Jpeg);
+        assert_eq!((enc.width, enc.height), (640, 480));
+        assert_eq!(
+            *notified.lock().unwrap(),
+            Some((CodecKind::Jpeg, EncoderBackend::Jpeg))
+        );
     }
 
     #[test]
@@ -983,19 +1209,41 @@ mod tests {
         enc.encode_image_buffer(&pb, 0, meta).expect("encode frame");
         enc.flush();
 
+        // Requesting IDR must re-emit VideoConfig before the forced VideoKey (hosts #8).
+        enc.request_idr();
+        enc.encode_image_buffer(&pb, 33_333, meta)
+            .expect("encode forced IDR frame");
+        enc.flush();
+
+        assert!(
+            enc.latest_video_config().is_some(),
+            "latest VideoConfig should be cached on OutputState"
+        );
+
         let emitted = frames.lock().unwrap();
-        let cfg = emitted
+        let configs: Vec<&Frame> = emitted
             .iter()
-            .find(|f| f.header.frame_type == FrameType::VideoConfig)
-            .expect("VideoConfig frame emitted");
-        let parsed_cfg = VideoConfigPayload::decode(&cfg.payload).expect("decode VideoConfig");
+            .filter(|f| f.header.frame_type == FrameType::VideoConfig)
+            .collect();
+        assert!(
+            configs.len() >= 2,
+            "expected VideoConfig on initial IDR and forced IDR, got {}",
+            configs.len()
+        );
+        let parsed_cfg = VideoConfigPayload::decode(&configs[0].payload).expect("decode VideoConfig");
         assert!(parsed_cfg.codec.starts_with("avc1."));
         assert!(parsed_cfg.extradata.len() > 6 && parsed_cfg.extradata[0] == 1);
 
-        let key = emitted
+        let keys: Vec<&Frame> = emitted
             .iter()
-            .find(|f| f.header.frame_type == FrameType::VideoKey)
-            .expect("VideoKey IDR frame emitted");
+            .filter(|f| f.header.frame_type == FrameType::VideoKey)
+            .collect();
+        assert!(
+            keys.len() >= 2,
+            "expected initial and forced VideoKey IDR frames, got {}",
+            keys.len()
+        );
+        let key = keys[0];
         assert!(key.payload.len() > 4);
         let nal_len =
             u32::from_be_bytes([key.payload[0], key.payload[1], key.payload[2], key.payload[3]])

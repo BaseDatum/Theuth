@@ -14,7 +14,7 @@ use std::sync::{Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
 use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_core_foundation::{CFRunLoop, CGPoint, CGRect, CGSize, kCFRunLoopDefaultMode};
@@ -82,60 +82,109 @@ struct RunLoopWorker {
 }
 
 impl RunLoopWorker {
-    fn global() -> &'static Self {
-        static WORKER: OnceLock<RunLoopWorker> = OnceLock::new();
-        WORKER.get_or_init(|| {
-            let (tx, rx) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
-            let _ = thread::Builder::new()
-                .name("winstream-vdisplay-rl".to_owned())
-                .spawn(move || {
+    fn spawn() -> Result<Self, VDisplayError> {
+        let (tx, rx) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        thread::Builder::new()
+            .name("winstream-vdisplay-rl".to_owned())
+            .spawn(move || {
+                loop {
+                    let mut disconnected = false;
                     loop {
-                        while let Ok(job) = rx.try_recv() {
-                            job();
+                        match rx.try_recv() {
+                            Ok(job) => autoreleasepool(|_| job()),
+                            Err(mpsc::TryRecvError::Empty) => break,
+                            Err(mpsc::TryRecvError::Disconnected) => {
+                                disconnected = true;
+                                break;
+                            }
                         }
-                        // Pump the thread's CFRunLoop briefly so WindowServer / GCD callbacks
-                        // attached to this thread's run loop are serviced.
+                    }
+                    if disconnected {
+                        break;
+                    }
+                    // Pump the thread's CFRunLoop briefly so WindowServer / GCD callbacks
+                    // attached to this thread's run loop are serviced.
+                    autoreleasepool(|_| {
                         // SAFETY: `kCFRunLoopDefaultMode` is a valid CFRunLoopMode constant.
                         unsafe {
                             let mode = kCFRunLoopDefaultMode;
                             CFRunLoop::run_in_mode(mode, 0.02, true);
                         }
-                        if let Ok(job) = rx.recv_timeout(Duration::from_millis(15)) {
-                            job();
-                        }
+                    });
+                    match rx.recv_timeout(Duration::from_millis(15)) {
+                        Ok(job) => autoreleasepool(|_| job()),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
-                });
-            Self { tx }
-        })
+                }
+            })
+            .map_err(|e| {
+                VDisplayError::Unavailable(format!(
+                    "failed to spawn winstream-vdisplay-rl thread: {e}"
+                ))
+            })?;
+        Ok(Self { tx })
     }
 
-    fn run<T: Send + 'static>(&self, f: impl FnOnce() -> T + Send + 'static) -> T {
-        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        let _ = self.tx.send(Box::new(move || {
-            let _ = reply_tx.send(f());
-        }));
-        reply_rx
-            .recv()
-            .expect("winstream-vdisplay-rl worker exited unexpectedly")
+    fn global() -> Result<&'static Self, VDisplayError> {
+        static WORKER: OnceLock<Result<RunLoopWorker, String>> = OnceLock::new();
+        WORKER
+            .get_or_init(|| Self::spawn().map_err(|e| e.to_string()))
+            .as_ref()
+            .map_err(|e| VDisplayError::Unavailable(e.clone()))
     }
+
+    fn run<T: Send + 'static>(
+        &self,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, VDisplayError> {
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        self.tx
+            .send(Box::new(move || {
+                let _ = reply_tx.send(f());
+            }))
+            .map_err(|_| {
+                VDisplayError::Unavailable(
+                    "winstream-vdisplay-rl worker channel closed".to_owned(),
+                )
+            })?;
+        reply_rx.recv().map_err(|_| {
+            VDisplayError::Unavailable(
+                "winstream-vdisplay-rl worker exited without replying".to_owned(),
+            )
+        })
+    }
+}
+
+fn run_with_runner<T: Send + 'static>(
+    runner: &MainThreadRunner,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, VDisplayError> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    runner(Box::new(move || {
+        autoreleasepool(|_| {
+            let _ = tx.send(f());
+        });
+    }));
+    rx.recv().map_err(|_| {
+        VDisplayError::Unavailable(
+            "main-thread virtual display task dropped without replying".to_owned(),
+        )
+    })
 }
 
 /// Execute `f` on the AppKit main thread if an executor was registered (or directly if we
 /// are already on the main thread), otherwise on the dedicated `CFRunLoop` worker thread.
-fn run_on_display_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+fn run_on_display_thread<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, VDisplayError> {
     if MainThreadMarker::new().is_some() || SHUTTING_DOWN.load(Ordering::SeqCst) {
-        return f();
+        return Ok(autoreleasepool(|_| f()));
     }
     if let Some(runner) = MAIN_THREAD_RUNNER.get() {
-        let (tx, rx) = mpsc::sync_channel(1);
-        runner(Box::new(move || {
-            let _ = tx.send(f());
-        }));
-        return rx
-            .recv()
-            .expect("main-thread virtual display task dropped without replying");
+        return run_with_runner(runner, f);
     }
-    RunLoopWorker::global().run(f)
+    RunLoopWorker::global()?.run(f)
 }
 
 unsafe extern "C" {
@@ -244,7 +293,7 @@ impl VirtualDisplay {
         })?;
         let queue_ptr = queue.as_ptr() as usize;
 
-        let created = run_on_display_thread(move || create_on_thread(queue_ptr))?;
+        let created = run_on_display_thread(move || create_on_thread(queue_ptr))??;
         let (obj, display_id, logical_w, logical_h, is_hidpi) = created;
 
         // Wait for WindowServer to bring the display online.
@@ -258,7 +307,12 @@ impl VirtualDisplay {
         probe_mirroring_manager_extend(display_id);
 
         // Place diagonally at `(diag_x, diag_y)` while keeping `orig_main` at `(0, 0)`.
-        configure_diagonal_and_keep_main(display_id, orig_main, diag_x, diag_y)?;
+        if let Err(err) = configure_diagonal_and_keep_main(display_id, orig_main, diag_x, diag_y) {
+            let _ = run_on_display_thread(move || {
+                drop(obj);
+            });
+            return Err(err);
+        }
 
         let bounds = CGDisplayBounds(display_id);
         let actual_w = if bounds.size.width > 1.0 {
@@ -337,21 +391,23 @@ impl VirtualDisplay {
             .min(MAX_VDISP_LOGICAL_H);
         let want_hidpi = self.hi_dpi.load(Ordering::Relaxed);
 
-        let obj_ptr = {
+        // Clone a retained reference under the lock so concurrent `destroy()` cannot
+        // release `CGVirtualDisplay` while `apply_display_settings` is queued/running.
+        let display_obj = {
             let guard = self.obj.lock().unwrap_or_else(|e| e.into_inner());
             let Some(ref send_obj) = *guard else {
                 return Err(VDisplayError::Unavailable(
                     "virtual display already destroyed".to_owned(),
                 ));
             };
-            Retained::as_ptr(&send_obj.0) as usize
+            SendObj(send_obj.0.clone())
         };
 
         let applied = run_on_display_thread(move || {
-            // SAFETY: `self.obj` remains alive for the duration of this synchronous closure.
-            let display_obj = unsafe { &*(obj_ptr as *const AnyObject) };
-            apply_display_settings(display_obj, target_w, target_h, want_hidpi)
-        })?;
+            let res = apply_display_settings(&display_obj.0, target_w, target_h, want_hidpi);
+            drop(display_obj);
+            res
+        })??;
 
         if !applied {
             return Ok(self.info());
@@ -385,10 +441,17 @@ impl VirtualDisplay {
         let taken = self.obj.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(obj) = taken {
             let display_id = self.display_id();
-            run_on_display_thread(move || {
+            if let Err(e) = run_on_display_thread(move || {
                 drop(obj);
-            });
-            tracing::info!(display_id, "destroyed macOS CGVirtualDisplay");
+            }) {
+                tracing::warn!(
+                    display_id,
+                    error = %e,
+                    "failed to destroy CGVirtualDisplay on display thread; dropped on caller thread"
+                );
+            } else {
+                tracing::info!(display_id, "destroyed macOS CGVirtualDisplay");
+            }
         }
     }
 }
@@ -465,6 +528,9 @@ fn create_on_thread(
 
         let name = NSString::from_str("Theuth Window Pane");
         // SAFETY: Selectors verified above with `respondsToSelector:`.
+        // Verified against CoreGraphics runtime encodings:
+        // - `setMaxPixelsWide:` / `setMaxPixelsHigh:` -> `v20@0:8I16` (`u32`)
+        // - `setQueue:` / `setDispatchQueue:` -> `v24@0:8@16` (`*mut AnyObject`, dispatch_queue_t)
         unsafe {
             let () = msg_send![&*desc, setName: &*name];
             let () = msg_send![&*desc, setMaxPixelsWide: max_px_w];
@@ -472,9 +538,17 @@ fn create_on_thread(
             // ~27-inch physical dimensions so macOS picks crisp HiDPI scaling.
             let () = msg_send![&*desc, setSizeInMillimeters: CGSize::new(600.0, 338.0)];
 
-            let has_queue: Bool = msg_send![&*desc, respondsToSelector: sel!(setDispatchQueue:)];
-            if has_queue.as_bool() && queue_ptr != 0 {
-                let () = msg_send![&*desc, setDispatchQueue: queue_ptr as *mut c_void];
+            if queue_ptr != 0 {
+                let has_queue: Bool = msg_send![&*desc, respondsToSelector: sel!(setQueue:)];
+                if has_queue.as_bool() {
+                    let () = msg_send![&*desc, setQueue: queue_ptr as *mut AnyObject];
+                } else {
+                    let has_dq: Bool =
+                        msg_send![&*desc, respondsToSelector: sel!(setDispatchQueue:)];
+                    if has_dq.as_bool() {
+                        let () = msg_send![&*desc, setDispatchQueue: queue_ptr as *mut AnyObject];
+                    }
+                }
             }
             let has_vendor: Bool = msg_send![&*desc, respondsToSelector: sel!(setVendorID:)];
             if has_vendor.as_bool() {
@@ -580,6 +654,7 @@ fn apply_display_settings(
                         "CGVirtualDisplayMode missing initWithWidth:height:refreshRate:".to_owned(),
                     ));
                 }
+                // Verified runtime encoding: `initWithWidth:height:refreshRate:` -> `@32@0:8I16I20d24` (`u32`, `u32`, `f64`).
                 let init: *mut AnyObject = msg_send![
                     raw,
                     initWithWidth: w,
@@ -786,6 +861,113 @@ mod tests {
             let (x, y) = compute_diagonal_origin(main);
             assert!(x > 0 && y > 0, "expected positive diagonal origin, got ({x}, {y})");
         }
+    }
+
+    #[test]
+    fn descriptor_and_mode_objc_encodings_match_runtime_abi_and_set_queue() {
+        // Regression test for hosts #1: under debug_assertions, objc2 0.6 validates ObjC
+        // method type encodings at runtime against CoreGraphics (`I` for u32 widths/heights,
+        // `@` for dispatch_queue_t on `setQueue:`).
+        if !VirtualDisplay::classes_available() {
+            return;
+        }
+        autoreleasepool(|_| {
+            let desc_cls = AnyClass::get(c"CGVirtualDisplayDescriptor").unwrap();
+            let mode_cls = AnyClass::get(c"CGVirtualDisplayMode").unwrap();
+            let settings_cls = AnyClass::get(c"CGVirtualDisplaySettings").unwrap();
+            let queue = SerialQueue::new(c"io.theuth.winstream.vdisplay.test").unwrap();
+
+            // SAFETY: Runtime-verified ObjC classes and selectors.
+            unsafe {
+                let raw_desc: *mut AnyObject = msg_send![desc_cls, alloc];
+                let init_desc: *mut AnyObject = msg_send![raw_desc, init];
+                let desc: Retained<AnyObject> = Retained::from_raw(init_desc).unwrap();
+                let () = msg_send![&*desc, setMaxPixelsWide: 3840u32];
+                let () = msg_send![&*desc, setMaxPixelsHigh: 2160u32];
+                let () = msg_send![&*desc, setSizeInMillimeters: CGSize::new(600.0, 338.0)];
+
+                let has_set_queue: Bool = msg_send![&*desc, respondsToSelector: sel!(setQueue:)];
+                assert!(
+                    has_set_queue.as_bool(),
+                    "CGVirtualDisplayDescriptor should expose setQueue:"
+                );
+                let () = msg_send![&*desc, setQueue: queue.as_ptr() as *mut AnyObject];
+                let got_queue: *mut AnyObject = msg_send![&*desc, queue];
+                assert_eq!(got_queue.cast::<c_void>(), queue.as_ptr());
+
+                let raw_mode: *mut AnyObject = msg_send![mode_cls, alloc];
+                let init_mode: *mut AnyObject = msg_send![
+                    raw_mode,
+                    initWithWidth: 1920u32,
+                    height: 1080u32,
+                    refreshRate: 60.0f64
+                ];
+                let mode: Retained<AnyObject> = Retained::from_raw(init_mode)
+                    .expect("CGVirtualDisplayMode initWithWidth:height:refreshRate: should succeed");
+                let w: u32 = msg_send![&*mode, width];
+                let h: u32 = msg_send![&*mode, height];
+                assert_eq!((w, h), (1920, 1080));
+
+                let raw_settings: *mut AnyObject = msg_send![settings_cls, alloc];
+                let init_settings: *mut AnyObject = msg_send![raw_settings, init];
+                let settings: Retained<AnyObject> = Retained::from_raw(init_settings).unwrap();
+                let () = msg_send![&*settings, setHiDPI: 1u32];
+            }
+        });
+    }
+
+    #[test]
+    fn run_loop_worker_and_runner_return_err_without_panicking() {
+        // Regression test for security #5: closed worker / dropped runner returns Err, never panics.
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        let dead_worker = RunLoopWorker { tx };
+        let res = dead_worker.run(|| 42u32);
+        assert!(matches!(res, Err(VDisplayError::Unavailable(_))));
+
+        let dropping_runner: MainThreadRunner = Box::new(|job| {
+            drop(job);
+        });
+        let runner_res = run_with_runner(&dropping_runner, || 42u32);
+        assert!(matches!(runner_res, Err(VDisplayError::Unavailable(_))));
+    }
+
+    #[test]
+    fn run_loop_worker_executes_jobs_with_autoreleasepool_and_retained_clone_survives_clear() {
+        // Regression test for hosts #2 + security #1: RunLoopWorker wraps jobs in autoreleasepool,
+        // and cloning a Retained<AnyObject> under a lock keeps the object alive even if the slot
+        // is concurrently cleared before the worker runs.
+        let worker = RunLoopWorker::spawn().expect("spawn RunLoopWorker");
+        let slot: Mutex<Option<SendObj>> = Mutex::new(Some(SendObj(
+            Retained::into_super(NSString::from_str("vdisplay-clone-test")).into(),
+        )));
+
+        let cloned = {
+            let guard = slot.lock().unwrap();
+            SendObj(guard.as_ref().unwrap().0.clone())
+        };
+        // Simulate concurrent `destroy()` taking and dropping the original slot.
+        drop(slot.lock().unwrap().take());
+
+        let len = worker
+            .run(move || {
+                // Allocate an autoreleased NSArray inside the worker job too.
+                let arr_cls = AnyClass::get(c"NSArray").unwrap();
+                let ptr = Retained::as_ptr(&cloned.0);
+                // SAFETY: `cloned.0` is an `NSString`, valid as an NSArray element.
+                let count: usize = unsafe {
+                    let raw: *mut NSArray<AnyObject> = msg_send![
+                        arr_cls,
+                        arrayWithObjects: &ptr as *const *const AnyObject,
+                        count: 1usize
+                    ];
+                    msg_send![raw, count]
+                };
+                drop(cloned);
+                count
+            })
+            .expect("worker job should succeed");
+        assert_eq!(len, 1);
     }
 
     /// Hardware integration test exercising live `CGVirtualDisplay` creation and teardown.

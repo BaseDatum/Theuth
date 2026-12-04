@@ -26,7 +26,7 @@ use objc2_core_foundation::{CFRetained, CGPoint};
 use objc2_core_graphics::{
     CGAssociateMouseAndMouseCursorPosition, CGEvent, CGEventField, CGEventFlags, CGEventSource,
     CGEventSourceStateID, CGEventTapLocation, CGEventType, CGKeyCode, CGMouseButton,
-    CGScrollEventUnit, CGWindowID,
+    CGScrollEventUnit, CGWarpMouseCursorPosition, CGWindowID,
 };
 use objc2_foundation::NSNotification;
 
@@ -394,7 +394,7 @@ impl SkyLight {
 
         match event {
             WindowInputEvent::Move { x, y } => {
-                let local = CGPoint::new(*x, *y);
+                let local = window_local_to_appkit_point(*x, *y, bounds);
                 let global = CGPoint::new(bounds.x + *x, bounds.y + *y);
                 let ev = CGEvent::new_mouse_event(
                     source,
@@ -413,7 +413,7 @@ impl SkyLight {
                 click_count,
                 modifiers,
             } => {
-                let local = CGPoint::new(*x, *y);
+                let local = window_local_to_appkit_point(*x, *y, bounds);
                 let global = CGPoint::new(bounds.x + *x, bounds.y + *y);
                 if degraded_inplace {
                     occluded_by_self = Some(self.is_point_occluded_by_self(wid, global));
@@ -442,7 +442,7 @@ impl SkyLight {
                 click_count,
                 modifiers,
             } => {
-                let local = CGPoint::new(*x, *y);
+                let local = window_local_to_appkit_point(*x, *y, bounds);
                 let global = CGPoint::new(bounds.x + *x, bounds.y + *y);
                 let (ev_type, cg_btn) = mouse_up_types(*button);
                 let ev = CGEvent::new_mouse_event(source, ev_type, global, cg_btn)
@@ -459,7 +459,7 @@ impl SkyLight {
                 pixel_delta,
                 modifiers,
             } => {
-                let local = CGPoint::new(*x, *y);
+                let local = window_local_to_appkit_point(*x, *y, bounds);
                 let global = CGPoint::new(bounds.x + *x, bounds.y + *y);
                 // `MouseMoved` primer before `ScrollWheel` (§2.1).
                 if let Some(primer) = CGEvent::new_mouse_event(
@@ -576,6 +576,7 @@ impl SkyLight {
         event: &WindowInputEvent,
     ) -> Result<WindowInputReply, HostError> {
         let InputTarget {
+            pid,
             wid,
             bounds,
             degraded_inplace,
@@ -648,6 +649,9 @@ impl SkyLight {
                 modifiers,
             } => {
                 let global = CGPoint::new(bounds.x + *x, bounds.y + *y);
+                // WindowServer routes HID scroll events to whichever window is under the hardware
+                // cursor (ignoring CGEventSetLocation), so warp the cursor to `global` first.
+                let _ = CGWarpMouseCursorPosition(global);
                 let _ = CGAssociateMouseAndMouseCursorPosition(true);
                 let ev = build_scroll_event(source, global, *dx, *dy, *pixel_delta, *modifiers)?;
                 CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&ev));
@@ -658,6 +662,7 @@ impl SkyLight {
                 modifiers,
                 repeat,
             } => {
+                ensure_hid_target_active(pid, wid);
                 let keycode = dom_code_to_cg_keycode(dom_code).unwrap_or(0);
                 let ev = CGEvent::new_keyboard_event(source, keycode, true)
                     .ok_or_else(|| HostError::Other("CGEventCreateKeyboardEvent failed".to_owned()))?;
@@ -692,6 +697,7 @@ impl SkyLight {
                 dom_code,
                 modifiers,
             } => {
+                ensure_hid_target_active(pid, wid);
                 let keycode = dom_code_to_cg_keycode(dom_code).unwrap_or(0);
                 let ev = CGEvent::new_keyboard_event(source, keycode, false)
                     .ok_or_else(|| HostError::Other("CGEventCreateKeyboardEvent failed".to_owned()))?;
@@ -699,6 +705,7 @@ impl SkyLight {
                 CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&ev));
             }
             WindowInputEvent::TypeText { text } => {
+                ensure_hid_target_active(pid, wid);
                 let utf16: Vec<u16> = text.encode_utf16().collect();
                 for chunk in utf16.chunks(MAX_UNICODE_CHUNK_UTF16) {
                     for down in [true, false] {
@@ -718,6 +725,7 @@ impl SkyLight {
                 }
             }
             WindowInputEvent::Chord { chord } => {
+                ensure_hid_target_active(pid, wid);
                 let (keycode, mods) = parse_chord_to_macos(chord)?;
                 let flags = modifiers_to_cg_flags(mods);
                 for down in [true, false] {
@@ -734,6 +742,25 @@ impl SkyLight {
             ok: true,
             occluded_by_self,
         })
+    }
+}
+
+/// Convert window-local top-left DOM coordinates `(x, y)` into AppKit bottom-left
+/// window coordinates (`NSEvent.locationInWindow`) expected by `CGEventSetWindowLocation`.
+#[must_use]
+pub(crate) fn window_local_to_appkit_point(x: f64, y: f64, bounds: WindowBounds) -> CGPoint {
+    CGPoint::new(x, bounds.height - y)
+}
+
+/// Ensure the target app/window is frontmost before posting HID keyboard events, since
+/// WindowServer always delivers HID keystrokes to the frontmost application.
+fn ensure_hid_target_active(pid: u32, wid: CGWindowID) {
+    let front_pid = NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .map(|app| app.processIdentifier() as u32);
+    if front_pid != Some(pid) {
+        crate::macos::ax_resize::activate_app(pid);
+        let _ = crate::macos::ax_resize::raise_window(pid, wid);
     }
 }
 
@@ -1225,5 +1252,28 @@ mod tests {
         // Must never panic regardless of macOS version / sandbox.
         let sl = SkyLight::global();
         let _ = sl.pid_input_available();
+    }
+
+    #[test]
+    fn window_location_converts_top_left_dom_y_to_appkit_bottom_left_y() {
+        // Regression test for hosts #3: CGEventSetWindowLocation uses AppKit bottom-left
+        // coordinates (y = bounds.height - dom_y), NOT Quartz/DOM top-left coordinates.
+        let bounds = WindowBounds {
+            x: 1920.0,
+            y: 1080.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        let top_left = window_local_to_appkit_point(10.0, 0.0, bounds);
+        assert_eq!(top_left.x, 10.0);
+        assert_eq!(top_left.y, 600.0);
+
+        let bottom_left = window_local_to_appkit_point(10.0, 600.0, bounds);
+        assert_eq!(bottom_left.x, 10.0);
+        assert_eq!(bottom_left.y, 0.0);
+
+        let interior = window_local_to_appkit_point(125.0, 42.0, bounds);
+        assert_eq!(interior.x, 125.0);
+        assert_eq!(interior.y, 558.0);
     }
 }

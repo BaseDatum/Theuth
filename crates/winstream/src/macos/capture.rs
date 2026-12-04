@@ -9,6 +9,7 @@
 //! Performs zero-copy `CMSampleBuffer::image_buffer_ptr_borrowed()` handoff directly to
 //! [`MacEncoder::encode_image_buffer`].
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -24,8 +25,8 @@ use screencapturekit::stream::delegate_trait::SCStreamDelegateTrait;
 use screencapturekit::stream::output_trait::SCStreamOutputTrait;
 use screencapturekit::stream::output_type::SCStreamOutputType;
 
-use crate::frame::{Frame, REASON_WINDOW_CLOSED};
-use crate::host::{ControlMode, HostError, WindowBounds};
+use crate::frame::{CodecKind, Frame, REASON_WINDOW_CLOSED};
+use crate::host::{ControlMode, EncoderBackend, HostError, WindowBounds};
 use crate::macos::encoder::{EncodeFrameMeta, FrameSink, MacEncoder};
 
 /// Live capture geometry & encoding parameters updated atomically on resize/quality/mode changes.
@@ -165,10 +166,11 @@ impl SCStreamDelegateTrait for CaptureDelegate {
 
 /// Active ScreenCaptureKit `SCStream` feeding a [`MacEncoder`].
 pub struct WindowCapture {
+    wid: u32,
     stream: SCStream,
     encoder: Arc<Mutex<MacEncoder>>,
     params: Arc<Mutex<CaptureParams>>,
-    using_display_filter: bool,
+    using_display_filter: AtomicBool,
 }
 
 impl WindowCapture {
@@ -225,24 +227,55 @@ impl WindowCapture {
             .map_err(|e| HostError::Other(format!("SCStream::start_capture failed: {e}")))?;
 
         Ok(Self {
+            wid,
             stream,
             encoder,
             params: shared_params,
-            using_display_filter,
+            using_display_filter: AtomicBool::new(using_display_filter),
         })
     }
 
     /// Update capture dimensions, `source_rect`, FPS, scale, or cursor visibility live
     /// without tearing down the `SCStream` (§2.1).
+    ///
+    /// When transitioning from virtual-display capture to in-place capture (`degraded_inplace`),
+    /// switches the live `SCContentFilter` from `display+app` to `desktopIndependentWindow`
+    /// via `SCStream::update_content_filter` before applying the updated configuration.
     pub fn update_params(&self, next: CaptureParams) -> Result<(), HostError> {
+        let switched_to_window_filter = if self.using_display_filter.load(Ordering::Acquire)
+            && (next.degraded_inplace || next.vdisp_origin.is_none())
+        {
+            let content = SCShareableContent::get().map_err(|e| {
+                HostError::Other(format!(
+                    "SCShareableContent::get failed while switching content filter: {e}"
+                ))
+            })?;
+            let filter = build_window_content_filter(&content, self.wid)?;
+            self.stream.update_content_filter(&filter).map_err(|e| {
+                HostError::Other(format!("SCStream::update_content_filter failed: {e}"))
+            })?;
+            self.using_display_filter.store(false, Ordering::Release);
+            true
+        } else {
+            false
+        };
+
+        let use_disp = self.using_display_filter.load(Ordering::Acquire);
+        let sc_cfg = next.build_sc_config(use_disp);
+        self.stream
+            .update_configuration(&sc_cfg)
+            .map_err(|e| HostError::Other(format!("SCStream::update_configuration failed: {e}")))?;
+
         {
             let mut guard = self.params.lock().unwrap_or_else(|e| e.into_inner());
             *guard = next;
         }
-        let sc_cfg = next.build_sc_config(self.using_display_filter);
-        self.stream
-            .update_configuration(&sc_cfg)
-            .map_err(|e| HostError::Other(format!("SCStream::update_configuration failed: {e}")))?;
+        if switched_to_window_filter {
+            tracing::debug!(
+                wid = self.wid,
+                "switched SCContentFilter from virtual display+app to desktopIndependentWindow"
+            );
+        }
         if let Ok(mut enc) = self.encoder.lock() {
             enc.set_fps(next.fps);
             enc.request_idr();
@@ -254,6 +287,25 @@ impl WindowCapture {
     #[must_use]
     pub fn params(&self) -> CaptureParams {
         *self.params.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Return the latest cached `VideoConfig (0x01)` frame from the encoder, if available.
+    #[must_use]
+    pub fn latest_video_config(&self) -> Option<Frame> {
+        self.encoder
+            .lock()
+            .ok()
+            .and_then(|enc| enc.latest_video_config())
+    }
+
+    /// Dynamically switch the underlying encoder codec (e.g. for multi-subscriber codec
+    /// renegotiation on `open_stream` fast path).
+    pub fn switch_codec(
+        &self,
+        target: CodecKind,
+    ) -> Result<(CodecKind, EncoderBackend), HostError> {
+        let mut enc = self.encoder.lock().unwrap_or_else(|e| e.into_inner());
+        enc.switch_codec(target)
     }
 
     /// Force an immediate IDR keyframe on the underlying encoder.
@@ -319,6 +371,14 @@ fn build_content_filter(
         );
     }
 
+    let filter = build_window_content_filter(content, wid)?;
+    Ok((filter, false))
+}
+
+fn build_window_content_filter(
+    content: &SCShareableContent,
+    wid: u32,
+) -> Result<SCContentFilter, HostError> {
     let sc_win = content
         .windows()
         .into_iter()
@@ -327,11 +387,10 @@ fn build_content_filter(
             HostError::WindowNotFound(format!("SCWindow not found for w-{wid}"))
         })?;
 
-    let filter = SCContentFilter::create()
+    SCContentFilter::create()
         .with_window(&sc_win)
         .build()
-        .map_err(|e| HostError::Other(format!("SCContentFilter(window) build failed: {e}")))?;
-    Ok((filter, false))
+        .map_err(|e| HostError::Other(format!("SCContentFilter(window) build failed: {e}")))
 }
 
 #[cfg(test)]

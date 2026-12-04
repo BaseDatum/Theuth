@@ -37,9 +37,14 @@ pub mod vdisplay;
 
 pub use vdisplay::{MainThreadRunner, register_main_thread_executor};
 
-/// Outbound per-subscriber channel capacity inside `MacOsHost`.
+/// Outbound per-subscriber media capacity inside `MacOsHost`.
 /// The hub enforces the 3-frame drop policy; this small bound keeps local memory bounded.
-const SUBSCRIBER_CHANNEL_CAP: usize = 16;
+const SUBSCRIBER_MEDIA_CAP: usize = 16;
+/// Dedicated channel slots always reserved for non-droppable control frames
+/// (`VideoConfig`, `Geometry`, `Closed`, `Error`) so media traffic never starves them.
+const SUBSCRIBER_CONTROL_RESERVE: usize = 8;
+/// Total per-subscriber `mpsc::channel` capacity (`media + control reserve`).
+const SUBSCRIBER_CHANNEL_CAP: usize = SUBSCRIBER_MEDIA_CAP + SUBSCRIBER_CONTROL_RESERVE;
 
 static NEXT_STREAM_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -51,7 +56,107 @@ fn alloc_stream_id(wid: u32) -> String {
 
 struct Subscriber {
     stream_id: String,
+    codecs: Vec<CodecKind>,
     tx: mpsc::Sender<Frame>,
+}
+
+fn effective_subscriber_codecs(config: &StreamConfig) -> Vec<CodecKind> {
+    if config.codecs.is_empty() {
+        vec![CodecKind::Avc1, CodecKind::Jpeg]
+    } else {
+        config.codecs.clone()
+    }
+}
+
+fn codec_allowed_by_config(codec: CodecKind, config: &StreamConfig, allow_hevc: bool) -> bool {
+    if codec == CodecKind::Hvc1 && !allow_hevc {
+        return false;
+    }
+    effective_subscriber_codecs(config).contains(&codec)
+}
+
+fn negotiate_shared_codec(
+    existing_codecs: &[Vec<CodecKind>],
+    incoming: &StreamConfig,
+    allow_hevc: bool,
+) -> Option<CodecKind> {
+    let incoming_codecs = effective_subscriber_codecs(incoming);
+    let is_common = |c: CodecKind| -> bool {
+        if c == CodecKind::Hvc1 && !allow_hevc {
+            return false;
+        }
+        incoming_codecs.contains(&c) && existing_codecs.iter().all(|set| set.contains(&c))
+    };
+
+    if incoming.prefer_hevc && is_common(CodecKind::Hvc1) {
+        return Some(CodecKind::Hvc1);
+    }
+    if is_common(CodecKind::Avc1) {
+        return Some(CodecKind::Avc1);
+    }
+    if is_common(CodecKind::Hvc1) {
+        return Some(CodecKind::Hvc1);
+    }
+    if is_common(CodecKind::Jpeg) {
+        return Some(CodecKind::Jpeg);
+    }
+    None
+}
+
+fn resolve_was_minimized(ax_trusted: bool, ax_minimized: impl FnOnce() -> bool) -> bool {
+    ax_trusted && ax_minimized()
+}
+
+/// RAII guard rolling back window move/un-minimize, restore journal entry, and unused
+/// virtual display if `open_stream` fails before committing the active stream (security #8.1).
+struct OpenRollbackGuard<'a> {
+    state: &'a Arc<Mutex<DriverState>>,
+    journal: &'a RestoreJournal,
+    saved_frame: Option<SavedWindowFrame>,
+    armed: bool,
+}
+
+impl<'a> OpenRollbackGuard<'a> {
+    fn new(state: &'a Arc<Mutex<DriverState>>, journal: &'a RestoreJournal) -> Self {
+        Self {
+            state,
+            journal,
+            saved_frame: None,
+            armed: true,
+        }
+    }
+
+    fn set_saved_frame(&mut self, saved: SavedWindowFrame) {
+        self.saved_frame = Some(saved);
+    }
+
+    fn disarm(&mut self) -> Option<SavedWindowFrame> {
+        self.armed = false;
+        self.saved_frame.take()
+    }
+}
+
+impl Drop for OpenRollbackGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Some(ref saved) = self.saved_frame {
+            let _ = restore_single_window(saved, true);
+            let _ = self.journal.remove(saved.native_wid, saved.pid);
+        }
+        let vdisp = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.windows.values().all(|w| w.degraded_inplace) {
+                guard.vdisplay.take()
+            } else {
+                None
+            }
+        };
+        if let Some(vd) = vdisp {
+            vd.destroy();
+        }
+    }
 }
 
 struct ActiveWindow {
@@ -131,17 +236,55 @@ impl MacOsHost {
 }
 
 fn broadcast_frame(subs: &Arc<Mutex<Vec<Subscriber>>>, frame: Frame) {
-    let mut guard = subs.lock().unwrap_or_else(|e| e.into_inner());
-    guard.retain(|sub| {
-        match sub.tx.try_send(frame.clone()) {
-            Ok(()) => true,
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                // Drop delta frames under saturation rather than blocking capture/encode threads.
-                !frame.header.frame_type.is_video_delta() || true
+    let non_droppable = frame.header.frame_type.is_non_droppable();
+    let mut overflow_control: Vec<(mpsc::Sender<Frame>, Frame)> = Vec::new();
+
+    {
+        let mut guard = subs.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|sub| {
+            if non_droppable {
+                match sub.tx.try_send(frame.clone()) {
+                    Ok(()) => true,
+                    Err(mpsc::error::TrySendError::Full(unsent)) => {
+                        overflow_control.push((sub.tx.clone(), unsent));
+                        true
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => false,
+                }
+            } else {
+                if sub.tx.is_closed() {
+                    return false;
+                }
+                let reserve = if frame.header.frame_type.is_video_delta()
+                    || frame.header.frame_type == crate::frame::FrameType::JpegFrame
+                {
+                    SUBSCRIBER_CONTROL_RESERVE
+                } else {
+                    SUBSCRIBER_CONTROL_RESERVE / 2
+                };
+                if sub.tx.capacity() <= reserve {
+                    // Drop droppable media frames under saturation while keeping reserved
+                    // slots open for VideoConfig/Geometry/Closed/Error frames.
+                    return true;
+                }
+                match sub.tx.try_send(frame.clone()) {
+                    Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => true,
+                    Err(mpsc::error::TrySendError::Closed(_)) => false,
+                }
             }
-            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        });
+    }
+
+    // Deliver any overflowing non-droppable control frames after releasing `subs`.
+    for (tx, unsent) in overflow_control {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _ = tx.send(unsent).await;
+            });
+        } else {
+            let _ = tx.blocking_send(unsent);
         }
-    });
+    }
 }
 
 fn compute_vdisplay_slot(
@@ -191,33 +334,33 @@ impl Host for MacOsHost {
             // Fast path: attach another subscriber if `wid` is already streaming.
             {
                 let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(active) = guard.windows.get(&wid) {
+                if let Some(active) = guard.windows.get_mut(&wid) {
+                    // Respect `config.codecs` (contract #1): if the active stream's codec is not
+                    // accepted by the incoming subscriber, try negotiating a shared codec or reject.
+                    if !codec_allowed_by_config(active.codec, &config, allow_hevc_host) {
+                        let existing_codecs: Vec<Vec<CodecKind>> = {
+                            let mut subs =
+                                active.subscribers.lock().unwrap_or_else(|e| e.into_inner());
+                            subs.retain(|s| !s.tx.is_closed());
+                            subs.iter().map(|s| s.codecs.clone()).collect()
+                        };
+                        let Some(shared_codec) =
+                            negotiate_shared_codec(&existing_codecs, &config, allow_hevc_host)
+                        else {
+                            return Err(HostError::Unavailable(format!(
+                                "window w-{wid} is already streaming with codec {:?}, which is incompatible with requested codecs {:?}",
+                                active.codec, config.codecs
+                            )));
+                        };
+                        let (next_codec, next_backend) =
+                            active.capture.switch_codec(shared_codec)?;
+                        active.codec = next_codec;
+                        active.capabilities.encoder = next_backend;
+                        Self::emit_geometry(active, false);
+                    }
+
                     let stream_id = alloc_stream_id(wid);
                     let (tx, rx) = mpsc::channel(SUBSCRIBER_CHANNEL_CAP);
-                    {
-                        let mut subs = active.subscribers.lock().unwrap_or_else(|e| e.into_inner());
-                        subs.push(Subscriber {
-                            stream_id: stream_id.clone(),
-                            tx: tx.clone(),
-                        });
-                    }
-                    let params = active.capture.params();
-                    active.capture.request_idr();
-                    let meta = StreamMeta {
-                        stream_id: stream_id.clone(),
-                        window_id: WindowId::MacOs(wid),
-                        codec: active.codec,
-                        width_px: params.width_px,
-                        height_px: params.height_px,
-                        logical_w: active.bounds.width,
-                        logical_h: active.bounds.height,
-                        scale: active.scale,
-                        title: active.title.clone(),
-                        app: active.app.clone(),
-                        control_mode: active.control_mode,
-                        degraded_inplace: active.degraded_inplace,
-                        capabilities: active.capabilities,
-                    };
                     let geom = GeometryPayload {
                         logical_w: active.bounds.width,
                         logical_h: active.bounds.height,
@@ -234,6 +377,38 @@ impl Host for MacOsHost {
                     if let Ok(frame) = Frame::geometry(&geom) {
                         let _ = tx.try_send(frame);
                     }
+                    // Resend cached VideoConfig immediately if available so the joining viewer
+                    // can configure WebCodecs even before the forced IDR arrives (hosts #8).
+                    if let Some(cfg_frame) = active.capture.latest_video_config() {
+                        let _ = tx.try_send(cfg_frame);
+                    }
+                    {
+                        let mut subs = active.subscribers.lock().unwrap_or_else(|e| e.into_inner());
+                        subs.push(Subscriber {
+                            stream_id: stream_id.clone(),
+                            codecs: effective_subscriber_codecs(&config),
+                            tx,
+                        });
+                    }
+                    let params = active.capture.params();
+                    // Forces an immediate IDR and clears `last_extradata` so a fresh VideoConfig
+                    // precedes the new VideoKey on the same GOP (hosts #8).
+                    active.capture.request_idr();
+                    let meta = StreamMeta {
+                        stream_id: stream_id.clone(),
+                        window_id: WindowId::MacOs(wid),
+                        codec: active.codec,
+                        width_px: params.width_px,
+                        height_px: params.height_px,
+                        logical_w: active.bounds.width,
+                        logical_h: active.bounds.height,
+                        scale: active.scale,
+                        title: active.title.clone(),
+                        app: active.app.clone(),
+                        control_mode: active.control_mode,
+                        degraded_inplace: active.degraded_inplace,
+                        capabilities: active.capabilities,
+                    };
                     guard.stream_to_wid.insert(stream_id, wid);
                     return Ok(OpenedStream { meta, frames: rx });
                 }
@@ -261,8 +436,14 @@ impl Host for MacOsHost {
                 .unwrap_or_else(|| u64::from(CGMainDisplayID()));
 
             let ax_trusted = ax_resize::accessibility_trusted();
+            // Query AXMinimized directly only when AX is trusted; never OR with `!kCGWindowIsOnscreen`
+            // because windows on other macOS Spaces or hidden apps are offscreen without being minimized (hosts #11).
             let was_minimized =
-                win_info.minimized || (ax_trusted && ax_resize::is_window_minimized(pid, wid));
+                resolve_was_minimized(ax_trusted, || ax_resize::is_window_minimized(pid, wid));
+
+            // Guard ensures any failure (MacEncoder::new, WindowCapture::start, etc.) rolls back
+            // the moved/un-minimized window, restore journal entry, and unused vdisplay (security #8.1).
+            let mut rollback = OpenRollbackGuard::new(&state, &journal);
 
             // Ensure or create virtual display on demand (only when AX is trusted so we can move/restore).
             let mut vdisp_info: Option<vdisplay::VirtualDisplayInfo> = None;
@@ -304,7 +485,6 @@ impl Host for MacOsHost {
             }
 
             // Persist pre-stream window frame to restore journal BEFORE un-minimizing or moving (§2.3).
-            let mut saved_frame: Option<SavedWindowFrame> = None;
             let mut live_bounds = orig_bounds;
             let mut degraded_inplace = true;
 
@@ -323,7 +503,7 @@ impl Host for MacOsHost {
                 if let Err(e) = journal.upsert(saved.clone()) {
                     tracing::warn!(error = %e, wid, "failed to write window-pane-restore.json");
                 }
-                saved_frame = Some(saved);
+                rollback.set_saved_frame(saved);
 
                 if was_minimized {
                     let _ = ax_resize::set_window_minimized(pid, wid, false);
@@ -396,7 +576,8 @@ impl Host for MacOsHost {
             let (tx, rx) = mpsc::channel(SUBSCRIBER_CHANNEL_CAP);
             let subscribers = Arc::new(Mutex::new(vec![Subscriber {
                 stream_id: stream_id.clone(),
-                tx: tx.clone(),
+                codecs: effective_subscriber_codecs(&config),
+                tx,
             }]));
             let sink_subs = Arc::clone(&subscribers);
             let sink: encoder::FrameSink = Arc::new(move |frame| {
@@ -407,7 +588,7 @@ impl Host for MacOsHost {
             let mut eff_cfg = config.clone();
             eff_cfg.allow_hevc = allow_hevc_host;
             let target_codec = eff_cfg.negotiate_codec(true, allow_hevc_host);
-            let enc = encoder::MacEncoder::new(
+            let mut enc = encoder::MacEncoder::new(
                 target_codec,
                 width_px,
                 height_px,
@@ -438,6 +619,17 @@ impl Host for MacOsHost {
                     Arc::clone(&sink),
                 )
             })?;
+
+            // Notify ActiveWindow + emit Geometry if VideoToolbox transitions to JPEG at runtime (hosts #10).
+            let cb_state = Arc::clone(&state);
+            enc.set_on_codec_change(Arc::new(move |new_codec, new_backend| {
+                let mut guard = cb_state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(active) = guard.windows.get_mut(&wid) {
+                    active.codec = new_codec;
+                    active.capabilities.encoder = new_backend;
+                    Self::emit_geometry(active, false);
+                }
+            }));
 
             let active_codec = enc.codec();
             let active_backend = enc.backend();
@@ -477,28 +669,32 @@ impl Host for MacOsHost {
                 control_mode,
             };
 
-            let capture_handle = match capture::WindowCapture::start(
+            let capture_handle = capture::WindowCapture::start(
                 wid,
                 pid,
                 isolated_vdisplay,
                 capture_params,
                 enc_arc,
                 sink,
-            ) {
-                Ok(cap) => cap,
-                Err(e) => {
-                    // Roll back moved window & journal if SCStream start failed.
-                    if let Some(ref saved) = saved_frame {
-                        restore_single_window(saved);
-                        let _ = journal.remove(saved.native_wid, saved.pid);
-                    }
+            )?;
+
+            // Stream is live: disarm rollback guard and take ownership of `saved_frame`.
+            let saved_frame = rollback.disarm();
+            // If we degraded to in-place streaming and no other window uses the virtual display,
+            // tear down the unused virtual display now.
+            if degraded_inplace {
+                let unused_vdisp = {
                     let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                    if guard.windows.is_empty() {
-                        guard.vdisplay.take();
+                    if guard.windows.values().all(|w| w.degraded_inplace) {
+                        guard.vdisplay.take()
+                    } else {
+                        None
                     }
-                    return Err(e);
+                };
+                if let Some(vd) = unused_vdisp {
+                    vd.destroy();
                 }
-            };
+            }
 
             if control_mode == ControlMode::Pid {
                 focus_guard.watch_pid(pid);
@@ -587,7 +783,7 @@ impl Host for MacOsHost {
                     focus_guard.unwatch_pid(active.pid);
                 }
                 if let Some(ref saved) = active.saved_frame {
-                    restore_single_window(saved);
+                    let _ = restore_single_window(saved, true);
                     let _ = journal.remove(saved.native_wid, saved.pid);
                 }
                 if !any_on_vdisp {
@@ -722,21 +918,28 @@ impl Host for MacOsHost {
                 });
             }
 
-            // Expand virtual display dynamically if the requested resize exceeds its current bounds.
-            let display_bounds = if on_vdisp {
+            // Expand virtual display dynamically if the requested resize exceeds its current bounds,
+            // capturing any shifted virtual display origin so `source_rect` stays aligned (hosts #9).
+            let (display_bounds, updated_vdisp_origin) = if on_vdisp {
                 let guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                guard.vdisplay.as_ref().map(|vd| {
-                    let info = vd
-                        .ensure_size(width + 40.0, height + 40.0)
-                        .unwrap_or_else(|_| vd.info());
-                    CGRect::new(
-                        CGPoint::new(info.origin_x, info.origin_y),
-                        CGSize::new(info.logical_w, info.logical_h),
-                    )
-                })
+                match guard.vdisplay.as_ref() {
+                    Some(vd) => {
+                        let info = vd
+                            .ensure_size(width + 40.0, height + 40.0)
+                            .unwrap_or_else(|_| vd.info());
+                        (
+                            Some(CGRect::new(
+                                CGPoint::new(info.origin_x, info.origin_y),
+                                CGSize::new(info.logical_w, info.logical_h),
+                            )),
+                            Some((info.origin_x, info.origin_y)),
+                        )
+                    }
+                    None => (None, None),
+                }
             } else {
                 let (did, _) = ax_resize::display_for_bounds(cur_bounds);
-                Some(CGDisplayBounds(did))
+                (Some(CGDisplayBounds(did)), None)
             };
 
             let (new_bounds, res) =
@@ -744,10 +947,21 @@ impl Host for MacOsHost {
 
             // Update live capture config + force IDR + emit Geometry frame.
             let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            let refreshed_origin = updated_vdisp_origin.or_else(|| {
+                guard.vdisplay.as_ref().map(|vd| {
+                    let info = vd.info();
+                    (info.origin_x, info.origin_y)
+                })
+            });
             if let Some(active) = guard.windows.get_mut(&wid) {
                 active.bounds = new_bounds;
                 let mut next = active.capture.params();
                 next.bounds = new_bounds;
+                if !active.degraded_inplace
+                    && let Some(origin) = refreshed_origin
+                {
+                    next.vdisp_origin = Some(origin);
+                }
                 let (w_px, h_px) = capture::CaptureParams::compute_pixel_dims(
                     new_bounds,
                     next.scale,
@@ -757,6 +971,22 @@ impl Host for MacOsHost {
                 next.height_px = h_px;
                 let _ = active.capture.update_params(next);
                 Self::emit_geometry(active, res.clamped);
+            }
+            // Also refresh any sibling windows sharing the same virtual display if its origin shifted.
+            if let Some(origin) = refreshed_origin {
+                for (&other_wid, other) in guard.windows.iter_mut() {
+                    if other_wid != wid && !other.degraded_inplace {
+                        let mut other_params = other.capture.params();
+                        if other_params.vdisp_origin != Some(origin) {
+                            if let Some(b) = ax_resize::read_window_bounds(other.pid, other_wid) {
+                                other.bounds = b;
+                                other_params.bounds = b;
+                            }
+                            other_params.vdisp_origin = Some(origin);
+                            let _ = other.capture.update_params(other_params);
+                        }
+                    }
+                }
             }
 
             Ok(res)
@@ -768,6 +998,7 @@ impl Host for MacOsHost {
     async fn focus_window(&self, window_id: &WindowId, pop_out: bool) -> Result<(), HostError> {
         let wid = Self::require_mac_wid(window_id)?;
         let state = Arc::clone(&self.state);
+        let journal = self.journal.clone();
         let focus_guard = Arc::clone(&self.focus_guard);
 
         tokio::task::spawn_blocking(move || {
@@ -801,23 +1032,58 @@ impl Host for MacOsHost {
             if pop_out {
                 focus_guard.unwatch_pid(pid);
                 if let Some(ref saved) = saved_for_popout {
-                    restore_single_window(saved);
-                    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(active) = guard.windows.get_mut(&wid) {
-                        active.degraded_inplace = true;
-                        active.capabilities.virtual_display = false;
-                        active.bounds = WindowBounds {
+                    // Restore onto original monitor without re-minimizing (user asked to pop out).
+                    let _ = restore_single_window(saved, false);
+                    let _ = journal.remove(saved.native_wid, saved.pid);
+                    let restored_bounds = ax_resize::read_window_bounds(pid, wid).unwrap_or(
+                        WindowBounds {
                             x: saved.x,
                             y: saved.y,
                             width: saved.width,
                             height: saved.height,
-                        };
-                        let mut next = active.capture.params();
-                        next.bounds = active.bounds;
-                        next.vdisp_origin = None;
-                        next.degraded_inplace = true;
-                        let _ = active.capture.update_params(next);
-                        Self::emit_geometry(active, false);
+                        },
+                    );
+                    let (_, restored_scale) = ax_resize::display_for_bounds(restored_bounds);
+
+                    let vdisp_to_destroy = {
+                        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(active) = guard.windows.get_mut(&wid) {
+                            active.degraded_inplace = true;
+                            active.capabilities.virtual_display = false;
+                            active.saved_frame = None;
+                            active.bounds = restored_bounds;
+                            let mut next = active.capture.params();
+                            next.bounds = active.bounds;
+                            next.vdisp_origin = None;
+                            next.degraded_inplace = true;
+                            next.scale = next.scale.min(restored_scale.max(1.0));
+                            active.scale = next.scale;
+                            let (w_px, h_px) = capture::CaptureParams::compute_pixel_dims(
+                                next.bounds,
+                                next.scale,
+                                next.max_edge,
+                            );
+                            next.width_px = w_px;
+                            next.height_px = h_px;
+                            // Switches SCContentFilter to `desktopIndependentWindow` BEFORE
+                            // destroying the virtual display below (hosts #9).
+                            if let Err(e) = active.capture.update_params(next) {
+                                tracing::warn!(
+                                    error = %e,
+                                    wid,
+                                    "failed to switch SCStream to desktopIndependentWindow on pop_out"
+                                );
+                            }
+                            Self::emit_geometry(active, false);
+                        }
+                        if guard.windows.values().all(|w| w.degraded_inplace) {
+                            guard.vdisplay.take()
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(vd) = vdisp_to_destroy {
+                        vd.destroy();
                     }
                 }
                 ax_resize::activate_app(pid);
@@ -946,13 +1212,12 @@ impl Host for MacOsHost {
     async fn restore_orphaned(&self, entries: &[SavedWindowFrame]) -> Result<(), HostError> {
         let entries = entries.to_vec();
         tokio::task::spawn_blocking(move || {
-            for entry in &entries {
-                restore_single_window(entry);
-            }
+            restore_orphaned_with(&entries, ax_resize::accessibility_trusted(), |entry| {
+                restore_single_window(entry, true)
+            })
         })
         .await
-        .map_err(|e| HostError::Other(format!("restore_orphaned task failed: {e}")))?;
-        Ok(())
+        .map_err(|e| HostError::Other(format!("restore_orphaned task failed: {e}")))?
     }
 
     async fn shutdown(&self) -> Result<(), HostError> {
@@ -976,7 +1241,7 @@ impl Host for MacOsHost {
                 active.capture.stop();
                 focus_guard.unwatch_pid(active.pid);
                 if let Some(ref saved) = active.saved_frame {
-                    restore_single_window(saved);
+                    let _ = restore_single_window(saved, true);
                 }
             }
 
@@ -992,16 +1257,65 @@ impl Host for MacOsHost {
     }
 }
 
+fn restore_orphaned_with(
+    entries: &[SavedWindowFrame],
+    ax_trusted: bool,
+    mut restore_one: impl FnMut(&SavedWindowFrame) -> Result<(), HostError>,
+) -> Result<(), HostError> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    if !ax_trusted {
+        return Err(HostError::PermissionDenied(
+            "Accessibility permission is required to restore orphaned windows".to_owned(),
+        ));
+    }
+    let mut permission_err: Option<String> = None;
+    let mut failures: Vec<String> = Vec::new();
+    for entry in entries {
+        if let Err(err) = restore_one(entry) {
+            tracing::warn!(
+                error = %err,
+                wid = entry.native_wid,
+                pid = entry.pid,
+                "orphaned window restore failed"
+            );
+            match err {
+                HostError::PermissionDenied(msg) => {
+                    if permission_err.is_none() {
+                        permission_err = Some(msg);
+                    }
+                }
+                other => failures.push(format!("w-{}: {other}", entry.native_wid)),
+            }
+        }
+    }
+    if let Some(msg) = permission_err {
+        return Err(HostError::PermissionDenied(msg));
+    }
+    if !failures.is_empty() {
+        return Err(HostError::Other(format!(
+            "failed to restore {} orphaned window(s): {}",
+            failures.len(),
+            failures.join("; ")
+        )));
+    }
+    Ok(())
+}
+
 /// Restore a single window from its persisted [`SavedWindowFrame`] after verifying
 /// the surviving `CGWindowID` still belongs to the recorded `pid`.
-fn restore_single_window(saved: &SavedWindowFrame) {
+fn restore_single_window(
+    saved: &SavedWindowFrame,
+    apply_minimized: bool,
+) -> Result<(), HostError> {
     let wid = saved.native_wid as u32;
     if wid == 0 || saved.pid == 0 {
-        return;
+        return Ok(());
     }
     let Some(current) = ax_resize::lookup_cg_window(wid) else {
         tracing::debug!(wid, pid = saved.pid, "window already gone; skipping restore");
-        return;
+        return Ok(());
     };
     if current.pid != saved.pid {
         tracing::warn!(
@@ -1010,7 +1324,7 @@ fn restore_single_window(saved: &SavedWindowFrame) {
             actual_pid = current.pid,
             "CGWindowID reused by another process; refusing restore"
         );
-        return;
+        return Ok(());
     }
 
     let orig_did = saved.display_id as u32;
@@ -1025,7 +1339,7 @@ fn restore_single_window(saved: &SavedWindowFrame) {
         Some(CGDisplayBounds(CGMainDisplayID()))
     };
 
-    if let Err(e) = ax_resize::move_and_resize_window(
+    ax_resize::move_and_resize_window(
         saved.pid,
         wid,
         saved.x,
@@ -1033,13 +1347,13 @@ fn restore_single_window(saved: &SavedWindowFrame) {
         saved.width,
         saved.height,
         display_bounds,
-    ) {
-        tracing::warn!(error = %e, wid, pid = saved.pid, "failed to restore window frame");
+    )?;
+
+    if apply_minimized && saved.was_minimized {
+        ax_resize::set_window_minimized(saved.pid, wid, true)?;
     }
 
-    if saved.was_minimized {
-        let _ = ax_resize::set_window_minimized(saved.pid, wid, true);
-    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1083,5 +1397,228 @@ mod tests {
         assert!(matches!(refused, Err(HostError::RefusedInput(_))));
 
         host.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn broadcast_frame_preserves_non_droppable_control_frames_under_delta_flood() {
+        // Regression test for hosts #10(d): flooding droppable VideoDelta frames must never
+        // drop VideoConfig, Geometry, Closed, or Error frames, and closed subscribers are pruned.
+        use crate::frame::{FrameHeader, FrameType, VideoConfigPayload};
+
+        let (tx_live, mut rx_live) = mpsc::channel(SUBSCRIBER_CHANNEL_CAP);
+        let (tx_dead, rx_dead) = mpsc::channel(SUBSCRIBER_CHANNEL_CAP);
+        drop(rx_dead);
+
+        let subs = Arc::new(Mutex::new(vec![
+            Subscriber {
+                stream_id: "live".to_owned(),
+                codecs: vec![CodecKind::Avc1, CodecKind::Jpeg],
+                tx: tx_live,
+            },
+            Subscriber {
+                stream_id: "dead".to_owned(),
+                codecs: vec![CodecKind::Avc1],
+                tx: tx_dead,
+            },
+        ]));
+
+        // Flood way past channel capacity with VideoDelta frames.
+        for seq in 0..64u32 {
+            let mut hdr = FrameHeader::control(FrameType::VideoDelta, 4);
+            hdr.seq = seq;
+            let delta = Frame::new(hdr, vec![0u8; 4]).unwrap();
+            broadcast_frame(&subs, delta);
+        }
+        // Closed subscriber must have been pruned.
+        assert_eq!(subs.lock().unwrap().len(), 1);
+
+        // Now send all four non-droppable control frame types.
+        let cfg = Frame::video_config(
+            FrameHeader::control(FrameType::VideoConfig, 0),
+            &VideoConfigPayload {
+                codec: "avc1.640028".to_owned(),
+                extradata: vec![1, 0x64, 0x00, 0x28, 0xFF],
+            },
+        )
+        .unwrap();
+        let geom = Frame::geometry(&GeometryPayload {
+            logical_w: 800.0,
+            logical_h: 600.0,
+            window_x: 0.0,
+            window_y: 0.0,
+            scale: 2.0,
+            clamped: false,
+            title: "Test".to_owned(),
+            focused: false,
+            control_mode: ControlMode::Pid,
+            degraded_inplace: false,
+            capabilities: WindowCapabilities {
+                background_input: true,
+                resize: true,
+                virtual_display: true,
+                take_control: true,
+                encoder: crate::host::EncoderBackend::Videotoolbox,
+                platform: HostPlatform::Macos,
+            },
+        })
+        .unwrap();
+        let err = Frame::error("transient", true).unwrap();
+        let closed = Frame::closed(REASON_DRIVER_EXITED).unwrap();
+
+        broadcast_frame(&subs, cfg);
+        broadcast_frame(&subs, geom);
+        broadcast_frame(&subs, err);
+        broadcast_frame(&subs, closed);
+
+        let mut received_types = Vec::new();
+        while let Ok(f) = rx_live.try_recv() {
+            received_types.push(f.header.frame_type);
+        }
+        assert!(received_types.contains(&FrameType::VideoConfig));
+        assert!(received_types.contains(&FrameType::Geometry));
+        assert!(received_types.contains(&FrameType::Error));
+        assert!(received_types.contains(&FrameType::Closed));
+    }
+
+    #[test]
+    fn fast_path_codec_negotiation_respects_config_codecs_and_hevc_policy() {
+        // Regression test for contract #1.
+        let jpeg_only = StreamConfig {
+            codecs: vec![CodecKind::Jpeg],
+            prefer_hevc: false,
+            allow_hevc: true,
+            max_edge: 1440,
+            fps: 30,
+            scale: 1,
+        };
+        assert!(!codec_allowed_by_config(CodecKind::Avc1, &jpeg_only, true));
+        assert!(codec_allowed_by_config(CodecKind::Jpeg, &jpeg_only, true));
+
+        let hevc_disallowed = StreamConfig {
+            codecs: vec![CodecKind::Hvc1, CodecKind::Avc1, CodecKind::Jpeg],
+            prefer_hevc: true,
+            allow_hevc: false,
+            max_edge: 2560,
+            fps: 60,
+            scale: 2,
+        };
+        assert!(!codec_allowed_by_config(
+            CodecKind::Hvc1,
+            &hevc_disallowed,
+            false
+        ));
+        assert!(codec_allowed_by_config(
+            CodecKind::Avc1,
+            &hevc_disallowed,
+            false
+        ));
+
+        // Common codec downgrade: existing [Hvc1, Avc1, Jpeg] + incoming [Jpeg] -> Jpeg.
+        let existing = vec![vec![CodecKind::Hvc1, CodecKind::Avc1, CodecKind::Jpeg]];
+        assert_eq!(
+            negotiate_shared_codec(&existing, &jpeg_only, true),
+            Some(CodecKind::Jpeg)
+        );
+
+        // Disjoint codecs: existing [Hvc1] + incoming [Avc1] -> None.
+        let avc_only = StreamConfig {
+            codecs: vec![CodecKind::Avc1],
+            ..jpeg_only.clone()
+        };
+        assert_eq!(
+            negotiate_shared_codec(&[vec![CodecKind::Hvc1]], &avc_only, true),
+            None
+        );
+    }
+
+    #[test]
+    fn was_minimized_uses_ax_only_when_trusted() {
+        // Regression test for hosts #11: off-Space windows must not be treated as minimized.
+        assert!(!resolve_was_minimized(false, || true));
+        assert!(!resolve_was_minimized(true, || false));
+        assert!(resolve_was_minimized(true, || true));
+    }
+
+    #[test]
+    fn restore_orphaned_errors_when_ax_untrusted_or_any_entry_fails() {
+        // Regression test for security #7.2.
+        let entry = SavedWindowFrame {
+            native_wid: 42,
+            pid: 9999,
+            x: 10.0,
+            y: 20.0,
+            width: 800.0,
+            height: 600.0,
+            display_id: 1,
+            was_minimized: false,
+            vdd_activated: false,
+        };
+
+        // Empty list always succeeds, even if AX is untrusted.
+        assert!(restore_orphaned_with(&[], false, |_| Ok(())).is_ok());
+
+        // Non-empty list when AX is untrusted MUST return PermissionDenied.
+        assert!(matches!(
+            restore_orphaned_with(std::slice::from_ref(&entry), false, |_| Ok(())),
+            Err(HostError::PermissionDenied(_))
+        ));
+
+        // If one entry fails, remaining entries are still attempted and Err is returned.
+        let mut entry2 = entry.clone();
+        entry2.native_wid = 43;
+        let mut attempted = Vec::new();
+        let res = restore_orphaned_with(&[entry.clone(), entry2], true, |e| {
+            attempted.push(e.native_wid);
+            if e.native_wid == 42 {
+                Err(HostError::Other("AX failed".to_owned()))
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(attempted, vec![42, 43]);
+        assert!(res.is_err());
+
+        // All succeed -> Ok.
+        assert!(restore_orphaned_with(&[entry], true, |_| Ok(())).is_ok());
+    }
+
+    #[test]
+    fn open_rollback_guard_cleans_journal_on_error_and_preserves_when_disarmed() {
+        // Regression test for security #8.1: early return (e.g. MacEncoder::new failure)
+        // must roll back journal entries and unused vdisplay state.
+        let dir = tempfile::tempdir().unwrap();
+        let journal = RestoreJournal::new(dir.path());
+        let state = Arc::new(Mutex::new(DriverState::default()));
+
+        let saved = SavedWindowFrame {
+            native_wid: 0, // wid=0 avoids touching any real OS window in unit test
+            pid: 0,
+            x: 50.0,
+            y: 60.0,
+            width: 640.0,
+            height: 480.0,
+            display_id: 1,
+            was_minimized: false,
+            vdd_activated: false,
+        };
+
+        // Armed drop (simulating MacEncoder::new failure) removes the journal entry.
+        journal.upsert(saved.clone()).unwrap();
+        assert!(journal.load().unwrap().is_some());
+        {
+            let mut guard = OpenRollbackGuard::new(&state, &journal);
+            guard.set_saved_frame(saved.clone());
+        }
+        assert!(journal.load().unwrap().is_none());
+
+        // Disarmed drop (simulating successful open_stream) keeps the journal entry.
+        journal.upsert(saved.clone()).unwrap();
+        {
+            let mut guard = OpenRollbackGuard::new(&state, &journal);
+            guard.set_saved_frame(saved.clone());
+            let taken = guard.disarm();
+            assert!(taken.is_some());
+        }
+        assert!(journal.load().unwrap().is_some());
     }
 }
