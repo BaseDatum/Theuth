@@ -4908,6 +4908,7 @@ mod tests {
                 pages: None,
                 origin: None,
                 media: None,
+                project: None,
                 created_at: 0,
             },
         };
