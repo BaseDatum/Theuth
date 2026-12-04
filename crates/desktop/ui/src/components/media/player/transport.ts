@@ -17,7 +17,7 @@ import type { MediaControlEvent, MediaNote, MediaPeaksPayload, MediaReplyEvent }
 type DynamicApi = Api & {
   /** Lane A RPC method: `media_control_reply(reply, session?) -> boolean`. */
   media_control_reply?: (
-    reply: MediaReplyEvent & { error?: string | null },
+    reply: Omit<MediaReplyEvent, 'error'> & { error?: string | null },
     session?: string | null,
   ) => Promise<boolean>
   answer_media_control?: (
