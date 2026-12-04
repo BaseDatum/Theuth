@@ -949,6 +949,7 @@ export function NewChat({
     project: project?.trim() || null,
     memory: draftMemory,
     harness,
+    ...(create?.environments !== undefined ? { environments: create.environments } : {}),
     ...(meshId !== undefined ? { meshId } : {}),
     ...(needsMeshChoice ? { needsMeshChoice: true } : {}),
     ...(syncingNote ? { waitingReason: syncingNote } : {}),

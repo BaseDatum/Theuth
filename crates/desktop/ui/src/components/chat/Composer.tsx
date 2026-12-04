@@ -119,6 +119,7 @@ import { PluginCommandCard } from '@/components/plugins/PluginSurface'
 import { usePluginCommands } from '@/lib/plugins'
 import { openTalkView } from '@/components/tiles/open'
 import { useTileHost } from '@/components/tiles/host'
+import { DraftEnvChipsBar } from '@/components/environments/EnvChipsBar'
 import {
   ENVIRONMENTS_POPOVER_CLASS,
   type EnvironmentsDialogAction,
@@ -134,6 +135,8 @@ export type DraftCreate = {
   memory?: MemoryMode
   /** External ACP harness key (`agents.yaml`), or `null`/`undefined` for native theuth. */
   harness?: string | null
+  /** Explicit environment names chosen for this draft (`undefined` = inherit Space/project defaults). */
+  environments?: string[] | null
   /** Shape A: mesh id for a local chat, `null` for device-only, or `undefined` when unscoped / not yet chosen. */
   meshId?: string | null
   /** True when the user has >1 paired mesh on the local engine and must pick a mesh (or device-only) before sending. */
@@ -164,6 +167,7 @@ export function createOptions(draft: DraftCreate, pick: { model: string | null; 
     effort: effectivePick.effort,
     ...(harness ? { harness } : {}),
     memory,
+    ...(draft.environments !== undefined ? { environments: draft.environments } : {}),
     ...(draft.meshId !== undefined ? { mesh_id: draft.meshId } : {}),
   }
 }
@@ -1405,7 +1409,7 @@ export function Composer({
         // draft with the text (a split pane's draft leaf via `onUncreated`).
         await sendFirst({
           api,
-          options: draftCreate && (draftCreate.private || draftCreate.project || draftCreate.memory !== undefined || draftCreate.harness || draftCreate.meshId !== undefined) ? createOptions(draftCreate, useDrafts.getState().pick) : null,
+          options: draftCreate && (draftCreate.private || draftCreate.project || draftCreate.memory !== undefined || draftCreate.harness || draftCreate.environments !== undefined || draftCreate.meshId !== undefined) ? createOptions(draftCreate, useDrafts.getState().pick) : null,
           input: clientId,
           deferSpend: true,
           machine: (engine) => (engine !== mesh?.self_id ? engineLabel(engine, mesh?.peers) : null),
@@ -1846,6 +1850,9 @@ export function Composer({
           ref.current?.focus()
         }}
       />
+      {!session && !readOnly && !resolveSession && !broadcast && !deliver && (
+        <DraftEnvChipsBar draftProject={draftCreate?.project} targetEngine={targetEngine} />
+      )}
       {strip}
       <div
         ref={box}
@@ -2020,6 +2027,7 @@ export function Composer({
             {envStep ? (
               <EnvironmentsPanel
                 session={session}
+                draftProject={draftCreate?.project}
                 targetEngine={targetEngine}
                 open={menu && envStep}
                 onBack={() => setEnvStep(false)}
@@ -2109,7 +2117,12 @@ export function Composer({
                 >
                   <StickyNote /> New note
                 </Button>
-                <EnvironmentsMenuEntry session={session} onOpen={() => setEnvStep(true)} />
+                <EnvironmentsMenuEntry
+                  session={session}
+                  draftProject={draftCreate?.project}
+                  targetEngine={targetEngine}
+                  onOpen={() => setEnvStep(true)}
+                />
                 <SkillsEntry onOpen={() => setSkillStep(true)} />
                 <Button variant="ghost" className="w-full justify-start pointer-coarse:min-h-11" onClick={() => setSuffixStep('list')}>
                   <MessageSquarePlus /> Prompts

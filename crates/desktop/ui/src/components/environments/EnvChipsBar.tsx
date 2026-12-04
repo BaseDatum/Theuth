@@ -24,8 +24,11 @@ import { cn } from '@/lib/utils'
 import {
   formatEnvError,
   remotePressTooltip,
-  useEnvironmentsApi,
+  useDraftEnvironments,
+  useEnvironmentsList,
+  useEnvironmentsSupport,
   useInvalidateEnvironments,
+  useOptionalEnvironmentsApi,
   useRemoteMachineLabel,
   useSessionEnvironments,
   useSessionOwnerEngine,
@@ -39,7 +42,7 @@ import {
 import { EnvironmentsPopover } from './EnvironmentsPopover'
 import { FENCE_META, getEnvChipState, resolveFence } from './helpers'
 import { ToggleOffDialog, type ToggleOffPrompt } from './ToggleOffDialog'
-import type { ActiveEnvSummary, ToggleOffWhen } from './types'
+import type { ActiveEnvSummary, EnvironmentSummary, ToggleOffWhen } from './types'
 
 /**
  * 232 §10, §16.3, §17.3 A3, §17.4 L5, §21.3: Compact chips above the composer for active environments on `session`.
@@ -53,20 +56,27 @@ export function EnvChipsBar({
   session,
   active,
   inherited,
+  targetEngine,
+  onToggleOff,
+  className,
 }: {
-  session: string
+  session: string | null
   active: readonly ActiveEnvSummary[]
   inherited?: readonly string[]
+  targetEngine?: string | null
+  /** In draft mode (`session === null`), turning off a chip removes it from the draft instead of calling the session RPC. */
+  onToggleOff?: (name: string) => void
+  className?: string
 }) {
   const navigate = useNavigate()
-  const ownerEngine = useSessionOwnerEngine(session)
+  const ownerEngine = useSessionOwnerEngine(session, targetEngine)
   const ownerLabel = useRemoteMachineLabel(ownerEngine)
   const isRemoteOwner = ownerEngine !== null
   const remoteTip = isRemoteOwner ? remotePressTooltip(ownerLabel) : undefined
-  const sessionApi = useEnvironmentsApi()
-  const ownerApi = useEnvironmentsApi(ownerEngine)
+  const sessionApi = useOptionalEnvironmentsApi()
+  const ownerApi = useOptionalEnvironmentsApi(ownerEngine)
   const invalidate = useInvalidateEnvironments()
-  const sessionState = useSessionEnvironments(session)
+  const sessionState = useSessionEnvironments(session, !!session)
 
   const [turningOff, setTurningOff] = useState<string | null>(null)
   const [extending, setExtending] = useState<string | null>(null)
@@ -95,6 +105,7 @@ export function EnvChipsBar({
   }
 
   const performDeactivate = async (name: string, when?: ToggleOffWhen) => {
+    if (!session || !sessionApi) return
     setTurningOff(name)
     try {
       await sessionApi.set_session_environments(session, name, false, when)
@@ -111,6 +122,10 @@ export function EnvChipsBar({
   }
 
   const requestDeactivate = (env: ActiveEnvSummary) => {
+    if (!session) {
+      onToggleOff?.(env.name)
+      return
+    }
     const jobs = runningJobs[env.name] ?? 0
     if (jobs > 0) {
       setToggleOffPrompt({
@@ -124,6 +139,7 @@ export function EnvChipsBar({
   }
 
   const reactivate = async (env: ActiveEnvSummary) => {
+    if (!session || !ownerApi) return
     if (isRemoteOwner) {
       toast.error(remoteTip!)
       return
@@ -141,6 +157,7 @@ export function EnvChipsBar({
   }
 
   const extendAutoOff = async (env: ActiveEnvSummary, minutes?: number) => {
+    if (!session || !sessionApi) return
     if (isRemoteOwner) {
       toast.error(remoteTip!)
       return
@@ -158,6 +175,7 @@ export function EnvChipsBar({
   }
 
   const signIn = async (env: ActiveEnvSummary) => {
+    if (!ownerApi) return
     if (isRemoteOwner) {
       toast.error(remoteTip!)
       return
@@ -178,8 +196,8 @@ export function EnvChipsBar({
       } catch {
         // Fall back to first declared login
       }
-      const outcome = await ownerApi.run_environment_login(env.name, targetLogin, session)
-      invalidate(env.name, session)
+      const outcome = await ownerApi.run_environment_login(env.name, targetLogin, session ?? undefined)
+      invalidate(env.name, session ?? undefined)
       if (outcome.state === 'ok') {
         toast.success(`Signed in to ${env.title || env.name}`)
       } else if (outcome.device) {
@@ -194,11 +212,16 @@ export function EnvChipsBar({
     }
   }
 
+  const isDraft = session === null
+
   return (
     <>
       <div
         data-env-chips=""
-        className="mx-auto flex w-full max-w-[768px] shrink-0 flex-wrap items-center gap-1.5 px-4 pb-1 text-xs"
+        className={cn(
+          'mx-auto flex w-full max-w-[768px] shrink-0 flex-wrap items-center gap-1.5 px-4 pb-1 text-xs',
+          className,
+        )}
       >
         {active.map((env) => {
           const isPendingOff = pendingOffSet.has(env.name)
@@ -216,9 +239,11 @@ export function EnvChipsBar({
             <span
               key={env.name}
               data-env-chip-variant={chip.variant}
+              data-env-chip-pending={isDraft ? 'true' : undefined}
               data-env-pending-off={chip.pendingOff ? 'true' : undefined}
               title={[
                 env.title,
+                isDraft ? 'switches on when you send the first message' : null,
                 env.rules !== 'normal' ? env.rules.replace('_', ' ') : null,
                 FENCE_META[fence].shortLabel,
                 isInherited ? 'inherited from parent session' : null,
@@ -232,6 +257,7 @@ export function EnvChipsBar({
                 .join(' · ')}
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-full border py-0.5 pr-1.5 pl-2 text-xs font-medium transition-colors',
+                isDraft && 'border-dashed',
                 paused
                   ? PAUSED_CHIP_CLASS
                   : amber
@@ -422,5 +448,44 @@ export function EnvChipsBar({
         }}
       />
     </>
+  )
+}
+
+/** Pending environment chips above a new-chat composer (`session === null`). */
+export function DraftEnvChipsBar({
+  draftProject,
+  targetEngine,
+}: {
+  draftProject?: string | null
+  targetEngine?: string | null
+}) {
+  const supported = useEnvironmentsSupport()
+  const ownerEngine = useSessionOwnerEngine(null, targetEngine)
+  const { activeNames, toggleDraftEnv } = useDraftEnvironments(null, draftProject, targetEngine, supported)
+  const list = useEnvironmentsList(supported && activeNames.length > 0, ownerEngine)
+  if (!supported || activeNames.length === 0) return null
+  const byName = new Map((list.data ?? []).map((e) => [e.name, e]))
+  const active: ActiveEnvSummary[] = activeNames.map((name) => {
+    const env: EnvironmentSummary | undefined = byName.get(name)
+    return {
+      name,
+      title: env?.title || name,
+      parent: env?.parent,
+      color: env?.color ?? 'neutral',
+      rules: env?.rules ?? 'normal',
+      fence: env?.fence,
+      guard: env?.guard ?? 'sandboxed',
+      expires_at_ms: null,
+      needs_login: env?.needs_login,
+    }
+  })
+  return (
+    <EnvChipsBar
+      session={null}
+      active={active}
+      targetEngine={targetEngine}
+      className="px-0 pb-1.5"
+      onToggleOff={(name) => toggleDraftEnv(name, false)}
+    />
   )
 }

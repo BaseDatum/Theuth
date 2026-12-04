@@ -22,6 +22,7 @@ import { cn } from '@/lib/utils'
 import {
   formatEnvError,
   remotePressTooltip,
+  useDraftEnvironments,
   useEnvironmentsList,
   useEnvironmentsSupport,
   useInvalidateEnvironments,
@@ -58,15 +59,20 @@ export type EnvironmentsDialogAction =
  */
 export function EnvironmentsMenuEntry({
   session,
+  draftProject,
+  targetEngine,
   onOpen,
 }: {
   session: string | null
+  draftProject?: string | null
+  targetEngine?: string | null
   onOpen: () => void
 }) {
   const supported = useEnvironmentsSupport()
   const sessionEnvs = useSessionEnvironments(session, supported && !!session)
+  const draftEnvs = useDraftEnvironments(session, draftProject, targetEngine, supported && !session)
   if (!supported) return null
-  const activeCount = sessionEnvs.data?.active.length ?? 0
+  const activeCount = session ? (sessionEnvs.data?.active.length ?? 0) : draftEnvs.activeNames.length
   return (
     <Button
       variant="ghost"
@@ -173,6 +179,7 @@ export function EnvironmentsDialogs({
  */
 export function EnvironmentsPanel({
   session,
+  draftProject,
   targetEngine,
   open,
   onClose,
@@ -180,6 +187,7 @@ export function EnvironmentsPanel({
   onDialogAction,
 }: {
   session: string | null
+  draftProject?: string | null
   targetEngine?: string | null
   open: boolean
   onClose: () => void
@@ -204,6 +212,7 @@ export function EnvironmentsPanel({
   const canToggle = useSessionEnvironmentsSupport()
   const list = useEnvironmentsList(open, ownerEngine)
   const sessionEnvs = useSessionEnvironments(session, open && !!session)
+  const draftEnvs = useDraftEnvironments(session, draftProject, targetEngine, open && !session)
 
   const [pendingName, setPendingName] = useState<string | null>(null)
   const [extendingName, setExtendingName] = useState<string | null>(null)
@@ -221,8 +230,11 @@ export function EnvironmentsPanel({
   const inheritedSet = new Set(sessionEnvs.data?.inherited ?? [])
   const pendingOffSet = new Set(sessionEnvs.data?.pending_off ?? [])
   const runningJobs = sessionEnvs.data?.running_jobs ?? {}
-  const availableNames = sessionEnvs.data?.available ?? []
+  const availableNames = session ? (sessionEnvs.data?.available ?? []) : draftEnvs.availableNames
   const activeMap = new Map(activeList.map((a) => [a.name, a]))
+  const draftActiveSet = useMemo(() => new Set(draftEnvs.activeNames), [draftEnvs.activeNames])
+  const isEnvOn = (name: string) => (session ? activeMap.has(name) : draftActiveSet.has(name))
+  const isSwitchDisabled = (isBusy: boolean) => (session ? !canToggle || isBusy : isBusy)
   const hasTimed = activeList.some((a) => a.expires_at_ms !== null)
 
   const [now, setNow] = useState(Date.now)
@@ -272,7 +284,10 @@ export function EnvironmentsPanel({
   }
 
   const toggle = (name: string, title: string, nextOn: boolean) => {
-    if (!session) return
+    if (!session) {
+      draftEnvs.toggleDraftEnv(name, nextOn)
+      return
+    }
     if (!nextOn) {
       const jobs = runningJobs[name] ?? 0
       if (jobs > 0) {
@@ -345,7 +360,7 @@ export function EnvironmentsPanel({
 
   const description = session
     ? 'Toggle approved access bundles for this chat. Changes take effect on the next tool call.'
-    : 'Send the first message to start this chat, then toggle environments here.'
+    : 'Chosen environments switch on when you send the first message.'
 
   return (
     <>
@@ -392,13 +407,13 @@ export function EnvironmentsPanel({
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {availableEnvs.map((env) => {
-                  const isOn = activeMap.has(env.name)
+                  const isOn = isEnvOn(env.name)
                   const isBusy = pendingName === env.name
                   return (
                     <button
                       key={env.name}
                       type="button"
-                      disabled={!session || !canToggle || isBusy}
+                      disabled={isSwitchDisabled(isBusy)}
                       onClick={() => toggle(env.name, env.title, !isOn)}
                       className={cn(
                         'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 pointer-coarse:min-h-9',
@@ -430,7 +445,7 @@ export function EnvironmentsPanel({
             <ul className="flex flex-col divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-subtle bg-layer-1/40">
               {approved.map((env) => {
                 const active = activeMap.get(env.name)
-                const isOn = active !== undefined
+                const isOn = isEnvOn(env.name)
                 const isBusy = pendingName === env.name
                 const isSigningIn = signingInName === env.name
                 const isAskAll = env.rules === 'ask_all'
@@ -509,7 +524,7 @@ export function EnvironmentsPanel({
                         size={coarse ? 'default' : 'sm'}
                         aria-label={`Toggle ${env.title}`}
                         checked={isOn}
-                        disabled={!session || !canToggle || isBusy}
+                        disabled={isSwitchDisabled(isBusy)}
                         onCheckedChange={(checked) => toggle(env.name, env.title, checked)}
                         className={cn(isOn && isAskAll && 'data-[state=checked]:bg-orange-600')}
                       />
@@ -614,6 +629,7 @@ export function EnvironmentsPanel({
  */
 export function EnvironmentsPopover({
   session,
+  draftProject,
   targetEngine,
   open: controlledOpen,
   onOpenChange: controlledOnOpenChange,
@@ -622,6 +638,7 @@ export function EnvironmentsPopover({
   align = 'start',
 }: {
   session: string | null
+  draftProject?: string | null
   targetEngine?: string | null
   open?: boolean
   onOpenChange?: (open: boolean) => void
@@ -655,6 +672,7 @@ export function EnvironmentsPopover({
       >
         <EnvironmentsPanel
           session={session}
+          draftProject={draftProject}
           targetEngine={targetEngine}
           open={open}
           onClose={() => setOpen(false)}

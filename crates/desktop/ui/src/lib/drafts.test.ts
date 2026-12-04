@@ -515,3 +515,32 @@ test('openDraftSession sends active custom Space as workspace to create_session 
     usePanes.setState({ activeWorkspaceId: prevState.activeWorkspaceId, workspaces: prevState.workspaces })
   }
 })
+
+test('draft environments: setEnvironments forces create_session with environments, supports explicit empty list, and clearing returns to new_session()', async () => {
+  const { api, create_session, new_session } = apiFor()
+
+  // 1. Choosing environments persists across reload and forces create_session with environments.
+  useDrafts.getState().setEnvironments(['staging', 'acme-prod'])
+  useDrafts.setState(load())
+  expect(useDrafts.getState().settings.create?.environments).toEqual(['staging', 'acme-prod'])
+
+  const res = await openDraftSession(api)
+  expect(res.id).toBe('s-new')
+  expect(new_session).not.toHaveBeenCalled()
+  expect(create_session).toHaveBeenLastCalledWith({ ...PLAIN_OPTIONS, environments: ['staging', 'acme-prod'] })
+  expect(useDrafts.getState().settings).toEqual({})
+
+  // 2. Explicit empty array (untoggling a project/Space default) still forces create_session with environments: [].
+  useDrafts.getState().setEnvironments([])
+  await openDraftSession(api)
+  expect(new_session).not.toHaveBeenCalled()
+  expect(create_session).toHaveBeenLastCalledWith({ ...PLAIN_OPTIONS, environments: [] })
+
+  // 3. Clearing back to undefined removes empty settings.create so plain drafts still use new_session().
+  useDrafts.getState().setEnvironments(['staging'])
+  useDrafts.getState().setEnvironments(undefined)
+  expect(useDrafts.getState().settings).toEqual({})
+  const plain = await openDraftSession(api)
+  expect(plain.id).toBe('s-plain')
+  expect(new_session).toHaveBeenCalledTimes(1)
+})

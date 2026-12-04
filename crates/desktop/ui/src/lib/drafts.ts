@@ -86,6 +86,8 @@ type Store = {
   opening: Opening | null
   setSettings(patch: Partial<DraftSettings>): void
   setCreate(patch: Partial<CreateSessionOptions>): void
+  /** Set explicit environment names for the draft (`undefined` clears the override to inherit defaults). */
+  setEnvironments(environments: string[] | undefined): void
   setHidden(names: string[], hidden: boolean): void
   /** 219: mark (`on`) or unmark `name` always-ask in the draft; the last unmark drops the setting (nothing pending). */
   setAlwaysAsk(name: string, on: boolean): void
@@ -173,6 +175,23 @@ export const useDrafts = create<Store>()((set, get) => ({
   },
   setCreate(patch) {
     get().setSettings({ create: { ...get().settings.create, ...patch } })
+  },
+  setEnvironments(environments) {
+    const spaceId = currentSpaceId()
+    const { create, ...others } = get().settings
+    let nextCreate: Partial<CreateSessionOptions> | undefined
+    if (environments === undefined) {
+      if (create) {
+        const { environments: _dropped, ...restCreate } = create
+        if (Object.keys(restCreate).length > 0) nextCreate = restCreate
+      }
+    } else {
+      nextCreate = { ...create, environments }
+    }
+    const settings = nextCreate ? { ...others, create: nextCreate } : others
+    spaceSettingsCache = { ...spaceSettingsCache, [spaceId]: settings }
+    save({ ...get(), settings })
+    set({ settings })
   },
   setHidden(names, hidden) {
     get().setSettings({ hidden: { ...get().settings.hidden, ...Object.fromEntries(names.map((name) => [name, hidden])) } })
@@ -361,7 +380,11 @@ export async function openDraftSession(
   const again = held?.session ?? (reuse && reuse.input === input && reuse.engine === target.engine && reuse.cwd === target.cwd ? reuse.session : null)
   const rawHarness = options?.harness ?? settings.create?.harness ?? null
   const harness = isHarnessSession(rawHarness) ? rawHarness.trim() : null
-  const pending = Object.keys(settings).length > 0
+  const createPatch = settings.create
+    ? (Object.fromEntries(Object.entries(settings.create).filter(([, v]) => v !== undefined)) as Partial<CreateSessionOptions>)
+    : undefined
+  const hasCreatePatch = createPatch !== undefined && Object.keys(createPatch).length > 0
+  const pending = Object.entries(settings).some(([k, v]) => (k === 'create' ? hasCreatePatch : v !== undefined))
   const hasExplicitProject =
     options?.project !== undefined ||
     (settings.create !== undefined && 'project' in settings.create)
@@ -373,9 +396,6 @@ export async function openDraftSession(
     (pending || pick.model || pick.effort || target.engine || target.cwd || spaceDefaultProject || workspace
       ? { ...PLAIN_OPTIONS, ...pick }
       : null)
-  const createPatch = settings.create
-    ? (Object.fromEntries(Object.entries(settings.create).filter(([, v]) => v !== undefined)) as Partial<CreateSessionOptions>)
-    : undefined
   const rawWanted =
     !again &&
     base && {

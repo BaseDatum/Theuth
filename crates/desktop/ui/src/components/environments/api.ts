@@ -5,9 +5,12 @@
  */
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo } from 'react'
-import { useDraftTarget } from '@/lib/drafts'
+import { useDraftTarget, useDrafts } from '@/lib/drafts'
 import { forEngine, isEngineCallError, namedParams } from '@/lib/engine-call'
+import { lastProject, MAIN_ID } from '@/lib/lens'
+import { usePanes } from '@/lib/panes'
 import { queryKeys } from '@/lib/rpc'
+import { createWorkspacesApi, type NewItemDefaults } from '@/lib/workspaces-api'
 import type { Api } from '@/rpc/bindings/client'
 import { RpcError, type RpcClient } from '@/rpc/client'
 import { supports, UnsupportedCapability, type Requirements } from '@/rpc/discovery'
@@ -336,6 +339,12 @@ export function useAccessRequestsSupport(): boolean {
   return useConnection((s) => s.discovery.phase === 'legacy' || supports(s.discovery, accessRequestsRequirements))
 }
 
+export function useNewItemDefaultsSupport(): boolean {
+  return useConnection(
+    (s) => s.discovery.phase === 'legacy' || supports(s.discovery, { methods: ['new_item_defaults'], topics: [] }),
+  )
+}
+
 export const isEnvUnsupported = (e: unknown): boolean =>
   e instanceof UnsupportedCapability || (e instanceof RpcError && e.code === -32601)
 
@@ -365,6 +374,117 @@ export const machineInventoryQueryKey = ['environments', 'machine-inventory'] as
 export const projectEnvironmentsQueryKey = (project: string) => ['environments', 'project', project] as const
 export const envAllowPatternsQueryKey = (session: string) => ['environments', 'allow-patterns', session] as const
 export const accessRequestsQueryKey = ['environments', 'access-requests'] as const
+export const newItemDefaultsQueryKey = (
+  workspace: string | null,
+  project: string | null,
+  lastProj: string | null,
+  engine: string | null,
+) => ['environments', 'new-item-defaults', workspace ?? MAIN_ID, project ?? '', lastProj ?? '', engine ?? ''] as const
+
+const EMPTY_NAMES: readonly string[] = []
+const EMPTY_NEW_ITEM_DEFAULTS: NewItemDefaults = { project: null, environments: [], available: [] }
+
+export function useNewItemDefaults(
+  workspace: string | null,
+  project: string | null,
+  lastProj: string | null,
+  enabled = true,
+  engine?: string | null,
+) {
+  const rpcApi = useConnection((s) => s.api)
+  const client = useConnection((s) => s.client)
+  const supported = useNewItemDefaultsSupport()
+  const hasScope = workspace !== null || Boolean(project?.trim())
+  const hasTransport =
+    (rpcApi !== null && typeof (rpcApi as unknown as Record<string, unknown>).new_item_defaults === 'function') ||
+    client !== null
+  return useQuery({
+    enabled: enabled && supported && hasScope && hasTransport,
+    queryKey: newItemDefaultsQueryKey(workspace, project, lastProj, engine ?? null),
+    queryFn: async (): Promise<NewItemDefaults> => {
+      let raw: NewItemDefaults | null | undefined
+      if (rpcApi && typeof (rpcApi as unknown as Record<string, unknown>).new_item_defaults === 'function') {
+        const target = engine ? forEngine(rpcApi, engine, '') : rpcApi
+        raw = await target.new_item_defaults(workspace, project, lastProj)
+      } else if (client) {
+        raw = engine
+          ? await client.call<NewItemDefaults>('engine_call', [
+              engine,
+              'new_item_defaults',
+              namedParams('new_item_defaults', [workspace, project, lastProj]),
+            ])
+          : await createWorkspacesApi(client).new_item_defaults(workspace, project, lastProj)
+      }
+      if (!raw || typeof raw !== 'object') return EMPTY_NEW_ITEM_DEFAULTS
+      return {
+        project: raw.project ?? null,
+        environments: Array.isArray(raw.environments) ? raw.environments : [],
+        available: Array.isArray(raw.available) ? raw.available : [],
+        ...(Array.isArray(raw.skipped_environments) ? { skipped_environments: raw.skipped_environments } : {}),
+      }
+    },
+    retry: false,
+  })
+}
+
+/**
+ * Draft (pre-first-message) environment selection state for a new chat:
+ * - Preloads Space/project defaults from `new_item_defaults` so defaults show as ON and can be untoggled.
+ * - Persists explicit overrides in `useDrafts.settings.create.environments` (per-Space isolated, spent on first send).
+ * - Clears the override back to `undefined` when toggled back to match defaults so untouched drafts keep
+ *   today's `new_session()` / default-inheritance behaviour.
+ */
+export function useDraftEnvironments(
+  session: string | null | undefined,
+  draftProject?: string | null,
+  targetEngine?: string | null,
+  enabled = true,
+) {
+  const isDraft = !session
+  const ownerEngine = useSessionOwnerEngine(session, targetEngine)
+  const activeWorkspaceId = usePanes((s) => s.activeWorkspaceId)
+  const workspace = activeWorkspaceId && activeWorkspaceId !== MAIN_ID ? activeWorkspaceId : null
+  const storeCreate = useDrafts((s) => s.settings.create)
+  const explicitEnvs = storeCreate?.environments
+  const effectiveProject =
+    draftProject !== undefined
+      ? (draftProject?.trim() || null)
+      : (storeCreate?.project?.trim() || null)
+  const hasExplicitProject =
+    draftProject !== undefined || (storeCreate !== undefined && 'project' in storeCreate)
+  const lastProj = workspace && !hasExplicitProject ? lastProject(activeWorkspaceId) : null
+
+  const defaults = useNewItemDefaults(
+    workspace,
+    effectiveProject,
+    lastProj,
+    enabled && isDraft,
+    ownerEngine,
+  )
+
+  const defaultOnNames = defaults.data?.environments ?? EMPTY_NAMES
+  const availableNames = defaults.data?.available ?? EMPTY_NAMES
+  const activeNames = explicitEnvs !== undefined ? (explicitEnvs ?? EMPTY_NAMES) : defaultOnNames
+
+  const toggleDraftEnv = (name: string, nextOn: boolean) => {
+    const base = explicitEnvs !== undefined ? (explicitEnvs ?? []) : [...defaultOnNames]
+    const next = nextOn
+      ? (base.includes(name) ? base : [...base, name])
+      : base.filter((n) => n !== name)
+    const sameAsDefault =
+      next.length === defaultOnNames.length &&
+      next.every((n) => defaultOnNames.includes(n))
+    useDrafts.getState().setEnvironments(sameAsDefault ? undefined : next)
+  }
+
+  return {
+    activeNames,
+    availableNames,
+    defaultOnNames,
+    isExplicit: explicitEnvs !== undefined,
+    toggleDraftEnv,
+  }
+}
 
 export function useEnvironmentsList(enabled = true, engine?: string | null) {
   const api = useOptionalEnvironmentsApi(engine)
@@ -470,6 +590,7 @@ export function useInvalidateEnvironments() {
   return (name?: string, session?: string, project?: string) => {
     void qc.invalidateQueries({ queryKey: queryKeys.environments })
     void qc.invalidateQueries({ queryKey: accessRequestsQueryKey })
+    void qc.invalidateQueries({ queryKey: ['environments', 'new-item-defaults'] })
     if (name === 'machine') {
       void qc.invalidateQueries({ queryKey: machineInventoryQueryKey })
     } else if (name) {
