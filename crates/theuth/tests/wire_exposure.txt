@@ -106,6 +106,7 @@ codeindex.events#CodeMapChanged public
 codeindex.events#CodeMapProgress public
 codeindex.events#CodeReconciled public
 codeindex.events#CodeToolRan public
+computer.window-view-opened#WindowViewOpened public
 decks.changed#DeckChanged public
 decks.render-requested internal
 decks.render-resolved internal

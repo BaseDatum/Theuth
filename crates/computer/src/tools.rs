@@ -39,6 +39,8 @@ pub struct Ctx {
     pub clipboard: Clipboard,
     /// 210 §7.2: theuth's own web-client origins (RPC listener, link relay web app).
     pub origins: OwnOrigins,
+    /// 240: live native window hub (`show_window`, `window_*` RPCs, loopback WS, mesh ALPN).
+    pub window_hub: Arc<crate::window_hub::WindowHub>,
 }
 
 /// The model-facing words for a missing Accessibility grant on macOS (27 §0.8),
@@ -530,24 +532,36 @@ pub fn all(ctx: Arc<Ctx>) -> Vec<DynTool> {
         Arc::new(a11y::tools::WindowsTool(Arc::clone(&ctx))),
         Arc::new(a11y::tools::WindowTool(Arc::clone(&ctx))),
         Arc::new(clipboard::ClipboardReadTool(Arc::clone(&ctx))),
-        Arc::new(clipboard::ClipboardWriteTool(ctx)),
+        Arc::new(clipboard::ClipboardWriteTool(Arc::clone(&ctx))),
+        Arc::new(crate::show_window::ShowWindowTool(ctx)),
     ];
     tools.extend(native::all());
     tools
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
+    /// Process-wide `APPROVAL_ACTOR` coordination lock for tests: tests that register a pending
+    /// `human_only` approval acquire `.write().await`; tests exercising mutating window actions
+    /// under normal conditions acquire `.read().await`.
+    pub(crate) static APPROVAL_TEST_LOCK: tokio::sync::RwLock<()> =
+        tokio::sync::RwLock::const_new(());
+
     fn ctx() -> Ctx {
+        let cfg = ComputerConfig::default();
+        let origins = OwnOrigins::new("127.0.0.1:7777", None);
+        let rt = runtime::Runtime::new(figment::Figment::new(), PathBuf::from("/tmp/theuth-test"));
+        let window_hub = crate::window_hub::WindowHub::new(rt, &cfg, origins.clone());
         Ctx {
-            cfg: ComputerConfig::default(),
+            cfg,
             input: input::spawn(),
             frames: Mutex::new(HashMap::new()),
             a11y: A11y::new(Path::new("/tmp/theuth-test")),
             clipboard: Clipboard::default(),
-            origins: OwnOrigins::new("127.0.0.1:7777", None),
+            origins,
+            window_hub,
         }
     }
 
@@ -572,6 +586,7 @@ mod tests {
             "computer_window",
             "computer_clipboard_read",
             "computer_clipboard_write",
+            "show_window",
         ];
         let native: Vec<String> = native::all().iter().map(|t| t.spec().name).collect();
         want.extend(native.iter().map(String::as_str));
@@ -662,8 +677,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn forget_drops_only_the_closing_sessions() {
+    #[tokio::test]
+    async fn forget_drops_only_the_closing_sessions() {
         let ctx = ctx();
         let frame = Frame {
             origin: (0, 0),
@@ -685,6 +700,8 @@ mod tests {
     #[tokio::test]
     async fn input_to_theuth_is_refused_while_a_human_only_approval_is_pending() {
         use kameo::actor::Spawn;
+
+        let _approval_guard = APPROVAL_TEST_LOCK.write().await;
 
         let theuth = AxFront {
             pid: std::process::id() as i32,
@@ -804,6 +821,49 @@ mod tests {
         .await;
         assert!(out.is_error && out.content == SELF_REFUSED, "{out:?}");
 
+        // 240 §3.2, §6.1: WindowHub mutating ops also refuse while human-only approval is pending.
+        let mock_dir = tempfile::tempdir().unwrap();
+        let mock_host = crate::window_hub::test_support::MockHost::macos_default();
+        mock_host.windows.lock().await.push(
+            crate::window_hub::test_support::sample_window(
+                winstream::WindowId::MacOs(42),
+                "TextEdit",
+                "Doc",
+                5000,
+            ),
+        );
+        let mock_hub = crate::window_hub::WindowHub::with_host(
+            runtime::Runtime::new(figment::Figment::new(), mock_dir.path().to_path_buf()),
+            &ComputerConfig::default(),
+            origins.clone(),
+            mock_host,
+        );
+        let wid = winstream::WindowId::MacOs(42);
+        let err = mock_hub
+            .send_input(
+                &wid,
+                winstream::WindowInputEvent::Move { x: 1.0, y: 2.0 },
+                crate::CallerKind::Local,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains(SELF_REFUSED), "{err}");
+        let err = mock_hub
+            .resize_window(&wid, 800.0, 600.0, crate::CallerKind::Local)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains(SELF_REFUSED), "{err}");
+        let err = mock_hub
+            .focus_window(&wid, false, crate::CallerKind::Local)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains(SELF_REFUSED), "{err}");
+        let err = mock_hub
+            .set_control_mode(&wid, winstream::ControlMode::Hid, crate::CallerKind::Local)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains(SELF_REFUSED), "{err}");
+
         approval
             .ask(tools::Resolve {
                 id: pending[0].id,
@@ -813,5 +873,16 @@ mod tests {
             .unwrap();
         asking.await.unwrap().unwrap();
         assert_eq!(refuse_while_human_only().await, Ok(()));
+        // Mutating window operations resume once the approval is answered.
+        assert!(
+            mock_hub
+                .send_input(
+                    &wid,
+                    winstream::WindowInputEvent::Move { x: 1.0, y: 2.0 },
+                    crate::CallerKind::Local,
+                )
+                .await
+                .is_ok()
+        );
     }
 }

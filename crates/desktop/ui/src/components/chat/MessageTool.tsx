@@ -14,6 +14,7 @@ import { ScrapeCard } from './ScrapeCard'
 import { WebViewCard } from './WebViewCard'
 import { ElementFormCard } from './ElementFormCard'
 import { PtyViewCard } from './PtyViewCard'
+import { WindowViewCard } from './WindowViewCard'
 import { NoteViewCard } from './NoteViewCard'
 import { WhiteboardViewCard } from './WhiteboardViewCard'
 import { FileViewCard } from './FileViewCard'
@@ -115,6 +116,8 @@ export const MessageTool = memo(function MessageTool({ tool, session, readOnly }
       <ViewOpenedCard tool={tool} session={session} />
     ) : tool.name === 'show_pty' ? (
       <PtyViewCard tool={tool} session={session} />
+    ) : tool.name === 'show_window' ? (
+      <WindowViewCard tool={tool} session={session} />
     ) : tool.name === 'show_note' ? (
       <NoteViewCard tool={tool} />
     ) : tool.name === 'show_whiteboard' || tool.name === 'wb_create' ? (

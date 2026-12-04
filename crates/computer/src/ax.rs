@@ -234,10 +234,10 @@ pub fn looks_like_url(s: &str) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::{frontmost, own_bundle_id};
+pub use macos::{browser_window_urls, frontmost, own_bundle_id};
 
 #[cfg(target_os = "windows")]
-pub use windows_uia::{frontmost, own_bundle_id};
+pub use windows_uia::{browser_window_urls, frontmost, own_bundle_id};
 
 /// UI Automation reader (149 §7.4 #5, §9 Windows). COM lives on one dedicated
 /// MTA thread per [`Reader`] ([`Worker`]); the caller's thread (a
@@ -256,7 +256,7 @@ mod windows_uia {
     use std::thread;
     use std::time::Duration;
 
-    use windows::Win32::Foundation::{CloseHandle, POINT};
+    use windows::Win32::Foundation::{CloseHandle, HWND, POINT};
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
         CoUninitialize,
@@ -304,6 +304,7 @@ mod windows_uia {
     enum Job {
         Hit((i32, i32), SyncSender<Option<AxHit>>),
         Front(SyncSender<Option<AxFront>>),
+        WindowUrl(u64, SyncSender<Option<String>>),
     }
 
     /// The worker could not answer at all (see [`Worker::call`]).
@@ -402,6 +403,13 @@ mod windows_uia {
         pub(super) fn front(&mut self) -> Option<AxFront> {
             self.call(Job::Front).ok().flatten()
         }
+
+        /// Probe a specific window handle's document/address-bar URL even when unfocused.
+        pub(super) fn window_url(&mut self, hwnd_raw: u64) -> Option<String> {
+            self.call(|reply| Job::WindowUrl(hwnd_raw, reply))
+                .ok()
+                .flatten()
+        }
     }
 
     /// The worker thread: COM MTA, one `Uia`, jobs until every sender is gone.
@@ -420,6 +428,9 @@ mod windows_uia {
                 }
                 Job::Front(reply) => {
                     let _ = reply.send(uia.as_ref().and_then(Uia::front));
+                }
+                Job::WindowUrl(hwnd_raw, reply) => {
+                    let _ = reply.send(uia.as_ref().and_then(|u| u.window_url(hwnd_raw)));
                 }
             }
         }
@@ -598,6 +609,17 @@ mod windows_uia {
             }
         }
 
+        /// Probe a specific window handle's document/address-bar URL even when unfocused.
+        fn window_url(&self, hwnd_raw: u64) -> Option<String> {
+            let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
+            if hwnd.is_invalid() {
+                return None;
+            }
+            // SAFETY: OS handle passed to UIA; stale handles return an error, not UB.
+            let el = unsafe { self.auto.ElementFromHandle(hwnd) }.ok()?;
+            self.document_url(&el)
+        }
+
         /// A browser window's page URL: the first Document's `Value` (Chromium
         /// and Firefox put the URL there), else the first Edit's (the address
         /// bar). Each search is one `FindFirst` bounded by the transaction timeout.
@@ -749,6 +771,31 @@ mod windows_uia {
     #[must_use]
     pub fn frontmost() -> Option<AxFront> {
         Worker::default().front()
+    }
+
+    /// Probe the active page/document URL(s) of a browser window identified by `native_hwnd`
+    /// (or `pid` via frontmost fallback), even when the window is not focused.
+    #[must_use]
+    pub fn browser_window_urls(
+        pid: i32,
+        native_hwnd: Option<u64>,
+        _window_title: Option<&str>,
+    ) -> Vec<String> {
+        let mut urls = Vec::new();
+        if let Some(hwnd) = native_hwnd
+            && let Some(u) = Worker::default().window_url(hwnd)
+        {
+            urls.push(u);
+        }
+        if urls.is_empty()
+            && pid > 0
+            && let Some(front) = frontmost()
+            && front.pid == pid
+            && let Some(u) = front.document_url
+        {
+            urls.push(u);
+        }
+        urls
     }
 
     #[cfg(test)]
@@ -1084,6 +1131,139 @@ mod macos {
             document_url,
         })
     }
+
+    fn collect_window_urls_bfs(window: &AXUIElement, out: &mut Vec<String>) {
+        use std::collections::VecDeque;
+
+        const MAX_DEPTH: usize = 8;
+        const MAX_NODES: usize = 160;
+        const AX_TIMEOUT_SECS: f32 = 0.5;
+
+        // SAFETY: live AXUIElement.
+        let _ = unsafe { window.set_messaging_timeout(AX_TIMEOUT_SECS) };
+        for attr_name in ["AXDocument", "AXURL"] {
+            if let Some(u) = string_attr(window, attr_name) {
+                out.push(u);
+            }
+        }
+
+        let mut queue: VecDeque<(CFRetained<AXUIElement>, usize)> = VecDeque::new();
+        if let Some(children) = attr(window, "AXChildren").and_then(|v| v.downcast::<CFArray>().ok())
+        {
+            for i in 0..children.count().min(32) {
+                // SAFETY: `i < count` in a valid `CFArray`.
+                let ptr = unsafe { children.value_at_index(i) };
+                if !ptr.is_null() {
+                    // SAFETY: elements of `AXChildren` are `AXUIElementRef`s.
+                    let child = unsafe {
+                        CFRetained::retain(NonNull::new_unchecked(ptr as *mut AXUIElement))
+                    };
+                    queue.push_back((child, 1));
+                }
+            }
+        }
+
+        let mut visited = 0usize;
+        while let Some((el, depth)) = queue.pop_front() {
+            if visited >= MAX_NODES {
+                break;
+            }
+            visited += 1;
+            let r = role(&el);
+            if r == "AXWebArea" {
+                if let Some(u) = string_attr(&el, "AXURL").or_else(|| string_attr(&el, "AXDocument"))
+                {
+                    out.push(u);
+                }
+                // Don't descend into DOM content of a web page.
+                continue;
+            }
+            if matches!(r.as_str(), "AXTextField" | "AXComboBox")
+                && let Some(val) = string_attr(&el, "AXValue")
+                && super::looks_like_url(&val)
+            {
+                out.push(val);
+            }
+            if depth >= MAX_DEPTH {
+                continue;
+            }
+            if let Some(children) =
+                attr(&el, "AXChildren").and_then(|v| v.downcast::<CFArray>().ok())
+            {
+                for i in 0..children.count().min(32) {
+                    // SAFETY: `i < count` in a valid `CFArray`.
+                    let ptr = unsafe { children.value_at_index(i) };
+                    if !ptr.is_null() {
+                        // SAFETY: elements of `AXChildren` are `AXUIElementRef`s.
+                        let child = unsafe {
+                            CFRetained::retain(NonNull::new_unchecked(ptr as *mut AXUIElement))
+                        };
+                        queue.push_back((child, depth + 1));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Probe the active page/document URL(s) of a browser process's window(s) via AX,
+    /// even when the browser is unfocused or parked on a virtual display.
+    #[must_use]
+    pub fn browser_window_urls(
+        pid: i32,
+        _native_hwnd: Option<u64>,
+        window_title: Option<&str>,
+    ) -> Vec<String> {
+        if pid <= 0 || !crate::input::accessibility_granted() {
+            return Vec::new();
+        }
+        // SAFETY: plain constructor over target pid.
+        let ax_app = unsafe { AXUIElement::new_application(pid) };
+        // SAFETY: live AXUIElement.
+        let _ = unsafe { ax_app.set_messaging_timeout(0.5) };
+
+        let mut all_windows: Vec<CFRetained<AXUIElement>> = Vec::new();
+        if let Some(arr) = attr(&ax_app, "AXWindows").and_then(|v| v.downcast::<CFArray>().ok()) {
+            for i in 0..arr.count().min(32) {
+                // SAFETY: `i < count` in a valid `CFArray`.
+                let ptr = unsafe { arr.value_at_index(i) };
+                if !ptr.is_null() {
+                    // SAFETY: elements of `AXWindows` are `AXUIElementRef`s.
+                    let win = unsafe {
+                        CFRetained::retain(NonNull::new_unchecked(ptr as *mut AXUIElement))
+                    };
+                    all_windows.push(win);
+                }
+            }
+        }
+        if all_windows.is_empty() {
+            for fallback_attr in ["AXFocusedWindow", "AXMainWindow"] {
+                if let Some(w) = element_attr(&ax_app, fallback_attr) {
+                    all_windows.push(w);
+                    break;
+                }
+            }
+        }
+
+        let needle = window_title.map(str::trim).filter(|s| !s.is_empty());
+        let matched: Vec<&CFRetained<AXUIElement>> = match needle {
+            Some(t) => all_windows
+                .iter()
+                .filter(|w| string_attr(w, "AXTitle").as_deref() == Some(t))
+                .collect(),
+            None => Vec::new(),
+        };
+        let targets: Vec<&CFRetained<AXUIElement>> = if !matched.is_empty() {
+            matched
+        } else {
+            all_windows.iter().collect()
+        };
+
+        let mut urls = Vec::new();
+        for w in targets {
+            collect_window_urls_bfs(w, &mut urls);
+        }
+        urls
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -1100,6 +1280,17 @@ impl Reader {
 #[must_use]
 pub fn frontmost() -> Option<AxFront> {
     None
+}
+
+/// No browser AX URL probe on this OS.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[must_use]
+pub fn browser_window_urls(
+    _pid: i32,
+    _native_hwnd: Option<u64>,
+    _window_title: Option<&str>,
+) -> Vec<String> {
+    Vec::new()
 }
 
 /// No bundle on this OS.

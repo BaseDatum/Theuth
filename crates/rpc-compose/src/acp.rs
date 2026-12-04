@@ -192,6 +192,22 @@ pub async fn serve_mesh(rt: Runtime, module: rpc_core::ModuleFactory) {
     // tunnels to this engine's watchable desktop, on `theuth/desktop/1`.
     tokio::spawn(agent::rpc_engine::serve(rt.clone(), transport.clone()));
     tokio::spawn(agent::rpc_engine::serve_desktop(rt.clone(), transport.clone()));
+    // 240 §3.7: live native window pane streams on `theuth/window/1` (`ALPN_WINDOW`).
+    #[cfg(not(target_os = "ios"))]
+    {
+        let window_rt = rt.clone();
+        tokio::spawn(async move {
+            if let Some(mesh) = window_rt.lookup_when::<mesh::Mesh>(mesh::MESH_ACTOR).await
+                && let Err(e) = mesh
+                    .ask(mesh::SetWindowHandler(
+                        computer::window_hub::window_alpn_handler(),
+                    ))
+                    .await
+            {
+                tracing::warn!(error = %e, "failed to install mesh window ALPN handler");
+            }
+        });
+    }
     let relay = relay(&rt, None, module).await;
     let api = relay
         .ask(Api)

@@ -17,6 +17,7 @@ wire = { workspace = true }
 replica = { workspace = true }
 secrets = { workspace = true }
 mesh = { workspace = true }
+winstream = { workspace = true }
 sqlx = { workspace = true }
 kameo = { workspace = true }
 tokio = { workspace = true }

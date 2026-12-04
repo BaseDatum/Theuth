@@ -65,6 +65,8 @@ pub const ALPN_PTY: &str = "theuth/pty/1";
 pub const ALPN_DESKTOP: &str = "theuth/desktop/1";
 /// Stream ALPN: document persistence by Yjs state-vector sync (`document::docsync`).
 pub const ALPN_DOCSYNC: &str = "theuth/docsync/1";
+/// Stream ALPN: live native window pane stream (240 §3.7: bidi control + one uni stream per GOP).
+pub const ALPN_WINDOW: &str = "theuth/window/1";
 
 /// `ask` → `()`: the mesh hands over its transport once the endpoint is up.
 /// Replaces any earlier one.

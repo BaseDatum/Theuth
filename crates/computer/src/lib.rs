@@ -22,11 +22,19 @@ pub mod native;
 mod png;
 pub mod pointer;
 pub mod screen;
+pub mod show_window;
 pub mod tools;
+pub mod window_hub;
 mod worker;
 /// Screens RPC server and client traits.
 pub mod rpc;
 pub use rpc::rpc_module;
+pub use show_window::{ComputerWindowEvent, ShowWindowArgs};
+pub use window_hub::{CallerKind, WindowHub};
+#[cfg(not(target_os = "ios"))]
+pub use window_hub::{
+    WindowAlpnHandler, WindowDialerSlot, WindowMeshDialer, handle_window_alpn, window_alpn_handler,
+};
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -48,7 +56,33 @@ pub const COMPUTER_ACTOR: &str = "computer";
 /// recipes for the native-app tools, written by `theuth`'s first run.
 pub const NATIVE_APPS_SKILL: &str = include_str!("../native-apps.md");
 
-/// `computer:` config section (27 §5). Every field has a default; the section
+/// Policy governing remote owner access to live native window panes (design 240 §3.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteWindowPolicy {
+    /// Full streaming + input + resize + control mode for authenticated remote owner devices (default).
+    #[default]
+    Allow,
+    /// Streaming allowed (`interactive: false`); remote input/resize/focus/control-mode refused.
+    ViewOnly,
+    /// Remote window listing, opening, Mode 4, and `ALPN_WINDOW` refused.
+    Off,
+}
+
+/// Windows Virtual-Display-Driver opt-in policy (design 240 §3.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "lowercase")]
+pub enum WindowsVddMode {
+    /// Use an already-installed `VirtualDrivers/Virtual-Display-Driver` if present; never installs one.
+    #[default]
+    Auto,
+    /// Always stream in-place via WGC without activating a virtual display.
+    Off,
+}
+
+/// `computer:` config section (27 §5, 240 §3.3). Every field has a default; the section
 /// may be absent.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -60,6 +94,14 @@ pub struct ComputerConfig {
     pub max_edge: u32,
     /// `screen_context` (96 §6.8).
     pub screen_context: ScreenContextConfig,
+    /// 240 §3.3: policy for remote owner devices viewing/controlling native windows.
+    pub remote_windows: RemoteWindowPolicy,
+    /// 240 §3.3: permit HEVC (`hvc1`) negotiation when client & host HW support it.
+    pub window_hevc: bool,
+    /// 240 §3.3: Windows opt-in Virtual-Display-Driver mode (`auto` | `off`).
+    pub windows_vdd: WindowsVddMode,
+    /// 240 §3.3: optional path override for Linux Wayland portal `restore_token` store.
+    pub linux_portal_tokens: Option<PathBuf>,
 }
 
 impl Default for ComputerConfig {
@@ -68,6 +110,10 @@ impl Default for ComputerConfig {
             enabled: true,
             max_edge: 1568,
             screen_context: ScreenContextConfig::default(),
+            remote_windows: RemoteWindowPolicy::Allow,
+            window_hevc: true,
+            windows_vdd: WindowsVddMode::Auto,
+            linux_portal_tokens: None,
         }
     }
 }
@@ -182,6 +228,14 @@ pub struct ScreenContextReply {
 #[derive(Clone, Debug)]
 pub struct ScreenContext(pub ScreenContextReq);
 
+/// `ask` → `Arc<WindowHub>` (240 §3.2, §3.7): used by `ScreensApi` and `ALPN_WINDOW`.
+#[derive(Clone, Copy, Debug)]
+pub struct GetWindowHub;
+
+/// Wrapper implementing [`kameo::Reply`] for [`Arc<WindowHub>`].
+#[derive(Clone, kameo::Reply)]
+pub struct WindowHubHandle(pub Arc<WindowHub>);
+
 /// The [`COMPUTER_ACTOR`] actor. Tools hold [`tools::Ctx`] directly; the
 /// actor answers [`Permissions`] and keeps the shared state (and with it the
 /// input thread) alive for the process.
@@ -255,6 +309,18 @@ impl Message<ScreenContext> for Computer {
     }
 }
 
+impl Message<GetWindowHub> for Computer {
+    type Reply = WindowHubHandle;
+
+    async fn handle(
+        &mut self,
+        _: GetWindowHub,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        WindowHubHandle(Arc::clone(&self.ctx.window_hub))
+    }
+}
+
 impl Message<CloseTree> for Computer {
     type Reply = CloseAck;
 
@@ -265,6 +331,14 @@ impl Message<CloseTree> for Computer {
         self.ctx.forget(&m.subtree);
         CloseAck::ok("computer")
     }
+}
+
+/// Declare computer wire contracts before starting producers, even when disabled (240 §3.1).
+pub async fn declare_wire(rt: &Runtime) -> anyhow::Result<()> {
+    use wire::RuntimeWire as _;
+    rt.register_wire_event::<show_window::ComputerWindowEvent>()
+        .await?;
+    Ok(())
 }
 
 /// The plugin (27 §3.1): reads `computer`, spawns [`Computer`] as
@@ -278,7 +352,12 @@ impl runtime::Plugin for ComputerPlugin {
         "computer"
     }
 
+    async fn declare_wire(&mut self, rt: &Runtime) -> anyhow::Result<()> {
+        declare_wire(rt).await
+    }
+
     async fn start(self: Box<Self>, rt: &Runtime) -> anyhow::Result<()> {
+        declare_wire(rt).await?;
         let cfg: ComputerConfig = rt.section("computer").unwrap_or_else(|e| {
             tracing::debug!("no [computer] config section, using defaults: {e}");
             ComputerConfig::default()
@@ -297,13 +376,32 @@ impl runtime::Plugin for ComputerPlugin {
             a11y
         })
         .await?;
+        let origins = browser::OwnOrigins::from_config(rt);
+        let window_hub = WindowHub::new(rt.clone(), &cfg, origins.clone());
+        // 240 §2.3: sweep any orphaned window frames left in window-pane-restore.json.
+        window_hub.startup_restore_sweep().await;
+        // 240 §2.1, §3.7: expose WindowBridge for Link Noise Mode 4 without cyclic crate deps.
+        rt.extension(winstream::WindowBridgeSlot::default)
+            .set(window_hub.clone());
+
+        let shutdown_rt = rt.clone();
+        let shutdown_hub = Arc::clone(&window_hub);
+        tokio::spawn(async move {
+            shutdown_rt.shutdown.cancelled().await;
+            shutdown_rt
+                .extension(winstream::WindowBridgeSlot::default)
+                .clear();
+            shutdown_hub.shutdown().await;
+        });
+
         let ctx = Arc::new(tools::Ctx {
             cfg,
             input: input::spawn(),
             frames: Mutex::new(HashMap::new()),
             a11y,
             clipboard: clipboard::Clipboard::default(),
-            origins: browser::OwnOrigins::from_config(rt),
+            origins,
+            window_hub,
         });
         let actor = Computer::spawn(Computer {
             ctx: ctx.clone(),
@@ -356,5 +454,47 @@ fn per_monitor_v2_dpi() {
             tracing::debug!(error = %e, "computer: process DPI awareness was already set");
         }
         Err(e) => tracing::warn!(error = %e, "computer: per-monitor-v2 DPI awareness not set"),
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    #[test]
+    fn computer_config_defaults_and_window_fields_parse() {
+        let def = ComputerConfig::default();
+        assert!(def.enabled);
+        assert_eq!(def.remote_windows, RemoteWindowPolicy::Allow);
+        assert!(def.window_hevc);
+        assert_eq!(def.windows_vdd, WindowsVddMode::Auto);
+        assert_eq!(def.linux_portal_tokens, None);
+
+        use figment::providers::{Format as _, Yaml};
+        let cfg: ComputerConfig = figment::Figment::new()
+            .merge(Yaml::string(
+                r#"
+computer:
+  remote_windows: view_only
+  window_hevc: false
+  windows_vdd: "off"
+  linux_portal_tokens: /tmp/custom-portal-tokens.json
+"#,
+            ))
+            .extract_inner("computer")
+            .unwrap();
+        assert_eq!(cfg.remote_windows, RemoteWindowPolicy::ViewOnly);
+        assert!(!cfg.window_hevc);
+        assert_eq!(cfg.windows_vdd, WindowsVddMode::Off);
+        assert_eq!(
+            cfg.linux_portal_tokens,
+            Some(PathBuf::from("/tmp/custom-portal-tokens.json"))
+        );
+
+        let off_cfg: ComputerConfig = figment::Figment::new()
+            .merge(Yaml::string("computer:\n  remote_windows: \"off\"\n"))
+            .extract_inner("computer")
+            .unwrap();
+        assert_eq!(off_cfg.remote_windows, RemoteWindowPolicy::Off);
     }
 }

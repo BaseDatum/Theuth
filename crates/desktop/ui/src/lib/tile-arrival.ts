@@ -3,7 +3,7 @@
 // card is the way in. `openTile` does the placement, the selected-pane takeover and the dedupe (the same job, document,
 // file or diff again retargets its tile).
 
-import { openDiffTile, openFileTile, openJobLogTile, openJobTerminalTile, openNoteTile, openWhiteboardTile } from '@/components/tiles/open'
+import { openDiffTile, openFileTile, openJobLogTile, openJobTerminalTile, openNoteTile, openWhiteboardTile, openWindowTile } from '@/components/tiles/open'
 import type { WhiteboardViewOpened } from '@/components/whiteboard/wire'
 import { queuePendingTileArrival } from '@/lib/cross-space'
 import { tileable } from '@/lib/tiles'
@@ -94,4 +94,19 @@ export function diffViewOpened(e: { session: string; id: string; title: string; 
     return
   }
   open()
+}
+
+/** `WindowViewOpened` (240 §4.1): a `show_window` live native window tile beside `session`'s chat when visible and tileable. */
+export function windowViewOpened(
+  e: { session: string; window_id: string; title: string; app: string; engine?: string | null; interactive?: boolean },
+  visible: boolean,
+): void {
+  if (!visible || !tileable(e.session)) return
+  openWindowTile(e.session, {
+    windowId: e.window_id,
+    title: e.title,
+    app: e.app,
+    ...(e.engine ? { engine: e.engine } : {}),
+    ...(e.interactive !== undefined ? { interactive: e.interactive } : {}),
+  })
 }

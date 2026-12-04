@@ -140,6 +140,17 @@ export const openDiffTile = (host: string, diff: DiffProps): string | null => op
 export type VmProps = { name: string }
 export const openVmTile = (host: string, name: string): string | null => openTile({ kind: 'vm', host, key: name, props: { name } satisfies VmProps })
 
+/** A live native desktop window (`show_window`, 240 §4.1); one tile per `(engine, windowId)`. */
+export type WindowProps = {
+  windowId: string
+  title: string
+  app: string
+  engine?: string
+  interactive?: boolean
+}
+export const openWindowTile = (host: string, props: WindowProps): string | null =>
+  openTile({ kind: 'window', host, key: props.engine ? `${props.engine}:${props.windowId}` : props.windowId, props })
+
 /** 214 D6: a project's live task graph (`null` = every project); one per chat, so opening it again retargets it. */
 export type TasksGraphProps = { project: string | null }
 export const openTasksGraphTile = (host: string, project: string | null): string | null =>
