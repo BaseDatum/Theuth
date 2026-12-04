@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use tools::mcp::media::{
     MediaKind, ext_for_mime, kind_from_mime, looks_like_html, looks_like_json, sniff_bytes,
 };
+use tools::mcp::provenance::{Provenance, host_of_url, write_sidecar};
 use tools::{Risk, Tool, ToolCx, ToolOutput};
 
 use crate::SharedConfig;
@@ -72,6 +73,11 @@ pub struct DownloadFileArgs {
     /// mismatched content types are rejected and deleted.
     #[serde(default)]
     pub expected_kind: Option<ExpectedKind>,
+    /// Optional generation provenance metadata written to `<file>.provenance.json`
+    /// alongside the saved file (`source_host` is populated automatically from the
+    /// final URL without query strings or credentials).
+    #[serde(default)]
+    pub provenance: Option<Provenance>,
 }
 
 /// Machine-readable result returned in `ToolOutput.structured`.
@@ -156,6 +162,13 @@ pub(crate) fn validate_and_resolve_type(
             ));
         }
         if let Some(s) = sniffed {
+            // EBML/WebM magic bytes do not distinguish audio-only WebM from video WebM.
+            if exp == ExpectedKind::Audio
+                && s.mime == "video/webm"
+                && primary_declared.as_deref() == Some("audio/webm")
+            {
+                return Ok(("audio/webm".to_owned(), "webm"));
+            }
             if !exp.matches(s.kind) {
                 return Err(format!(
                     "expected {}, got {} ({})",
@@ -267,7 +280,8 @@ impl Tool for DownloadFileTool {
          as a media card). For authenticated endpoints, pass headers with {{secret:NAME}} \
          placeholders; auth headers are stripped automatically on cross-origin redirects. \
          Pass expected_kind (image|audio|video|media) to sniff leading bytes and reject \
-         HTML/JSON error pages."
+         HTML/JSON error pages, and optional provenance metadata to record beside the \
+         file in <file>.provenance.json."
             .to_owned()
     }
 
@@ -345,6 +359,23 @@ impl Tool for DownloadFileTool {
             )));
         }
         cleanup.disarm();
+
+        let base_prov = Provenance {
+            tool: Some(Self::NAME.to_owned()),
+            source_host: host_of_url(&got.final_url).or_else(|| host_of_url(&a.url)),
+            ..Provenance::default()
+        };
+        let prov = match a.provenance {
+            Some(caller) => base_prov.merge(caller),
+            None => base_prov,
+        };
+        if let Err(e) = write_sidecar(&dest, &prov) {
+            tracing::warn!(
+                path = %dest.display(),
+                error = %e,
+                "download_file: failed to write provenance sidecar"
+            );
+        }
 
         let res = DownloadFileResult {
             path: dest.display().to_string(),
@@ -476,6 +507,7 @@ mod tests {
                 ("Accept".into(), "video/mp4".into()),
             ])),
             expected_kind: Some(ExpectedKind::Video),
+            provenance: None,
         };
 
         let out = tools::egress::scope(true, t.call(args, cx(dir.path())))
@@ -534,6 +566,7 @@ mod tests {
                     path: Some(dest_html.display().to_string()),
                     headers: None,
                     expected_kind: Some(ExpectedKind::Video),
+                    provenance: None,
                 },
                 cx(dir.path()),
             ),
@@ -543,6 +576,10 @@ mod tests {
         assert!(out.is_error, "HTML body must be rejected: {}", out.content);
         assert!(out.content.contains("HTML"), "{}", out.content);
         assert!(!dest_html.exists(), "rejected file must not remain on disk");
+        assert!(
+            !tools::mcp::provenance::sidecar_path(&dest_html).exists(),
+            "rejected download must not write provenance sidecar"
+        );
 
         // JSON error body rejected when audio expected.
         let dest_json = dir.path().join("out-json.wav");
@@ -554,6 +591,7 @@ mod tests {
                     path: Some(dest_json.display().to_string()),
                     headers: None,
                     expected_kind: Some(ExpectedKind::Audio),
+                    provenance: None,
                 },
                 cx(dir.path()),
             ),
@@ -574,6 +612,7 @@ mod tests {
                     path: Some(dest_wrong.display().to_string()),
                     headers: None,
                     expected_kind: Some(ExpectedKind::Video),
+                    provenance: None,
                 },
                 cx(dir.path()),
             ),
@@ -602,6 +641,7 @@ mod tests {
             path: None,
             headers: None,
             expected_kind: Some(ExpectedKind::Audio),
+            provenance: None,
         };
 
         // Config disables private network -> refused even with egress::lan() = true.
@@ -623,5 +663,102 @@ mod tests {
             .await
             .unwrap();
         assert!(!out.is_error, "{}", out.content);
+    }
+
+    #[tokio::test]
+    async fn writes_provenance_sidecar_with_stripped_source_host() {
+        let server = MockServer::start().await;
+        let mp4 = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00moov-body";
+        Mock::given(method("GET"))
+            .and(path("/signed/render.mp4"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "video/mp4")
+                    .set_body_bytes(mp4.to_vec()),
+            )
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("clip.mp4");
+        let t = tool(true);
+        let out = tools::egress::scope(
+            true,
+            t.call(
+                DownloadFileArgs {
+                    url: format!(
+                        "{}/signed/render.mp4?X-Amz-Signature=super-secret-token&Expires=9999",
+                        server.uri()
+                    ),
+                    path: Some(dest.display().to_string()),
+                    headers: None,
+                    expected_kind: Some(ExpectedKind::Video),
+                    provenance: Some(Provenance {
+                        provider: Some("higgsfield".into()),
+                        server: Some("higgsfield-mcp".into()),
+                        tool: Some("generate_video".into()),
+                        model: Some("kling-v3".into()),
+                        prompt: Some("golden hour dolly shot".into()),
+                        params: Some(serde_json::json!({ "duration": 5, "aspect_ratio": "16:9" })),
+                        seed: Some(serde_json::json!(12345)),
+                        request_id: Some("req-abc".into()),
+                        cost: Some(serde_json::json!({ "usd": 0.35 })),
+                        source_host: None,
+                        inputs: vec!["call_01".into()],
+                        created_at: None,
+                    }),
+                },
+                cx(dir.path()),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+
+        let sidecar = tools::mcp::provenance::sidecar_path(&dest);
+        assert!(sidecar.is_file(), "expected provenance sidecar at {:?}", sidecar);
+        let raw = std::fs::read_to_string(&sidecar).unwrap();
+        assert!(
+            !raw.contains("super-secret-token"),
+            "signed query string leaked into provenance: {raw}"
+        );
+        let parsed: Provenance = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.provider.as_deref(), Some("higgsfield"));
+        assert_eq!(parsed.server.as_deref(), Some("higgsfield-mcp"));
+        assert_eq!(parsed.tool.as_deref(), Some("generate_video"));
+        assert_eq!(parsed.model.as_deref(), Some("kling-v3"));
+        assert_eq!(parsed.prompt.as_deref(), Some("golden hour dolly shot"));
+        assert_eq!(parsed.seed, Some(serde_json::json!(12345)));
+        assert_eq!(parsed.request_id.as_deref(), Some("req-abc"));
+        assert_eq!(parsed.cost, Some(serde_json::json!({ "usd": 0.35 })));
+        assert_eq!(parsed.inputs, vec!["call_01"]);
+        assert_eq!(parsed.source_host, host_of_url(&server.uri()));
+        assert!(parsed.created_at.is_some());
+
+        // Default provenance when caller passes `provenance: None`.
+        let dest_default = dir.path().join("clip-default.mp4");
+        let out = tools::egress::scope(
+            true,
+            t.call(
+                DownloadFileArgs {
+                    url: format!("{}/signed/render.mp4?token=secret2", server.uri()),
+                    path: Some(dest_default.display().to_string()),
+                    headers: None,
+                    expected_kind: Some(ExpectedKind::Video),
+                    provenance: None,
+                },
+                cx(dir.path()),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        let sidecar_default = tools::mcp::provenance::sidecar_path(&dest_default);
+        let raw_default = std::fs::read_to_string(&sidecar_default).unwrap();
+        assert!(!raw_default.contains("secret2"));
+        let parsed_default: Provenance = serde_json::from_str(&raw_default).unwrap();
+        assert_eq!(parsed_default.tool.as_deref(), Some("download_file"));
+        assert_eq!(parsed_default.source_host, host_of_url(&server.uri()));
+        assert!(parsed_default.created_at.is_some());
     }
 }
