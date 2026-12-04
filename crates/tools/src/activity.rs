@@ -746,6 +746,8 @@ mod tests {
             inline: false,
             pty: false,
             kind: crate::JobKind::Shell,
+            files: Vec::new(),
+            structured: None,
         };
 
         let a = sink

@@ -21,6 +21,7 @@ pub mod actor;
 pub mod aggregate;
 pub mod compact;
 pub mod date;
+pub mod download;
 pub mod engines;
 pub mod excerpt;
 pub mod fetch;
@@ -250,13 +251,18 @@ impl runtime::Plugin for WebPlugin {
                         actor,
                         fetcher,
                         providers: metas,
-                        cfg: shared,
+                        cfg: Arc::clone(&shared),
                     })))
                     .await;
                 let _ = reg
                     .ask(RegisterTool(Arc::new(http::HttpRequestTool {
                         fetcher: api_fetcher,
                         deadline: http::TIMEOUT,
+                    })))
+                    .await;
+                let _ = reg
+                    .ask(RegisterTool(Arc::new(download::DownloadFileTool {
+                        cfg: shared,
                     })))
                     .await;
                 let _ = reg

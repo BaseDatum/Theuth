@@ -440,6 +440,8 @@ mod desktop {
             commands::legal_text,
             commands::pasteboard_change_count,
             commands::pasteboard_clear_if,
+            commands::media_notes_read,
+            commands::media_notes_write,
             sso::sso_listen,
             sso::sso_wait,
             sso::sso_cancel,

@@ -4255,6 +4255,7 @@ pub(crate) mod tests {
                 preview: None,
                 pages: None,
                 origin: None,
+                media: None,
                 created_at: 0,
             },
         }

@@ -11,6 +11,12 @@ import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Licences } from '@/components/settings/Licences'
+import {
+  formatArtifactStorageBreakdown,
+  getArtifactStorageStats,
+  supportsArtifactStorageStats,
+} from '@/lib/artifactStorage'
+import { fmtBytes } from '@/lib/files'
 import { isDesktop } from '@/lib/platform'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { checkUpdate, installUpdate, isTauri } from '@/lib/tauri'
@@ -31,6 +37,7 @@ import { useOnboarding } from '@/lib/onboarding/state'
 const AUTOSTART = ['autostart'] as const
 const APP_VERSION = ['app-version'] as const
 const UPDATE_SETTINGS = ['update-settings'] as const
+const ARTIFACT_STORAGE = ['artifact-storage-stats'] as const
 const UPDATE_CHANNEL_DESCRIPTION: Record<UpdateChannel, string> = {
   stable: 'Releases from GitHub CD.',
   dev: 'Local builds from latest-dev.json; newer stable releases still install.',
@@ -53,6 +60,8 @@ export function App() {
   const api = useApi()
   const qc = useQueryClient()
   const info = useConnection((s) => s.info)
+  const client = useConnection((s) => s.client)
+  const canArtifactStorage = useConnection((s) => supportsArtifactStorageStats(s.discovery))
   const onboarding = useOnboardingHere()
   // Autostart and app updates belong to the desktop shell with its own daemon (31 §9).
   const desktop = useEngines((s) => s.active) === LOCAL && isDesktop()
@@ -84,6 +93,12 @@ export function App() {
   })
   // 59 §3.2: a missing documents helper silently disables notes, knowledge editing and meeting notes — say so here.
   const documents = useQuery({ enabled: canQuery1_2, queryKey: ['documents-status'], queryFn: () => api.documents_status(), retry: false })
+  const artifactStorage = useQuery({
+    queryKey: ARTIFACT_STORAGE,
+    queryFn: () => getArtifactStorageStats(api, client),
+    enabled: canArtifactStorage && !!info,
+    retry: false,
+  })
 
   const setAutostart = useAction((on: boolean) => (on ? enable() : disable()), {
     onSuccess: (_, on) => qc.setQueryData(AUTOSTART, on),
@@ -262,6 +277,16 @@ export function App() {
               {info.data_dir}
             </code>
           </Row>
+          {artifactStorage.data && (
+            <Row
+              label="Artifact storage"
+              description={formatArtifactStorageBreakdown(artifactStorage.data)}
+            >
+              <span className="font-mono text-[13px] text-fg-tertiary">
+                {fmtBytes(artifactStorage.data.total_bytes)}
+              </span>
+            </Row>
+          )}
           {documents.data && (
             <Row
               label="Documents"

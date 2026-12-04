@@ -127,6 +127,9 @@ link.events#LinkPairing dropped
 link.events#LinkRelay public
 link.events#LinkRevoked public
 link.events#MeshRelay public
+media:control internal
+media:control-resolved internal
+media:notes internal
 meeting.briefs#BriefChanged public
 meeting.calendar#EventKit public
 meeting.calendar#SourcesChanged public

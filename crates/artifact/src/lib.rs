@@ -33,6 +33,9 @@ mod export_bundle;
 pub mod inline;
 pub mod kind;
 pub mod layout;
+pub mod media;
+pub mod media_control;
+pub mod media_notes;
 pub mod mesh;
 pub mod pdf;
 pub mod preview;
@@ -65,6 +68,15 @@ pub use layout::{
     LayoutCallId, LayoutCommandAnswer, LayoutCommandRequested, LayoutCommandResolved, LayoutOp,
     PaneEdge, PanePlacement,
 };
+pub use media::{MediaCaption, MediaGalleryItem, MediaMeta, WaveformPeaks};
+pub use media_control::{
+    MediaControlArgs, MediaControlReply, MediaControlRequestId, MediaControlRequested,
+    MediaControlResolved, MediaControlTool,
+};
+pub use media_notes::{
+    MediaNote, MediaNoteAuthor, MediaNoteBody, MediaNoteTarget, MediaNotesAddArgs,
+    MediaNotesAddTool, MediaNotesArgs, MediaNotesTool, MediaNotesUpdated, NewMediaNote,
+};
 pub use pdf::{Diag, Source};
 pub use store::{
     Claim, CommitError, Invocation, InvocationStatus, MAX_INVOCATION_RESULT, MAX_LIST_INVOCATIONS,
@@ -85,7 +97,7 @@ pub use webview::{
 
 /// Registry name of the [`ArtifactActor`].
 pub const ARTIFACT_ACTOR: &str = "artifact";
-/// Largest artifact, any kind (35 §9).
+/// Largest non-media artifact (35 §9). Video, audio, and image artifacts are streamed without a size cap.
 pub const MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// Largest 3D model artifact (236 contract §6).
 pub const MAX_MODEL_BYTES: u64 = 100 * 1024 * 1024;
@@ -140,6 +152,10 @@ pub enum Kind {
     Csv,
     /// `png`, `jpg`, `jpeg`, `gif`, `webp`.
     Image,
+    /// `mp4`, `webm`, `mov`, `m4v`.
+    Video,
+    /// `mp3`, `wav`, `ogg`, `m4a`, `flac`, `aac`.
+    Audio,
     /// `svg`.
     Svg,
     /// `pdf`.
@@ -170,6 +186,8 @@ impl Kind {
             Self::Text => "text",
             Self::Csv => "csv",
             Self::Image => "image",
+            Self::Video => "video",
+            Self::Audio => "audio",
             Self::Svg => "svg",
             Self::Pdf => "pdf",
             Self::Html => "html",
@@ -189,6 +207,8 @@ impl Kind {
             Self::Text,
             Self::Csv,
             Self::Image,
+            Self::Video,
+            Self::Audio,
             Self::Svg,
             Self::Pdf,
             Self::Html,
@@ -236,6 +256,9 @@ pub struct Artifact {
     pub pages: Option<u32>,
     /// The `path` argument when the model showed an existing file.
     pub origin: Option<PathBuf>,
+    /// Structured media metadata for `video`, `audio`, and `image` cards (media-kit contract §1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<MediaMeta>,
     /// Unix seconds.
     pub created_at: i64,
 }
@@ -424,6 +447,68 @@ pub struct ListInvocations {
     pub record_call_id: String,
     /// Newest rows wanted; capped at [`MAX_LIST_INVOCATIONS`].
     pub limit: usize,
+}
+
+/// Per-kind artifact storage usage returned by `artifacts.storage_stats`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ArtifactKindStorage {
+    /// Artifact kind string (`"video"`, `"audio"`, `"image"`, `"pdf"`, …).
+    pub kind: String,
+    /// Deduplicated stored blob bytes for this kind.
+    pub bytes: u64,
+    /// Number of artifact records of this kind.
+    pub count: u64,
+}
+
+/// Total artifact storage usage grouped by kind, returned by `artifacts.storage_stats`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ArtifactStorageStats {
+    /// Per-kind totals, ordered by `bytes DESC, kind ASC`.
+    pub kinds: Vec<ArtifactKindStorage>,
+    /// Sum of deduplicated stored bytes across all kinds.
+    pub total_bytes: u64,
+}
+
+/// `ask` → `Result<ArtifactStorageStats, String>`: aggregate artifact storage totals by kind.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct StorageStats;
+
+/// `ask` → `Result<Vec<MediaNote>, String>`: read persisted W3C Web Annotation notes from
+/// `<artifact>.notes.json` for `card` (`call_id` or `id`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GetMediaNotes {
+    /// Target artifact `call_id` or content `id`.
+    pub card: String,
+    /// Optional owning session (required for private-tree artifacts).
+    pub session: Option<SessionId>,
+}
+
+/// `ask` → `Result<Vec<MediaNote>, String>`: replace persisted notes in `<artifact>.notes.json`
+/// for `card` and broadcast [`MediaNotesUpdated`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PutMediaNotes {
+    /// Target artifact `call_id` or content `id`.
+    pub card: String,
+    /// Full replacement note list.
+    pub notes: Vec<MediaNote>,
+    /// Optional owning session (required for private-tree artifacts).
+    pub session: Option<SessionId>,
+}
+
+/// `ask` → `Result<Vec<MediaNote>, String>`: append (or update by id) notes in
+/// `<artifact>.notes.json` for `card` and broadcast [`MediaNotesUpdated`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AddMediaNotes {
+    /// Target artifact `call_id` or content `id`.
+    pub card: String,
+    /// New or updated notes.
+    pub notes: Vec<NewMediaNote>,
+    /// Default author when a note omits `author`.
+    pub default_author: MediaNoteAuthor,
+    /// Optional owning session (required for private-tree artifacts).
+    pub session: Option<SessionId>,
 }
 
 /// The [`ARTIFACT_ACTOR`] actor.
@@ -751,6 +836,131 @@ impl Message<search::ReadSearchMatch> for ArtifactActor {
     }
 }
 
+impl Message<StorageStats> for ArtifactActor {
+    type Reply = DelegatedReply<Result<ArtifactStorageStats, String>>;
+
+    async fn handle(
+        &mut self,
+        _: StorageStats,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let state = self.stores.durable().clone();
+        tokio::spawn(async move {
+            tx.send(state.storage_stats().await);
+        });
+        reply
+    }
+}
+
+impl Message<GetMediaNotes> for ArtifactActor {
+    type Reply = DelegatedReply<Result<Vec<MediaNote>, String>>;
+
+    async fn handle(
+        &mut self,
+        m: GetMediaNotes,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let stores = self.stores.clone();
+        tokio::spawn(async move {
+            let res = match media_notes::resolve_card(&stores, m.session, &m.card).await {
+                Ok(art) => media_notes::read_notes(&art.path).await,
+                Err(e) => Err(e),
+            };
+            tx.send(res);
+        });
+        reply
+    }
+}
+
+impl Message<PutMediaNotes> for ArtifactActor {
+    type Reply = DelegatedReply<Result<Vec<MediaNote>, String>>;
+
+    async fn handle(
+        &mut self,
+        m: PutMediaNotes,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let stores = self.stores.clone();
+        let rt = self.stores.durable().rt.clone();
+        tokio::spawn(async move {
+            let res = match media_notes::resolve_card(&stores, m.session, &m.card).await {
+                Ok(art) => {
+                    let mut notes = m.notes;
+                    for n in &mut notes {
+                        if n.card.trim().is_empty() {
+                            n.card = art.call_id.clone();
+                        }
+                    }
+                    match media_notes::write_notes(&art.path, &notes).await {
+                        Ok(()) => {
+                            rt.publish(MediaNotesUpdated {
+                                session: art.session,
+                                card: art.call_id,
+                                notes: notes.clone(),
+                            })
+                            .await;
+                            Ok(notes)
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+                Err(e) => Err(e),
+            };
+            tx.send(res);
+        });
+        reply
+    }
+}
+
+impl Message<AddMediaNotes> for ArtifactActor {
+    type Reply = DelegatedReply<Result<Vec<MediaNote>, String>>;
+
+    async fn handle(
+        &mut self,
+        m: AddMediaNotes,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let stores = self.stores.clone();
+        let rt = self.stores.durable().rt.clone();
+        tokio::spawn(async move {
+            let res = match media_notes::resolve_card(&stores, m.session, &m.card).await {
+                Ok(art) => {
+                    match media_notes::append_notes(
+                        &art.path,
+                        &art.call_id,
+                        m.notes,
+                        m.default_author,
+                    )
+                    .await
+                    {
+                        Ok((_, all)) => {
+                            rt.publish(MediaNotesUpdated {
+                                session: art.session,
+                                card: art.call_id,
+                                notes: all.clone(),
+                            })
+                            .await;
+                            Ok(all)
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+                Err(e) => Err(e),
+            };
+            tx.send(res);
+        });
+        reply
+    }
+}
+
 impl Message<search::RefreshSearch> for ArtifactActor {
     type Reply = ();
 
@@ -900,6 +1110,12 @@ pub async fn declare_wire(rt: &Runtime) -> anyhow::Result<()> {
         .await?;
     rt.register_wire_event::<layout::LayoutCommandResolved>()
         .await?;
+    rt.register_wire_event::<media_control::MediaControlRequested>()
+        .await?;
+    rt.register_wire_event::<media_control::MediaControlResolved>()
+        .await?;
+    rt.register_wire_event::<media_notes::MediaNotesUpdated>()
+        .await?;
     Ok(())
 }
 
@@ -945,6 +1161,20 @@ impl runtime::Plugin for ArtifactPlugin {
             }
         };
         let stores = Arc::new(Stores::new(state.clone()));
+        {
+            let feedback_stores = stores.clone();
+            agent::attach::install_media_feedback_resolver(Arc::new(move |card: String| {
+                let stores = feedback_stores.clone();
+                Box::pin(async move {
+                    let art = media_notes::resolve_card(&stores, None, &card).await.ok()?;
+                    let notes = media_notes::read_notes(&art.path).await.ok()?;
+                    if notes.is_empty() {
+                        return None;
+                    }
+                    Some(media_notes::format_notes_inline(&art.call_id, &notes))
+                })
+            }));
+        }
         let actor = ArtifactActor::spawn_with_mailbox(
             ArtifactActor {
                 stores: stores.clone(),
@@ -1037,8 +1267,29 @@ impl runtime::Plugin for ArtifactPlugin {
                 let _ = reg
                     .ask(::tools::RegisterTool(Arc::new(preview::PagePreviewTool {
                         rt: rt.clone(),
-                        stores,
+                        stores: stores.clone(),
                     })))
+                    .await;
+                let _ = reg
+                    .ask(::tools::RegisterTool(Arc::new(
+                        media_control::MediaControlTool {
+                            rt: rt.clone(),
+                            stores: stores.clone(),
+                        },
+                    )))
+                    .await;
+                let _ = reg
+                    .ask(::tools::RegisterTool(Arc::new(media_notes::MediaNotesTool {
+                        stores: stores.clone(),
+                    })))
+                    .await;
+                let _ = reg
+                    .ask(::tools::RegisterTool(Arc::new(
+                        media_notes::MediaNotesAddTool {
+                            stores,
+                            rt: rt.clone(),
+                        },
+                    )))
                     .await;
                 let _ = reg
                     .ask(::tools::RegisterTool(Arc::new(
@@ -1103,6 +1354,9 @@ mod tests {
             if names.iter().any(|n| n == "doc_attach")
                 && names.iter().any(|n| n == "doc_read_attachment")
                 && names.iter().any(|n| n == "render_visual")
+                && names.iter().any(|n| n == "media_control")
+                && names.iter().any(|n| n == "media_notes")
+                && names.iter().any(|n| n == "media_notes_add")
             {
                 break names;
             }
@@ -1117,6 +1371,9 @@ mod tests {
         assert!(names.iter().any(|n| n == "doc_attach"));
         assert!(names.iter().any(|n| n == "doc_read_attachment"));
         assert!(names.iter().any(|n| n == "render_visual"));
+        assert!(names.iter().any(|n| n == "media_control"));
+        assert!(names.iter().any(|n| n == "media_notes"));
+        assert!(names.iter().any(|n| n == "media_notes_add"));
 
         rt.shutdown.cancel();
     }

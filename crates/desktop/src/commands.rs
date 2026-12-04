@@ -261,6 +261,74 @@ pub fn share_stop_all(app: AppHandle) {
     crate::share::stop_all(&app);
 }
 
+/// Resolve an artifact's `<artifact>.notes.json` sidecar path strictly inside `<data_dir>/artifacts/`.
+#[cfg(desktop)]
+fn resolve_media_notes_sidecar(artifact_path: &std::path::Path) -> Result<PathBuf, String> {
+    let artifacts_root = crate::launch::data_dir().join("artifacts");
+    let canonical_root = std::fs::canonicalize(&artifacts_root)
+        .map_err(|e| format!("artifacts directory unavailable: {e}"))?;
+    let target = if artifact_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".notes.json"))
+    {
+        artifact_path.to_path_buf()
+    } else {
+        let mut s = artifact_path.as_os_str().to_os_string();
+        s.push(".notes.json");
+        PathBuf::from(s)
+    };
+    let parent = target
+        .parent()
+        .ok_or_else(|| "artifact path has no parent directory".to_owned())?;
+    let canonical_parent =
+        std::fs::canonicalize(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    if !canonical_parent.starts_with(&canonical_root) {
+        return Err("media notes path must be inside <data_dir>/artifacts/".to_owned());
+    }
+    let file_name = target
+        .file_name()
+        .ok_or_else(|| "media notes path has no filename".to_owned())?;
+    Ok(canonical_parent.join(file_name))
+}
+
+/// Read the `<artifact>.notes.json` W3C Web Annotation sidecar for a media card (media-kit contract §3).
+/// Returns an empty JSON array when no notes have been saved yet.
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn media_notes_read(artifact_path: PathBuf) -> Result<serde_json::Value, String> {
+    let sidecar = resolve_media_notes_sidecar(&artifact_path)?;
+    match tokio::fs::read(&sidecar).await {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|e| format!("invalid media notes JSON at {}: {e}", sidecar.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::Value::Array(Vec::new())),
+        Err(e) => Err(format!("read {}: {e}", sidecar.display())),
+    }
+}
+
+/// Write the `<artifact>.notes.json` W3C Web Annotation sidecar for a media card (media-kit contract §3).
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn media_notes_write(
+    artifact_path: PathBuf,
+    notes: serde_json::Value,
+) -> Result<(), String> {
+    if !notes.is_array() {
+        return Err("media notes payload must be a JSON array".to_owned());
+    }
+    let sidecar = resolve_media_notes_sidecar(&artifact_path)?;
+    let bytes = serde_json::to_vec_pretty(&notes).map_err(|e| format!("encode notes: {e}"))?;
+    let part = sidecar.with_extension("json.part");
+    tokio::fs::write(&part, &bytes)
+        .await
+        .map_err(|e| format!("write {}: {e}", part.display()))?;
+    if let Err(e) = tokio::fs::rename(&part, &sidecar).await {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err(format!("rename {}: {e}", sidecar.display()));
+    }
+    Ok(())
+}
+
 #[cfg(desktop)]
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> anyhow::Result<T> + Send + 'static,

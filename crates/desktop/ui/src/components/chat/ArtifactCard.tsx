@@ -13,19 +13,23 @@ import {
   FileX,
   FileCode,
   FileText,
+  Film,
   FolderOpen,
   Image as ImageIcon,
   LayoutGrid,
   MoreHorizontal,
+  Music,
   PanelRight,
   Table,
   Workflow,
   Wrench,
 } from "lucide-react";
 import {
+  lazy,
   memo,
   type MouseEvent,
   type ReactNode,
+  Suspense,
   useEffect,
   useState,
 } from "react";
@@ -67,8 +71,16 @@ import { Img, useFileUrl } from "./Attachments";
 import { isModelKind, modelPreviewSidecar } from "@/components/model3d/rpc";
 import { RemoveButton } from "./MessageAssistant";
 import { HtmlPage, capFromArgs } from "./HtmlPage";
+import { MediaPlayerCard } from "@/components/media/player/MediaPlayerCard";
+import { classifyMediaArtifact } from "@/components/media/player/types";
 import { showArtifact } from "@/components/tiles/open";
 import { toolCardFill } from "./tool-card";
+
+const LazyImageMediaCard = lazy(() =>
+  import("@/components/media/image/ImageMediaCard").then((m) => ({
+    default: m.ImageMediaCard,
+  })),
+);
 
 type Tool = Extract<Entry, { kind: "tool" }>;
 
@@ -79,6 +91,8 @@ export const TEXT_KINDS: Record<Kind, boolean> = {
   csv: true,
   html: true,
   image: false,
+  video: false,
+  audio: false,
   svg: false,
   pdf: false,
   file: false,
@@ -95,6 +109,8 @@ export const GLYPH: Record<Kind, typeof File> = {
   text: FileText,
   csv: Table,
   image: ImageIcon,
+  video: Film,
+  audio: Music,
   svg: ImageIcon,
   pdf: FileText,
   html: FileCode,
@@ -593,6 +609,41 @@ export const ArtifactCard = memo(function ArtifactCard({
     void openShow(api, session, tool.callId, partialShow(JSON.stringify(tool.args ?? {}))?.name ?? tool.name);
   const source = <SourceControl tool={tool} session={session} readOnly={readOnly} />;
 
+  if (artifact?.kind === "image") {
+    return (
+      <div className="my-2 min-w-0 text-sm">
+        <Header name={tool.name} extra={source} />
+        <Suspense
+          fallback={
+            <div className="mt-2 h-44 w-full animate-pulse rounded-xl bg-layer-2" />
+          }
+        >
+          <LazyImageMediaCard
+            artifact={artifact}
+            toolArgs={tool.args}
+            readOnly={readOnly}
+            className="mt-2"
+            toolbar={
+              <>
+                <RevealButton artifact={artifact} />
+                <PanelButton onClick={open} />
+                <PopoutButton artifact={artifact} />
+                <ArtifactMenu artifact={artifact} />
+              </>
+            }
+          />
+        </Suspense>
+        <button
+          type="button"
+          className="mt-1 block max-w-full truncate text-xs text-fg-secondary hover:underline"
+          onClick={open}
+        >
+          {captionLine(artifact)}
+        </button>
+      </div>
+    );
+  }
+
   if (artifact?.kind === "html") {
     // 120 §3: the card is the page — borderless at reply width on the transcript background; header row kept, one
     // caption line below, the controls in a hover/focus toolbar at the frame's top-right. The page owns its clicks.
@@ -621,6 +672,30 @@ export const ArtifactCard = memo(function ArtifactCard({
         >
           {captionLine(artifact)}
         </button>
+      </div>
+    );
+  }
+
+  if (artifact && classifyMediaArtifact(artifact)) {
+    return (
+      <div className="my-2 min-w-0 text-sm">
+        <Header name={tool.name} extra={source} />
+        <MediaPlayerCard artifact={artifact} compact className="mt-2" />
+        <div className="mt-1 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            className="min-w-0 truncate text-xs text-fg-secondary hover:underline"
+            onClick={open}
+          >
+            {captionLine(artifact)}
+          </button>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <RevealButton artifact={artifact} />
+            <PanelButton onClick={open} />
+            <PopoutButton artifact={artifact} />
+            <ArtifactMenu artifact={artifact} />
+          </div>
+        </div>
       </div>
     );
   }

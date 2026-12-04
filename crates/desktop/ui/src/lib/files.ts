@@ -25,6 +25,15 @@ const MIME: Record<string, string> = {
   pdf: 'application/pdf',
   // 144 §10: the audio overview's `overview.mp3` through `get_attachment` must be typed for `<audio>` to play it.
   mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
+  flac: 'audio/flac',
+  aac: 'audio/aac',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  m4v: 'video/mp4',
 }
 
 /** Lower-case extension without the dot; `''` when none. */

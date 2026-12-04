@@ -261,6 +261,8 @@ async fn convert(a: &Artifact, pending: &mut Option<PendingSlot>) -> Result<Body
 async fn extract(a: &Artifact, pending: &mut Option<PendingSlot>) -> Result<Body, String> {
     Ok(match (a.kind, &a.source) {
         (Kind::Image, _) => Body::Metadata("image: metadata only, not OCR'd"),
+        (Kind::Video, _) => Body::Metadata("video: metadata only"),
+        (Kind::Audio, _) => Body::Metadata("audio: metadata only"),
         (Kind::Markdown | Kind::Text | Kind::Csv | Kind::Mermaid, _) => {
             utf8(&a.path, "content").await
         }
@@ -649,6 +651,7 @@ mod tests {
             preview: None,
             pages: None,
             origin: None,
+            media: None,
             created_at,
         }
     }
