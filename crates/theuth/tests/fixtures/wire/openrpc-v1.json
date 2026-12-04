@@ -18958,6 +18958,134 @@
         ],
         "type": "object"
       },
+      "event.computer_2ewindow_2dview_2dopened.output.ComputerWindowEvent": {
+        "description": "Wire event family emitted by `show_window` (240 §3.1).\n\nTopic: `\"computer.window-view-opened\"` (wire versioned `\"computer.window-view-opened@1\"`).\nExposure: `wire::Exposure::Public` (all field names intentionally avoid sensitive words).",
+        "oneOf": [
+          {
+            "description": "A `show_window` call opened a live native window pane beside the chat.",
+            "properties": {
+              "app": {
+                "description": "Application display name.",
+                "type": "string"
+              },
+              "call_id": {
+                "description": "Tool call id joining the transcript card.",
+                "type": "string"
+              },
+              "engine": {
+                "description": "Target mesh engine id or friendly name when hosted on a peer engine.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "interactive": {
+                "description": "Whether interactive input is permitted in the pane.",
+                "type": "boolean"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.computer_2ewindow_2dview_2dopened.output.SessionId"
+                  }
+                ],
+                "description": "Calling session (the chat receiving the tile)."
+              },
+              "title": {
+                "description": "Pane and card title.",
+                "type": "string"
+              },
+              "type": {
+                "const": "WindowViewOpened",
+                "type": "string"
+              },
+              "window_id": {
+                "description": "Canonical window identifier (`\"w-42\"`, `\"hwnd-1a04f2\"`, `\"x11-2400007\"`, `\"wl-12\"`, or `\"wl-pick\"`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "session",
+              "call_id",
+              "window_id",
+              "title",
+              "app",
+              "interactive"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "event.computer_2ewindow_2dview_2dopened.output.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.computer_2ewindow_2dview_2dopened.receiver.ComputerWindowEvent": {
+        "description": "Wire event family emitted by `show_window` (240 §3.1).\n\nTopic: `\"computer.window-view-opened\"` (wire versioned `\"computer.window-view-opened@1\"`).\nExposure: `wire::Exposure::Public` (all field names intentionally avoid sensitive words).",
+        "oneOf": [
+          {
+            "description": "A `show_window` call opened a live native window pane beside the chat.",
+            "properties": {
+              "app": {
+                "description": "Application display name.",
+                "type": "string"
+              },
+              "call_id": {
+                "description": "Tool call id joining the transcript card.",
+                "type": "string"
+              },
+              "engine": {
+                "description": "Target mesh engine id or friendly name when hosted on a peer engine.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "interactive": {
+                "description": "Whether interactive input is permitted in the pane.",
+                "type": "boolean"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.computer_2ewindow_2dview_2dopened.receiver.SessionId"
+                  }
+                ],
+                "description": "Calling session (the chat receiving the tile)."
+              },
+              "title": {
+                "description": "Pane and card title.",
+                "type": "string"
+              },
+              "type": {
+                "const": "WindowViewOpened",
+                "type": "string"
+              },
+              "window_id": {
+                "description": "Canonical window identifier (`\"w-42\"`, `\"hwnd-1a04f2\"`, `\"x11-2400007\"`, `\"wl-12\"`, or `\"wl-pick\"`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "session",
+              "call_id",
+              "window_id",
+              "title",
+              "app",
+              "interactive"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "event.computer_2ewindow_2dview_2dopened.receiver.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
+      },
       "event.decks_2echanged.output.DeckChanged": {
         "description": "Coarse global wire event for Deck list refresh (never carries live frames or snapshot payloads).",
         "properties": {
@@ -100509,6 +100637,87 @@
         "format": "uuid",
         "type": "string"
       },
+      "method.computer.input.CodecKind": {
+        "description": "Negotiated wire video codec (§3.2).",
+        "oneOf": [
+          {
+            "const": "avc1",
+            "description": "H.264 / AVC in 4-byte length-prefixed AVCC framing (`avc1`).",
+            "type": "string"
+          },
+          {
+            "const": "hvc1",
+            "description": "H.265 / HEVC in 4-byte length-prefixed HVCC framing (`hvc1`).",
+            "type": "string"
+          },
+          {
+            "const": "jpeg",
+            "description": "Binary JPEG frames (`jpeg`).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.computer.input.ControlMode": {
+        "description": "Input delivery mode for a streamed window pane.",
+        "oneOf": [
+          {
+            "const": "pid",
+            "description": "Background per-window input without moving the host hardware cursor.",
+            "type": "string"
+          },
+          {
+            "const": "hid",
+            "description": "Global HID (\"Take control\") input driving the host hardware cursor / seat.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.computer.input.KeyModifiers": {
+        "description": "Keyboard modifier flags attached to pointer, scroll, and key events (§3.2).",
+        "properties": {
+          "alt": {
+            "default": false,
+            "description": "Alt / Option key pressed.",
+            "type": "boolean"
+          },
+          "ctrl": {
+            "default": false,
+            "description": "Control key pressed.",
+            "type": "boolean"
+          },
+          "meta": {
+            "default": false,
+            "description": "Meta / Command / Super / Win key pressed.",
+            "type": "boolean"
+          },
+          "shift": {
+            "default": false,
+            "description": "Shift key pressed.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "method.computer.input.MouseButton": {
+        "description": "Mouse button identifier for [`WindowInputEvent`] (§3.2).",
+        "oneOf": [
+          {
+            "const": "left",
+            "description": "Primary / left mouse button.",
+            "type": "string"
+          },
+          {
+            "const": "right",
+            "description": "Secondary / right mouse button.",
+            "type": "string"
+          },
+          {
+            "const": "middle",
+            "description": "Middle / scroll-wheel mouse button.",
+            "type": "string"
+          }
+        ]
+      },
       "method.computer.input.Sample": {
         "description": "One pointer sample.",
         "properties": {
@@ -100579,6 +100788,415 @@
         "format": "uuid",
         "type": "string"
       },
+      "method.computer.input.WindowInputEvent": {
+        "description": "Pointer, scroll, and keyboard input event routed to a streamed native window (§3.2).",
+        "oneOf": [
+          {
+            "description": "Move pointer to window-local logical coordinates `(x, y)`.",
+            "properties": {
+              "kind": {
+                "const": "move",
+                "type": "string"
+              },
+              "x": {
+                "description": "Window-local logical X coordinate.",
+                "format": "double",
+                "type": "number"
+              },
+              "y": {
+                "description": "Window-local logical Y coordinate.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "x",
+              "y"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Mouse button press at window-local logical coordinates `(x, y)`.",
+            "properties": {
+              "button": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.computer.input.MouseButton"
+                  }
+                ],
+                "description": "Mouse button pressed."
+              },
+              "click_count": {
+                "description": "Click multiplicity (1 = single, 2 = double, 3 = triple).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "mouse_down",
+                "type": "string"
+              },
+              "modifiers": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.computer.input.KeyModifiers"
+                  }
+                ],
+                "description": "Active keyboard modifiers."
+              },
+              "x": {
+                "description": "Window-local logical X coordinate.",
+                "format": "double",
+                "type": "number"
+              },
+              "y": {
+                "description": "Window-local logical Y coordinate.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "x",
+              "y",
+              "button",
+              "click_count",
+              "modifiers"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Mouse button release at window-local logical coordinates `(x, y)`.",
+            "properties": {
+              "button": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.computer.input.MouseButton"
+                  }
+                ],
+                "description": "Mouse button released."
+              },
+              "click_count": {
+                "description": "Click multiplicity.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "mouse_up",
+                "type": "string"
+              },
+              "modifiers": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.computer.input.KeyModifiers"
+                  }
+                ],
+                "description": "Active keyboard modifiers."
+              },
+              "x": {
+                "description": "Window-local logical X coordinate.",
+                "format": "double",
+                "type": "number"
+              },
+              "y": {
+                "description": "Window-local logical Y coordinate.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "x",
+              "y",
+              "button",
+              "click_count",
+              "modifiers"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Scroll wheel / trackpad gesture at window-local logical coordinates `(x, y)`.",
+            "properties": {
+              "dx": {
+                "description": "Horizontal scroll delta.",
+                "format": "double",
+                "type": "number"
+              },
+              "dy": {
+                "description": "Vertical scroll delta.",
+                "format": "double",
+                "type": "number"
+              },
+              "kind": {
+                "const": "scroll",
+                "type": "string"
+              },
+              "modifiers": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.computer.input.KeyModifiers"
+                  }
+                ],
+                "description": "Active keyboard modifiers."
+              },
+              "pixel_delta": {
+                "description": "True when deltas are pixel-precision (`WheelEvent.DOM_DELTA_PIXEL`).",
+                "type": "boolean"
+              },
+              "x": {
+                "description": "Window-local logical X coordinate.",
+                "format": "double",
+                "type": "number"
+              },
+              "y": {
+                "description": "Window-local logical Y coordinate.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "x",
+              "y",
+              "dx",
+              "dy",
+              "pixel_delta",
+              "modifiers"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Physical key press identified by W3C DOM `KeyboardEvent.code`.",
+            "properties": {
+              "dom_code": {
+                "description": "W3C DOM physical key code (e.g. `\"KeyA\"`, `\"Enter\"`, `\"ArrowUp\"`).",
+                "type": "string"
+              },
+              "kind": {
+                "const": "key_down",
+                "type": "string"
+              },
+              "modifiers": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.computer.input.KeyModifiers"
+                  }
+                ],
+                "description": "Active keyboard modifiers."
+              },
+              "repeat": {
+                "default": false,
+                "description": "True when this event is an OS auto-repeat.",
+                "type": "boolean"
+              },
+              "text": {
+                "description": "Optional UTF-8 character text produced by the key.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "dom_code",
+              "modifiers"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Physical key release identified by W3C DOM `KeyboardEvent.code`.",
+            "properties": {
+              "dom_code": {
+                "description": "W3C DOM physical key code.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "key_up",
+                "type": "string"
+              },
+              "modifiers": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.computer.input.KeyModifiers"
+                  }
+                ],
+                "description": "Active keyboard modifiers."
+              }
+            },
+            "required": [
+              "kind",
+              "dom_code",
+              "modifiers"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Commit a Unicode string (soft keyboard / IME / paste-like typing).",
+            "properties": {
+              "kind": {
+                "const": "type_text",
+                "type": "string"
+              },
+              "text": {
+                "description": "UTF-8 text to type into the window.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Synthesize a named key chord (e.g. `\"cmd+c\"`, `\"alt+tab\"`, `\"ctrl+c\"`).",
+            "properties": {
+              "chord": {
+                "description": "Chord specification string (e.g. `\"cmd+v\"`).",
+                "type": "string"
+              },
+              "kind": {
+                "const": "chord",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "chord"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.computer.input.WindowOpenReq": {
+        "description": "Request payload for `window_open`, Noise Link Mode 4, and mesh `ALPN_WINDOW` (§3.2).",
+        "properties": {
+          "codecs": {
+            "description": "Codecs ordered by client preference/capability (e.g. `[\"avc1\", \"hvc1\", \"jpeg\"]`).",
+            "items": {
+              "$ref": "#/components/schemas/method.computer.input.CodecKind"
+            },
+            "type": "array"
+          },
+          "engine": {
+            "description": "Optional target mesh engine ID or friendly name (`None` = local engine).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fps": {
+            "description": "Target frame rate (default 60 local / 30 remote).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_edge": {
+            "description": "Longest pixel edge cap (default 2560 local / 1440 remote).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "prefer_hevc": {
+            "default": false,
+            "description": "Opt-in when client prefers `hvc1` over default `avc1`.",
+            "type": "boolean"
+          },
+          "scale": {
+            "description": "Backing scale factor (`1` or `2`; default `2` local, `1` remote).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "window_id": {
+            "description": "Platform window ID or `\"wl-pick\"` on Wayland.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "window_id",
+          "codecs"
+        ],
+        "type": "object"
+      },
+      "method.computer.output.CodecKind": {
+        "description": "Negotiated wire video codec (§3.2).",
+        "oneOf": [
+          {
+            "const": "avc1",
+            "description": "H.264 / AVC in 4-byte length-prefixed AVCC framing (`avc1`).",
+            "type": "string"
+          },
+          {
+            "const": "hvc1",
+            "description": "H.265 / HEVC in 4-byte length-prefixed HVCC framing (`hvc1`).",
+            "type": "string"
+          },
+          {
+            "const": "jpeg",
+            "description": "Binary JPEG frames (`jpeg`).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.computer.output.ControlMode": {
+        "description": "Input delivery mode for a streamed window pane.",
+        "oneOf": [
+          {
+            "const": "pid",
+            "description": "Background per-window input without moving the host hardware cursor.",
+            "type": "string"
+          },
+          {
+            "const": "hid",
+            "description": "Global HID (\"Take control\") input driving the host hardware cursor / seat.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.computer.output.ControlModeReply": {
+        "description": "Reply from switching input control mode (`pid` ↔ `hid`) (§3.2).",
+        "properties": {
+          "capabilities": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.computer.output.WindowCapabilities"
+              }
+            ],
+            "description": "Current capabilities for this window."
+          },
+          "degraded_inplace": {
+            "description": "Whether the stream is currently running in-place without a virtual display.",
+            "type": "boolean"
+          },
+          "mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.computer.output.ControlMode"
+              }
+            ],
+            "description": "Effective control mode after clamping against [`WindowCapabilities`]."
+          }
+        },
+        "required": [
+          "mode",
+          "degraded_inplace",
+          "capabilities"
+        ],
+        "type": "object"
+      },
       "method.computer.output.DisplayInfo": {
         "description": "One display as shown by `/computer` and Settings › Computer.",
         "properties": {
@@ -100623,6 +101241,86 @@
           "scale"
         ],
         "type": "object"
+      },
+      "method.computer.output.DriverHostKind": {
+        "description": "Which process hosts the platform window driver for a stream.",
+        "oneOf": [
+          {
+            "const": "desktop",
+            "description": "Hosted inside the signed `theuth-desktop` app over the private UDS socket.",
+            "type": "string"
+          },
+          {
+            "const": "engine",
+            "description": "Hosted in-process inside the `t` engine daemon.",
+            "type": "string"
+          },
+          {
+            "const": "fallback",
+            "description": "Unsupported-platform stub host.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.computer.output.EncoderBackend": {
+        "description": "Active video encoder backend serving a window stream.",
+        "oneOf": [
+          {
+            "const": "videotoolbox",
+            "description": "macOS VideoToolbox hardware encoder.",
+            "type": "string"
+          },
+          {
+            "const": "mediafoundation",
+            "description": "Windows Media Foundation hardware MFT encoder.",
+            "type": "string"
+          },
+          {
+            "const": "vaapi",
+            "description": "Linux GStreamer VA-API hardware encoder.",
+            "type": "string"
+          },
+          {
+            "const": "nvenc",
+            "description": "Linux GStreamer NVIDIA NVENC hardware encoder.",
+            "type": "string"
+          },
+          {
+            "const": "openh264",
+            "description": "CPU H.264 encoder via `openh264`.",
+            "type": "string"
+          },
+          {
+            "const": "jpeg",
+            "description": "Software JPEG fallback encoder.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.computer.output.HostPlatform": {
+        "description": "Target host display platform (drives OS-appropriate UI affordances and shortcuts).",
+        "oneOf": [
+          {
+            "const": "macos",
+            "description": "macOS WindowServer / Quartz.",
+            "type": "string"
+          },
+          {
+            "const": "windows",
+            "description": "Windows 10/11 DWM / WGC.",
+            "type": "string"
+          },
+          {
+            "const": "linux-x11",
+            "description": "Linux X11 (desktop, Xvfb, or Xtigervnc sandbox VM).",
+            "type": "string"
+          },
+          {
+            "const": "linux-wayland",
+            "description": "Linux Wayland compositor (GNOME, KDE, Sway, Hyprland, wlroots).",
+            "type": "string"
+          }
+        ]
       },
       "method.computer.output.PermissionStatus": {
         "description": "Reply to [`Permissions`]: the two TCC booleans (both `true` off macOS),\nthe attached displays and a note naming the pane and the responsible app.",
@@ -100679,6 +101377,368 @@
         ],
         "type": "object"
       },
+      "method.computer.output.WindowBounds": {
+        "description": "Logical screen rectangle of a native window.",
+        "properties": {
+          "height": {
+            "description": "Height in logical display points.",
+            "format": "double",
+            "type": "number"
+          },
+          "width": {
+            "description": "Width in logical display points.",
+            "format": "double",
+            "type": "number"
+          },
+          "x": {
+            "description": "Left coordinate in logical display points.",
+            "format": "double",
+            "type": "number"
+          },
+          "y": {
+            "description": "Top coordinate in logical display points.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
+        "type": "object"
+      },
+      "method.computer.output.WindowCapabilities": {
+        "description": "Unified capability object carried in both [`WindowOpenReply`] and\n[`crate::frame::GeometryPayload`] (`0x05`).\n\nDrives all platform-specific UI affordances without per-OS special-casing.",
+        "properties": {
+          "background_input": {
+            "description": "True when per-window background input works without moving the host\nhardware cursor (macOS `SLEventPostToPid`, Windows `PostMessageW` on\nclassic Win32). When false, panes default and clamp to [`ControlMode::Hid`].",
+            "type": "boolean"
+          },
+          "encoder": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.computer.output.EncoderBackend"
+              }
+            ],
+            "description": "Active encoder backend serving this stream."
+          },
+          "platform": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.computer.output.HostPlatform"
+              }
+            ],
+            "description": "Target host display platform."
+          },
+          "resize": {
+            "description": "True when the host can programmatically resize the target window.",
+            "type": "boolean"
+          },
+          "take_control": {
+            "description": "True when global HID (\"Take control\") input is available on this session.",
+            "type": "boolean"
+          },
+          "virtual_display": {
+            "description": "True when virtual display parking is available or active.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "background_input",
+          "resize",
+          "virtual_display",
+          "take_control",
+          "encoder",
+          "platform"
+        ],
+        "type": "object"
+      },
+      "method.computer.output.WindowInputReply": {
+        "description": "Result of delivering a single [`WindowInputEvent`] (§3.2).",
+        "properties": {
+          "occluded_by_self": {
+            "description": "Optional hint that the target window is currently occluded by `theuth` itself.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "ok": {
+            "description": "Whether the event was accepted and dispatched.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "type": "object"
+      },
+      "method.computer.output.WindowOpenReply": {
+        "description": "Reply payload for `window_open` and Mode 4 / `ALPN_WINDOW` handshakes (§3.2).",
+        "properties": {
+          "app": {
+            "description": "Owning application name.",
+            "type": "string"
+          },
+          "capabilities": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.computer.output.WindowCapabilities"
+              }
+            ],
+            "description": "Unified host/window capabilities driving UI affordances."
+          },
+          "codec": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.computer.output.CodecKind"
+              }
+            ],
+            "description": "Negotiated wire codec."
+          },
+          "control_mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.computer.output.ControlMode"
+              }
+            ],
+            "description": "Active input control mode (defaults to `Hid` whenever `!capabilities.background_input`)."
+          },
+          "degraded_inplace": {
+            "description": "True when streaming in-place without a virtual display.",
+            "type": "boolean"
+          },
+          "driver_host": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.computer.output.DriverHostKind"
+              }
+            ],
+            "description": "Which process hosts the platform driver."
+          },
+          "height_px": {
+            "description": "Encoded video height in physical pixels.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "interactive": {
+            "description": "Whether interactive input is permitted for this viewer.",
+            "type": "boolean"
+          },
+          "logical_h": {
+            "description": "Window height in logical points.",
+            "format": "double",
+            "type": "number"
+          },
+          "logical_w": {
+            "description": "Window width in logical points.",
+            "format": "double",
+            "type": "number"
+          },
+          "scale": {
+            "description": "Backing display scale factor.",
+            "format": "float",
+            "type": "number"
+          },
+          "stream_id": {
+            "description": "Unique stream identifier allocated by the hub/host.",
+            "type": "string"
+          },
+          "title": {
+            "description": "Current window title.",
+            "type": "string"
+          },
+          "width_px": {
+            "description": "Encoded video width in physical pixels.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ws_url": {
+            "description": "Loopback binary WebSocket URL for local clients; `None` (`null`) for remote clients.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "stream_id",
+          "ws_url",
+          "codec",
+          "width_px",
+          "height_px",
+          "logical_w",
+          "logical_h",
+          "scale",
+          "title",
+          "app",
+          "interactive",
+          "control_mode",
+          "degraded_inplace",
+          "capabilities",
+          "driver_host"
+        ],
+        "type": "object"
+      },
+      "method.computer.output.WindowResizeResult": {
+        "description": "Result of a best-effort programmatic window resize (§3.2).",
+        "properties": {
+          "actual_h": {
+            "description": "Actual logical height read back from the OS after resizing.",
+            "format": "double",
+            "type": "number"
+          },
+          "actual_w": {
+            "description": "Actual logical width read back from the OS after resizing.",
+            "format": "double",
+            "type": "number"
+          },
+          "clamped": {
+            "description": "True when the OS or app clamped the resize (or resize is unsupported).",
+            "type": "boolean"
+          },
+          "requested_h": {
+            "description": "Requested logical height.",
+            "format": "double",
+            "type": "number"
+          },
+          "requested_w": {
+            "description": "Requested logical width.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "requested_w",
+          "requested_h",
+          "actual_w",
+          "actual_h",
+          "clamped"
+        ],
+        "type": "object"
+      },
+      "method.computer.output.WindowSummary": {
+        "description": "Wire summary of a discoverable native window returned by `window_list` (§3.2).",
+        "properties": {
+          "app": {
+            "description": "Application display name.",
+            "type": "string"
+          },
+          "bounds": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.computer.output.WindowBounds"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Current logical bounds, when known."
+          },
+          "focused": {
+            "description": "Whether this window is currently focused.",
+            "type": "boolean"
+          },
+          "minimized": {
+            "description": "Whether this window is currently minimized / iconified.",
+            "type": "boolean"
+          },
+          "pid": {
+            "description": "Owning process ID.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": {
+            "description": "Window title.",
+            "type": "string"
+          },
+          "window_id": {
+            "description": "Canonical window identifier (`\"w-42\"`, `\"hwnd-1a04f2\"`, `\"x11-2400007\"`, `\"wl-12\"`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "window_id",
+          "title",
+          "app",
+          "pid",
+          "bounds",
+          "focused",
+          "minimized"
+        ],
+        "type": "object"
+      },
+      "method.computer.receiver.CodecKind": {
+        "description": "Negotiated wire video codec (§3.2).",
+        "oneOf": [
+          {
+            "const": "avc1",
+            "description": "H.264 / AVC in 4-byte length-prefixed AVCC framing (`avc1`).",
+            "type": "string"
+          },
+          {
+            "const": "hvc1",
+            "description": "H.265 / HEVC in 4-byte length-prefixed HVCC framing (`hvc1`).",
+            "type": "string"
+          },
+          {
+            "const": "jpeg",
+            "description": "Binary JPEG frames (`jpeg`).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.computer.receiver.ControlMode": {
+        "description": "Input delivery mode for a streamed window pane.",
+        "oneOf": [
+          {
+            "const": "pid",
+            "description": "Background per-window input without moving the host hardware cursor.",
+            "type": "string"
+          },
+          {
+            "const": "hid",
+            "description": "Global HID (\"Take control\") input driving the host hardware cursor / seat.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.computer.receiver.ControlModeReply": {
+        "description": "Reply from switching input control mode (`pid` ↔ `hid`) (§3.2).",
+        "properties": {
+          "capabilities": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.computer.receiver.WindowCapabilities"
+              }
+            ],
+            "description": "Current capabilities for this window."
+          },
+          "degraded_inplace": {
+            "description": "Whether the stream is currently running in-place without a virtual display.",
+            "type": "boolean"
+          },
+          "mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.computer.receiver.ControlMode"
+              }
+            ],
+            "description": "Effective control mode after clamping against [`WindowCapabilities`]."
+          }
+        },
+        "required": [
+          "mode",
+          "degraded_inplace",
+          "capabilities"
+        ],
+        "type": "object"
+      },
       "method.computer.receiver.DisplayInfo": {
         "description": "One display as shown by `/computer` and Settings › Computer.",
         "properties": {
@@ -100723,6 +101783,86 @@
           "scale"
         ],
         "type": "object"
+      },
+      "method.computer.receiver.DriverHostKind": {
+        "description": "Which process hosts the platform window driver for a stream.",
+        "oneOf": [
+          {
+            "const": "desktop",
+            "description": "Hosted inside the signed `theuth-desktop` app over the private UDS socket.",
+            "type": "string"
+          },
+          {
+            "const": "engine",
+            "description": "Hosted in-process inside the `t` engine daemon.",
+            "type": "string"
+          },
+          {
+            "const": "fallback",
+            "description": "Unsupported-platform stub host.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.computer.receiver.EncoderBackend": {
+        "description": "Active video encoder backend serving a window stream.",
+        "oneOf": [
+          {
+            "const": "videotoolbox",
+            "description": "macOS VideoToolbox hardware encoder.",
+            "type": "string"
+          },
+          {
+            "const": "mediafoundation",
+            "description": "Windows Media Foundation hardware MFT encoder.",
+            "type": "string"
+          },
+          {
+            "const": "vaapi",
+            "description": "Linux GStreamer VA-API hardware encoder.",
+            "type": "string"
+          },
+          {
+            "const": "nvenc",
+            "description": "Linux GStreamer NVIDIA NVENC hardware encoder.",
+            "type": "string"
+          },
+          {
+            "const": "openh264",
+            "description": "CPU H.264 encoder via `openh264`.",
+            "type": "string"
+          },
+          {
+            "const": "jpeg",
+            "description": "Software JPEG fallback encoder.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.computer.receiver.HostPlatform": {
+        "description": "Target host display platform (drives OS-appropriate UI affordances and shortcuts).",
+        "oneOf": [
+          {
+            "const": "macos",
+            "description": "macOS WindowServer / Quartz.",
+            "type": "string"
+          },
+          {
+            "const": "windows",
+            "description": "Windows 10/11 DWM / WGC.",
+            "type": "string"
+          },
+          {
+            "const": "linux-x11",
+            "description": "Linux X11 (desktop, Xvfb, or Xtigervnc sandbox VM).",
+            "type": "string"
+          },
+          {
+            "const": "linux-wayland",
+            "description": "Linux Wayland compositor (GNOME, KDE, Sway, Hyprland, wlroots).",
+            "type": "string"
+          }
+        ]
       },
       "method.computer.receiver.PermissionStatus": {
         "description": "Reply to [`Permissions`]: the two TCC booleans (both `true` off macOS),\nthe attached displays and a note naming the pane and the responsible app.",
@@ -100776,6 +101916,300 @@
         "required": [
           "lines",
           "files"
+        ],
+        "type": "object"
+      },
+      "method.computer.receiver.WindowBounds": {
+        "description": "Logical screen rectangle of a native window.",
+        "properties": {
+          "height": {
+            "description": "Height in logical display points.",
+            "format": "double",
+            "type": "number"
+          },
+          "width": {
+            "description": "Width in logical display points.",
+            "format": "double",
+            "type": "number"
+          },
+          "x": {
+            "description": "Left coordinate in logical display points.",
+            "format": "double",
+            "type": "number"
+          },
+          "y": {
+            "description": "Top coordinate in logical display points.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
+        "type": "object"
+      },
+      "method.computer.receiver.WindowCapabilities": {
+        "description": "Unified capability object carried in both [`WindowOpenReply`] and\n[`crate::frame::GeometryPayload`] (`0x05`).\n\nDrives all platform-specific UI affordances without per-OS special-casing.",
+        "properties": {
+          "background_input": {
+            "description": "True when per-window background input works without moving the host\nhardware cursor (macOS `SLEventPostToPid`, Windows `PostMessageW` on\nclassic Win32). When false, panes default and clamp to [`ControlMode::Hid`].",
+            "type": "boolean"
+          },
+          "encoder": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.computer.receiver.EncoderBackend"
+              }
+            ],
+            "description": "Active encoder backend serving this stream."
+          },
+          "platform": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.computer.receiver.HostPlatform"
+              }
+            ],
+            "description": "Target host display platform."
+          },
+          "resize": {
+            "description": "True when the host can programmatically resize the target window.",
+            "type": "boolean"
+          },
+          "take_control": {
+            "description": "True when global HID (\"Take control\") input is available on this session.",
+            "type": "boolean"
+          },
+          "virtual_display": {
+            "description": "True when virtual display parking is available or active.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "background_input",
+          "resize",
+          "virtual_display",
+          "take_control",
+          "encoder",
+          "platform"
+        ],
+        "type": "object"
+      },
+      "method.computer.receiver.WindowInputReply": {
+        "description": "Result of delivering a single [`WindowInputEvent`] (§3.2).",
+        "properties": {
+          "occluded_by_self": {
+            "description": "Optional hint that the target window is currently occluded by `theuth` itself.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "ok": {
+            "description": "Whether the event was accepted and dispatched.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "type": "object"
+      },
+      "method.computer.receiver.WindowOpenReply": {
+        "description": "Reply payload for `window_open` and Mode 4 / `ALPN_WINDOW` handshakes (§3.2).",
+        "properties": {
+          "app": {
+            "description": "Owning application name.",
+            "type": "string"
+          },
+          "capabilities": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.computer.receiver.WindowCapabilities"
+              }
+            ],
+            "description": "Unified host/window capabilities driving UI affordances."
+          },
+          "codec": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.computer.receiver.CodecKind"
+              }
+            ],
+            "description": "Negotiated wire codec."
+          },
+          "control_mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.computer.receiver.ControlMode"
+              }
+            ],
+            "description": "Active input control mode (defaults to `Hid` whenever `!capabilities.background_input`)."
+          },
+          "degraded_inplace": {
+            "description": "True when streaming in-place without a virtual display.",
+            "type": "boolean"
+          },
+          "driver_host": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.computer.receiver.DriverHostKind"
+              }
+            ],
+            "description": "Which process hosts the platform driver."
+          },
+          "height_px": {
+            "description": "Encoded video height in physical pixels.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "interactive": {
+            "description": "Whether interactive input is permitted for this viewer.",
+            "type": "boolean"
+          },
+          "logical_h": {
+            "description": "Window height in logical points.",
+            "format": "double",
+            "type": "number"
+          },
+          "logical_w": {
+            "description": "Window width in logical points.",
+            "format": "double",
+            "type": "number"
+          },
+          "scale": {
+            "description": "Backing display scale factor.",
+            "format": "float",
+            "type": "number"
+          },
+          "stream_id": {
+            "description": "Unique stream identifier allocated by the hub/host.",
+            "type": "string"
+          },
+          "title": {
+            "description": "Current window title.",
+            "type": "string"
+          },
+          "width_px": {
+            "description": "Encoded video width in physical pixels.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ws_url": {
+            "description": "Loopback binary WebSocket URL for local clients; `None` (`null`) for remote clients.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "stream_id",
+          "codec",
+          "width_px",
+          "height_px",
+          "logical_w",
+          "logical_h",
+          "scale",
+          "title",
+          "app",
+          "interactive",
+          "control_mode",
+          "degraded_inplace",
+          "capabilities",
+          "driver_host"
+        ],
+        "type": "object"
+      },
+      "method.computer.receiver.WindowResizeResult": {
+        "description": "Result of a best-effort programmatic window resize (§3.2).",
+        "properties": {
+          "actual_h": {
+            "description": "Actual logical height read back from the OS after resizing.",
+            "format": "double",
+            "type": "number"
+          },
+          "actual_w": {
+            "description": "Actual logical width read back from the OS after resizing.",
+            "format": "double",
+            "type": "number"
+          },
+          "clamped": {
+            "description": "True when the OS or app clamped the resize (or resize is unsupported).",
+            "type": "boolean"
+          },
+          "requested_h": {
+            "description": "Requested logical height.",
+            "format": "double",
+            "type": "number"
+          },
+          "requested_w": {
+            "description": "Requested logical width.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "requested_w",
+          "requested_h",
+          "actual_w",
+          "actual_h",
+          "clamped"
+        ],
+        "type": "object"
+      },
+      "method.computer.receiver.WindowSummary": {
+        "description": "Wire summary of a discoverable native window returned by `window_list` (§3.2).",
+        "properties": {
+          "app": {
+            "description": "Application display name.",
+            "type": "string"
+          },
+          "bounds": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.computer.receiver.WindowBounds"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Current logical bounds, when known."
+          },
+          "focused": {
+            "description": "Whether this window is currently focused.",
+            "type": "boolean"
+          },
+          "minimized": {
+            "description": "Whether this window is currently minimized / iconified.",
+            "type": "boolean"
+          },
+          "pid": {
+            "description": "Owning process ID.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": {
+            "description": "Window title.",
+            "type": "string"
+          },
+          "window_id": {
+            "description": "Canonical window identifier (`\"w-42\"`, `\"hwnd-1a04f2\"`, `\"x11-2400007\"`, `\"wl-12\"`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "window_id",
+          "title",
+          "app",
+          "pid",
+          "focused",
+          "minimized"
         ],
         "type": "object"
       },
@@ -190849,6 +192283,359 @@
       "x-theuth-owner": "document"
     },
     {
+      "name": "window_close",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "stream_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "streamId"
+          ]
+        },
+        {
+          "name": "engine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "computer"
+    },
+    {
+      "name": "window_control_mode",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "window_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "windowId"
+          ]
+        },
+        {
+          "name": "mode",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.computer.input.ControlMode"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "engine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.computer.output.ControlModeReply"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.computer.receiver.ControlModeReply"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "computer"
+    },
+    {
+      "name": "window_focus",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "window_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "windowId"
+          ]
+        },
+        {
+          "name": "pop_out",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "popOut"
+          ]
+        },
+        {
+          "name": "engine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "computer"
+    },
+    {
+      "name": "window_input",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "window_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "windowId"
+          ]
+        },
+        {
+          "name": "event",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.computer.input.WindowInputEvent"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "engine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.computer.output.WindowInputReply"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.computer.receiver.WindowInputReply"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "computer"
+    },
+    {
+      "name": "window_list",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "app",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "engine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.computer.output.WindowSummary"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.computer.receiver.WindowSummary"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "computer"
+    },
+    {
+      "name": "window_open",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "req",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.computer.input.WindowOpenReq"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.computer.output.WindowOpenReply"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.computer.receiver.WindowOpenReply"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "computer"
+    },
+    {
+      "name": "window_request_idr",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "window_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "windowId"
+          ]
+        },
+        {
+          "name": "engine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "computer"
+    },
+    {
+      "name": "window_resize",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "window_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "windowId"
+          ]
+        },
+        {
+          "name": "width",
+          "required": true,
+          "schema": {
+            "format": "double",
+            "type": "number"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "height",
+          "required": true,
+          "schema": {
+            "format": "double",
+            "type": "number"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "engine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.computer.output.WindowResizeResult"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.computer.receiver.WindowResizeResult"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "computer"
+    },
+    {
       "name": "withdraw",
       "paramStructure": "by-position",
       "params": [
@@ -191315,6 +193102,17 @@
           "$ref": "#/components/schemas/event.codeindex_2eevents.output.CodeindexEvent"
         },
         "topic": "codeindex.events",
+        "version": 1
+      },
+      {
+        "exposure": "public",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.computer_2ewindow_2dview_2dopened.receiver.ComputerWindowEvent"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.computer_2ewindow_2dview_2dopened.output.ComputerWindowEvent"
+        },
+        "topic": "computer.window-view-opened",
         "version": 1
       },
       {
