@@ -10,7 +10,7 @@ afterEach(() => {
 })
 
 describe('routeMenuEdit', () => {
-  test('dispatches cancelable theuth:menu-edit and stops when a listener calls preventDefault', () => {
+  test('dispatches cancelable theuth:menu-edit and stops when a listener calls preventDefault', async () => {
     const input = document.createElement('input')
     document.body.appendChild(input)
     input.focus()
@@ -24,7 +24,7 @@ describe('routeMenuEdit', () => {
     window.addEventListener(MENU_EDIT_EVENT, listener)
 
     try {
-      const res = routeMenuEdit('undo', {
+      const res = await routeMenuEdit('undo', {
         doc: { activeElement: input, execCommand },
       })
       expect(res).toEqual({ handled: true, target: 'listener' })
@@ -35,18 +35,18 @@ describe('routeMenuEdit', () => {
     }
   })
 
-  test('falls back to document.execCommand for focused input and textarea on undo/redo', () => {
+  test('falls back to document.execCommand for focused input and textarea on undo/redo', async () => {
     const input = document.createElement('input')
     const textarea = document.createElement('textarea')
     document.body.append(input, textarea)
 
     const execCommand = vi.fn(() => true)
 
-    expect(routeMenuEdit('undo', { doc: { activeElement: input, execCommand } })).toEqual({
+    expect(await routeMenuEdit('undo', { doc: { activeElement: input, execCommand } })).toEqual({
       handled: true,
       target: 'native',
     })
-    expect(routeMenuEdit('redo', { doc: { activeElement: textarea, execCommand } })).toEqual({
+    expect(await routeMenuEdit('redo', { doc: { activeElement: textarea, execCommand } })).toEqual({
       handled: true,
       target: 'native',
     })
@@ -54,23 +54,23 @@ describe('routeMenuEdit', () => {
     expect(execCommand).toHaveBeenNthCalledWith(2, 'redo')
   })
 
-  test('does not call execCommand for find actions on plain inputs', () => {
+  test('does not call execCommand for find actions on plain inputs', async () => {
     const input = document.createElement('input')
     document.body.appendChild(input)
     const execCommand = vi.fn(() => true)
 
-    expect(routeMenuEdit('find', { doc: { activeElement: input, execCommand } })).toEqual({
+    expect(await routeMenuEdit('find', { doc: { activeElement: input, execCommand } })).toEqual({
       handled: false,
       target: 'none',
     })
-    expect(routeMenuEdit('find-replace', { doc: { activeElement: input, execCommand } })).toEqual({
+    expect(await routeMenuEdit('find-replace', { doc: { activeElement: input, execCommand } })).toEqual({
       handled: false,
       target: 'none',
     })
     expect(execCommand).not.toHaveBeenCalled()
   })
 
-  test('does nothing when focus is inside xterm (including xterm-helper-textarea)', () => {
+  test('does nothing when focus is inside xterm (including xterm-helper-textarea)', async () => {
     const wrap = document.createElement('div')
     wrap.className = 'xterm'
     const helper = document.createElement('textarea')
@@ -79,18 +79,18 @@ describe('routeMenuEdit', () => {
     document.body.appendChild(wrap)
 
     const execCommand = vi.fn(() => true)
-    expect(routeMenuEdit('undo', { doc: { activeElement: helper, execCommand } })).toEqual({
+    expect(await routeMenuEdit('undo', { doc: { activeElement: helper, execCommand } })).toEqual({
       handled: false,
       target: 'xterm',
     })
-    expect(routeMenuEdit('redo', { doc: { activeElement: helper, execCommand } })).toEqual({
+    expect(await routeMenuEdit('redo', { doc: { activeElement: helper, execCommand } })).toEqual({
       handled: false,
       target: 'xterm',
     })
     expect(execCommand).not.toHaveBeenCalled()
   })
 
-  test('does not call execCommand when focus is inside BlockNote / ProseMirror', () => {
+  test('does not call execCommand when focus is inside BlockNote / ProseMirror', async () => {
     const editor = document.createElement('div')
     editor.className = 'bn-editor ProseMirror'
     editor.setAttribute('contenteditable', 'true')
@@ -99,14 +99,14 @@ describe('routeMenuEdit', () => {
     document.body.appendChild(editor)
 
     const execCommand = vi.fn(() => true)
-    expect(routeMenuEdit('undo', { doc: { activeElement: p, execCommand } })).toEqual({
+    expect(await routeMenuEdit('undo', { doc: { activeElement: p, execCommand } })).toEqual({
       handled: false,
       target: 'prosemirror',
     })
     expect(execCommand).not.toHaveBeenCalled()
   })
 
-  test('routes undo/redo/find on a focused CodeMirror editor to its EditorView commands', () => {
+  test('routes undo/redo/find on a focused CodeMirror editor to its EditorView commands', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)
     const view = new EditorView({
@@ -124,19 +124,19 @@ describe('routeMenuEdit', () => {
     try {
       const contentDom = view.contentDOM
       expect(
-        routeMenuEdit('undo', {
+        await routeMenuEdit('undo', {
           doc: { activeElement: contentDom, execCommand },
           runCodeMirrorAction,
         }),
       ).toEqual({ handled: true, target: 'codemirror' })
       expect(
-        routeMenuEdit('redo', {
+        await routeMenuEdit('redo', {
           doc: { activeElement: contentDom, execCommand },
           runCodeMirrorAction,
         }),
       ).toEqual({ handled: true, target: 'codemirror' })
       expect(
-        routeMenuEdit('find', {
+        await routeMenuEdit('find', {
           doc: { activeElement: contentDom, execCommand },
           runCodeMirrorAction,
         }),
@@ -153,7 +153,7 @@ describe('routeMenuEdit', () => {
     }
   })
 
-  test('undoes and redoes real edits in a live CodeMirror view with history()', () => {
+  test('undoes and redoes real edits in a live CodeMirror view with history()', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)
     const view = new EditorView({
@@ -165,13 +165,13 @@ describe('routeMenuEdit', () => {
       view.dispatch({ changes: { from: 5, insert: ' world' } })
       expect(view.state.doc.toString()).toBe('hello world')
 
-      const resUndo = routeMenuEdit('undo', {
+      const resUndo = await routeMenuEdit('undo', {
         doc: { activeElement: view.contentDOM, execCommand: vi.fn(() => false) },
       })
       expect(resUndo).toEqual({ handled: true, target: 'codemirror' })
       expect(view.state.doc.toString()).toBe('hello')
 
-      const resRedo = routeMenuEdit('redo', {
+      const resRedo = await routeMenuEdit('redo', {
         doc: { activeElement: view.contentDOM, execCommand: vi.fn(() => false) },
       })
       expect(resRedo).toEqual({ handled: true, target: 'codemirror' })
@@ -181,20 +181,20 @@ describe('routeMenuEdit', () => {
     }
   })
 
-  test('falls back to execCommand for standalone contentEditable elements outside ProseMirror and CodeMirror', () => {
+  test('falls back to execCommand for standalone contentEditable elements outside ProseMirror and CodeMirror', async () => {
     const editable = document.createElement('div')
     editable.setAttribute('contenteditable', 'true')
     document.body.appendChild(editable)
 
     const execCommand = vi.fn(() => true)
-    expect(routeMenuEdit('undo', { doc: { activeElement: editable, execCommand } })).toEqual({
+    expect(await routeMenuEdit('undo', { doc: { activeElement: editable, execCommand } })).toEqual({
       handled: true,
       target: 'native',
     })
     expect(execCommand).toHaveBeenCalledWith('undo')
   })
 
-  test('routes undo/redo in a CodeMirror search-panel input to native execCommand while keeping find on CodeMirror', () => {
+  test('routes undo/redo in a CodeMirror search-panel input to native execCommand while keeping find on CodeMirror', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)
     const view = new EditorView({
@@ -214,7 +214,7 @@ describe('routeMenuEdit', () => {
 
     try {
       expect(
-        routeMenuEdit('undo', {
+        await routeMenuEdit('undo', {
           doc: { activeElement: searchInput, execCommand },
           runCodeMirrorAction,
         }),
@@ -223,7 +223,7 @@ describe('routeMenuEdit', () => {
       expect(runCodeMirrorAction).not.toHaveBeenCalled()
 
       expect(
-        routeMenuEdit('find-next', {
+        await routeMenuEdit('find-next', {
           doc: { activeElement: searchInput, execCommand },
           runCodeMirrorAction,
         }),

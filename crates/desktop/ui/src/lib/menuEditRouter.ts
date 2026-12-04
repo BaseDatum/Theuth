@@ -1,6 +1,4 @@
-import { redo as cmRedo, undo as cmUndo } from '@codemirror/commands'
-import { findNext as cmFindNext, findPrevious as cmFindPrev, openSearchPanel as cmOpenSearch } from '@codemirror/search'
-import { EditorView } from '@uiw/react-codemirror'
+import type { EditorView } from '@uiw/react-codemirror'
 import type { MenuEditAction } from '@/lib/tauri'
 
 /** Window event dispatched for every native macOS Edit-menu action before built-in fallbacks run. */
@@ -20,19 +18,57 @@ export type MenuEditRouterDeps = {
   runCodeMirrorAction?: (view: EditorView, action: MenuEditAction) => boolean
 }
 
-function defaultRunCodeMirrorAction(view: EditorView, action: MenuEditAction): boolean {
+type CodeMirrorBundle = {
+  findFromDOM: (el: HTMLElement) => EditorView | null
+  undo: (view: EditorView) => boolean
+  redo: (view: EditorView) => boolean
+  openSearchPanel: (view: EditorView) => boolean
+  findNext: (view: EditorView) => boolean
+  findPrevious: (view: EditorView) => boolean
+}
+
+let cmBundle: CodeMirrorBundle | null = null
+let cmBundlePromise: Promise<CodeMirrorBundle> | null = null
+
+/** Lazily load CodeMirror edit/search commands so non-CodeMirror surfaces never pull `vendor-codemirror`. */
+function loadCodeMirrorBundle(): Promise<CodeMirrorBundle> {
+  if (cmBundle) return Promise.resolve(cmBundle)
+  return (cmBundlePromise ??= Promise.all([
+    import('@codemirror/commands'),
+    import('@codemirror/search'),
+    import('@uiw/react-codemirror'),
+  ]).then(
+    ([commands, search, cm]) => {
+      cmBundle = {
+        findFromDOM: (el) => cm.EditorView.findFromDOM(el),
+        undo: commands.undo,
+        redo: commands.redo,
+        openSearchPanel: search.openSearchPanel,
+        findNext: search.findNext,
+        findPrevious: search.findPrevious,
+      }
+      return cmBundle
+    },
+    (err) => {
+      cmBundlePromise = null
+      throw err
+    },
+  ))
+}
+
+function runCodeMirrorWithBundle(bundle: CodeMirrorBundle, view: EditorView, action: MenuEditAction): boolean {
   switch (action) {
     case 'undo':
-      return cmUndo(view)
+      return bundle.undo(view)
     case 'redo':
-      return cmRedo(view)
+      return bundle.redo(view)
     case 'find':
     case 'find-replace':
-      return cmOpenSearch(view)
+      return bundle.openSearchPanel(view)
     case 'find-next':
-      return cmFindNext(view)
+      return bundle.findNext(view)
     case 'find-prev':
-      return cmFindPrev(view)
+      return bundle.findPrevious(view)
     default:
       return false
   }
@@ -61,7 +97,7 @@ function isNativeTextControl(el: Element): boolean {
  *    - CodeMirror (`.cm-editor`): invoke CodeMirror's own `undo`/`redo`/search commands on the focused `EditorView`.
  *    - Plain `<input>`, `<textarea>`, or other `contentEditable` elements: `document.execCommand('undo' | 'redo')`.
  */
-export function routeMenuEdit(action: MenuEditAction, deps: MenuEditRouterDeps = {}): MenuEditRouteResult {
+export async function routeMenuEdit(action: MenuEditAction, deps: MenuEditRouterDeps = {}): Promise<MenuEditRouteResult> {
   const win = deps.win ?? (typeof window !== 'undefined' ? window : undefined)
   const doc = deps.doc ?? (typeof document !== 'undefined' ? document : undefined)
   if (!win) return { handled: false, target: 'none' }
@@ -95,11 +131,13 @@ export function routeMenuEdit(action: MenuEditAction, deps: MenuEditRouterDeps =
     cmRoot && (action === 'undo' || action === 'redo') && isNativeTextControl(active) && active.closest('.cm-panels'),
   )
   if (cmRoot && !inCmPanelInput) {
-    const findView = deps.findCodeMirrorView ?? ((el: HTMLElement) => EditorView.findFromDOM(el))
+    const bundle = deps.findCodeMirrorView && deps.runCodeMirrorAction ? null : await loadCodeMirrorBundle()
+    const findView = deps.findCodeMirrorView ?? ((el: HTMLElement) => bundle!.findFromDOM(el))
     const view = findView(active as HTMLElement) ?? findView(cmRoot)
     if (!view) return { handled: false, target: 'codemirror' }
-    const run = deps.runCodeMirrorAction ?? defaultRunCodeMirrorAction
-    const handled = run(view, action)
+    const handled = deps.runCodeMirrorAction
+      ? deps.runCodeMirrorAction(view, action)
+      : runCodeMirrorWithBundle(bundle!, view, action)
     return { handled, target: 'codemirror' }
   }
 

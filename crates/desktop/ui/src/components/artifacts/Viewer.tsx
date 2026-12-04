@@ -8,7 +8,7 @@ import { notify as toast } from '@/lib/notify'
 import { Streamdown } from 'streamdown'
 import { AppView } from '@/components/apps/AppView'
 import { ArchiveView } from '@/components/artifacts/ArchiveView'
-import { sessionLabel, useArtifactList } from '@/components/artifacts/List'
+import { sessionLabel } from '@/components/artifacts/List'
 import { MermaidView } from '@/components/artifacts/MermaidView'
 import { Model3DView } from '@/components/model3d/Model3DView'
 import { classifyArtifactRoute } from '@/components/model3d/rpc'
@@ -634,15 +634,22 @@ const route = getRouteApi('/artifacts/$callId')
  */
 export function Viewer() {
   const canQuery1 = useQuerySupport(["get_artifact"])
+  const canList = useQuerySupport(["list_artifacts"])
   const { callId } = route.useParams()
   const api = useApi()
   const record = useQuery({ enabled: canQuery1, queryKey: queryKeys.artifact(callId), queryFn: () => api.get_artifact(callId) })
-  const list = useArtifactList()
+  // Its own window: the details rail starts closed and there is no popout button (it is one); the window carries the title.
+  const popped = isSoloPopout()
+  // In a solo pop-out, defer `list_artifacts` (all sessions) until the user opens the version menu.
+  const [versionsRequested, setVersionsRequested] = useState(false)
+  const list = useQuery({
+    enabled: canList && (!popped || versionsRequested),
+    queryKey: queryKeys.artifacts,
+    queryFn: () => api.list_artifacts(null, null),
+  })
   const navigate = useNavigate()
   const mobile = useIsMobile()
   const origin = useSearchOrigin()
-  // Its own window: the details rail starts closed and there is no popout button (it is one); the window carries the title.
-  const popped = isSoloPopout()
   const [railOpen, setRailOpen] = useState(!popped)
   useEffect(() => {
     if (popped && record.data) document.title = record.data.title
@@ -696,6 +703,8 @@ export function Viewer() {
   }
   const a = record.data
   const textual = a.kind === 'markdown' || a.kind === 'text'
+  const showVersionSelect = versions.length > 1 || (popped && canList && a.version > 1)
+  const versionOptions = versions.length > 0 ? versions : [a]
   return (
     <Frame
       title={
@@ -709,17 +718,26 @@ export function Viewer() {
       actions={
         <>
           <SearchReturn className="hidden md:inline-flex" />
-          {versions.length > 1 && (
-            <Select value={a.call_id} onValueChange={(id) => void navigate({ to: '/artifacts/$callId', params: { callId: id } })}>
+          {showVersionSelect && (
+            <Select
+              value={a.call_id}
+              onOpenChange={(open) => {
+                if (open) setVersionsRequested(true)
+              }}
+              onValueChange={(id) => void navigate({ to: '/artifacts/$callId', params: { callId: id } })}
+            >
               <SelectTrigger size="sm" className="h-8 shrink-0 text-xs" aria-label="Version">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent align="end">
-                {versions.map((v) => (
+                {versionOptions.map((v) => (
                   <SelectItem key={v.call_id} value={v.call_id} className="text-xs">
                     v{v.version}
                   </SelectItem>
                 ))}
+                {popped && versionsRequested && list.isPending && (
+                  <div className="px-2 py-1 text-xs text-fg-tertiary">Loading versions…</div>
+                )}
               </SelectContent>
             </Select>
           )}

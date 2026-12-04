@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { createConnection, mirror, routerMounted, watchDrops } from './connection'
+import type { Api } from '@/rpc/bindings/client'
 import type { ConnState, Retry } from '@/rpc/client'
 import type { Info } from "@/rpc/bindings/method.rpc_2dcompose.output"
 
@@ -55,6 +56,23 @@ test('no info yet: the startup screen, whatever the state', () => {
   const conn = createConnection()
   conn.setState({ state: 'open' })
   expect(routerMounted(conn.getState(), true, false)).toBe(false)
+})
+
+test('pop-out allowBeforeInfo mounts once discovery is ready and api is wired, while main stays gated on info', () => {
+  const conn = createConnection()
+  conn.setState({ state: 'open', api: {} as Api })
+  // Not ready while discovery is still pending.
+  expect(routerMounted(conn.getState(), true, false, true)).toBe(false)
+  // Discovery ready: pop-out mounts immediately while main window still waits for info().
+  conn.setState({ discovery: { phase: 'legacy', capabilities: null, document: null, unavailable: new Set() } })
+  expect(routerMounted(conn.getState(), true, false, false)).toBe(false)
+  expect(routerMounted(conn.getState(), true, false, true)).toBe(true)
+  // An error before info arrives falls back to the connect screen.
+  conn.setState({ error: 'old daemon' })
+  expect(routerMounted(conn.getState(), true, false, true)).toBe(false)
+  // Discovery failure always unmounts.
+  conn.setState({ error: undefined, discovery: { phase: 'failed', capabilities: null, document: null, unavailable: new Set(), error: 'boom' } })
+  expect(routerMounted(conn.getState(), true, false, true)).toBe(false)
 })
 
 test('open clears the backoff in the store, whatever order the client reports it in', () => {

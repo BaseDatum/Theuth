@@ -19,7 +19,6 @@ import { UnlockHost } from '@/components/library/secrets/UnlockHost'
 import { EngineSwitch } from '@/lib/engine-switch'
 import { FocusTracker, Throttle, deriveFocus } from '@/lib/event-focus'
 import { useMeetingHotkeys } from '@/lib/meeting-hotkeys'
-import { routeMenuEdit } from '@/lib/menuEditRouter'
 import { useMeetingSettings } from '@/lib/meeting-settings'
 import { notify } from '@/lib/notify'
 import { notifyIfHidden } from '@/lib/os-notify'
@@ -32,11 +31,6 @@ import { WHITEBOARD_VIEW_OPENED } from '@/components/whiteboard/wire'
 import { closeAllTiles, closeSessionTiles } from '@/lib/tiles'
 import { AgentTileBanner } from '@/components/chat/AgentTileBanner'
 import { forgetArtifact } from '@/lib/artifact-cache'
-import { installDeckRender } from '@/components/decks/deck-render-client'
-import { installFenceSnapshot } from '@/lib/fence-snapshot'
-import { installLayoutAgent } from '@/lib/layout-agent'
-import { installPagePreview } from '@/lib/page-preview'
-import { startWebProfileSync } from '@/lib/web-profile'
 import { startWebViewAgent } from '@/lib/web-view-agent'
 import { startElementForms } from '@/lib/element-form'
 import { isAndroid, isDesktop, isIos, isMobile } from '@/lib/platform'
@@ -49,6 +43,7 @@ import { useSuffixSync } from '@/lib/suffix-sync'
 import { installSpeechListeners } from '@/lib/speech'
 import * as talk from '@/lib/talk'
 import {
+  type Connection,
   connection,
   onIosEngineReady,
   isIsland,
@@ -175,14 +170,21 @@ function loadInfo(st: Stores, api: Api): Promise<void> {
   return api.info().then((info) => {
     if (client !== st.connection.getState().client || generation !== client?.generation || !client || !ready(client.discovery)) return
     st.connection.getState().setInfo(info)
-    void autoPair(st.id, api)
+    const kind = POPOUT?.kind
+    if (!kind) void autoPair(st.id, api)
     if (useEngines.getState().engines.find((h) => h.id === st.id)?.kind === 'mesh') void api.mesh_status().then((s) => applyMeshStatus(st.id, s)).catch(() => undefined)
-    void api.dictation_prewarm().then(setModel, (e: unknown) => setModel({ state: 'failed', message: e instanceof Error ? e.message : String(e) }))
-    void refreshStatus(api).catch(() => undefined)
-    // 76 §5.2: a talk another window (or this one before a reload) runs shows its live dot and orb here too.
-    void talk.refreshStatus(api).catch(() => undefined)
-    // 03 §0.4: the meeting's state, topics and brief stack; disabled meetings leave it empty.
-    void hydrateMeeting(api).catch(() => undefined)
+    if (!kind || kind === 'chat' || kind === 'page' || kind === 'talk' || kind === 'meeting' || kind === 'meeting-note') {
+      void api.dictation_prewarm().then(setModel, (e: unknown) => setModel({ state: 'failed', message: e instanceof Error ? e.message : String(e) }))
+      void refreshStatus(api).catch(() => undefined)
+    }
+    if (!kind || kind === 'chat' || kind === 'page' || kind === 'talk') {
+      // 76 §5.2: a talk another window (or this one before a reload) runs shows its live dot and orb here too.
+      void talk.refreshStatus(api).catch(() => undefined)
+    }
+    if (!kind || kind === 'chat' || kind === 'page' || kind === 'meeting' || kind === 'meeting-note') {
+      // 03 §0.4: the meeting's state, topics and brief stack; disabled meetings leave it empty.
+      void hydrateMeeting(api).catch(() => undefined)
+    }
   }).catch((e: unknown) => {
     if (client === st.connection.getState().client && generation === client?.generation) throw e
   })
@@ -761,7 +763,7 @@ function useNodeTerminalPopoutCleanup(st: Stores): void {
 
 function Shell({ engine, onRelaunch, onRetry }: { engine: string; onRelaunch(how?: RelaunchHow): void; onRetry(): void }) {
   const refused = useEngines((s) => s.presence[engine] === 'refused')
-  const ready = useConnection((s) => routerMounted(s, engine === LOCAL, refused))
+  const ready = useConnection((s) => routerMounted(s, engine === LOCAL, refused, POPOUT !== null))
   useInvalidateOn()
   usePowerLock()
   useSuffixSync()
@@ -799,13 +801,14 @@ const switcher = new EngineSwitch((href) => {
 })
 
 /** 96 §5.3: an overlay webview is a canvas and three listeners — no engines, no stores, no status bar. */
-export function App() {
-  return OVERLAY ? <RouterProvider router={router} /> : <Main />
+export function App({ initialConnection }: { initialConnection?: Promise<Connection> } = {}) {
+  return OVERLAY ? <RouterProvider router={router} /> : <Main initialConnection={initialConnection} />
 }
 
-function Main() {
+function Main({ initialConnection }: { initialConnection?: Promise<Connection> }) {
   // 222: the first boot and a `join` connect (joining a start in flight); `relaunch` asks the shell, `force` insists.
   const [attempt, setAttempt] = useState<{ how: 'connect' | RelaunchHow }>({ how: 'connect' })
+  const prefetchedConn = useRef(initialConnection)
   const [remoteRetry, setRemoteRetry] = useState(0)
   const hydrated = useEngines((s) => s.hydrated)
   const engines = useEngines((s) => s.engines)
@@ -832,17 +835,39 @@ function Main() {
   useEffect(() => (ISLAND ? voiceKey.install() : undefined), [])
   useEffect(() => (ISLAND ? undefined : talk.installTalkListeners()), [])
   useEffect(installMeetingListeners, [])
-  // 120 §11.3: only the main window renders `page_preview` requests; a popout or the island would race it.
-  useEffect(() => (AUX ? undefined : installPagePreview()), [])
-  useEffect(() => (AUX ? undefined : installFenceSnapshot()), [])
-  useEffect(() => (AUX ? undefined : installDeckRender()), [])
-  useEffect(() => (AUX ? undefined : installLayoutAgent((href) => void router.navigate({ href }), () => router.state.location.href)), [])
-  // 209 §4.5: the device's tile store is one for every window; only the main window pushes it.
-  useEffect(() => (AUX ? undefined : startWebProfileSync()), [])
+  // 120 §11.3, 164, 229, 209 §4.5: main-window-only background agents; dynamically imported so pop-outs,
+  // island and overlay never pull their module graphs (OpenUI, Streamdown, Deck renderers, etc.) at boot.
+  useEffect(() => {
+    if (AUX) return
+    let disposed = false
+    const cleanups: (() => void)[] = []
+    const mount = (load: Promise<() => void>) => {
+      void load.then((stop) => {
+        if (disposed) stop()
+        else cleanups.push(stop)
+      })
+    }
+    mount(import('@/lib/page-preview').then((m) => m.installPagePreview()))
+    mount(import('@/lib/fence-snapshot').then((m) => m.installFenceSnapshot()))
+    mount(import('@/components/decks/deck-render-client').then((m) => m.installDeckRender()))
+    mount(
+      import('@/lib/layout-agent').then((m) =>
+        m.installLayoutAgent((href) => void router.navigate({ href }), () => router.state.location.href),
+      ),
+    )
+    mount(import('@/lib/web-profile').then((m) => m.startWebProfileSync()))
+    return () => {
+      disposed = true
+      for (const stop of cleanups) stop()
+    }
+  }, [])
   // 209 §4.7: a pop-out window may hold a tile too; each window claims only the tiles it holds.
   useEffect(() => (ISLAND || OVERLAY ? undefined : startWebViewAgent()), [])
-  // 209 §4.10: every window that shows a transcript shows the form cards; each loads the pending ones when it connects.
-  useEffect(() => (ISLAND || OVERLAY ? undefined : startElementForms()), [])
+  // 209 §4.10: every window that shows a transcript shows the form cards; skip for solo non-chat pop-outs.
+  useEffect(
+    () => (ISLAND || OVERLAY || (POPOUT !== null && POPOUT.kind !== 'chat' && POPOUT.kind !== 'page') ? undefined : startElementForms()),
+    [],
+  )
   // The shell flips both windows; each webview mirrors the value into its own settings copy.
   useEffect(() => {
     if (!isDesktop()) return
@@ -850,10 +875,11 @@ function Main() {
     return () => void off.then((f) => f())
   }, [])
   // macOS Edit menu (`crates/desktop/src/menu_edit.rs`): active on main, popout-* and island (never overlays).
+  // Lazily loaded so `menuEditRouter` (and CodeMirror edit/search commands) stay off the boot path.
   useEffect(() => {
     if (!isDesktop() || OVERLAY) return
     const off = onMenuEdit((action) => {
-      routeMenuEdit(action)
+      void import('@/lib/menuEditRouter').then((m) => m.routeMenuEdit(action))
     })
     return () => {
       void off.then((fn) => fn())
@@ -865,7 +891,13 @@ function Main() {
     if (!hasLocal()) return
     const ctl = new AbortController()
     const { how } = attempt
-    const get = how === 'connect' || how === 'join' || !isDesktop() ? connection : () => relaunch(how === 'force')
+    const get =
+      how === 'connect' && prefetchedConn.current
+        ? () => prefetchedConn.current!
+        : how === 'connect' || how === 'join' || !isDesktop()
+          ? connection
+          : () => relaunch(how === 'force')
+    if (how !== 'connect') prefetchedConn.current = undefined
     boot(
       scope(LOCAL),
       async () => {
@@ -884,22 +916,24 @@ function Main() {
   }, [attempt])
 
   // One LinkTransport client per paired engine; all connect (presence), only the active one subscribes.
+  // A pop-out window connects only its active engine instead of opening sockets to every paired remote engine.
   // A node its parent introduced while offline (`pairedAt: 0`, 32 §8.2) has no client until it pairs.
   useEffect(() => {
     if (!hydrated) return
-    for (const h of engines) {
+    const want = POPOUT ? engines.filter((h) => h.id === active) : engines
+    for (const h of want) {
       if (links.has(h.id) || h.pairedAt === 0) continue
       const ctl = new AbortController()
       links.set(h.id, ctl)
       boot(scope(h.id), async () => new RpcClient(new LinkTransport(h)), ctl.signal)
     }
     for (const [id, ctl] of links) {
-      if (engines.some((h) => h.id === id)) continue
+      if (want.some((h) => h.id === id)) continue
       ctl.abort()
       links.delete(id)
       dropScope(id)
     }
-  }, [hydrated, engines, remoteRetry])
+  }, [hydrated, engines, active, remoteRetry])
 
   // Switching moves the subscription; the tree below remounts under the new provider. The engine left
   // behind misses every event from here, so its transcripts go stale until it is shown again (48 §5)

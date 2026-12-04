@@ -1,7 +1,7 @@
 import { type StoreApi, createStore } from 'zustand'
 import type { Api } from '@/rpc/bindings/client'
 import type { ConnState, RpcClient } from '@/rpc/client'
-import { disconnected, type Discovery } from '@/rpc/discovery'
+import { disconnected, ready, type Discovery } from '@/rpc/discovery'
 import type { Info } from "@/rpc/bindings/method.rpc_2dcompose.output"
 import { scoped } from './engine-scope'
 
@@ -58,11 +58,21 @@ export const connectionOfApi = new WeakMap<Api, ConnectionApi>()
 export const ROUTER_GRACE_MS = 10_000
 
 /**
- * Whether the router (else the startup screen) shows: once `info` arrived, while open; a link engine also through a
- * reconnect unless `refused` (iOS kills the socket on every background, 31 §7.3); the local one for `ROUTER_GRACE_MS`.
+ * Whether the router (else the startup screen) shows: once `info` arrived (or, for pop-outs with `allowBeforeInfo`,
+ * once discovery is ready and the API handle is wired so `info` can load in parallel), while open; a link engine also
+ * through a reconnect unless `refused` (iOS kills the socket on every background, 31 §7.3); the local one for
+ * `ROUTER_GRACE_MS`.
  */
-export const routerMounted = (s: ConnectionStore, local: boolean, refused: boolean): boolean =>
-  s.discovery.phase !== 'failed' && s.info !== null && (s.state === 'open' || (local ? !s.outage : !refused))
+export const routerMounted = (
+  s: ConnectionStore,
+  local: boolean,
+  refused: boolean,
+  allowBeforeInfo = false,
+): boolean => {
+  if (s.discovery.phase === 'failed') return false
+  const booted = s.info !== null || (allowBeforeInfo && !s.error && s.api !== null && ready(s.discovery))
+  return booted && (s.state === 'open' || (local ? !s.outage : !refused))
+}
 
 export type Drops = {
   /** Feed every client state; an `open` that ends a drop returns its gap in ms. */

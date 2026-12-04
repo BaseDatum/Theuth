@@ -105,22 +105,85 @@ export default defineConfig({
   envPrefix: ['VITE_', 'TAURI_ENV_*'],
   build: {
     target: 'safari17',
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks(id) {
-          if (!id.includes('node_modules')) return undefined
-          if (id.includes('/@blocknote/') || id.includes('/prosemirror-') || id.includes('/@tiptap/')) return 'vendor-blocknote'
-          if (id.includes('/@codemirror/') || id.includes('/@uiw/react-codemirror') || id.includes('/@lezer/')) return 'vendor-codemirror'
-          if (id.includes('/@xterm/')) return 'vendor-xterm'
-          if (id.includes('/mermaid/') || id.includes('/elkjs/')) return 'vendor-mermaid'
-          if (id.includes('/three/') || id.includes('/@react-three/') || id.includes('/three-stdlib/') || id.includes('/d3-force-3d/')) return 'vendor-three'
-          if (id.includes('/recharts/') || id.includes('/d3-')) return 'vendor-recharts'
-          if (id.includes('/@xyflow/')) return 'vendor-xyflow'
-          if (id.includes('/pdfjs-dist/')) return 'vendor-pdf'
-          if (id.includes('/shiki/') || id.includes('/@shikijs/')) return 'vendor-shiki'
-          if (id.includes('/@openuidev/')) return 'vendor-openui'
-          if (id.includes('/@novnc/')) return 'vendor-novnc'
-          return undefined
+        codeSplitting: {
+          // Never let a lazy vendor chunk (BlockNote, OpenUI, CodeMirror, Mermaid, …) swallow shared deps like React or Zustand.
+          includeDependenciesRecursively: false,
+          groups: [
+            {
+              name: 'vendor-react',
+              priority: 40,
+              test: /\/node_modules\/(react|react-dom|scheduler)\//,
+            },
+            {
+              name: 'vendor-core',
+              priority: 30,
+              test: /\/node_modules\/(zustand|@tanstack\/(react-query|query-core|react-router|router-core|history|react-store|store))\//,
+            },
+            {
+              name: 'vendor-blocknote',
+              priority: 10,
+              test: /\/node_modules\/(@blocknote\/|prosemirror-|@tiptap\/)/,
+            },
+            {
+              name: 'vendor-codemirror',
+              priority: 10,
+              test: /\/node_modules\/(@codemirror\/|@uiw\/react-codemirror|@lezer\/)/,
+            },
+            {
+              name: 'vendor-xterm',
+              priority: 10,
+              test: /\/node_modules\/@xterm\//,
+            },
+            {
+              name: 'vendor-mermaid',
+              priority: 10,
+              test: /\/node_modules\/(mermaid|elkjs)\//,
+            },
+            {
+              name: 'vendor-three',
+              priority: 10,
+              test: /\/node_modules\/(three|@react-three\/|three-stdlib|d3-force-3d)\//,
+            },
+            {
+              name: 'vendor-recharts',
+              priority: 10,
+              test: /\/node_modules\/(recharts\/|d3-)/,
+            },
+            {
+              name: 'vendor-xyflow',
+              priority: 10,
+              test: /\/node_modules\/@xyflow\//,
+            },
+            {
+              name: 'vendor-pdf',
+              priority: 10,
+              test: /\/node_modules\/pdfjs-dist\//,
+            },
+            {
+              name: 'vendor-shiki',
+              priority: 10,
+              test: (id) =>
+                id.includes('node_modules') &&
+                (id.includes('/shiki/') || id.includes('/@shikijs/')) &&
+                !id.includes('/@shikijs/langs/') &&
+                !id.includes('/@shikijs/langs-precompiled/') &&
+                !id.includes('/@shikijs/themes/') &&
+                !id.includes('/shiki/dist/langs/') &&
+                !id.includes('/shiki/dist/themes/'),
+            },
+            {
+              name: 'vendor-openui',
+              priority: 10,
+              test: /\/node_modules\/@openuidev\//,
+            },
+            {
+              name: 'vendor-novnc',
+              priority: 10,
+              test: /\/node_modules\/@novnc\//,
+            },
+          ],
         },
       },
     },

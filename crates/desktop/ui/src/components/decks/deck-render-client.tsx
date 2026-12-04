@@ -13,10 +13,8 @@
 
 import { Component, createRef, type ReactNode, type RefObject } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { themeVariables } from '@/components/chat/FenceSnapshot'
 import { parseScene3dJson } from '@/components/chat/Model3dFence'
 import type { DeckInteractContextValue } from '@/components/chat/surface/deck-context'
-import { parseSpec } from '@/components/chat/surface/parse'
 import { encode as encodeBase64 } from '@/lib/base64'
 import { rasterize } from '@/lib/diagram-export'
 import { fitPng } from '@/lib/fence-snapshot'
@@ -26,20 +24,8 @@ import { container } from '@/lib/platform'
 import type { Client } from '@/rpc/bindings/method.artifact.input'
 import { useConnection } from '@/store/connection'
 import { on } from '@/store/sessions'
-import {
-  DECK_HTML_SNAPSHOT_TIMEOUT_MS,
-  DeckHtmlSection,
-  type DeckHtmlSectionHandle,
-  type DeckHtmlStatusPayload,
-} from './DeckHtmlSection'
-import { DeckOpenUISection } from './DeckOpenUISection'
-import {
-  DeckModel3dSection,
-  DeckSurfaceSection,
-  interpolateDeckJsonTemplate,
-  interpolateDeckModel3dTemplate,
-  lookupPath,
-} from './DeckSurfaceSection'
+import type { DeckHtmlSectionHandle, DeckHtmlStatusPayload } from './DeckHtmlSection'
+import { resolveBindPath } from './deck-bind'
 import {
   clampDeckHtmlHeight,
   DECK_BRIDGE_CHANNEL,
@@ -50,8 +36,6 @@ import {
   DEFAULT_SNAPSHOT_SCALE,
   TARGET_SNAPSHOT_PNG_BASE64,
 } from './deck-html-snapshot'
-import { DeckNoteSection } from './deck-markdown'
-import { analyzeDeckOpenUISource } from './deck-openui-provider'
 import type {
   BindStatus,
   DeckRuntimeStatus,
@@ -59,6 +43,58 @@ import type {
   ScriptRevision,
   SectionKind,
 } from './types'
+
+type DeckRenderers = {
+  themeVariables: typeof import('@/components/chat/FenceSnapshot').themeVariables
+  parseSpec: typeof import('@/components/chat/surface/parse').parseSpec
+  DeckHtmlSection: typeof import('./DeckHtmlSection').DeckHtmlSection
+  DeckOpenUISection: typeof import('./DeckOpenUISection').DeckOpenUISection
+  DeckModel3dSection: typeof import('./DeckSurfaceSection').DeckModel3dSection
+  DeckSurfaceSection: typeof import('./DeckSurfaceSection').DeckSurfaceSection
+  interpolateDeckJsonTemplate: typeof import('./DeckSurfaceSection').interpolateDeckJsonTemplate
+  interpolateDeckModel3dTemplate: typeof import('./DeckSurfaceSection').interpolateDeckModel3dTemplate
+  lookupPath: typeof import('./DeckSurfaceSection').lookupPath
+  DeckNoteSection: typeof import('./deck-markdown').DeckNoteSection
+  analyzeDeckOpenUISource: typeof import('./deck-openui-provider').analyzeDeckOpenUISource
+}
+
+let renderersCache: DeckRenderers | null = null
+let renderersPromise: Promise<DeckRenderers> | null = null
+
+/** Lazily load the heavy Deck section renderers (OpenUI, json-render, markdown/Streamdown, HTML) on first render request. */
+function loadDeckRenderers(): Promise<DeckRenderers> {
+  if (renderersCache) return Promise.resolve(renderersCache)
+  return (renderersPromise ??= Promise.all([
+    import('@/components/chat/FenceSnapshot'),
+    import('@/components/chat/surface/parse'),
+    import('./DeckHtmlSection'),
+    import('./DeckOpenUISection'),
+    import('./DeckSurfaceSection'),
+    import('./deck-markdown'),
+    import('./deck-openui-provider'),
+  ]).then(
+    ([fenceSnap, surfaceParse, htmlSec, openuiSec, surfaceSec, mdSec, openuiProv]) => {
+      renderersCache = {
+        themeVariables: fenceSnap.themeVariables,
+        parseSpec: surfaceParse.parseSpec,
+        DeckHtmlSection: htmlSec.DeckHtmlSection,
+        DeckOpenUISection: openuiSec.DeckOpenUISection,
+        DeckModel3dSection: surfaceSec.DeckModel3dSection,
+        DeckSurfaceSection: surfaceSec.DeckSurfaceSection,
+        interpolateDeckJsonTemplate: surfaceSec.interpolateDeckJsonTemplate,
+        interpolateDeckModel3dTemplate: surfaceSec.interpolateDeckModel3dTemplate,
+        lookupPath: surfaceSec.lookupPath,
+        DeckNoteSection: mdSec.DeckNoteSection,
+        analyzeDeckOpenUISource: openuiProv.analyzeDeckOpenUISource,
+      }
+      return renderersCache
+    },
+    (err) => {
+      renderersPromise = null
+      throw err
+    },
+  ))
+}
 
 export const DECK_RENDER_REQUESTED_TOPIC = 'decks.render-requested@1'
 export const DECK_RENDER_RESOLVED_TOPIC = 'decks.render-resolved@1'
@@ -69,8 +105,8 @@ export const MAX_RENDER_SECTIONS = 12
 export const HTML_SETTLE_MS = 1500
 /** Brief grace period after HTML height arrives to collect trailing `kind:"error"` posts. */
 export const HTML_POST_HEIGHT_GRACE_MS = 80
-/** Timeout for bridge-assisted self-snapshot from a sandboxed HTML iframe. */
-export const HTML_SNAPSHOT_TIMEOUT_MS = DECK_HTML_SNAPSHOT_TIMEOUT_MS
+/** Timeout for bridge-assisted self-snapshot from a sandboxed HTML iframe (mirrors `DECK_HTML_SNAPSHOT_TIMEOUT_MS`). */
+export const HTML_SNAPSHOT_TIMEOUT_MS = 3_000
 /** Default raster scale for HTML iframe self-snapshots (matches `captureDomElementToPng`). */
 const HTML_SNAPSHOT_SCALE = DEFAULT_SNAPSHOT_SCALE
 /** Fallback wait when `requestAnimationFrame` is paused in a hidden window. */
@@ -212,9 +248,9 @@ class RenderErrorBoundary extends Component<
   }
 }
 
-function sliceSectionData(frame: unknown, dataKey?: string | null): unknown {
+function sliceSectionData(renderers: DeckRenderers, frame: unknown, dataKey?: string | null): unknown {
   if (!dataKey) return frame
-  const sub = lookupPath(frame, dataKey)
+  const sub = renderers.lookupPath(frame, dataKey)
   return sub === undefined ? null : sub
 }
 
@@ -286,29 +322,192 @@ export function collectDomErrors(containerEl: HTMLElement): string[] {
   return out
 }
 
-/** Collect pre-mount static errors (json-render validation, OpenUI static analysis). */
-export function collectStaticSectionErrors(
+const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype'])
+const PLACEHOLDER_RE = /\{\{([^}|]+?)(?:\|([^}]*))?\}\}/g
+const EXACT_PLACEHOLDER_RE = /^\{\{([^}|]+?)(?:\|([^}]*))?\}\}$/
+const MAX_STRUCTURED_DEPTH = 16
+
+function lookupPathLite(data: unknown, path: string): unknown {
+  if (data === null || data === undefined || !path) return undefined
+  let cur: unknown = data
+  for (const part of path.split('.')) {
+    if (!part || FORBIDDEN_PATH_SEGMENTS.has(part)) return undefined
+    if (cur === null || cur === undefined || typeof cur !== 'object') return undefined
+    if (Array.isArray(cur)) {
+      if (!/^\d+$/.test(part) || !Object.hasOwn(cur, part)) return undefined
+      cur = cur[Number(part)]
+    } else {
+      if (!Object.hasOwn(cur, part)) return undefined
+      cur = (cur as Record<string, unknown>)[part]
+    }
+  }
+  return cur
+}
+
+function lookupModel3dPathLite(slice: unknown, path: string): unknown {
+  const direct = lookupPathLite(slice, path)
+  if (direct !== undefined) return direct
+  if (
+    path.startsWith('data.') &&
+    slice !== null &&
+    typeof slice === 'object' &&
+    !Array.isArray(slice) &&
+    !Object.hasOwn(slice, 'data')
+  ) {
+    return lookupPathLite(slice, path.slice('data.'.length))
+  }
+  return undefined
+}
+
+function sanitizeStructuredValueLite(value: unknown, depth = 0, ancestors = new Set<object>()): unknown {
+  if (depth > MAX_STRUCTURED_DEPTH) return null
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return value
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  if (typeof value !== 'object') return null
+  if (ancestors.has(value)) return null
+  ancestors.add(value)
+  try {
+    if (Array.isArray(value)) return value.map((item) => sanitizeStructuredValueLite(item, depth + 1, ancestors))
+    const obj = value as Record<string, unknown>
+    const out: Record<string, unknown> = {}
+    for (const key of Object.keys(obj)) {
+      if (FORBIDDEN_PATH_SEGMENTS.has(key)) continue
+      const v = obj[key]
+      if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue
+      out[key] = sanitizeStructuredValueLite(v, depth + 1, ancestors)
+    }
+    return out
+  } finally {
+    ancestors.delete(value)
+  }
+}
+
+function formatPlaceholderLite(val: unknown, fallback?: string): string {
+  if (val === undefined || val === null) return fallback ?? ''
+  if (typeof val === 'string') return val
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val)
+  try {
+    return JSON.stringify(val) ?? fallback ?? ''
+  } catch {
+    return fallback ?? ''
+  }
+}
+
+function interpolateModel3dAstLite(node: unknown, slice: unknown): unknown {
+  if (typeof node === 'string') {
+    const exact = EXACT_PLACEHOLDER_RE.exec(node)
+    if (exact) {
+      const val = lookupModel3dPathLite(slice, exact[1]!.trim())
+      if (val !== undefined && val !== null) return sanitizeStructuredValueLite(val)
+      const fb = exact[2]
+      if (fb !== undefined) {
+        try {
+          return JSON.parse(fb)
+        } catch {
+          return fb
+        }
+      }
+      return null
+    }
+    return node.replace(PLACEHOLDER_RE, (_m, rawPath: string, fallback?: string) =>
+      formatPlaceholderLite(lookupModel3dPathLite(slice, rawPath.trim()), fallback),
+    )
+  }
+  if (Array.isArray(node)) return node.map((item) => interpolateModel3dAstLite(item, slice))
+  if (node !== null && typeof node === 'object') {
+    const obj = node as Record<string, unknown>
+    const out: Record<string, unknown> = {}
+    for (const key of Object.keys(obj)) {
+      if (FORBIDDEN_PATH_SEGMENTS.has(key)) continue
+      out[key] = interpolateModel3dAstLite(obj[key], slice)
+    }
+    return out
+  }
+  return node
+}
+
+function interpolateModel3dTemplateLite(template: string, data: unknown, dataKey?: string | null): string {
+  const trimmedKey = typeof dataKey === 'string' && dataKey.trim() ? dataKey.trim() : null
+  const sliceRes = resolveBindPath(data, trimmedKey)
+  const sliceData = sliceRes.found ? sliceRes.value : trimmedKey ? null : data
+  if (trimmedKey && sliceRes.found && !template.includes('{{')) {
+    const v = sliceRes.value
+    if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+      return JSON.stringify(sanitizeStructuredValueLite(v))
+    }
+  }
+  try {
+    const parsed: unknown = JSON.parse(template)
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return JSON.stringify(interpolateModel3dAstLite(parsed, sliceData))
+    }
+  } catch {
+    // Fall through to raw-template hole substitution for unquoted `{{path}}` placeholders.
+  }
+  let out = ''
+  let i = 0
+  let inString = false
+  let escaped = false
+  while (i < template.length) {
+    const ch = template[i]!
+    if (inString) {
+      if (escaped) { escaped = false; out += ch; i++; continue }
+      if (ch === '\\') { escaped = true; out += ch; i++; continue }
+      if (ch === '"') { inString = false; out += ch; i++; continue }
+    } else if (ch === '"') {
+      inString = true; out += ch; i++; continue
+    }
+    if (template.startsWith('{{', i)) {
+      const end = template.indexOf('}}', i + 2)
+      if (end !== -1) {
+        const inside = template.slice(i + 2, end)
+        const pipe = inside.indexOf('|')
+        const rawPath = (pipe === -1 ? inside : inside.slice(0, pipe)).trim()
+        const fallback = pipe === -1 ? undefined : inside.slice(pipe + 1)
+        const val = lookupModel3dPathLite(sliceData, rawPath)
+        if (inString) {
+          const encoded = JSON.stringify(formatPlaceholderLite(val, fallback))
+          out += encoded === undefined ? '' : encoded.slice(1, -1)
+        } else if (val !== undefined && val !== null) {
+          out += JSON.stringify(sanitizeStructuredValueLite(val)) ?? 'null'
+        } else {
+          out += fallback !== undefined ? fallback.trim() : 'null'
+        }
+        i = end + 2
+        continue
+      }
+    }
+    out += ch
+    i++
+  }
+  return out
+}
+
+function collectStaticSectionErrorsWith(
+  renderers: DeckRenderers | null,
   section: DeckRenderSectionInput,
   frame: unknown,
   activeScript: ScriptRevision | null | undefined,
   deckId: string,
 ): string[] {
   const out: string[] = []
-  if (section.kind === 'json_render') {
-    const code = interpolateDeckJsonTemplate(section.content, frame, section.data_key)
-    const parsed = parseSpec(code)
+  if (section.kind === 'json_render' && renderers) {
+    const code = renderers.interpolateDeckJsonTemplate(section.content, frame, section.data_key)
+    const parsed = renderers.parseSpec(code)
     if ('error' in parsed && parsed.error) {
       pushUniqueError(out, parsed.error)
     }
   } else if (section.kind === 'model_3d') {
-    const code = interpolateDeckModel3dTemplate(section.content, frame, section.data_key)
+    const code = renderers
+      ? renderers.interpolateDeckModel3dTemplate(section.content, frame, section.data_key)
+      : interpolateModel3dTemplateLite(section.content, frame, section.data_key)
     const parsed = parseScene3dJson(code)
     if (!parsed.ok) {
       pushUniqueError(out, parsed.at ? `${parsed.at}: ${parsed.msg}` : parsed.msg)
     }
-  } else if (section.kind === 'openui') {
+  } else if (section.kind === 'openui' && renderers) {
     const approved = activeScript?.status === 'approved' ? activeScript : null
-    const analysis = analyzeDeckOpenUISource(section.content, deckId, approved)
+    const analysis = renderers.analyzeDeckOpenUISource(section.content, deckId, approved)
     if (!analysis.ok) {
       for (const d of analysis.diagnostics) {
         pushUniqueError(out, d.at ? `${d.at}: ${d.message}` : d.message)
@@ -316,6 +515,16 @@ export function collectStaticSectionErrors(
     }
   }
   return out
+}
+
+/** Collect pre-mount static errors (json-render validation, OpenUI static analysis, model_3d schema). */
+export function collectStaticSectionErrors(
+  section: DeckRenderSectionInput,
+  frame: unknown,
+  activeScript: ScriptRevision | null | undefined,
+  deckId: string,
+): string[] {
+  return collectStaticSectionErrorsWith(renderersCache, section, frame, activeScript, deckId)
 }
 
 // ---------------------------------------------------------------------------
@@ -542,6 +751,7 @@ function buildHtmlStatus(req: DeckRenderRequestedEvent): DeckHtmlStatusPayload {
 }
 
 function renderSectionNode(
+  renderers: DeckRenderers,
   req: DeckRenderRequestedEvent,
   section: DeckRenderSectionInput,
   appearance: Appearance,
@@ -549,7 +759,7 @@ function renderSectionNode(
   onBoundaryError: (msg: string) => void,
 ): ReactNode {
   const frame = req.frame ?? null
-  const slicedData = sliceSectionData(frame, section.data_key)
+  const slicedData = sliceSectionData(renderers, frame, section.data_key)
   let inner: ReactNode
   if (section.kind === 'json_render') {
     const ctx: DeckInteractContextValue = {
@@ -559,6 +769,7 @@ function renderSectionNode(
       runtimeState: req.runtime?.state ?? 'stopped',
       stale: req.runtime?.stale ?? false,
     }
+    const { DeckSurfaceSection } = renderers
     inner = (
       <DeckSurfaceSection
         sectionId={section.section_id}
@@ -569,6 +780,7 @@ function renderSectionNode(
       />
     )
   } else if (section.kind === 'model_3d') {
+    const { DeckModel3dSection } = renderers
     inner = (
       <DeckModel3dSection
         sectionId={section.section_id}
@@ -579,6 +791,7 @@ function renderSectionNode(
       />
     )
   } else if (section.kind === 'openui') {
+    const { DeckOpenUISection } = renderers
     inner = (
       <DeckOpenUISection
         deckId={req.deck_id}
@@ -596,6 +809,7 @@ function renderSectionNode(
       />
     )
   } else if (section.kind === 'html') {
+    const { DeckHtmlSection } = renderers
     inner = (
       <DeckHtmlSection
         ref={htmlSectionRef}
@@ -612,6 +826,7 @@ function renderSectionNode(
       />
     )
   } else {
+    const { DeckNoteSection } = renderers
     inner = <DeckNoteSection content={section.content} data={slicedData} />
   }
 
@@ -619,6 +834,7 @@ function renderSectionNode(
 }
 
 async function renderOneSection(
+  renderers: DeckRenderers,
   req: DeckRenderRequestedEvent,
   section: DeckRenderSectionInput,
   hostFrame: HTMLElement,
@@ -637,7 +853,7 @@ async function renderOneSection(
   >,
   isCancelled: () => boolean,
 ): Promise<DeckRenderSectionAnswer> {
-  const errors = collectStaticSectionErrors(section, req.frame ?? null, req.active_script, req.deck_id)
+  const errors = collectStaticSectionErrorsWith(renderers, section, req.frame ?? null, req.active_script, req.deck_id)
   const htmlSectionRef = createRef<DeckHtmlSectionHandle>()
 
   const wrapper = document.createElement('div')
@@ -702,7 +918,7 @@ async function renderOneSection(
       },
     })
     root.render(
-      renderSectionNode(req, section, appearance, htmlSectionRef, (msg) => {
+      renderSectionNode(renderers, req, section, appearance, htmlSectionRef, (msg) => {
         pushUniqueError(errors, msg)
       }),
     )
@@ -866,6 +1082,19 @@ export async function renderDeckOffscreen(
       ? 'dark'
       : 'light')
 
+  let renderers: DeckRenderers
+  try {
+    renderers = await loadDeckRenderers()
+  } catch (err) {
+    return {
+      kind: 'failed',
+      reason: err instanceof Error ? err.message : String(err),
+    }
+  }
+  if (signal?.aborted) {
+    return { kind: 'failed', reason: 'cancelled' }
+  }
+
   const hostFrame = document.createElement('div')
   hostFrame.setAttribute('aria-hidden', 'true')
   hostFrame.setAttribute('data-deck-render-host', req.id)
@@ -874,7 +1103,7 @@ export async function renderDeckOffscreen(
 
   let varsCss = ''
   try {
-    varsCss = Object.entries(themeVariables(appearance))
+    varsCss = Object.entries(renderers.themeVariables(appearance))
       .map(([k, v]) => `${k}:${v};`)
       .join('')
   } catch {
@@ -908,6 +1137,7 @@ export async function renderDeckOffscreen(
         return { kind: 'failed', reason: 'cancelled' }
       }
       const res = await renderOneSection(
+        renderers,
         req,
         sec,
         hostFrame,
