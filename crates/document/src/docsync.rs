@@ -214,6 +214,10 @@ pub struct DocSyncCounters {
     pub updates_recv: AtomicU64,
     /// Total completed handshakes.
     pub handshakes: AtomicU64,
+    /// Closed-doc manifest lookups served from the `(sv_v1, ds_hash)` cache without Yjs decode.
+    pub manifest_cache_hits: AtomicU64,
+    /// Closed-doc manifest lookups that required loading and Yjs-decoding from disk.
+    pub manifest_cache_misses: AtomicU64,
 }
 
 #[derive(Clone, Debug)]
@@ -489,10 +493,11 @@ pub(crate) fn needs_send(
 }
 
 /// Build the full local manifest (live, non-deleted documents: open docs from RAM, closed docs
-/// loaded off-actor in `spawn_blocking`).
+/// served from the store's on-disk-identity cache or loaded off-actor in `spawn_blocking`).
 async fn build_manifest(
     actor: &ActorRef<DocumentActor>,
     store: &Store,
+    counters: &DocSyncCounters,
 ) -> anyhow::Result<Vec<ManifestEntry>> {
     let OpenStatesReply(open_states) = actor
         .ask(DocSyncOpenStates)
@@ -500,9 +505,12 @@ async fn build_manifest(
         .map_err(|e| anyhow::anyhow!("docsync open states: {e}"))?;
     let deleted = store.deleted_ids().await?;
     let store_clone = store.clone();
-    tokio::task::spawn_blocking(move || {
+    let (entries, dirty, hits, misses) = tokio::task::spawn_blocking(move || {
         let mut seen = HashSet::new();
         let mut entries = Vec::new();
+        let mut dirty = Vec::new();
+        let mut hits = 0u64;
+        let mut misses = 0u64;
         for (id, (sv, ds_hash)) in &open_states {
             if deleted.contains(id) {
                 continue;
@@ -518,12 +526,34 @@ async fn build_manifest(
             if deleted.contains(&id) || seen.contains(&id) {
                 continue;
             }
+            let identity = store_clone.disk_identity(&id);
+            if let Some((sv, ds_hash)) = store_clone.manifest_cache_get(&id, identity) {
+                hits += 1;
+                entries.push(ManifestEntry {
+                    doc: id.0,
+                    sv,
+                    ds_hash,
+                });
+                continue;
+            }
             match store_clone.load(&id) {
                 Ok(loaded) => {
+                    misses += 1;
                     let (sv, ds_hash) = store::doc_state_summary(&loaded.doc);
+                    let sv_bytes = sv.encode_v1();
+                    // Re-check identity after load so a concurrent write never poisons the cache.
+                    if store_clone.disk_identity(&id) == identity {
+                        let cached = store::CachedDocState {
+                            identity,
+                            sv: sv_bytes.clone(),
+                            ds_hash,
+                        };
+                        store_clone.manifest_cache_put_mem(&id, cached.clone());
+                        dirty.push((id.clone(), cached));
+                    }
                     entries.push(ManifestEntry {
                         doc: id.0,
-                        sv: sv.encode_v1(),
+                        sv: sv_bytes,
                         ds_hash,
                     });
                 }
@@ -532,10 +562,18 @@ async fn build_manifest(
                 }
             }
         }
-        entries
+        (entries, dirty, hits, misses)
     })
     .await
-    .context("docsync manifest task panicked")
+    .context("docsync manifest task panicked")?;
+    counters.manifest_cache_hits.fetch_add(hits, Relaxed);
+    counters.manifest_cache_misses.fetch_add(misses, Relaxed);
+    if !dirty.is_empty()
+        && let Err(e) = store.manifest_cache_persist(&dirty).await
+    {
+        tracing::warn!(error = %e, "docsync: failed to persist manifest cache");
+    }
+    Ok(entries)
 }
 
 /// Encode a diff (or full state + `meta.json` when `need_meta`) for `doc`, reading from RAM if
@@ -772,7 +810,7 @@ async fn run_stream(
 
     // Step 1: build our manifest and exchange manifests concurrently so neither side wedges on a
     // full transport window.
-    let local_manifest = build_manifest(&hub.actor, &hub.store).await?;
+    let local_manifest = build_manifest(&hub.actor, &hub.store, &hub.counters).await?;
     let local_by_id: Vec<(DocId, StateVector, u64)> = local_manifest
         .iter()
         .filter_map(|e| {
@@ -2527,5 +2565,81 @@ mod tests {
 
         a.shutdown.cancel();
         let _ = stream_task.await;
+    }
+
+    /// 9. Closed-doc manifest summaries `(sv_v1, ds_hash)` are cached by on-disk file identity
+    ///    (in memory and persisted in SQLite) so reconnects and restarts decode only changed docs.
+    #[tokio::test]
+    async fn manifest_cache_avoids_redecoding_unchanged_closed_docs() {
+        let switch = Arc::new(Switch::default());
+        let a = test_node("eng-a", &switch, 20).await;
+
+        let mut docs = Vec::new();
+        for i in 0..4u64 {
+            let m = test_meta(
+                Binding::Knowledge(format!("facts/cached-{i}")),
+                &format!("Cached {i}"),
+            );
+            a.store.create(&m).await.unwrap();
+            let d = Doc::with_client_id(i + 1);
+            let u = make_text_update(i + 1, None, &format!("body-{i}"));
+            d.transact_mut()
+                .apply_update(yrs::Update::decode_v1(&u).unwrap())
+                .unwrap();
+            a.store.snapshot(&m.id, &d, None).unwrap();
+            docs.push((m.id, d));
+        }
+
+        // First manifest: all 4 closed docs are cache misses (decoded from disk).
+        let c1 = DocSyncCounters::default();
+        let m1 = build_manifest(&a.actor, &a.store, &c1).await.unwrap();
+        assert_eq!(m1.len(), 4);
+        assert_eq!(c1.manifest_cache_misses.load(Relaxed), 4);
+        assert_eq!(c1.manifest_cache_hits.load(Relaxed), 0);
+
+        // Second manifest without changes: all 4 served from cache without disk decode.
+        let c2 = DocSyncCounters::default();
+        let m2 = build_manifest(&a.actor, &a.store, &c2).await.unwrap();
+        assert_eq!(c2.manifest_cache_misses.load(Relaxed), 0);
+        assert_eq!(c2.manifest_cache_hits.load(Relaxed), 4);
+        let to_map = |v: Vec<ManifestEntry>| -> HashMap<String, (Vec<u8>, u64)> {
+            v.into_iter().map(|e| (e.doc, (e.sv, e.ds_hash))).collect()
+        };
+        let map1 = to_map(m1);
+        assert_eq!(to_map(m2), map1);
+
+        // Mutate doc 0 via `snapshot` and doc 1 via `append` -> only those 2 miss and update.
+        let u_snap = make_text_update(1, Some(&docs[0].1), " updated-snap");
+        docs[0]
+            .1
+            .transact_mut()
+            .apply_update(yrs::Update::decode_v1(&u_snap).unwrap())
+            .unwrap();
+        a.store.snapshot(&docs[0].0, &docs[0].1, None).unwrap();
+
+        let u_log = make_text_update(2, Some(&docs[1].1), " updated-log");
+        a.store
+            .append(&docs[1].0, &Principal::Owner { device: None }, &u_log)
+            .unwrap();
+
+        let c3 = DocSyncCounters::default();
+        let m3 = build_manifest(&a.actor, &a.store, &c3).await.unwrap();
+        assert_eq!(c3.manifest_cache_misses.load(Relaxed), 2);
+        assert_eq!(c3.manifest_cache_hits.load(Relaxed), 2);
+        let map3 = to_map(m3);
+        assert_ne!(map3[docs[0].0.as_str()], map1[docs[0].0.as_str()]);
+        assert_ne!(map3[docs[1].0.as_str()], map1[docs[1].0.as_str()]);
+        assert_eq!(map3[docs[2].0.as_str()], map1[docs[2].0.as_str()]);
+        assert_eq!(map3[docs[3].0.as_str()], map1[docs[3].0.as_str()]);
+
+        // Reopen Store (simulating process restart): SQLite cache avoids decoding all 4 docs.
+        let reopened = Store::open(a._dir.path()).await.unwrap();
+        let c4 = DocSyncCounters::default();
+        let m4 = build_manifest(&a.actor, &reopened, &c4).await.unwrap();
+        assert_eq!(c4.manifest_cache_misses.load(Relaxed), 0);
+        assert_eq!(c4.manifest_cache_hits.load(Relaxed), 4);
+        assert_eq!(to_map(m4), map3);
+
+        a.shutdown.cancel();
     }
 }
