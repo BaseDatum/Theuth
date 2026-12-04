@@ -78,6 +78,7 @@ const MOVED_SOURCES: &[&str] = &[
     "update/src/rpc_settings.rs",
     "update/src/rpc_support.rs",
     "web/src/rpc_settings.rs",
+    "whatsapp/src/rpc_messaging.rs",
 ];
 
 /// `Extended_Pictographic` ∪ `Emoji_Presentation` (Unicode 16) minus the arrows block and ™, which are

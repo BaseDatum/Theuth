@@ -43,6 +43,7 @@ pub(crate) fn test_rpc_module(server: Server) -> jsonrpsee::RpcModule<Server> {
         talk::rpc_module(server.clone()),
         tasks::rpc_module(server.clone()),
         telegram::rpc_module(server.clone()),
+        whatsapp::rpc_module(server.clone()),
         tools::rpc_module(server.clone()),
         update::rpc_module(server.clone()),
         web::rpc_module(server.clone()),

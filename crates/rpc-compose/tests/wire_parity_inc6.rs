@@ -51,6 +51,7 @@ async fn channel_media_meeting_golden_parity() {
     signal::declare_wire(&rt).await.unwrap();
     slack::declare_wire(&rt).await.unwrap();
     telegram::declare_wire(&rt).await.unwrap();
+    whatsapp::declare_wire(&rt).await.unwrap();
     voice::declare_wire(&rt).await.unwrap();
     talk::declare_wire(&rt).await.unwrap();
     meeting::declare_wire(&rt).await.unwrap();
@@ -58,6 +59,7 @@ async fn channel_media_meeting_golden_parity() {
     family::<signal::SignalEvent>(&rt, &mut events, "signal.events").await;
     family::<slack::SlackEvent>(&rt, &mut events, "slack.events").await;
     family::<telegram::TelegramEvent>(&rt, &mut events, "telegram.events").await;
+    family::<whatsapp::WhatsAppEvent>(&rt, &mut events, "whatsapp.events").await;
     family::<voice::VoiceEvent>(&rt, &mut events, "voice.events").await;
     family::<talk::TalkEvent>(&rt, &mut events, "talk.events").await;
     family::<meeting::MeetingEvent>(&rt, &mut events, "meeting.events").await;
