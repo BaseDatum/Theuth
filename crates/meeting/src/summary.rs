@@ -83,15 +83,22 @@ pub fn form_for(m: &Manifest) -> String {
 
 /// Active `(name, description)` project labels from the running `agent` store,
 /// excluding archived projects (design 233 §7.1).
+///
+/// Queries the durable `projects` table directly rather than `agent::projects::list()`,
+/// which fans out to every `LabelSource` including `MeetingLabels` — calling it from
+/// inside the `Meeting` actor (`begin_summary`) would self-ask `MEETING_ACTOR` and deadlock.
 pub async fn active_projects() -> Vec<(String, Option<String>)> {
-    let Ok(list) = agent::projects::list().await else {
+    let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) else {
         return Vec::new();
     };
-    list.into_iter()
-        .filter(|p| {
-            p.status == "active"
-                && !tools::project_gate::is_project_archived(&p.name)
-        })
+    let Ok(store) = agents.ask(agent::DurableStore).await else {
+        return Vec::new();
+    };
+    let Ok(rows) = store.project_rows().await else {
+        return Vec::new();
+    };
+    rows.into_iter()
+        .filter(|p| p.status == "active" && !tools::project_gate::is_project_archived(&p.name))
         .map(|p| (p.name, p.description))
         .collect()
 }
@@ -587,5 +594,93 @@ mod tests {
         };
         assert_eq!(apply_inference(&mut m, Some(&inf_beta), &active_names), None);
         assert_eq!(m.project.as_deref(), Some("Alpha"));
+    }
+
+    #[tokio::test]
+    async fn active_projects_queries_durable_rows_without_asking_meeting_actor() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct PanicIfAsked(Arc<AtomicBool>);
+
+        #[async_trait::async_trait]
+        impl agent::projects::LabelSource for PanicIfAsked {
+            async fn labels(&self) -> anyhow::Result<Vec<String>> {
+                self.0.store(true, Ordering::SeqCst);
+                anyhow::bail!("active_projects must not fan out to MeetingLabels / Meeting actor")
+            }
+
+            async fn detach(&self, _name: &str) -> anyhow::Result<u32> {
+                Ok(0)
+            }
+        }
+
+        struct EmptyLabels;
+
+        #[async_trait::async_trait]
+        impl agent::projects::LabelSource for EmptyLabels {
+            async fn labels(&self) -> anyhow::Result<Vec<String>> {
+                Ok(Vec::new())
+            }
+
+            async fn detach(&self, _name: &str) -> anyhow::Result<u32> {
+                Ok(0)
+            }
+        }
+
+        let _gate_guard = crate::calendar::prebrief::PROJECT_GATE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        let asked_meeting = Arc::new(AtomicBool::new(false));
+        agent::projects::register_label_source(
+            agent::projects::LabelStore::Meetings,
+            Arc::new(PanicIfAsked(asked_meeting.clone())),
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let agents = agent::spawn_test_agents(rt.clone(), |_| false)
+            .await
+            .unwrap();
+        let store = agents.ask(agent::DurableStore).await.unwrap();
+
+        store
+            .create_project(
+                "Alpha",
+                &agent::store::projects::ProjectPatch {
+                    description: Some(Some("Core client".into())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        store
+            .create_project(
+                "Archived",
+                &agent::store::projects::ProjectPatch {
+                    status: Some("archived".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let got = active_projects().await;
+        assert!(
+            !asked_meeting.load(Ordering::SeqCst),
+            "summary::active_projects must not query MeetingLabels (self-ask deadlock)"
+        );
+        assert_eq!(got, vec![("Alpha".into(), Some("Core client".into()))]);
+
+        agent::projects::register_label_source(
+            agent::projects::LabelStore::Meetings,
+            Arc::new(EmptyLabels),
+        );
+        agents.kill();
+        agents.wait_for_shutdown().await;
+        kameo::registry::ACTOR_REGISTRY
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(agent::AGENT_ACTOR);
+        rt.shutdown.cancel();
     }
 }
