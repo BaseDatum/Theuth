@@ -1658,6 +1658,23 @@ impl State {
             None => None,
         };
 
+        if let Some(orig) = &origin {
+            let prov_src = crate::media_notes::provenance_sidecar_path(orig);
+            if let Ok(pmeta) = tokio::fs::metadata(&prov_src).await
+                && pmeta.is_file()
+                && pmeta.len() <= media::MAX_CAPTION_BYTES
+                && let Err(e) = self
+                    .stream_copy_sidecar(&prov_src, &format!("{blob}.provenance.json"))
+                    .await
+            {
+                tracing::warn!(
+                    target: "artifact",
+                    name = %name,
+                    "provenance sidecar copy skipped: {e:#}"
+                );
+            }
+        }
+
         let mime = match kind {
             Kind::Image => inline::raster_mime(&sniff_head)
                 .map_or_else(|| kind::mime(kind, &name), str::to_owned),
@@ -4884,5 +4901,52 @@ mod tests {
         // Both gallery and compare cards share img1's primary blob id, so bytes are deduplicated.
         assert_eq!(image_stat.count, 2);
         assert_eq!(image_stat.bytes, shown_gal.artifact.bytes);
+    }
+
+    #[tokio::test]
+    async fn show_copies_source_provenance_sidecar_next_to_stored_blob() {
+        let (state, dir) = open().await;
+        let session = SessionId::new();
+
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&320u32.to_be_bytes());
+        png.extend_from_slice(&240u32.to_be_bytes());
+        png.extend_from_slice(&[8, 2, 0, 0, 0]);
+
+        let img_path = dir.path().join("generated.png");
+        tokio::fs::write(&img_path, &png).await.unwrap();
+        let src_prov = crate::media_notes::provenance_sidecar_path(&img_path);
+        let prov_payload = serde_json::json!({
+            "source_url": "https://example.com/generated.png",
+            "generator": "genmedia-mcp",
+            "prompt": "sunset over mountains",
+            "sha256": "abc123"
+        });
+        tokio::fs::write(&src_prov, serde_json::to_vec(&prov_payload).unwrap())
+            .await
+            .unwrap();
+
+        let shown = state
+            .show(session, "call-prov-1".into(), by_path(img_path))
+            .await
+            .unwrap();
+        assert_eq!(shown.artifact.kind, Kind::Image);
+
+        let stored_prov_path = crate::media_notes::provenance_sidecar_path(&shown.artifact.path);
+        assert!(
+            stored_prov_path.is_file(),
+            "expected {} to be copied next to stored blob",
+            stored_prov_path.display()
+        );
+        let loaded = crate::media_notes::read_provenance(&shown.artifact.path)
+            .await
+            .expect("provenance sidecar readable");
+        assert_eq!(loaded, prov_payload);
+
+        // Sweep must keep the copied provenance sidecar.
+        assert_eq!(state.sweep().await.unwrap(), 0);
+        assert!(stored_prov_path.is_file());
     }
 }

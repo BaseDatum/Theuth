@@ -278,6 +278,7 @@ Matches Lane D's `crates/desktop/ui/src/lib/artifactStorage.ts`:
 
 ### Provenance sidecar (`<blob>.provenance.json`)
 - Placed beside `<blob>.notes.json` as `<artifact.path>.provenance.json` (i.e. `<id>.<ext>.provenance.json`).
+- Automatically copied from `<source_path>.provenance.json` (when present, ≤ 4 MiB) during `show{path}`.
 - Automatically preserved by `State::sweep()` (stem == `<id>`).
 - Read by `artifact::media_notes::read_provenance(&artifact.path)` and automatically included under
   the `"provenance"` key in `media_control(card, "state")` responses when present.
