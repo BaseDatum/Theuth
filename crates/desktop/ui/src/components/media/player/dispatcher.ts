@@ -31,7 +31,7 @@ export interface MediaControlTarget {
   setCaptions?(lang: string | null): boolean | Promise<boolean>
   setZoom?(factor: number): void | Promise<void>
   addRegion(region: Omit<MediaRegion, 'id'> & { id?: string }): MediaRegion | Promise<MediaRegion>
-  captureSnapshot?(): Promise<string>
+  captureSnapshot?(): Promise<string | { path?: string; png_base64?: string }>
   getState(): MediaPlaybackState
   onAgentAction?(action: string, label: string): void
 }
@@ -332,9 +332,10 @@ export async function dispatchMediaControl(
         if (target.kind !== 'video' || !target.captureSnapshot) {
           return { request_id, ok: false, error: 'snapshot is only supported on video cards' }
         }
-        const path = await target.captureSnapshot()
+        const captured = await target.captureSnapshot()
         target.onAgentAction?.('snapshot', describeAgentAction('snapshot'))
-        return { request_id, ok: true, result: { path } }
+        const result = typeof captured === 'string' ? { path: captured } : captured
+        return { request_id, ok: true, result }
       }
 
       case 'state': {

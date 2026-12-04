@@ -195,6 +195,12 @@ describe('dispatchMediaControl (video)', () => {
     const snapRes = await dispatchMediaControl({ card: 'c1', action: 'snapshot', request_id: '7' }, target)
     expect(snapRes).toEqual({ request_id: '7', ok: true, result: { path: '/tmp/snap-1.png' } })
 
+    const b64Target = createMockTarget('video', {
+      captureSnapshot: vi.fn(async () => ({ png_base64: 'iVBORw0KGgo=' })),
+    })
+    const b64SnapRes = await dispatchMediaControl({ card: 'c1', action: 'snapshot', request_id: '7b' }, b64Target.target)
+    expect(b64SnapRes).toEqual({ request_id: '7b', ok: true, result: { png_base64: 'iVBORw0KGgo=' } })
+
     const stateRes = await dispatchMediaControl({ card: 'c1', action: 'state', request_id: '8' }, target)
     expect(stateRes.ok).toBe(true)
     expect(stateRes.result).toMatchObject({

@@ -479,11 +479,14 @@ export function AudioCard({ artifact, meta: explicitMeta, compact = false, fill 
       author: 'user',
       created: new Date().toISOString(),
     }
-    setNotes((prev) => [...prev, note])
+    setNotes((prev) => {
+      const next = [...prev, note]
+      void persistMediaNotes(api, artifact, next, 'put')
+      return next
+    })
     setSelectedNote(note)
     setNoteDraft('')
     setNoteInputOpen(false)
-    void persistMediaNotes(api, artifact, [note])
   }
 
   const handleSendFeedback = async () => {
