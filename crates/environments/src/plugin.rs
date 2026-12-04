@@ -1191,6 +1191,7 @@ impl EnvironmentsService {
         }
 
         let mut next_expires: HashMap<String, i64> = HashMap::new();
+        let mut timers_to_spawn: Vec<(String, Duration, i64)> = Vec::new();
         let now_ms = Utc::now().timestamp_millis();
         for env in &envs {
             if let Some(dur) = env
@@ -1204,7 +1205,7 @@ impl EnvironmentsService {
                     let dur_ms = i64::try_from(dur.as_millis()).unwrap_or(i64::MAX);
                     let exp = now_ms.saturating_add(dur_ms);
                     next_expires.insert(env.name.clone(), exp);
-                    self.spawn_auto_off_timer(session, env.name.clone(), dur);
+                    timers_to_spawn.push((env.name.clone(), dur, exp));
                 }
             }
         }
@@ -1232,6 +1233,9 @@ impl EnvironmentsService {
                 expires_at_ms: next_expires,
             },
         );
+        for (env_name, dur, exp) in timers_to_spawn {
+            self.spawn_auto_off_timer(session, env_name, dur, exp);
+        }
 
         self.rt
             .publish(EnvironmentsEvent::SessionEnvironmentsChanged {
@@ -1311,7 +1315,7 @@ impl EnvironmentsService {
             state.expires_at_ms.insert(env_name.to_owned(), new_exp);
         }
 
-        self.spawn_auto_off_timer(session, env_name.to_owned(), dur);
+        self.spawn_auto_off_timer(session, env_name.to_owned(), dur, new_exp);
 
         let summaries = self.build_session_summaries(session);
         self.rt
@@ -1338,14 +1342,15 @@ impl EnvironmentsService {
         }
     }
 
-    fn spawn_auto_off_timer(self: &Arc<Self>, session: SessionId, env_name: String, dur: Duration) {
+    fn spawn_auto_off_timer(
+        self: &Arc<Self>,
+        session: SessionId,
+        env_name: String,
+        dur: Duration,
+        armed_exp: i64,
+    ) {
         let svc = Arc::clone(self);
         let name_for_task = env_name.clone();
-        let armed_exp = self
-            .sessions
-            .read()
-            .get(&session)
-            .and_then(|s| s.expires_at_ms.get(&env_name).copied());
         let handle = tokio::spawn(async move {
             tokio::select! {
                 _ = svc.rt.shutdown.cancelled() => return,
@@ -1361,9 +1366,7 @@ impl EnvironmentsService {
             else {
                 return;
             };
-            if let Some(expected) = armed_exp
-                && current_exp > expected
-            {
+            if current_exp > armed_exp {
                 return;
             }
             let mut now_ms = Utc::now().timestamp_millis();
