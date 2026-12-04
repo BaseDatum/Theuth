@@ -1805,8 +1805,10 @@ html .bn-root .theuth-cite-pulse {
 .trellis {
   --trellis-gap: 1px;
   --trellis-radius: 0px;
-  --trellis-tab-radius: 6px;
-  --trellis-tabbar-height: 34px;
+  --trellis-tab-radius: 3px;
+  --trellis-tab-inset: 2px;
+  --trellis-tabbar-height: 17px;
+  --trellis-pane-header-height: 26px;
   --trellis-font: var(--font-sans);
   --trellis-font-size: 12.5px;
   --trellis-bg: var(--border-default);
@@ -1826,6 +1828,107 @@ html .bn-root .theuth-cite-pulse {
   --trellis-shadow-float: 0 12px 32px -8px color-mix(in srgb, var(--fg-primary) 25%, transparent);
   --trellis-shadow-lifted: 0 24px 48px -12px color-mix(in srgb, var(--fg-primary) 35%, transparent);
   --trellis-focus-ring: 0 0 0 2px var(--fg-accent);
+}
+/* Compact Trellis tab strip (17px, halved from 34px): shrink tab chrome so icons, titles, and buttons stay centered and clickable. */
+.trellis [data-trellis-part='tabbar'] {
+  font-size: 10.5px;
+  line-height: 1;
+}
+.trellis [data-trellis-part='tab'] {
+  gap: 4px;
+  padding: 0 4px 0 6px;
+}
+.trellis [data-trellis-part='tab']:has(> [data-trellis-part='tab-close'][hidden]) {
+  padding-right: 6px;
+}
+.trellis [data-trellis-part='tab-icon'],
+.trellis [data-trellis-part='tab-icon'] :is(svg, img) {
+  width: 11px;
+  height: 11px;
+}
+.trellis :is([data-trellis-part='tab-close'], [data-trellis-part='panel-menu']) {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+}
+.trellis :is([data-trellis-part='tab-close'], [data-trellis-part='panel-menu']) svg {
+  width: 10px;
+  height: 10px;
+}
+.trellis [data-trellis-part='tab-badge'] {
+  min-width: 12px;
+  height: 12px;
+  padding: 0 3px;
+  font-size: 8.5px;
+  line-height: 12px;
+}
+.trellis [data-trellis-part='tab-badge'][data-dot] {
+  min-width: 6px;
+  width: 6px;
+  height: 6px;
+}
+.trellis [data-trellis-part='tab'][data-badge='dot'] [data-trellis-part='tab-badge'] {
+  margin: 0 3px;
+}
+/* Workspace pane header bar (Header, TileFrame, WebFrame): halved from 52px to 26px inside Trellis panes. */
+.trellis [data-pane] [data-pane-header]:not([data-tile-body] *) {
+  height: var(--trellis-pane-header-height);
+  min-height: 0;
+}
+.trellis [data-pane] [data-pane-header]:not([data-tile-body] *) :is([data-slot='button'], [data-slot='toggle-group-item']) {
+  height: 20px;
+  min-height: 0;
+  font-size: 11px;
+  line-height: 1;
+  padding-block: 0;
+  border-radius: 5px;
+}
+.trellis [data-pane] [data-pane-header]:not([data-tile-body] *) :is([data-slot='button'][data-size^='icon'], [data-slot='button'].size-9) {
+  width: 22px;
+  height: 22px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+}
+.trellis [data-pane] [data-pane-header]:not([data-tile-body] *) [data-slot='button'] svg {
+  width: 14px;
+  height: 14px;
+}
+.trellis [data-pane] [data-pane-header]:not([data-tile-body] *) [data-slot='button'] > span.bg-warning {
+  top: 2px;
+  right: 2px;
+  width: 6px;
+  height: 6px;
+}
+.trellis [data-pane] [data-pane-header]:not([data-tile-body] *) :is(input, select) {
+  height: 20px;
+  min-height: 0;
+  font-size: 11px;
+  line-height: 1;
+  padding-block: 0;
+}
+.trellis [data-pane] [data-pane-header]:not([data-tile-body] *) :is([data-slot='badge'], button.rounded-full) {
+  height: 18px;
+  font-size: 10.5px;
+  line-height: 1;
+  padding-block: 0;
+}
+.trellis [data-pane] [data-pane-header]:not([data-tile-body] *) .text-sm {
+  font-size: 12px;
+  line-height: 1.2;
+}
+.trellis [data-pane] [data-pane-header][data-tile-header]:not([data-tile-body] *) > div.flex-col {
+  flex-direction: row;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 0.375rem;
+}
+.trellis [data-pane] [data-pane-header][data-tile-header]:not([data-tile-body] *) > div.flex-col > span {
+  min-width: 0;
+}
+.trellis [data-pane] [data-pane-header][data-tile-header]:not([data-tile-body] *) > div.flex-col > .text-xs {
+  font-size: 10.5px;
+  line-height: 1.2;
 }
 .trellis [data-trellis-part='content'] {
   overflow: hidden;

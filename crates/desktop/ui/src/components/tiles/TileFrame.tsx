@@ -97,6 +97,7 @@ export function TileFrame({
         {...drag.props}
         data-tauri-drag-region={region}
         data-tile-header=""
+        data-pane-header=""
         className={cn('relative flex h-[52px] shrink-0 items-center gap-1 px-2', first && !isPopout() && mac && cornerPad(sidebar))}
       >
         {nav && <SidebarToggle />}

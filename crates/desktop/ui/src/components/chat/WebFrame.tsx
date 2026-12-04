@@ -109,7 +109,7 @@ export function WebFrame({ id, first = false, onClose, popped = false }: { id: s
   if (!view) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <header {...drag.props} data-tauri-drag-region={region} className={cn(rowClass, 'justify-between')}>
+        <header {...drag.props} data-tauri-drag-region={region} data-pane-header="" className={cn(rowClass, 'justify-between')}>
           {toggle}
           {onClose && !popped && <CloseButton onClose={onClose} />}
         </header>
@@ -122,7 +122,7 @@ export function WebFrame({ id, first = false, onClose, popped = false }: { id: s
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <header {...drag.props} data-tauri-drag-region={region} className={rowClass}>
+      <header {...drag.props} data-tauri-drag-region={region} data-pane-header="" className={rowClass}>
         {toggle}
         <Tip label="Back">
           <Button variant="ghost" size="icon" className="rounded-lg text-fg-secondary" aria-label="Back" disabled={!live} onClick={() => void native.history(id, -1).catch(warn('web_view_history'))}>
