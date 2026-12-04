@@ -20,6 +20,7 @@ import {
 } from '@/lib/approval-ux-wire'
 import { notify as toast } from '@/lib/notify'
 import { useApi } from '@/lib/rpc'
+import { disclosureKey, useDisclosure } from '@/lib/tool-runs'
 import {
   isSecretShowUnsupported,
   type SecretShowApi,
@@ -90,9 +91,9 @@ export const ApprovalGroupCard = memo(function ApprovalGroupCard({
   const explainById = useApprovalExplain((s) => s.byId)
   const markExplaining = useApprovalExplain((s) => s.markExplaining)
 
-  const [expanded, setExpanded] = useState(false)
-  const [showDecided, setShowDecided] = useState(false)
-  const [agentMenuOpen, setAgentMenuOpen] = useState(false)
+  const [expanded, setExpanded] = useDisclosure(disclosureKey('approval-group', group.id, 'expanded'))
+  const [showDecided, setShowDecided] = useDisclosure(disclosureKey('approval-group', group.id, 'decided'))
+  const [agentMenuOpen, setAgentMenuOpen] = useDisclosure(disclosureKey('approval-group', group.id, 'agent-menu'))
   const [deselected, setDeselected] = useState<ReadonlySet<string>>(() => new Set())
   const [busy, setBusy] = useState(false)
 
