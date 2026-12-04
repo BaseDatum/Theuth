@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { PasswordInput } from '@/components/ui/password-input'
 import { cn } from '@/lib/utils'
 import { MIN_PASSWORD, strength } from './strength'
 
@@ -81,11 +81,11 @@ export function PasswordForm({
       }}
     >
       {mode === 'change' && (
-        <Input type="password" autoComplete="current-password" aria-label={`current password for ${name}`} placeholder="Current password" value={current} disabled={busy} onChange={(e) => setCurrent(e.target.value)} />
+        <PasswordInput autoComplete="current-password" aria-label={`current password for ${name}`} placeholder="Current password" value={current} disabled={busy} onChange={(e) => setCurrent(e.target.value)} />
       )}
-      <Input type="password" autoComplete="new-password" aria-label={`new password for ${name}`} placeholder={`New password (at least ${MIN_PASSWORD} characters)`} value={next} disabled={busy} onChange={(e) => setNext(e.target.value)} />
+      <PasswordInput autoComplete="new-password" aria-label={`new password for ${name}`} placeholder={`New password (at least ${MIN_PASSWORD} characters)`} value={next} disabled={busy} onChange={(e) => setNext(e.target.value)} />
       <StrengthMeter password={next} />
-      <Input type="password" autoComplete="new-password" aria-label={`confirm new password for ${name}`} placeholder="Confirm new password" value={confirm} disabled={busy} onChange={(e) => setConfirm(e.target.value)} />
+      <PasswordInput autoComplete="new-password" aria-label={`confirm new password for ${name}`} placeholder="Confirm new password" value={confirm} disabled={busy} onChange={(e) => setConfirm(e.target.value)} />
       {error && (
         <div role="alert" className="text-xs text-danger">
           {error}

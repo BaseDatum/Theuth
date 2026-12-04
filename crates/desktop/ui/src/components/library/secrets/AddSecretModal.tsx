@@ -283,7 +283,7 @@ export function AddConnectionModal({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="max-h-[min(88dvh,calc(var(--visible-band,100dvh)-var(--safe-top,0px)-1.5rem))] overflow-y-auto overscroll-contain sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Add external connection</DialogTitle>
           <DialogDescription>

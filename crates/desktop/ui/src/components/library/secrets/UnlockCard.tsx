@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { errorText } from '@/components/settings/shared'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { PasswordInput } from '@/components/ui/password-input'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { notify } from '@/lib/notify'
 import { isDesktop } from '@/lib/platform'
@@ -57,9 +58,8 @@ export function UnlockCard({
         Unlock bw/{conn} <span className="font-normal text-fg-secondary">({account})</span>
       </div>
       {reason && <div className="text-xs text-fg-secondary">needed for <span className="font-mono">{reason}</span></div>}
-      <Input
-        type="password"
-        autoComplete="off"
+      <PasswordInput
+        autoComplete="current-password"
         aria-label={`master password for ${conn}`}
         placeholder="Master password"
         value={password}
@@ -67,7 +67,7 @@ export function UnlockCard({
         disabled={busy}
       />
       {error && <div className="text-xs text-danger">{error}</div>}
-      <div className="flex gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" size="sm" disabled={busy || !password}>
           Unlock
         </Button>
@@ -221,8 +221,7 @@ export function LoginCard({
       {method === 'api_key' && (
         <>
           <Input autoComplete="off" aria-label="client_id" placeholder="client_id (user.…)" value={f.client_id} onChange={set('client_id')} disabled={busy} spellCheck={false} />
-          <Input
-            type="password"
+          <PasswordInput
             autoComplete="off"
             aria-label="client_secret"
             placeholder="client_secret"
@@ -235,8 +234,8 @@ export function LoginCard({
       )}
       {method === 'password' && (
         <>
-          <Input autoComplete="off" aria-label="email" placeholder="Email" value={f.email} onChange={set('email')} disabled={busy} spellCheck={false} />
-          <Input type="password" autoComplete="off" aria-label="master password" placeholder="Master password" value={f.password} onChange={set('password')} disabled={busy} />
+          <Input autoComplete="username" aria-label="email" placeholder="Email" value={f.email} onChange={set('email')} disabled={busy} spellCheck={false} />
+          <PasswordInput autoComplete="current-password" aria-label="master password" placeholder="Master password" value={f.password} onChange={set('password')} disabled={busy} />
         </>
       )}
       {method === 'sso' &&

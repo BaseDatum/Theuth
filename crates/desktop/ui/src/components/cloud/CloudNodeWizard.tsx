@@ -613,7 +613,7 @@ export function CloudNodeWizard({ entry, onDone, onClose, initial }: { entry: Wi
   // The dialog is the wizard's own: mounting the desktop entry opens it, closing it calls `onClose`.
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] gap-0 overflow-y-auto p-0 sm:max-w-[980px]">
+      <DialogContent className="max-h-[calc(var(--visible-band,100dvh)-var(--safe-top,0px)-1.5rem)] gap-0 overflow-y-auto overscroll-contain p-0 sm:max-w-[980px]">
         <DialogDescription className="sr-only">{dialogDesc}</DialogDescription>
         <div data-cloud-wizard={entry} className="grid min-h-[460px] grid-cols-[200px_1fr] text-foreground">
           <Rail at={rail} title={<DialogTitle className="text-sm font-semibold">{dialogTitle}</DialogTitle>} />

@@ -8,6 +8,7 @@ import { useConnection } from '@/store/connection'
 import type { UnsealRequestView, VaultStatus } from './api'
 import { UNSEAL_POLL_MS, UnsealHost } from './UnsealHost'
 import { UnsealPrompt } from './UnsealPrompt'
+import { PasswordUnlockSheet } from './PasswordUnlockSheet'
 import { VaultSettings } from './VaultSettings'
 
 vi.hoisted(() => vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined }))
@@ -132,4 +133,20 @@ test('225: Add password refuses a short or mismatched password inline without ca
   await click(button('Add password')!)
   expect(calls('vault_add_password')).toEqual([[null, strong]])
   expect(button('Change password')).toBeDefined()
+})
+
+test('PasswordUnlockSheet stays bound to visual viewport and offers a password reveal toggle', async () => {
+  await mount(h(PasswordUnlockSheet, { engine: null, name: 'sky-mac', open: true, onOpenChange: () => undefined }))
+  const dialog = document.querySelector<HTMLElement>('[data-slot="dialog-content"]')!
+  expect(dialog.className).toContain('--visible-band')
+  expect(dialog.className).toContain('overflow-y-auto')
+
+  const field = input('master password for sky-mac')
+  expect(field.type).toBe('password')
+  expect(field.getAttribute('autocomplete')).toBe('current-password')
+
+  const reveal = document.querySelector<HTMLButtonElement>('button[aria-label="Show password"]')!
+  await click(reveal)
+  expect(field.type).toBe('text')
+  expect(document.querySelector<HTMLButtonElement>('button[aria-label="Hide password"]')).not.toBeNull()
 })
