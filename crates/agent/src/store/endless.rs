@@ -127,6 +127,161 @@ pub(crate) async fn delete_endless_in(
     Ok(())
 }
 
+/// Copy endless state tables (`endless_units`, `endless_nodes`,
+/// `endless_generations`, `endless_ledger`) from `old` to `new` inside
+/// [`Store::fork`]'s write transaction, keeping only rows whose covered range
+/// lies within `eff_end` (exclusive message `seq` bound).
+///
+/// When `stripped_seq` is `Some(s)`, the message at `s` had tool calls removed
+/// in the fork, so cached units/nodes/generations covering `s` are omitted and
+/// re-derived cleanly from the stripped message on attach.
+pub(crate) async fn fork_endless_in(
+    tx: &mut SqliteConnection,
+    old: &str,
+    new: &str,
+    eff_end: i64,
+    stripped_seq: Option<i64>,
+) -> anyhow::Result<()> {
+    let mode_str: String = sqlx::query_scalar("SELECT memory FROM sessions WHERE id = ?")
+        .bind(old)
+        .fetch_one(&mut *tx)
+        .await?;
+    let mode: MemoryMode = mode_str.parse().unwrap_or_default();
+    if !matches!(mode, MemoryMode::Endless | MemoryMode::Log) {
+        return Ok(());
+    }
+
+    let unit_end = stripped_seq.map_or(eff_end, |s| s.min(eff_end));
+
+    // Only keep units strictly before `unit_end` (and before the first excluded
+    // unit index so the copied prefix stays contiguous from 0).
+    let first_excluded_i: Option<i64> = sqlx::query_scalar(
+        "SELECT MIN(i) FROM endless_units WHERE session_id = ?1 AND seq >= ?2",
+    )
+    .bind(old)
+    .bind(unit_end)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if let Some(limit_i) = first_excluded_i {
+        sqlx::query(
+            "INSERT INTO endless_units (session_id, i, seq, part, kind, size, turn) \
+             SELECT ?1, i, seq, part, kind, size, turn FROM endless_units \
+             WHERE session_id = ?2 AND seq < ?3 AND i < ?4",
+        )
+        .bind(new)
+        .bind(old)
+        .bind(unit_end)
+        .bind(limit_i)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        sqlx::query(
+            "INSERT INTO endless_units (session_id, i, seq, part, kind, size, turn) \
+             SELECT ?1, i, seq, part, kind, size, turn FROM endless_units \
+             WHERE session_id = ?2 AND seq < ?3",
+        )
+        .bind(new)
+        .bind(old)
+        .bind(unit_end)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    // Exclusive upper bound on kept unit indices: [0, t_kept).
+    let t_kept: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(i) + 1, 0) FROM endless_units WHERE session_id = ?1",
+    )
+    .bind(new)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    // Copy summary tree nodes whose full span [i * 2^l, (i + 1) * 2^l) lies
+    // within [0, t_kept): `(i + 1) * 2^l <= t_kept` iff `i < (t_kept >> l)`
+    // for 0 <= l < 63, i >= 0, t_kept >= 0. The `endless_nodes_ai` trigger
+    // mirrors level-0 rows into `endless_lines_fts`.
+    if t_kept > 0 {
+        sqlx::query(
+            "INSERT INTO endless_nodes \
+             (session_id, l, i, text, size, free, model, tries, created_at, mechanical, quality) \
+             SELECT ?1, l, i, text, size, free, model, tries, created_at, mechanical, quality \
+             FROM endless_nodes \
+             WHERE session_id = ?2 AND l >= 0 AND l < 63 AND i >= 0 AND i < (?3 >> l)",
+        )
+        .bind(new)
+        .bind(old)
+        .bind(t_kept)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    // Latest generation whose summarized range [0, t_cut) / seq < first_seq
+    // fits within the fork's copied messages and units; drop otherwise so the
+    // fork rebuilds cleanly instead of holding a dangling view.
+    let max_msg_seq: Option<i64> =
+        sqlx::query_scalar("SELECT MAX(seq) FROM messages WHERE session_id = ?1")
+            .bind(new)
+            .fetch_one(&mut *tx)
+            .await?;
+    let msg_end = max_msg_seq.map_or(0, |s| s.saturating_add(1));
+    let gen_seq_bound = unit_end.min(msg_end);
+
+    sqlx::query(
+        "INSERT INTO endless_generations (session_id, n, t_cut, first_seq, blocks, created_at, ledger) \
+         SELECT ?1, n, t_cut, first_seq, blocks, created_at, ledger \
+         FROM endless_generations \
+         WHERE session_id = ?2 \
+           AND first_seq >= 0 AND first_seq <= ?3 \
+           AND t_cut >= 0 AND t_cut <= ?4 \
+         ORDER BY n DESC LIMIT 1",
+    )
+    .bind(new)
+    .bind(old)
+    .bind(gen_seq_bound)
+    .bind(t_kept)
+    .execute(&mut *tx)
+    .await?;
+
+    // Copy the state ledger. On a mid-history cut that dropped units >= t_kept,
+    // clamp `scanned` and drop unit-keyed suggestions/entries past `t_kept` so
+    // the fork does not skip scanning new units or hold dangling references.
+    let ledger_row: Option<(String, String)> =
+        sqlx::query_as("SELECT body, updated_at FROM endless_ledger WHERE session_id = ?1")
+            .bind(old)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if let Some((body, updated_at)) = ledger_row {
+        let body = if first_excluded_i.is_some() {
+            let limit = u64::try_from(t_kept).unwrap_or(0);
+            match serde_json::from_str::<crate::endless::ledger::Ledger>(&body) {
+                Ok(mut l)
+                    if l.scanned > limit
+                        || l.suggested.iter().any(|s| s.unit >= limit)
+                        || l.entries.iter().any(|e| e.unit.is_some_and(|u| u >= limit)) =>
+                {
+                    l.scanned = l.scanned.min(limit);
+                    l.suggested.retain(|s| s.unit < limit);
+                    l.entries.retain(|e| e.unit.is_none_or(|u| u < limit));
+                    l.to_json()
+                }
+                _ => body,
+            }
+        } else {
+            body
+        };
+        sqlx::query(
+            "INSERT INTO endless_ledger (session_id, body, updated_at) VALUES (?1, ?2, ?3)",
+        )
+        .bind(new)
+        .bind(body)
+        .bind(updated_at)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    Ok(())
+}
+
 /// A user query as an FTS5 MATCH expression: every word quoted, so `-`, `:`
 /// and the like are literal; empty → `None`.
 pub fn fts_query(q: &str) -> Option<String> {

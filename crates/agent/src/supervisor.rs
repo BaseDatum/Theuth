@@ -4881,6 +4881,29 @@ impl Message<ForkSession> for Agents {
             .fork(m.session, m.through, m.reply)
             .await
             .map_err(|e| e.to_string())?;
+        // 235: copy log-mode markers (within the cut) and previous_mode best-effort
+        // so the fork renders the same marker view and `/log off` knows where to return.
+        if row.memory == MemoryMode::Log {
+            match self.store.last_message_seq(id).await {
+                Ok(Some(max_seq)) => {
+                    if let Err(e) = self.log_index.copy_for_fork(m.session, id, max_seq).await {
+                        tracing::warn!(
+                            src = %m.session,
+                            fork = %id,
+                            "log_index copy_for_fork: {e:#}"
+                        );
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(
+                        src = %m.session,
+                        fork = %id,
+                        "log_index fork last_message_seq: {e:#}"
+                    );
+                }
+            }
+        }
         // A fork is a new root (50 §2.1): the source root's scope, no alias,
         // opted out when the source is effectively off; nothing peer-related
         // is copied (exchanges, tasks, waits).
@@ -23129,6 +23152,118 @@ pub(crate) mod tests {
         assert!(mem.tail_bytes > 0, "tail_bytes must reflect kept tail");
         assert_eq!(mem.view_bytes, 12_000);
         assert!(!mem.settling);
+    }
+
+    #[tokio::test]
+    async fn fork_log_mode_session_copies_markers_within_cut() {
+        let (_scratch, mut a) = agents_with(false).await;
+        let dir = a.rt.data_dir.clone();
+        let store = a.store.clone();
+        let cfg = LogConfig {
+            marker_turns: 4,
+            view_bytes: 12_000,
+            ..LogConfig::default()
+        };
+        let log_index = LogIndex::open(
+            dir.join("log.sqlite"),
+            dir.join("sessions.sqlite"),
+            cfg.clone(),
+        )
+        .await
+        .unwrap();
+        store.set_log_sink(log_index.sink());
+        Arc::make_mut(&mut a.cfg).log = cfg;
+        a.log_index = log_index.clone();
+        let agents = Agents::spawn(a);
+
+        let open = agents
+            .ask(CreateSession {
+                options: crate::CreateSessionOptions {
+                    memory: Some(MemoryMode::Log),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap();
+        for msg in [
+            genai::chat::ChatMessage::user("u1"),
+            genai::chat::ChatMessage::assistant("a1"),
+            genai::chat::ChatMessage::user("u2"),
+            genai::chat::ChatMessage::assistant("a2"),
+        ] {
+            store.append(open.session, &msg).await.unwrap();
+        }
+        log_index
+            .set_previous_mode(open.session, "endless")
+            .await
+            .unwrap();
+        let m1 = crate::log_index::markers::Marker {
+            from_seq: 0,
+            to_seq: 1,
+            from_at: None,
+            to_at: None,
+            turns: 1,
+            tools: vec![("read_file".into(), 1)],
+            files: vec!["a.rs".into()],
+            errors: 0,
+            error_tools: Vec::new(),
+            users: vec!["u1".into()],
+        };
+        let m2 = crate::log_index::markers::Marker {
+            from_seq: 2,
+            to_seq: 3,
+            from_at: None,
+            to_at: None,
+            turns: 1,
+            tools: Vec::new(),
+            files: Vec::new(),
+            errors: 0,
+            error_tools: Vec::new(),
+            users: vec!["u2".into()],
+        };
+        log_index
+            .append_markers(open.session, vec![m1.clone(), m2.clone()])
+            .await
+            .unwrap();
+
+        // Whole fork keeps log mode, both markers, and previous_mode.
+        let whole = agents
+            .ask(ForkSession {
+                session: open.session,
+                through: None,
+                reply: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(store.session_memory(whole).await.unwrap(), MemoryMode::Log);
+        assert_eq!(log_index.markers(whole).await.unwrap(), vec![m1.clone(), m2]);
+        assert_eq!(
+            log_index.previous_mode(whole).await.as_deref(),
+            Some("endless")
+        );
+        let mem = agents
+            .ask(SessionMemoryQuery { session: whole })
+            .await
+            .unwrap();
+        assert_eq!(mem.mode, MemoryMode::Log);
+        assert_eq!(mem.view.len(), 2);
+
+        // Mid-history fork (through turn 1 at seq 0 => seq 0..=1) keeps m1 and drops m2.
+        let cut = agents
+            .ask(ForkSession {
+                session: open.session,
+                through: Some(0),
+                reply: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(store.session_memory(cut).await.unwrap(), MemoryMode::Log);
+        assert_eq!(log_index.markers(cut).await.unwrap(), vec![m1]);
+        assert_eq!(
+            log_index.previous_mode(cut).await.as_deref(),
+            Some("endless")
+        );
     }
 
     /// 194 row 11: `agent.endless.effort` is written beside `agent.endless.model`
