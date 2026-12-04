@@ -70,7 +70,11 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 pub use config::MeshConfig;
+#[cfg(not(target_os = "ios"))]
+pub use iroh;
 pub use net::ALPN_MESH;
+#[cfg(not(target_os = "ios"))]
+pub use net::WindowAlpn;
 pub use types::{
     Accelerator, AlpnTraffic, DocsGateState, EngineClass, EngineId, EngineStats, HubPref,
     LeaseState, MeshEvent, MeshStatus, NearbyEngine, PairCeremony, Peer, PeerEvent, PeerId,
@@ -632,6 +636,17 @@ pub struct DocsGate;
 /// quarantined rows are not removed. The holder re-homes documents homed on them.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct RemovedPeers;
+
+/// 240 §3.7: `ask` → `()`: install or replace the `theuth/window/1` (`ALPN_WINDOW`)
+/// connection handler on the mesh router.
+#[cfg(not(target_os = "ios"))]
+pub struct SetWindowHandler(pub Arc<dyn WindowAlpn>);
+
+/// 240 §3.7: `ask` → `Result<iroh::endpoint::Connection, String>`: dial a dedicated
+/// uncached `theuth/window/1` (`ALPN_WINDOW`) QUIC connection to a paired peer.
+#[cfg(not(target_os = "ios"))]
+#[derive(Clone, Debug)]
+pub struct DialWindow(pub PeerId);
 
 /// What rides on the gossip topic (67 §4.3, §4.6). A heartbeat only confirms
 /// liveness: everything the election needs is the replicated `engine_stats`
@@ -1610,6 +1625,40 @@ impl Message<RemovedPeers> for Mesh {
             tracing::warn!("mesh: removed peers: {e:#}");
             Vec::new()
         })
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<SetWindowHandler> for Mesh {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: SetWindowHandler,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.ctx.net.set_window_handler(m.0);
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<DialWindow> for Mesh {
+    type Reply = DelegatedReply<Result<iroh::endpoint::Connection, String>>;
+
+    async fn handle(
+        &mut self,
+        m: DialWindow,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let net = self.ctx.net.clone();
+        // Network round trip: off the mailbox.
+        tokio::spawn(async move {
+            let res = net.dial_window(&m.0).await.map_err(|e| format!("{e:#}"));
+            tx.send(res);
+        });
+        reply
     }
 }
 

@@ -60,6 +60,8 @@ pub const ALPN_DOUBLE: &str = "theuth/double/1";
 pub const ALPN_PTY: &str = "theuth/pty/1";
 /// Stream ALPN: a loopback tunnel's connection to a node's watchable desktop (websockify), 224 `agent::rpc_engine`.
 pub const ALPN_DESKTOP: &str = "theuth/desktop/1";
+/// Stream ALPN: live native window pane stream (240 §3.7: bidi control + one uni stream per GOP).
+pub const ALPN_WINDOW: &str = "theuth/window/1";
 
 /// `ask` → `()`: the mesh hands over its transport once the endpoint is up.
 /// Replaces any earlier one.
