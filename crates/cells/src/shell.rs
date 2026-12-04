@@ -108,7 +108,7 @@ pub(crate) async fn launch(
                     kind_word(*kind)
                 )),
                 cwd: None,
-                env: Some(env),
+                env: Some(env.into()),
                 ready: None,
                 idle_secs: Some(0),
             },

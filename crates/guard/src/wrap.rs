@@ -259,6 +259,25 @@ impl GuardSpawnWrap {
             .map(PathBuf::from)
             .or_else(dirs::home_dir);
 
+        // 232 (owner decision 2026-12-04): scope per-env sockets and materialized file directories
+        // strictly to `spec.requested_envs` when a session overlay with per-env metadata exists.
+        let (scoped_sockets, mut scoped_deny_paths) =
+            match tools::spawn_wrap::cached_session_overlay(spec.session) {
+                Some(ov) if !ov.per_env.is_empty() => {
+                    let socks = ov.sockets_for_names(&spec.requested_envs);
+                    let mut denies = profile.deny_paths;
+                    for dir in ov.unrequested_env_dirs(&spec.requested_envs) {
+                        if !denies.contains(&dir) {
+                            denies.push(dir);
+                        }
+                    }
+                    (socks, denies)
+                }
+                _ => (profile.sockets, profile.deny_paths),
+            };
+        scoped_deny_paths.sort();
+        scoped_deny_paths.dedup();
+
         let mut policy = GuardPolicy {
             version: POLICY_VERSION,
             session: spec.session,
@@ -270,11 +289,11 @@ impl GuardSpawnWrap {
             read_only: profile.read_only,
             is_pty: spec.is_pty,
             fence,
-            deny_paths: profile.deny_paths,
+            deny_paths: scoped_deny_paths,
             relay_ports,
             paths: profile.paths,
             presets: profile.presets,
-            sockets: profile.sockets,
+            sockets: scoped_sockets,
             keychain: profile.keychain,
             allow_listen: profile.allow_listen,
             direct_allows,
@@ -503,8 +522,10 @@ impl SpawnWrap for GuardSpawnWrap {
 
     async fn wrap_command(&self, spec: SpawnSpec) -> anyhow::Result<WrappedCommand> {
         let policy_env = match tools::spawn_wrap::cached_session_overlay(spec.session) {
-            Some(ov) => tools::spawn_wrap::resolved_overlay_env(&ov),
-            None => spec.env.clone(),
+            Some(ov) if !spec.requested_envs.is_empty() => ov
+                .resolve_env_for_names(&spec.requested_envs)
+                .unwrap_or_else(|_| spec.env.clone()),
+            _ => spec.env.clone(),
         };
         let policy_cwd = spec.cwd.clone();
         self.wrap_inner(spec, policy_cwd, &policy_env, None)
@@ -517,6 +538,19 @@ impl SpawnWrap for GuardSpawnWrap {
         cwd: &Path,
         per_call_env: &BTreeMap<String, String>,
         persist_state: bool,
+    ) -> anyhow::Result<WrappedCommand> {
+        self.wrap_shell_with_envs(session, script, cwd, per_call_env, persist_state, &[])
+            .await
+    }
+
+    async fn wrap_shell_with_envs(
+        &self,
+        session: SessionId,
+        script: &str,
+        cwd: &Path,
+        per_call_env: &BTreeMap<String, String>,
+        persist_state: bool,
+        requested_envs: &[String],
     ) -> anyhow::Result<WrappedCommand> {
         let (profile, fence, relay_env) = self
             .sessions
@@ -545,8 +579,10 @@ impl SpawnWrap for GuardSpawnWrap {
         // from daemon-owned overlay/profile env, NEVER from child-writable shell-state.json.
         let cached_overlay = tools::spawn_wrap::cached_session_overlay(session);
         let trusted_policy_env = match &cached_overlay {
-            Some(ov) => tools::spawn_wrap::resolved_overlay_env(ov),
-            None => per_call_env.clone(),
+            Some(ov) if !requested_envs.is_empty() => ov
+                .resolve_env_for_names(requested_envs)
+                .unwrap_or_else(|_| per_call_env.clone()),
+            _ => per_call_env.clone(),
         };
 
         // B1: Exclude all overlay keys (vars/secrets/file env vars), per-call env keys, and
@@ -557,6 +593,9 @@ impl SpawnWrap for GuardSpawnWrap {
         excluded_keys.extend(relay_env.keys().cloned());
         if let Some(ov) = &cached_overlay {
             excluded_keys.extend(ov.env.keys().cloned());
+            for pe in &ov.per_env {
+                excluded_keys.extend(pe.env.keys().cloned());
+            }
         }
 
         // B1: Validate loaded cwd against the granted set; fall back to session cwd.
@@ -599,6 +638,7 @@ impl SpawnWrap for GuardSpawnWrap {
             cwd: effective_cwd,
             env: merged_env,
             is_pty: false,
+            requested_envs: requested_envs.to_vec(),
         };
 
         // Pass trusted `session_cwd` (NEVER child-supplied `loaded.cwd`) and `trusted_policy_env`
@@ -886,6 +926,7 @@ mod tests {
                     ),
                 ]),
                 is_pty: false,
+                requested_envs: Vec::new(),
             })
             .await
             .unwrap();
@@ -972,6 +1013,7 @@ mod tests {
                 cwd: work_dir,
                 env: BTreeMap::new(),
                 is_pty: false,
+                requested_envs: Vec::new(),
             })
             .await
             .unwrap();

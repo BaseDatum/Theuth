@@ -35,9 +35,9 @@ pub struct ShellArgs {
     /// the configured job timeout (1800).
     #[serde(default)]
     pub timeout_secs: Option<u64>,
-    /// Exported variables for this call only; not persisted.
+    /// Active environment(s) whose credentials this command needs; omit for commands that need none.
     #[serde(default)]
-    pub env: Option<BTreeMap<String, String>>,
+    pub env: Option<crate::spawn_wrap::EnvArg>,
 }
 
 /// Runs bash in-process; one persistent shell per session.
@@ -284,6 +284,19 @@ impl Tool for ShellTool {
     async fn call(&self, args: ShellArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
         let mut shell = self.session(cx.session).await?;
         let overlay = crate::spawn_wrap::fetch_session_overlay(cx.session).await?;
+        let requested_envs = args
+            .env
+            .as_ref()
+            .map(crate::spawn_wrap::EnvArg::env_names)
+            .unwrap_or_default();
+        let extra_vars = args
+            .env
+            .as_ref()
+            .and_then(crate::spawn_wrap::EnvArg::var_overrides)
+            .cloned();
+        let requested_envs =
+            crate::spawn_wrap::validate_requested_envs(overlay.as_ref(), &requested_envs)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
         let per_call = args.cwd.is_some() || args.env.is_some();
         if let Some(cwd) = &args.cwd {
             let target = if cwd.is_absolute() {
@@ -307,33 +320,42 @@ impl Tool for ShellTool {
                 .set_working_dir(&target)
                 .map_err(|e| anyhow::anyhow!("cwd {}: {e}", target.display()))?;
         }
-        let env_bound = overlay.is_some();
+        let env_bound = !requested_envs.is_empty() || overlay.as_ref().is_some_and(|o| o.guarded);
         let (wrapped, overlay_keys): (Option<crate::spawn_wrap::WrappedCommand>, Vec<String>) =
             match overlay {
                 None => {
-                    for (name, value) in args.env.iter().flatten() {
+                    for (name, value) in extra_vars.iter().flatten() {
                         export(&mut shell, name, value)?;
                     }
                     (None, Vec::new())
                 }
                 Some(ov) => {
-                    let mut merged_env = crate::spawn_wrap::resolved_overlay_env(&ov);
+                    // 232 (owner decision 2026-12-04): inject env credentials ONLY for
+                    // environments explicitly named in `args.env`; default session shell receives
+                    // no environment credentials.
+                    let mut merged_env = if requested_envs.is_empty() {
+                        BTreeMap::new()
+                    } else {
+                        ov.resolve_env_for_names(&requested_envs)
+                            .map_err(|e| anyhow::anyhow!("{e}"))?
+                    };
                     if ov.guarded {
                         let Some(wrap) = crate::spawn_wrap::spawn_wrap() else {
                             anyhow::bail!(
                                 "environment requires guard: sandboxed, but no guard runtime (SpawnWrap) is installed"
                             );
                         };
-                        for (name, value) in args.env.iter().flatten() {
+                        for (name, value) in extra_vars.iter().flatten() {
                             merged_env.insert(name.clone(), value.clone());
                         }
                         let w = wrap
-                            .wrap_shell(
+                            .wrap_shell_with_envs(
                                 cx.session,
                                 &args.command,
                                 shell.working_dir(),
                                 &merged_env,
                                 !per_call,
+                                &requested_envs,
                             )
                             .await?;
                         (Some(w), Vec::new())
@@ -342,7 +364,7 @@ impl Tool for ShellTool {
                         for (name, value) in &merged_env {
                             export(&mut shell, name, value)?;
                         }
-                        for (name, value) in args.env.iter().flatten() {
+                        for (name, value) in extra_vars.iter().flatten() {
                             export(&mut shell, name, value)?;
                         }
                         (None, keys)
@@ -487,7 +509,9 @@ mod tests {
     async fn env_override_is_exported_and_not_persisted() {
         let (_fx, tool, cx) = harness(10, 60).await;
         let mut a = args("echo \"$THEUTH_T=$(sh -c 'printf %s \"$THEUTH_T\"')\"; export STICKY=1");
-        a.env = Some([("THEUTH_T".to_owned(), "v".to_owned())].into());
+        a.env = Some(crate::spawn_wrap::EnvArg::Vars(
+            [("THEUTH_T".to_owned(), "v".to_owned())].into(),
+        ));
         let out = run(&tool, &cx, a).await.unwrap();
         assert_eq!(out.content, "v=v\nexit code: 0");
         let out = run(&tool, &cx, args("echo \"[$THEUTH_T][$STICKY]\""))
@@ -780,7 +804,7 @@ printf ' %s' "$(ps -o pgid= -p $$)""#,
             .unwrap();
         assert_eq!(out.content, "none\nexit code: 0");
 
-        // 2. Host-tier overlay: env + config_dir-derived var applied per-call.
+        // 2. Host-tier overlay: active env vars are NOT applied to bare shell calls without `env`.
         let cfg_dir = PathBuf::from("/tmp/theuth-test-env-dir");
         let mut env = BTreeMap::new();
         env.insert("ACME_ENV".to_owned(), "prod".to_owned());
@@ -798,13 +822,22 @@ printf ' %s' "$(ps -o pgid= -p $$)""#,
                 ..SessionOverlay::default()
             },
         );
+        // Without `env`: no env credentials injected.
         let out = run(
             &tool,
             &cx,
-            args("printf '%s|%s|%s' \"$ACME_ENV\" \"$KUBECONFIG\" \"$THEUTH_ENV_DIR\""),
+            args("printf '%s|%s|%s' \"${ACME_ENV:-none}\" \"${KUBECONFIG:-none}\" \"${THEUTH_ENV_DIR:-none}\""),
         )
         .await
         .unwrap();
+        assert_eq!(out.content, "none|none|none\nexit code: 0");
+
+        // With `env: ["acme-prod"]`: env credentials ARE injected for that call.
+        let mut with_env = args("printf '%s|%s|%s' \"$ACME_ENV\" \"$KUBECONFIG\" \"$THEUTH_ENV_DIR\"");
+        with_env.env = Some(crate::spawn_wrap::EnvArg::Envs(vec![
+            "acme-prod".to_owned(),
+        ]));
+        let out = run(&tool, &cx, with_env).await.unwrap();
         assert_eq!(
             out.content,
             format!(
@@ -812,6 +845,27 @@ printf ' %s' "$(ps -o pgid= -p $$)""#,
                 cfg_dir.join("kubeconfig").display(),
                 cfg_dir.display()
             )
+        );
+
+        // Single-string `env: "acme-prod"` is also accepted.
+        let mut with_single = args("printf '%s' \"$ACME_ENV\"");
+        with_single.env = Some(crate::spawn_wrap::EnvArg::Env("acme-prod".to_owned()));
+        let out = run(&tool, &cx, with_single).await.unwrap();
+        assert_eq!(out.content, "prod\nexit code: 0");
+
+        // Subsequent bare call without `env`: vars must NOT leak into the persistent shell.
+        let out = run(&tool, &cx, args("printf '%s' \"${ACME_ENV:-none}\""))
+            .await
+            .unwrap();
+        assert_eq!(out.content, "none\nexit code: 0");
+
+        // Unknown env name errors clearly listing active envs.
+        let mut bad_env = args("echo nope");
+        bad_env.env = Some(crate::spawn_wrap::EnvArg::Envs(vec!["ghost".to_owned()]));
+        let err = run(&tool, &cx, bad_env).await.unwrap_err().to_string();
+        assert!(
+            err.contains("ghost") && err.contains("acme-prod"),
+            "expected unknown env error listing active envs, got: {err}"
         );
 
         // 3. Remove overlay -> previously injected vars must NOT leak into bare session.

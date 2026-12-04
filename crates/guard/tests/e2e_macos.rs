@@ -1155,6 +1155,7 @@ fn histfile_is_dev_null_and_home_is_preserved() {
                 cwd: cwd.clone(),
                 env,
                 is_pty: false,
+                requested_envs: Vec::new(),
             })
             .await
             .unwrap();

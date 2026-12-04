@@ -1812,6 +1812,7 @@ impl Agents {
                                     cwd: cwd_path.clone(),
                                     env: entry_cfg.env.clone(),
                                     is_pty: false,
+                                    requested_envs: ov.env_names.clone(),
                                 })
                                 .await?;
                             entry_cfg.command = wrapped.program.to_string_lossy().into_owned();

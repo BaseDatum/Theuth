@@ -55,6 +55,9 @@ pub struct ShowPtyArgs {
     pub name: Option<String>,
     /// Tile and card title. Default: the job's name, else its command.
     pub title: Option<String>,
+    /// Active environment(s) whose credentials this command needs; omit for commands that need none.
+    #[serde(default)]
+    pub env: Option<tools::spawn_wrap::EnvArg>,
 }
 
 /// Event: a `show_pty` call opened a job tile (211 §1, §5).
@@ -149,7 +152,7 @@ impl Tool for ShowPtyTool {
                     Some(c) => tools::seat::resolve(cx.session, c),
                     None => tools::seat::cwd(cx.session)?,
                 };
-                match start(&cx, &command, name.as_deref(), &cwd, login).await {
+                match start(&cx, &command, name.as_deref(), &cwd, login, args.env.as_ref()).await {
                     Ok(job) => (job, Some(Spawned { command, name, cwd })),
                     Err(msg) => return Ok(ToolOutput::err(format!("show_pty: {msg}"))),
                 }
@@ -358,8 +361,8 @@ fn plan(args: &ShowPtyArgs) -> Result<Plan, String> {
     );
     match job {
         Some(_) if command.is_some() => Err("give job or command, not both".into()),
-        Some(_) if name.is_some() || args.cwd.is_some() => {
-            Err("`name` and `cwd` apply only when starting a terminal (no `job`)".into())
+        Some(_) if name.is_some() || args.cwd.is_some() || args.env.is_some() => {
+            Err("`name`, `cwd`, and `env` apply only when starting a terminal (no `job`)".into())
         }
         Some(job) => Ok(Plan::Show(job)),
         None if engine.is_some() => {
@@ -398,6 +401,7 @@ async fn start(
     name: Option<&str>,
     cwd: &Path,
     login: bool,
+    env: Option<&tools::spawn_wrap::EnvArg>,
 ) -> Result<String, String> {
     let Ok(Some(reg)) = ActorRef::<ToolRegistry>::lookup(tools::REGISTRY_ACTOR) else {
         return Err("tool registry unavailable".into());
@@ -405,6 +409,11 @@ async fn start(
     let mut args = serde_json::json!({ "command": command, "cwd": cwd });
     if let Some(n) = name {
         args["name"] = n.into();
+    }
+    if let Some(e) = env
+        && let Ok(v) = serde_json::to_value(e)
+    {
+        args["env"] = v;
     }
     if login {
         args["idle_secs"] = 0.into();

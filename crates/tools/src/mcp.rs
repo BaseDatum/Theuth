@@ -2969,16 +2969,10 @@ async fn connect_with_overlay(
     overlay: &crate::spawn_wrap::SessionOverlay,
     session: runtime::SessionId,
 ) -> anyhow::Result<(Service, Option<PathBuf>)> {
-    let mut overlay_env = crate::spawn_wrap::resolved_overlay_env(overlay);
-    if let Some(server_env) = overlay.mcp_env.get(name) {
-        for (k, v) in server_env {
-            let resolved = match &overlay.config_dir {
-                Some(dir) => crate::spawn_wrap::expand_env_file_placeholders(v, dir),
-                None => v.clone(),
-            };
-            overlay_env.insert(k.clone(), resolved);
-        }
-    }
+    // 232 (owner decision 2026-12-04): inject ONLY the credentials of environment(s) that list
+    // this MCP server, plus their per-server `mcp.env` overrides.
+    let overlay_env = overlay.resolve_env_for_mcp_server(name);
+    let requested_envs = overlay.envs_for_mcp_server(name);
     match &spec.transport {
         #[cfg(not(target_os = "ios"))]
         Transport::Stdio {
@@ -3014,6 +3008,7 @@ async fn connect_with_overlay(
                         cwd: effective_cwd.clone(),
                         env: merged_env,
                         is_pty: false,
+                        requested_envs,
                     })
                     .await?;
                 (
