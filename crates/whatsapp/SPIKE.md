@@ -155,3 +155,92 @@ Optional environment variables:
 - `WHATSAPP_STORE_PATH=/path/to/wa.db` — override the default `$HOME/.theuth/whatsapp-spike/wa.db`.
 - `WHATSAPP_PAIR_PHONE=+15551234567` — also request an 8-character phone-number pairing code (alternative to scanning the QR).
 - Omit `argv[1]` to run in receive-only mode while pairing and testing inbound logging.
+
+## 7. Isolated Daemon Smoke Test
+
+Run this branch's full `t` daemon against an isolated data directory so `~/.theuth`, the macOS Keychain, and any running daemon on `127.0.0.1:7777` are never touched. `t` overrides `~/.theuth` via `--data-dir <path>` or `THEUTH_DATA_DIR=<path>` (see `crates/theuth/src/main.rs` and `crates/theuth/harness.md`).
+
+### 1. Build `t` from this worktree
+
+```bash
+cd /Users/sky/Develop/skymoore/theuth-whatsapp
+export CARGO_BUILD_JOBS=4
+export CARGO_INCREMENTAL=1
+export CARGO_TARGET_DIR=/Users/sky/Develop/skymoore/theuth-whatsapp/target-whatsapp
+
+mise exec -- cargo build -p theuth
+```
+
+### 2. Create an isolated data dir and `config.yaml`
+
+```bash
+export THEUTH_DATA_DIR=/tmp/theuth-wa-smoke
+mkdir -p "$THEUTH_DATA_DIR"
+
+cat > "$THEUTH_DATA_DIR/config.yaml" <<'EOF'
+rpc:
+  listen: 127.0.0.1:7799
+secrets:
+  key_store: file
+signal:
+  enabled: false
+slack:
+  enabled: false
+telegram:
+  enabled: false
+whatsapp:
+  enabled: true
+  device_name: theuth-smoke
+  owner: "+15551234567"   # replace with your E.164 number
+  allowed: []
+# Optional (needed for agent turns beyond slash commands):
+# agent:
+#   model: anthropic/claude-sonnet-4-5
+EOF
+```
+
+### 3. Link WhatsApp (choose one)
+
+**Option A — One-shot CLI link (recommended):**
+
+```bash
+"$CARGO_TARGET_DIR/debug/t" --data-dir "$THEUTH_DATA_DIR" \
+  --link-whatsapp --owner "+15551234567" --device-name theuth-smoke
+```
+
+Scan the printed QR code from **WhatsApp › Settings › Linked devices › Link a device** (it should appear as **theuth-smoke**). The command writes `whatsapp.owner` and `whatsapp.device_name` into `$THEUTH_DATA_DIR/config.yaml`, stores the linked session in `$THEUTH_DATA_DIR/whatsapp/wa.db`, and exits.
+
+**Option B — Link via JSON-RPC against the running daemon:**
+
+Start the daemon in step 4 first, then trigger linking and inspect status using `$THEUTH_DATA_DIR/token`:
+
+```bash
+TOKEN="$(cat "$THEUTH_DATA_DIR/token")"
+curl -sS http://127.0.0.1:7799 \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"whatsapp_link","params":[]}'
+
+curl -sS http://127.0.0.1:7799 \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"whatsapp_status","params":[]}'
+```
+
+### 4. Start the isolated daemon
+
+```bash
+# Export a provider key (e.g. ANTHROPIC_API_KEY) if testing live agent replies.
+RUST_LOG=info,whatsapp=debug \
+  "$CARGO_TARGET_DIR/debug/t" --data-dir "$THEUTH_DATA_DIR" --headless
+```
+
+### 5. What to send from the phone
+
+From your owner number, message your own chat ("Message yourself" / linked account chat):
+
+1. `/whatsapp status` — confirms `link: connected`, `device: theuth-smoke`, `owner`, and thread count (no LLM call required).
+2. `/help` — confirms slash-command parsing and monospace formatting.
+3. `ping` (or any normal prompt, once `agent.model` + provider key are set) — confirms read receipt + 👀 reaction, typing indicator, LID⇄PN identity resolution, reply delivery, and thread persistence in `$THEUTH_DATA_DIR/whatsapp/threads.json`.
+4. *(Optional)* Send an image or voice note — confirms lazy media download into `$THEUTH_DATA_DIR/whatsapp/inbox/`.
+5. *(Cleanup)* Send `/whatsapp unlink` (or call `whatsapp_unlink` via RPC) to log the companion device out cleanly, stop the daemon (`Ctrl-C`), and `rm -rf "$THEUTH_DATA_DIR"`.
