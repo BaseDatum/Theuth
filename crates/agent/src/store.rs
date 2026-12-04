@@ -4645,6 +4645,30 @@ impl Store {
         })
         .collect())
     }
+
+    /// Pending reminders for one session, ordered by fire time (uses the
+    /// `(session, id)` primary-key prefix).
+    pub async fn reminders_for(&self, session: SessionId) -> anyhow::Result<Vec<ReminderRow>> {
+        Ok(sqlx::query_as::<_, (String, String, String, i64, i64, i64)>(
+            "SELECT id, session, message, set_at, fires_at, seconds \
+             FROM reminders WHERE session = ? ORDER BY fires_at, id",
+        )
+        .bind(session.to_string())
+        .fetch_all(&self.read)
+        .await?
+        .into_iter()
+        .filter_map(|(id, session, message, set_at, fires_at, seconds)| {
+            Some(ReminderRow {
+                id,
+                session: session.parse().ok()?,
+                message,
+                set_at,
+                fires_at,
+                seconds: u64::try_from(seconds).unwrap_or(0),
+            })
+        })
+        .collect())
+    }
 }
 
 /// 180 D3: [`accounting::repair_owners_in`] over the whole store in one
@@ -8026,8 +8050,23 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
             store.reminders().await.unwrap(),
             [row(b, 1_000_000_000), row(a, 2_000_000_000)]
         );
+        // Per-session query returns only that session's rows, ordered by `fires_at, id`.
+        let mut a2 = row(a, 1_500_000_000);
+        a2.id = "r2".into();
+        store.insert_reminder(&a2).await.unwrap();
+        assert_eq!(
+            store.reminders_for(a).await.unwrap(),
+            [a2.clone(), row(a, 2_000_000_000)]
+        );
+        assert_eq!(
+            store.reminders_for(b).await.unwrap(),
+            [row(b, 1_000_000_000)]
+        );
+        assert!(store.reminders_for(SessionId::new()).await.unwrap().is_empty());
+        store.delete_reminder(a, "r2").await.unwrap();
         store.delete_reminder(b, "r1").await.unwrap();
         assert_eq!(store.reminders().await.unwrap(), [row(a, 2_000_000_000)]);
+        assert!(store.reminders_for(b).await.unwrap().is_empty());
         drop(store);
     }
 

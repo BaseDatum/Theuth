@@ -1428,6 +1428,9 @@ pub struct Repl {
     /// Inner tool calls cells made since the loop last took the count, `todo` and
     /// `set_status` excluded: the status nudge's counter (212 §10).
     pub(crate) inner_calls: u32,
+    /// Whether any cell called `remind_me_in` or `cancel_reminder` since the
+    /// loop last drained it.
+    pub(crate) reminder_touched: bool,
     /// Concept ids cells read in full since the loop last took them (`knowledge_get`, the
     /// relevant rows of `peek_memory`; 10 §7, 212 §4.3).
     pub(crate) knowledge_read: Vec<String>,
@@ -1534,6 +1537,7 @@ impl Repl {
             status: Vec::new(),
             status_cx: None,
             inner_calls: 0,
+            reminder_touched: false,
             knowledge_read: Vec::new(),
             log: None,
             log_allowed: None,
@@ -2016,6 +2020,7 @@ impl Repl {
             status: status_set,
             status_cx,
             inner_calls,
+            reminder_touched,
             knowledge_read,
             log,
             log_allowed,
@@ -2111,6 +2116,12 @@ impl Repl {
                                     n += 1;
                                     if spec.name != todo::NAME && spec.name != status::NAME {
                                         *inner_calls += 1;
+                                    }
+                                    if matches!(
+                                        spec.name.as_str(),
+                                        "remind_me_in" | "cancel_reminder"
+                                    ) {
+                                        *reminder_touched = true;
                                     }
                                     let id = format!("{call_id}.{n}");
                                     let args = merge_args(&spec, &args);

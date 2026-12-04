@@ -81,6 +81,7 @@ use crate::durability::{
 use crate::endless::{Endless, MemoryMode, SetMode, UnitFilter, ViewRender};
 use crate::frame::{self, Frame, Transport};
 use crate::peers::SpawnSubagentTool;
+use crate::reminder_nudge::{self, PendingReminder, ReminderNudgeState};
 use crate::repl::{self, Repl, RunCx};
 use crate::rpc_turns::{CellPromotion, PromoteOutcome};
 use crate::snap;
@@ -677,6 +678,8 @@ pub struct SessionState {
     /// A `set_status` title was written this turn (212 §8.3): the session counts as titled
     /// on handback. In memory only.
     pub status_titled: bool,
+    /// Pending-reminders `<nudge>` cadence and throttle state; in memory only.
+    pub reminder_nudge: ReminderNudgeState,
     /// Concept ids hinted this epoch (10 §4.2); cleared by compaction, not persisted.
     pub hinted: BTreeSet<String>,
     /// Round of this turn in which the last `<knowledge>` check ran.
@@ -785,6 +788,7 @@ impl SessionState {
             tool_calls_since_status: 0,
             status_quiet: true,
             status_titled: false,
+            reminder_nudge: ReminderNudgeState::default(),
             hinted: BTreeSet::new(),
             knowledge_hinted_round: 0,
             knowledge_read: BTreeSet::new(),
@@ -4735,22 +4739,63 @@ impl Turn {
         self.shared.rt.publish(event).await;
     }
 
-    /// 212 §10: the round prelude asks for `set_status` now — the tool is in this
-    /// turn's array, the cadence is on for this session, and it is not the dreaming one.
-    fn status_nudge_due(&self) -> bool {
-        let every = self
-            .shared
+    /// Effective `status_every` cadence for this session.
+    fn status_every(&self) -> u32 {
+        self.shared
             .toolset
             .read()
             .as_ref()
             .and_then(|t| t.status_every)
-            .unwrap_or(self.shared.cfg.status_every);
+            .unwrap_or(self.shared.cfg.status_every)
+    }
+
+    /// 212 §10: the round prelude asks for `set_status` now — the tool is in this
+    /// turn's array, the cadence is on for this session, and it is not the dreaming one.
+    fn status_nudge_due(&self) -> bool {
+        let every = self.status_every();
         status::nudge_due(
             self.state.tool_calls_since_status,
             self.state.status_quiet,
             every,
         ) && self.tools.iter().any(|t| t.name.as_str() == status::NAME)
             && !self.consolidating()
+    }
+
+    /// Pending reminders for this session: in-memory from `Jobs` when alive,
+    /// falling back to the indexed `reminders` table query if `Jobs` is absent.
+    async fn pending_reminders(&self) -> Vec<PendingReminder> {
+        let session = self.shared.id;
+        if let Ok(Some(jobs)) = ActorRef::<tools::Jobs>::lookup(tools::JOBS_ACTOR)
+            && jobs.is_alive()
+            && let Ok(list) = jobs.ask(tools::reminder::ListReminders(session)).await
+        {
+            return list.into_iter().map(PendingReminder::from).collect();
+        }
+        match self.shared.store.reminders_for(session).await {
+            Ok(rows) => rows.into_iter().map(PendingReminder::from).collect(),
+            Err(e) => {
+                tracing::warn!(%session, "reminders_for: {e:#}");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Inject a one-line `<nudge>` summarizing this session's pending reminders
+    /// at turn boundaries (`round == 0`) or every `N` tool calls, throttled so
+    /// an unchanged pending set is not repeated on consecutive model calls.
+    async fn maybe_reminder_nudge(&mut self, round: u32) {
+        let every = reminder_nudge::effective_every(self.status_every());
+        if !self.state.reminder_nudge.begin_round(round, every) {
+            return;
+        }
+        let pending = self.pending_reminders().await;
+        if let Some(text) =
+            self.state
+                .reminder_nudge
+                .evaluate(&pending, round, every, chrono::Local::now())
+        {
+            self.note("nudge", &text).await;
+        }
     }
 
     /// This is the knowledge store's consolidating (dreaming) session: it keeps no status.
@@ -5569,18 +5614,24 @@ impl Turn {
             LastStep::ToolBatch { .. } => {
                 // Preserve the resumed batch's status-nudge count across a
                 // restart so the next round matches an uninterrupted turn.
+                let resumed_counted = plan
+                    .calls
+                    .iter()
+                    .filter(|c| ![todo::NAME, status::NAME, repl::NAME].contains(&c.name.as_str()))
+                    .count() as u32;
                 if plan.calls.iter().any(|c| c.name == status::NAME) {
                     self.state.tool_calls_since_status = 0;
                     self.state.status_quiet = false;
                 } else {
-                    self.state.tool_calls_since_status += plan
-                        .calls
-                        .iter()
-                        .filter(|c| {
-                            ![todo::NAME, status::NAME, repl::NAME].contains(&c.name.as_str())
-                        })
-                        .count() as u32;
+                    self.state.tool_calls_since_status += resumed_counted;
                 }
+                let resumed_touched_reminder = plan
+                    .calls
+                    .iter()
+                    .any(|c| matches!(c.name.as_str(), "remind_me_in" | "cancel_reminder"));
+                self.state
+                    .reminder_nudge
+                    .record_tool_calls(resumed_counted, resumed_touched_reminder);
                 let dangling = self.dangling_calls();
                 if dangling.is_empty() || !same_calls(&dangling, &plan.calls) {
                     self.report(plan, Vec::new(), Vec::new()).await;
@@ -8315,6 +8366,7 @@ impl Turn {
                 self.state.status = None;
                 self.state.tool_calls_since_status = 0;
                 self.state.status_quiet = true;
+                self.state.reminder_nudge.begin_turn();
                 self.state.knowledge_hinted_round = 0;
                 self.state.surface_rounds = 0;
                 self.state.cell_rounds = 0;
@@ -9262,6 +9314,10 @@ impl Turn {
         if let Some(text) = self.view.as_mut().and_then(|v| v.note.take()) {
             self.note("memory", &text).await;
         }
+        // Occasional one-line `<nudge>` listing pending `remind_me_in` timers.
+        if chat && !self.consolidating() {
+            self.maybe_reminder_nudge(round).await;
+        }
         let (head, mut msgs) = self.projected(&images);
         // 137 D4: the view blocks precede the turn's rows, one user message
         // each with the transport's cache marks; empty once an overflow cut
@@ -9784,10 +9840,21 @@ impl Turn {
         let mut plan: Option<Vec<todo::Todo>> = None;
         // 212 §10: every call counts toward the status nudge but `todo`, `set_status` and
         // `python` itself; a cell's inner calls are added after it runs.
-        self.state.tool_calls_since_status += calls
+        let batch_counted = calls
             .iter()
             .filter(|c| ![todo::NAME, status::NAME, repl::NAME].contains(&c.fn_name.as_str()))
             .count() as u32;
+        self.state.tool_calls_since_status += batch_counted;
+        let touched_reminder = calls
+            .iter()
+            .any(|c| matches!(c.fn_name.as_str(), "remind_me_in" | "cancel_reminder"))
+            || bridged
+                .iter()
+                .flatten()
+                .any(|n| matches!(n.as_str(), "remind_me_in" | "cancel_reminder"));
+        self.state
+            .reminder_nudge
+            .record_tool_calls(batch_counted, touched_reminder);
         for (i, call) in calls.iter().enumerate() {
             if cancelled || outputs[i].is_some() {
                 continue;
@@ -10282,7 +10349,12 @@ impl Turn {
             *plan = Some(std::mem::take(&mut repl.todo));
             self.state.todo_touched_round = round;
         }
-        self.state.tool_calls_since_status += std::mem::take(&mut repl.inner_calls);
+        let inner_calls = std::mem::take(&mut repl.inner_calls);
+        let reminder_touched = std::mem::take(&mut repl.reminder_touched);
+        self.state.tool_calls_since_status += inner_calls;
+        self.state
+            .reminder_nudge
+            .record_tool_calls(inner_calls, reminder_touched);
         self.log_calls += std::mem::take(&mut repl.log_calls);
         self.log_ms += std::mem::take(&mut repl.log_ms);
         self.state
@@ -10635,6 +10707,7 @@ impl Turn {
         self.state.epoch = n;
         self.state.used = self.calibrated(self.est_frame());
         self.state.pressure_sent = false;
+        self.state.reminder_nudge.on_compacted();
         self.state.last_after = None;
         self.reset_this_round = true;
         self.since = self.state.history.len();
@@ -11170,6 +11243,7 @@ impl Turn {
         self.state.used = after;
         self.state.epoch = n;
         self.state.pressure_sent = false;
+        self.state.reminder_nudge.on_compacted();
         self.state.hinted.clear();
         self.state.knowledge_read.clear();
         self.state.files_written.clear();
@@ -12972,6 +13046,10 @@ mod runtime_bridge_tests;
 /// 212 §13: `set_status` state, events, title guards, nudge cadence and the python bridge.
 #[cfg(test)]
 mod status_tests;
+
+/// Pending-reminders `<nudge>` turn-boundary / mid-turn cadence and event exclusion.
+#[cfg(test)]
+mod reminder_nudge_tests;
 
 #[cfg(test)]
 mod mcp_live_tests;

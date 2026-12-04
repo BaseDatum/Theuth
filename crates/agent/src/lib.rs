@@ -145,6 +145,7 @@ pub mod projects;
 /// System prompt section listing, overrides, and reset helpers.
 pub mod prompt_sections;
 pub mod providers;
+pub mod reminder_nudge;
 pub mod repl;
 pub mod search;
 pub mod sensor;

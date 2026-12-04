@@ -1055,6 +1055,7 @@ const ENVELOPES: &[&str] = &[
     "schedule",
     "knowledge",
     "surface_error",
+    "nudge",
 ];
 
 /// 145 §0.7, the envelope guard: `None` for a sentence carrying a harness
@@ -2475,6 +2476,14 @@ mod tests {
         assert_eq!(guard("<job_result id=\"j1\">done</job_result>"), None);
         assert_eq!(guard("Done, see </message>."), None);
         assert_eq!(guard("<reminder>"), None);
+        assert_eq!(
+            guard("<nudge>2 reminders pending: r9 (fires 15:42, \"check gate\").</nudge>"),
+            None
+        );
+        assert_eq!(
+            guard("I will nudge the release manager.").as_deref(),
+            Some("I will nudge the release manager.")
+        );
         assert_eq!(
             guard("I ran search_web.").as_deref(),
             Some("I ran search web.")
