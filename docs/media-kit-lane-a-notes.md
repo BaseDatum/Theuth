@@ -227,3 +227,58 @@ a user comment):
   carrying both `media.group` AND `media.items: MediaGalleryItem[]` (with every image snapshotted
   into `<data_dir>/artifacts/`). Separate `show{path}` calls in one turn each emit their own
   `Kind::Image` card (optionally linked by `media.group`).
+
+---
+
+## 5. Addendum (Uncapped Streaming, Range Serving, Storage Stats, Provenance)
+
+### Uncapped streaming media ingest
+- `Kind::Video`, `Kind::Audio`, and `Kind::Image` artifacts have **no size cap** (the 32 MiB
+  `MAX_BYTES` cap remains only for non-media kinds).
+- Media ingest streams in 64 KiB chunks directly from `origin` into `<data_dir>/artifacts/<id>.<ext>`
+  with incremental SHA-256 hashing — never loading whole files into `Vec<u8>`.
+- Probing streams from disk (`media::probe_media_file`): `symphonia` reads directly from `std::fs::File`,
+  MP4/MOV/M4V seeks past `mdat` to parse only `moov`, WebM/EBML stops at the first `Cluster`, and
+  image dimensions read only header bytes.
+
+### Ranged RPC read (`get_attachment_range`)
+For remote/web/private clients that cannot use desktop-local `asset://` and would exceed the 64 MiB
+JSON-RPC frame cap with `get_attachment`:
+- RPC method: `"get_attachment_range"`
+- Params: `(path: string, offset: number, len: number, session?: SessionId | null)`
+- `len` is clamped to `MAX_RANGE_CHUNK_BYTES` (`4 MiB` raw ≈ `5.33 MiB` base64 per call).
+- Return shape (`AttachmentRange`):
+  ```json
+  {
+    "bytes": "<standard base64>",
+    "mime": "video/mp4",
+    "offset": 0,
+    "len": 4194304,
+    "total_bytes": 125829120,
+    "eof": false
+  }
+  ```
+
+### Storage totals RPC (`artifacts.storage_stats`)
+Matches Lane D's `crates/desktop/ui/src/lib/artifactStorage.ts`:
+- RPC method: `"artifacts.storage_stats"`
+- Params: `()` (none)
+- Return shape (`ArtifactStorageStats`):
+  ```json
+  {
+    "kinds": [
+      { "kind": "video", "bytes": 104857600, "count": 2 },
+      { "kind": "audio", "bytes": 4194304, "count": 1 }
+    ],
+    "total_bytes": 109051904
+  }
+  ```
+  (`bytes` are deduplicated per `(kind, id)`; `count` is the record count per kind; ordered by
+  `bytes DESC, kind ASC`.)
+
+### Provenance sidecar (`<blob>.provenance.json`)
+- Placed beside `<blob>.notes.json` as `<artifact.path>.provenance.json` (i.e. `<id>.<ext>.provenance.json`).
+- Automatically preserved by `State::sweep()` (stem == `<id>`).
+- Read by `artifact::media_notes::read_provenance(&artifact.path)` and automatically included under
+  the `"provenance"` key in `media_control(card, "state")` responses when present.
+

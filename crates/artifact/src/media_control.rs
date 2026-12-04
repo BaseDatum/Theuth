@@ -553,24 +553,30 @@ impl Tool for MediaControlTool {
             Outcome::NoClient | Outcome::TimedOut => return Ok(ToolOutput::err(NO_CLIENT_ERROR)),
         };
 
-        // For `state`, ensure persisted sidecar annotations are always included (contract §2 & §3).
+        // For `state`, ensure persisted sidecar annotations and optional provenance are included
+        // (contract §2, §3 & addendum §5).
         if action == "state"
             && let Some(art) = &resolved_art
-            && let Ok(notes) = media_notes::read_notes(&art.path).await
         {
             if !result.is_object() {
                 result = serde_json::json!({});
             }
             if let Some(obj) = result.as_object_mut() {
-                let has_non_empty = obj
-                    .get("annotations")
-                    .and_then(serde_json::Value::as_array)
-                    .is_some_and(|arr| !arr.is_empty());
-                if !has_non_empty || !notes.is_empty() {
-                    obj.insert(
-                        "annotations".to_owned(),
-                        serde_json::to_value(&notes).unwrap_or_else(|_| serde_json::json!([])),
-                    );
+                if let Ok(notes) = media_notes::read_notes(&art.path).await {
+                    let has_non_empty = obj
+                        .get("annotations")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|arr| !arr.is_empty());
+                    if !has_non_empty || !notes.is_empty() {
+                        obj.insert(
+                            "annotations".to_owned(),
+                            serde_json::to_value(&notes)
+                                .unwrap_or_else(|_| serde_json::json!([])),
+                        );
+                    }
+                }
+                if let Some(prov) = media_notes::read_provenance(&art.path).await {
+                    obj.insert("provenance".to_owned(), prov);
                 }
             }
         }

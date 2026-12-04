@@ -131,6 +131,24 @@ pub fn sidecar_path(artifact_path: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// Sidecar path `<artifact>.provenance.json` written beside `<artifact>.notes.json`
+/// by Lane D (preserved by `State::sweep` because its stem is `<id>`).
+pub fn provenance_sidecar_path(artifact_path: &Path) -> PathBuf {
+    let mut s = artifact_path.as_os_str().to_os_string();
+    s.push(".provenance.json");
+    PathBuf::from(s)
+}
+
+/// Read `<artifact>.provenance.json` if present and valid JSON; returns `None` otherwise.
+pub async fn read_provenance(artifact_path: &Path) -> Option<serde_json::Value> {
+    let path = provenance_sidecar_path(artifact_path);
+    let bytes = tokio::fs::read(&path).await.ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
 /// Read all persisted notes from `<artifact>.notes.json`. Returns an empty list
 /// when the sidecar does not exist yet.
 pub async fn read_notes(artifact_path: &Path) -> Result<Vec<MediaNote>, String> {

@@ -5,14 +5,14 @@
 //! probing/decoding and minimal container header parsers for MP4/MOV/M4V, WebM,
 //! FLAC, and raster image dimensions. No FFmpeg/ffprobe at runtime.
 
-use std::io::Cursor;
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use symphonia::core::codecs::audio::{AudioDecoderOptions, CODEC_ID_NULL_AUDIO};
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 
 /// Default target waveform peak buckets per second.
@@ -23,6 +23,10 @@ const MAX_PEAK_BUCKETS: usize = 4_000;
 pub const MAX_CAPTION_BYTES: u64 = 4 * 1024 * 1024;
 /// Maximum poster image size copied into the artifact store (8 MiB).
 pub const MAX_POSTER_BYTES: u64 = 8 * 1024 * 1024;
+/// Maximum MP4 `moov` atom size read into memory while seeking past `mdat` (32 MiB).
+const MAX_MOOV_BYTES: u64 = 32 * 1024 * 1024;
+/// Maximum WebM `Info` / `Tracks` header element size read into memory (8 MiB).
+const MAX_EBML_HEADER_ELEM_BYTES: u64 = 8 * 1024 * 1024;
 
 /// A sibling `.vtt` / `.srt` caption track discovered alongside a video or audio file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -165,6 +169,89 @@ pub fn probe_media(kind: crate::Kind, bytes: &[u8], ext: &str) -> ProbeResult {
     }
 }
 
+/// Probe a media file directly from disk without reading the whole file into memory.
+///
+/// Streams audio through `symphonia` over `std::fs::File`, seeks past MP4 `mdat` boxes
+/// to read only `moov`, stops WebM/EBML scanning at the first `Cluster`, and reads only
+/// image header bytes.
+pub fn probe_media_file(kind: crate::Kind, path: &Path, ext: &str) -> ProbeResult {
+    match kind {
+        crate::Kind::Image => {
+            let mut out = ProbeResult::default();
+            if let Some((w, h)) = probe_image_dims_file(path) {
+                out.width = Some(w);
+                out.height = Some(h);
+            }
+            out
+        }
+        crate::Kind::Audio => probe_audio_file(path, ext, true),
+        crate::Kind::Video => probe_video_file(path, ext),
+        _ => ProbeResult::default(),
+    }
+}
+
+/// Probe raster image pixel dimensions from disk by reading only header bytes (and seeking
+/// past oversized JPEG APP/EXIF segments when needed).
+pub fn probe_image_dims_file(path: &Path) -> Option<(u32, u32)> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut head = vec![0u8; 65_536];
+    let n = file.read(&mut head).ok()?;
+    head.truncate(n);
+    if let Some(dims) = probe_image_dims(&head) {
+        return Some(dims);
+    }
+    // Large JPEG with > 64 KiB EXIF/ICC profile before SOF: seek segment-by-segment.
+    if head.len() >= 2 && head[0] == 0xFF && head[1] == 0xD8 {
+        return probe_jpeg_dims_reader(&mut file);
+    }
+    None
+}
+
+fn probe_jpeg_dims_reader<R: Read + Seek>(r: &mut R) -> Option<(u32, u32)> {
+    r.seek(SeekFrom::Start(2)).ok()?;
+    let mut byte = [0u8; 1];
+    loop {
+        if r.read_exact(&mut byte).is_err() {
+            return None;
+        }
+        if byte[0] != 0xFF {
+            continue;
+        }
+        let mut marker = 0xFFu8;
+        while marker == 0xFF {
+            if r.read_exact(&mut byte).is_err() {
+                return None;
+            }
+            marker = byte[0];
+        }
+        if marker == 0x00 || marker == 0x01 || (0xD0..=0xD9).contains(&marker) {
+            if marker == 0xD9 {
+                return None;
+            }
+            continue;
+        }
+        let mut len_buf = [0u8; 2];
+        r.read_exact(&mut len_buf).ok()?;
+        let seg_len = u16::from_be_bytes(len_buf) as usize;
+        if seg_len < 2 {
+            return None;
+        }
+        let is_sof = matches!(
+            marker,
+            0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+        );
+        if is_sof && seg_len >= 7 {
+            let mut sof = [0u8; 5];
+            r.read_exact(&mut sof).ok()?;
+            let h = u16::from_be_bytes([sof[1], sof[2]]) as u32;
+            let w = u16::from_be_bytes([sof[3], sof[4]]) as u32;
+            return (w > 0 && h > 0).then_some((w, h));
+        }
+        let skip = i64::try_from(seg_len - 2).ok()?;
+        r.seek(SeekFrom::Current(skip)).ok()?;
+    }
+}
+
 /// Probe raster image pixel dimensions from PNG, JPEG, GIF, or WebP headers.
 pub fn probe_image_dims(bytes: &[u8]) -> Option<(u32, u32)> {
     // PNG: 8-byte signature + 4-byte length + "IHDR" + u32 width + u32 height.
@@ -255,20 +342,52 @@ fn probe_jpeg_dims(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// Probe audio metadata (`duration_ms`, `sample_rate`, `channels`) and optionally decode
-/// waveform peaks via `symphonia`.
+/// waveform peaks via `symphonia` from an in-memory buffer.
 pub fn probe_audio(bytes: &[u8], ext: &str, compute_peaks: bool) -> ProbeResult {
-    let mut out = ProbeResult::default();
     // Handle FLAC STREAMINFO header directly (workspace symphonia omits the flac feature).
     if ext.eq_ignore_ascii_case("flac")
         && let Some((sr, ch, dur)) = probe_flac_header(bytes)
     {
-        out.sample_rate = Some(sr);
-        out.channels = Some(ch);
-        out.duration_ms = dur;
-        return out;
+        return ProbeResult {
+            sample_rate: Some(sr),
+            channels: Some(ch),
+            duration_ms: dur,
+            ..ProbeResult::default()
+        };
     }
+    probe_audio_source(Box::new(Cursor::new(bytes.to_vec())), ext, compute_peaks)
+}
 
-    let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes.to_vec())), Default::default());
+/// Probe audio metadata and optionally decode waveform peaks directly from a file on disk
+/// without loading the file into a `Vec<u8>`.
+pub fn probe_audio_file(path: &Path, ext: &str, compute_peaks: bool) -> ProbeResult {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return ProbeResult::default();
+    };
+    if ext.eq_ignore_ascii_case("flac") {
+        let mut hdr = [0u8; 42];
+        if file.read_exact(&mut hdr).is_ok()
+            && let Some((sr, ch, dur)) = probe_flac_header(&hdr)
+        {
+            return ProbeResult {
+                sample_rate: Some(sr),
+                channels: Some(ch),
+                duration_ms: dur,
+                ..ProbeResult::default()
+            };
+        }
+        let _ = file.seek(SeekFrom::Start(0));
+    }
+    probe_audio_source(Box::new(file), ext, compute_peaks)
+}
+
+fn probe_audio_source(
+    source: Box<dyn MediaSource>,
+    ext: &str,
+    compute_peaks: bool,
+) -> ProbeResult {
+    let mut out = ProbeResult::default();
+    let mss = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
     if !ext.is_empty() {
         hint.with_extension(ext);
@@ -454,6 +573,181 @@ fn probe_flac_header(bytes: &[u8]) -> Option<(u32, u16, Option<u64>)> {
     let duration_ms = (total_samples > 0)
         .then(|| (total_samples.saturating_mul(1_000)) / u64::from(sample_rate));
     Some((sample_rate, channels, duration_ms))
+}
+
+/// Probe video container headers from a file on disk without reading `mdat`/media clusters
+/// into memory.
+pub fn probe_video_file(path: &Path, ext: &str) -> ProbeResult {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return ProbeResult::default();
+    };
+    let mut magic = [0u8; 4];
+    let has_ebml_magic = file.read_exact(&mut magic).is_ok() && magic == [0x1A, 0x45, 0xDF, 0xA3];
+    let _ = file.seek(SeekFrom::Start(0));
+
+    let mut out = if ext.eq_ignore_ascii_case("webm") || has_ebml_magic {
+        probe_webm_reader(&mut file)
+    } else {
+        probe_isobmff_reader(&mut file)
+    };
+
+    if out.sample_rate.is_none() || out.channels.is_none() || out.duration_ms.is_none() {
+        let audio = probe_audio_file(path, ext, false);
+        if out.sample_rate.is_none() {
+            out.sample_rate = audio.sample_rate;
+        }
+        if out.channels.is_none() {
+            out.channels = audio.channels;
+        }
+        if out.duration_ms.is_none() {
+            out.duration_ms = audio.duration_ms;
+        }
+    }
+    out
+}
+
+/// Seek through top-level MP4/MOV/M4V boxes on disk, skipping `mdat`, and parse only `moov`.
+fn probe_isobmff_reader<R: Read + Seek>(r: &mut R) -> ProbeResult {
+    let mut out = ProbeResult::default();
+    let Ok(file_len) = r.seek(SeekFrom::End(0)) else {
+        return out;
+    };
+    if r.seek(SeekFrom::Start(0)).is_err() {
+        return out;
+    }
+    let mut pos = 0u64;
+    while pos + 8 <= file_len {
+        let mut hdr = [0u8; 8];
+        if r.read_exact(&mut hdr).is_err() {
+            break;
+        }
+        let size32 = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as u64;
+        let fourcc = [hdr[4], hdr[5], hdr[6], hdr[7]];
+        let (hdr_len, total_len) = if size32 == 1 {
+            if pos + 16 > file_len {
+                break;
+            }
+            let mut ext = [0u8; 8];
+            if r.read_exact(&mut ext).is_err() {
+                break;
+            }
+            (16u64, u64::from_be_bytes(ext))
+        } else if size32 == 0 {
+            (8u64, file_len - pos)
+        } else {
+            (8u64, size32)
+        };
+        if total_len < hdr_len || pos + total_len > file_len {
+            break;
+        }
+        let payload_len = total_len - hdr_len;
+        if &fourcc == b"moov" {
+            if payload_len <= MAX_MOOV_BYTES {
+                let mut buf = vec![0u8; payload_len as usize];
+                if r.read_exact(&mut buf).is_ok() {
+                    parse_moov(&buf, &mut out);
+                }
+            }
+            break;
+        }
+        pos += total_len;
+        if r.seek(SeekFrom::Start(pos)).is_err() {
+            break;
+        }
+    }
+    out
+}
+
+/// Read only `Info` and `Tracks` elements from a WebM/Matroska file on disk, stopping
+/// before media `Cluster` elements.
+fn probe_webm_reader<R: Read + Seek>(r: &mut R) -> ProbeResult {
+    let mut out = ProbeResult::default();
+    let Ok(file_len) = r.seek(SeekFrom::End(0)) else {
+        return out;
+    };
+    if r.seek(SeekFrom::Start(0)).is_err() {
+        return out;
+    }
+    let mut pos = 0u64;
+    while pos < file_len {
+        let Some((id, size, hdr_len)) = read_ebml_header_stream(r, pos, file_len) else {
+            break;
+        };
+        let data_start = pos + hdr_len;
+        let data_end = match size {
+            Some(n) => data_start.saturating_add(n).min(file_len),
+            None => file_len,
+        };
+        if id == 0x1853_8067 {
+            // Segment: walk top-level children seeking past anything except Info & Tracks.
+            let mut cpos = data_start;
+            let mut found_info = false;
+            let mut found_tracks = false;
+            while cpos < data_end && !(found_info && found_tracks) {
+                let Some((cid, csize, chdr)) = read_ebml_header_stream(r, cpos, data_end) else {
+                    break;
+                };
+                let cstart = cpos + chdr;
+                let cend = match csize {
+                    Some(n) => cstart.saturating_add(n).min(data_end),
+                    None => data_end,
+                };
+                let clen = cend.saturating_sub(cstart);
+                match cid {
+                    0x1549_A966 if clen <= MAX_EBML_HEADER_ELEM_BYTES => {
+                        let mut buf = vec![0u8; clen as usize];
+                        if r.read_exact(&mut buf).is_ok() {
+                            parse_webm_info(&buf, &mut out);
+                        }
+                        found_info = true;
+                    }
+                    0x1654_AE6B if clen <= MAX_EBML_HEADER_ELEM_BYTES => {
+                        let mut buf = vec![0u8; clen as usize];
+                        if r.read_exact(&mut buf).is_ok() {
+                            parse_webm_tracks(&buf, &mut out);
+                        }
+                        found_tracks = true;
+                    }
+                    0x1F43_B675 => {
+                        // Cluster: stop scanning once media clusters start.
+                        if found_info || found_tracks {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                if cend <= cpos {
+                    break;
+                }
+                cpos = cend;
+            }
+            break;
+        }
+        if data_end <= pos {
+            break;
+        }
+        pos = data_end;
+    }
+    out
+}
+
+fn read_ebml_header_stream<R: Read + Seek>(
+    r: &mut R,
+    pos: u64,
+    limit: u64,
+) -> Option<(u32, Option<u64>, u64)> {
+    r.seek(SeekFrom::Start(pos)).ok()?;
+    let avail = (limit.saturating_sub(pos)).min(12) as usize;
+    if avail < 2 {
+        return None;
+    }
+    let mut buf = [0u8; 12];
+    r.read_exact(&mut buf[..avail]).ok()?;
+    let (id, id_len) = read_ebml_id(&buf[..avail], 0)?;
+    let (size, size_len) = read_ebml_size(&buf[..avail], id_len)?;
+    let hdr_len = (id_len + size_len) as u64;
+    r.seek(SeekFrom::Start(pos + hdr_len)).ok()?;
+    Some((id, size, hdr_len))
 }
 
 /// Probe video container headers (MP4/MOV/M4V or WebM) for width, height, duration, fps,
@@ -1418,5 +1712,36 @@ mod tests {
         assert_eq!(caps[2].label, "Captions");
 
         assert_eq!(discover_poster(&video), Some(poster));
+    }
+
+    #[test]
+    fn probes_media_files_from_disk_without_loading_mdat() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Streaming WAV probe from disk.
+        let wav_path = dir.path().join("tone.wav");
+        std::fs::write(&wav_path, make_wav(16_000, 1, 500)).unwrap();
+        let ares = probe_media_file(crate::Kind::Audio, &wav_path, "wav");
+        assert_eq!(ares.sample_rate, Some(16_000));
+        assert_eq!(ares.channels, Some(1));
+        assert_eq!(ares.duration_ms, Some(500));
+        assert!(ares.peaks.is_some());
+
+        // Streaming MP4 probe where a large mdat precedes moov (typical camera recording).
+        let mp4 = make_mp4(1920, 1080, 4, 24);
+        // Splice a 256 KiB mdat between ftyp and moov.
+        let (_, _, ftyp_end) = read_mp4_box(&mp4, 0).unwrap();
+        let mut with_mdat = mp4[..ftyp_end].to_vec();
+        let mdat_payload = vec![0xAAu8; 256 * 1024];
+        with_mdat.extend(mp4_box(b"mdat", &mdat_payload));
+        with_mdat.extend_from_slice(&mp4[ftyp_end..]);
+        let mp4_path = dir.path().join("clip.mp4");
+        std::fs::write(&mp4_path, &with_mdat).unwrap();
+
+        let vres = probe_media_file(crate::Kind::Video, &mp4_path, "mp4");
+        assert_eq!(vres.width, Some(1920));
+        assert_eq!(vres.height, Some(1080));
+        assert_eq!(vres.duration_ms, Some(4_000));
+        assert_eq!(vres.fps, Some(24.0));
     }
 }

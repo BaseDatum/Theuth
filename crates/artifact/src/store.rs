@@ -14,7 +14,9 @@ use anyhow::Context as _;
 use kameo::actor::ActorRef;
 use runtime::{Runtime, SessionId};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tools::SessionResources;
 
 use crate::archive;
@@ -24,8 +26,9 @@ use crate::pdf::{self, Source};
 use crate::search;
 use crate::tools::ShowArgs;
 use crate::{
-    Artifact, ArtifactShown, ClaimInvocation, Commit, CommitWithSidecars, CompleteInvocation, Kind,
-    MAX_BYTES, MAX_MEDIA_BYTES, MAX_MODEL_BYTES, MAX_PNG_BYTES, MarkInvocationUnknown, svg,
+    Artifact, ArtifactKindStorage, ArtifactShown, ArtifactStorageStats, ClaimInvocation, Commit,
+    CommitWithSidecars, CompleteInvocation, Kind, MAX_BYTES, MAX_MODEL_BYTES, MAX_PNG_BYTES,
+    MarkInvocationUnknown, svg,
 };
 use crate::{inline, sniff};
 
@@ -445,12 +448,54 @@ async fn read_model_source_sidecar(origin: &Path) -> Option<Vec<u8>> {
     None
 }
 
+/// Payload of a resolved `show` input: non-media kinds stay in memory (capped by [`MAX_BYTES`]),
+/// whereas media files (`video`, `audio`, `image`) stream directly from disk with incremental
+/// SHA-256 hashing and no size cap.
+enum InputBody {
+    InMemory(Vec<u8>),
+    StreamFile {
+        src: PathBuf,
+        len: u64,
+        /// First ≤ 64 KiB for magic-byte sniffing and image MIME detection.
+        head: Vec<u8>,
+    },
+}
+
+impl InputBody {
+    fn len_bytes(&self) -> u64 {
+        match self {
+            Self::InMemory(b) => b.len() as u64,
+            Self::StreamFile { len, .. } => *len,
+        }
+    }
+
+    fn sniff_bytes(&self) -> &[u8] {
+        match self {
+            Self::InMemory(b) => b,
+            Self::StreamFile { head, .. } => head,
+        }
+    }
+}
+
+/// Read at most `limit` leading bytes from `path` for header/magic sniffing.
+async fn read_head(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut buf = Vec::with_capacity(limit.min(65_536));
+    file.take(limit as u64)
+        .read_to_end(&mut buf)
+        .await
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(buf)
+}
+
 /// One `show` after its arguments are resolved and its draft saved (150 §D1).
 struct Input {
     name: String,
-    /// What is shown: `content`'s bytes, the file's bytes, or the edited text.
-    bytes: Vec<u8>,
-    /// The text, when `bytes` came from `content`, `edits` or a `.md`/`.typ` file under a `.pdf` name.
+    /// What is shown: in-memory bytes for non-media kinds, or a stream handle for media kinds.
+    body: InputBody,
+    /// The text, when bytes came from `content`, `edits` or a `.md`/`.typ` file under a `.pdf` name.
     content: Option<String>,
     /// The `path` argument.
     origin: Option<PathBuf>,
@@ -807,6 +852,133 @@ impl State {
         Ok(path)
     }
 
+    /// Stream-copy `src` into `<dir>/<sha16>.<ext>` while computing its incremental SHA-256 hash
+    /// in 64 KiB chunks. Never allocates a whole-file `Vec<u8>`. Returns `(id, blob_path, bytes)`.
+    async fn stream_put_blob_from_path(
+        &self,
+        src: &Path,
+        name: &str,
+    ) -> anyhow::Result<(String, PathBuf, u64)> {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let part = self.dir.join(format!(
+            "stream.{}.{}.part",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let copied = async {
+            let mut reader = tokio::fs::File::open(src)
+                .await
+                .with_context(|| format!("open {}", src.display()))?;
+            let mut writer = tokio::fs::File::create(&part)
+                .await
+                .with_context(|| format!("create {}", part.display()))?;
+            let mut hasher = Sha256::new();
+            let mut buf = vec![0u8; 64 * 1024];
+            let mut total = 0u64;
+            loop {
+                let n = reader
+                    .read(&mut buf)
+                    .await
+                    .with_context(|| format!("read {}", src.display()))?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+                writer
+                    .write_all(&buf[..n])
+                    .await
+                    .with_context(|| format!("write {}", part.display()))?;
+                total = total.saturating_add(n as u64);
+            }
+            writer
+                .flush()
+                .await
+                .with_context(|| format!("flush {}", part.display()))?;
+            let mut id = hex::encode(hasher.finalize());
+            id.truncate(16);
+            Ok::<_, anyhow::Error>((id, total))
+        }
+        .await;
+        let (id, total) = match copied {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&part).await;
+                return Err(e);
+            }
+        };
+        let dest = self.dir.join(blob_name(&id, name));
+        if tokio::fs::try_exists(&dest).await.unwrap_or(false) {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Ok((id, dest, total));
+        }
+        if let Err(e) = tokio::fs::rename(&part, &dest).await {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(e).with_context(|| format!("rename {}", dest.display()));
+        }
+        Ok((id, dest, total))
+    }
+
+    /// Stream-copy a sidecar file (gallery image, compare image, poster, caption) into
+    /// `<dir>/<file>` in 64 KiB chunks without loading the file into memory.
+    async fn stream_copy_sidecar(&self, src: &Path, file: &str) -> anyhow::Result<(PathBuf, u64)> {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dest = self.dir.join(file);
+        if tokio::fs::try_exists(&dest).await.unwrap_or(false) {
+            let len = tokio::fs::metadata(&dest)
+                .await
+                .map(|m| m.len())
+                .unwrap_or(0);
+            return Ok((dest, len));
+        }
+        let part = self.dir.join(format!(
+            "{file}.{}.{}.part",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let copied = async {
+            let mut reader = tokio::fs::File::open(src)
+                .await
+                .with_context(|| format!("open {}", src.display()))?;
+            let mut writer = tokio::fs::File::create(&part)
+                .await
+                .with_context(|| format!("create {}", part.display()))?;
+            let mut buf = vec![0u8; 64 * 1024];
+            let mut total = 0u64;
+            loop {
+                let n = reader
+                    .read(&mut buf)
+                    .await
+                    .with_context(|| format!("read {}", src.display()))?;
+                if n == 0 {
+                    break;
+                }
+                writer
+                    .write_all(&buf[..n])
+                    .await
+                    .with_context(|| format!("write {}", part.display()))?;
+                total = total.saturating_add(n as u64);
+            }
+            writer
+                .flush()
+                .await
+                .with_context(|| format!("flush {}", part.display()))?;
+            Ok::<_, anyhow::Error>(total)
+        }
+        .await;
+        let total = match copied {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&part).await;
+                return Err(e);
+            }
+        };
+        if let Err(e) = tokio::fs::rename(&part, &dest).await {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(e).with_context(|| format!("rename {}", dest.display()));
+        }
+        Ok((dest, total))
+    }
+
     /// 35 §3.3 `Show`: validate → kind → compile/rasterise → blob → version →
     /// insert → publish. `Err` is what the model reads.
     pub async fn show(
@@ -971,7 +1143,7 @@ impl State {
     async fn resolve(&self, session: SessionId, args: ShowArgs) -> Result<Input, String> {
         let base = Input {
             name: String::new(),
-            bytes: Vec::new(),
+            body: InputBody::InMemory(Vec::new()),
             content: None,
             origin: None,
             draft: None,
@@ -1035,7 +1207,7 @@ impl State {
                 };
                 Ok(Input {
                     name,
-                    bytes: content.clone().into_bytes(),
+                    body: InputBody::InMemory(content.clone().into_bytes()),
                     content: Some(content),
                     draft: Some(draft),
                     ..base
@@ -1057,7 +1229,7 @@ impl State {
                     .await?;
                 Ok(Input {
                     name,
-                    bytes: content.clone().into_bytes(),
+                    body: InputBody::InMemory(content.clone().into_bytes()),
                     content: Some(content),
                     draft: Some(draft),
                     source,
@@ -1077,14 +1249,30 @@ impl State {
                     .name
                     .or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()))
                     .ok_or_else(|| format!("{}: no file name", path.display()))?;
+                let group = base.group.or(auto_group);
                 let kind_hint = kind::of(&name);
-                let max_bytes = match kind_hint {
-                    Kind::Model => MAX_MODEL_BYTES,
-                    Kind::Video | Kind::Audio => MAX_MEDIA_BYTES,
-                    _ => MAX_BYTES,
-                };
+                // Media kinds (video, audio, image) have NO size cap and stream directly from disk.
+                if matches!(kind_hint, Kind::Video | Kind::Audio | Kind::Image) {
+                    let head = read_head(&path, 65_536).await?;
+                    return Ok(Input {
+                        name,
+                        body: InputBody::StreamFile {
+                            src: path.clone(),
+                            len: meta.len(),
+                            head,
+                        },
+                        content: None,
+                        origin: Some(path),
+                        extra_paths,
+                        compare_to: args.compare_to,
+                        group,
+                        ..base
+                    });
+                }
+                let is_model = kind_hint == Kind::Model;
+                let max_bytes = if is_model { MAX_MODEL_BYTES } else { MAX_BYTES };
                 if meta.len() > max_bytes {
-                    return Err(if kind_hint == Kind::Model {
+                    return Err(if is_model {
                         format!(
                             "{name}: reduce faces: {} > {}",
                             platform::fmt::bytes(meta.len()),
@@ -1095,7 +1283,7 @@ impl State {
                             "{}: {} exceeds {}",
                             path.display(),
                             platform::fmt::bytes(meta.len()),
-                            platform::fmt::bytes(max_bytes)
+                            platform::fmt::bytes(MAX_BYTES)
                         )
                     });
                 }
@@ -1118,10 +1306,9 @@ impl State {
                     }
                     None => (None, base.source),
                 };
-                let group = base.group.or(auto_group);
                 Ok(Input {
                     name,
-                    bytes,
+                    body: InputBody::InMemory(bytes),
                     content,
                     origin: Some(path),
                     source,
@@ -1220,7 +1407,7 @@ impl State {
         let t0 = Instant::now();
         let Input {
             name,
-            bytes,
+            body,
             content,
             origin,
             draft,
@@ -1234,31 +1421,34 @@ impl State {
             compare_to,
             group,
         } = input;
-        // 120 §9a: a compiled `.pdf` is sniffed by its compiler; everything else by its bytes.
+        // 120 §9a: a compiled `.pdf` is sniffed by its compiler; everything else by its bytes/header.
         let (kind, demoted) = match (kind::of(&name), &content) {
             (Kind::Pdf, Some(_)) => (Kind::Pdf, None),
-            (k, _) => sniff::demote(k, &bytes),
+            (k, _) => sniff::demote(k, body.sniff_bytes()),
         };
-        let max_bytes = match kind {
-            Kind::Model => MAX_MODEL_BYTES,
-            Kind::Video | Kind::Audio => MAX_MEDIA_BYTES,
-            _ => MAX_BYTES,
-        };
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
-            return Err(if kind == Kind::Model {
-                format!(
-                    "{name}: reduce faces: {} > {}",
-                    platform::fmt::bytes(bytes.len() as u64),
-                    platform::fmt::bytes(MAX_MODEL_BYTES)
-                )
+        let is_media = matches!(kind, Kind::Video | Kind::Audio | Kind::Image);
+        if !is_media {
+            let max_bytes = if kind == Kind::Model {
+                MAX_MODEL_BYTES
             } else {
-                format!(
-                    "{name}: {} exceeds {}",
-                    platform::fmt::bytes(bytes.len() as u64),
-                    platform::fmt::bytes(max_bytes)
-                )
+                MAX_BYTES
+            };
+            if body.len_bytes() > max_bytes {
+                return Err(if kind == Kind::Model {
+                    format!(
+                        "{name}: reduce faces: {} > {}",
+                        platform::fmt::bytes(body.len_bytes()),
+                        platform::fmt::bytes(MAX_MODEL_BYTES)
+                    )
+                } else {
+                    format!(
+                        "{name}: {} exceeds {}",
+                        platform::fmt::bytes(body.len_bytes()),
+                        platform::fmt::bytes(MAX_BYTES)
+                    )
+                }
+                .into());
             }
-            .into());
         }
         let text_kind = matches!(
             kind,
@@ -1266,12 +1456,12 @@ impl State {
         ) || (kind == Kind::Pdf && content.is_some());
         // 150 §D1: a shown file refreshes the draft for its name once it is published,
         // unless the file shown is that draft.
-        let refresh = match (&origin, text_kind) {
-            (Some(o), true)
+        let refresh = match (&origin, text_kind, &body) {
+            (Some(o), true, InputBody::InMemory(bytes))
                 if *o
                     != self
                         .drafts_dir(session)
-                        .join(draft_file(Some(&name), source, &bytes)) =>
+                        .join(draft_file(Some(&name), source, bytes)) =>
             {
                 Some(match &content {
                     Some(c) => c.clone().into_bytes(),
@@ -1299,135 +1489,158 @@ impl State {
         let _writing = self.gate.read().await;
         self.admit().map_err(|e| format!("{name}: {e}"))?;
 
-        let bytes = match (kind, &content) {
-            (Kind::Pdf, Some(content)) => {
-                let src_ext = src_ext(source);
-                if src_ext == "md" {
-                    heading_src = Some(content.as_str());
-                }
-                let src_name = format!("{}.{src_ext}", sha16(content.as_bytes()));
-                self.put_blob(&src_name, content.as_bytes())
+        let (id, path, byte_len, sniff_head, markdown_bytes) = match body {
+            InputBody::StreamFile { src, head, .. } => {
+                let (id, path, total) = self
+                    .stream_put_blob_from_path(&src, &name)
                     .await
                     .map_err(|e| format!("{name}: {e:#}"))?;
-                source_file = Some(src_name);
-                let out = pdf::compile(content, source, &self.fonts)
-                    .await
-                    .map_err(|e| format!("{name}: {e:#}"))?
-                    .map_err(|d| format!("{name}: compile failed\n{}", pdf::format_diags(&d)))?;
-                compiled = true;
-                pages = Some(out.pages);
-                receipt.warnings = out.warnings;
-                preview_png = Some(out.preview_png);
-                out.pdf
+                (id, path, total, head, None)
             }
-            (Kind::Svg, _) => {
-                let r = svg::rasterize(&bytes).map_err(|e| format!("{name}: {e:#}"))?;
-                receipt.dims = Some((r.width, r.height));
-                preview_png = Some(r.png);
-                bytes
-            }
-            // 120 §8: local images travel inside the page; nothing is written on failure.
-            (Kind::Html, _) => {
-                let n = name.clone();
-                let (bytes, images) = tokio::task::spawn_blocking(move || {
-                    let r = inline::inline_images(
-                        &bytes,
-                        |p| std::fs::metadata(p).map(|m| m.len()),
-                        |p| std::fs::read(p),
-                    )
-                    .map_err(|e| format!("{n}: {e}"))?;
-                    let images = r.images;
-                    Ok::<_, String>((r.html.into_owned(), images))
-                })
-                .await
-                .map_err(|e| format!("{name}: {e}"))??;
-                receipt.images = Some(images);
-                receipt.lines = Some(count_lines(&bytes));
-                // 150 §D4: the page as it would be published, checked before it is.
-                if check {
-                    receipt.check = Some(
-                        self.check_page(session, &name, &bytes)
-                            .await
-                            .map_err(ShowError::refused)?,
-                    );
-                }
-                bytes
-            }
-            (Kind::Markdown | Kind::Text | Kind::Mermaid, _) => {
-                receipt.lines = Some(count_lines(&bytes));
-                bytes
-            }
-            // Headers only, never extracted (35 §3.2); a corrupt archive is
-            // still shown as an Archive, just without a listing.
-            (Kind::Archive, _) => {
-                match archive::list(&bytes, &name) {
-                    Ok(l) => {
-                        receipt.files = Some(l.total_entries);
-                        listing = Some(l);
-                    }
-                    Err(e) => tracing::warn!(target: "artifact", name, "archive listing: {e:#}"),
-                }
-                bytes
-            }
-            (Kind::Csv, _) => {
-                let tsv = kind::ext(&name).as_deref() == Some("tsv");
-                if let Ok((h, _, rows)) = kind::csv_table(&bytes, tsv, 0) {
-                    receipt.table = Some((rows, h.len()));
-                }
-                bytes
-            }
-            (Kind::Model, _) => {
-                let blob_id = sha16(&bytes);
-                if let Some(orig) = &origin {
-                    if let Some(png) = read_model_preview_sidecar(orig).await {
-                        preview_png = Some(png);
-                    }
-                    if let Some(src) = read_model_source_sidecar(orig).await {
-                        let src_name = format!("{blob_id}.source.forma");
-                        self.put_blob(&src_name, &src)
+            InputBody::InMemory(bytes) => {
+                let bytes = match (kind, &content) {
+                    (Kind::Pdf, Some(content)) => {
+                        let src_ext = src_ext(source);
+                        if src_ext == "md" {
+                            heading_src = Some(content.as_str());
+                        }
+                        let src_name = format!("{}.{src_ext}", sha16(content.as_bytes()));
+                        self.put_blob(&src_name, content.as_bytes())
                             .await
                             .map_err(|e| format!("{name}: {e:#}"))?;
                         source_file = Some(src_name);
+                        let out = pdf::compile(content, source, &self.fonts)
+                            .await
+                            .map_err(|e| format!("{name}: {e:#}"))?
+                            .map_err(|d| {
+                                format!("{name}: compile failed\n{}", pdf::format_diags(&d))
+                            })?;
+                        compiled = true;
+                        pages = Some(out.pages);
+                        receipt.warnings = out.warnings;
+                        preview_png = Some(out.preview_png);
+                        out.pdf
                     }
-                }
-                if preview_png.is_none()
-                    && let Some(hook) = crate::model_preview_hook()
-                {
-                    let ext = kind::ext(&name).unwrap_or_else(|| "glb".to_owned());
-                    let raw = bytes.clone();
-                    match tokio::task::spawn_blocking(move || hook(&raw, &ext)).await {
-                        Ok(Ok(png)) if png.len() as u64 <= MAX_PNG_BYTES => {
-                            preview_png = Some(png);
-                        }
-                        Ok(Ok(_)) => {
-                            tracing::warn!(target: "artifact", name, "model preview exceeded PNG cap");
-                        }
-                        Ok(Err(e)) => {
-                            tracing::warn!(target: "artifact", name, "model preview render: {e}");
-                        }
-                        Err(e) => {
-                            tracing::warn!(target: "artifact", name, "model preview join: {e}");
-                        }
+                    (Kind::Svg, _) => {
+                        let r = svg::rasterize(&bytes).map_err(|e| format!("{name}: {e:#}"))?;
+                        receipt.dims = Some((r.width, r.height));
+                        preview_png = Some(r.png);
+                        bytes
                     }
-                }
-                bytes
+                    // 120 §8: local images travel inside the page; nothing is written on failure.
+                    (Kind::Html, _) => {
+                        let n = name.clone();
+                        let (bytes, images) = tokio::task::spawn_blocking(move || {
+                            let r = inline::inline_images(
+                                &bytes,
+                                |p| std::fs::metadata(p).map(|m| m.len()),
+                                |p| std::fs::read(p),
+                            )
+                            .map_err(|e| format!("{n}: {e}"))?;
+                            let images = r.images;
+                            Ok::<_, String>((r.html.into_owned(), images))
+                        })
+                        .await
+                        .map_err(|e| format!("{name}: {e}"))??;
+                        receipt.images = Some(images);
+                        receipt.lines = Some(count_lines(&bytes));
+                        // 150 §D4: the page as it would be published, checked before it is.
+                        if check {
+                            receipt.check = Some(
+                                self.check_page(session, &name, &bytes)
+                                    .await
+                                    .map_err(ShowError::refused)?,
+                            );
+                        }
+                        bytes
+                    }
+                    (Kind::Markdown | Kind::Text | Kind::Mermaid, _) => {
+                        receipt.lines = Some(count_lines(&bytes));
+                        bytes
+                    }
+                    // Headers only, never extracted (35 §3.2); a corrupt archive is
+                    // still shown as an Archive, just without a listing.
+                    (Kind::Archive, _) => {
+                        match archive::list(&bytes, &name) {
+                            Ok(l) => {
+                                receipt.files = Some(l.total_entries);
+                                listing = Some(l);
+                            }
+                            Err(e) => {
+                                tracing::warn!(target: "artifact", name, "archive listing: {e:#}")
+                            }
+                        }
+                        bytes
+                    }
+                    (Kind::Csv, _) => {
+                        let tsv = kind::ext(&name).as_deref() == Some("tsv");
+                        if let Ok((h, _, rows)) = kind::csv_table(&bytes, tsv, 0) {
+                            receipt.table = Some((rows, h.len()));
+                        }
+                        bytes
+                    }
+                    (Kind::Model, _) => {
+                        let blob_id = sha16(&bytes);
+                        if let Some(orig) = &origin {
+                            if let Some(png) = read_model_preview_sidecar(orig).await {
+                                preview_png = Some(png);
+                            }
+                            if let Some(src) = read_model_source_sidecar(orig).await {
+                                let src_name = format!("{blob_id}.source.forma");
+                                self.put_blob(&src_name, &src)
+                                    .await
+                                    .map_err(|e| format!("{name}: {e:#}"))?;
+                                source_file = Some(src_name);
+                            }
+                        }
+                        if preview_png.is_none()
+                            && let Some(hook) = crate::model_preview_hook()
+                        {
+                            let ext = kind::ext(&name).unwrap_or_else(|| "glb".to_owned());
+                            let raw = bytes.clone();
+                            match tokio::task::spawn_blocking(move || hook(&raw, &ext)).await {
+                                Ok(Ok(png)) if png.len() as u64 <= MAX_PNG_BYTES => {
+                                    preview_png = Some(png);
+                                }
+                                Ok(Ok(_)) => {
+                                    tracing::warn!(target: "artifact", name, "model preview exceeded PNG cap");
+                                }
+                                Ok(Err(e)) => {
+                                    tracing::warn!(target: "artifact", name, "model preview render: {e}");
+                                }
+                                Err(e) => {
+                                    tracing::warn!(target: "artifact", name, "model preview join: {e}");
+                                }
+                            }
+                        }
+                        bytes
+                    }
+                    _ => bytes,
+                };
+                let id = sha16(&bytes);
+                let blob = blob_name(&id, &name);
+                let path = self
+                    .put_blob(&blob, &bytes)
+                    .await
+                    .map_err(|e| format!("{name}: {e:#}"))?;
+                let total = bytes.len() as u64;
+                let head_len = bytes.len().min(65_536);
+                let head = bytes[..head_len].to_vec();
+                let md = (kind == Kind::Markdown).then_some(bytes);
+                (id, path, total, head, md)
             }
-            _ => bytes,
         };
+        let blob = blob_name(&id, &name);
         let text_for_title = match kind {
-            Kind::Markdown => std::str::from_utf8(&bytes).ok(),
+            Kind::Markdown => markdown_bytes
+                .as_deref()
+                .and_then(|b| std::str::from_utf8(b).ok()),
             _ => heading_src,
         };
         let title = title
             .or_else(|| text_for_title.and_then(doc_title))
             .unwrap_or_else(|| name.clone());
 
-        let id = sha16(&bytes);
-        let blob = blob_name(&id, &name);
-        let path = self
-            .put_blob(&blob, &bytes)
-            .await
-            .map_err(|e| format!("{name}: {e:#}"))?;
         if let Some(l) = &listing {
             let json = serde_json::to_vec(l).map_err(|e| format!("{name}: {e}"))?;
             self.put_blob(&format!("{blob}.listing.json"), &json)
@@ -1446,7 +1659,7 @@ impl State {
         };
 
         let mime = match kind {
-            Kind::Image => inline::raster_mime(&bytes)
+            Kind::Image => inline::raster_mime(&sniff_head)
                 .map_or_else(|| kind::mime(kind, &name), str::to_owned),
             Kind::File if demoted.is_some() => "application/octet-stream".to_owned(),
             _ => kind::mime(kind, &name),
@@ -1455,10 +1668,11 @@ impl State {
         let mut media_meta: Option<MediaMeta> = None;
         if matches!(kind, Kind::Video | Kind::Audio | Kind::Image) {
             let ext = kind::ext(&name).unwrap_or_default();
-            let raw = bytes.clone();
-            let probe = tokio::task::spawn_blocking(move || media::probe_media(kind, &raw, &ext))
-                .await
-                .unwrap_or_default();
+            let probe_path = path.clone();
+            let probe =
+                tokio::task::spawn_blocking(move || media::probe_media_file(kind, &probe_path, &ext))
+                    .await
+                    .unwrap_or_default();
 
             if let (Some(w), Some(h)) = (probe.width, probe.height) {
                 receipt.dims = Some((w, h));
@@ -1495,25 +1709,26 @@ impl State {
                     if !cmeta.is_file() || cmeta.len() > media::MAX_CAPTION_BYTES {
                         continue;
                     }
-                    if let Ok(cbytes) = tokio::fs::read(&cap.source_path).await {
-                        let safe_lang: String = cap
-                            .lang
-                            .chars()
-                            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                            .collect();
-                        let lang_tag = if safe_lang.is_empty() {
-                            "und"
-                        } else {
-                            safe_lang.as_str()
-                        };
-                        let sidecar_name = format!("{id}.caption.{idx}.{lang_tag}.{}", cap.ext);
-                        if let Ok(stored) = self.put_blob(&sidecar_name, &cbytes).await {
-                            captions.push(MediaCaption {
-                                lang: cap.lang,
-                                label: cap.label,
-                                path: stored,
-                            });
-                        }
+                    let safe_lang: String = cap
+                        .lang
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                        .collect();
+                    let lang_tag = if safe_lang.is_empty() {
+                        "und"
+                    } else {
+                        safe_lang.as_str()
+                    };
+                    let sidecar_name = format!("{id}.caption.{idx}.{lang_tag}.{}", cap.ext);
+                    if let Ok((stored, _)) = self
+                        .stream_copy_sidecar(&cap.source_path, &sidecar_name)
+                        .await
+                    {
+                        captions.push(MediaCaption {
+                            lang: cap.lang,
+                            label: cap.label,
+                            path: stored,
+                        });
                     }
                 }
                 if kind == Kind::Video {
@@ -1527,15 +1742,16 @@ impl State {
                     if let Some(p_src) = found_poster
                         && let Ok(pmeta) = tokio::fs::metadata(&p_src).await
                         && pmeta.is_file()
-                        && pmeta.len() <= media::MAX_POSTER_BYTES
-                        && let Ok(pbytes) = tokio::fs::read(&p_src).await
                     {
                         let pext = p_src
                             .extension()
                             .and_then(|e| e.to_str())
                             .map(str::to_ascii_lowercase)
                             .unwrap_or_else(|| "jpg".to_owned());
-                        if let Ok(stored) = self.put_blob(&format!("{id}.poster.{pext}"), &pbytes).await {
+                        if let Ok((stored, _)) = self
+                            .stream_copy_sidecar(&p_src, &format!("{id}.poster.{pext}"))
+                            .await
+                        {
                             poster = Some(stored);
                         }
                     }
@@ -1552,19 +1768,8 @@ impl State {
                 if !cmeta.is_file() {
                     return Err(format!("{}: not a regular file", cmp_path.display()).into());
                 }
-                if cmeta.len() > MAX_BYTES {
-                    return Err(format!(
-                        "{}: {} exceeds {}",
-                        cmp_path.display(),
-                        platform::fmt::bytes(cmeta.len()),
-                        platform::fmt::bytes(MAX_BYTES)
-                    )
-                    .into());
-                }
-                let cbytes = tokio::fs::read(cmp_path)
-                    .await
-                    .map_err(|e| format!("{}: {e}", cmp_path.display()))?;
-                if inline::raster_mime(&cbytes).is_none() {
+                let chead = read_head(cmp_path, 65_536).await?;
+                if inline::raster_mime(&chead).is_none() {
                     return Err(format!(
                         "{}: compare_to must be a PNG, JPEG, GIF or WebP image",
                         cmp_path.display()
@@ -1576,8 +1781,8 @@ impl State {
                     .and_then(|e| e.to_str())
                     .map(str::to_ascii_lowercase)
                     .unwrap_or_else(|| "png".to_owned());
-                let stored = self
-                    .put_blob(&format!("{id}.compare.{cext}"), &cbytes)
+                let (stored, _) = self
+                    .stream_copy_sidecar(cmp_path, &format!("{id}.compare.{cext}"))
                     .await
                     .map_err(|e| format!("{name}: {e:#}"))?;
                 Some(stored)
@@ -1593,7 +1798,7 @@ impl State {
                     path: path.clone(),
                     name: name.clone(),
                     mime: mime.clone(),
-                    bytes: bytes.len() as u64,
+                    bytes: byte_len,
                     width: probe.width,
                     height: probe.height,
                 }];
@@ -1604,35 +1809,30 @@ impl State {
                     if !emeta.is_file() {
                         return Err(format!("{}: not a regular file", extra.display()).into());
                     }
-                    if emeta.len() > MAX_BYTES {
-                        return Err(format!(
-                            "{}: {} exceeds {}",
-                            extra.display(),
-                            platform::fmt::bytes(emeta.len()),
-                            platform::fmt::bytes(MAX_BYTES)
-                        )
-                        .into());
-                    }
-                    let ebytes = tokio::fs::read(extra)
-                        .await
-                        .map_err(|e| format!("{}: {e}", extra.display()))?;
-                    let Some(emime) = inline::raster_mime(&ebytes) else {
+                    let ehead = read_head(extra, 65_536).await?;
+                    let Some(emime) = inline::raster_mime(&ehead) else {
                         return Err(format!(
                             "{}: gallery item must be a PNG, JPEG, GIF or WebP image",
                             extra.display()
                         )
                         .into());
                     };
-                    let dims = media::probe_image_dims(&ebytes);
                     let eext = extra
                         .extension()
                         .and_then(|e| e.to_str())
                         .map(str::to_ascii_lowercase)
                         .unwrap_or_else(|| "png".to_owned());
-                    let stored = self
-                        .put_blob(&format!("{id}.gallery.{}.{eext}", idx + 1), &ebytes)
+                    let (stored, elen) = self
+                        .stream_copy_sidecar(extra, &format!("{id}.gallery.{}.{eext}", idx + 1))
                         .await
                         .map_err(|e| format!("{name}: {e:#}"))?;
+                    let probe_stored = stored.clone();
+                    let dims = tokio::task::spawn_blocking(move || {
+                        media::probe_image_dims_file(&probe_stored)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
                     let ename = extra
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
@@ -1641,7 +1841,7 @@ impl State {
                         path: stored,
                         name: ename,
                         mime: emime.to_owned(),
-                        bytes: ebytes.len() as u64,
+                        bytes: elen,
                         width: dims.map(|(w, _)| w),
                         height: dims.map(|(_, h)| h),
                     });
@@ -1655,7 +1855,7 @@ impl State {
                 kind: kind.as_str().to_owned(),
                 path: path.clone(),
                 mime: mime.clone(),
-                bytes: bytes.len() as u64,
+                bytes: byte_len,
                 duration_ms: probe.duration_ms,
                 width: probe.width,
                 height: probe.height,
@@ -1686,7 +1886,7 @@ impl State {
             name,
             title,
             kind,
-            bytes: bytes.len() as u64,
+            bytes: byte_len,
             version: 0,
             path,
             source: source_file.as_deref().map(|s| self.dir.join(s)),
@@ -1743,8 +1943,11 @@ impl State {
         })?;
         artifact.version = u32::try_from(version).unwrap_or_default();
         self.search.invalidate();
-        if bind && artifact.kind == Kind::Markdown {
-            self.bind_document(&artifact, &bytes).await;
+        if bind
+            && artifact.kind == Kind::Markdown
+            && let Some(md) = markdown_bytes.as_deref()
+        {
+            self.bind_document(&artifact, md).await;
         }
         if let Some(raw) = refresh {
             match String::from_utf8(raw) {
@@ -2628,8 +2831,43 @@ impl State {
         Ok(())
     }
 
+    /// Aggregate stored artifact usage grouped by `kind` (deduplicated blob bytes per kind
+    /// plus record count) for the `artifacts.storage_stats` RPC method.
+    pub async fn storage_stats(&self) -> Result<ArtifactStorageStats, String> {
+        let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT a.kind, \
+                    COALESCE((SELECT SUM(b.bytes) FROM \
+                        (SELECT id, MAX(bytes) AS bytes FROM artifacts WHERE kind = a.kind GROUP BY id) b), 0) AS total_bytes, \
+                    COUNT(*) AS cnt \
+             FROM artifacts a \
+             GROUP BY a.kind \
+             ORDER BY total_bytes DESC, a.kind ASC",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| format!("index: {e}"))?;
+
+        let mut kinds = Vec::with_capacity(rows.len());
+        let mut total_bytes: u64 = 0;
+        for (kind, bytes, count) in rows {
+            let b = u64::try_from(bytes).unwrap_or(0);
+            let c = u64::try_from(count).unwrap_or(0);
+            total_bytes = total_bytes.saturating_add(b);
+            kinds.push(ArtifactKindStorage {
+                kind,
+                bytes: b,
+                count: c,
+            });
+        }
+        Ok(ArtifactStorageStats { kinds, total_bytes })
+    }
+
     /// Delete blobs (and previews, sources) no row references. Returns how
     /// many. Exclusive against `show`/`commit`, whose blobs precede their rows.
+    ///
+    /// Sidecars prefixed with `<id>.` (including `<blob>.notes.json`, `<blob>.provenance.json`,
+    /// `<id>.peaks.json`, `<id>.poster.*`, `<id>.caption.*`, `<id>.compare.*`, `<id>.gallery.*`)
+    /// share `stem == <id>` and are kept alive automatically.
     pub async fn sweep(&self) -> anyhow::Result<usize> {
         let _exclusive = self.gate.write().await;
         let ids: Vec<(String,)> = sqlx::query_as("SELECT DISTINCT id FROM artifacts")
@@ -4598,7 +4836,40 @@ mod tests {
         let cm = shown_cmp.artifact.media.as_ref().expect("compare MediaMeta");
         assert!(cm.compare_to.as_ref().is_some_and(|p| p.is_file()));
 
-        // Sweep must keep all media sidecars (peaks, captions, gallery items, compare image).
+        // Provenance sidecar (<blob>.provenance.json) written by Lane D survives sweep().
+        let prov_path = crate::media_notes::provenance_sidecar_path(&shown_audio.artifact.path);
+        tokio::fs::write(
+            &prov_path,
+            br#"{"generator":"test-model","prompt":"hello"}"#,
+        )
+        .await
+        .unwrap();
+        let prov = crate::media_notes::read_provenance(&shown_audio.artifact.path)
+            .await
+            .expect("provenance read");
+        assert_eq!(prov["generator"], "test-model");
+
+        // Sweep must keep all media sidecars (peaks, captions, gallery items, compare image, provenance).
         assert_eq!(state.sweep().await.unwrap(), 0);
+        assert!(prov_path.is_file(), "provenance sidecar must survive sweep");
+
+        // Storage stats aggregates deduplicated bytes and record counts by kind.
+        let stats = state.storage_stats().await.unwrap();
+        assert!(stats.total_bytes > 0);
+        let audio_stat = stats
+            .kinds
+            .iter()
+            .find(|k| k.kind == "audio")
+            .expect("audio kind in storage_stats");
+        assert_eq!(audio_stat.count, 1);
+        assert_eq!(audio_stat.bytes, shown_audio.artifact.bytes);
+        let image_stat = stats
+            .kinds
+            .iter()
+            .find(|k| k.kind == "image")
+            .expect("image kind in storage_stats");
+        // Both gallery and compare cards share img1's primary blob id, so bytes are deduplicated.
+        assert_eq!(image_stat.count, 2);
+        assert_eq!(image_stat.bytes, shown_gal.artifact.bytes);
     }
 }

@@ -97,10 +97,8 @@ pub use webview::{
 
 /// Registry name of the [`ArtifactActor`].
 pub const ARTIFACT_ACTOR: &str = "artifact";
-/// Largest artifact, any kind (35 §9).
+/// Largest non-media artifact (35 §9). Video, audio, and image artifacts are streamed without a size cap.
 pub const MAX_BYTES: u64 = 32 * 1024 * 1024;
-/// Largest video/audio media artifact (media-kit §1).
-pub const MAX_MEDIA_BYTES: u64 = 256 * 1024 * 1024;
 /// Largest 3D model artifact (236 contract §6).
 pub const MAX_MODEL_BYTES: u64 = 100 * 1024 * 1024;
 /// Largest preview PNG sidecar (236 contract §6).
@@ -450,6 +448,32 @@ pub struct ListInvocations {
     /// Newest rows wanted; capped at [`MAX_LIST_INVOCATIONS`].
     pub limit: usize,
 }
+
+/// Per-kind artifact storage usage returned by `artifacts.storage_stats`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ArtifactKindStorage {
+    /// Artifact kind string (`"video"`, `"audio"`, `"image"`, `"pdf"`, …).
+    pub kind: String,
+    /// Deduplicated stored blob bytes for this kind.
+    pub bytes: u64,
+    /// Number of artifact records of this kind.
+    pub count: u64,
+}
+
+/// Total artifact storage usage grouped by kind, returned by `artifacts.storage_stats`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ArtifactStorageStats {
+    /// Per-kind totals, ordered by `bytes DESC, kind ASC`.
+    pub kinds: Vec<ArtifactKindStorage>,
+    /// Sum of deduplicated stored bytes across all kinds.
+    pub total_bytes: u64,
+}
+
+/// `ask` → `Result<ArtifactStorageStats, String>`: aggregate artifact storage totals by kind.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct StorageStats;
 
 /// `ask` → `Result<Vec<MediaNote>, String>`: read persisted W3C Web Annotation notes from
 /// `<artifact>.notes.json` for `card` (`call_id` or `id`).
@@ -807,6 +831,24 @@ impl Message<search::ReadSearchMatch> for ArtifactActor {
         let state = self.stores.durable().clone();
         tokio::spawn(async move {
             tx.send(state.read_search_match(m.call_id, m.query).await);
+        });
+        reply
+    }
+}
+
+impl Message<StorageStats> for ArtifactActor {
+    type Reply = DelegatedReply<Result<ArtifactStorageStats, String>>;
+
+    async fn handle(
+        &mut self,
+        _: StorageStats,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let state = self.stores.durable().clone();
+        tokio::spawn(async move {
+            tx.send(state.storage_stats().await);
         });
         reply
     }
