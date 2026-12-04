@@ -1,4 +1,4 @@
-// 232 R5: Auto-off extend regression tests (EnvironmentsSheet auto-off row + EnvChipsBar chip menu + API).
+// 232 R5: Auto-off extend regression tests (EnvironmentsPopover auto-off row + EnvChipsBar chip menu + API).
 import '@/components/settings/test-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, createElement, type ReactNode } from 'react'
@@ -8,7 +8,7 @@ import type * as Router from '@tanstack/react-router'
 import { useConnection } from '@/store/connection'
 import { environmentsApi } from './api'
 import { EnvChipsBar } from './EnvChipsBar'
-import { EnvironmentsSheet } from './EnvironmentsSheet'
+import { EnvironmentsPopover } from './EnvironmentsPopover'
 import type { ActiveEnvSummary, EnvironmentSummary, SessionEnvironmentsState } from './types'
 
 const mocks = vi.hoisted(() => ({
@@ -106,7 +106,7 @@ describe('R5: extend_session_environment UI & API', () => {
     ])
   })
 
-  test('EnvironmentsSheet renders Extend button in auto-off row and calls extend_session_environment', async () => {
+  test('EnvironmentsPopover renders Extend button in auto-off row and calls extend_session_environment', async () => {
     const extendCalls: unknown[][] = []
     const sessionState: SessionEnvironmentsState = {
       active: [TIMED_ACTIVE],
@@ -131,7 +131,7 @@ describe('R5: extend_session_environment UI & API', () => {
     })
 
     const { unmount } = await mount(
-      createElement(EnvironmentsSheet, {
+      createElement(EnvironmentsPopover, {
         session: 'sess-r5',
         open: true,
         onOpenChange: () => {},

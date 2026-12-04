@@ -119,7 +119,13 @@ import { PluginCommandCard } from '@/components/plugins/PluginSurface'
 import { usePluginCommands } from '@/lib/plugins'
 import { openTalkView } from '@/components/tiles/open'
 import { useTileHost } from '@/components/tiles/host'
-import { EnvironmentsMenuEntry, EnvironmentsSheet } from '@/components/environments/EnvironmentsSheet'
+import {
+  ENVIRONMENTS_POPOVER_CLASS,
+  type EnvironmentsDialogAction,
+  EnvironmentsDialogs,
+  EnvironmentsMenuEntry,
+  EnvironmentsPanel,
+} from '@/components/environments/EnvironmentsPopover'
 
 /** New Chat options (51 §8.3, 137 §11.3): `private` selects memory-only retention; `project` is root metadata; `memory` selects the context mode (`epochs` | `endless` | `log`); `meshId` scopes a local chat to a paired mesh (Shape A). */
 export type DraftCreate = {
@@ -703,8 +709,9 @@ export function Composer({
   const [skillStep, setSkillStep] = useState(false)
   /** The `+` menu's Terminal step (`TerminalAttachMenu`). */
   const [terminalStep, setTerminalStep] = useState(false)
-  /** 232 §10: the `+` menu's Environments toggle sheet (`EnvironmentsSheet`). */
-  const [envSheetOpen, setEnvSheetOpen] = useState(false)
+  /** 232 §10: the `+` menu's Environments step (`EnvironmentsPanel` inside the `+` popover). */
+  const [envStep, setEnvStep] = useState(false)
+  const [envDialog, setEnvDialog] = useState<EnvironmentsDialogAction | null>(null)
   const userTerminals = useUserTerminals((s) => s.terminals)
   const box = useRef<HTMLDivElement>(null)
   const qc = useQueryClient()
@@ -1978,12 +1985,28 @@ export function Composer({
                 setSuffixStep(null)
                 setSkillStep(false)
                 setTerminalStep(false)
+                setEnvStep(false)
               }
             }}
             side="top"
             align="start"
-            title={skillStep ? 'Skills' : terminalStep ? 'Terminal' : suffixStep === 'list' ? 'Prompts' : suffixStep ? `Add ${suffixStep.name}` : 'Add to message'}
-            popoverClassName={cn('p-1', skillStep ? 'w-72' : terminalStep ? 'w-64' : 'w-52')}
+            title={
+              envStep
+                ? 'Environments'
+                : skillStep
+                  ? 'Skills'
+                  : terminalStep
+                    ? 'Terminal'
+                    : suffixStep === 'list'
+                      ? 'Prompts'
+                      : suffixStep
+                        ? `Add ${suffixStep.name}`
+                        : 'Add to message'
+            }
+            popoverClassName={
+              envStep ? ENVIRONMENTS_POPOVER_CLASS : cn('p-1', skillStep ? 'w-72' : terminalStep ? 'w-64' : 'w-52')
+            }
+            sheetBodyClassName={envStep ? 'flex flex-col overflow-hidden p-0' : undefined}
             trigger={
               <Button
                 variant="ghost"
@@ -1994,7 +2017,23 @@ export function Composer({
               </Button>
             }
           >
-            {skillStep ? (
+            {envStep ? (
+              <EnvironmentsPanel
+                session={session}
+                targetEngine={targetEngine}
+                open={menu && envStep}
+                onBack={() => setEnvStep(false)}
+                onClose={() => {
+                  setMenu(false)
+                  setEnvStep(false)
+                }}
+                onDialogAction={(action) => {
+                  setMenu(false)
+                  setEnvStep(false)
+                  setEnvDialog(action)
+                }}
+              />
+            ) : skillStep ? (
               <SkillPicker skills={skillIndex} parked={skills} onPick={pickSkill} onBack={() => setSkillStep(false)} />
             ) : terminalStep ? (
               <TerminalAttachMenu
@@ -2070,13 +2109,7 @@ export function Composer({
                 >
                   <StickyNote /> New note
                 </Button>
-                <EnvironmentsMenuEntry
-                  session={session}
-                  onOpen={() => {
-                    setMenu(false)
-                    setEnvSheetOpen(true)
-                  }}
-                />
+                <EnvironmentsMenuEntry session={session} onOpen={() => setEnvStep(true)} />
                 <SkillsEntry onOpen={() => setSkillStep(true)} />
                 <Button variant="ghost" className="w-full justify-start pointer-coarse:min-h-11" onClick={() => setSuffixStep('list')}>
                   <MessageSquarePlus /> Prompts
@@ -2085,11 +2118,11 @@ export function Composer({
               </>
             )}
           </ResponsivePopover>
-          <EnvironmentsSheet
+          <EnvironmentsDialogs
             session={session}
             targetEngine={targetEngine}
-            open={envSheetOpen}
-            onOpenChange={setEnvSheetOpen}
+            action={envDialog}
+            onClose={() => setEnvDialog(null)}
           />
           {/* #4: this chat's MCP servers, beside `+`; a HUD or broadcast composer has no single chat, so it has none. */}
           {!readOnly && !resolveSession && !broadcast && <McpMenu session={session ?? ''} className={cn(stage !== 'idle' && 'hidden')} />}

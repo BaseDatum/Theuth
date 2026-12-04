@@ -26,7 +26,7 @@ import { EnvLoginCard } from './EnvLoginCard'
 import { EnvRequestCard } from './EnvRequestCard'
 import { EnvironmentDetailPage } from './EnvironmentDetailPage'
 import { EnvironmentsSettings } from './EnvironmentsSettings'
-import { EnvironmentsSheet } from './EnvironmentsSheet'
+import { EnvironmentsPopover } from './EnvironmentsPopover'
 import type { Environment, EnvironmentSummary, SessionEnvironmentsState } from './types'
 
 const mocks = vi.hoisted(() => ({
@@ -168,7 +168,7 @@ describe('232 §25: per-machine environments UI', () => {
     await unmount()
   })
 
-  test('EnvironmentsSheet lists environments of the session owner engine via engine_call', async () => {
+  test('EnvironmentsPopover lists environments of the session owner engine via engine_call', async () => {
     const engineCalls: Array<{ engine: string; method: string; params: unknown }> = []
     const sessionState: SessionEnvironmentsState = {
       active: [],
@@ -195,7 +195,7 @@ describe('232 §25: per-machine environments UI', () => {
     })
 
     const { unmount } = await mount(
-      createElement(EnvironmentsSheet, {
+      createElement(EnvironmentsPopover, {
         session: 'sess-remote',
         open: true,
         onOpenChange: () => {},
@@ -208,7 +208,7 @@ describe('232 §25: per-machine environments UI', () => {
     await unmount()
   })
 
-  test('EnvironmentsSheet resets stale remote picked machine to null when opening a local session environment (joint review #5)', async () => {
+  test('EnvironmentsPopover resets stale remote picked machine to null when opening a local session environment (joint review #5)', async () => {
     usePickedMachine.getState().pick('peer-linux')
     expect(usePickedMachine.getState().picked).toBe('peer-linux')
 
@@ -233,7 +233,7 @@ describe('232 §25: per-machine environments UI', () => {
     })
 
     const { unmount } = await mount(
-      createElement(EnvironmentsSheet, {
+      createElement(EnvironmentsPopover, {
         session: 'sess-local',
         open: true,
         onOpenChange: () => {},

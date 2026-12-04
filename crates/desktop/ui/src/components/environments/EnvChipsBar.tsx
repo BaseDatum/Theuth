@@ -36,7 +36,7 @@ import {
   NEEDS_LOGIN_CHIP_CLASS,
   PAUSED_CHIP_CLASS,
 } from './Badges'
-import { EnvironmentsSheet } from './EnvironmentsSheet'
+import { EnvironmentsPopover } from './EnvironmentsPopover'
 import { FENCE_META, getEnvChipState, resolveFence } from './helpers'
 import { ToggleOffDialog, type ToggleOffPrompt } from './ToggleOffDialog'
 import type { ActiveEnvSummary, ToggleOffWhen } from './types'
@@ -73,7 +73,6 @@ export function EnvChipsBar({
   const [signingIn, setSigningIn] = useState<string | null>(null)
   const [reactivating, setReactivating] = useState<string | null>(null)
   const [toggleOffPrompt, setToggleOffPrompt] = useState<ToggleOffPrompt | null>(null)
-  const [pickSheetOpen, setPickSheetOpen] = useState(false)
 
   const hasTimed = active.some((e) => e.expires_at_ms !== null || e.login_expires_at_ms != null)
   const [now, setNow] = useState(Date.now)
@@ -266,15 +265,22 @@ export function EnvChipsBar({
                     <ArchiveRestore className="size-2.5" />
                     {isReactivating ? 'Re-activating…' : 'Re-activate'}
                   </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => setPickSheetOpen(true)}
-                    className="inline-flex items-center gap-1 rounded-full border border-danger-border/60 bg-layer-1/80 px-1.5 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-layer-2 disabled:opacity-50"
-                  >
-                    <Layers className="size-2.5" />
-                    Pick another
-                  </button>
+                  <EnvironmentsPopover
+                    session={session}
+                    side="top"
+                    align="start"
+                    trigger={
+                      <button
+                        type="button"
+                        disabled={busy}
+                        data-env-pick-another={env.name}
+                        className="inline-flex items-center gap-1 rounded-full border border-danger-border/60 bg-layer-1/80 px-1.5 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-layer-2 disabled:opacity-50 pointer-coarse:min-h-9"
+                      >
+                        <Layers className="size-2.5" />
+                        Pick another
+                      </button>
+                    }
+                  />
                 </>
               )}
 
@@ -415,8 +421,6 @@ export function EnvChipsBar({
           if (toggleOffPrompt) void performDeactivate(toggleOffPrompt.name, when)
         }}
       />
-
-      <EnvironmentsSheet session={session} open={pickSheetOpen} onOpenChange={setPickSheetOpen} />
     </>
   )
 }

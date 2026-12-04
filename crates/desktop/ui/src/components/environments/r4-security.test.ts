@@ -2,7 +2,7 @@
 // - M10: non-Machine envs always save guard: 'sandboxed' (NewFromParentDialog, PrimitiveEditor)
 // - M10: ApprovalCard 'Turn <env> off' also denies the pending approval
 // - MINOR: dedicated env_request renderer (ApprovalCard + MessageTool)
-// - MINOR: EnvironmentsSheet '+ New' button opens NewFromParentDialog & shows auto-off remaining time
+// - MINOR: EnvironmentsPopover '+ New' button opens NewFromParentDialog & shows auto-off remaining time
 import '@/components/settings/test-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, createElement, type ReactNode } from 'react'
@@ -17,7 +17,7 @@ import { useConnection } from '@/store/connection'
 import type { Entry } from '@/store/sessions'
 import { ApprovalCard, turnOffEnvAndDeny } from '@/components/chat/ApprovalCard'
 import { MessageTool } from '@/components/chat/MessageTool'
-import { EnvironmentsSheet } from './EnvironmentsSheet'
+import { EnvironmentsPopover } from './EnvironmentsPopover'
 import { NewFromParentDialog } from './NewFromParentDialog'
 import { EnvironmentEditor } from './PrimitiveEditor'
 import { emptyEnvironment } from './helpers'
@@ -352,7 +352,7 @@ describe('MINOR: dedicated env_request renderer (mock §4)', () => {
   })
 })
 
-describe('MINOR: EnvironmentsSheet + New button and auto-off remaining time', () => {
+describe('MINOR: EnvironmentsPopover + New button and auto-off remaining time', () => {
   test('renders + New button that opens NewFromParentDialog and shows remaining auto-off countdown', async () => {
     const sessionState: SessionEnvironmentsState = {
       active: [
@@ -384,7 +384,7 @@ describe('MINOR: EnvironmentsSheet + New button and auto-off remaining time', ()
     })
 
     const mounted = await mount(
-      createElement(EnvironmentsSheet, {
+      createElement(EnvironmentsPopover, {
         session: 'sess-1',
         open: true,
         onOpenChange: vi.fn(),
@@ -392,7 +392,7 @@ describe('MINOR: EnvironmentsSheet + New button and auto-off remaining time', ()
     )
     try {
       expect(document.body.textContent).toContain('auto-off in')
-      const newBtn = document.querySelector('[data-environments-sheet-new]') as HTMLButtonElement | null
+      const newBtn = document.querySelector('[data-environments-popover-new]') as HTMLButtonElement | null
       expect(newBtn).not.toBeNull()
       expect(newBtn?.textContent).toContain('New')
 
