@@ -3,6 +3,7 @@ import { useEngines } from '@/link/engines'
 import { navigateToWorkspace } from '@/components/chat/Panes'
 import {
   applyLayoutOp,
+  applyServerWorkspaces,
   DEFAULT_WORKSPACE_ID,
   DEFAULT_WORKSPACE_NAME,
   handleWorkspacesStorageEvent,
@@ -16,6 +17,7 @@ import {
   readLayoutsV2,
   STORAGE_KEY,
   tileLeaf,
+  upsertServerWorkspace,
   usePanes,
   VERSION,
   WORKSPACE_COLORS,
@@ -487,4 +489,69 @@ test('storage event listener syncs another tab updates to theuth.workspaceLayout
   expect(updatedReview.lastProject).toBe('alpha')
   // Mounted Main layout is untouched.
   expect(leaves()).toEqual(['a'])
+})
+
+test('active custom Space and its cached metadata survive reload after server sync (joint review #2)', () => {
+  // Fresh boot seeds localOrder = ['main'] in v2 storage.
+  tiling(['main-chat'])
+  expect(readLayoutsV2().byEngine.local?.localOrder).toEqual([DEFAULT_WORKSPACE_ID])
+
+  // Engine connects and syncs server workspaces.
+  applyServerWorkspaces('local', [
+    {
+      id: 'ws_01work',
+      name: 'Work',
+      status: 'active',
+      sort_key: 'a0',
+      color: 'lapis',
+      icon: 'briefcase',
+      projects: ['Alpha', 'Beta'],
+      environments: [],
+      created_ms: 1000,
+      updated_ms: 1000,
+      archived_ms: null,
+    },
+  ])
+
+  // Create/upsert another server Space and switch into it, opening a pane there.
+  upsertServerWorkspace('local', {
+    id: 'ws_01ops',
+    name: 'Ops',
+    status: 'active',
+    sort_key: 'a1',
+    color: 'malachite',
+    icon: 'terminal',
+    projects: ['Infra'],
+    environments: [],
+    created_ms: 2000,
+    updated_ms: 2000,
+    archived_ms: null,
+  })
+  usePanes.getState().switchWorkspace('ws_01ops')
+  usePanes.getState().place('', 'ops-chat', 'right')
+  expect(usePanes.getState().activeWorkspaceId).toBe('ws_01ops')
+
+  // Simulate app restart / reload before server sync completes.
+  untile()
+  const reloaded = hydrateWorkspaces('local')
+  expect(reloaded.activeId).toBe('ws_01ops')
+  const ops = reloaded.workspaces.find((w) => w.id === 'ws_01ops')
+  expect(ops).toMatchObject({
+    id: 'ws_01ops',
+    name: 'Ops',
+    color: 'malachite',
+    icon: 'terminal',
+    status: 'active',
+    sort_key: 'a1',
+    projects: ['Infra'],
+  })
+  expect(workspaceChatLeaves(ops!)).toEqual(['ops-chat'])
+
+  // Even if an older v2 bucket had stale localOrder = ['main'], unioning bucket.spaces preserves activeId.
+  const v2 = readLayoutsV2()
+  v2.byEngine.local!.localOrder = [DEFAULT_WORKSPACE_ID]
+  localStorage.setItem(WORKSPACE_LAYOUTS_V2_KEY, JSON.stringify(v2))
+  const reloadedFromStaleOrder = hydrateWorkspaces('local')
+  expect(reloadedFromStaleOrder.activeId).toBe('ws_01ops')
+  expect(reloadedFromStaleOrder.workspaces.some((w) => w.id === 'ws_01ops')).toBe(true)
 })

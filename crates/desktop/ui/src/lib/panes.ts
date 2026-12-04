@@ -581,7 +581,6 @@ let loadedEngineId: string = engine()
 
 function persistWorkspaces(workspaces: readonly WorkspaceRecord[], activeId: string, engineId = loadedEngineId): void {
   if (!PERSIST) return
-  const synced = serverSyncedEngines.has(engineId)
   updateEngineBucket(engineId, (bucket) => {
     bucket.activeId = activeId
     for (const w of workspaces) {
@@ -593,21 +592,19 @@ function persistWorkspaces(workspaces: readonly WorkspaceRecord[], activeId: str
       }
       bucket.spaces[w.id] = nextEntry
     }
-    if (!synced) {
-      bucket.localOrder = workspaces.map((w) => w.id)
-      const meta: Record<string, LocalSpaceMeta> = {}
-      for (const w of workspaces) {
-        meta[w.id] = {
-          name: w.name,
-          ...(w.color ? { color: w.color } : {}),
-          ...(w.icon ? { icon: w.icon } : {}),
-          ...(w.status === 'archived' ? { status: 'archived' } : {}),
-          ...(w.sort_key ? { sort_key: w.sort_key } : {}),
-          ...(Array.isArray(w.projects) ? { projects: w.projects } : {}),
-        }
+    bucket.localOrder = workspaces.map((w) => w.id)
+    const meta: Record<string, LocalSpaceMeta> = {}
+    for (const w of workspaces) {
+      meta[w.id] = {
+        name: w.name,
+        ...(w.color ? { color: w.color } : {}),
+        ...(w.icon ? { icon: w.icon } : {}),
+        ...(w.status === 'archived' ? { status: 'archived' } : {}),
+        ...(w.sort_key ? { sort_key: w.sort_key } : {}),
+        ...(Array.isArray(w.projects) ? { projects: w.projects } : {}),
       }
-      bucket.localMeta = meta
     }
+    bucket.localMeta = meta
   })
 }
 
@@ -626,9 +623,11 @@ function loadWorkspaces(engineId = engine()): { workspaces: WorkspaceRecord[]; a
   const v2 = readLayoutsV2()
   const bucket = v2.byEngine[engineId]
   if (bucket) {
-    const orderIds = bucket.localOrder && bucket.localOrder.length > 0
-      ? bucket.localOrder
-      : [DEFAULT_WORKSPACE_ID, ...Object.keys(bucket.spaces).filter((id) => id !== DEFAULT_WORKSPACE_ID)]
+    const orderIds = [
+      DEFAULT_WORKSPACE_ID,
+      ...(bucket.localOrder ?? []),
+      ...Object.keys(bucket.spaces),
+    ]
     const seen = new Set<string>()
     const workspaces: WorkspaceRecord[] = []
     // Main is always first.
