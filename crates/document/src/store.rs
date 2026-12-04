@@ -230,8 +230,9 @@ impl Store {
     pub async fn open(data_dir: &Path) -> anyhow::Result<Self> {
         let root = data_dir.join(DIR);
         fs::create_dir_all(&root).with_context(|| format!("create {}", root.display()))?;
+        let index_path = root.join(INDEX);
         let opts = SqliteConnectOptions::new()
-            .filename(root.join(INDEX))
+            .filename(&index_path)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
@@ -278,6 +279,12 @@ impl Store {
         };
         store.migrate_ids().await?;
         store.add_links_n().await?;
+        if let Err(e) =
+            platform::startup::ensure_incremental_auto_vacuum(&store.db, &index_path, "document")
+                .await
+        {
+            tracing::warn!("document: auto_vacuum migration failed: {e:#}; continuing");
+        }
         Ok(store)
     }
 
