@@ -74,12 +74,12 @@ impl Shipper {
                     match transport.open(&p, ALPN_SESSIONS).await {
                         Ok(stream) => {
                             // `run_stream` reports how the stream ended. Only a
-                            // stream that lived resets the backoff: one that dies
-                            // at once (a deterministic failure) must not be
-                            // redialed every second.
+                            // stream that lived and ended cleanly resets the
+                            // backoff: one that dies early or fails (even after
+                            // a long stalled snapshot) must not reset to 1 s.
                             let began = Instant::now();
-                            let _ = run_stream(&node, p.clone(), stream).await;
-                            if began.elapsed() >= BACKOFF_MAX {
+                            let r = run_stream(&node, p.clone(), stream).await;
+                            if r.is_ok() && began.elapsed() >= BACKOFF_MAX {
                                 backoff = BACKOFF_MIN;
                             }
                         }

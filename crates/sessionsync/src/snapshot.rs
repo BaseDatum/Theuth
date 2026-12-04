@@ -1,44 +1,163 @@
 //! Snapshot bootstrap (68 §6, decision 7): a peer with no cursor for an
-//! origin gets every current row of that origin's sessions as INSERT
-//! changesets, one per attached table and chunk of rows, tagged with the
-//! origin's log position they are current to.
+//! origin (or whose cursor fell behind our pruned log) gets every current row
+//! of that origin's sessions as INSERT changesets, one per attached table and
+//! chunk of rows, tagged with the origin's log position they are current to.
 //!
-//! Build: inside one `Store::begin_apply` transaction (the write connection
-//! is ours, nothing commits meanwhile, capture is off), every attached table
-//! gets a `TEMP` twin with the same name, columns and primary key; a scratch
-//! `sqlite3session` on the `temp` database watches one twin while the
-//! filtered rows are copied in, and its changeset — named after the real
-//! table — is the snapshot entry. The transaction is rolled back. Chosen over
-//! `sqlite3session_diff` because `ATTACH` is refused inside a transaction and
-//! the diff cannot filter by owner.
+//! Build: inside one dedicated `BEGIN DEFERRED` read connection (the store's
+//! write lock and writer pool are never held), the first `SELECT` pins one
+//! consistent SQLite WAL snapshot (`current_to_seq` and all table rows come
+//! from the exact same snapshot).
+//! Every attached table gets a `TEMP` twin in the connection's private
+//! in-memory `temp` database; a scratch `sqlite3session` on `temp` watches
+//! one twin while filtered rowid chunks are copied in, and its changeset —
+//! named after the real table — is streamed immediately in [`PART_BYTES`]
+//! parts. The read transaction is rolled back and closed synchronously when
+//! done.
 //!
-//! Apply: every entry through `sqlite3changeset_apply` with the incoming row
-//! winning, except rows of a session whose local fence epoch is higher than
-//! the snapshot's `sessions` row says — those records are dropped through a
-//! `sqlite3changegroup`. A snapshot larger than one frame travels as several
-//! [`Msg::Snapshot`] parts followed by an empty terminator ([`split`]); the
-//! cursor moves on the terminator only.
+//! Resumable snapshots: each non-empty [`Msg::Snapshot`] part carries an
+//! optional backward-compatible [`SnapshotCursor`] trailer `(table_idx,
+//! last_rowid)`. If the stream breaks mid-snapshot, the receiver advertises
+//! its last committed [`SnapshotCheckpoint`] in the next [`Msg::Hello`]
+//! trailer and the sender resumes from that rowid instead of restarting from
+//! table 0, rowid 0 (whenever `session_log` still covers `base_seq + 1..` so
+//! concurrent writes replay cleanly afterward).
+//!
+//! Apply: every entry through `sqlite3changeset_apply` (using
+//! `tokio::task::block_in_place` on multi-threaded runtimes so async workers
+//! and QUIC keepalives are never starved) with the incoming row winning,
+//! except rows of a session whose local fence epoch is higher than the
+//! snapshot's `sessions` row says — those records are dropped through a
+//! `sqlite3changegroup`. A snapshot travels as [`Msg::Snapshot`] parts
+//! followed by an empty terminator; the cursor moves on the terminator only.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::future::Future;
+use std::ops::{Deref, DerefMut};
+use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
+use std::time::Duration;
 
-use agent::store::{ATTACHED, ApplyTx, Store};
+use agent::store::{ATTACHED, Store};
+use anyhow::Context as _;
 use libsqlite3_sys as ffi;
 use replica::PeerId;
-use sqlx::Row as _;
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{Connection as _, Row as _, SqliteConnection};
 
 use crate::apply::apply_changeset;
-use crate::types::{MAX_FRAME, Msg};
+use crate::types::{MAX_FRAME, Msg, SnapshotCheckpoint, SnapshotCursor};
 
-/// Rows per changeset entry.
-const CHUNK_ROWS: i64 = 1000;
-/// Payload per wire part: small parts keep a slow link moving; a chunk
-/// over it is halved, a single row over it still goes alone.
-const PART_BYTES: usize = 4 * 1024 * 1024;
+/// Dedicated `BEGIN DEFERRED` read connection opened directly against the
+/// store's WAL database file. Never touches `Store::write` or `Store::read`,
+/// and closes synchronously on [`Self::finish`] so `TEMP` tables and WAL read
+/// marks vanish immediately.
+struct ReadTx {
+    conn: Option<SqliteConnection>,
+}
+
+impl Deref for ReadTx {
+    type Target = SqliteConnection;
+
+    fn deref(&self) -> &SqliteConnection {
+        self.conn.as_ref().expect("open snapshot read transaction")
+    }
+}
+
+impl DerefMut for ReadTx {
+    fn deref_mut(&mut self) -> &mut SqliteConnection {
+        self.conn.as_mut().expect("open snapshot read transaction")
+    }
+}
+
+impl ReadTx {
+    async fn open(path: &Path) -> anyhow::Result<Self> {
+        let opts = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(false)
+            .busy_timeout(Duration::from_secs(5))
+            .pragma("cache_size", "-16000")
+            .pragma("temp_store", "MEMORY");
+        let mut conn = SqliteConnection::connect_with(&opts)
+            .await
+            .with_context(|| format!("open read snapshot on {}", path.display()))?;
+        sqlx::query("BEGIN DEFERRED").execute(&mut conn).await?;
+        Ok(Self { conn: Some(conn) })
+    }
+
+    async fn with_raw<R>(
+        &mut self,
+        f: impl FnOnce(NonNull<ffi::sqlite3>) -> R,
+    ) -> anyhow::Result<R> {
+        let mut handle = self.deref_mut().lock_handle().await?;
+        Ok(f(handle.as_raw_handle()))
+    }
+
+    /// Run `f` with the raw `sqlite3*` on a blocking thread so changeset
+    /// serialization never starves tokio async workers. Moves the owned
+    /// connection into the blocking task so future cancellation stays safe.
+    async fn with_raw_blocking<R, F>(&mut self, f: F) -> anyhow::Result<R>
+    where
+        R: Send + 'static,
+        F: FnOnce(NonNull<ffi::sqlite3>) -> R + Send + 'static,
+    {
+        let mut conn = self.conn.take().expect("open snapshot read transaction");
+        let rt = tokio::runtime::Handle::current();
+        let (conn, out) = tokio::task::spawn_blocking(move || {
+            let res = rt.block_on(conn.lock_handle()).map(|mut handle| {
+                let raw = handle.as_raw_handle();
+                f(raw)
+            });
+            (conn, res)
+        })
+        .await
+        .context("snapshot read_tx blocking task panicked")?;
+        self.conn = Some(conn);
+        Ok(out?)
+    }
+
+    async fn finish(mut self) -> anyhow::Result<()> {
+        if let Some(mut conn) = self.conn.take() {
+            let _ = sqlx::query("ROLLBACK").execute(&mut conn).await;
+            let _ = conn.close().await;
+        }
+        Ok(())
+    }
+}
+
+/// Resolve the on-disk SQLite filename backing `store` (`sqlite3_db_filename`
+/// on `main`). Used only once when the caller did not already know the path
+/// (e.g. standalone tests); production `Node` passes `rt.data_dir()/sessions.sqlite`
+/// directly and never touches `Store::write`.
+pub(crate) async fn resolve_db_path(store: &Store) -> anyhow::Result<PathBuf> {
+    let mut tx = store.begin_apply().await?;
+    let path = tx
+        .with_raw(|db| unsafe {
+            let p = ffi::sqlite3_db_filename(db.as_ptr(), c"main".as_ptr());
+            if p.is_null() {
+                return None;
+            }
+            let s = CStr::from_ptr(p).to_string_lossy();
+            (!s.is_empty()).then(|| PathBuf::from(s.into_owned()))
+        })
+        .await?;
+    drop(tx);
+    path.ok_or_else(|| anyhow::anyhow!("cannot snapshot an in-memory store without a file path"))
+}
+
+/// Rows per changeset query chunk: keeps every SQLite query and changeset
+/// extraction brief (milliseconds) instead of holding a long monolithic step.
+const CHUNK_ROWS: i64 = 500;
+/// Payload per wire part: 1 MiB parts keep slow/starved links moving smoothly,
+/// bound sender RAM to O(1 part), and keep each receiver apply transaction
+/// short; a chunk over it is halved, a single row over it still goes alone.
+pub(crate) const PART_BYTES: usize = 1024 * 1024;
 /// Largest single entry: one frame less room for postcard framing.
 const ENTRY_MAX: usize = MAX_FRAME - 1024 * 1024;
+/// Changesets at or above this size offload `scan_sessions`/`filter` FFI work
+/// to `tokio::task::spawn_blocking`.
+const BLOCKING_SCAN_MIN: usize = 32 * 1024;
 
 /// One applied `sessions` record: id, owner, epoch, and the local fence
 /// `(epoch, owner)` before it — `None` when the session was unknown here.
@@ -47,35 +166,143 @@ const ENTRY_MAX: usize = MAX_FRAME - 1024 * 1024;
 /// re-syncing from a pruned outbox).
 pub type AppliedSession = (String, String, u32, Option<(u32, String)>);
 
+/// Summary returned by [`stream_parts`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StreamReport {
+    /// Log position the emitted snapshot is current to (equals the checkpoint's
+    /// `base_seq` when resumed, or the WAL snapshot's `head_seq` otherwise).
+    pub current_to_seq: u64,
+    /// Log head observed in the read snapshot (`>= current_to_seq`). When
+    /// `current_to_seq < head_seq` for our own origin, the caller immediately
+    /// ships `session_log` rows `(current_to_seq + 1)..=head_seq`.
+    pub head_seq: u64,
+    /// Individual rows exceeding [`ENTRY_MAX`] that could not fit one frame.
+    pub left_out: u64,
+    /// Non-empty parts emitted (excluding the empty terminator).
+    pub parts_sent: u64,
+    /// `true` when the snapshot resumed from the peer's checkpoint.
+    pub resumed: bool,
+}
+
+/// Receiver sink for streamed snapshot parts.
+pub(crate) trait PartSink {
+    fn send_part(&mut self, part: Msg) -> impl Future<Output = anyhow::Result<()>>;
+}
+
+impl<F, Fut> PartSink for F
+where
+    F: FnMut(Msg) -> Fut,
+    Fut: Future<Output = anyhow::Result<()>>,
+{
+    fn send_part(&mut self, part: Msg) -> impl Future<Output = anyhow::Result<()>> {
+        self(part)
+    }
+}
+
 /// Build the snapshot of `origin`'s sessions this engine holds.
 pub async fn build(store: &Store, origin: &PeerId) -> anyhow::Result<Msg> {
     Ok(build_counted(store, origin).await?.0)
 }
 
 /// [`build`], and how many rows were left out (each alone over [`ENTRY_MAX`]).
+///
+/// Runs inside a single `Store::begin_read()` transaction (never holding the
+/// store's write lock or writer pool).
 pub async fn build_counted(store: &Store, origin: &PeerId) -> anyhow::Result<(Msg, u64)> {
-    let mut left_out = 0;
-    // ponytail: holds the store's write lock for the whole build (seconds on
-    // a 100 MB store); a read connection with its own session would free it.
-    let mut tx = store.begin_apply().await?;
-    let current_to_seq = if origin.0 == store.engine() {
-        // The log's own head inside this transaction, not the seq counter: a
-        // commit dropped midway may have counted a seq it never wrote, which
-        // the next write reuses; a cursor past it would drop that row.
-        let (max,): (Option<i64>,) = sqlx::query_as("SELECT MAX(seq) FROM session_log")
-            .fetch_one(&mut *tx)
-            .await?;
-        u64::try_from(max.unwrap_or(0))?
-    } else {
-        store
-            .cursors()
-            .await?
-            .into_iter()
-            .find(|c| c.origin == origin.0 && c.peer.is_empty())
-            .map_or(0, |c| u64::try_from(c.seq).unwrap_or(0))
+    struct Collect(Vec<(String, Vec<u8>)>);
+    impl PartSink for Collect {
+        async fn send_part(&mut self, part: Msg) -> anyhow::Result<()> {
+            if let Msg::Snapshot { tables, .. } = part {
+                self.0.extend(tables);
+            }
+            Ok(())
+        }
+    }
+    let mut collect = Collect(Vec::new());
+    let report = stream_parts(store, origin, None, &mut collect).await?;
+    let snapshot = Msg::Snapshot {
+        origin: origin.clone(),
+        current_to_seq: report.current_to_seq,
+        tables: collect.0,
+        resume: None,
     };
-    let mut tables = Vec::new();
-    for (table, _) in ATTACHED {
+    Ok((snapshot, report.left_out))
+}
+
+/// Stream a consistent snapshot of `origin` from a dedicated `BEGIN DEFERRED`
+/// read connection, calling `sink.send_part` for each bounded [`Msg::Snapshot`]
+/// part and finally for the empty terminator.
+///
+/// Never holds `Store::write` or `Store::begin_apply()` while building or
+/// streaming.
+pub(crate) async fn stream_parts<S: PartSink>(
+    store: &Store,
+    origin: &PeerId,
+    resume: Option<&SnapshotCheckpoint>,
+    sink: &mut S,
+) -> anyhow::Result<StreamReport> {
+    stream_parts_with_limits(store, None, origin, resume, CHUNK_ROWS, PART_BYTES, sink).await
+}
+
+/// [`stream_parts`] with an optional pre-known database file path and explicit
+/// chunk/part limits (exposed for `sync` and tests).
+pub(crate) async fn stream_parts_with_limits<S: PartSink>(
+    store: &Store,
+    db_path: Option<&Path>,
+    origin: &PeerId,
+    resume: Option<&SnapshotCheckpoint>,
+    chunk_rows: i64,
+    part_bytes: usize,
+    sink: &mut S,
+) -> anyhow::Result<StreamReport> {
+    let mut left_out = 0u64;
+    let mut parts_sent = 0u64;
+    let owned_path;
+    let path = match db_path {
+        Some(p) => p,
+        None => {
+            owned_path = resolve_db_path(store).await?;
+            owned_path.as_path()
+        }
+    };
+    let mut tx = ReadTx::open(path).await?;
+
+    // First SELECT against `main` pins one consistent SQLite WAL read snapshot
+    // for both `head_seq`/`min_log_seq` and every subsequent table scan.
+    let is_self = origin.0 == store.engine();
+    let (head_seq, min_log_seq) = if is_self {
+        let (min_s, max_s): (Option<i64>, Option<i64>) =
+            sqlx::query_as("SELECT MIN(seq), MAX(seq) FROM main.session_log")
+                .fetch_one(&mut *tx)
+                .await?;
+        (
+            u64::try_from(max_s.unwrap_or(0))?,
+            min_s.map(|s| u64::try_from(s).unwrap_or(0)),
+        )
+    } else {
+        let seq: Option<i64> = sqlx::query_scalar(
+            "SELECT seq FROM main.session_cursors WHERE origin = ? AND peer = ''",
+        )
+        .bind(&origin.0)
+        .fetch_optional(&mut *tx)
+        .await?;
+        (u64::try_from(seq.unwrap_or(0))?, None)
+    };
+
+    let (current_to_seq, start_table, start_rowid, resumed) =
+        resolve_resume(is_self, head_seq, min_log_seq, resume);
+
+    // Materialize the owned session ids once into `temp` so every child table
+    // chunk probes an indexed in-memory PK instead of rescanning `main.sessions`.
+    sqlx::query("CREATE TEMP TABLE _snap_sessions (id TEXT PRIMARY KEY)")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO temp._snap_sessions SELECT id FROM main.sessions WHERE owner = ?")
+        .bind(&origin.0)
+        .execute(&mut *tx)
+        .await?;
+
+    for (table, _) in &ATTACHED[start_table..] {
         let cols = table_info(&mut tx, table).await?;
         let pk: Vec<String> = {
             let mut keyed: Vec<&Column> = cols.iter().filter(|c| c.pk > 0).collect();
@@ -95,45 +322,68 @@ pub async fn build_counted(store: &Store, origin: &PeerId) -> anyhow::Result<(Ms
         .execute(&mut *tx)
         .await?;
     }
-    for (table, col) in ATTACHED {
-        let filter = if table == "sessions" {
+
+    let mut part: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut part_size = 0usize;
+    let mut part_cursor: Option<SnapshotCursor> = None;
+
+    for (offset, &(table, col)) in ATTACHED[start_table..].iter().enumerate() {
+        let table_idx = start_table + offset;
+        let table_idx_u16 = u16::try_from(table_idx)?;
+        let is_sessions = table == "sessions";
+        let filter = if is_sessions {
             "owner = ?".to_owned()
         } else {
-            format!("\"{col}\" IN (SELECT id FROM main.sessions WHERE owner = ?)")
+            format!("\"{col}\" IN (SELECT id FROM temp._snap_sessions)")
         };
-        let mut last: i64 = 0;
+        let mut last: i64 = if table_idx == start_table {
+            start_rowid
+        } else {
+            0
+        };
         loop {
-            let ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT rowid FROM main.\"{table}\" WHERE rowid > ? AND {filter} ORDER BY rowid LIMIT {CHUNK_ROWS}"
+            let q = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT rowid FROM main.\"{table}\" WHERE rowid > ? AND {filter} ORDER BY rowid LIMIT {chunk_rows}"
             )))
-            .bind(last)
-            .bind(&origin.0)
-            .fetch_all(&mut *tx)
-            .await?;
+            .bind(last);
+            let ids: Vec<i64> = if is_sessions {
+                q.bind(&origin.0).fetch_all(&mut *tx).await?
+            } else {
+                q.fetch_all(&mut *tx).await?
+            };
             let Some(&end) = ids.last() else {
                 break;
             };
-            // A chunk over one part is halved until it fits; a single row
-            // over one part cannot travel at all and is left out, loudly.
+            // A chunk over one part is halved until it fits; a single row over
+            // one frame cannot travel at all and is left out, loudly.
+            // Pushing (mid, hi) before (lo, mid) visits ranges in ascending rowid
+            // order so `SnapshotCursor` advances monotonically.
             let mut ranges = vec![(0, ids.len())];
             while let Some((lo, hi)) = ranges.pop() {
                 let scratch = tx
                     .with_raw(|db| unsafe { Scratch::create(db, table) })
                     .await??;
-                sqlx::query(sqlx::AssertSqlSafe(format!(
+                let ins = sqlx::query(sqlx::AssertSqlSafe(format!(
                     "INSERT INTO temp.\"{table}\" SELECT * FROM main.\"{table}\" WHERE rowid BETWEEN ? AND ? AND {filter}"
                 )))
                 .bind(ids[lo])
-                .bind(ids[hi - 1])
-                .bind(&origin.0)
-                .execute(&mut *tx)
-                .await?;
-                let bytes = scratch.changeset()?;
-                drop(scratch);
+                .bind(ids[hi - 1]);
+                if is_sessions {
+                    ins.bind(&origin.0).execute(&mut *tx).await?;
+                } else {
+                    ins.execute(&mut *tx).await?;
+                }
+                let bytes = tx
+                    .with_raw_blocking(move |_db| {
+                        let out = scratch.changeset();
+                        drop(scratch);
+                        out
+                    })
+                    .await??;
                 sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM temp.\"{table}\"")))
                     .execute(&mut *tx)
                     .await?;
-                if bytes.len() > PART_BYTES && hi - lo > 1 {
+                if bytes.len() > part_bytes && hi - lo > 1 {
                     let mid = lo + (hi - lo) / 2;
                     ranges.push((mid, hi));
                     ranges.push((lo, mid));
@@ -147,27 +397,101 @@ pub async fn build_counted(store: &Store, origin: &PeerId) -> anyhow::Result<(Ms
                         bytes.len()
                     );
                 } else if !bytes.is_empty() {
-                    tables.push((table.to_owned(), bytes));
+                    if !part.is_empty() && part_size + bytes.len() > part_bytes {
+                        let msg = Msg::Snapshot {
+                            origin: origin.clone(),
+                            current_to_seq,
+                            tables: std::mem::take(&mut part),
+                            resume: part_cursor.take(),
+                        };
+                        part_size = 0;
+                        sink.send_part(msg).await?;
+                        parts_sent += 1;
+                        tokio::task::yield_now().await;
+                    }
+                    part_size += bytes.len();
+                    part.push((table.to_owned(), bytes));
+                    part_cursor = Some(SnapshotCursor {
+                        table_idx: table_idx_u16,
+                        last_rowid: ids[hi - 1],
+                    });
                 }
             }
             last = end;
         }
     }
-    for (table, _) in ATTACHED {
-        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE temp.\"{table}\"")))
-            .execute(&mut *tx)
-            .await?;
+
+    if !part.is_empty() {
+        let msg = Msg::Snapshot {
+            origin: origin.clone(),
+            current_to_seq,
+            tables: part,
+            resume: part_cursor.take(),
+        };
+        sink.send_part(msg).await?;
+        parts_sent += 1;
     }
-    // End the transaction synchronously instead of `drop(tx)` (which defers a
-    // background ROLLBACK on the connection and can pin WAL read marks). All
-    // `temp` tables were dropped above and nothing in `main` was modified.
-    tx.commit().await?;
-    let snapshot = Msg::Snapshot {
+
+    // Release the WAL read mark synchronously before sending the terminator.
+    tx.finish().await?;
+
+    sink.send_part(Msg::Snapshot {
         origin: origin.clone(),
         current_to_seq,
-        tables,
+        tables: Vec::new(),
+        resume: None,
+    })
+    .await?;
+
+    Ok(StreamReport {
+        current_to_seq,
+        head_seq,
+        left_out,
+        parts_sent,
+        resumed,
+    })
+}
+
+/// Decide whether a peer's [`SnapshotCheckpoint`] can be resumed safely on
+/// this WAL snapshot (`head_seq`, `min_log_seq`).
+fn resolve_resume(
+    is_self: bool,
+    head_seq: u64,
+    min_log_seq: Option<u64>,
+    resume: Option<&SnapshotCheckpoint>,
+) -> (u64, usize, i64, bool) {
+    let Some(cp) = resume else {
+        return (head_seq, 0, 0, false);
     };
-    Ok((snapshot, left_out))
+    let idx = usize::from(cp.table_idx);
+    if idx >= ATTACHED.len() || cp.last_rowid < 0 {
+        return (head_seq, 0, 0, false);
+    }
+    if is_self {
+        let log_covers = cp.base_seq == head_seq
+            || (cp.base_seq < head_seq && min_log_seq.is_some_and(|m| m <= cp.base_seq + 1));
+        if !log_covers {
+            return (head_seq, 0, 0, false);
+        }
+        // `pty_screens` has a foreign key to `jobs`: if new writes landed
+        // after `base_seq`, step back to `jobs` rather than starting inside
+        // `pty_screens` where a newer `jobs` row might not be applied until
+        // the post-snapshot log delta replays.
+        let jobs_idx = ATTACHED.iter().position(|(t, _)| *t == "jobs");
+        let pty_idx = ATTACHED.iter().position(|(t, _)| *t == "pty_screens");
+        if cp.base_seq < head_seq
+            && let (Some(j), Some(p)) = (jobs_idx, pty_idx)
+            && idx > j
+            && idx <= p
+        {
+            return (cp.base_seq, j, 0, true);
+        }
+        (cp.base_seq, idx, cp.last_rowid, true)
+    } else if cp.base_seq == head_seq {
+        (head_seq, idx, cp.last_rowid, true)
+    } else {
+        (head_seq, 0, 0, false)
+    }
 }
 
 /// Cut a snapshot into frame-sized parts, ending with an empty terminator
@@ -178,6 +502,7 @@ pub fn split(snapshot: Msg) -> Vec<Msg> {
         origin,
         current_to_seq,
         tables,
+        ..
     } = snapshot
     else {
         return vec![snapshot];
@@ -191,6 +516,7 @@ pub fn split(snapshot: Msg) -> Vec<Msg> {
                 origin: origin.clone(),
                 current_to_seq,
                 tables: std::mem::take(&mut part),
+                resume: None,
             });
             size = 0;
         }
@@ -202,14 +528,47 @@ pub fn split(snapshot: Msg) -> Vec<Msg> {
             origin: origin.clone(),
             current_to_seq,
             tables: part,
+            resume: None,
         });
     }
     parts.push(Msg::Snapshot {
         origin,
         current_to_seq,
         tables: Vec::new(),
+        resume: None,
     });
     parts
+}
+
+/// Refresh `fenced` against current local fences when resuming a snapshot
+/// across a reconnect: if a session applied in an earlier stream was taken
+/// locally while disconnected, its remaining child rows must be filtered out.
+pub(crate) async fn refresh_fenced(
+    store: &Store,
+    db_path: Option<&Path>,
+    sessions: &[AppliedSession],
+    fenced: &mut HashSet<String>,
+) -> anyhow::Result<()> {
+    if sessions.is_empty() {
+        return Ok(());
+    }
+    let owned_path;
+    let path = match db_path {
+        Some(p) => p,
+        None => {
+            owned_path = resolve_db_path(store).await?;
+            owned_path.as_path()
+        }
+    };
+    let mut tx = ReadTx::open(path).await?;
+    let local = local_fences(&mut tx).await?;
+    tx.finish().await?;
+    for (id, _own, ep, _before) in sessions {
+        if local.get(id).is_some_and(|(e, _)| *e > *ep) {
+            fenced.insert(id.clone());
+        }
+    }
+    Ok(())
 }
 
 /// Apply one part. `fenced` accumulates the sessions this snapshot may not
@@ -227,6 +586,7 @@ pub async fn apply(
         origin,
         current_to_seq,
         tables,
+        ..
     } = part
     else {
         anyhow::bail!("not a snapshot: {}", part.tag());
@@ -234,6 +594,7 @@ pub async fn apply(
     let mut tx = store.begin_apply().await?;
     let mut applied = Vec::new();
     let mut schemas: HashMap<String, Vec<Column>> = HashMap::new();
+    let mut cached_fences: Option<HashMap<String, (u32, String)>> = None;
     for (table, changeset) in tables {
         let Some((_, col)) = ATTACHED.iter().find(|(t, _)| *t == table) else {
             anyhow::bail!("snapshot names an unreplicated table {table}");
@@ -251,10 +612,23 @@ pub async fn apply(
         };
         let idx = position(col)?;
         if table == "sessions" {
-            let local = local_fences(&mut tx).await?;
-            for (id, own, ep) in
-                scan_sessions(changeset, idx, position("owner")?, position("epoch")?)?
-            {
+            let local = match &cached_fences {
+                Some(m) => m,
+                None => {
+                    let m = local_fences(&mut tx).await?;
+                    cached_fences.insert(m)
+                }
+            };
+            let owner_idx = position("owner")?;
+            let epoch_idx = position("epoch")?;
+            let scanned = if changeset.len() >= BLOCKING_SCAN_MIN {
+                let buf = changeset.clone();
+                tokio::task::spawn_blocking(move || scan_sessions(&buf, idx, owner_idx, epoch_idx))
+                    .await??
+            } else {
+                scan_sessions(changeset, idx, owner_idx, epoch_idx)?
+            };
+            for (id, own, ep) in scanned {
                 match local.get(&id) {
                     Some((e, _)) if *e > ep => {
                         fenced.insert(id);
@@ -265,6 +639,12 @@ pub async fn apply(
         }
         let bytes = if fenced.is_empty() {
             Cow::Borrowed(changeset.as_slice())
+        } else if changeset.len() >= BLOCKING_SCAN_MIN {
+            let buf = changeset.clone();
+            let fset = fenced.clone();
+            let filtered =
+                tokio::task::spawn_blocking(move || filter(&buf, idx, &fset)).await??;
+            Cow::Owned(filtered)
         } else {
             Cow::Owned(filter(changeset, idx, fenced)?)
         };
@@ -295,17 +675,20 @@ pub async fn apply(
         fenced.clear();
     }
     tx.commit().await?;
+    // Yield between committed parts so QUIC keepalives and UI/RPC tasks get
+    // scheduled promptly even on 2-vCPU hosts applying a multi-part snapshot.
+    tokio::task::yield_now().await;
     Ok(applied)
 }
 
 /// `max(session_epochs, sessions row)` per session with its owner, as
 /// `Store::fence` sees it.
-async fn local_fences(tx: &mut ApplyTx<'_>) -> anyhow::Result<HashMap<String, (u32, String)>> {
+async fn local_fences(conn: &mut SqliteConnection) -> anyhow::Result<HashMap<String, (u32, String)>> {
     let rows: Vec<(String, i64, String)> = sqlx::query_as(
         "SELECT id, epoch, owner FROM main.sessions \
          UNION ALL SELECT session_id, epoch, owner FROM main.session_epochs",
     )
-    .fetch_all(&mut **tx)
+    .fetch_all(conn)
     .await?;
     let mut out: HashMap<String, (u32, String)> = HashMap::new();
     for (id, epoch, owner) in rows {
@@ -324,11 +707,11 @@ struct Column {
     pk: i64,
 }
 
-async fn table_info(tx: &mut ApplyTx<'_>, table: &str) -> anyhow::Result<Vec<Column>> {
+async fn table_info(conn: &mut SqliteConnection, table: &str) -> anyhow::Result<Vec<Column>> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA main.table_info(\"{table}\")"
     )))
-    .fetch_all(&mut **tx)
+    .fetch_all(conn)
     .await?;
     Ok(rows
         .iter()
@@ -341,8 +724,8 @@ async fn table_info(tx: &mut ApplyTx<'_>, table: &str) -> anyhow::Result<Vec<Col
 }
 
 /// A `sqlite3session` on the `temp` database watching one table. `Send`
-/// because it only lives while the store's write connection is held by the
-/// transaction that created it.
+/// because it only lives while its dedicated read connection is exclusively
+/// owned by the snapshot transaction that created it.
 struct Scratch(NonNull<ffi::sqlite3_session>);
 
 unsafe impl Send for Scratch {}

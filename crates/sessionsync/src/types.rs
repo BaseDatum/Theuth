@@ -10,6 +10,32 @@ use serde::{Deserialize, Serialize};
 /// Largest frame either side accepts (a snapshot table or one epoch head).
 pub const MAX_FRAME: usize = 64 * 1024 * 1024;
 
+/// Position within a streamed snapshot (`ATTACHED[table_idx]` through
+/// `last_rowid`), carried as an optional backward-compatible trailer on
+/// [`Msg::Snapshot`] parts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotCursor {
+    /// Index into `agent::store::ATTACHED`.
+    pub table_idx: u16,
+    /// Last SQLite `rowid` included in this part for `table_idx`.
+    pub last_rowid: i64,
+}
+
+/// Resumable snapshot progress advertised by a receiver in [`Msg::Hello`]'s
+/// optional trailer so a reconnect can resume from the last committed part
+/// instead of restarting from table 0, rowid 0.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotCheckpoint {
+    /// Origin whose snapshot is partially applied.
+    pub origin: PeerId,
+    /// `current_to_seq` of the in-progress snapshot.
+    pub base_seq: u64,
+    /// Last committed `ATTACHED` table index.
+    pub table_idx: u16,
+    /// Last committed `rowid` in `table_idx`.
+    pub last_rowid: i64,
+}
+
 /// One `session_log` row as shipped: `agent::store::LogRow` without the
 /// local `orphaned` flag (orphans never ship).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +86,11 @@ pub enum Msg {
         /// Sender's agent schema version; trailer, see above.
         #[serde(skip)]
         schema: Option<u32>,
+        /// Partial snapshot progress to resume from; second optional trailer
+        /// (encoded only when non-empty and `schema.is_some()`). Old decoders
+        /// stop after `schema` and ignore it; new decoders treat absence as empty.
+        #[serde(skip)]
+        snapshot_resume: Vec<SnapshotCheckpoint>,
     },
     /// Log rows of one origin, in seq order (own or relayed).
     Log {
@@ -77,6 +108,11 @@ pub enum Msg {
         current_to_seq: u64,
         /// `(table, changeset of every current row)`.
         tables: Vec<(String, Vec<u8>)>,
+        /// Optional resume cursor trailer for this part (`None` on legacy
+        /// senders and on the empty terminator). Old decoders ignore trailing
+        /// bytes after `tables`.
+        #[serde(skip)]
+        resume: Option<SnapshotCursor>,
     },
     /// Taker → owner: stop the actor, flush the log, answer [`Msg::Released`].
     /// 183 R1 (E-M3): `schema` is the taker's agent schema version, a
@@ -210,18 +246,33 @@ impl Msg {
         }
     }
 
-    /// One frame body: tag + postcard (+ the agent-schema trailer of a
-    /// [`Msg::Hello`] / [`Msg::Release`] that carries one).
+    /// One frame body: tag + postcard (+ optional backward-compatible trailers
+    /// on [`Msg::Hello`], [`Msg::Release`], and [`Msg::Snapshot`]).
     pub fn encode(&self) -> anyhow::Result<Bytes> {
         let mut body = postcard::to_allocvec(self)?;
-        if let Self::Hello {
-            schema: Some(v), ..
-        }
-        | Self::Release {
-            schema: Some(v), ..
-        } = self
-        {
-            body.extend(postcard::to_allocvec(v)?);
+        match self {
+            Self::Hello {
+                schema: Some(v),
+                snapshot_resume,
+                ..
+            } => {
+                body.extend(postcard::to_allocvec(v)?);
+                if !snapshot_resume.is_empty() {
+                    body.extend(postcard::to_allocvec(snapshot_resume)?);
+                }
+            }
+            Self::Release {
+                schema: Some(v), ..
+            } => {
+                body.extend(postcard::to_allocvec(v)?);
+            }
+            Self::Snapshot {
+                resume: Some(cursor),
+                ..
+            } => {
+                body.extend(postcard::to_allocvec(cursor)?);
+            }
+            _ => {}
         }
         let mut b = BytesMut::with_capacity(1 + body.len());
         b.extend_from_slice(&[self.tag()]);
@@ -236,11 +287,28 @@ impl Msg {
             .ok_or_else(|| anyhow::anyhow!("empty frame"))?;
         let (mut msg, rest): (Self, &[u8]) = postcard::take_from_bytes(body)?;
         anyhow::ensure!(msg.tag() == tag, "frame tag {tag} does not match {msg:?}");
-        // A pre-183 peer's frame ends with the last serde field: `schema` stays `None`.
-        if !rest.is_empty()
-            && let Self::Hello { schema, .. } | Self::Release { schema, .. } = &mut msg
-        {
-            *schema = Some(postcard::from_bytes(rest)?);
+        // A pre-183 peer's frame ends with the last serde field: trailers stay empty/`None`.
+        if !rest.is_empty() {
+            match &mut msg {
+                Self::Hello {
+                    schema,
+                    snapshot_resume,
+                    ..
+                } => {
+                    let (v, tail): (u32, &[u8]) = postcard::take_from_bytes(rest)?;
+                    *schema = Some(v);
+                    if !tail.is_empty() {
+                        *snapshot_resume = postcard::from_bytes(tail)?;
+                    }
+                }
+                Self::Release { schema, .. } => {
+                    *schema = Some(postcard::from_bytes(rest)?);
+                }
+                Self::Snapshot { resume, .. } => {
+                    *resume = Some(postcard::from_bytes(rest)?);
+                }
+                _ => {}
+            }
         }
         Ok(msg)
     }
@@ -339,7 +407,8 @@ mod tests {
             Msg::decode(&old_hello).unwrap(),
             Msg::Hello {
                 cursors: cursors.clone(),
-                schema: None
+                schema: None,
+                snapshot_resume: Vec::new(),
             }
         );
         let old_release = [3, 3, 1, b's'];
@@ -355,6 +424,7 @@ mod tests {
         let hello = Msg::Hello {
             cursors: cursors.clone(),
             schema: Some(53),
+            snapshot_resume: Vec::new(),
         };
         let f = hello.encode().unwrap();
         assert_eq!(&f[..], [0, 0, 1, 1, b'a', 7, 53]);
@@ -381,6 +451,57 @@ mod tests {
         // The old encoder's own bytes for the same values.
         let bytes = postcard::to_allocvec(&Old::Hello { cursors }).unwrap();
         assert_eq!(bytes, old_hello[1..]);
+    }
+
+    #[test]
+    fn snapshot_resume_trailers_are_backward_compatible_both_ways() {
+        let cp = SnapshotCheckpoint {
+            origin: PeerId("A".into()),
+            base_seq: 42,
+            table_idx: 1,
+            last_rowid: 500,
+        };
+        let hello = Msg::Hello {
+            cursors: vec![(PeerId("A".into()), 10)],
+            schema: Some(80),
+            snapshot_resume: vec![cp.clone()],
+        };
+        let f = hello.encode().unwrap();
+        assert_eq!(Msg::decode(&f).unwrap(), hello);
+        // Simulate an older decoder (183 schema trailer only): reads Hello + schema, ignores tail.
+        let (old_hello, rest): (Old, &[u8]) = postcard::take_from_bytes(&f[1..]).unwrap();
+        assert_eq!(
+            old_hello,
+            Old::Hello {
+                cursors: vec![(PeerId("A".into()), 10)]
+            }
+        );
+        let old_schema: u32 = postcard::from_bytes(rest).unwrap();
+        assert_eq!(old_schema, 80);
+
+        // Snapshot part with resume cursor trailer round-trips and old decoder ignores trailer.
+        let snap = Msg::Snapshot {
+            origin: PeerId("A".into()),
+            current_to_seq: 42,
+            tables: vec![("messages".into(), vec![1, 2, 3])],
+            resume: Some(SnapshotCursor {
+                table_idx: 1,
+                last_rowid: 500,
+            }),
+        };
+        let sf = snap.encode().unwrap();
+        assert_eq!(Msg::decode(&sf).unwrap(), snap);
+        // A legacy Snapshot without trailer decodes with resume = None.
+        let legacy_snap = Msg::Snapshot {
+            origin: PeerId("A".into()),
+            current_to_seq: 42,
+            tables: vec![("messages".into(), vec![1, 2, 3])],
+            resume: None,
+        };
+        let lsf = legacy_snap.encode().unwrap();
+        assert!(sf.len() > lsf.len());
+        assert_eq!(&sf[..lsf.len()], &lsf[..]);
+        assert_eq!(Msg::decode(&lsf).unwrap(), legacy_snap);
     }
 
     #[test]
