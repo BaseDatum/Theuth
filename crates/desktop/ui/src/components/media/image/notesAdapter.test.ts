@@ -1,4 +1,4 @@
-import { ShapeType, type ImageAnnotation } from '@annotorious/annotorious'
+import { ShapeType, type ImageAnnotation, type Rectangle } from '@annotorious/annotorious'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   annotoriousToMediaNote,
@@ -104,6 +104,16 @@ describe('W3C selector normalization and parsing', () => {
 
 describe('Annotorious <-> MediaNote round-trip', () => {
   it('round-trips rectangle annotation with comment, tags, t_ms, and author', () => {
+    const rectSelector: Rectangle = {
+      type: ShapeType.RECTANGLE,
+      geometry: {
+        x: 100,
+        y: 200,
+        w: 300,
+        h: 100,
+        bounds: { minX: 100, minY: 200, maxX: 400, maxY: 300 },
+      },
+    }
     const anno: ImageAnnotation = {
       id: 'note-1',
       bodies: [
@@ -113,16 +123,7 @@ describe('Annotorious <-> MediaNote round-trip', () => {
       ],
       target: {
         annotation: 'note-1',
-        selector: {
-          type: ShapeType.RECTANGLE,
-          geometry: {
-            x: 100,
-            y: 200,
-            w: 300,
-            h: 100,
-            bounds: { minX: 100, minY: 200, maxX: 400, maxY: 300 },
-          },
-        },
+        selector: rectSelector,
         created: new Date('2026-12-04T12:00:00.000Z'),
       },
     }

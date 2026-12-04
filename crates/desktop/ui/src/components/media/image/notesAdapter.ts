@@ -57,14 +57,16 @@ export function normalizeRectToSelector(
  * Closed shapes emit `<polygon points="..."/>`; open strokes emit `<path d="..."/>`.
  */
 export function normalizePointsToSvgSelector(
-  points: ReadonlyArray<readonly [number, number]>,
+  points: ReadonlyArray<readonly number[]>,
   naturalWidth: number,
   naturalHeight: number,
   closed = true,
 ): W3CSvgSelector {
   const width = Math.max(1, naturalWidth)
   const height = Math.max(1, naturalHeight)
-  const norm = points.map(([x, y]) => [round(clamp01(x / width)), round(clamp01(y / height))] as const)
+  const norm = points
+    .filter((pt) => pt.length >= 2)
+    .map((pt) => [round(clamp01(pt[0]! / width)), round(clamp01(pt[1]! / height))] as const)
 
   if (closed) {
     const pts = norm.map(([x, y]) => `${x},${y}`).join(' ')

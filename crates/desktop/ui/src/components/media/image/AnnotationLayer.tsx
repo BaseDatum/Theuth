@@ -6,6 +6,7 @@ import {
   type DrawingStyle,
   type ImageAnnotation,
   type ImageAnnotator as AnnotoriousImageAnnotator,
+  type Polygon,
 } from '@annotorious/annotorious'
 import {
   Annotorious,
@@ -515,18 +516,19 @@ function AnnotationLayerInner({
     if (simplified.length < 3) return
 
     const id = generateId()
+    const polyShape: Polygon = {
+      type: ShapeType.POLYGON,
+      geometry: {
+        points: simplified,
+        bounds: boundsFromPoints(simplified),
+      },
+    }
     const created: ImageAnnotation = {
       id,
       bodies: [{ id: `${id}:author`, annotation: id, purpose: 'authoring', value: 'user' }],
       target: {
         annotation: id,
-        selector: {
-          type: ShapeType.POLYGON,
-          geometry: {
-            points: simplified,
-            bounds: boundsFromPoints(simplified),
-          },
-        },
+        selector: polyShape,
         creator: { id: 'user', name: 'You' },
         created: new Date(),
       },
@@ -576,7 +578,7 @@ function AnnotationLayerInner({
   const mediaElement = useMemo((): ReactElement<HTMLImageElement> => {
     if (children && isValidElement(children)) {
       const origOnLoad = (children.props as { onLoad?: (e: unknown) => void }).onLoad
-      return cloneElement(children as ReactElement<Record<string, unknown>>, {
+      return cloneElement(children as unknown as ReactElement<Record<string, unknown>>, {
         onLoad: (e: React.SyntheticEvent<HTMLImageElement>) => {
           origOnLoad?.(e)
           const el = e.currentTarget
@@ -584,7 +586,7 @@ function AnnotationLayerInner({
           const h = el.naturalHeight || el.height || el.clientHeight
           if (w > 0 && h > 0) onDimsDetected(w, h)
         },
-      }) as ReactElement<HTMLImageElement>
+      }) as unknown as ReactElement<HTMLImageElement>
     }
     return (
       <img
