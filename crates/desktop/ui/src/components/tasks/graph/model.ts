@@ -254,12 +254,7 @@ export function fitPadding(width: number, panelOpen: boolean): { top: number; ri
   return { top: FIT_PAD, right: covered + FIT_PAD, bottom: FIT_PAD, left: FIT_PAD }
 }
 
-/** The route's `project` search value: TanStack JSON-decodes search, so `?project=2026` arrives as a number. */
-export function searchProject(v: unknown): string | undefined {
-  if (typeof v === 'string') return v
-  if (typeof v === 'number' || typeof v === 'boolean') return String(v)
-  return undefined
-}
+export { searchProject } from './search'
 
 /** `/tasks/graph` for `project` (`null` = all projects, `''` in the URL like the board). The value is JSON-quoted as
  * the router's `stringifySearch` writes it, so a label like `007` or `1e3` reads back as the same text. */

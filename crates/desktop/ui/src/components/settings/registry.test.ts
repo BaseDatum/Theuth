@@ -4,6 +4,7 @@ vi.hoisted(() => {
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined })
 })
 import { CATEGORIES, MOVED_TABS, TAB_IDS, bandTabs, deviceTabs, isTab, navCategories, navTabs, placeOf, shownCategories, shownTab, shownTabs, tabShown } from './registry'
+import { CATEGORY_TABS } from './tab-meta'
 import { type EngineCaps, engineCaps, notApplicable } from './scope'
 import type { Discovery } from '@/rpc/discovery'
 
@@ -22,6 +23,9 @@ afterEach(() => {
 test('tab ids are unique across categories, and TAB_IDS lists them in column order', () => {
   expect(new Set(ids).size).toBe(ids.length)
   expect(ids).toEqual([...TAB_IDS])
+  expect(CATEGORIES.map((c) => ({ id: c.id, tabs: c.tabs.map((t) => [t.id, t.visible]) }))).toEqual(
+    CATEGORY_TABS.map((c) => ({ id: c.id, tabs: c.tabs.map((t) => [t.id, t.visible]) })),
+  )
 })
 
 test('188: fifteen categories in column order (#3 Prompt after Agent, Compute after Network, 210 Sharing after Compute, 225 Security after Sharing, 216 Plugins last), each with 1 to 7 tabs', () => {

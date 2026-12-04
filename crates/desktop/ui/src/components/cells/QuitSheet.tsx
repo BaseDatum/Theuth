@@ -6,8 +6,7 @@ import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFoo
 import { Button } from '@/components/ui/button'
 import type { Api } from '@/rpc/bindings/client'
 import type { CellRun } from "@/rpc/bindings/method.cells.output"
-import { KILL_AFTER_MS } from './Cell'
-import { duration, labelFor } from './store'
+import { KILL_AFTER_MS, duration, labelFor } from './store'
 
 export type QuitSheetProps = {
   /** `cell_live()`: the runs quitting would end. */

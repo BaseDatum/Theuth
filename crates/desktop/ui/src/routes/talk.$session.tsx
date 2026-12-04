@@ -23,7 +23,7 @@ import { useIsMobile } from '@/hooks/use-mobile'
 import { useApi } from '@/lib/rpc'
 import * as talk from '@/lib/talk'
 import { cn } from '@/lib/utils'
-import { useSessionLoad } from '@/routes/c.$session'
+import { useSessionLoad } from '@/components/chat/LiveSession'
 import { useSessionField } from '@/store/sessions'
 
 export const Route = createFileRoute('/talk/$session')({ component: withCapability(TalkRoute, requirements) })

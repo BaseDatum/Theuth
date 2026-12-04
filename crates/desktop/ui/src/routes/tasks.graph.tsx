@@ -4,7 +4,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { SectionBand } from '@/components/nav/SectionBand'
 import { Skeleton } from '@/components/ui/skeleton'
 import { TaskGraph } from '@/components/tasks/graph/TaskGraph'
-import { searchProject } from '@/components/tasks/graph/model'
+import { searchProject } from '@/components/tasks/graph/search'
 import { useBoardProjects, useTasks } from '@/components/tasks/queries'
 
 /** 214 D6: `/tasks/graph?project=` — the project's task graph; `project: ''` is every project, none yet the first one

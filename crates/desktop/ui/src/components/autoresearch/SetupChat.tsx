@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useApi } from '@/lib/rpc'
 import { isTauri } from '@/lib/tauri'
-import { LiveSession } from '@/routes/c.$session'
+import { LiveSession } from '@/components/chat/LiveSession'
 import { startSetupChat } from './setup'
 
 /**

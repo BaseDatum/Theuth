@@ -6,7 +6,7 @@ import { errorText } from '@/components/settings/shared'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { useApi } from '@/lib/rpc'
-import { LiveSession } from '@/routes/c.$session'
+import { LiveSession } from '@/components/chat/LiveSession'
 import { startRoutineChat } from './draft'
 
 const EXAMPLES = [

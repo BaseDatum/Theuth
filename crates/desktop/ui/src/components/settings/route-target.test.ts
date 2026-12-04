@@ -5,10 +5,10 @@ vi.hoisted(() => {
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined })
 })
 import { Route as ToolsRoute } from '@/routes/tools'
-import { CATEGORIES } from './registry'
+import { CATEGORY_TABS } from './tab-meta'
 import { routeTarget } from './route-target'
 
-const tabs = CATEGORIES.flatMap((category) => [...category.tabs])
+const tabs = CATEGORY_TABS.flatMap((category) => [...category.tabs])
 const original = new Map(tabs.map((tab) => [tab, tab.visible]))
 /** Every tab shown but `hidden`: a real `visible` (`hasLocal()`) reads the container, which node has not. */
 const hide = (...hidden: string[]) => {

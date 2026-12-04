@@ -1,7 +1,8 @@
 import { withCapability } from '@/rpc/capabilities'
 import { panelRequirements as requirements } from '@/components/agents/requirements'
 import { createFileRoute, redirect } from '@tanstack/react-router'
-import { AgentDetail, TABS, type Tab } from '@/components/agents/AgentDetail'
+import { AgentDetail } from '@/components/agents/AgentDetail'
+import { TABS, type Tab } from '@/components/agents/tabs'
 
 export const Route = createFileRoute('/agents/$name/$tab')({
   beforeLoad: ({ params }) => {

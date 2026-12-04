@@ -15,6 +15,9 @@ import type { KernelState } from "@/rpc/bindings/method.cells.output"
 import type { PassEnd } from "@/rpc/bindings/method.cells.output"
 import { on } from '@/store/sessions'
 
+/** `cells.kill_after_secs` (W-p): Kill is enabled this long after Stop. */
+export const KILL_AFTER_MS = 5000
+
 export const refKey = (r: CellRef) => (r.type === 'chat' ? `chat:${r.session}/${r.entry}/${r.ordinal}` : `note:${r.doc}/${r.key.kind}:${r.key.value}`)
 export const scopeKey = (s: CellScope) => `${s.type}:${s.id}`
 export const scopeOf = (r: CellRef): CellScope => (r.type === 'chat' ? { type: 'session', id: r.session } : { type: 'doc', id: r.doc })

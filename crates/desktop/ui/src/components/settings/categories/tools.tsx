@@ -7,7 +7,7 @@ import { Computer } from '@/components/settings/Computer'
 import { Mcp } from '@/components/settings/Mcp'
 import { Search } from '@/components/settings/Search'
 import type { SettingsCategory } from '@/components/settings/types'
-import { nativeWebViews } from '@/lib/web-view-native'
+import { browserVisible } from '@/components/settings/tab-meta'
 
 // 188: Tools (docs/design/188-settings-full-page.md). Categories groups the harness's built-ins and MCP servers;
 // the MCP tab keeps id `tools`, so old `/settings/tools` and `/tools` links still land on it. 209 §6: Browser is the
@@ -23,6 +23,6 @@ export const tools: SettingsCategory = {
     { required: {"methods":["search_provider_test","search_settings_get","search_settings_set","search_status","search_test","set_secret"],"topics":[]}, id: 'search', scope: 'machine', copyable: true, copyNote: "API keys are never copied.", label: 'Web search', icon: SearchIcon, Component: Search },
     { required: {"methods":["mcp_server_audit","mcp_server_get","mcp_server_rotate_token","mcp_server_set"],"topics":[]}, id: 'mcp', scope: 'machine', copyable: false, copyNote: "Its token is this machine's.", connectedOnly: true, label: 'Serve over MCP', icon: Plug, Component: Mcp },
     { required: {"methods":["computer_permissions","config_flag_get","config_flag_set"],"topics":[]}, id: 'computer', scope: 'machine', copyable: false, needs: ['display'], copyNote: "Controls this machine's screen.", label: 'Computer use', icon: MousePointer2, Component: Computer },
-    { required: {"methods":["web_profile_clear","web_profile_forget","web_profile_sites"],"topics":["browser.web-profile-changed@1"]}, id: 'browser', scope: 'everywhere', copyable: false, label: 'Browser', icon: Globe, Component: BrowserProfile, visible: nativeWebViews },
+    { required: {"methods":["web_profile_clear","web_profile_forget","web_profile_sites"],"topics":["browser.web-profile-changed@1"]}, id: 'browser', scope: 'everywhere', copyable: false, label: 'Browser', icon: Globe, Component: BrowserProfile, visible: browserVisible },
   ],
 }

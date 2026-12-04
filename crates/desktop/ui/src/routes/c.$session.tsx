@@ -1,17 +1,10 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { Globe, MessageSquare, SquarePen } from 'lucide-react'
-import { type ReactNode, useEffect } from 'react'
-import { LiveSession, useSessionLoad } from '@/components/chat/LiveSession'
+import { useEffect } from 'react'
 import { messagingSearch, type MessagingSearch, useMessagingSheet, withoutMessaging } from '@/components/chat/messaging-sheet'
-import { NewChatPane } from '@/components/chat/NewChatPane'
+import { PANE_ICONS, PANE_KINDS, renderPaneLeaf } from '@/components/chat/pane-leaf'
 import { Panes } from '@/components/chat/Panes'
 import { SearchSession } from '@/components/chat/SearchSession'
-import { CHAT, closeWeb, DRAFT_TYPE, isDraft, isTile, tileOf, tileType, useRoutedPane, WEB } from '@/lib/panes'
-import { isWeb, webId } from '@/lib/web-views'
-import { WebFrame } from '@/components/chat/WebFrame'
-import { TILE_ICONS, TILE_KINDS, TileLeaf } from '@/components/tiles/registry'
-
-export { LiveSession, useSessionLoad }
+import { useRoutedPane } from '@/lib/panes'
 
 /** `seq`: a search hit's stored message seq (49 §7); anything but a safe non-negative integer is dropped.
  * `cell` (171 §14.3): `theuth://c/<session>?cell=<name|ordinal>` — the cell to scroll to and focus.
@@ -46,29 +39,6 @@ function SessionRoute() {
   if (seq !== undefined) return <SearchSession key={`${session}:${seq}`} session={session} seq={seq} />
   // A draft leaf (a dropped New chat) has no session yet; it renders the `/` body until its first send.
   return <Panes session={session} kinds={PANE_KINDS} icons={PANE_ICONS} render={renderPaneLeaf} />
-}
-
-/** Render any leaf of a workspace pane (`c.$session` and `/workspace`). */
-export function renderPaneLeaf(id: string, first: boolean): ReactNode {
-  return isWeb(id) ? (
-    <WebFrame id={webId(id)} first={first} onClose={() => closeWeb(webId(id))} />
-  ) : isTile(id) ? (
-    <TileLeaf id={tileOf(id)} first={first} />
-  ) : isDraft(id) ? (
-    <NewChatPane id={id} first={first} />
-  ) : (
-    <LiveSession session={id} first={first} />
-  )
-}
-
-/** Every tile kind is one Trellis view type of the panes (`Panes`). */
-export const PANE_KINDS = Object.keys(TILE_KINDS)
-/** Every view type's tab icon. */
-export const PANE_ICONS: Record<string, ReactNode> = {
-  [CHAT]: <MessageSquare />,
-  [DRAFT_TYPE]: <SquarePen />,
-  [WEB]: <Globe />,
-  ...Object.fromEntries(Object.entries(TILE_ICONS).map(([kind, Icon]) => [tileType(kind), <Icon />])),
 }
 
 /** 171 §14.3: scroll to and focus the newest cell named `cell` (or with that ordinal) once the transcript has mounted it; gives up after 10 s. */

@@ -37,10 +37,10 @@ import { ActiveSwitch, ActivityChip, AgentAvatar, BudgetBar, PausedChip } from '
 import { MemoryBadge } from './MemoryBadge'
 import { useAgentActions, useAgentFile } from './queries'
 import type { Draft } from './wizard'
+import { TABS, type Tab } from './tabs'
 import { budgetUsed } from './tree'
 
-export const TABS = ['overview', 'charter', 'runtime', 'memory', 'runs', 'tasks'] as const
-export type Tab = (typeof TABS)[number]
+export { TABS, type Tab }
 const TAB_LABEL: Record<Tab, string> = { overview: 'Overview', charter: 'Charter', runtime: 'Runtime & Access', memory: 'Memory', runs: 'Runs', tasks: 'Tasks' }
 
 /**

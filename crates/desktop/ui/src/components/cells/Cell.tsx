@@ -21,7 +21,7 @@ import { useConnection } from '@/store/connection'
 import { CodeTokens } from './CodeTokens'
 import { setPicked, setStoppedAt, useEdit, usePicked, useStoppedAt } from './edits'
 import { AnsiText, CellContainer, CellOutputs, ExecutionCount } from './Outputs'
-import { clock, duration, ended, errorText, exitText, refKey, scopeOf } from './store'
+import { KILL_AFTER_MS, clock, duration, ended, errorText, exitText, refKey, scopeOf } from './store'
 import type { CellProps, CellViewState } from './types'
 import { OutputDisclosure } from './vendor/nteract/outputs/ansi-output'
 import { disarmedReason, gateQuestion, interpreterText, labelOf, RUN_ANYWAY, titleOf } from './view'
@@ -30,8 +30,7 @@ const Terminal = lazy(() => import('@/components/chat/TerminalViewer').then((m) 
 
 /** `cells.ui_tail_lines` (§8.6, §15.4): the finished view's last lines; the rest is one click away. */
 export const TAIL_LINES = 200
-/** `cells.kill_after_secs` (W-p): Kill is enabled this long after Stop. */
-export const KILL_AFTER_MS = 5000
+export { KILL_AFTER_MS }
 
 /**
  * What the host (chat `CellFence`, note `NoteCell`) knows beyond `CellProps`: whether the cell starts unfolded (the

@@ -1,6 +1,6 @@
 import { type LibraryRoute, movedTab } from '@/components/library/moved'
 import { movedSettingsTab } from '@/components/routines/helpers'
-import { MOVED_TABS, isTab, shownTab } from '@/components/settings/registry'
+import { MOVED_TABS, isTab, shownTabMeta } from '@/components/settings/tab-meta'
 
 /** `/settings/$tab`'s search: `focus` names a control the tab focuses (Memory: `model` | `spend`); `progress` names a cloud node whose status dialog Machines opens; `session` scopes MCP's (`tools`) per-chat rows, and `peer` comes only on legacy links to the per-chat rows. */
 export type SettingsSearch = { session?: string; peer?: string; focus?: string; progress?: string }
@@ -23,9 +23,9 @@ export function routeTarget(tab: string, search: SettingsSearch): RouteTarget {
   if (tab === 'communication' && search.session) return { kind: 'chat', session: search.session, search: { messaging: '1', ...(search.peer && { peer: search.peer }) } }
   // Tabs of the old modal that were renamed or split (and 183's `mesh`); `hasOwn`, so `constructor` is no old tab.
   const renamed = Object.hasOwn(MOVED_TABS, tab) ? MOVED_TABS[tab] : undefined
-  if (renamed) return toTab(shownTab(renamed), search.focus)
+  if (renamed) return toTab(shownTabMeta(renamed), search.focus)
   if (!isTab(tab)) return toTab('appearance', search.focus)
   // S4: a tab that cannot work here (no local node) gives way to the next one that can.
-  const shown = shownTab(tab)
+  const shown = shownTabMeta(tab)
   return shown === tab ? { kind: 'render' } : toTab(shown, search.focus)
 }

@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useEffect } from 'react'
 import { Panes } from '@/components/chat/Panes'
-import { PANE_ICONS, PANE_KINDS, renderPaneLeaf } from '@/routes/c.$session'
+import { PANE_ICONS, PANE_KINDS, renderPaneLeaf } from '@/components/chat/pane-leaf'
 import { usePanes } from '@/lib/panes'
 
 export const Route = createFileRoute('/workspace')({

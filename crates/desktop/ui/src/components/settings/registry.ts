@@ -14,8 +14,11 @@ import { sharing } from '@/components/settings/categories/sharing'
 import { tools } from '@/components/settings/categories/tools'
 import { voice } from '@/components/settings/categories/voice'
 import { isHubFallbackCategory } from '@/components/settings/scope'
+import { MOVED_TABS, TAB_IDS, type SettingsTabId, isTab } from '@/components/settings/tab-meta'
 import type { SettingsCategory, SettingsTab } from '@/components/settings/types'
 import { supports, type Discovery } from '@/rpc/discovery'
+
+export { MOVED_TABS, TAB_IDS, type SettingsTabId, isTab }
 
 /** 188: the categories column, top to bottom. Compute (Sandbox VMs) after Network; 210: Sharing after Compute (public web sharing, §7.4 item 4); 213: its hub. 225: Security (vault + external secrets) after Sharing. 216: Plugins last. */
 export const CATEGORIES: readonly SettingsCategory[] = [general, models, agent, prompt, learning, voice, meetings, calendar, network, compute, sharing, security, channels, tools, plugins]
@@ -29,31 +32,6 @@ const BY_TAB: ReadonlyMap<string, Placed> = new Map(CATEGORIES.flatMap((category
 export function placeOf(id: string): Placed | undefined {
   return BY_TAB.get(id)
 }
-
-export function isTab(id: string): boolean {
-  return BY_TAB.has(id)
-}
-
-/** 188: every tab id (its URL), one line per category in column order: what `settings()` and links may name. `registry.test.ts` holds it to `CATEGORIES`. */
-export const TAB_IDS = [
-  'appearance', 'app', 'shortcuts', 'notifications',
-  'models', 'helpers', 'providers',
-  'loop', 'memory', 'approvals', 'advisor', 'autoresearch', 'harnesses',
-  'prompts', 'system',
-  'dreaming', 'double', 'decision',
-  'voice', 'dictation', 'voice-dictionary', 'voice-key', 'voice-history',
-  'meetings', 'detection', 'live', 'speakers', 'templates',
-  'calendar', 'briefs', 'upcoming',
-  'machine', 'mesh', 'devices', 'messaging',
-  'vms',
-  'shared', 'contacts', 'shared-chats', 'shared-notes', 'sharing', 'domains', 'events',
-  'vault', 'external-secrets',
-  'signal', 'slack', 'telegram',
-  'categories', 'tools', 'builtins', 'search', 'mcp', 'computer', 'browser',
-  'plugins',
-] as const
-
-export type SettingsTabId = (typeof TAB_IDS)[number]
 
 /** 188 S4: whether the tab can work here (no `visible`: everywhere). */
 export const isShown = (tab: SettingsTab): boolean => tab.visible?.() ?? true
@@ -105,22 +83,4 @@ export function shownTab(id: string, discovery?: Discovery, hubDiscovery?: Disco
   const placed = placeOf(id)
   if (!placed || tabShown(placed.category, placed.tab, discovery, hubDiscovery)) return id
   return shownTabs(placed.category, discovery, hubDiscovery)[0]?.id ?? 'appearance'
-}
-
-/**
- * 188: ids of the old 24-tab modal that are no longer tabs, and the tab that holds most of what each one had.
- * `machines` moved to `mesh` when the Mesh settings tab replaced Machines. Every other old id is still a tab id.
- */
-export const MOVED_TABS: Readonly<Record<string, string>> = {
-  general: 'appearance',
-  chat: 'models',
-  connections: 'providers',
-  agents: 'harnesses',
-  labs: 'decision',
-  network: 'machine',
-  machines: 'mesh',
-  link: 'devices',
-  channels: 'signal',
-  communication: 'messaging',
-  suffixes: 'prompts',
 }

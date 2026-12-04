@@ -36,7 +36,7 @@ import { MAX_BRIEF_WIDTH, MIN_BRIEF_WIDTH, noteSplitAt, useMeetingSettings } fro
 import { PX_STEP, RATIO_MAX, RATIO_MIN, RATIO_STEP } from '@/lib/resize-drag'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
-import { LiveSession } from '@/routes/c.$session'
+import { LiveSession } from '@/components/chat/LiveSession'
 import type { CaptureFault } from "@/rpc/bindings/method.meeting.output"
 import type { Degradation } from "@/rpc/bindings/method.meeting.output"
 import type { Gap } from "@/rpc/bindings/method.meeting.output"
