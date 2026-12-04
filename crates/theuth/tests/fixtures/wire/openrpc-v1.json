@@ -10826,6 +10826,32 @@
         ],
         "type": "object"
       },
+      "event.agent_2eworkspaces.output.WorkspacesChanged": {
+        "description": "Event: a workspace, project membership, or workspace environment default changed, here or on\nanother machine of the mesh. No body: reload with `workspaces_list`.",
+        "properties": {
+          "type": {
+            "const": "WorkspacesChanged",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.agent_2eworkspaces.receiver.WorkspacesChanged": {
+        "description": "Event: a workspace, project membership, or workspace environment default changed, here or on\nanother machine of the mesh. No body: reload with `workspaces_list`.",
+        "properties": {
+          "type": {
+            "const": "WorkspacesChanged",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
       "event.app_2ecalls.output.AppCallChanged": {
         "description": "Event: an app tool call changed status (46 §6.4). Wire shape\n`{ \"type\": \"AppCallChanged\", … }`. Not a model turn.",
         "properties": {
@@ -13115,6 +13141,14 @@
               "null"
             ]
           },
+          "project": {
+            "default": null,
+            "description": "Resolved project label (design 233 §10): live root session's project, else\n`source_doc`'s project, else `notebook`'s project, else `project_snapshot`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "session": {
             "allOf": [
               {
@@ -13156,7 +13190,8 @@
           "preview",
           "pages",
           "origin",
-          "created_at"
+          "created_at",
+          "project"
         ],
         "type": "object"
       },
@@ -13331,6 +13366,14 @@
           },
           "preview": {
             "description": "`<data_dir>/artifacts/<id>.preview.png` for compiled PDFs and SVGs.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "default": null,
+            "description": "Resolved project label (design 233 §10): live root session's project, else\n`source_doc`'s project, else `notebook`'s project, else `project_snapshot`.",
             "type": [
               "string",
               "null"
@@ -56954,6 +56997,38 @@
         ],
         "type": "object"
       },
+      "method.agent.output.NewItemDefaults": {
+        "description": "Resolved defaults for creating a new item (session, note, task, etc.) in a lens/project.",
+        "properties": {
+          "available": {
+            "description": "Environments pinned as one-tap available chips (`mode = \"available\"`, disjoint from `environments`), sorted.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "environments": {
+            "description": "Environments switched ON by default (`mode = \"on\"`), sorted.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "project": {
+            "description": "Resolved project label (`None` in Main or an empty lens with no explicit pick).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "project",
+          "environments",
+          "available"
+        ],
+        "type": "object"
+      },
       "method.agent.output.NodeResult": {
         "description": "One machine's row of [`MachinesApi::engine_call_all`].",
         "properties": {
@@ -58390,6 +58465,14 @@
             "minimum": 0,
             "type": "integer"
           },
+          "emptied_workspaces": {
+            "default": [],
+            "description": "Live workspaces that belonged to this project and now have zero projects left (design 233).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "meetings": {
             "description": "Meetings whose label was cleared.",
             "format": "uint32",
@@ -58420,7 +58503,8 @@
           "tasks",
           "docs",
           "notebooks",
-          "meetings"
+          "meetings",
+          "emptied_workspaces"
         ],
         "type": "object"
       },
@@ -60059,6 +60143,11 @@
           {
             "const": "ask",
             "description": "An \"ask across notebooks\" session (144 §9): a normal durable root\nwithout a notebook binding whose first turn is the planned,\nbranched answer the engine wrote; the user keeps asking in it.\nListed by `notebook_ask_list`, otherwise a chat.",
+            "type": "string"
+          },
+          {
+            "const": "system",
+            "description": "A hidden system/headless session (e.g., brokered plugin calls; 233 §7.2).\nHidden from workspace lenses, session sidebars, search, and implicit\nproject labels; resolves environments by project only.",
             "type": "string"
           }
         ]
@@ -63280,6 +63369,138 @@
           "session",
           "title",
           "bound_ms"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.Workspace": {
+        "description": "One saved workspace lens as `workspaces_list` shows it.",
+        "properties": {
+          "color": {
+            "description": "Allow-listed palette key (`project::COLORS`), `None` for default.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_ms": {
+            "description": "Creation timestamp (unix ms).",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "environments": {
+            "description": "Attached environment defaults with `present = 1`, sorted by name.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.output.WorkspaceEnvEntry"
+            },
+            "type": "array"
+          },
+          "icon": {
+            "description": "Allow-listed Lucide icon key (`project::ICONS`), `None` for default.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Stable workspace id (never `\"main\"`).",
+            "type": "string"
+          },
+          "name": {
+            "description": "Display name (trimmed, 1–128 UTF-8 bytes, no control chars).",
+            "type": "string"
+          },
+          "projects": {
+            "description": "Normalized project labels with `present = 1`, sorted.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sort_key": {
+            "description": "Fractional ASCII sort key for `⌘2–9` ordering across devices.",
+            "type": "string"
+          },
+          "status": {
+            "description": "`\"active\"` | `\"archived\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "status",
+          "sort_key",
+          "color",
+          "icon",
+          "created_ms",
+          "projects",
+          "environments"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.WorkspaceArchived": {
+        "description": "Response of `workspace_archive`: active projects exclusive to this workspace so the UI can\noffer to archive them alongside the workspace.",
+        "properties": {
+          "projects_only_here": {
+            "description": "Active projects that belonged ONLY to this workspace (and no other active workspace).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "projects_only_here"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.WorkspaceDeleted": {
+        "description": "Response of `workspace_delete`.",
+        "properties": {
+          "deleted": {
+            "description": "Whether a live workspace row was soft-deleted.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.WorkspaceEnvEntry": {
+        "description": "One environment default attached to a workspace.",
+        "properties": {
+          "env": {
+            "description": "Environment name (`^[a-z0-9][a-z0-9-]{0,47}$`).",
+            "type": "string"
+          },
+          "mode": {
+            "description": "`\"on\"` | `\"available\"` (`NULL` in SQLite reads as `\"on\"`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "env",
+          "mode"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.WorkspaceEnvironments": {
+        "description": "Response of `get_workspace_environments` and `set_workspace_environments`.",
+        "properties": {
+          "environments": {
+            "description": "Attached environment defaults (`present = 1`), sorted by name.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.output.WorkspaceEnvEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "environments"
         ],
         "type": "object"
       },
@@ -69994,6 +70215,37 @@
         ],
         "type": "object"
       },
+      "method.agent.receiver.NewItemDefaults": {
+        "description": "Resolved defaults for creating a new item (session, note, task, etc.) in a lens/project.",
+        "properties": {
+          "available": {
+            "description": "Environments pinned as one-tap available chips (`mode = \"available\"`, disjoint from `environments`), sorted.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "environments": {
+            "description": "Environments switched ON by default (`mode = \"on\"`), sorted.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "project": {
+            "description": "Resolved project label (`None` in Main or an empty lens with no explicit pick).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "environments",
+          "available"
+        ],
+        "type": "object"
+      },
       "method.agent.receiver.NodeResult": {
         "description": "One machine's row of [`MachinesApi::engine_call_all`].",
         "properties": {
@@ -71394,6 +71646,14 @@
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
+          },
+          "emptied_workspaces": {
+            "default": [],
+            "description": "Live workspaces that belonged to this project and now have zero projects left (design 233).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "meetings": {
             "description": "Meetings whose label was cleared.",
@@ -73014,6 +73274,11 @@
           {
             "const": "ask",
             "description": "An \"ask across notebooks\" session (144 §9): a normal durable root\nwithout a notebook binding whose first turn is the planned,\nbranched answer the engine wrote; the user keeps asking in it.\nListed by `notebook_ask_list`, otherwise a chat.",
+            "type": "string"
+          },
+          {
+            "const": "system",
+            "description": "A hidden system/headless session (e.g., brokered plugin calls; 233 §7.2).\nHidden from workspace lenses, session sidebars, search, and implicit\nproject labels; resolves environments by project only.",
             "type": "string"
           }
         ]
@@ -76138,6 +76403,135 @@
         ],
         "type": "object"
       },
+      "method.agent.receiver.Workspace": {
+        "description": "One saved workspace lens as `workspaces_list` shows it.",
+        "properties": {
+          "color": {
+            "description": "Allow-listed palette key (`project::COLORS`), `None` for default.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_ms": {
+            "description": "Creation timestamp (unix ms).",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "environments": {
+            "description": "Attached environment defaults with `present = 1`, sorted by name.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.receiver.WorkspaceEnvEntry"
+            },
+            "type": "array"
+          },
+          "icon": {
+            "description": "Allow-listed Lucide icon key (`project::ICONS`), `None` for default.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Stable workspace id (never `\"main\"`).",
+            "type": "string"
+          },
+          "name": {
+            "description": "Display name (trimmed, 1–128 UTF-8 bytes, no control chars).",
+            "type": "string"
+          },
+          "projects": {
+            "description": "Normalized project labels with `present = 1`, sorted.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sort_key": {
+            "description": "Fractional ASCII sort key for `⌘2–9` ordering across devices.",
+            "type": "string"
+          },
+          "status": {
+            "description": "`\"active\"` | `\"archived\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "status",
+          "sort_key",
+          "projects",
+          "environments"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.WorkspaceArchived": {
+        "description": "Response of `workspace_archive`: active projects exclusive to this workspace so the UI can\noffer to archive them alongside the workspace.",
+        "properties": {
+          "projects_only_here": {
+            "description": "Active projects that belonged ONLY to this workspace (and no other active workspace).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "projects_only_here"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.WorkspaceDeleted": {
+        "description": "Response of `workspace_delete`.",
+        "properties": {
+          "deleted": {
+            "description": "Whether a live workspace row was soft-deleted.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.WorkspaceEnvEntry": {
+        "description": "One environment default attached to a workspace.",
+        "properties": {
+          "env": {
+            "description": "Environment name (`^[a-z0-9][a-z0-9-]{0,47}$`).",
+            "type": "string"
+          },
+          "mode": {
+            "description": "`\"on\"` | `\"available\"` (`NULL` in SQLite reads as `\"on\"`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "env",
+          "mode"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.WorkspaceEnvironments": {
+        "description": "Response of `get_workspace_environments` and `set_workspace_environments`.",
+        "properties": {
+          "environments": {
+            "description": "Attached environment defaults (`present = 1`), sorted by name.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.receiver.WorkspaceEnvEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "environments"
+        ],
+        "type": "object"
+      },
       "method.agent.receiver.YoutubeRoute": {
         "description": "How a YouTube source was (or is to be) extracted (144 §4.1.1).",
         "oneOf": [
@@ -76501,6 +76895,14 @@
               "null"
             ]
           },
+          "project": {
+            "default": null,
+            "description": "Resolved project label (design 233 §10): live root session's project, else\n`source_doc`'s project, else `notebook`'s project, else `project_snapshot`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "session": {
             "allOf": [
               {
@@ -76542,7 +76944,8 @@
           "preview",
           "pages",
           "origin",
-          "created_at"
+          "created_at",
+          "project"
         ],
         "type": "object"
       },
@@ -76941,6 +77344,14 @@
           },
           "preview": {
             "description": "`<data_dir>/artifacts/<id>.preview.png` for compiled PDFs and SVGs.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "default": null,
+            "description": "Resolved project label (design 233 §10): live root session's project, else\n`source_doc`'s project, else `notebook`'s project, else `project_snapshot`.",
             "type": [
               "string",
               "null"
@@ -77836,6 +78247,14 @@
               "null"
             ]
           },
+          "project": {
+            "default": null,
+            "description": "Resolved project label (design 233 §10): live root session's project, else\n`source_doc`'s project, else `notebook`'s project, else `project_snapshot`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "session": {
             "allOf": [
               {
@@ -77877,7 +78296,8 @@
           "preview",
           "pages",
           "origin",
-          "created_at"
+          "created_at",
+          "project"
         ],
         "type": "object"
       },
@@ -78505,6 +78925,14 @@
           },
           "preview": {
             "description": "`<data_dir>/artifacts/<id>.preview.png` for compiled PDFs and SVGs.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "default": null,
+            "description": "Resolved project label (design 233 §10): live root session's project, else\n`source_doc`'s project, else `notebook`'s project, else `project_snapshot`.",
             "type": [
               "string",
               "null"
@@ -104598,6 +105026,12 @@
               }
             ]
           },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "section_count": {
             "format": "uint",
             "minimum": 0,
@@ -106578,6 +107012,12 @@
               }
             ]
           },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "section_count": {
             "format": "uint",
             "minimum": 0,
@@ -107907,6 +108347,14 @@
             },
             "type": "array"
           },
+          "project": {
+            "default": null,
+            "description": "Project label of this notebook, or of a matching containing notebook for a source (design 233 §8).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "score": {
             "description": "Fused rank score (reciprocal rank, higher is better).",
             "format": "float",
@@ -107926,7 +108374,8 @@
           "score",
           "match",
           "href",
-          "notebooks"
+          "notebooks",
+          "project"
         ],
         "type": "object"
       },
@@ -109860,6 +110309,14 @@
               "$ref": "#/components/schemas/method.document.receiver.DocId"
             },
             "type": "array"
+          },
+          "project": {
+            "default": null,
+            "description": "Project label of this notebook, or of a matching containing notebook for a source (design 233 §8).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "score": {
             "description": "Fused rank score (reciprocal rank, higher is better).",
@@ -125439,7 +125896,14 @@
           },
           "project": {
             "default": null,
-            "description": "158 §9.2 (W3): the meeting's project; `None` = the `meetings` label as before.",
+            "description": "158 §9.2 (W3): the meeting's project; `None` = Unfiled (design 233 §7.2).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_source": {
+            "description": "233 §7.1: `\"inferred\"` when post-meeting transcript classification auto-filed\n`project`; `None` when manually picked, remembered, or cleared.",
             "type": [
               "string",
               "null"
@@ -128029,7 +128493,14 @@
           },
           "project": {
             "default": null,
-            "description": "158 §9.2 (W3): the meeting's project; `None` = the `meetings` label as before.",
+            "description": "158 §9.2 (W3): the meeting's project; `None` = Unfiled (design 233 §7.2).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_source": {
+            "description": "233 §7.1: `\"inferred\"` when post-meeting transcript classification auto-filed\n`project`; `None` when manually picked, remembered, or cleared.",
             "type": [
               "string",
               "null"
@@ -141549,6 +142020,39 @@
           }
         ]
       },
+      "method.rpc_2dcompose.input.SearchScope": {
+        "description": "Optional project/archive scope applied by every project-bearing search owner\n**before** its per-category `limit` truncation (design doc 233 §8.1).",
+        "properties": {
+          "include_archived": {
+            "default": null,
+            "description": "Include items belonging to archived projects (default `false`).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "include_unfiled": {
+            "default": null,
+            "description": "Include items with `project IS NULL`. Defaults to `true` when `projects`\nis `None`, and `false` when `projects` is `Some(...)`.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "projects": {
+            "default": null,
+            "description": "When `Some(list)`, restrict project-bearing categories to items whose\nproject is in `list`. When `None`, search across all projects (Everywhere / Main).",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "method.rpc_2dcompose.input.SessionId": {
         "description": "Identifies a conversation; every event carries one.",
         "format": "uuid",
@@ -141732,6 +142236,14 @@
               "null"
             ]
           },
+          "project": {
+            "default": null,
+            "description": "Resolved project label (design 233 §10): live root session's project, else\n`source_doc`'s project, else `notebook`'s project, else `project_snapshot`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "session": {
             "allOf": [
               {
@@ -141773,7 +142285,8 @@
           "preview",
           "pages",
           "origin",
-          "created_at"
+          "created_at",
+          "project"
         ],
         "type": "object"
       },
@@ -141803,12 +142316,21 @@
               }
             ],
             "description": "Winning field (`name`, `title`, `kind`, `content`, `source`) with snippet."
+          },
+          "project": {
+            "default": null,
+            "description": "Resolved project label of this artifact (design 233 §8, §10).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "artifact",
           "match",
-          "content_coverage"
+          "content_coverage",
+          "project"
         ],
         "type": "object"
       },
@@ -141978,6 +142500,14 @@
             },
             "type": "array"
           },
+          "project": {
+            "default": null,
+            "description": "Project label of this notebook, or of a matching containing notebook for a source (design 233 §8).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "score": {
             "description": "Fused rank score (reciprocal rank, higher is better).",
             "format": "float",
@@ -141997,7 +142527,8 @@
           "score",
           "match",
           "href",
-          "notebooks"
+          "notebooks",
+          "project"
         ],
         "type": "object"
       },
@@ -142841,11 +143372,20 @@
               }
             ],
             "description": "The meeting as `meeting_list` shows it."
+          },
+          "project": {
+            "default": null,
+            "description": "Project label of this meeting (design 233 §8).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "meeting",
-          "match"
+          "match",
+          "project"
         ],
         "type": "object"
       },
@@ -143141,7 +143681,7 @@
         "type": "object"
       },
       "method.rpc_2dcompose.output.NoteSearchHit": {
-        "description": "One block of a note that matched.",
+        "description": "One block of a note, board, whiteboard, or deck that matched.",
         "properties": {
           "block": {
             "description": "The block that matched (an outline id; opens the editor there); empty when the title did.",
@@ -143153,7 +143693,7 @@
                 "$ref": "#/components/schemas/method.rpc_2dcompose.output.DocSummary"
               }
             ],
-            "description": "The note as `doc_list` shows it."
+            "description": "The note/board/whiteboard/deck as `doc_list` shows it (with `project` hydrated from `docs`)."
           },
           "heading": {
             "description": "The nearest heading above the block.",
@@ -143163,7 +143703,7 @@
             ]
           },
           "href": {
-            "description": "`theuth://notes/<id>#<block>?s=<sha8>` (144 §6.1); no locator for a title hit.",
+            "description": "`theuth://notes/<id>#<block>?s=<sha8>` (144 §6.1) or `theuth://decks/<id>`; no locator for a title hit.",
             "type": "string"
           },
           "match": {
@@ -143173,6 +143713,14 @@
               }
             ],
             "description": "`field` is `title`, `heading` or `text`."
+          },
+          "project": {
+            "default": null,
+            "description": "Project label of this document (`docs.project`, design 233 §8).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -143180,7 +143728,8 @@
           "match",
           "block",
           "heading",
-          "href"
+          "href",
+          "project"
         ],
         "type": "object"
       },
@@ -143489,6 +144038,14 @@
             ],
             "description": "Parent session id when this session is a child."
           },
+          "project": {
+            "default": null,
+            "description": "The session's root project label (design doc 233 §8).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "ranges": {
             "description": "Matched spans inside `snippet`, ascending, non-overlapping.",
             "items": {
@@ -143566,7 +144123,8 @@
           "created_at",
           "updated_at",
           "context_removed",
-          "archived"
+          "archived",
+          "project"
         ],
         "type": "object"
       },
@@ -144678,6 +145236,14 @@
               "null"
             ]
           },
+          "project": {
+            "default": null,
+            "description": "Resolved project label (design 233 §10): live root session's project, else\n`source_doc`'s project, else `notebook`'s project, else `project_snapshot`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "session": {
             "allOf": [
               {
@@ -144745,6 +145311,14 @@
               }
             ],
             "description": "Winning field (`name`, `title`, `kind`, `content`, `source`) with snippet."
+          },
+          "project": {
+            "default": null,
+            "description": "Resolved project label of this artifact (design 233 §8, §10).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -144919,6 +145493,14 @@
               "$ref": "#/components/schemas/method.rpc_2dcompose.receiver.DocId"
             },
             "type": "array"
+          },
+          "project": {
+            "default": null,
+            "description": "Project label of this notebook, or of a matching containing notebook for a source (design 233 §8).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "score": {
             "description": "Fused rank score (reciprocal rank, higher is better).",
@@ -145765,6 +146347,14 @@
               }
             ],
             "description": "The meeting as `meeting_list` shows it."
+          },
+          "project": {
+            "default": null,
+            "description": "Project label of this meeting (design 233 §8).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -146049,7 +146639,7 @@
         "type": "object"
       },
       "method.rpc_2dcompose.receiver.NoteSearchHit": {
-        "description": "One block of a note that matched.",
+        "description": "One block of a note, board, whiteboard, or deck that matched.",
         "properties": {
           "block": {
             "description": "The block that matched (an outline id; opens the editor there); empty when the title did.",
@@ -146061,7 +146651,7 @@
                 "$ref": "#/components/schemas/method.rpc_2dcompose.receiver.DocSummary"
               }
             ],
-            "description": "The note as `doc_list` shows it."
+            "description": "The note/board/whiteboard/deck as `doc_list` shows it (with `project` hydrated from `docs`)."
           },
           "heading": {
             "description": "The nearest heading above the block.",
@@ -146071,7 +146661,7 @@
             ]
           },
           "href": {
-            "description": "`theuth://notes/<id>#<block>?s=<sha8>` (144 §6.1); no locator for a title hit.",
+            "description": "`theuth://notes/<id>#<block>?s=<sha8>` (144 §6.1) or `theuth://decks/<id>`; no locator for a title hit.",
             "type": "string"
           },
           "match": {
@@ -146081,6 +146671,14 @@
               }
             ],
             "description": "`field` is `title`, `heading` or `text`."
+          },
+          "project": {
+            "default": null,
+            "description": "Project label of this document (`docs.project`, design 233 §8).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -146395,6 +146993,14 @@
               }
             ],
             "description": "Parent session id when this session is a child."
+          },
+          "project": {
+            "default": null,
+            "description": "The session's root project label (design doc 233 §8).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "ranges": {
             "description": "Matched spans inside `snippet`, ascending, non-overlapping.",
@@ -155982,6 +156588,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "system": {
+            "description": "Mark the session as a hidden system/headless session (`SessionKind::System`, 233 §7.2).\nHidden from workspace lenses, session sidebars, search, and implicit project labels;\nresolves environments by project only (ignoring `workspace`).",
+            "type": "boolean"
           },
           "view": {
             "default": null,
@@ -173418,6 +174028,17 @@
             ]
           },
           "x-theuth-aliases": []
+        },
+        {
+          "name": "project",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
         }
       ],
       "result": {
@@ -179633,6 +180254,32 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "get_workspace_environments",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "workspace",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.WorkspaceEnvironments"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.WorkspaceEnvironments"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
       "name": "handoff_resolve",
       "paramStructure": "by-position",
       "params": [
@@ -184399,6 +185046,59 @@
       "x-theuth-owner": "document"
     },
     {
+      "name": "new_item_defaults",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "workspace",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "project",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "last_project",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "lastProject"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.NewItemDefaults"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.NewItemDefaults"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
       "name": "new_session",
       "paramStructure": "by-position",
       "params": [],
@@ -188736,6 +189436,21 @@
             ]
           },
           "x-theuth-aliases": []
+        },
+        {
+          "name": "scope",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.rpc_2dcompose.input.SearchScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
         }
       ],
       "result": {
@@ -192506,6 +193221,59 @@
               "type": "null"
             }
           ]
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "set_workspace_environments",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "workspace",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "env",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "on",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "mode",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.WorkspaceEnvironments"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.WorkspaceEnvironments"
         }
       },
       "x-theuth-audience": "owner",
@@ -197584,6 +198352,17 @@
             ]
           },
           "x-theuth-aliases": []
+        },
+        {
+          "name": "project",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
         }
       ],
       "result": {
@@ -197842,6 +198621,386 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "agent"
+    },
+    {
+      "name": "workspace_archive",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.WorkspaceArchived"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.WorkspaceArchived"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "workspace_create",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "projects",
+          "required": false,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "color",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "icon",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "sort_key",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "sortKey"
+          ]
+        },
+        {
+          "name": "id",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.Workspace"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.Workspace"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "workspace_delete",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.WorkspaceDeleted"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.WorkspaceDeleted"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "workspace_focus",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "workspace",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "last_project",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "lastProject"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "workspace_restore",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.Workspace"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.Workspace"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "workspace_set_projects",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "add",
+          "required": false,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "remove",
+          "required": false,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.Workspace"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.Workspace"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "workspace_update",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "name",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "color",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "icon",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "sort_key",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "sortKey"
+          ]
+        },
+        {
+          "name": "status",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.Workspace"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.Workspace"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "workspaces_list",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "include_archived",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "includeArchived"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.agent.output.Workspace"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.agent.receiver.Workspace"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
     }
   ],
   "openrpc": "1.3.2",
@@ -198012,6 +199171,17 @@
           "$ref": "#/components/schemas/event.agent_2esuffixes.output.SuffixesChanged"
         },
         "topic": "agent.suffixes",
+        "version": 1
+      },
+      {
+        "exposure": "public",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.agent_2eworkspaces.receiver.WorkspacesChanged"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.agent_2eworkspaces.output.WorkspacesChanged"
+        },
+        "topic": "agent.workspaces",
         "version": 1
       },
       {
