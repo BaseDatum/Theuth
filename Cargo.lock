@@ -7099,7 +7099,7 @@ dependencies = [
  "ipnet",
  "jsonrpsee",
  "kameo",
- "parking_lot",
+ "parking_lot 0.12.5",
  "platform",
  "replica",
  "roster",
@@ -9937,7 +9937,7 @@ dependencies = [
  "globset",
  "libc",
  "nono",
- "parking_lot",
+ "parking_lot 0.12.5",
  "platform",
  "runtime",
  "serde",
@@ -23008,7 +23008,7 @@ version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "442bc4f672eef040397e65d4ae34ca1b1dc8140b1a35b1246e0b219ce5f4e571"
 dependencies = [
- "jiff",
+ "jiff 0.2.38",
  "sigstore-types",
  "thiserror 2.0.21",
 ]
@@ -23022,7 +23022,7 @@ dependencies = [
  "const-oid 0.9.6",
  "der 0.7.10",
  "futures-io",
- "jiff",
+ "jiff 0.2.38",
  "rustls-pki-types",
  "sigstore-types",
  "spki 0.7.3",
@@ -23049,7 +23049,7 @@ checksum = "a46ca1954e5e92b8a35eeefb745f55a1eff2d82c6b80f946e733671b33508540"
 dependencies = [
  "base64 0.23.1",
  "hex",
- "jiff",
+ "jiff 0.2.38",
  "serde",
  "serde_json",
  "sigstore-merkle",
@@ -23063,7 +23063,7 @@ version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d9a49e390a5f52e0b05f1a17820be5ac747a3890bb9f54156d8a1147508420a7"
 dependencies = [
- "jiff",
+ "jiff 0.2.38",
  "serde",
  "serde_json",
  "sigstore-crypto",
@@ -23081,7 +23081,7 @@ dependencies = [
  "const-oid 0.9.6",
  "der 0.7.10",
  "hex",
- "jiff",
+ "jiff 0.2.38",
  "rustls-pki-types",
  "rustls-webpki",
  "sigstore-crypto",
@@ -23099,7 +23099,7 @@ checksum = "eec330f1cdb4c7ec6628ef43165c42978480d4213af70567e67e2891ec9072d8"
 dependencies = [
  "base64 0.23.1",
  "hex",
- "jiff",
+ "jiff 0.2.38",
  "pem",
  "serde",
  "serde_json",
@@ -23116,7 +23116,7 @@ dependencies = [
  "const-oid 0.9.6",
  "futures-io",
  "hex",
- "jiff",
+ "jiff 0.2.38",
  "rustls-pki-types",
  "rustls-webpki",
  "serde",
