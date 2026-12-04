@@ -72,7 +72,7 @@ export function AudioCard({ artifact, meta: explicitMeta, compact = false, fill 
   const src = useMediaUrl(meta.path, meta.mime, artifact.session)
 
   const containerRef = useRef<HTMLDivElement | null>(null)
-  const regionsPluginRef = useRef<RegionsPlugin | null>(null)
+  const regionsPluginRef = useRef<ReturnType<typeof RegionsPlugin.create> | null>(null)
   if (!regionsPluginRef.current) {
     regionsPluginRef.current = RegionsPlugin.create()
   }
