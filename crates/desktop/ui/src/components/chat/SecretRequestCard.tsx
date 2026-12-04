@@ -2,6 +2,7 @@ import { memo, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { PasswordInput } from '@/components/ui/password-input'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { useApi } from '@/lib/rpc'
 import type { SecretRequestField } from "@/rpc/bindings/method.secrets.output"
@@ -231,9 +232,8 @@ export const SecretRequestCard = memo(function SecretRequestCard({
           {locked && (
             <div className="flex flex-col gap-1">
               <div className="flex gap-2">
-                <Input
-                  type="password"
-                  autoComplete="off"
+                <PasswordInput
+                  autoComplete="current-password"
                   aria-label={`master password for ${dest.connection}`}
                   placeholder={`Unlock bw/${dest.connection}: master password`}
                   value={master}

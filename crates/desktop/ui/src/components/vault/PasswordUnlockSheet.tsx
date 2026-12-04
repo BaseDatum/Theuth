@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { errorText } from '@/components/settings/shared'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
+import { PasswordInput } from '@/components/ui/password-input'
 import { notify } from '@/lib/notify'
 import { isWrongPassword, useVaultApi, vaultKeys } from './api'
 
@@ -58,9 +58,8 @@ export function PasswordUnlockSheet({ engine, name, open, onOpenChange }: { engi
             if (password) void submit()
           }}
         >
-          <Input
-            type="password"
-            autoComplete="off"
+          <PasswordInput
+            autoComplete="current-password"
             autoFocus
             aria-label={`master password for ${name}`}
             placeholder="Master password"

@@ -1039,7 +1039,7 @@ export function VaultDetailPane({
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto pb-[var(--safe-bottom)]">
         {selection?.kind === 'local' && localSecret ? (
           <LocalSecretDetail
             secret={localSecret}

@@ -7,10 +7,12 @@ import { Licences } from '@/components/settings/Licences'
 import type * as Rpc from '@/lib/rpc'
 import { notify } from '@/lib/notify'
 import { useConnection } from '@/store/connection'
+import { useUnlockRequests } from '@/store/unlock-requests'
 import type { ConnInfo, LoginStep, SendRecord } from '@/rpc/bindings/method.secrets.output'
 import { SendDialog } from './SendDialog'
 import { CONN_DEFAULTS } from './types'
 import { LoginCard, UnlockRequestCard } from './UnlockCard'
+import { UnlockHost } from './UnlockHost'
 import { VaultListPane } from './VaultListPane'
 
 const send = (o: Partial<SendRecord>): SendRecord => ({
@@ -243,4 +245,39 @@ test('§9.6: engine refusals show verbatim; one before the browser answers close
 test('§9.6: the password option points an SSO organisation to SSO or an API key', async () => {
   await mount(h(LoginCard, { conn: 'work', email: 'me@example.org', method: 'password', onDone: () => undefined }))
   expect(document.body.textContent).toContain('Your organisation requires SSO? Use Log in with SSO or API key.')
+})
+
+test('mobile unlock UX: master password fields expose a reveal toggle + current-password autocomplete, and UnlockHost lifts above the software keyboard', async () => {
+  window.__theuthKbInset = 336
+  useUnlockRequests.getState().replace([request])
+  try {
+    await mount(h(UnlockHost))
+    const host = document.querySelector<HTMLElement>('[data-unlock-host]')!
+    expect(host.style.bottom).toContain('336px')
+    expect(host.style.maxHeight).toContain('--visible-band')
+    expect(host.className).toContain('overflow-y-auto')
+
+    const field = input('master password for personal')
+    expect(field.type).toBe('password')
+    expect(field.getAttribute('autocomplete')).toBe('current-password')
+
+    const reveal = document.querySelector<HTMLButtonElement>('button[aria-label="Show password"]')!
+    await click(reveal)
+    expect(field.type).toBe('text')
+    expect(document.querySelector<HTMLButtonElement>('button[aria-label="Hide password"]')).not.toBeNull()
+  } finally {
+    delete window.__theuthKbInset
+    await act(async () => useUnlockRequests.getState().clear())
+  }
+})
+
+test('mobile login UX: LoginCard master password has reveal toggle and current-password autocomplete', async () => {
+  await mount(h(LoginCard, { conn: 'work', email: 'me@example.org', method: 'password', onDone: () => undefined }))
+  const field = input('master password')
+  expect(field.type).toBe('password')
+  expect(field.getAttribute('autocomplete')).toBe('current-password')
+  const reveal = document.querySelector<HTMLButtonElement>('button[aria-label="Show password"]')!
+  await click(reveal)
+  expect(field.type).toBe('text')
+  expect(document.querySelector<HTMLButtonElement>('button[aria-label="Hide password"]')).not.toBeNull()
 })

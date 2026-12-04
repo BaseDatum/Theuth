@@ -8,6 +8,7 @@ import { Tag } from '@/components/costs/ui'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
+import { PasswordInput } from '@/components/ui/password-input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
@@ -437,8 +438,8 @@ export function VaultField({ vault, row }: { vault: VaultInput; row?: boolean })
       <div className="text-sm font-semibold">{VAULT_LABEL}</div>
       <Muted>{VAULT_HINT}</Muted>
       <div className={cn('mt-1.5 grid gap-1.5', row && 'grid-cols-2')}>
-        <Input type="password" autoComplete="new-password" className="h-8" aria-label="Master password" placeholder="Master password (optional)" value={vault.password} onChange={(e) => vault.onPassword(e.currentTarget.value)} />
-        <Input type="password" autoComplete="new-password" className="h-8" aria-label="Confirm master password" placeholder="Confirm master password" disabled={!vault.password && !vault.confirm} value={vault.confirm} onChange={(e) => vault.onConfirm(e.currentTarget.value)} />
+        <PasswordInput autoComplete="new-password" className="h-8" aria-label="Master password" placeholder="Master password (optional)" value={vault.password} onChange={(e) => vault.onPassword(e.currentTarget.value)} />
+        <PasswordInput autoComplete="new-password" className="h-8" aria-label="Confirm master password" placeholder="Confirm master password" disabled={!vault.password && !vault.confirm} value={vault.confirm} onChange={(e) => vault.onConfirm(e.currentTarget.value)} />
       </div>
       {vault.password && (
         <div className={cn('mt-1.5', row && 'max-w-[calc(50%-0.1875rem)]')}>
