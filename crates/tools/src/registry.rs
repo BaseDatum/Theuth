@@ -962,6 +962,9 @@ pub struct ToolRegistry {
     durable: Arc<SessionResources>,
     /// Looked up at first `Ask`, never at start (no start-order coupling).
     approval: Option<ActorRef<Approval>>,
+    /// The jobs actor, wired directly by [`start`] (and unit tests); when
+    /// `None`, falls back to `ActorRef::<Jobs>::lookup(JOBS_ACTOR)`.
+    jobs: Option<ActorRef<Jobs>>,
     /// The activity supervisor (47 §4), from [`RegisterActivity`]. `None`
     /// until `Agents` registers: invocations run untracked and nothing is
     /// certified. `Some` and dead: invocations fail closed.
@@ -2033,7 +2036,7 @@ impl Message<CloseTreeAll> for ToolRegistry {
             .iter()
             .map(|(o, _, c)| (*o, c.clone()))
             .collect();
-        let jobs = ActorRef::<Jobs>::lookup(JOBS_ACTOR).ok().flatten();
+        let jobs = self.jobs_actor();
         let timeout = self.close_timeout;
         #[cfg(not(target_os = "ios"))]
         let shells = Arc::clone(&self.shells);
@@ -2175,7 +2178,7 @@ impl Message<SetPtyIdle> for ToolRegistry {
     async fn handle(&mut self, m: SetPtyIdle, _: &mut Context<Self, Self::Reply>) {
         self.pty_idle.store(m.seconds, Ordering::SeqCst);
         #[cfg(not(target_os = "ios"))]
-        if let Ok(Some(jobs)) = ActorRef::<crate::jobs::Jobs>::lookup(crate::jobs::JOBS_ACTOR) {
+        if let Some(jobs) = self.jobs_actor() {
             let idle = if m.seconds == 0 {
                 Duration::ZERO
             } else {
@@ -3308,6 +3311,13 @@ impl ToolRegistry {
             .ok_or_else(|| "approval required but no approval actor is running".to_owned())
     }
 
+    /// The jobs actor: direct handle when wired, else looked up under [`JOBS_ACTOR`].
+    fn jobs_actor(&self) -> Option<ActorRef<Jobs>> {
+        self.jobs
+            .clone()
+            .or_else(|| ActorRef::<Jobs>::lookup(JOBS_ACTOR).ok().flatten())
+    }
+
     /// Spec, origin, identity and effective action of one tool; `risk` is
     /// the call's risk when args were given ([`call_risk`]), else the spec's;
     /// `forced` is [`Self::forced`] of those args.
@@ -3480,6 +3490,7 @@ impl ToolRegistry {
         // a caller dropping the ask or synthesizing a cancelled response does
         // not retire the entry; only this task finishing does (47 §4.2 rule 2).
         let sink = self.activity.clone();
+        let jobs = self.jobs.clone();
         let gate = self.gate.clone();
         let journal = self.journal.clone();
         let resources = self.resources_for(call.session);
@@ -3530,6 +3541,7 @@ impl ToolRegistry {
                     gate,
                     resources,
                     journal,
+                    jobs,
                     promote_after,
                     inflight,
                     lan,
@@ -4741,7 +4753,7 @@ impl Message<RegisterActivity> for ToolRegistry {
         }
         self.activity = Some(m.0.clone());
         // Jobs never asks back into this actor, so awaiting it here cannot deadlock.
-        let Ok(Some(jobs)) = ActorRef::<Jobs>::lookup(JOBS_ACTOR) else {
+        let Some(jobs) = self.jobs_actor() else {
             return Err("jobs actor not running: job coverage uncertified".into());
         };
         jobs.ask(InstallActivity(m.0))
@@ -4761,7 +4773,7 @@ impl Message<InstallJournal> for ToolRegistry {
     async fn handle(&mut self, m: InstallJournal, _: &mut Context<Self, Self::Reply>) {
         self.journal = m.0.clone();
         *lock(&JOURNAL) = m.0.clone();
-        if let Ok(Some(jobs)) = ActorRef::<Jobs>::lookup(JOBS_ACTOR) {
+        if let Some(jobs) = self.jobs_actor() {
             let _ = jobs.ask(InstallJournal(m.0.clone())).await;
         }
         if let Ok(Some(approval)) = ActorRef::<Approval>::lookup(APPROVAL_ACTOR) {
@@ -5201,6 +5213,7 @@ async fn invoke(
     gate: Option<Arc<dyn ExecutionGate>>,
     resources: Arc<SessionResources>,
     journal: Arc<dyn Journal>,
+    jobs: Option<ActorRef<Jobs>>,
     promote_after: Option<Duration>,
     inflight: Arc<Mutex<HashMap<(SessionId, String), CancellationToken>>>,
     lan: bool,
@@ -5401,8 +5414,8 @@ async fn invoke(
     let mut out = match promote_after {
         Some(after) => match tokio::time::timeout(after, &mut handle).await {
             Ok(r) => finished(r),
-            Err(_) => match ActorRef::<Jobs>::lookup(JOBS_ACTOR) {
-                Ok(Some(jobs)) => {
+            Err(_) => match jobs.or_else(|| ActorRef::<Jobs>::lookup(JOBS_ACTOR).ok().flatten()) {
+                Some(jobs) => {
                     lock(&inflight).remove(&key);
                     promote(
                         &jobs,
@@ -5415,7 +5428,7 @@ async fn invoke(
                     )
                     .await
                 }
-                _ => finished(handle.await),
+                None => finished(handle.await),
             },
         },
         None => finished(handle.await),
@@ -5581,7 +5594,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<ActorRef<ToolRegistry>> {
             jobs: jobs.clone(),
             max_secs: cfg.reminder_max_secs,
         }),
-        Arc::new(reminder::CancelReminderTool(jobs)),
+        Arc::new(reminder::CancelReminderTool(jobs.clone())),
         Arc::new(fs::ReadFile),
         Arc::new(fs::WriteFile),
         Arc::new(fs::ListDir),
@@ -5630,6 +5643,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<ActorRef<ToolRegistry>> {
             resources: HashMap::new(),
             durable: SessionResources::durable_arc(&rt.data_dir),
             approval: None,
+            jobs: Some(jobs),
             activity: None,
             untracked: Arc::default(),
             communication: None,
@@ -5714,6 +5728,7 @@ pub(crate) mod tests {
             resources: HashMap::new(),
             durable: SessionResources::durable_arc(std::path::Path::new("/tmp")),
             approval: None,
+            jobs: None,
             activity,
             untracked: Arc::default(),
             communication: None,
@@ -5842,14 +5857,17 @@ pub(crate) mod tests {
     }
 
     /// 145 T1: a body still running after `promote_after` comes back at once
-    /// as the `{job}` stub; the job then finishes with the tool's output. The
-    /// one test that registers a `Jobs` actor under [`JOBS_ACTOR`].
+    /// as the `{job}` stub; the job then finishes with the tool's output. Wires
+    /// a test-local `Jobs` handle instead of registering under [`JOBS_ACTOR`] so
+    /// parallel registry tests never observe or mutate each other's jobs actor.
     #[tokio::test]
     async fn slow_call_is_promoted_to_a_job() {
         let fx = jobs::tests::fixture(Duration::from_secs(1), Duration::from_secs(5)).await;
-        fx.jobs.register(JOBS_ACTOR).unwrap();
         let (tool, _) = sleeper(true);
-        let reg = registry(vec![tool], None);
+        let reg = ToolRegistry::spawn(ToolRegistry {
+            jobs: Some(fx.jobs.clone()),
+            ..build(vec![tool], None)
+        });
         let session = fx.session;
         reg.tell(SetPromoteAfter {
             session,
