@@ -7543,7 +7543,7 @@ dependencies = [
 [[package]]
 name = "forma-core"
 version = "0.4.2"
-source = "git+https://github.com/BaseDatum/forma?rev=e2f83295e8d29a04931d579a28643110cd750522#e2f83295e8d29a04931d579a28643110cd750522"
+source = "git+https://github.com/BaseDatum/forma?rev=cad5b459703e0ec1f4cabefa11ee1439cffc0a85#cad5b459703e0ec1f4cabefa11ee1439cffc0a85"
 dependencies = [
  "serde",
  "serde_json",
@@ -7554,7 +7554,7 @@ dependencies = [
 [[package]]
 name = "forma-lang"
 version = "0.4.2"
-source = "git+https://github.com/BaseDatum/forma?rev=e2f83295e8d29a04931d579a28643110cd750522#e2f83295e8d29a04931d579a28643110cd750522"
+source = "git+https://github.com/BaseDatum/forma?rev=cad5b459703e0ec1f4cabefa11ee1439cffc0a85#cad5b459703e0ec1f4cabefa11ee1439cffc0a85"
 dependencies = [
  "forma-core",
  "serde",
