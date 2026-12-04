@@ -23,11 +23,11 @@ use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_util::sync::CancellationToken;
 use winstream::{
     BridgedWindowStream, ClientControlMsg, ClosedPayload, ControlMode, ControlModeReply,
-    ErrorPayload, Frame, FrameHeader, FrameType, GeometryPayload, HEADER_LEN, Host, HostConfig,
-    HostError, LocalHost, MAX_QUEUED_FRAMES, QualityUpdate, REASON_APP_QUIT, REASON_DRIVER_EXITED,
-    RestoreJournal, StreamConfig, WindowBridge, WindowId, WindowInfo, WindowInputEvent,
-    WindowInputReply, WindowOpenReply, WindowOpenReq, WindowResizeResult, WindowSummary,
-    check_input_allowed, split_engine_prefix,
+    ErrorPayload, Frame, FrameHeader, FrameType, GeometryPayload, HEADER_LEN, HeldModifiers, Host,
+    HostConfig, HostError, HostPlatform, KeyModifiers, LocalHost, MAX_QUEUED_FRAMES, QualityUpdate,
+    REASON_APP_QUIT, REASON_DRIVER_EXITED, RestoreJournal, StreamConfig, WindowBridge, WindowId,
+    WindowInfo, WindowInputEvent, WindowInputReply, WindowOpenReply, WindowOpenReq,
+    WindowResizeResult, WindowSummary, split_engine_prefix,
 };
 
 use crate::ax::{self, AxFront};
@@ -59,6 +59,12 @@ const DROP_COOLDOWN: Duration = Duration::from_millis(250);
 /// Maximum JSON handshake/control message size on `ALPN_WINDOW` (240 §3.7: 64 KiB).
 #[cfg(not(target_os = "ios"))]
 const MAX_ALPN_JSON_BYTES: usize = 64 * 1024;
+/// Maximum time allowed for an `ALPN_WINDOW` Stream-0 handshake read/write.
+#[cfg(not(target_os = "ios"))]
+const ALPN_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Maximum time a mesh client waits for `WindowOpenAck` after sending `WindowOpenReq`.
+#[cfg(not(target_os = "ios"))]
+const ALPN_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Authenticated caller classification for `computer.remote_windows` policy enforcement (240 §3.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,22 +159,131 @@ pub fn is_self_window(
     title_references_own_origin(&info.title, origins)
 }
 
+fn strip_exe_suffix(s: &str) -> &str {
+    s.strip_suffix(".exe")
+        .or_else(|| s.strip_suffix(".EXE"))
+        .unwrap_or(s)
+}
+
 fn is_theuth_app_or_id(app: &str, app_id: Option<&str>) -> bool {
     if let Some(id) = app_id {
-        let lower = id.trim().to_ascii_lowercase();
+        let trimmed = id.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let stem = strip_exe_suffix(&lower);
         if lower.starts_with("io.theuth.")
             || lower == "theuth"
             || lower == "theuth-desktop"
             || lower == "theuth.desktop"
+            || ax::is_theuth_exe(stem)
         {
             return true;
         }
     }
-    let app_lower = app.trim().to_ascii_lowercase();
-    app_lower == "theuth"
+    let trimmed = app.trim();
+    let app_lower = trimmed.to_ascii_lowercase();
+    let stem = strip_exe_suffix(&app_lower);
+    ax::is_theuth_exe(stem)
+        || app_lower == "theuth"
         || app_lower.starts_with("theuth-")
         || app_lower.starts_with("theuth.")
         || app_lower.starts_with("theuth ")
+}
+
+/// Whether `(app, app_id)` identifies a web browser process whose active tab URL
+/// could navigate to one of `theuth`'s own web origins at any time.
+#[must_use]
+pub fn is_browser_app(app: &str, app_id: Option<&str>) -> bool {
+    let app_trimmed = app.trim();
+    let app_lower = app_trimmed.to_ascii_lowercase();
+    let app_stem = strip_exe_suffix(&app_lower);
+    if ax::is_browser(app_stem) {
+        return true;
+    }
+    if matches!(
+        app_stem,
+        "safari"
+            | "google chrome"
+            | "microsoft edge"
+            | "brave browser"
+            | "firefox"
+            | "firefox-esr"
+            | "firefox developer edition"
+            | "firefox nightly"
+            | "google-chrome"
+            | "google-chrome-stable"
+            | "chromium-browser"
+            | "brave-browser"
+            | "microsoft-edge"
+            | "orion"
+            | "zen"
+            | "zen browser"
+            | "zen-browser"
+            | "epiphany"
+            | "librewolf"
+            | "waterfox"
+            | "floorp"
+            | "tor browser"
+            | "dia"
+            | "comet"
+    ) || app_lower.contains("safari")
+        || app_lower.contains("chrome")
+        || app_lower.contains("chromium")
+        || app_lower.contains("firefox")
+        || app_lower.contains("msedge")
+        || app_lower.contains("microsoft edge")
+        || app_lower.contains("brave")
+        || app_lower.contains("vivaldi")
+        || app_lower.contains("opera")
+        || app_lower.contains("librewolf")
+        || app_lower.contains("waterfox")
+        || app_lower.contains("tor browser")
+    {
+        return true;
+    }
+    if let Some(id) = app_id {
+        let id_lower = id.trim().to_ascii_lowercase();
+        let id_stem = strip_exe_suffix(&id_lower);
+        if ax::is_browser(id_stem)
+            || id_lower.contains("safari")
+            || id_lower.contains("chrome")
+            || id_lower.contains("chromium")
+            || id_lower.contains("firefox")
+            || id_lower.contains("mozilla")
+            || id_lower.contains("edge")
+            || id_lower.contains("brave")
+            || id_lower.contains("vivaldi")
+            || id_lower.contains("opera")
+            || id_lower.contains("thebrowser")
+            || id_lower.contains("zen-browser")
+            || id_lower.contains("kagimacos")
+            || id_lower.contains("epiphany")
+            || id_lower.contains("librewolf")
+            || id_lower.contains("waterfox")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Check whether a raw URL (or schemeless address-bar text like `127.0.0.1:7777/#/chat`)
+/// matches one of `theuth`'s own web origins.
+#[must_use]
+pub fn url_matches_own_origins(raw: &str, origins: &OwnOrigins) -> bool {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '"' | '\'' | ','));
+    if trimmed.is_empty() {
+        return false;
+    }
+    if origins.contains(trimmed) {
+        return true;
+    }
+    if !trimmed.contains("://") {
+        return origins.contains(&format!("http://{trimmed}"))
+            || origins.contains(&format!("https://{trimmed}"));
+    }
+    false
 }
 
 fn title_references_own_origin(title: &str, origins: &OwnOrigins) -> bool {
@@ -188,29 +303,50 @@ fn title_references_own_origin(title: &str, origins: &OwnOrigins) -> bool {
     false
 }
 
-/// Live check combining [`is_self_window`] with an optional frontmost browser URL probe.
-async fn is_self_window_live(
+/// Optional test hook overriding the OS AX/UIA browser URL probe.
+type BrowserUrlProbeFn = dyn Fn(i32, Option<u64>, Option<&str>) -> Vec<String> + Send + Sync;
+
+/// Live check combining [`is_self_window`] with an unfocused-capable browser URL probe.
+async fn is_self_window_live_with(
     info: &WindowInfo,
     driver_pid: Option<u32>,
     origins: &OwnOrigins,
+    url_probe: Option<Arc<BrowserUrlProbeFn>>,
 ) -> bool {
     if is_self_window(info, driver_pid, origins, None) {
         return true;
     }
-    // If this is the currently focused browser window, inspect its active document URL
-    // so a browser tab displaying theuth's own web client cannot be opened in a pane.
-    if info.focused && ax::is_browser(&info.app) {
+    // Probe browser window URL(s) even when the browser window is NOT focused
+    // (e.g. while `theuth-desktop` is frontmost or the browser is parked on a virtual display).
+    if is_browser_app(&info.app, info.app_id.as_deref()) {
         let pid = info.pid as i32;
+        let native_hwnd = match info.window_id {
+            WindowId::Windows(h) => Some(h),
+            _ => None,
+        };
+        let title = (!info.title.is_empty()).then(|| info.title.clone());
         let origins = origins.clone();
         let matches_origin = tokio::task::spawn_blocking(move || {
-            let Some(front) = ax::frontmost() else {
+            if pid <= 0 {
                 return false;
+            }
+            let urls = match url_probe {
+                Some(probe) => probe(pid, native_hwnd, title.as_deref()),
+                None => ax::browser_window_urls(pid, native_hwnd, title.as_deref()),
             };
-            front.pid == pid
+            if urls.iter().any(|u| url_matches_own_origins(u, &origins)) {
+                return true;
+            }
+            if let Some(front) = ax::frontmost()
+                && front.pid == pid
                 && front
                     .document_url
                     .as_deref()
-                    .is_some_and(|u| origins.contains(u))
+                    .is_some_and(|u| url_matches_own_origins(u, &origins))
+            {
+                return true;
+            }
+            false
         })
         .await
         .unwrap_or(false);
@@ -254,6 +390,7 @@ struct QueueInner {
     frames: VecDeque<Frame>,
     closed: bool,
     overflow_reset_pending: bool,
+    awaiting_key: bool,
     max_media: usize,
 }
 
@@ -279,6 +416,7 @@ pub fn bounded_frame_queue(max_media: usize) -> (FrameQueueTx, FrameQueueRx) {
             frames: VecDeque::with_capacity(max_media + 4),
             closed: false,
             overflow_reset_pending: false,
+            awaiting_key: false,
             max_media: max_media.max(1),
         }),
         notify: Notify::new(),
@@ -290,8 +428,9 @@ impl FrameQueueTx {
     /// Push `frame` enforcing §3.6 backpressure rules:
     /// - Non-droppable frames (`VideoConfig`, `Geometry`, `Closed`, `Error`) are preserved.
     /// - When queued media frames reach `MAX_QUEUED_FRAMES`, queued `VideoDelta` frames are
-    ///   dropped (along with an incoming `VideoDelta`), and `overflow_reset_pending` is armed
-    ///   so QUIC uni-stream pumps reset the stalled GOP stream.
+    ///   dropped (along with an incoming `VideoDelta`), `awaiting_key` latches so subsequent
+    ///   deltas of the broken GOP are dropped until a fresh `VideoKey` or `JpegFrame` arrives,
+    ///   and `overflow_reset_pending` is armed so QUIC uni-stream pumps reset the stalled GOP.
     pub fn push(&self, frame: Frame) -> PushOutcome {
         let mut inner = self
             .0
@@ -326,6 +465,15 @@ impl FrameQueueTx {
             return PushOutcome::Enqueued;
         }
 
+        if ft.is_video_delta() && inner.awaiting_key {
+            // Drop trailing deltas of the broken GOP until a fresh keyframe arrives.
+            return PushOutcome::Overflow { dropped: 1 };
+        }
+
+        if matches!(ft, FrameType::VideoKey | FrameType::JpegFrame) {
+            inner.awaiting_key = false;
+        }
+
         let media_count = inner
             .frames
             .iter()
@@ -348,7 +496,8 @@ impl FrameQueueTx {
         inner.overflow_reset_pending = true;
 
         if ft.is_video_delta() {
-            // Drop incoming delta too; caller will request an IDR keyframe for a clean new GOP.
+            // Drop incoming delta and latch awaiting_key until the next IDR/JPEG arrives.
+            inner.awaiting_key = true;
             dropped += 1;
         } else {
             // VideoKey or JpegFrame: ensure room by dropping oldest media frame if still full.
@@ -532,6 +681,8 @@ struct ActiveStreamEntry {
     window_id: WindowId,
     host_gen_id: u64,
     remote_mesh: bool,
+    is_browser: bool,
+    held_modifiers: HeldModifiers,
     cancel: CancellationToken,
     close_tx: Option<FrameQueueTx>,
 }
@@ -539,6 +690,8 @@ struct ActiveStreamEntry {
 struct HubState {
     generation: Option<HostGen>,
     active_streams: HashMap<String, ActiveStreamEntry>,
+    /// Held modifiers from unary JSON-RPC `window_input` calls (not bound to a stream_id).
+    rpc_held_modifiers: HashMap<WindowId, HeldModifiers>,
 }
 
 enum WsStreamBackend {
@@ -549,6 +702,7 @@ enum WsStreamBackend {
         outbound: FrameQueueRx,
     },
     Mesh {
+        interactive: bool,
         outbound: mpsc::Receiver<Frame>,
         inbound: mpsc::Sender<Frame>,
     },
@@ -580,6 +734,7 @@ pub struct WindowHub {
     origins: OwnOrigins,
     data_dir: PathBuf,
     override_host: Option<Arc<dyn Host>>,
+    url_probe: Option<Arc<BrowserUrlProbeFn>>,
     next_gen_id: AtomicU64,
     next_bridge_id: AtomicU64,
     state: Mutex<HubState>,
@@ -600,11 +755,13 @@ impl WindowHub {
             origins,
             data_dir,
             override_host: None,
+            url_probe: None,
             next_gen_id: AtomicU64::new(1),
             next_bridge_id: AtomicU64::new(1),
             state: Mutex::new(HubState {
                 generation: None,
                 active_streams: HashMap::new(),
+                rpc_held_modifiers: HashMap::new(),
             }),
             grants: Arc::new(std::sync::Mutex::new(HashMap::new())),
             ws_addr: OnceCell::new(),
@@ -620,6 +777,16 @@ impl WindowHub {
         origins: OwnOrigins,
         host: Arc<dyn Host>,
     ) -> Arc<Self> {
+        Self::with_host_and_probe(rt, cfg, origins, host, None)
+    }
+
+    fn with_host_and_probe(
+        rt: Runtime,
+        cfg: &ComputerConfig,
+        origins: OwnOrigins,
+        host: Arc<dyn Host>,
+        url_probe: Option<Arc<BrowserUrlProbeFn>>,
+    ) -> Arc<Self> {
         let data_dir = rt.data_dir.clone();
         Arc::new_cyclic(|weak| Self {
             self_weak: weak.clone(),
@@ -628,16 +795,22 @@ impl WindowHub {
             origins,
             data_dir,
             override_host: Some(host),
+            url_probe,
             next_gen_id: AtomicU64::new(1),
             next_bridge_id: AtomicU64::new(1),
             state: Mutex::new(HubState {
                 generation: None,
                 active_streams: HashMap::new(),
+                rpc_held_modifiers: HashMap::new(),
             }),
             grants: Arc::new(std::sync::Mutex::new(HashMap::new())),
             ws_addr: OnceCell::new(),
             shutdown: CancellationToken::new(),
         })
+    }
+
+    async fn is_self_window_live_checked(&self, info: &WindowInfo, driver_pid: Option<u32>) -> bool {
+        is_self_window_live_with(info, driver_pid, &self.origins, self.url_probe.clone()).await
     }
 
     fn upgrade_self(&self) -> Result<Arc<Self>, HostError> {
@@ -867,7 +1040,7 @@ impl WindowHub {
             }
         };
         if stale.windows.is_empty() {
-            let _ = journal.clear();
+            let _ = journal.clear_if_host_pid(stale.host_pid);
             return;
         }
         tracing::info!(
@@ -881,21 +1054,27 @@ impl WindowHub {
             LocalHost::new(self.host_config()).map(|h| Arc::new(h) as Arc<dyn Host>)
         };
         match host {
-            Ok(h) => {
-                if let Err(e) = h.restore_orphaned(&stale.windows).await {
-                    tracing::warn!(error = %e, "window_hub: restore_orphaned returned error");
+            Ok(h) => match h.restore_orphaned(&stale.windows).await {
+                Ok(()) => {
+                    if let Err(e) = journal.clear_if_host_pid(stale.host_pid) {
+                        tracing::warn!(error = %e, "window_hub: failed clearing restore journal");
+                    }
                 }
-                if let Err(e) = journal.clear() {
-                    tracing::warn!(error = %e, "window_hub: failed clearing restore journal");
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        "window_hub: restore_orphaned returned error; preserving restore journal"
+                    );
                 }
-            }
+            },
             Err(e) => {
                 tracing::warn!(error = %e, "window_hub: cannot instantiate host for restore sweep");
             }
         }
     }
 
-    /// Gracefully stop all active streams, cancel background loops, and shut down local host.
+    /// Gracefully stop all active streams, cancel background loops, release held modifiers,
+    /// and shut down local host.
     pub async fn shutdown(&self) {
         self.shutdown.cancel();
 
@@ -907,12 +1086,17 @@ impl WindowHub {
         }
 
         let closed_frame = Frame::closed(REASON_APP_QUIT).ok();
-        let (host_to_close, stream_ids, is_local) = {
+        let (host_to_close, stream_ids, pending_releases, is_local) = {
             let mut state = self.state.lock().await;
             let mut ids = Vec::new();
-            for (id, entry) in state.active_streams.drain() {
+            let mut releases: Vec<(WindowId, Vec<WindowInputEvent>)> = Vec::new();
+            for (id, mut entry) in state.active_streams.drain() {
                 if !entry.remote_mesh {
                     ids.push(id);
+                    let evs = entry.held_modifiers.drain_release_events();
+                    if !evs.is_empty() {
+                        releases.push((entry.window_id.clone(), evs));
+                    }
                 }
                 if let (Some(tx), Some(frame)) = (&entry.close_tx, &closed_frame) {
                     let _ = tx.push(frame.clone());
@@ -920,17 +1104,33 @@ impl WindowHub {
                 }
                 entry.cancel.cancel();
             }
+            for (wid, mut held) in state.rpc_held_modifiers.drain() {
+                let evs = held.drain_release_events();
+                if !evs.is_empty() {
+                    releases.push((wid, evs));
+                }
+            }
             let host_gen = state.generation.take();
             match host_gen {
                 Some(mut g) => {
                     g.cancel_watchdog();
-                    (Some(g.host), ids, g.is_local)
+                    (Some(g.host), ids, releases, g.is_local)
                 }
-                None => (self.override_host.clone(), ids, self.override_host.is_some()),
+                None => (
+                    self.override_host.clone(),
+                    ids,
+                    releases,
+                    self.override_host.is_some(),
+                ),
             }
         };
 
         if let Some(host) = host_to_close {
+            for (wid, evs) in pending_releases {
+                for ev in evs {
+                    let _ = host.send_input(&wid, ev).await;
+                }
+            }
             for id in stream_ids {
                 let _ = host.close_stream(&id).await;
             }
@@ -956,7 +1156,7 @@ impl WindowHub {
         let raw = host.list_windows(app_filter).await?;
         let mut out = Vec::with_capacity(raw.len());
         for info in raw {
-            let is_self = is_self_window_live(&info, driver_pid, &self.origins).await;
+            let is_self = self.is_self_window_live_checked(&info, driver_pid).await;
             out.push((info, is_self));
         }
         Ok(out)
@@ -978,8 +1178,10 @@ impl WindowHub {
 
     /// Open a local or remote-mesh window stream for `window_open` JSON-RPC (240 §3.2).
     ///
-    /// For `CallerKind::Local`, allocates a single-use loopback WebSocket grant (`ws_url: Some(...)`).
-    /// For `CallerKind::RemoteOwner`, returns `ws_url: None`.
+    /// Strictly for `CallerKind::Local`, allocating a single-use loopback WebSocket grant
+    /// (`ws_url: Some(...)`). Remote owner devices must open streams over Link Noise Mode 4
+    /// (`open_remote_window`) or mesh `ALPN_WINDOW` so JSON-RPC never leaks an orphan capture
+    /// without a binary channel.
     pub async fn open_window_rpc(
         self: &Arc<Self>,
         req: WindowOpenReq,
@@ -987,6 +1189,15 @@ impl WindowHub {
         remote_peer: Option<replica::PeerId>,
     ) -> Result<WindowOpenReply, HostError> {
         let _interactive = check_read_policy(caller, self.cfg.remote_windows)?;
+        if caller != CallerKind::Local {
+            return Err(HostError::PermissionDenied(
+                "remote window streams must be opened over Link Mode 4 or ALPN_WINDOW, not JSON-RPC window_open"
+                    .to_owned(),
+            ));
+        }
+
+        // Bind loopback WS listener BEFORE opening any host/mesh capture so bind failures never leak a stream.
+        let addr = self.ensure_ws_server().await?;
 
         if let Some(peer) = remote_peer {
             #[cfg(not(target_os = "ios"))]
@@ -998,41 +1209,39 @@ impl WindowHub {
 
                 let bridged = self.open_mesh_stream(&peer, bare_req).await?;
                 let mut reply = bridged.reply;
-                if caller == CallerKind::Local {
-                    let local_stream_id = format!(
-                        "mesh-{}",
-                        self.next_bridge_id.fetch_add(1, Ordering::Relaxed)
-                    );
-                    let cancel = self.shutdown.child_token();
-                    let addr = self.ensure_ws_server().await?;
-                    let ws_url = self.allocate_ws_grant(
-                        addr,
-                        local_stream_id.clone(),
-                        cancel.clone(),
-                        WsStreamBackend::Mesh {
-                            outbound: bridged.outbound,
-                            inbound: bridged.inbound,
-                        },
-                    );
-                    let parsed_wid = reply
-                        .stream_id
-                        .parse::<WindowId>()
-                        .unwrap_or(WindowId::Wayland(local_stream_id.clone()));
-                    self.state.lock().await.active_streams.insert(
-                        local_stream_id.clone(),
-                        ActiveStreamEntry {
-                            window_id: parsed_wid,
-                            host_gen_id: 0,
-                            remote_mesh: true,
-                            cancel,
-                            close_tx: None,
-                        },
-                    );
-                    reply.stream_id = local_stream_id;
-                    reply.ws_url = Some(ws_url);
-                } else {
-                    reply.ws_url = None;
-                }
+                let local_stream_id = format!(
+                    "mesh-{}",
+                    self.next_bridge_id.fetch_add(1, Ordering::Relaxed)
+                );
+                let cancel = self.shutdown.child_token();
+                let ws_url = self.allocate_ws_grant(
+                    addr,
+                    local_stream_id.clone(),
+                    cancel.clone(),
+                    WsStreamBackend::Mesh {
+                        interactive: reply.interactive,
+                        outbound: bridged.outbound,
+                        inbound: bridged.inbound,
+                    },
+                );
+                let parsed_wid = reply
+                    .stream_id
+                    .parse::<WindowId>()
+                    .unwrap_or(WindowId::Wayland(local_stream_id.clone()));
+                self.state.lock().await.active_streams.insert(
+                    local_stream_id.clone(),
+                    ActiveStreamEntry {
+                        window_id: parsed_wid,
+                        host_gen_id: 0,
+                        remote_mesh: true,
+                        is_browser: false,
+                        held_modifiers: HeldModifiers::default(),
+                        cancel,
+                        close_tx: None,
+                    },
+                );
+                reply.stream_id = local_stream_id;
+                reply.ws_url = Some(ws_url);
                 return Ok(reply);
             }
             #[cfg(target_os = "ios")]
@@ -1046,35 +1255,36 @@ impl WindowHub {
 
         let opened = self.open_local_stream_session(req, caller).await?;
         let mut reply = opened.reply;
-        if caller == CallerKind::Local {
-            let addr = self.ensure_ws_server().await?;
-            let ws_url = self.allocate_ws_grant(
-                addr,
-                opened.stream_id.clone(),
-                opened.cancel,
-                WsStreamBackend::Local {
-                    window_id: opened.window_id,
-                    caller,
-                    interactive: opened.interactive,
-                    outbound: opened.outbound,
-                },
-            );
-            reply.ws_url = Some(ws_url);
-        } else {
-            // Remote RPC caller doesn't get a loopback WS URL; Mode 4 uses open_remote_window.
-            reply.ws_url = None;
-        }
+        let ws_url = self.allocate_ws_grant(
+            addr,
+            opened.stream_id.clone(),
+            opened.cancel,
+            WsStreamBackend::Local {
+                window_id: opened.window_id,
+                caller,
+                interactive: opened.interactive,
+                outbound: opened.outbound,
+            },
+        );
+        reply.ws_url = Some(ws_url);
         Ok(reply)
     }
 
     /// Close a stream by `stream_id` if tracked locally (returns `true` if found locally).
+    /// Also releases any modifier keys held by the closing stream.
     pub async fn close_local_stream_if_present(
         self: &Arc<Self>,
         stream_id: &str,
         caller: CallerKind,
     ) -> Result<bool, HostError> {
         let _interactive = check_read_policy(caller, self.cfg.remote_windows)?;
+        Ok(self.teardown_active_stream(stream_id).await)
+    }
 
+    /// Internal teardown helper used by explicit close, WS/ALPN/Mode-4 disconnects,
+    /// pump exit, and expired grant reaping. Always removes the `active_streams` entry,
+    /// releases held modifiers via synthetic `KeyUp`, and closes the underlying host stream.
+    async fn teardown_active_stream(self: &Arc<Self>, stream_id: &str) -> bool {
         // Drop unredeemed WS grant if still waiting.
         if let Ok(mut grants) = self.grants.lock()
             && let Some(g) = grants.remove(stream_id)
@@ -1082,22 +1292,38 @@ impl WindowHub {
             g.cancel.cancel();
         }
 
-        let entry = {
+        let (entry, release_events) = {
             let mut state = self.state.lock().await;
-            state.active_streams.remove(stream_id)
+            let Some(mut entry) = state.active_streams.remove(stream_id) else {
+                return false;
+            };
+            let mut releases = entry.held_modifiers.drain_release_events();
+            let other_active_for_wid = state
+                .active_streams
+                .values()
+                .any(|e| !e.remote_mesh && e.window_id == entry.window_id);
+            if !entry.remote_mesh
+                && !other_active_for_wid
+                && let Some(mut rpc_held) = state.rpc_held_modifiers.remove(&entry.window_id)
+            {
+                releases.extend(rpc_held.drain_release_events());
+            }
+            (entry, releases)
         };
-        let Some(entry) = entry else {
-            return Ok(false);
-        };
+
         if let Some(tx) = &entry.close_tx {
             tx.close();
         }
         entry.cancel.cancel();
-        if !entry.remote_mesh {
-            let (_gen_id, host, _dpid) = self.acquire_host().await?;
+        if !entry.remote_mesh
+            && let Ok((_gen_id, host, _dpid)) = self.acquire_host().await
+        {
+            for ev in release_events {
+                let _ = host.send_input(&entry.window_id, ev).await;
+            }
             let _ = host.close_stream(stream_id).await;
         }
-        Ok(true)
+        true
     }
 
     /// Explicit `window_close` on this host (240 §3.2).
@@ -1118,9 +1344,67 @@ impl WindowHub {
     }
 
     /// Deliver one [`WindowInputEvent`] to `window_id` enforcing policy, self-window refusal,
-    /// design 210 §7.2 human-only guard, and dangerous-chord filter (240 §3.2).
+    /// design 210 §7.2 human-only guard, and held-modifier-aware dangerous-chord filter (240 §3.2).
     pub async fn send_input(
         self: &Arc<Self>,
+        window_id: &WindowId,
+        event: WindowInputEvent,
+        caller: CallerKind,
+    ) -> Result<WindowInputReply, HostError> {
+        self.send_input_for_stream(None, window_id, event, caller)
+            .await
+    }
+
+    async fn check_and_record_input(
+        &self,
+        stream_id: Option<&str>,
+        window_id: &WindowId,
+        event: &WindowInputEvent,
+        platform: HostPlatform,
+    ) -> Result<(), HostError> {
+        let mut state = self.state.lock().await;
+        let mut extra_held = KeyModifiers::default();
+        for (sid, entry) in &state.active_streams {
+            if !entry.remote_mesh
+                && &entry.window_id == window_id
+                && stream_id != Some(sid.as_str())
+            {
+                extra_held = extra_held.union(entry.held_modifiers.modifiers());
+            }
+        }
+        if let Some(sid) = stream_id
+            && state.active_streams.contains_key(sid)
+        {
+            if let Some(rpc_held) = state.rpc_held_modifiers.get(window_id) {
+                extra_held = extra_held.union(rpc_held.modifiers());
+            }
+            let entry = state
+                .active_streams
+                .get_mut(sid)
+                .expect("verified active stream exists");
+            entry
+                .held_modifiers
+                .check_and_apply_with_extra(event, extra_held, platform)
+        } else {
+            let res = state
+                .rpc_held_modifiers
+                .entry(window_id.clone())
+                .or_default()
+                .check_and_apply_with_extra(event, extra_held, platform);
+            if state
+                .rpc_held_modifiers
+                .get(window_id)
+                .is_some_and(HeldModifiers::is_empty)
+            {
+                state.rpc_held_modifiers.remove(window_id);
+            }
+            res
+        }
+    }
+
+    async fn send_input_for_stream(
+        self: &Arc<Self>,
+        stream_id: Option<&str>,
         window_id: &WindowId,
         event: WindowInputEvent,
         caller: CallerKind,
@@ -1132,7 +1416,8 @@ impl WindowHub {
         let (_gen_id, host, driver_pid) = self.acquire_host().await?;
         self.reject_if_self_window(&host, driver_pid, window_id)
             .await?;
-        check_input_allowed(&event, host.platform())?;
+        self.check_and_record_input(stream_id, window_id, &event, host.platform())
+            .await?;
         host.send_input(window_id, event).await
     }
 
@@ -1221,6 +1506,7 @@ impl WindowHub {
     /// Dispatch a [`ClientControlMsg`] arriving over loopback WS, Link Mode 4, or `ALPN_WINDOW`.
     async fn handle_client_control(
         self: &Arc<Self>,
+        stream_id: &str,
         window_id: &WindowId,
         caller: CallerKind,
         interactive: bool,
@@ -1233,7 +1519,9 @@ impl WindowHub {
                         REMOTE_INPUT_DISABLED.to_owned(),
                     ));
                 }
-                let _ = self.send_input(window_id, event, caller).await?;
+                let _ = self
+                    .send_input_for_stream(Some(stream_id), window_id, event, caller)
+                    .await?;
                 Ok(())
             }
             ClientControlMsg::Resize { width, height } => {
@@ -1292,22 +1580,33 @@ impl WindowHub {
         if window_id.is_wayland_pick() {
             return Ok(());
         }
-        // Fast path: if this window is already an active verified stream, skip re-listing on
-        // every 60 Hz mouse move.
+        // Fast path: if this window is already an active verified NON-BROWSER stream, skip
+        // re-listing on every 60 Hz mouse move. Browser processes NEVER take the fast path
+        // because a user or agent could navigate an already-open browser tab to theuth's own UI.
         {
             let state = self.state.lock().await;
-            if state
-                .active_streams
-                .values()
-                .any(|e| !e.remote_mesh && &e.window_id == window_id)
-            {
+            let mut has_active = false;
+            let mut is_browser = false;
+            for entry in state.active_streams.values() {
+                if !entry.remote_mesh && &entry.window_id == window_id {
+                    has_active = true;
+                    if entry.is_browser {
+                        is_browser = true;
+                    }
+                }
+            }
+            if has_active && !is_browser {
                 return Ok(());
             }
         }
-        if let Ok(windows) = host.list_windows(None).await
-            && let Some(info) = windows.iter().find(|w| &w.window_id == window_id)
-            && is_self_window_live(info, driver_pid, &self.origins).await
-        {
+        // Fail closed when `list_windows` errors or cannot verify a non-`wl-pick` target.
+        let windows = host.list_windows(None).await?;
+        let Some(info) = windows.iter().find(|w| &w.window_id == window_id) else {
+            return Err(HostError::WindowNotFound(format!(
+                "window `{window_id}` could not be verified in window list"
+            )));
+        };
+        if self.is_self_window_live_checked(info, driver_pid).await {
             return Err(HostError::PermissionDenied(SELF_WINDOW_REFUSED.to_owned()));
         }
         Ok(())
@@ -1323,12 +1622,19 @@ impl WindowHub {
         let window_id: WindowId = bare_wid.parse()?;
 
         let (gen_id, host, driver_pid) = self.acquire_host().await?;
-        if !window_id.is_wayland_pick()
-            && let Ok(windows) = host.list_windows(None).await
-            && let Some(info) = windows.iter().find(|w| w.window_id == window_id)
-            && is_self_window_live(info, driver_pid, &self.origins).await
-        {
-            return Err(HostError::PermissionDenied(SELF_WINDOW_REFUSED.to_owned()));
+        let mut is_browser = false;
+        if !window_id.is_wayland_pick() {
+            // Fail closed when `list_windows` cannot enumerate or verify a non-`wl-pick` target.
+            let windows = host.list_windows(None).await?;
+            let Some(info) = windows.iter().find(|w| w.window_id == window_id) else {
+                return Err(HostError::WindowNotFound(format!(
+                    "window `{window_id}` could not be verified in window list"
+                )));
+            };
+            if self.is_self_window_live_checked(info, driver_pid).await {
+                return Err(HostError::PermissionDenied(SELF_WINDOW_REFUSED.to_owned()));
+            }
+            is_browser = is_browser_app(&info.app, info.app_id.as_deref());
         }
 
         let stream_cfg =
@@ -1342,13 +1648,20 @@ impl WindowHub {
             let _ = host.close_stream(&opened.meta.stream_id).await;
             return Err(HostError::PermissionDenied(SELF_WINDOW_REFUSED.to_owned()));
         }
+        if is_browser_app(&opened.meta.app, None) {
+            is_browser = true;
+        }
         if window_id.is_wayland_pick()
             && let Ok(windows) = host.list_windows(None).await
             && let Some(info) = windows.iter().find(|w| w.window_id == opened.meta.window_id)
-            && is_self_window_live(info, driver_pid, &self.origins).await
         {
-            let _ = host.close_stream(&opened.meta.stream_id).await;
-            return Err(HostError::PermissionDenied(SELF_WINDOW_REFUSED.to_owned()));
+            if is_browser_app(&info.app, info.app_id.as_deref()) {
+                is_browser = true;
+            }
+            if self.is_self_window_live_checked(info, driver_pid).await {
+                let _ = host.close_stream(&opened.meta.stream_id).await;
+                return Err(HostError::PermissionDenied(SELF_WINDOW_REFUSED.to_owned()));
+            }
         }
 
         let driver_host = host.driver_host();
@@ -1369,6 +1682,8 @@ impl WindowHub {
                     window_id: resolved_wid.clone(),
                     host_gen_id: gen_id,
                     remote_mesh: false,
+                    is_browser,
+                    held_modifiers: HeldModifiers::default(),
                     cancel: cancel.clone(),
                     close_tx: Some(tx.clone()),
                 },
@@ -1448,16 +1763,7 @@ impl WindowHub {
             }
 
             tx.close();
-            let removed = hub
-                .state
-                .lock()
-                .await
-                .active_streams
-                .remove(&pump_sid)
-                .is_some();
-            if removed {
-                let _ = pump_host.close_stream(&pump_sid).await;
-            }
+            let _ = hub.teardown_active_stream(&pump_sid).await;
         });
 
         Ok(LocalStreamOpened {
@@ -1528,20 +1834,22 @@ impl WindowHub {
         let now = Instant::now();
         let expires_at = now + WS_GRANT_TTL;
 
-        let expired_cancels: Vec<CancellationToken> = {
+        let expired_entries: Vec<(String, CancellationToken, WsStreamBackend)> = {
             let mut grants = self
                 .grants
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut expired = Vec::new();
-            grants.retain(|_, pending| {
-                if pending.expires_at <= now {
-                    expired.push(pending.cancel.clone());
-                    false
-                } else {
-                    true
+            let expired_keys: Vec<String> = grants
+                .iter()
+                .filter(|(_, pending)| pending.expires_at <= now)
+                .map(|(k, _)| k.clone())
+                .collect();
+            let mut expired = Vec::with_capacity(expired_keys.len());
+            for key in expired_keys {
+                if let Some(pending) = grants.remove(&key) {
+                    expired.push((pending.stream_id, pending.cancel, pending.backend));
                 }
-            });
+            }
             grants.insert(
                 stream_id.clone(),
                 PendingGrant {
@@ -1554,12 +1862,19 @@ impl WindowHub {
             );
             expired
         };
-        for c in expired_cancels {
-            c.cancel();
+        if !expired_entries.is_empty() {
+            let hub = Arc::clone(self);
+            tokio::spawn(async move {
+                for (sid, c, backend) in expired_entries {
+                    c.cancel();
+                    drop(backend);
+                    let _ = hub.teardown_active_stream(&sid).await;
+                }
+            });
         }
 
-        // Reap unredeemed grant after WS_GRANT_TTL so streams never leak.
-        let grants_ref = Arc::clone(&self.grants);
+        // Reap unredeemed grant after WS_GRANT_TTL so streams and active_streams entries never leak.
+        let hub = Arc::clone(self);
         let sid_for_reap = stream_id.clone();
         let hub_shutdown = self.shutdown.clone();
         tokio::spawn(async move {
@@ -1568,7 +1883,8 @@ impl WindowHub {
                 () = tokio::time::sleep(WS_GRANT_TTL + Duration::from_secs(1)) => {}
             }
             let expired = {
-                let mut grants = grants_ref
+                let mut grants = hub
+                    .grants
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if grants
@@ -1582,6 +1898,8 @@ impl WindowHub {
             };
             if let Some(pending) = expired {
                 pending.cancel.cancel();
+                drop(pending.backend);
+                let _ = hub.teardown_active_stream(&pending.stream_id).await;
             }
         });
 
@@ -1589,6 +1907,32 @@ impl WindowHub {
             "ws://127.0.0.1:{}/window/{stream_id}?grant={grant}",
             addr.port()
         )
+    }
+
+    /// Reap all currently expired unredeemed WS grants, cancelling them, dropping their backends,
+    /// and removing their `active_streams` entries.
+    #[cfg(test)]
+    async fn reap_expired_grants(self: &Arc<Self>) -> usize {
+        let now = Instant::now();
+        let expired: Vec<PendingGrant> = {
+            let mut grants = self
+                .grants
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let keys: Vec<String> = grants
+                .iter()
+                .filter(|(_, p)| p.expires_at <= now)
+                .map(|(k, _)| k.clone())
+                .collect();
+            keys.into_iter().filter_map(|k| grants.remove(&k)).collect()
+        };
+        let count = expired.len();
+        for pending in expired {
+            pending.cancel.cancel();
+            drop(pending.backend);
+            let _ = self.teardown_active_stream(&pending.stream_id).await;
+        }
+        count
     }
 
     // -----------------------------------------------------------------------
@@ -1620,8 +1964,16 @@ impl WindowHub {
         peer: &replica::PeerId,
         conn: &iroh::endpoint::Connection,
     ) -> anyhow::Result<()> {
-        let (mut ctrl_send, mut ctrl_recv) = conn.accept_bi().await?;
-        let Some(mut req) = read_quinn_json::<winstream::WindowOpenReq>(&mut ctrl_recv).await?
+        let (mut ctrl_send, mut ctrl_recv) =
+            tokio::time::timeout(ALPN_HANDSHAKE_TIMEOUT, conn.accept_bi())
+                .await
+                .map_err(|_| anyhow::anyhow!("ALPN_WINDOW accept_bi handshake timed out"))??;
+        let Some(mut req) = tokio::time::timeout(
+            ALPN_HANDSHAKE_TIMEOUT,
+            read_quinn_json::<winstream::WindowOpenReq>(&mut ctrl_recv),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("ALPN_WINDOW open request handshake timed out"))??
         else {
             return Ok(());
         };
@@ -1634,25 +1986,53 @@ impl WindowHub {
         {
             Ok(o) => o,
             Err(e) => {
-                let _ = write_quinn_json(&mut ctrl_send, &winstream::WindowOpenAck::err(e.to_string()))
-                    .await;
+                let _ = tokio::time::timeout(
+                    ALPN_HANDSHAKE_TIMEOUT,
+                    write_quinn_json(&mut ctrl_send, &winstream::WindowOpenAck::err(e.to_string())),
+                )
+                .await;
                 let _ = ctrl_send.finish();
                 return Ok(());
             }
         };
 
-        let mut reply = opened.reply;
-        reply.ws_url = None;
-        write_quinn_json(&mut ctrl_send, &winstream::WindowOpenAck::ok(reply)).await?;
-
-        let ctrl_send = Arc::new(Mutex::new(ctrl_send));
         let stream_id = opened.stream_id.clone();
         let window_id = opened.window_id.clone();
         let interactive = opened.interactive;
         let cancel = opened.cancel.clone();
 
+        // Install a RAII cleanup guard immediately after opening so every early return or
+        // external task abort cancels and tears down the stream without leaking capture/vdisplay.
+        let mut cleanup_guard = StreamCleanupGuard::new(
+            Arc::clone(self),
+            stream_id.clone(),
+            cancel.clone(),
+        );
+
+        let mut reply = opened.reply;
+        reply.ws_url = None;
+        let ack_res = tokio::time::timeout(
+            ALPN_HANDSHAKE_TIMEOUT,
+            write_quinn_json(&mut ctrl_send, &winstream::WindowOpenAck::ok(reply)),
+        )
+        .await;
+        if !matches!(ack_res, Ok(Ok(()))) {
+            let _ = ctrl_send.finish();
+            cancel.cancel();
+            cleanup_guard.disarm();
+            let _ = self.teardown_active_stream(&stream_id).await;
+            return match ack_res {
+                Ok(Err(e)) => Err(e),
+                Err(_) => Err(anyhow::anyhow!("ALPN_WINDOW open ack write timed out")),
+                Ok(Ok(())) => unreachable!(),
+            };
+        }
+
+        let ctrl_send = Arc::new(Mutex::new(ctrl_send));
+
         // Task A: inbound ClientControlMsg on bidi stream 0.
         let in_hub = Arc::clone(self);
+        let in_sid = stream_id.clone();
         let in_wid = window_id.clone();
         let in_ctrl_send = Arc::clone(&ctrl_send);
         let in_cancel = cancel.clone();
@@ -1666,7 +2046,13 @@ impl WindowHub {
                     },
                 };
                 if let Err(e) = in_hub
-                    .handle_client_control(&in_wid, CallerKind::RemoteOwner, interactive, maybe_msg)
+                    .handle_client_control(
+                        &in_sid,
+                        &in_wid,
+                        CallerKind::RemoteOwner,
+                        interactive,
+                        maybe_msg,
+                    )
                     .await
                 {
                     let err_msg = winstream::ServerControlMsg::Error(ErrorPayload {
@@ -1681,11 +2067,13 @@ impl WindowHub {
             }
             in_cancel.cancel();
         });
+        cleanup_guard.set_abort_handle(in_task.abort_handle());
 
         // Task B: outbound media (1 uni stream per GOP) + control (ServerControlMsg on bidi stream 0).
         let mut outbound = opened.outbound;
         let mut current_uni: Option<(u32, iroh::endpoint::SendStream)> = None;
         let mut last_video_config: Option<Frame> = None;
+        let mut loop_err: Option<anyhow::Error> = None;
 
         while let Some(frame) = tokio::select! {
             () = cancel.cancelled() => None,
@@ -1748,7 +2136,13 @@ impl WindowHub {
                             let _ = prev.reset(0u32.into());
                         }
                     }
-                    let mut uni = conn.open_uni().await?;
+                    let mut uni = match conn.open_uni().await {
+                        Ok(u) => u,
+                        Err(e) => {
+                            loop_err = Some(e.into());
+                            break;
+                        }
+                    };
                     if let Some(cfg_frame) = &last_video_config
                         && write_quinn_frame(&mut uni, cfg_frame).await.is_err()
                     {
@@ -1778,7 +2172,13 @@ impl WindowHub {
                         if let Some((_, mut prev)) = current_uni.take() {
                             let _ = prev.finish();
                         }
-                        let uni = conn.open_uni().await?;
+                        let uni = match conn.open_uni().await {
+                            Ok(u) => u,
+                            Err(e) => {
+                                loop_err = Some(e.into());
+                                break;
+                            }
+                        };
                         current_uni = Some((frame.header.gop_id, uni));
                     }
                     if let Some((_, ref mut send)) = current_uni
@@ -1803,10 +2203,12 @@ impl WindowHub {
         }
         cancel.cancel();
         in_task.abort();
-        let _ = self
-            .close_local_stream_if_present(&stream_id, CallerKind::RemoteOwner)
-            .await;
+        cleanup_guard.disarm();
+        let _ = self.teardown_active_stream(&stream_id).await;
         tracing::debug!(%peer, stream_id = %stream_id, "window_hub: ALPN_WINDOW stream closed");
+        if let Some(err) = loop_err {
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -1847,19 +2249,25 @@ impl WindowHub {
         mut req: WindowOpenReq,
     ) -> Result<BridgedWindowStream, HostError> {
         req.engine = None;
-        let (mut ctrl_send, mut ctrl_recv) = conn
-            .open_bi()
+        let (mut ctrl_send, mut ctrl_recv) =
+            tokio::time::timeout(ALPN_HANDSHAKE_TIMEOUT, conn.open_bi())
+                .await
+                .map_err(|_| HostError::Unavailable("ALPN_WINDOW open_bi timed out".to_owned()))?
+                .map_err(|e| HostError::Unavailable(format!("ALPN_WINDOW open_bi: {e}")))?;
+        tokio::time::timeout(ALPN_HANDSHAKE_TIMEOUT, write_quinn_json(&mut ctrl_send, &req))
             .await
-            .map_err(|e| HostError::Unavailable(format!("ALPN_WINDOW open_bi: {e}")))?;
-        write_quinn_json(&mut ctrl_send, &req)
-            .await
+            .map_err(|_| HostError::Unavailable("ALPN_WINDOW write open req timed out".to_owned()))?
             .map_err(|e| HostError::Protocol(format!("ALPN_WINDOW write open req: {e}")))?;
-        let ack: winstream::WindowOpenAck = read_quinn_json(&mut ctrl_recv)
-            .await
-            .map_err(|e| HostError::Protocol(format!("ALPN_WINDOW read open ack: {e}")))?
-            .ok_or_else(|| {
-                HostError::Unavailable("ALPN_WINDOW peer closed before open ack".to_owned())
-            })?;
+        let ack: winstream::WindowOpenAck = tokio::time::timeout(
+            ALPN_OPEN_TIMEOUT,
+            read_quinn_json(&mut ctrl_recv),
+        )
+        .await
+        .map_err(|_| HostError::Unavailable("ALPN_WINDOW open ack timed out".to_owned()))?
+        .map_err(|e| HostError::Protocol(format!("ALPN_WINDOW read open ack: {e}")))?
+        .ok_or_else(|| {
+            HostError::Unavailable("ALPN_WINDOW peer closed before open ack".to_owned())
+        })?;
         let reply = match ack {
             winstream::WindowOpenAck::Ok { ok: true, reply } => reply,
             winstream::WindowOpenAck::Ok { ok: false, .. } => {
@@ -1982,15 +2390,18 @@ pub async fn handle_window_alpn(peer: replica::PeerId, conn: iroh::endpoint::Con
         _ => None,
     };
     let Some(hub) = hub else {
-        if let Ok((mut send, mut recv)) = conn.accept_bi().await {
-            let _ = read_quinn_json::<WindowOpenReq>(&mut recv).await;
-            let _ = write_quinn_json(
-                &mut send,
-                &winstream::WindowOpenAck::err("computer plugin is not running"),
-            )
-            .await;
-            let _ = send.finish();
-        }
+        let _ = tokio::time::timeout(ALPN_HANDSHAKE_TIMEOUT, async {
+            if let Ok((mut send, mut recv)) = conn.accept_bi().await {
+                let _ = read_quinn_json::<WindowOpenReq>(&mut recv).await;
+                let _ = write_quinn_json(
+                    &mut send,
+                    &winstream::WindowOpenAck::err("computer plugin is not running"),
+                )
+                .await;
+                let _ = send.finish();
+            }
+        })
+        .await;
         return;
     };
     hub.handle_alpn_connection(peer, conn).await;
@@ -2035,42 +2446,214 @@ pub fn window_alpn_handler() -> Arc<dyn mesh::WindowAlpn> {
     Arc::new(WindowAlpnHandler)
 }
 
+/// RAII cleanup guard ensuring an active stream is always cancelled and torn down
+/// on early return or external task abort (preventing leaked captures/vdisplays).
+struct StreamCleanupGuard {
+    hub: Option<Arc<WindowHub>>,
+    stream_id: String,
+    cancel: CancellationToken,
+    abort_handle: Option<tokio::task::AbortHandle>,
+}
+
+impl StreamCleanupGuard {
+    fn new(hub: Arc<WindowHub>, stream_id: String, cancel: CancellationToken) -> Self {
+        Self {
+            hub: Some(hub),
+            stream_id,
+            cancel,
+            abort_handle: None,
+        }
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    fn set_abort_handle(&mut self, handle: tokio::task::AbortHandle) {
+        self.abort_handle = Some(handle);
+    }
+
+    fn disarm(&mut self) {
+        self.hub = None;
+        self.abort_handle = None;
+    }
+}
+
+impl Drop for StreamCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(hub) = self.hub.take() {
+            self.cancel.cancel();
+            if let Some(handle) = self.abort_handle.take() {
+                handle.abort();
+            }
+            let stream_id = std::mem::take(&mut self.stream_id);
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn(async move {
+                    let _ = hub.teardown_active_stream(&stream_id).await;
+                });
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // WindowBridge impl for Link Noise Mode 4 (240 §2.1, §3.7)
 // ---------------------------------------------------------------------------
 
-/// Resolve a mesh engine id or friendly peer name to a [`replica::PeerId`].
-pub(crate) async fn resolve_engine_peer(engine: &str) -> Option<replica::PeerId> {
+/// Result of resolving an `engine` specifier against this local engine and paired mesh peers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum EngineTarget {
+    /// Target refers to this local engine (empty, `"local"`, or matches this engine's ID or friendly name).
+    Local,
+    /// Target refers to a paired remote mesh peer.
+    Peer(replica::PeerId),
+    /// Target does not match this engine or any connected/paired mesh peer.
+    NotFound,
+}
+
+/// Pure case-insensitive classifier mapping an `engine` specifier to [`EngineTarget`].
+pub(crate) fn classify_engine_target(
+    engine: &str,
+    self_id: Option<&str>,
+    self_name: Option<&str>,
+    peers: &[(String, String)],
+) -> EngineTarget {
     let trimmed = engine.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("local") {
-        return None;
+        return EngineTarget::Local;
     }
+    if self_id.is_some_and(|id| !id.is_empty() && id.eq_ignore_ascii_case(trimmed)) {
+        return EngineTarget::Local;
+    }
+    if self_name.is_some_and(|name| !name.is_empty() && name.eq_ignore_ascii_case(trimmed)) {
+        return EngineTarget::Local;
+    }
+    if let Some((id, _)) = peers
+        .iter()
+        .find(|(id, name)| id.eq_ignore_ascii_case(trimmed) || name.eq_ignore_ascii_case(trimmed))
+    {
+        return EngineTarget::Peer(replica::PeerId(id.clone()));
+    }
+    EngineTarget::NotFound
+}
+
+/// Resolve a mesh engine id or friendly peer name to [`EngineTarget`] (case-insensitive for
+/// both self identity and paired peer names/IDs).
+pub(crate) async fn resolve_engine_peer(engine: &str) -> EngineTarget {
+    let trimmed = engine.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("local") {
+        return EngineTarget::Local;
+    }
+    if mesh::self_id().is_some_and(|id| id.eq_ignore_ascii_case(trimmed)) {
+        return EngineTarget::Local;
+    }
+    let self_name = mesh::self_name();
+    if !self_name.is_empty() && self_name.eq_ignore_ascii_case(trimmed) {
+        return EngineTarget::Local;
+    }
+    if let Ok(Some(agents)) =
+        kameo::actor::ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+        && let Ok(store) = agents.ask(agent::DurableStore).await
+        && store.engine().eq_ignore_ascii_case(trimmed)
+    {
+        return EngineTarget::Local;
+    }
+
+    if let Ok(Some(mesh_actor)) = kameo::actor::ActorRef::<mesh::Mesh>::lookup(mesh::MESH_ACTOR)
+        && let Ok(status) = mesh_actor.ask(mesh::Status).await
+    {
+        let peers: Vec<(String, String)> = status
+            .peers
+            .into_iter()
+            .map(|p| (p.id.0, p.name))
+            .collect();
+        let target = classify_engine_target(
+            trimmed,
+            Some(&status.self_id.0),
+            Some(&status.self_name),
+            &peers,
+        );
+        if target != EngineTarget::NotFound {
+            return target;
+        }
+    }
+
     let ext = jsonrpsee::Extensions::new();
     if let Ok(Some(peer)) = agent::rpc_forward::engine_peer(&ext, Some(trimmed)).await {
-        return Some(peer);
+        return EngineTarget::Peer(peer);
     }
-    // Fallback when the agents actor is not running: resolve directly from the mesh actor.
-    let mesh_actor = kameo::actor::ActorRef::<mesh::Mesh>::lookup(mesh::MESH_ACTOR)
-        .ok()
-        .flatten()?;
-    let status = mesh_actor.ask(mesh::Status).await.ok()?;
-    if status.self_id.0 == trimmed {
-        return None;
+    EngineTarget::NotFound
+}
+
+/// Clamp `bridged.reply.interactive` against `allow_interactive` and, when the effective
+/// stream is non-interactive (`view_only`), interpose a filter rejecting mutating
+/// `ClientControlMsg` frames (`Input`, `Resize`, `Focus`, `ControlMode`) with a recoverable
+/// `FrameType::Error` frame before they ever reach the peer.
+fn clamp_bridged_interactivity(
+    mut bridged: BridgedWindowStream,
+    allow_interactive: bool,
+) -> BridgedWindowStream {
+    bridged.reply.interactive = bridged.reply.interactive && allow_interactive;
+    if bridged.reply.interactive {
+        return bridged;
     }
-    status
-        .peers
-        .into_iter()
-        .find(|p| p.id.0 == trimmed || p.name.eq_ignore_ascii_case(trimmed))
-        .map(|p| replica::PeerId(p.id.0))
+
+    let (in_tx, mut in_rx) = mpsc::channel::<Frame>(32);
+    let (out_tx, out_rx) = mpsc::channel::<Frame>(MAX_QUEUED_FRAMES + 4);
+    let mut upstream_out = bridged.outbound;
+    let upstream_in = bridged.inbound;
+    let err_out_tx = out_tx.clone();
+
+    tokio::spawn(async move {
+        while let Some(frame) = upstream_out.recv().await {
+            if out_tx.send(frame).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    tokio::spawn(async move {
+        while let Some(frame) = in_rx.recv().await {
+            if frame.header.frame_type != FrameType::ClientControl {
+                continue;
+            }
+            match serde_json::from_slice::<ClientControlMsg>(&frame.payload) {
+                Ok(
+                    ClientControlMsg::Input { .. }
+                    | ClientControlMsg::Resize { .. }
+                    | ClientControlMsg::Focus { .. }
+                    | ClientControlMsg::ControlMode { .. },
+                ) => {
+                    if let Ok(err_frame) = Frame::error(REMOTE_INPUT_DISABLED, true) {
+                        let _ = err_out_tx.try_send(err_frame);
+                    }
+                    continue;
+                }
+                Ok(ClientControlMsg::RequestIdr | ClientControlMsg::Quality { .. }) => {}
+                Err(_) => {
+                    if let Ok(err_frame) = Frame::error("invalid client control message", true) {
+                        let _ = err_out_tx.try_send(err_frame);
+                    }
+                    continue;
+                }
+            }
+            if upstream_in.send(frame).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    BridgedWindowStream {
+        reply: bridged.reply,
+        outbound: out_rx,
+        inbound: in_tx,
+    }
 }
 
 #[async_trait]
 impl WindowBridge for WindowHub {
     async fn open_remote_window(
         &self,
-        req: WindowOpenReq,
+        mut req: WindowOpenReq,
     ) -> Result<BridgedWindowStream, HostError> {
-        let _interactive = check_read_policy(CallerKind::RemoteOwner, self.cfg.remote_windows)?;
+        let front_interactive = check_read_policy(CallerKind::RemoteOwner, self.cfg.remote_windows)?;
 
         let (raw_engine, bare_wid) = {
             let (prefix_engine, bare_wid) = split_engine_prefix(&req.window_id);
@@ -2090,24 +2673,42 @@ impl WindowBridge for WindowHub {
 
         #[cfg(not(target_os = "ios"))]
         if let Some(engine_name) = raw_engine {
-            let peer = resolve_engine_peer(&engine_name).await.ok_or_else(|| {
-                HostError::Unavailable(format!("remote engine `{engine_name}` not found"))
-            })?;
-            let mut bare_req = req;
-            bare_req.window_id = bare_wid;
-            bare_req.engine = None;
-            return self.open_mesh_stream(&peer, bare_req).await;
+            match resolve_engine_peer(&engine_name).await {
+                EngineTarget::Local => {
+                    req.window_id = bare_wid;
+                    req.engine = None;
+                }
+                EngineTarget::Peer(peer) => {
+                    req.window_id = bare_wid;
+                    req.engine = None;
+                    let bridged = self.open_mesh_stream(&peer, req).await?;
+                    return Ok(clamp_bridged_interactivity(bridged, front_interactive));
+                }
+                EngineTarget::NotFound => {
+                    return Err(HostError::Unavailable(format!(
+                        "remote engine `{engine_name}` not found"
+                    )));
+                }
+            }
         }
         #[cfg(target_os = "ios")]
         if let Some(engine_name) = raw_engine {
-            let _ = bare_wid;
-            return Err(HostError::UnsupportedPlatform(format!(
-                "remote mesh engine `{engine_name}` is unavailable on iOS"
-            )));
+            match resolve_engine_peer(&engine_name).await {
+                EngineTarget::Local => {
+                    req.window_id = bare_wid;
+                    req.engine = None;
+                }
+                EngineTarget::Peer(_) | EngineTarget::NotFound => {
+                    return Err(HostError::UnsupportedPlatform(format!(
+                        "remote mesh engine `{engine_name}` is unavailable on iOS"
+                    )));
+                }
+            }
         }
 
         let hub = self.upgrade_self()?;
-        hub.open_local_bridged(req, CallerKind::RemoteOwner).await
+        let bridged = hub.open_local_bridged(req, CallerKind::RemoteOwner).await?;
+        Ok(clamp_bridged_interactivity(bridged, front_interactive))
     }
 }
 
@@ -2158,7 +2759,7 @@ impl WindowHub {
                 }
                 if let Ok(msg) = serde_json::from_slice::<ClientControlMsg>(&frame.payload)
                     && let Err(e) = in_hub
-                        .handle_client_control(&in_wid, caller, interactive, msg)
+                        .handle_client_control(&in_sid, &in_wid, caller, interactive, msg)
                         .await
                 {
                     tracing::debug!(error = %e, stream_id = %in_sid, "window_hub: Mode 4 control refused");
@@ -2168,7 +2769,7 @@ impl WindowHub {
                 }
             }
             in_cancel.cancel();
-            let _ = in_hub.close_local_stream_if_present(&in_sid, caller).await;
+            let _ = in_hub.teardown_active_stream(&in_sid).await;
         });
 
         Ok(BridgedWindowStream {
@@ -2209,9 +2810,10 @@ async fn handle_ws_tcp(hub: Arc<WindowHub>, tcp: tokio::net::TcpStream) -> anyho
     let grants = Arc::clone(&hub.grants);
     let redeemed = Arc::new(std::sync::Mutex::new(None::<PendingGrant>));
     let redeemed_cb = Arc::clone(&redeemed);
+    let expired_cb_hub = Arc::clone(&hub);
 
     #[allow(clippy::result_large_err)]
-    let ws = tokio_tungstenite::accept_hdr_async(
+    let ws = match tokio_tungstenite::accept_hdr_async(
         tcp,
         move |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
             let Some((stream_id, provided_grant)) = parse_ws_target(req.uri()) else {
@@ -2226,13 +2828,22 @@ async fn handle_ws_tcp(hub: Arc<WindowHub>, tcp: tokio::net::TcpStream) -> anyho
                     && constant_time_eq(pending.grant.as_bytes(), provided_grant.as_bytes())
             });
             if !valid {
-                // Prune expired entry if present.
+                // Prune expired entry if present and remove its active_streams record.
                 if map
                     .get(&stream_id)
                     .is_some_and(|pending| pending.expires_at <= now)
                     && let Some(expired) = map.remove(&stream_id)
                 {
                     expired.cancel.cancel();
+                    let expired_sid = expired.stream_id;
+                    let expired_backend = expired.backend;
+                    let cleanup_hub = Arc::clone(&expired_cb_hub);
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        handle.spawn(async move {
+                            drop(expired_backend);
+                            let _ = cleanup_hub.teardown_active_stream(&expired_sid).await;
+                        });
+                    }
                 }
                 return Err(unauthorized_response());
             }
@@ -2244,7 +2855,24 @@ async fn handle_ws_tcp(hub: Arc<WindowHub>, tcp: tokio::net::TcpStream) -> anyho
             Ok(resp)
         },
     )
-    .await?;
+    .await
+    {
+        Ok(ws) => ws,
+        Err(e) => {
+            // If the callback already consumed the grant before writing HTTP 101 failed,
+            // clean up the stream immediately so it cannot leak.
+            let maybe_pending = redeemed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(pending) = maybe_pending {
+                pending.cancel.cancel();
+                drop(pending.backend);
+                let _ = hub.teardown_active_stream(&pending.stream_id).await;
+            }
+            return Err(e.into());
+        }
+    };
 
     let Some(pending) = redeemed
         .lock()
@@ -2257,6 +2885,11 @@ async fn handle_ws_tcp(hub: Arc<WindowHub>, tcp: tokio::net::TcpStream) -> anyho
     let (mut ws_tx, mut ws_rx) = ws.split();
     let stream_id = pending.stream_id;
     let cancel = pending.cancel;
+    let mut cleanup_guard = StreamCleanupGuard::new(
+        Arc::clone(&hub),
+        stream_id.clone(),
+        cancel.clone(),
+    );
 
     match pending.backend {
         WsStreamBackend::Local {
@@ -2288,7 +2921,7 @@ async fn handle_ws_tcp(hub: Arc<WindowHub>, tcp: tokio::net::TcpStream) -> anyho
                                     && frame.header.frame_type == FrameType::ClientControl
                                     && let Ok(msg) = serde_json::from_slice::<ClientControlMsg>(&frame.payload)
                                     && let Err(e) = hub
-                                        .handle_client_control(&window_id, caller, interactive, msg)
+                                        .handle_client_control(&stream_id, &window_id, caller, interactive, msg)
                                         .await
                                     && let Ok(err_frame) = Frame::error(e.to_string(), true)
                                 {
@@ -2306,13 +2939,13 @@ async fn handle_ws_tcp(hub: Arc<WindowHub>, tcp: tokio::net::TcpStream) -> anyho
                     }
                 }
             }
-            cancel.cancel();
-            let _ = hub.close_local_stream_if_present(&stream_id, caller).await;
         }
         WsStreamBackend::Mesh {
+            interactive,
             mut outbound,
             inbound: mesh_in,
         } => {
+            let (err_tx, mut err_rx) = mpsc::channel::<Frame>(8);
             loop {
                 tokio::select! {
                     () = cancel.cancelled() => break,
@@ -2322,13 +2955,52 @@ async fn handle_ws_tcp(hub: Arc<WindowHub>, tcp: tokio::net::TcpStream) -> anyho
                             break;
                         }
                     }
+                    maybe_err = err_rx.recv() => {
+                        let Some(frame) = maybe_err else { break };
+                        if ws_tx.send(WsMessage::Binary(frame.encode())).await.is_err() {
+                            break;
+                        }
+                    }
                     inbound = ws_rx.next() => {
                         match inbound {
                             Some(Ok(WsMessage::Binary(bytes))) => {
-                                if let Ok(frame) = Frame::decode_bytes(bytes)
-                                    && mesh_in.send(frame).await.is_err()
-                                {
-                                    break;
+                                if let Ok(frame) = Frame::decode_bytes(bytes) {
+                                    if !interactive {
+                                        if frame.header.frame_type != FrameType::ClientControl {
+                                            continue;
+                                        }
+                                        match serde_json::from_slice::<ClientControlMsg>(&frame.payload) {
+                                            Ok(
+                                                ClientControlMsg::Input { .. }
+                                                | ClientControlMsg::Resize { .. }
+                                                | ClientControlMsg::Focus { .. }
+                                                | ClientControlMsg::ControlMode { .. },
+                                            ) => {
+                                                if let Ok(err_frame) =
+                                                    Frame::error(REMOTE_INPUT_DISABLED, true)
+                                                {
+                                                    let _ = err_tx.try_send(err_frame);
+                                                }
+                                                continue;
+                                            }
+                                            Ok(
+                                                ClientControlMsg::RequestIdr
+                                                | ClientControlMsg::Quality { .. },
+                                            ) => {}
+                                            Err(_) => {
+                                                if let Ok(err_frame) = Frame::error(
+                                                    "invalid client control message",
+                                                    true,
+                                                ) {
+                                                    let _ = err_tx.try_send(err_frame);
+                                                }
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                    if mesh_in.send(frame).await.is_err() {
+                                        break;
+                                    }
                                 }
                             }
                             Some(Ok(WsMessage::Ping(p))) => {
@@ -2342,13 +3014,12 @@ async fn handle_ws_tcp(hub: Arc<WindowHub>, tcp: tokio::net::TcpStream) -> anyho
                     }
                 }
             }
-            cancel.cancel();
-            let _ = hub
-                .close_local_stream_if_present(&stream_id, CallerKind::Local)
-                .await;
         }
     }
 
+    cancel.cancel();
+    cleanup_guard.disarm();
+    let _ = hub.teardown_active_stream(&stream_id).await;
     let _ = ws_tx.close().await;
     Ok(())
 }
@@ -2521,7 +3192,7 @@ async fn wait_for_pid_exit(pid: u32, cancel: CancellationToken) -> bool {
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
     use winstream::{
         CodecKind, DriverHostKind, EncoderBackend, HostPlatform, OpenedStream, StreamMeta,
         WindowCapabilities,
@@ -2538,6 +3209,9 @@ pub(crate) mod test_support {
         pub closed_streams: Mutex<Vec<String>>,
         pub restored_orphans: Mutex<Vec<winstream::SavedWindowFrame>>,
         pub frame_tx: Mutex<Option<mpsc::Sender<Frame>>>,
+        pub fail_list_windows: AtomicBool,
+        pub fail_restore: AtomicBool,
+        pub open_count: AtomicUsize,
         next_stream: AtomicU64,
     }
 
@@ -2554,8 +3228,25 @@ pub(crate) mod test_support {
                 closed_streams: Mutex::new(Vec::new()),
                 restored_orphans: Mutex::new(Vec::new()),
                 frame_tx: Mutex::new(None),
+                fail_list_windows: AtomicBool::new(false),
+                fail_restore: AtomicBool::new(false),
+                open_count: AtomicUsize::new(0),
                 next_stream: AtomicU64::new(1),
             })
+        }
+
+        pub fn windows_default() -> Arc<Self> {
+            Self::new(
+                HostPlatform::Windows,
+                WindowCapabilities {
+                    background_input: true,
+                    resize: true,
+                    virtual_display: false,
+                    take_control: true,
+                    encoder: EncoderBackend::Mediafoundation,
+                    platform: HostPlatform::Windows,
+                },
+            )
         }
 
         pub fn macos_default() -> Arc<Self> {
@@ -2601,6 +3292,9 @@ pub(crate) mod test_support {
             &self,
             app_filter: Option<&str>,
         ) -> Result<Vec<WindowInfo>, HostError> {
+            if self.fail_list_windows.load(Ordering::Relaxed) {
+                return Err(HostError::Unavailable("simulated list_windows failure".into()));
+            }
             let list = self.windows.lock().await;
             let out = list
                 .iter()
@@ -2618,6 +3312,7 @@ pub(crate) mod test_support {
             window_id: &WindowId,
             config: StreamConfig,
         ) -> Result<OpenedStream, HostError> {
+            self.open_count.fetch_add(1, Ordering::Relaxed);
             let sid = format!("s-{}", self.next_stream.fetch_add(1, Ordering::Relaxed));
             let resolved_wid = if window_id.is_wayland_pick() {
                 WindowId::Wayland("picked-1".to_owned())
@@ -2732,6 +3427,9 @@ pub(crate) mod test_support {
             &self,
             entries: &[winstream::SavedWindowFrame],
         ) -> Result<(), HostError> {
+            if self.fail_restore.load(Ordering::Relaxed) {
+                return Err(HostError::Other("simulated restore failure".into()));
+            }
             self.restored_orphans.lock().await.extend_from_slice(entries);
             Ok(())
         }
@@ -3337,5 +4035,506 @@ mod tests {
 
         hub.shutdown().await;
         uds.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn frame_queue_awaiting_key_latch_drops_trailing_deltas_until_keyframe() {
+        let (tx, mut rx) = bounded_frame_queue(MAX_QUEUED_FRAMES);
+        let make_media = |ft: FrameType, seq: u32| {
+            Frame::new(
+                FrameHeader {
+                    version: winstream::WIRE_VERSION,
+                    frame_type: ft,
+                    flags: FrameFlags::NONE,
+                    gop_id: if ft == FrameType::VideoKey { seq } else { 1 },
+                    seq,
+                    pts_us: u64::from(seq) * 16_666,
+                    width_px: 640,
+                    height_px: 360,
+                    logical_w: 640,
+                    logical_h: 360,
+                    payload_len: 0,
+                },
+                vec![seq as u8; 4],
+            )
+            .unwrap()
+        };
+
+        assert_eq!(tx.push(make_media(FrameType::VideoKey, 1)), PushOutcome::Enqueued);
+        assert_eq!(tx.push(make_media(FrameType::VideoDelta, 2)), PushOutcome::Enqueued);
+        assert_eq!(tx.push(make_media(FrameType::VideoDelta, 3)), PushOutcome::Enqueued);
+        // Overflow: drops queued deltas (2,3) + incoming delta (4) and latches awaiting_key.
+        assert_eq!(
+            tx.push(make_media(FrameType::VideoDelta, 4)),
+            PushOutcome::Overflow { dropped: 3 }
+        );
+        // Queue now has only 1 media frame (Key 1), below MAX_QUEUED_FRAMES=3, yet
+        // subsequent trailing deltas MUST still be dropped while awaiting_key is latched.
+        assert_eq!(
+            tx.push(make_media(FrameType::VideoDelta, 5)),
+            PushOutcome::Overflow { dropped: 1 }
+        );
+        assert_eq!(
+            tx.push(make_media(FrameType::VideoDelta, 6)),
+            PushOutcome::Overflow { dropped: 1 }
+        );
+        // Fresh VideoKey clears the awaiting_key latch.
+        assert_eq!(tx.push(make_media(FrameType::VideoKey, 7)), PushOutcome::Enqueued);
+        // Subsequent delta of the new GOP is accepted again.
+        assert_eq!(tx.push(make_media(FrameType::VideoDelta, 8)), PushOutcome::Enqueued);
+
+        let mut seqs = Vec::new();
+        while !rx.is_empty() {
+            seqs.push(rx.recv().await.unwrap().header.seq);
+        }
+        assert_eq!(seqs, vec![1, 7, 8]);
+    }
+
+    #[tokio::test]
+    async fn held_modifiers_in_hub_blocks_split_chords_and_releases_on_close() {
+        let _approval_guard = crate::tools::tests::APPROVAL_TEST_LOCK.read().await;
+        let dir = tempfile::tempdir().unwrap();
+
+        // Windows: MetaLeft + KeyL (zeroed modifiers) refused; released on stream close.
+        let win_host = MockHost::windows_default();
+        win_host.windows.lock().await.push(sample_window(
+            WindowId::Windows(0x1a04),
+            "Notepad",
+            "Notes.txt",
+            5100,
+        ));
+        let win_hub = WindowHub::with_host(
+            test_runtime(dir.path()),
+            &ComputerConfig::default(),
+            OwnOrigins::new("127.0.0.1:7777", None),
+            Arc::clone(&win_host) as Arc<dyn Host>,
+        );
+        let opened = win_hub
+            .open_local_stream_session(make_open_req("hwnd-1a04"), CallerKind::Local)
+            .await
+            .unwrap();
+        let kd = |code: &str| WindowInputEvent::KeyDown {
+            dom_code: code.to_owned(),
+            text: None,
+            modifiers: KeyModifiers::default(),
+            repeat: false,
+        };
+        win_hub
+            .handle_client_control(
+                &opened.stream_id,
+                &opened.window_id,
+                CallerKind::Local,
+                true,
+                ClientControlMsg::Input { event: kd("MetaLeft") },
+            )
+            .await
+            .unwrap();
+        let err = win_hub
+            .handle_client_control(
+                &opened.stream_id,
+                &opened.window_id,
+                CallerKind::Local,
+                true,
+                ClientControlMsg::Input { event: kd("KeyL") },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HostError::RefusedInput(_)), "{err:?}");
+
+        // Closing the stream emits synthetic KeyUp for MetaLeft.
+        win_hub
+            .close_local_stream_if_present(&opened.stream_id, CallerKind::Local)
+            .await
+            .unwrap();
+        let inputs = win_host.inputs.lock().await.clone();
+        assert!(
+            inputs.iter().any(|(_, ev)| matches!(
+                ev,
+                WindowInputEvent::KeyUp { dom_code, .. } if dom_code == "MetaLeft"
+            )),
+            "expected synthetic MetaLeft KeyUp on stream close, got {inputs:?}"
+        );
+        win_hub.shutdown().await;
+
+        // Linux: ControlLeft + AltLeft + Delete/Backspace (zeroed modifiers) refused.
+        let lin_host = MockHost::linux_x11_default();
+        lin_host.windows.lock().await.push(sample_window(
+            WindowId::X11(42),
+            "xfce4-terminal",
+            "Shell",
+            5200,
+        ));
+        let lin_hub = WindowHub::with_host(
+            test_runtime(dir.path()),
+            &ComputerConfig::default(),
+            OwnOrigins::new("127.0.0.1:7777", None),
+            Arc::clone(&lin_host) as Arc<dyn Host>,
+        );
+        let opened = lin_hub
+            .open_local_stream_session(make_open_req("x11-42"), CallerKind::Local)
+            .await
+            .unwrap();
+        for code in ["ControlLeft", "AltLeft"] {
+            lin_hub
+                .handle_client_control(
+                    &opened.stream_id,
+                    &opened.window_id,
+                    CallerKind::Local,
+                    true,
+                    ClientControlMsg::Input { event: kd(code) },
+                )
+                .await
+                .unwrap();
+        }
+        for bad in ["Delete", "Backspace"] {
+            let err = lin_hub
+                .handle_client_control(
+                    &opened.stream_id,
+                    &opened.window_id,
+                    CallerKind::Local,
+                    true,
+                    ClientControlMsg::Input { event: kd(bad) },
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, HostError::RefusedInput(_)),
+                "expected RefusedInput for ControlLeft+AltLeft+{bad}, got {err:?}"
+            );
+        }
+        lin_hub.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn self_window_checks_theuth_exe_fails_closed_and_probes_unfocused_browsers() {
+        let _approval_guard = crate::tools::tests::APPROVAL_TEST_LOCK.read().await;
+        let dir = tempfile::tempdir().unwrap();
+        let origins = OwnOrigins::new("127.0.0.1:7777", None);
+
+        // 1. ax::is_theuth_exe is enforced on all platforms (including `"t"` and `"t.exe"`).
+        assert!(is_self_window(
+            &sample_window(WindowId::MacOs(1), "t", "Terminal", 9999),
+            None,
+            &origins,
+            None
+        ));
+        assert!(is_self_window(
+            &sample_window(WindowId::Windows(1), "t.exe", "Console", 9999),
+            None,
+            &origins,
+            None
+        ));
+
+        // 2. Fail closed when list_windows errors or cannot verify a non-wl-pick target.
+        let host = MockHost::macos_default();
+        let hub_missing = WindowHub::with_host(
+            test_runtime(dir.path()),
+            &ComputerConfig::default(),
+            origins.clone(),
+            Arc::clone(&host) as Arc<dyn Host>,
+        );
+        // Window w-999 is not in host.windows -> refused (fail closed).
+        assert!(
+            hub_missing
+                .open_window_rpc(make_open_req("w-999"), CallerKind::Local, None)
+                .await
+                .is_err()
+        );
+        assert_eq!(host.open_count.load(Ordering::Relaxed), 0);
+
+        host.windows.lock().await.push(sample_window(
+            WindowId::MacOs(50),
+            "TextEdit",
+            "Doc",
+            6000,
+        ));
+        host.fail_list_windows.store(true, Ordering::Relaxed);
+        assert!(
+            hub_missing
+                .open_window_rpc(make_open_req("w-50"), CallerKind::Local, None)
+                .await
+                .is_err()
+        );
+        assert_eq!(host.open_count.load(Ordering::Relaxed), 0);
+        host.fail_list_windows.store(false, Ordering::Relaxed);
+
+        // 3. Unfocused browser URL probe + NO active_streams fast path for browsers!
+        let current_url = Arc::new(std::sync::Mutex::new("https://example.com".to_owned()));
+        let probe_url = Arc::clone(&current_url);
+        let probe: Arc<BrowserUrlProbeFn> =
+            Arc::new(move |_pid, _hwnd, _title| vec![probe_url.lock().unwrap().clone()]);
+
+        let chrome_host = MockHost::macos_default();
+        let mut chrome_win = sample_window(
+            WindowId::MacOs(88),
+            "Google Chrome",
+            "Example Domain",
+            7000,
+        );
+        chrome_win.focused = false; // Explicitly UNFOCUSED!
+        chrome_host.windows.lock().await.push(chrome_win);
+
+        let chrome_hub = WindowHub::with_host_and_probe(
+            test_runtime(dir.path()),
+            &ComputerConfig::default(),
+            origins,
+            Arc::clone(&chrome_host) as Arc<dyn Host>,
+            Some(probe),
+        );
+
+        // Initially on https://example.com -> opens and accepts input.
+        let opened = chrome_hub
+            .open_local_stream_session(make_open_req("w-88"), CallerKind::Local)
+            .await
+            .unwrap();
+        chrome_hub
+            .send_input(
+                &opened.window_id,
+                WindowInputEvent::Move { x: 10.0, y: 10.0 },
+                CallerKind::Local,
+            )
+            .await
+            .unwrap();
+
+        // Now navigate the unfocused browser tab to theuth's own origin (without changing window title).
+        // Because browsers bypass the active_streams fast path and probe URL even when unfocused,
+        // the very next input MUST be refused!
+        *current_url.lock().unwrap() = "127.0.0.1:7777/#/approvals".to_owned();
+        let err = chrome_hub
+            .send_input(
+                &opened.window_id,
+                WindowInputEvent::Move { x: 20.0, y: 20.0 },
+                CallerKind::Local,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains(SELF_WINDOW_REFUSED),
+            "expected SELF_WINDOW_REFUSED for unfocused browser on own origin, got {err:?}"
+        );
+        chrome_hub.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn remote_owner_json_rpc_window_open_is_rejected_without_starting_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = MockHost::macos_default();
+        host.windows.lock().await.push(sample_window(
+            WindowId::MacOs(42),
+            "TextEdit",
+            "Draft",
+            5000,
+        ));
+        let hub = WindowHub::with_host(
+            test_runtime(dir.path()),
+            &ComputerConfig::default(),
+            OwnOrigins::new("127.0.0.1:7777", None),
+            Arc::clone(&host) as Arc<dyn Host>,
+        );
+
+        let err = hub
+            .open_window_rpc(make_open_req("w-42"), CallerKind::RemoteOwner, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HostError::PermissionDenied(_)), "{err:?}");
+        assert_eq!(
+            host.open_count.load(Ordering::Relaxed),
+            0,
+            "must not start capture for RemoteOwner over JSON-RPC window_open"
+        );
+        assert!(hub.state.lock().await.active_streams.is_empty());
+    }
+
+    #[tokio::test]
+    async fn grant_reaper_removes_active_streams_entry_and_closes_host_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = MockHost::macos_default();
+        host.windows.lock().await.push(sample_window(
+            WindowId::MacOs(42),
+            "TextEdit",
+            "Draft",
+            5000,
+        ));
+        let hub = WindowHub::with_host(
+            test_runtime(dir.path()),
+            &ComputerConfig::default(),
+            OwnOrigins::new("127.0.0.1:7777", None),
+            Arc::clone(&host) as Arc<dyn Host>,
+        );
+
+        let reply = hub
+            .open_window_rpc(make_open_req("w-42"), CallerKind::Local, None)
+            .await
+            .unwrap();
+        assert!(hub.state.lock().await.active_streams.contains_key(&reply.stream_id));
+
+        // Backdate the unredeemed grant so it is expired, then invoke the reaper.
+        {
+            let mut grants = hub.grants.lock().unwrap();
+            grants.get_mut(&reply.stream_id).unwrap().expires_at =
+                Instant::now() - Duration::from_secs(1);
+        }
+        assert_eq!(hub.reap_expired_grants().await, 1);
+        assert!(
+            !hub.state.lock().await.active_streams.contains_key(&reply.stream_id),
+            "grant reaper must remove active_streams entry"
+        );
+        assert!(
+            host.closed_streams.lock().await.contains(&reply.stream_id),
+            "grant reaper must close host stream"
+        );
+        hub.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn clamp_bridged_interactivity_blocks_mutating_controls_when_view_only() {
+        let (out_tx, out_rx) = mpsc::channel::<Frame>(8);
+        let (in_tx, mut in_rx) = mpsc::channel::<Frame>(8);
+        let reply = WindowOpenReply {
+            stream_id: "s-peer".to_owned(),
+            ws_url: None,
+            codec: winstream::CodecKind::Avc1,
+            width_px: 1280,
+            height_px: 720,
+            logical_w: 640.0,
+            logical_h: 360.0,
+            scale: 2.0,
+            title: "Doc".to_owned(),
+            app: "TextEdit".to_owned(),
+            interactive: true, // peer allows interactive
+            control_mode: ControlMode::Pid,
+            degraded_inplace: false,
+            capabilities: winstream::WindowCapabilities {
+                background_input: true,
+                resize: true,
+                virtual_display: true,
+                take_control: true,
+                encoder: winstream::EncoderBackend::Videotoolbox,
+                platform: HostPlatform::Macos,
+            },
+            driver_host: winstream::DriverHostKind::Engine,
+        };
+        let mut clamped = clamp_bridged_interactivity(
+            BridgedWindowStream {
+                reply,
+                outbound: out_rx,
+                inbound: in_tx,
+            },
+            false, // front-door policy is view_only
+        );
+        assert!(!clamped.reply.interactive);
+
+        // Mutating ClientControl messages are rejected with Error frames and never reach upstream.
+        for msg in [
+            ClientControlMsg::Input {
+                event: WindowInputEvent::Move { x: 1.0, y: 2.0 },
+            },
+            ClientControlMsg::Resize {
+                width: 800.0,
+                height: 600.0,
+            },
+            ClientControlMsg::Focus { pop_out: false },
+            ClientControlMsg::ControlMode {
+                mode: ControlMode::Hid,
+            },
+        ] {
+            clamped
+                .inbound
+                .send(Frame::client_control(&msg).unwrap())
+                .await
+                .unwrap();
+            let err = tokio::time::timeout(Duration::from_secs(2), clamped.outbound.recv())
+                .await
+                .expect("expected Error frame")
+                .unwrap();
+            assert_eq!(err.header.frame_type, FrameType::Error);
+        }
+
+        // Non-mutating RequestIdr still passes through to upstream!
+        clamped
+            .inbound
+            .send(Frame::client_control(&ClientControlMsg::RequestIdr).unwrap())
+            .await
+            .unwrap();
+        let forwarded = tokio::time::timeout(Duration::from_secs(2), in_rx.recv())
+            .await
+            .expect("RequestIdr should be forwarded")
+            .unwrap();
+        let parsed: ClientControlMsg = serde_json::from_slice(&forwarded.payload).unwrap();
+        assert_eq!(parsed, ClientControlMsg::RequestIdr);
+        drop(out_tx);
+    }
+
+    #[tokio::test]
+    async fn startup_restore_sweep_preserves_journal_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = RestoreJournal::at_path(
+            dir.path().join(winstream::RESTORE_JOURNAL_FILE),
+            999_992,
+        );
+        journal
+            .upsert(winstream::SavedWindowFrame {
+                native_wid: 55,
+                pid: 4321,
+                x: 0.0,
+                y: 0.0,
+                width: 800.0,
+                height: 600.0,
+                display_id: 1,
+                was_minimized: false,
+                vdd_activated: false,
+            })
+            .unwrap();
+
+        let host = MockHost::macos_default();
+        host.fail_restore.store(true, Ordering::Relaxed);
+        let hub = WindowHub::with_host(
+            test_runtime(dir.path()),
+            &ComputerConfig::default(),
+            OwnOrigins::new("127.0.0.1:7777", None),
+            Arc::clone(&host) as Arc<dyn Host>,
+        );
+
+        hub.startup_restore_sweep().await;
+        assert!(
+            journal.path().exists(),
+            "restore journal must not be cleared when restore_orphaned fails"
+        );
+    }
+
+    #[test]
+    fn classify_engine_target_matches_self_and_peers_case_insensitively() {
+        let peers = vec![
+            ("peer-p50-id".to_owned(), "P50-Workstation".to_owned()),
+            ("peer-lab-id".to_owned(), "Lab".to_owned()),
+        ];
+        assert_eq!(
+            classify_engine_target("", Some("self-id"), Some("MacBook"), &peers),
+            EngineTarget::Local
+        );
+        assert_eq!(
+            classify_engine_target("LOCAL", Some("self-id"), Some("MacBook"), &peers),
+            EngineTarget::Local
+        );
+        assert_eq!(
+            classify_engine_target("SELF-ID", Some("self-id"), Some("MacBook"), &peers),
+            EngineTarget::Local
+        );
+        assert_eq!(
+            classify_engine_target("macbook", Some("self-id"), Some("MacBook"), &peers),
+            EngineTarget::Local
+        );
+        assert_eq!(
+            classify_engine_target("p50-workstation", Some("self-id"), Some("MacBook"), &peers),
+            EngineTarget::Peer(replica::PeerId("peer-p50-id".to_owned()))
+        );
+        assert_eq!(
+            classify_engine_target("PEER-LAB-ID", Some("self-id"), Some("MacBook"), &peers),
+            EngineTarget::Peer(replica::PeerId("peer-lab-id".to_owned()))
+        );
+        assert_eq!(
+            classify_engine_target("unknown-box", Some("self-id"), Some("MacBook"), &peers),
+            EngineTarget::NotFound
+        );
     }
 }

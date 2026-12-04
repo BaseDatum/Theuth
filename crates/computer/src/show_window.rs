@@ -17,7 +17,7 @@ use wire::RuntimeWire as _;
 use winstream::{WindowId, WindowInfo, WindowSummary, split_engine_prefix};
 
 use crate::tools::Ctx;
-use crate::window_hub::SELF_WINDOW_REFUSED;
+use crate::window_hub::{EngineTarget, SELF_WINDOW_REFUSED};
 
 /// Characters encoded in `tile window:<id>?...` query parameter values (RFC 3986 unreserved kept).
 const QUERY_VALUE_ENCODE: &AsciiSet = &CONTROLS
@@ -226,18 +226,6 @@ pub fn resolve_from_local_list(
                 engine: parsed.engine.clone(),
             });
         }
-        // Wayland compositors like stock GNOME may return an empty list even when a valid
-        // portal/compositor window ID was given directly.
-        if windows.is_empty() && matches!(wid, WindowId::Wayland(_)) {
-            return Ok(ResolvedWindow {
-                window_id: wid.to_string(),
-                title: title_override
-                    .or_else(|| app_filter.map(clean_title).filter(|s| !s.is_empty()))
-                    .unwrap_or_else(|| wid.to_string()),
-                app: app_filter.map(clean_title).unwrap_or_default(),
-                engine: parsed.engine.clone(),
-            });
-        }
         return Err(format!(
             "show_window: window `{wid}` not found; call `computer_windows` to list open windows"
         ));
@@ -419,12 +407,31 @@ impl Tool for ShowWindowTool {
     }
 
     async fn call(&self, args: ShowWindowArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
-        let parsed = match parse_target(&args) {
+        let mut parsed = match parse_target(&args) {
             Ok(p) => p,
             Err(msg) => return Ok(ToolOutput::err(msg)),
         };
 
-        let resolved = if let Some(ref engine_name) = parsed.engine {
+        // Resolve whether an explicit/prefixed engine names this local engine, a paired peer,
+        // or an unknown engine (240 contract #3).
+        let remote_target = if let Some(ref engine_name) = parsed.engine {
+            match crate::window_hub::resolve_engine_peer(engine_name).await {
+                EngineTarget::Local => {
+                    parsed.engine = None;
+                    None
+                }
+                EngineTarget::Peer(peer) => Some((engine_name.clone(), peer)),
+                EngineTarget::NotFound => {
+                    return Ok(ToolOutput::err(format!(
+                        "show_window: remote engine `{engine_name}` is not connected"
+                    )));
+                }
+            }
+        } else {
+            None
+        };
+
+        let resolved = if let Some((engine_name, peer)) = remote_target {
             // Wayland interactive picker sentinel does not require pre-listing.
             if parsed
                 .window_id
@@ -433,11 +440,6 @@ impl Tool for ShowWindowTool {
             {
                 resolve_from_local_list(&parsed, &args, &[])
             } else {
-                let Some(peer) = crate::window_hub::resolve_engine_peer(engine_name).await else {
-                    return Ok(ToolOutput::err(format!(
-                        "show_window: remote engine `{engine_name}` is not connected"
-                    )));
-                };
                 let mut ext = jsonrpsee::Extensions::new();
                 ext.insert(rpc_core::RpcPeer::internal());
                 let summaries: Vec<WindowSummary> = match agent::rpc_forward::call_peer(

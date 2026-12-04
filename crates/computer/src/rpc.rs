@@ -7,6 +7,9 @@ use browser::{BROWSER_ACTOR, Browsers, Screenshot};
 use computer::{
     COMPUTER_ACTOR, CallerKind, Computer, GetWindowHub, Permissions, ScreenContext, WindowHub,
 };
+use crate::window_hub::{
+    EngineTarget, check_mutate_policy, check_read_policy, resolve_engine_peer,
+};
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
@@ -144,6 +147,40 @@ fn resolve_engine_and_wid(
     (effective, bare.to_owned())
 }
 
+fn enforce_front_door_policy(
+    caller: CallerKind,
+    policy: computer::RemoteWindowPolicy,
+    mutating: bool,
+) -> RpcResult<()> {
+    if mutating {
+        check_mutate_policy(caller, policy).map_err(map_host_err)
+    } else {
+        check_read_policy(caller, policy)
+            .map(|_| ())
+            .map_err(map_host_err)
+    }
+}
+
+/// Resolve an optional `engine` RPC parameter: returns `Ok(None)` when running locally
+/// (omitted, `"local"`, forwarded request, or case-insensitive match to this engine's own
+/// ID/name), `Ok(Some(peer))` for a paired remote peer, or an error if unknown.
+async fn resolve_rpc_target(
+    ext: &Extensions,
+    engine: Option<&str>,
+) -> RpcResult<Option<replica::PeerId>> {
+    if ext.get::<Forwarded>().is_some() {
+        return Ok(None);
+    }
+    let Some(raw) = engine.map(str::trim).filter(|e| !e.is_empty()) else {
+        return Ok(None);
+    };
+    match resolve_engine_peer(raw).await {
+        EngineTarget::Local => Ok(None),
+        EngineTarget::Peer(peer) => Ok(Some(peer)),
+        EngineTarget::NotFound => Err(failed(format!("remote engine `{raw}` not found"))),
+    }
+}
+
 fn parse_window_id(raw: &str) -> RpcResult<WindowId> {
     raw.parse().map_err(|e: winstream::WindowIdError| failed(e.to_string()))
 }
@@ -185,11 +222,12 @@ impl ScreensApiServer for Server {
         engine: Option<String>,
     ) -> RpcResult<Vec<WindowSummary>> {
         let caller = classify_caller(ext)?;
-        if let Some(peer) = rpc_forward::engine_peer(ext, engine.as_deref()).await? {
+        let hub = lookup_hub().await?;
+        enforce_front_door_policy(caller, hub.config().remote_windows, false)?;
+        if let Some(peer) = resolve_rpc_target(ext, engine.as_deref()).await? {
             return rpc_forward::call_peer(ext, &peer, "window_list", (app, Option::<String>::None))
                 .await;
         }
-        let hub = lookup_hub().await?;
         hub.list_windows(app.as_deref(), caller)
             .await
             .map_err(map_host_err)
@@ -201,12 +239,13 @@ impl ScreensApiServer for Server {
         mut req: WindowOpenReq,
     ) -> RpcResult<WindowOpenReply> {
         let caller = classify_caller(ext)?;
+        let hub = lookup_hub().await?;
+        enforce_front_door_policy(caller, hub.config().remote_windows, false)?;
         let (effective_engine, bare_wid) = resolve_engine_and_wid(&req.window_id, req.engine.take());
         req.window_id = bare_wid;
         req.engine = effective_engine.clone();
 
-        let remote_peer = rpc_forward::engine_peer(ext, effective_engine.as_deref()).await?;
-        let hub = lookup_hub().await?;
+        let remote_peer = resolve_rpc_target(ext, effective_engine.as_deref()).await?;
         hub.open_window_rpc(req, caller, remote_peer)
             .await
             .map_err(map_host_err)
@@ -220,6 +259,7 @@ impl ScreensApiServer for Server {
     ) -> RpcResult<()> {
         let caller = classify_caller(ext)?;
         let hub = lookup_hub().await?;
+        enforce_front_door_policy(caller, hub.config().remote_windows, false)?;
         // Local loopback WS bridges to remote peers live in this hub's active stream table.
         if hub
             .close_local_stream_if_present(&stream_id, caller)
@@ -228,7 +268,7 @@ impl ScreensApiServer for Server {
         {
             return Ok(());
         }
-        if let Some(peer) = rpc_forward::engine_peer(ext, engine.as_deref()).await? {
+        if let Some(peer) = resolve_rpc_target(ext, engine.as_deref()).await? {
             return rpc_forward::call_peer(
                 ext,
                 &peer,
@@ -250,8 +290,10 @@ impl ScreensApiServer for Server {
         engine: Option<String>,
     ) -> RpcResult<WindowInputReply> {
         let caller = classify_caller(ext)?;
+        let hub = lookup_hub().await?;
+        enforce_front_door_policy(caller, hub.config().remote_windows, true)?;
         let (effective_engine, bare_wid) = resolve_engine_and_wid(&window_id, engine);
-        if let Some(peer) = rpc_forward::engine_peer(ext, effective_engine.as_deref()).await? {
+        if let Some(peer) = resolve_rpc_target(ext, effective_engine.as_deref()).await? {
             return rpc_forward::call_peer(
                 ext,
                 &peer,
@@ -261,7 +303,6 @@ impl ScreensApiServer for Server {
             .await;
         }
         let wid = parse_window_id(&bare_wid)?;
-        let hub = lookup_hub().await?;
         hub.send_input(&wid, event, caller)
             .await
             .map_err(map_host_err)
@@ -276,8 +317,10 @@ impl ScreensApiServer for Server {
         engine: Option<String>,
     ) -> RpcResult<WindowResizeReply> {
         let caller = classify_caller(ext)?;
+        let hub = lookup_hub().await?;
+        enforce_front_door_policy(caller, hub.config().remote_windows, true)?;
         let (effective_engine, bare_wid) = resolve_engine_and_wid(&window_id, engine);
-        if let Some(peer) = rpc_forward::engine_peer(ext, effective_engine.as_deref()).await? {
+        if let Some(peer) = resolve_rpc_target(ext, effective_engine.as_deref()).await? {
             return rpc_forward::call_peer(
                 ext,
                 &peer,
@@ -287,7 +330,6 @@ impl ScreensApiServer for Server {
             .await;
         }
         let wid = parse_window_id(&bare_wid)?;
-        let hub = lookup_hub().await?;
         hub.resize_window(&wid, width, height, caller)
             .await
             .map_err(map_host_err)
@@ -301,8 +343,10 @@ impl ScreensApiServer for Server {
         engine: Option<String>,
     ) -> RpcResult<()> {
         let caller = classify_caller(ext)?;
+        let hub = lookup_hub().await?;
+        enforce_front_door_policy(caller, hub.config().remote_windows, true)?;
         let (effective_engine, bare_wid) = resolve_engine_and_wid(&window_id, engine);
-        if let Some(peer) = rpc_forward::engine_peer(ext, effective_engine.as_deref()).await? {
+        if let Some(peer) = resolve_rpc_target(ext, effective_engine.as_deref()).await? {
             return rpc_forward::call_peer(
                 ext,
                 &peer,
@@ -312,7 +356,6 @@ impl ScreensApiServer for Server {
             .await;
         }
         let wid = parse_window_id(&bare_wid)?;
-        let hub = lookup_hub().await?;
         hub.focus_window(&wid, pop_out.unwrap_or(false), caller)
             .await
             .map_err(map_host_err)
@@ -326,8 +369,10 @@ impl ScreensApiServer for Server {
         engine: Option<String>,
     ) -> RpcResult<ControlModeReply> {
         let caller = classify_caller(ext)?;
+        let hub = lookup_hub().await?;
+        enforce_front_door_policy(caller, hub.config().remote_windows, true)?;
         let (effective_engine, bare_wid) = resolve_engine_and_wid(&window_id, engine);
-        if let Some(peer) = rpc_forward::engine_peer(ext, effective_engine.as_deref()).await? {
+        if let Some(peer) = resolve_rpc_target(ext, effective_engine.as_deref()).await? {
             return rpc_forward::call_peer(
                 ext,
                 &peer,
@@ -337,7 +382,6 @@ impl ScreensApiServer for Server {
             .await;
         }
         let wid = parse_window_id(&bare_wid)?;
-        let hub = lookup_hub().await?;
         hub.set_control_mode(&wid, mode, caller)
             .await
             .map_err(map_host_err)
@@ -350,8 +394,10 @@ impl ScreensApiServer for Server {
         engine: Option<String>,
     ) -> RpcResult<()> {
         let caller = classify_caller(ext)?;
+        let hub = lookup_hub().await?;
+        enforce_front_door_policy(caller, hub.config().remote_windows, false)?;
         let (effective_engine, bare_wid) = resolve_engine_and_wid(&window_id, engine);
-        if let Some(peer) = rpc_forward::engine_peer(ext, effective_engine.as_deref()).await? {
+        if let Some(peer) = resolve_rpc_target(ext, effective_engine.as_deref()).await? {
             return rpc_forward::call_peer(
                 ext,
                 &peer,
@@ -361,7 +407,6 @@ impl ScreensApiServer for Server {
             .await;
         }
         let wid = parse_window_id(&bare_wid)?;
-        let hub = lookup_hub().await?;
         hub.request_idr(&wid, caller).await.map_err(map_host_err)
     }
 }
@@ -430,5 +475,36 @@ mod tests {
                 "missing RPC descriptor {expected}; found {names:?}"
             );
         }
+    }
+
+    #[test]
+    fn front_door_policy_blocks_forwarded_reads_when_off_and_mutates_when_view_only() {
+        use computer::RemoteWindowPolicy;
+        // RemoteOwner + Off refuses both read and mutate before any peer forwarding.
+        assert!(
+            enforce_front_door_policy(CallerKind::RemoteOwner, RemoteWindowPolicy::Off, false)
+                .is_err()
+        );
+        assert!(
+            enforce_front_door_policy(CallerKind::RemoteOwner, RemoteWindowPolicy::Off, true)
+                .is_err()
+        );
+        // RemoteOwner + ViewOnly allows read but refuses mutating RPCs before forwarding.
+        assert!(
+            enforce_front_door_policy(CallerKind::RemoteOwner, RemoteWindowPolicy::ViewOnly, false)
+                .is_ok()
+        );
+        let err =
+            enforce_front_door_policy(CallerKind::RemoteOwner, RemoteWindowPolicy::ViewOnly, true)
+                .unwrap_err();
+        assert!(
+            err.message()
+                .contains(crate::window_hub::REMOTE_INPUT_DISABLED),
+            "{err:?}"
+        );
+        // Local owner always passes front-door check regardless of remote_windows policy.
+        assert!(
+            enforce_front_door_policy(CallerKind::Local, RemoteWindowPolicy::Off, true).is_ok()
+        );
     }
 }
