@@ -261,6 +261,10 @@ pub struct Artifact {
     pub media: Option<MediaMeta>,
     /// Unix seconds.
     pub created_at: i64,
+    /// Resolved project label (design 233 §10): live root session's project, else
+    /// `source_doc`'s project, else `notebook`'s project, else `project_snapshot`.
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 /// Event: a `show` call completed (35 §3.3). Wire shape `{ "type": "ArtifactShown", … }`.
@@ -690,15 +694,52 @@ impl Message<search::SearchArtifacts> for ArtifactActor {
     }
 }
 
-impl Message<GetRecord> for ArtifactActor {
-    type Reply = Result<Artifact, String>;
+impl Message<search::SearchArtifactsScoped> for ArtifactActor {
+    type Reply = DelegatedReply<Result<::search::SearchPage<search::ArtifactSearchHit>, String>>;
 
-    async fn handle(&mut self, m: GetRecord, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        any(self.stores.all(), Result::is_ok, |s| {
-            let call_id = m.call_id.clone();
-            async move { s.record(&call_id).await }
-        })
-        .await
+    async fn handle(
+        &mut self,
+        m: search::SearchArtifactsScoped,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        // Durable rows only: a private tree is never indexed (51 §4.5).
+        let state = self.stores.durable().clone();
+        tokio::spawn(async move {
+            tx.send(
+                state
+                    .search_artifacts_scoped(m.query, m.limit, m.scope)
+                    .await,
+            );
+        });
+        reply
+    }
+}
+
+impl Message<GetRecord> for ArtifactActor {
+    type Reply = DelegatedReply<Result<Artifact, String>>;
+
+    async fn handle(
+        &mut self,
+        m: GetRecord,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let states = self.stores.all();
+        // Leaves the mailbox: `State::record` hydrates projects via `Agents::ListSessions`
+        // and `DocumentActor`, avoiding a two-actor deadlock with `CloseTree` (joint review #7).
+        tokio::spawn(async move {
+            tx.send(
+                any(states, Result::is_ok, |s| {
+                    let call_id = m.call_id.clone();
+                    async move { s.record(&call_id).await }
+                })
+                .await,
+            );
+        });
+        reply
     }
 }
 
@@ -1331,12 +1372,35 @@ impl runtime::Plugin for ArtifactPlugin {
 }
 
 #[cfg(test)]
+pub(crate) static GLOBAL_ACTOR_TEST_LOCK: tokio::sync::Mutex<()> =
+    tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
+pub(crate) async fn evict_actor<A: kameo::Actor>(name: &str) {
+    if let Ok(Some(actor)) = kameo::actor::ActorRef::<A>::lookup(name) {
+        actor.kill();
+        actor.wait_for_shutdown().await;
+    }
+    kameo::registry::ACTOR_REGISTRY
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(name);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use runtime::Plugin as _;
 
     #[tokio::test]
     async fn artifact_plugin_registers_doc_attachment_tools() {
+        let _lock = GLOBAL_ACTOR_TEST_LOCK.lock().await;
+        evict_actor::<::tools::ToolRegistry>(::tools::REGISTRY_ACTOR).await;
+        evict_actor::<::tools::Approval>(::tools::APPROVAL_ACTOR).await;
+        evict_actor::<::tools::AskUser>(::tools::ASK_ACTOR).await;
+        evict_actor::<::tools::Jobs>(::tools::JOBS_ACTOR).await;
+        evict_actor::<ArtifactActor>(ARTIFACT_ACTOR).await;
+
         let dir = tempfile::tempdir().unwrap();
         let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
         Box::new(::tools::ToolsPlugin).start(&rt).await.unwrap();
@@ -1376,5 +1440,10 @@ mod tests {
         assert!(names.iter().any(|n| n == "media_notes_add"));
 
         rt.shutdown.cancel();
+        evict_actor::<ArtifactActor>(ARTIFACT_ACTOR).await;
+        evict_actor::<::tools::ToolRegistry>(::tools::REGISTRY_ACTOR).await;
+        evict_actor::<::tools::Approval>(::tools::APPROVAL_ACTOR).await;
+        evict_actor::<::tools::AskUser>(::tools::ASK_ACTOR).await;
+        evict_actor::<::tools::Jobs>(::tools::JOBS_ACTOR).await;
     }
 }

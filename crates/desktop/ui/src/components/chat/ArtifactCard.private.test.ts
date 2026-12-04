@@ -42,7 +42,7 @@ const api = vi.hoisted(() => {
     }),
     get_artifact: vi.fn(async (call_id: string, session?: string) => {
       owned(call_id, session)
-      return { id: `id-${call_id}`, session: session ?? 'durable', call_id, name: 'a.md', title: 'a', kind: 'markdown', mime: 'text/markdown', bytes: 1, version: 1, path: '/x', source: null, preview: null, pages: null, origin: null, created_at: 0 } satisfies Artifact
+      return { id: `id-${call_id}`, session: session ?? 'durable', call_id, name: 'a.md', title: 'a', kind: 'markdown', mime: 'text/markdown', bytes: 1, version: 1, path: '/x', source: null, preview: null, pages: null, origin: null, project: null, created_at: 0 } satisfies Artifact
     }),
     get_artifact_listing: vi.fn(async (call_id: string, session?: string) => {
       owned(call_id, session)
@@ -78,7 +78,7 @@ type Tool = Extract<Entry, { kind: 'tool' }>
 async function card(session: string, kind: Artifact['kind'], path: string): Promise<string> {
   const name = path.slice(path.lastIndexOf('/') + 1)
   useSessions.getState().setArtifacts(session, [
-    { id: name, session, call_id: `c-${name}`, name, title: name, kind, mime: 'text/plain', bytes: 10, version: 1, path, source: null, preview: null, pages: null, origin: null, created_at: 0 },
+    { id: name, session, call_id: `c-${name}`, name, title: name, kind, mime: 'text/plain', bytes: 10, version: 1, path, source: null, preview: null, pages: null, origin: null, project: null, created_at: 0 },
   ])
   const tool: Tool = { id: name, kind: 'tool', callId: `c-${name}`, name: 'show', args: { path }, pending: false, child: false, result: { output: `shown ${name}`, isError: false, files: [] } }
   // Server rendering reads zustand's initial state: make the sessions store answer its live one.
@@ -116,7 +116,7 @@ test('the same cards in a durable chat keep the one-argument read and the pop-ou
 })
 
 const record = (call_id: string, session: string, kind: Artifact['kind'] = 'markdown'): Artifact => ({
-  id: `id-${call_id}`, session, call_id, name: 'a.md', title: 'a', kind, mime: 'text/markdown', bytes: 1, version: 1, path: '/x', source: null, preview: null, pages: null, origin: null, created_at: 0,
+  id: `id-${call_id}`, session, call_id, name: 'a.md', title: 'a', kind, mime: 'text/markdown', bytes: 1, version: 1, path: '/x', source: null, preview: null, pages: null, origin: null, project: null, created_at: 0,
 })
 
 test('a private chat fetches its records, archive listings and exports naming the session; a durable chat does not', async () => {

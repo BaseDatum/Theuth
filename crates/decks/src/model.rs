@@ -510,6 +510,8 @@ pub struct DeckSummary {
     pub home_engine_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<DeckPin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub updated_ms: i64,
 }
 

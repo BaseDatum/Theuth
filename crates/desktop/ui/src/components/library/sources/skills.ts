@@ -15,6 +15,7 @@ export const skillsSource: LibrarySource = {
   icon: Sparkles,
   tint: 'bg-[var(--project-plum)]/14 text-[var(--project-plum)]',
   aliases: ['skills'],
+  global: true,
   useRows(ctx: LibrarySourceContext): LibrarySourceResult {
     const hasSkillsQuery = useQuerySupport(['list_skills'])
     const canSkills = supports(ctx.discovery, skillsRequirements) && hasSkillsQuery

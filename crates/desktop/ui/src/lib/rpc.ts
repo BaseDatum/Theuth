@@ -246,6 +246,10 @@ export const queryKeys = {
   pluginLogs: (name: string) => ['plugins', 'logs', name] as const,
   /** `list_prompt_sections()`: Settings › Prompt › System. */
   promptSections: ['prompt-sections'] as const,
+  /** 232: `list_environments()`, `get_environment(name)`, and `get_session_environments(session)`. */
+  environments: ['environments'] as const,
+  environment: (name: string) => ['environments', 'detail', name] as const,
+  sessionEnvironments: (session: string) => ['session-environments', session] as const,
 }
 
 /** One `list_sessions` row with `SessionOwnerChanged` applied; the list is returned as is when the session is not in it. */
@@ -470,6 +474,26 @@ export function useInvalidateOn(): void {
       // 216 §12.2: a lifecycle change or a changed set (placements, order, hidden flags, cards) re-reads Settings › Plugins.
       on("plugins.ui@1", 'PluginState', () => void qc.invalidateQueries({ queryKey: queryKeys.plugins })),
       on("plugins.ui@1", 'PluginsChanged', () => void qc.invalidateQueries({ queryKey: queryKeys.plugins })),
+      // 232 §9: environment CRUD/approval/test and per-session activation updates (`environments.changed@1`).
+      onTopic('environments.changed@1', (e) => {
+        // A login check publishes `LoginState`; invalidating ['environments'] here refetched the check, which published
+        // again — the endless "Check status" spinner. Write the result in place and refetch nothing.
+        if (e.type === 'LoginState') {
+          qc.setQueryData(['environments', e.name, 'logins'], { logins: e.logins })
+          return
+        }
+        void qc.invalidateQueries({
+          queryKey: queryKeys.environments,
+          predicate: (q) => q.queryKey[2] !== 'logins',
+        })
+        if (e.type === 'EnvironmentsChanged') {
+          void qc.invalidateQueries({ queryKey: queryKeys.environment(e.name) })
+        } else if (e.type === 'SessionEnvironmentsChanged') {
+          void qc.invalidateQueries({ queryKey: queryKeys.sessionEnvironments(e.session) })
+        } else {
+          void qc.invalidateQueries({ queryKey: ['session-environments'] })
+        }
+      }),
     ]
     return () => {
       clearTimeout(timer)

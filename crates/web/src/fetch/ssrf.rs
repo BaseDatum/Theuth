@@ -29,9 +29,14 @@ use super::FetchError;
 /// an address [`is_blocked_ip`] refuses under `private`.
 pub async fn check_url(raw: &str, private: bool) -> Result<Url, FetchError> {
     let url = parse_absolute(raw)?;
+    let session = super::current_session();
+    if let Some(sid) = session {
+        tools::guard_gate::check_http_redirect_hop(sid, url.as_str())
+            .map_err(FetchError::Rejected)?;
+    }
     check_static(&url, &[], private)?;
     if let Some(Host::Domain(domain)) = url.host() {
-        resolve_checked(domain, private).await?;
+        resolve_checked_for_session(domain, private, session).await?;
     }
     Ok(url)
 }
@@ -94,12 +99,22 @@ fn assert_ip_allowed(
     )))
 }
 
-/// Resolve `host` and keep only the addresses [`is_blocked_ip`] clears ([`vet`]).
-async fn resolve_checked(host: &str, private: bool) -> Result<Vec<SocketAddr>, FetchError> {
+/// Resolve `host`, enforce any guarded session's resolved-IP rules (fail closed, anti-DNS-rebinding),
+/// and keep only the addresses [`is_blocked_ip`] clears ([`vet`]).
+async fn resolve_checked_for_session(
+    host: &str,
+    private: bool,
+    session: Option<runtime::SessionId>,
+) -> Result<Vec<SocketAddr>, FetchError> {
     let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, 0))
         .await
         .map_err(|e| FetchError::Rejected(format!("DNS resolve failed for `{host}`: {e}")))?
         .collect();
+    if let Some(sid) = session {
+        let ips: Vec<IpAddr> = addrs.iter().map(SocketAddr::ip).collect();
+        tools::guard_gate::check_http_resolved_ips(sid, host, None, &ips)
+            .map_err(FetchError::Rejected)?;
+    }
     vet(host, addrs, private)
 }
 
@@ -130,13 +145,15 @@ fn vet(host: &str, addrs: Vec<SocketAddr>, private: bool) -> Result<Vec<SocketAd
 /// IP literals never reach a resolver; [`check_static`] covers those.
 pub(super) struct GuardedResolver {
     pub(super) private: bool,
+    pub(super) session: Option<runtime::SessionId>,
 }
 
 impl reqwest::dns::Resolve for GuardedResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let private = self.private;
+        let session = self.session;
         Box::pin(async move {
-            let addrs = resolve_checked(name.as_str(), private).await?;
+            let addrs = resolve_checked_for_session(name.as_str(), private, session).await?;
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
     }

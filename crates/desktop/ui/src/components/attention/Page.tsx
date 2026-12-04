@@ -14,6 +14,7 @@ import { cornerPad } from '@/lib/sidebar-corner'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { isMacDesktop } from '@/lib/hotkeys'
+import { useSpaces } from '@/lib/lens'
 import { cn } from '@/lib/utils'
 import { useOnboarding } from '@/lib/onboarding/state'
 import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
@@ -26,6 +27,7 @@ import {
   type ListFilter,
   type SubtreeFilter,
   type ProjectFilter,
+  type SpaceFilter,
   SORTS,
   type SortKey,
   allApprovals,
@@ -43,6 +45,7 @@ import {
   pruneFilter,
   selectEntries,
   selectedIds,
+  spaceCounts,
   visibleEntries,
 } from './model'
 import { useAttentionBulk } from './queries'
@@ -59,12 +62,14 @@ function readView(): View {
   try {
     const v: unknown = JSON.parse(localStorage.getItem(VIEW_KEY) ?? 'null')
     if (typeof v !== 'object' || v === null) return { filter: EMPTY_FILTER, sort: 'priority' }
-    const o = v as { sort?: unknown; kinds?: unknown; project?: unknown }
+    const o = v as { sort?: unknown; kinds?: unknown; project?: unknown; space?: unknown }
     const sort = SORTS.find((s) => s.key === o.sort)?.key ?? 'priority'
     const kinds = new Set(Array.isArray(o.kinds) ? o.kinds.filter((k): k is string => typeof k === 'string') : [])
     const p = o.project as { type?: unknown; name?: unknown } | undefined
     const project: ProjectFilter = p?.type === 'none' ? { type: 'none' } : p?.type === 'project' && typeof p.name === 'string' ? { type: 'project', name: p.name } : { type: 'all' }
-    return { filter: { kinds, project, query: '', subtree: null }, sort }
+    const sp = o.space as { type?: unknown; id?: unknown } | undefined
+    const space: SpaceFilter = sp?.type === 'space' && typeof sp.id === 'string' ? { type: 'space', id: sp.id } : { type: 'all' }
+    return { filter: { kinds, project, space, query: '', subtree: null }, sort }
   } catch {
     return { filter: EMPTY_FILTER, sort: 'priority' }
   }
@@ -72,7 +77,7 @@ function readView(): View {
 
 function saveView({ filter, sort }: View) {
   try {
-    localStorage.setItem(VIEW_KEY, JSON.stringify({ sort, kinds: [...filter.kinds], project: filter.project }))
+    localStorage.setItem(VIEW_KEY, JSON.stringify({ sort, kinds: [...filter.kinds], project: filter.project, space: filter.space ?? { type: 'all' } }))
   } catch {
     // Storage full or blocked: the view lasts this session.
   }
@@ -159,7 +164,8 @@ export function Page() {
   /** Stacks whose members are shown (a keyboard A / D opens a stack before it acts on it). */
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const [now, setNow] = useState(Date.now)
-  const entries = useMemo(() => visibleEntries(items ?? [], filter, sort, now), [items, filter, sort, now])
+  const { spaces } = useSpaces()
+  const entries = useMemo(() => visibleEntries(items ?? [], filter, sort, now, spaces), [items, filter, sort, now, spaces])
   const entriesRef = useRef(entries)
   entriesRef.current = entries
   const keys = useMemo(() => entries.map((e) => e.key), [entries])
@@ -167,7 +173,19 @@ export function Page() {
   const live = useMemo(() => (items ?? []).filter((i) => typeof i.expires_ms !== 'number' || i.expires_ms > now), [items, now])
   const kinds = useMemo(() => kindCounts(live), [live])
   const projects = useMemo(() => projectsOf(live), [live])
-  const filtered = filter.kinds.size > 0 || filter.project.type !== 'all' || filter.query !== '' || filter.subtree !== null
+  const spaceOpts = useMemo(() => spaceCounts(live, spaces), [live, spaces])
+  const validSpaceIds = useMemo(() => spaces.map((s) => s.id), [spaces])
+  const activeSpaceFilter = (() => {
+    if (filter.space?.type !== 'space') return null
+    const targetId = filter.space.id
+    return spaces.find((s) => s.id === targetId) ?? null
+  })()
+  const filtered =
+    filter.kinds.size > 0 ||
+    filter.project.type !== 'all' ||
+    filter.space?.type === 'space' ||
+    filter.query !== '' ||
+    filter.subtree !== null
   const searchRef = useRef<HTMLInputElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
 
@@ -176,12 +194,12 @@ export function Page() {
     const t = setTimeout(() => setNow(Date.now()), nextTick(entries.flatMap(entryItems), now))
     return () => clearTimeout(t)
   }, [entries, now])
-  // Review 11: a remembered kind or project that is no longer listed would leave "Nothing matches" with no chip to undo.
+  // Review 11 / 233: drop vanished kinds/projects, while keeping a user-selected Space filter sticky when empty.
   useEffect(() => {
     if (!items) return
-    const pruned = pruneFilter(filter, kinds.map((k) => k.kind), projects.map((p) => p.name))
+    const pruned = pruneFilter(filter, kinds.map((k) => k.kind), projects.map((p) => p.name), validSpaceIds)
     if (pruned !== filter) setView({ filter: pruned, sort })
-  }, [items, filter, kinds, projects, sort, setView])
+  }, [items, filter, kinds, projects, validSpaceIds, sort, setView])
   // Items that leave the list leave the selection.
   useEffect(() => {
     const present = new Set(shownIds)
@@ -399,11 +417,20 @@ export function Page() {
               </div>
             ) : attention.isError ? (
               <p className="p-3 text-sm text-danger">{attention.error.message}</p>
-            ) : live.length === 0 ? (
+            ) : live.length === 0 && !activeSpaceFilter ? (
               <Empty />
             ) : (
               <>
-                <Toolbar filter={filter} sort={sort} kinds={kinds} projects={projects} searchRef={searchRef} onFilter={(f) => setView({ filter: f, sort })} onSort={(s) => setView({ filter, sort: s })} />
+                <Toolbar
+                  filter={filter}
+                  sort={sort}
+                  kinds={kinds}
+                  projects={projects}
+                  spaces={spaceOpts}
+                  searchRef={searchRef}
+                  onFilter={(f) => setView({ filter: f, sort })}
+                  onSort={(s) => setView({ filter, sort: s })}
+                />
                 <div className="flex h-8 shrink-0 items-center gap-2 border-b border-border-subtle px-3 text-xs text-fg-tertiary tabular-nums">
                   <span className="mr-auto">
                     {live.length} {live.length === 1 ? 'item' : 'items'}
@@ -421,10 +448,13 @@ export function Page() {
                   )}
                 </div>
                 {entries.length === 0 ? (
-                  <div className="m-3 flex flex-col items-start gap-2 rounded-lg border border-dashed border-border-subtle px-3 py-3 text-sm text-fg-tertiary">
-                    <p>Nothing matches.</p>
+                  <div
+                    data-testid={activeSpaceFilter ? 'attention-all-clear-space' : undefined}
+                    className="m-3 flex flex-col items-start gap-2 rounded-lg border border-dashed border-border-subtle px-3 py-3 text-sm text-fg-tertiary"
+                  >
+                    <p>{activeSpaceFilter ? `All clear in ${activeSpaceFilter.name}` : 'Nothing matches.'}</p>
                     <Button size="xs" variant="outline" onClick={() => setView({ filter: EMPTY_FILTER, sort })}>
-                      Clear filters
+                      {activeSpaceFilter ? 'Show all' : 'Clear filters'}
                     </Button>
                   </div>
                 ) : (

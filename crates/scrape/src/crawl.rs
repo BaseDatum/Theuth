@@ -628,6 +628,7 @@ impl Scrape {
         let ask = web.ask(tools::Tracked::new(web::actor::Search {
             query,
             providers: None,
+            session: web::fetch::current_session(),
         }));
         let Ok(Ok(resp)) = tokio::time::timeout(budget, ask).await else {
             tracing::debug!("map search failed or timed out");

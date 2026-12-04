@@ -4,6 +4,7 @@ import { useMemo, useRef } from 'react'
 import { requirements as artifactsRequirements } from '@/components/artifacts/requirements'
 import { useProjects } from '@/components/chat/ProjectPicker'
 import { projectChoices } from '@/lib/meeting-project'
+import { inLens, type Lens, MAIN_ID, useActiveLens } from '@/lib/lens'
 import { canPopout } from '@/lib/popout'
 import { useProjectStyles } from '@/lib/project-style'
 import { queryKeys, useApi } from '@/lib/rpc'
@@ -120,6 +121,7 @@ export function useLibraryItems({
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const discovery = useConnection((s) => s.discovery)
+  const activeLens = useActiveLens()
 
   const canSessions = useQuerySupport(['list_sessions'])
   const canArtifacts = supports(discovery, artifactsRequirements)
@@ -165,10 +167,13 @@ export function useLibraryItems({
     }
   })
 
-  // Memoize aggregated arrays/maps across renders when every source's output is unchanged.
-  const aggCacheRef = useRef<{ snapshots: SourceSnapshot[]; value: AggregatedSources } | null>(null)
+  // Memoize aggregated arrays/maps across renders when every source's output and the active lens are unchanged.
+  const aggCacheRef = useRef<{ lens: Lens; snapshots: SourceSnapshot[]; value: AggregatedSources } | null>(null)
   const prevAgg = aggCacheRef.current
-  let unchanged = prevAgg !== null && prevAgg.snapshots.length === sourceOutputs.length
+  let unchanged =
+    prevAgg !== null &&
+    prevAgg.lens === activeLens &&
+    prevAgg.snapshots.length === sourceOutputs.length
   if (unchanged && prevAgg) {
     for (let i = 0; i < sourceOutputs.length; i++) {
       const { source, result } = sourceOutputs[i]!
@@ -219,8 +224,12 @@ export function useLibraryItems({
         availableTypes.push(source.type)
       }
 
+      const skipLens = Boolean(source.global) || activeLens.id === MAIN_ID || activeLens.projects === null
       for (let j = 0; j < result.rows.length; j++) {
-        items.push(result.rows[j]!)
+        const row = result.rows[j]!
+        if (skipLens || inLens(activeLens, row.project ?? null)) {
+          items.push(row)
+        }
       }
 
       if (result.loading) anyLoading = true
@@ -229,7 +238,7 @@ export function useLibraryItems({
     }
 
     aggregated = { items, availableTypes, capabilities, loadingNotices, anyLoading, anyFetching }
-    aggCacheRef.current = { snapshots, value: aggregated }
+    aggCacheRef.current = { lens: activeLens, snapshots, value: aggregated }
   }
 
   // Stabilize `useProjects()` and `useProjectStyles()` so unrelated renders don't rebuild `projects`.
@@ -251,8 +260,8 @@ export function useLibraryItems({
         knownProjects,
         Object.keys(styledProjects),
         aggregated.items.map((it) => it.project ?? null),
-      ),
-    [knownProjects, styledProjects, aggregated.items],
+      ).filter((p) => inLens(activeLens, p)),
+    [knownProjects, styledProjects, aggregated.items, activeLens],
   )
 
   return useMemo(

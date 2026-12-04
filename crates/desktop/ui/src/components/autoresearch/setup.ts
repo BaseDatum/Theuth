@@ -2,6 +2,7 @@
 // §4.6, the §4.3 rows/leaves and the recent-repositories list. No React; `setup.test.ts` covers it.
 
 import { FRESH } from '@/components/chat/slash'
+import { activeSpaceDefaultProject } from '@/lib/cross-space'
 import { PLAIN_OPTIONS } from '@/lib/drafts'
 import type { Api } from '@/rpc/bindings/client'
 import type { FieldState as DraftFieldState } from "@/rpc/bindings/method.autoresearch.output"
@@ -155,7 +156,8 @@ export async function startSetupChat(
   goal: string,
   onSession: (id: string) => void,
 ): Promise<string> {
-  const { session: id } = await api.create_session({ ...PLAIN_OPTIONS, cwd: repo })
+  const project = activeSpaceDefaultProject()
+  const { session: id } = await api.create_session({ ...PLAIN_OPTIONS, cwd: repo, project })
   await api.rename_session(id, sessionTitle(repo, goal))
   useSessions.getState().loadHistory(id, FRESH, 'replace')
   onSession(id)

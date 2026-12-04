@@ -4,17 +4,20 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import { kindFilterLabel } from './labels'
-import { type ListFilter, type ProjectFilter, SORTS, type SortKey } from './model'
+import { type ListFilter, type ProjectFilter, SORTS, type SortKey, type SpaceFilter } from './model'
 
 /** The project select's value: `all`, `none`, or `p:<name>` (a project may be called anything, even "all"). */
 const projectValue = (p: ProjectFilter): string => (p.type === 'project' ? `p:${p.name}` : p.type)
 const projectOf = (v: string): ProjectFilter => (v === 'all' ? { type: 'all' } : v === 'none' ? { type: 'none' } : { type: 'project', name: v.slice(2) })
+const spaceValue = (s: SpaceFilter | undefined): string => (s?.type === 'space' ? `s:${s.id}` : 'all')
+const spaceOf = (v: string): SpaceFilter => (v === 'all' ? { type: 'all' } : { type: 'space', id: v.slice(2) })
 
 type Props = {
   filter: ListFilter
   sort: SortKey
   kinds: readonly { kind: string; n: number }[]
   projects: readonly { name: string | null; n: number }[]
+  spaces?: readonly { id: string; name: string; n: number }[]
   searchRef?: Ref<HTMLInputElement>
   onFilter: (f: ListFilter) => void
   onSort: (s: SortKey) => void
@@ -27,13 +30,14 @@ const SELECT = 'h-8 w-auto shrink-0 gap-1 px-2 text-xs whitespace-nowrap'
  * sideways — any combination of chips, none lit = every kind. Esc in the search clears it (the list's own Esc then
  * clears the selection).
  */
-export function Toolbar({ filter, sort, kinds, projects, searchRef, onFilter, onSort }: Props) {
+export function Toolbar({ filter, sort, kinds, projects, spaces = [], searchRef, onFilter, onSort }: Props) {
   const toggleKind = (kind: string) => {
     const next = new Set(filter.kinds)
     if (!next.delete(kind)) next.add(kind)
     onFilter({ ...filter, kinds: next })
   }
   const showProjects = projects.length > 1 || (projects.length === 1 && projects[0]?.name !== null)
+  const showSpaces = spaces.length > 0 || filter.space?.type === 'space'
   return (
     <div className="flex shrink-0 flex-col gap-2 border-b border-border-subtle py-2">
       <div className="flex min-w-0 items-center gap-1.5 px-3">
@@ -74,6 +78,21 @@ export function Toolbar({ filter, sort, kinds, projects, searchRef, onFilter, on
             ))}
           </SelectContent>
         </Select>
+        {showSpaces && (
+          <Select value={spaceValue(filter.space)} onValueChange={(v) => onFilter({ ...filter, space: spaceOf(v) })}>
+            <SelectTrigger size="sm" aria-label="Space" className={cn(SELECT, 'max-w-32 [&_[data-slot=select-value]]:truncate', filter.space?.type === 'space' && 'border-foreground')}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end">
+              <SelectItem value="all">All spaces</SelectItem>
+              {spaces.map((s) => (
+                <SelectItem key={s.id} value={`s:${s.id}`}>
+                  {s.name} <span className="tabular-nums text-fg-tertiary">{s.n}</span>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
         {showProjects && (
           <Select value={projectValue(filter.project)} onValueChange={(v) => onFilter({ ...filter, project: projectOf(v) })}>
             <SelectTrigger size="sm" aria-label="Project" className={cn(SELECT, 'max-w-32 [&_[data-slot=select-value]]:truncate', filter.project.type !== 'all' && 'border-foreground')}>

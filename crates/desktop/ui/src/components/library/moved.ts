@@ -1,5 +1,5 @@
-/** Settings tabs that became sidebar pages — Skills under Library and Secrets (Vault) top-level; `/settings/<tab>` redirects here. */
-export const MOVED_TABS = { skills: '/skills', secrets: '/secrets' } as const
+/** Settings tabs that became sidebar pages — Skills under Library, and Secrets / Environments under Vault; `/settings/<tab>` redirects here. */
+export const MOVED_TABS = { skills: '/skills', secrets: '/secrets', environments: '/vault/environments' } as const
 
 export type LibraryRoute = (typeof MOVED_TABS)[keyof typeof MOVED_TABS]
 

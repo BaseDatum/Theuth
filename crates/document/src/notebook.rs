@@ -702,6 +702,23 @@ impl Message<NotebookCreate> for DocumentActor {
     ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
+        let project = match m.project.as_deref() {
+            Some(raw) if raw.trim().is_empty() => None,
+            Some(raw) => match tools::project_gate::normalize_project(Some(raw)) {
+                Ok(p) => p,
+                Err(e) => {
+                    tx.send(Err(e));
+                    return reply;
+                }
+            },
+            None => None,
+        };
+        if let Err(e) = tools::project_gate::check_not_archived(project.as_deref()) {
+            tx.send(Err(e));
+            return reply;
+        }
+        let mut m = m;
+        m.project = project;
         // 184 §5.2: notebooks are hub-served; off the holder `Cmd::Create` asks it.
         match self.route_home(None) {
             Ok(None) => {}
@@ -783,19 +800,28 @@ impl Message<NotebookUpdate> for DocumentActor {
     ) -> Self::Reply {
         self.hub.gate_str()?;
         self.notebook_summary(&m.id).await?;
+        let mut row = self
+            .store
+            .notebook_row(&m.id)
+            .await
+            .map_err(err)?
+            .unwrap_or(NotebookRow {
+                id: m.id.clone(),
+                project: None,
+                archived_ms: None,
+            });
+        // 233 §6.2: moving out (to None or an active project) is always allowed;
+        // mutating a notebook that stays in or moves into an archived project is refused.
+        let next_project = match &m.project {
+            Some(Some(raw)) if raw.trim().is_empty() => None,
+            Some(Some(raw)) => tools::project_gate::normalize_project(Some(raw))?,
+            Some(None) => None,
+            None => row.project.clone(),
+        };
+        tools::project_gate::check_not_archived(next_project.as_deref())?;
         if m.project.is_some() || m.archived.is_some() {
-            let mut row = self
-                .store
-                .notebook_row(&m.id)
-                .await
-                .map_err(err)?
-                .unwrap_or(NotebookRow {
-                    id: m.id.clone(),
-                    project: None,
-                    archived_ms: None,
-                });
-            if let Some(p) = m.project {
-                row.project = p;
+            if m.project.is_some() {
+                row.project = next_project;
             }
             if let Some(a) = m.archived {
                 row.archived_ms = a.then(now_ms);
@@ -905,6 +931,7 @@ impl Message<NotebookDelete> for DocumentActor {
     ) -> Self::Reply {
         self.hub.gate_str()?;
         self.notebook_summary(&m.id).await?;
+        self.check_doc_project_active(&m.id).await?;
         let removed = self
             .store
             .items_remove_all(&m.id, now_ms())
@@ -978,6 +1005,7 @@ impl Message<NotebookItemAdd> for DocumentActor {
     ) -> Self::Reply {
         self.hub.gate_str()?;
         self.notebook_summary(&m.notebook).await?;
+        self.check_doc_project_active(&m.notebook).await?;
         let item = m.item.trim().to_owned();
         if item.is_empty() {
             return Err("item must not be empty".to_owned());
@@ -1045,6 +1073,7 @@ impl Message<NotebookItemRemove> for DocumentActor {
     ) -> Self::Reply {
         self.hub.gate_str()?;
         self.notebook_summary(&m.notebook).await?;
+        self.check_doc_project_active(&m.notebook).await?;
         let removed = self
             .store
             .item_remove(&m.notebook, m.kind, &m.item, now_ms())

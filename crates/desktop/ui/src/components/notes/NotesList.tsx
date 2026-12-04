@@ -37,6 +37,8 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { toRef } from '@/lib/attach'
+import { resolveDefaultProject } from '@/lib/cross-space'
+import { inLens, lastProject, useActiveLens } from '@/lib/lens'
 import { canPopout, openPopout } from '@/lib/popout'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { fullAt } from '@/lib/time'
@@ -124,11 +126,15 @@ export function NotesList() {
     })
   }, [])
 
-  const allNotes = notes.data ?? []
+  const activeLens = useActiveLens()
+  const allNotes = useMemo(
+    () => (notes.data ?? []).filter((n) => inLens(activeLens, n.project ?? null)),
+    [notes.data, activeLens],
+  )
   const projects = useMemo(() => [...new Set(allNotes.flatMap((n) => (n.project ? [n.project] : [])))], [allNotes])
   const unpinnedNotes = useMemo(() => allNotes.filter((n) => !pinnedIds.has(n.id)), [allNotes, pinnedIds])
   const grouped = useMemo(() => groupNotes(unpinnedNotes, collapsed), [unpinnedNotes, collapsed])
-  const here = newNoteProject(grouped)
+  const here = newNoteProject(grouped) ?? resolveDefaultProject(activeLens, { lastProject: lastProject(activeLens.id) })
 
   const items = useMemo<ListItem[]>(() => {
     const out: ListItem[] = []

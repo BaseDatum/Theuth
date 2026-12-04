@@ -131,6 +131,8 @@ export interface LibrarySource {
   tint?: string
   /** Optional `type:<alias>` shortcuts accepted by the omnibox parser. */
   aliases?: readonly string[]
+  /** When true, rows from this source are harness-wide and never filtered out by the active Space lens. */
+  global?: boolean
   subTypes?: { value: string; label: string }[]
   useRows(ctx: LibrarySourceContext): LibrarySourceResult
 }

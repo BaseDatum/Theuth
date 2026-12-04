@@ -1490,6 +1490,8 @@ impl Schedule {
             .or(spec.budget.as_ref().map(|b| b.nanos));
         // 136 D4: the run's tool risk ceiling, applied beside approvals.
         let cap = spec.cap;
+        // 232 §17.4 L3: environments activated on the run's session at fire start.
+        let environments = spec.environments.clone();
         let one_shot = matches!(spec.when, file::When::At(_));
         let is_loop = until.is_some() || max_runs.is_some();
 
@@ -1502,6 +1504,47 @@ impl Schedule {
             && creator.agent_paused(agent).await
         {
             return Err(self.skip(name, session, now, "agent paused").await);
+        }
+        // 233 §6.2: routines whose effective project (explicit `project:`, cwd-inferred
+        // for `agent:` routines, or bound session's project) is archived never run.
+        if let Some(p) = project.as_deref()
+            && ::tools::project_gate::is_project_archived(p)
+        {
+            return Err(self.skip(name, session, now, "project archived").await);
+        }
+        if project.is_none()
+            && agent.is_some()
+            && let Some(cwd_str) = cwd.as_deref().and_then(Path::to_str)
+            && let Some(inferred) = cwd_session_project(cwd_str).await
+            && ::tools::project_gate::is_project_archived(&inferred)
+        {
+            return Err(self.skip(name, session, now, "project archived").await);
+        }
+        if project.is_none()
+            && agent.is_none()
+            && let Some(s) = session
+            && let Some(bound_proj) = ::tools::project_gate::session_project(s).await
+            && ::tools::project_gate::is_project_archived(&bound_proj)
+        {
+            return Err(self.skip(name, session, now, "project archived").await);
+        }
+        // 232 §17.4 L3 & §21.3 & B9: unattended routine environments pre-check — missing
+        // runtime hook, archived, draft, `ask_all`, or failing `login.check` aborts with a
+        // `message_user` notice (fail closed, never runs unguarded).
+        if !environments.is_empty() {
+            let check_res =
+                check_routine_environments(&environments, agent::env_hooks::env_runtime_hook())
+                    .await;
+            if let Err(reason) = check_res {
+                let notice = format!(
+                    "Routine `{name}` aborted before run: {reason} (unattended routines cannot run with archived, ask_all, expired-login, or unverified environments)."
+                );
+                deliver(session, name.to_owned(), notice);
+                return Err(
+                    self.skip(name, session, now, &format!("environment blocked: {reason}"))
+                        .await,
+                );
+            }
         }
 
         // 33 §3.1–3.2: `until` first (a passing check is `done`, not capped),
@@ -1582,7 +1625,7 @@ impl Schedule {
         if let Some(agent) = agent {
             let creator = self.task_creator.clone().ok_or("tasks is not running")?;
             let fire_ms = now.timestamp_millis().max(0) as u64;
-            let task = creator
+            let task = match creator
                 .create_for_schedule(
                     name,
                     fire_ms,
@@ -1592,7 +1635,16 @@ impl Schedule {
                     cwd.as_deref().and_then(Path::to_str),
                 )
                 .await
-                .map_err(|e| format!("tasks: {e:#}"))?;
+            {
+                Ok(t) => t,
+                Err(e) => {
+                    let msg = format!("{e:#}");
+                    if msg.contains(::tools::project_gate::PROJECT_ARCHIVED) {
+                        return Err(self.skip(name, session, now, "project archived").await);
+                    }
+                    return Err(format!("tasks: {msg}"));
+                }
+            };
             if one_shot {
                 let path = self.dir.join(format!("{name}.md"));
                 if let Err(e) = std::fs::remove_file(&path) {
@@ -1694,12 +1746,48 @@ impl Schedule {
             }
             None => {
                 let pick = (model, effort);
-                new_session(&agents, name, cwd.clone(), pick, subject.as_deref()).await?
+                new_session(
+                    &agents,
+                    name,
+                    cwd.clone(),
+                    pick,
+                    subject.as_deref(),
+                    project.as_deref(),
+                )
+                .await?
             }
         };
         // 140 F4E: the file's `cwd:` seats the session — relative file-tool
         // paths and the session shell follow it (in memory, re-sent per fire).
         ::tools::seat::set_cwd(session, cwd.clone());
+        // 232 §17.4 L3 & B9: activate front-matter `environments:` on the run's session.
+        // Fails CLOSED if the store or environment overlay hook is unavailable or fails.
+        if !environments.is_empty() {
+            let store_res = agents
+                .ask(agent::DurableStore)
+                .await
+                .map_err(|e| format!("durable store unavailable: {e}"));
+            let overlay = ::tools::spawn_wrap::env_overlay();
+            if let Err(reason) = activate_routine_environments(
+                session,
+                &environments,
+                store_res,
+                overlay.as_deref(),
+            )
+            .await
+            {
+                ::tools::registry::set_session_env_paused(
+                    session,
+                    Some(format!("session paused: {reason}")),
+                );
+                deliver(
+                    Some(session),
+                    name.to_owned(),
+                    format!("Routine `{name}` aborted: {reason}"),
+                );
+                return Err(self.skip(name, Some(session), now, &reason).await);
+            }
+        }
         // 136 §2.2: in memory on the session, so every fire re-sends it (like approvals).
         if let Err(e) = agents
             .ask(agent::SetBudget {
@@ -2268,6 +2356,62 @@ async fn live_children(agents: &ActorRef<agent::Agents>, session: SessionId) -> 
     }
 }
 
+/// 232 §17.4 L3 & §21.3 & B9: pre-check routine `environments:` before firing.
+/// Fails CLOSED if the `EnvRuntimeHook` is not installed (never runs unguarded).
+async fn check_routine_environments(
+    environments: &[String],
+    hook: Option<Arc<dyn agent::env_hooks::EnvRuntimeHook>>,
+) -> Result<(), String> {
+    if environments.is_empty() {
+        return Ok(());
+    }
+    let Some(hook) = hook else {
+        return Err(
+            "environments runtime hook is not installed (cannot verify routine environments)"
+                .to_owned(),
+        );
+    };
+    hook.check_schedule_environments(environments).await
+}
+
+/// 232 §17.4 L3 & B9: reconcile and persist routine `environments:` on `session`.
+/// Fails CLOSED if the durable store or `EnvOverlay` hook is missing or returns an error.
+async fn activate_routine_environments(
+    session: SessionId,
+    environments: &[String],
+    store_res: Result<agent::store::Store, String>,
+    overlay: Option<&dyn ::tools::spawn_wrap::EnvOverlay>,
+) -> Result<(), String> {
+    if environments.is_empty() {
+        return Ok(());
+    }
+    let store = store_res?;
+    let Some(ov) = overlay else {
+        return Err(
+            "environment overlay runtime is not installed (cannot activate routine environments)"
+                .to_owned(),
+        );
+    };
+    ov.session_changed(session, environments.to_vec())
+        .await
+        .map_err(|e| format!("activate routine environments: {e:#}"))?;
+    let mat = match ov.overlay(session).await {
+        Ok(Some(m)) => m,
+        Ok(None) => {
+            return Err("activate routine environments: overlay missing after reconciliation".to_owned());
+        }
+        Err(e) => {
+            return Err(format!("fetch routine environment overlay: {e:#}"));
+        }
+    };
+    if let Err(e) = store.set_session_environments(session, environments).await {
+        let _ = ov.session_changed(session, Vec::new()).await;
+        return Err(format!("persist routine environments: {e:#}"));
+    }
+    ::tools::spawn_wrap::sync_overlay_cache(session, Some(&mat));
+    Ok(())
+}
+
 /// Hand `text` to the user as `schedule <name>` (34 §4.1, 33 §3.3). Off the
 /// mailbox: every channel's owner may be slow (plugins.md §3.2).
 fn deliver(session: Option<SessionId>, name: String, text: String) {
@@ -2321,15 +2465,31 @@ async fn apply_approvals(
     }
 }
 
+/// 233 §6.2: look up the newest session matching `cwd` with a project label, so `agent:`
+/// routines without an explicit `project:` skip cleanly when their cwd-inferred project is archived.
+async fn cwd_session_project(cwd: &str) -> Option<String> {
+    let agents = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+        .ok()
+        .flatten()?;
+    agents
+        .ask(agent::ListSessions)
+        .await
+        .ok()?
+        .into_iter()
+        .find(|s| s.cwd.as_deref() == Some(cwd) && s.project.is_some())
+        .and_then(|s| s.project)
+}
+
 /// 34 §4 step 2, shared by [`Schedule::fire`] and `BindSession` (40 §1.12):
 /// the schedule's session, titled `<name>` or `<name> · <subject>`, with
-/// `model:` and (194) `effort:` applied.
+/// `model:`, (194) `effort:` and (233 §4.2) `project:` applied.
 async fn new_session(
     agents: &ActorRef<agent::Agents>,
     name: &str,
     cwd: Option<PathBuf>,
     (model, effort): (Option<String>, Option<String>),
     subject: Option<&str>,
+    project: Option<&str>,
 ) -> Result<SessionId, String> {
     // Unattended automation roots are `isolated` (50 §2.3): `NewSession` is
     // the isolated path; the owner promotes one with `SetPeerScope` if a
@@ -2348,6 +2508,16 @@ async fn new_session(
     };
     if let Err(e) = agents.ask(agent::RenameSession { session: s, title }).await {
         tracing::warn!(%name, "session title not set: {e}");
+    }
+    if let Some(project) = project.map(str::trim).filter(|p| !p.is_empty())
+        && let Err(e) = agents
+            .ask(agent::SetSessionProject {
+                session: s,
+                project: Some(project.to_owned()),
+            })
+            .await
+    {
+        tracing::warn!(%name, "project not set: {e}");
     }
     // 82 §2: the schedule's `model:` is for its own session; it never becomes the default.
     if let Some(model) = model
@@ -2813,11 +2983,13 @@ impl Schedule {
         }
         let pick = (spec.model.clone(), spec.effort.clone());
         let cwd = spec.cwd.clone();
+        let project = spec.project.clone();
+        ::tools::project_gate::check_not_archived(project.as_deref())?;
         let agents = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
             .ok()
             .flatten()
             .ok_or("agent is not running")?;
-        let s = new_session(&agents, name, cwd, pick, subject).await?;
+        let s = new_session(&agents, name, cwd, pick, subject, project.as_deref()).await?;
         if let Err(err) = self.store.watch_bind(name, s).await {
             tracing::error!(%name, "bound session not recorded: {err:#}");
         }
@@ -4716,13 +4888,13 @@ mod fire_tests {
             }
         };
         let pick = (Some("testp/thinker".into()), Some("high".into()));
-        let s = new_session(&agents, "nightly", None, pick, None)
+        let s = new_session(&agents, "nightly", None, pick, None, None)
             .await
             .unwrap();
         let want = ("testp/thinker".to_owned(), Some("high".to_owned()));
         assert_eq!(effort_of(s).await, want);
         let pick = (Some("testp/thinker".into()), None);
-        let s = new_session(&agents, "nightly", None, pick, None)
+        let s = new_session(&agents, "nightly", None, pick, None, None)
             .await
             .unwrap();
         assert_eq!(effort_of(s).await, ("testp/thinker".to_owned(), None));
@@ -4770,7 +4942,7 @@ mod fire_tests {
             let spec = sched.entries["nightly"].spec.as_ref().unwrap();
             (spec.model.clone(), spec.effort.clone())
         };
-        let s = new_session(&agents, "nightly", None, pick(&sched), None)
+        let s = new_session(&agents, "nightly", None, pick(&sched), None, None)
             .await
             .unwrap();
         sched.entries.get_mut("nightly").unwrap().session = Some(s);
@@ -4794,11 +4966,75 @@ mod fire_tests {
             assert_eq!(sched.entries["nightly"].session, Some(s), "{text}");
             apply_pick(&agents, "nightly", s, pick(&sched)).await;
             assert_eq!(state(s).await, want, "{text}");
-            let fresh = new_session(&agents, "nightly", None, pick(&sched), None)
+            let fresh = new_session(&agents, "nightly", None, pick(&sched), None, None)
                 .await
                 .unwrap();
             assert_eq!(state(fresh).await, want, "a fresh run session: {text}");
         }
+    }
+
+    #[tokio::test]
+    async fn plain_routine_honours_project_and_archived_project_skips_fire() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        ::tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        let dir = tempfile::tempdir().unwrap();
+        let agents = effort_engine(dir.path()).await;
+
+        // Plain routine new_session sets the session's project.
+        let s = new_session(&agents, "daily", None, (None, None), None, Some("Alpha"))
+            .await
+            .unwrap();
+        let listed = agents.ask(agent::ListSessions).await.unwrap();
+        let row = listed.iter().find(|r| r.id == s).unwrap();
+        assert_eq!(row.project.as_deref(), Some("Alpha"));
+
+        // Routines targeting an archived project skip with reason "project archived".
+        let sched_dir = tempfile::tempdir().unwrap();
+        let (mut sched, rec) = actor(
+            sched_dir.path(),
+            &[
+                (
+                    "plain-frozen",
+                    "---\nevery: 1h\nproject: Frozen\n---\ncheck status\n",
+                ),
+                (
+                    "agent-frozen",
+                    "---\nevery: 1h\nagent: ops\nproject: Frozen\n---\ncheck ops\n",
+                ),
+            ],
+        )
+        .await;
+        ::tools::project_gate::set_archived_projects(["Frozen".to_owned()]);
+        let now = Local::now();
+
+        let err_plain = sched
+            .fire_with("plain-frozen", now, true, None, None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err_plain, "project archived");
+        let h_plain = sched.store.history("plain-frozen", 1).await.unwrap();
+        assert_eq!(
+            h_plain[0].result.as_deref(),
+            Some("skipped: project archived")
+        );
+
+        let err_agent = sched
+            .fire_with("agent-frozen", now, true, None, None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err_agent, "project archived");
+        let h_agent = sched.store.history("agent-frozen", 1).await.unwrap();
+        assert_eq!(
+            h_agent[0].result.as_deref(),
+            Some("skipped: project archived")
+        );
+        assert!(
+            rec.calls.lock().unwrap().is_empty(),
+            "archived routine must never call task_creator"
+        );
+
+        ::tools::project_gate::set_archived_projects(Vec::<String>::new());
     }
 
     /// 194 D4b/D4c against the catalog through `model_meta`, for a provider without credentials
@@ -7461,11 +7697,73 @@ mod event_dispatch_tests {
             run_timeout: None,
             budget: None,
             cap: None,
+            environments: &[],
             prompt: "hello",
         });
         assert!(
             rendered.contains("  debounce: \"30s\\nevery: 1m\"\n"),
             "debounce must be YAML-quoted via yaml_str: {rendered}"
         );
+    }
+
+    #[tokio::test]
+    async fn b9_routine_environments_fail_closed_when_hooks_missing() {
+        let envs = vec!["acme-prod".to_owned()];
+
+        // 1. Pre-check fails closed when EnvRuntimeHook is None.
+        let err = check_routine_environments(&envs, None)
+            .await
+            .expect_err("routine with environments must abort when runtime hook is absent");
+        assert!(err.contains("runtime hook is not installed"), "{err}");
+
+        // Empty environments list is unaffected.
+        assert!(check_routine_environments(&[], None).await.is_ok());
+
+        // 2. Activation fails closed when EnvOverlay is None.
+        let store = agent::store::Store::open_memory().await.unwrap();
+        let session = SessionId::new();
+        store
+            .create_session(session, "sched-b9", None, None, None)
+            .await
+            .unwrap();
+        let err = activate_routine_environments(session, &envs, Ok(store.clone()), None)
+            .await
+            .expect_err("routine activation must fail closed when EnvOverlay is absent");
+        assert!(err.contains("overlay runtime is not installed"), "{err}");
+
+        // 3. Activation fails closed when DurableStore is unavailable.
+        let err = activate_routine_environments(
+            session,
+            &envs,
+            Err("durable store unavailable".to_owned()),
+            None,
+        )
+        .await
+        .expect_err("routine activation must fail closed when DurableStore fails");
+        assert!(err.contains("durable store unavailable"), "{err}");
+
+        // 4. Activation fails closed when overlay returns Ok(None) after session_changed.
+        struct EmptyOverlay;
+        #[async_trait::async_trait]
+        impl ::tools::spawn_wrap::EnvOverlay for EmptyOverlay {
+            async fn overlay(
+                &self,
+                _session: SessionId,
+            ) -> anyhow::Result<Option<::tools::spawn_wrap::SessionOverlay>> {
+                Ok(None)
+            }
+            async fn session_changed(
+                &self,
+                _session: SessionId,
+                _active: Vec<String>,
+            ) -> anyhow::Result<()> {
+                Ok(())
+            }
+        }
+        let empty = EmptyOverlay;
+        let err = activate_routine_environments(session, &envs, Ok(store), Some(&empty))
+            .await
+            .expect_err("routine activation must fail closed when overlay is missing");
+        assert!(err.contains("overlay missing"), "{err}");
     }
 }

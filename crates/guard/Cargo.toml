@@ -1,0 +1,36 @@
+[package]
+name = "guard"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "OS-level sandbox (nono) trampoline and per-session filtering proxy for guarded environments (design doc 232)"
+
+[dependencies]
+access-rules = { workspace = true }
+runtime = { workspace = true }
+platform = { workspace = true }
+tools = { workspace = true }
+nono = "0.82"
+tokio = { workspace = true, features = ["net"] }
+tokio-util = { workspace = true }
+async-trait = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+globset = { workspace = true }
+dirs = { workspace = true }
+uuid = { workspace = true }
+shlex = { workspace = true }
+parking_lot = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

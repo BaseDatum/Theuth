@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use kameo::message::{Context, Message};
 use kameo::reply::DelegatedReply;
-use search::{FuzzyMatcher, SearchPage, SearchText, TextMatch};
+use search::{FuzzyMatcher, SearchPage, SearchScope, SearchText, TextMatch};
 use serde::{Deserialize, Serialize};
 
 use crate::store::{MeetingSummary, Store};
@@ -25,6 +25,9 @@ pub struct MeetingSearchHit {
     pub meeting: MeetingSummary,
     /// `field` is `title` or `transcript` (the best segment; `ranges` may be empty).
     pub r#match: TextMatch,
+    /// Project label of this meeting (design 233 §8).
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 /// `ask` → `Result<SearchPage<MeetingSearchHit>, String>`.
@@ -47,7 +50,48 @@ impl Message<SearchMeetings> for Meeting {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
         let store = self.store.clone();
-        tokio::spawn(async move { tx.send(Ok(search_meetings(&store, &m.query, m.limit).await)) });
+        tokio::spawn(async move {
+            tx.send(Ok(search_meetings_scoped(
+                &store,
+                &m.query,
+                m.limit,
+                &SearchScope::default(),
+            )
+            .await))
+        });
+        reply
+    }
+}
+
+/// `ask` → `Result<SearchPage<MeetingSearchHit>, String>`: scoped meeting search
+/// (design 233 §8), applying `project IN (...)` in SQL before the 500-meeting cap.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SearchMeetingsScoped {
+    /// Fuzzy query (fzf syntax) for titles; whole words for the transcript index. Blank → ready and empty.
+    pub query: String,
+    /// Hits per page; defaults and caps per the shared search limits.
+    pub limit: Option<u32>,
+    /// Project/unfiled/archived scope applied in SQL before `MAX_MEETINGS` and `limit`.
+    #[serde(default)]
+    pub scope: SearchScope,
+}
+
+impl Message<SearchMeetingsScoped> for Meeting {
+    type Reply = DelegatedReply<Result<SearchPage<MeetingSearchHit>, String>>;
+
+    async fn handle(
+        &mut self,
+        m: SearchMeetingsScoped,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let store = self.store.clone();
+        tokio::spawn(async move {
+            tx.send(Ok(
+                search_meetings_scoped(&store, &m.query, m.limit, &m.scope).await,
+            ))
+        });
         reply
     }
 }
@@ -67,6 +111,17 @@ pub async fn search_meetings(
     query: &str,
     limit: Option<u32>,
 ) -> SearchPage<MeetingSearchHit> {
+    search_meetings_scoped(store, query, limit, &SearchScope::default()).await
+}
+
+/// Scoped meeting search (design 233 §8.2): SQL `project IN (...)` runs before
+/// the [`MAX_MEETINGS`] cap and before FTS `SEARCH_CAP`.
+pub async fn search_meetings_scoped(
+    store: &Arc<Store>,
+    query: &str,
+    limit: Option<u32>,
+    scope: &SearchScope,
+) -> SearchPage<MeetingSearchHit> {
     let limit = search::limit(limit);
     if let Err(e) = search::validate_query(query) {
         return SearchPage::error(e);
@@ -75,11 +130,11 @@ pub async fn search_meetings(
     if query.is_empty() {
         return SearchPage::ready(Vec::new(), limit);
     }
-    let meetings = match store.list(MAX_MEETINGS).await {
+    let meetings = match store.list_scoped(MAX_MEETINGS, scope).await {
         Ok(m) => m,
         Err(e) => return SearchPage::error(format!("{e:#}")),
     };
-    let segments = store.search(&query, None).await.unwrap_or_default();
+    let segments = store.search_scoped(&query, scope).await.unwrap_or_default();
     let matched = tokio::task::spawn_blocking(move || {
         let mut m = FuzzyMatcher::new(&query);
         let by_id: HashMap<MeetingId, &MeetingSummary> =
@@ -119,6 +174,7 @@ pub async fn search_meetings(
         let hits = hits
             .into_iter()
             .map(|(_, s, r#match)| MeetingSearchHit {
+                project: s.project.clone(),
                 meeting: s.clone(),
                 r#match,
             })
@@ -200,5 +256,62 @@ mod tests {
         assert_eq!(page.hits.len(), 1);
         assert!(page.has_more);
         assert!(search_meetings(&store, "", None).await.hits.is_empty());
+    }
+
+    /// 233 §8.2: SQL `project IN (...)` runs BEFORE `MAX_MEETINGS` (500), so a
+    /// Project B meeting older than 505 Project A meetings is still found.
+    #[tokio::test]
+    async fn scope_applies_in_sql_before_500_meeting_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).await.unwrap());
+
+        // Oldest meeting belongs to Project B.
+        let mut old_b = Manifest::new(
+            MeetingId::new(),
+            ProcessInfo {
+                pid: 1,
+                name: "Zoom".into(),
+                bundle_id: None,
+                active: true,
+            },
+            "2025-01-01T10:00:00Z".into(),
+        );
+        old_b.title = Some("Quarterly planning review".into());
+        old_b.project = Some("Project B".into());
+        old_b.state = MeetingState::Done;
+        store.create(&old_b).await.unwrap();
+
+        // Insert 505 newer Project A rows directly into `meetings` so the test stays fast.
+        for i in 0..505u32 {
+            let started = format!(
+                "2026-09-{:02}T{:02}:{:02}:00Z",
+                1 + (i / 1440),
+                (i / 60) % 24,
+                i % 60
+            );
+            sqlx::query(
+                "INSERT INTO meetings (id, started_at, ended_at, title, session, process_name, duration_ms, state, project) \
+                 VALUES (?, ?, NULL, ?, ?, 'Zoom', 1000, '\"Done\"', 'Project A')",
+            )
+            .bind(MeetingId::new().to_string())
+            .bind(started)
+            .bind("Quarterly planning review")
+            .bind(runtime::SessionId::new().to_string())
+            .execute(store.pool())
+            .await
+            .unwrap();
+        }
+
+        // Scoped to Project B must return old_b even though >500 newer Project A meetings exist.
+        let scope_b = SearchScope {
+            projects: Some(vec!["Project B".into()]),
+            include_unfiled: None,
+            include_archived: None,
+        };
+        let page = search_meetings_scoped(&store, "Quarterly planning", Some(5), &scope_b).await;
+        assert_eq!(page.state, PageState::Ready);
+        assert_eq!(page.hits.len(), 1);
+        assert_eq!(page.hits[0].meeting.id, old_b.id);
+        assert_eq!(page.hits[0].project.as_deref(), Some("Project B"));
     }
 }

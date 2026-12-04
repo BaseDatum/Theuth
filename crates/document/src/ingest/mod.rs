@@ -435,13 +435,25 @@ impl IngestActor {
         Ok(actor)
     }
 
-    /// Run the job under `lan`, the local-network grant of whoever queued it (16 §5).
-    fn enqueue(&mut self, me: ActorRef<Self>, id: DocId, refresh: bool, lan: bool) {
+    /// Run the job under `lan` (local-network grant, 16 §5) and the originating `session`
+    /// (for guarded environment HTTP/tool enforcement, 232 R6 #5).
+    fn enqueue(
+        &mut self,
+        me: ActorRef<Self>,
+        id: DocId,
+        refresh: bool,
+        lan: bool,
+        session: Option<runtime::SessionId>,
+    ) {
         self.active.insert(id.clone());
         let (ctx, sem) = (self.ctx.clone(), self.sem.clone());
         tokio::spawn(async move {
             let _permit = sem.acquire_owned().await;
-            tools::egress::scope(lan, job::run(&ctx, &id, refresh)).await;
+            let fut = tools::egress::scope(lan, job::run(&ctx, &id, refresh));
+            match session {
+                Some(sid) => web::fetch::scope_session(sid, fut).await,
+                None => fut.await,
+            }
             let _ = me.tell(Done(id)).await;
         });
     }
@@ -488,9 +500,13 @@ impl Message<Add> for IngestActor {
             return Err(format!("no such notebook: {}", args.notebook));
         }
         // Pre-flight (§4.1 end): the origin and, when it cannot work, the permanent reason.
-        let (origin, refusal) = routes::preflight(&c, &args, m.lan)
-            .await
-            .map_err(|e| format!("{e:#}"))?;
+        // Carry the originating session into URL preflight so guarded host/IP rules apply.
+        let origin_session = principal_session(&m.by);
+        let (origin, refusal) = match origin_session {
+            Some(sid) => web::fetch::scope_session(sid, routes::preflight(&c, &args, m.lan)).await,
+            None => routes::preflight(&c, &args, m.lan).await,
+        }
+        .map_err(|e| format!("{e:#}"))?;
         let key = origin.key();
         let title = args
             .title
@@ -602,7 +618,13 @@ impl Message<Add> for IngestActor {
                 .source_set_status(&id, SourceStatus::Queued, None, row.attempts)
                 .await
                 .map_err(|e| format!("{e:#}"))?;
-            self.enqueue(ctx.actor_ref().clone(), id.clone(), false, m.lan);
+            self.enqueue(
+                ctx.actor_ref().clone(),
+                id.clone(),
+                false,
+                m.lan,
+                origin_session,
+            );
         }
         c.rt.publish(SourceEvent::Changed {
             source: id.clone(),
@@ -625,6 +647,51 @@ pub struct Refresh {
     /// The refresher's `tools::egress::lan()`; the job runs under `refresh_lan` of it and the
     /// stored grant, and a URL source is pre-checked again under that (16 §5, 2026-11-11).
     pub lan: bool,
+    /// Originating agent session (for guarded environment enforcement, 232 R6 #5).
+    pub session: Option<runtime::SessionId>,
+}
+
+/// Extract the originating session from a [`Principal`], if it is an agent call.
+pub(crate) fn principal_session(by: &Principal) -> Option<runtime::SessionId> {
+    match by {
+        Principal::Agent { session } => Some(runtime::SessionId(*session)),
+        _ => None,
+    }
+}
+
+/// Validate a [`SourceOrigin`] (and optional stored file path `blob`) against `session`'s
+/// guarded environment overlay (232 R6 #5). No-op for bare or unguarded sessions.
+pub(crate) fn check_source_origin_for_session(
+    session: runtime::SessionId,
+    origin: &SourceOrigin,
+    blob: Option<&str>,
+    data_dir: Option<&Path>,
+) -> Result<(), String> {
+    let Some(overlay) = tools::spawn_wrap::cached_session_overlay(session) else {
+        return Ok(());
+    };
+    if !overlay.guarded {
+        return Ok(());
+    }
+    match origin {
+        SourceOrigin::Url { url, .. } | SourceOrigin::Youtube { url, .. } => {
+            tools::guard_gate::check_url_for_overlay(&overlay, url)?;
+        }
+        SourceOrigin::Mcp { server, .. } => {
+            tools::guard_gate::check_mcp_server_for_overlay(&overlay, server)?;
+        }
+        SourceOrigin::File { .. } | SourceOrigin::Audio { .. } | SourceOrigin::Video { .. } => {
+            if let Some(path) = blob.map(str::trim).filter(|p| !p.is_empty()) {
+                tools::guard_gate::check_path_for_session_overlay(
+                    session, &overlay, path, false, data_dir,
+                )?;
+            }
+        }
+        SourceOrigin::Text { .. }
+        | SourceOrigin::Meeting { .. }
+        | SourceOrigin::Session { .. } => {}
+    }
+    Ok(())
 }
 
 /// 16 §5 (2026-11-11): the grant a refresh runs under: the refresher's, unless the card's
@@ -649,6 +716,14 @@ impl Message<Refresh> for IngestActor {
             .await
             .map_err(|e| format!("{e:#}"))?
             .ok_or_else(|| format!("no such source: {}", m.id))?;
+        if let Some(sid) = m.session {
+            check_source_origin_for_session(
+                sid,
+                &row.origin,
+                row.blob.as_deref(),
+                Some(&self.ctx.data_dir),
+            )?;
+        }
         // 16 §5 (2026-11-11): the refresher's grant, unless the card's adder had none (a stored
         // `false` stays); a card from before grants were kept follows its refresher. Nothing is
         // written back. A URL source is pre-checked again under it.
@@ -659,9 +734,14 @@ impl Message<Refresh> for IngestActor {
         });
         let lan = refresh_lan(stored, m.lan);
         if let SourceOrigin::Url { url, .. } = &row.origin {
-            let (_, refusal) = routes::url::preflight(&self.ctx.rt, url, lan)
-                .await
-                .map_err(|e| format!("{e:#}"))?;
+            let (_, refusal) = match m.session {
+                Some(sid) => {
+                    web::fetch::scope_session(sid, routes::url::preflight(&self.ctx.rt, url, lan))
+                        .await
+                }
+                None => routes::url::preflight(&self.ctx.rt, url, lan).await,
+            }
+            .map_err(|e| format!("{e:#}"))?;
             if let Some(why) = refusal {
                 store
                     .source_set_status(&m.id, SourceStatus::Failed, Some(&why), row.attempts)
@@ -682,7 +762,7 @@ impl Message<Refresh> for IngestActor {
             .source_set_status(&m.id, SourceStatus::Queued, None, row.attempts)
             .await
             .map_err(|e| format!("{e:#}"))?;
-        self.enqueue(ctx.actor_ref().clone(), m.id.clone(), true, lan);
+        self.enqueue(ctx.actor_ref().clone(), m.id.clone(), true, lan, m.session);
         self.ctx
             .rt
             .publish(SourceEvent::Changed {
@@ -779,10 +859,11 @@ pub async fn source_list(
 pub async fn source_refresh(
     _actor: &ActorRef<DocumentActor>,
     id: DocId,
-    _by: Principal,
+    by: Principal,
 ) -> anyhow::Result<Source> {
     let lan = tools::egress::lan();
-    flat(ingest()?.ask(Refresh { id, lan }).await).map_err(|e| anyhow::anyhow!(e))
+    let session = principal_session(&by);
+    flat(ingest()?.ask(Refresh { id, lan, session }).await).map_err(|e| anyhow::anyhow!(e))
 }
 
 #[cfg(test)]
@@ -861,5 +942,112 @@ mod tests {
                 .unwrap();
         assert_eq!(parsed.youtube_route, YoutubeRouteCfg::Captions);
         assert_eq!(parsed.mcp.jira_tool.as_deref(), Some("jira_get_issue"));
+    }
+
+    #[test]
+    fn r6_source_refresh_origin_checks_enforce_guarded_overlay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let allowed = tmp.path().join("allowed");
+        let denied = tmp.path().join("denied");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&denied).unwrap();
+        let ok_file = allowed.join("doc.pdf");
+        let secret_file = denied.join("creds.pdf");
+        std::fs::write(&ok_file, "ok").unwrap();
+        std::fs::write(&secret_file, "secret").unwrap();
+
+        let sid = runtime::SessionId::new();
+        let ov = tools::spawn_wrap::SessionOverlay {
+            env_names: vec!["strict-env".to_owned()],
+            guarded: true,
+            fence: "strict".to_owned(),
+            host_rules: vec!["allowed.example".to_owned()],
+            mcp_servers: vec!["jira".to_owned()],
+            path_grants: vec![tools::spawn_wrap::GuardPathGrant {
+                glob: format!("{}/**", allowed.display()),
+                write: false,
+            }],
+            ..Default::default()
+        };
+        tools::spawn_wrap::sync_overlay_cache(sid, Some(&ov));
+
+        // Disallowed URL / YouTube / MCP / File path are denied.
+        assert!(
+            check_source_origin_for_session(
+                sid,
+                &SourceOrigin::Url {
+                    url: "https://evil.example/a".into(),
+                    canonical: None,
+                },
+                None,
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            check_source_origin_for_session(
+                sid,
+                &SourceOrigin::Url {
+                    url: "https://allowed.example/a".into(),
+                    canonical: None,
+                },
+                None,
+                None,
+            )
+            .is_ok()
+        );
+        assert!(
+            check_source_origin_for_session(
+                sid,
+                &SourceOrigin::Mcp {
+                    server: "github".into(),
+                    tool: "get".into(),
+                    args: serde_json::json!({}),
+                    label: crate::notebook::McpLabel::Other,
+                },
+                None,
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            check_source_origin_for_session(
+                sid,
+                &SourceOrigin::Mcp {
+                    server: "jira".into(),
+                    tool: "get".into(),
+                    args: serde_json::json!({}),
+                    label: crate::notebook::McpLabel::Jira,
+                },
+                None,
+                None,
+            )
+            .is_ok()
+        );
+        let file_origin = SourceOrigin::File {
+            name: "f.pdf".into(),
+            sha256: "00".into(),
+            ext: "pdf".into(),
+        };
+        assert!(
+            check_source_origin_for_session(
+                sid,
+                &file_origin,
+                Some(&secret_file.to_string_lossy()),
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            check_source_origin_for_session(
+                sid,
+                &file_origin,
+                Some(&ok_file.to_string_lossy()),
+                None,
+            )
+            .is_ok()
+        );
+
+        tools::spawn_wrap::sync_overlay_cache(sid, None);
     }
 }

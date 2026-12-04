@@ -1,8 +1,9 @@
 import { useQuerySupport } from '@/rpc/capabilities'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect } from 'react'
+import { useEffect, useMemo } from 'react'
 import { notify as toast } from '@/lib/notify'
-import { useProjects } from '@/components/chat/ProjectPicker'
+import { useArchivedProjectNames, useProjects } from '@/components/chat/ProjectPicker'
+import { inLens, type Lens, MAIN_ID } from '@/lib/lens'
 import { errorText } from '@/components/settings/shared'
 import { queryKeys, useApi } from '@/lib/rpc'
 import type { EngineAgent } from "@/rpc/bindings/method.roster.output"
@@ -35,12 +36,16 @@ const matches = (t: Task, f: TaskFilter) =>
   (f.engine == null || t.where === f.engine) &&
   (f.project == null || t.project === f.project)
 
-export function useTasks(filter: TaskFilter = EMPTY_FILTER) {
+export function useTasks(filter: TaskFilter = EMPTY_FILTER, lens?: Lens) {
   const canQuery1 = useQuerySupport(["tasks_list"])
   const api = useApi()
-  return useQuery({ enabled: canQuery1,
+  return useQuery({
+    enabled: canQuery1,
     queryKey: keys.tasksList(filter),
     queryFn: () => (mockOn() ? TASKS.filter((t) => matches(t, filter)) : api.tasks_list(filter)),
+    select: lens && lens.id !== MAIN_ID && lens.projects !== null
+      ? (rows) => rows.filter((t) => inLens(lens, t.project ?? null))
+      : undefined,
   })
 }
 
@@ -94,13 +99,24 @@ export function useMesh(options?: { refetchInterval?: number | false }) {
 }
 
 /**
- * Project labels the board knows: every active project (223: a project exists when it has a row) plus every label a
- * session or a task still carries without one (implicit, 51 §3), so old data keeps its board.
+ * Project labels the board knows: every active project (223: a project exists when it has a row) plus every
+ * non-archived label a session or a task still carries without one (implicit, 51 §3), so archived projects
+ * are never resurrected into pickers.
  */
 export function useBoardProjects(): string[] {
   const known = useProjects()
+  const archived = useArchivedProjectNames()
   const tasks = useTasks()
-  return [...new Set([...known, ...(tasks.data?.flatMap((t) => (t.project ? [t.project] : [])) ?? [])])].sort()
+  return useMemo(
+    () =>
+      [
+        ...new Set([
+          ...known,
+          ...(tasks.data?.flatMap((t) => (t.project && !archived.has(t.project) ? [t.project] : [])) ?? []),
+        ]),
+      ].sort(),
+    [known, archived, tasks.data],
+  )
 }
 
 /** `task_move` as a mutation: refetches the lists (and the task's events) on success, toasts the engine's refusal verbatim. */

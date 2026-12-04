@@ -63,7 +63,7 @@ async function mount(element: ReactNode = createElement(TileHost.Provider, { val
   await run(() => root.render(createElement(QueryClientProvider, { client, children: element })))
   unmount = () => run(() => root.unmount())
 }
-const art = (n: number) => ({ id: `a${n}`, session: 's1', call_id: `c${n}`, name: `a${n}.md`, title: `report ${n}`, kind: 'markdown' as const, mime: 'text/markdown', bytes: 10, version: 1, path: `/a${n}.md`, source: null, preview: null, pages: null, origin: null, created_at: n })
+const art = (n: number) => ({ id: `a${n}`, session: 's1', call_id: `c${n}`, name: `a${n}.md`, title: `report ${n}`, kind: 'markdown' as const, mime: 'text/markdown', bytes: 10, version: 1, path: `/a${n}.md`, source: null, preview: null, pages: null, origin: null, project: null, created_at: n })
 
 beforeEach(() => {
   vi.clearAllMocks()

@@ -47,19 +47,21 @@ pub trait CompositionApi {
     /// call: the client's startup snapshot.
     #[method(name = "info")]
     async fn info(&self) -> RpcResult<Info>;
-    /// Unified human search (design doc 49 §4.2, 232 §3.1) over sessions, artifacts,
-    /// current knowledge, knowledge history, notes, meetings, sources, notebooks and
-    /// recorded terminals: one group per selected category in fixed order, each
-    /// `ready`/`indexing`/`unavailable`/`error` on its own. `categories` omitted → all
-    /// nine, `[]` → none; `limit` per category, default 10, max 50. Blank query → no
-    /// groups, no cache work. Clients re-ask only `indexing` groups (`categories: [that]`)
-    /// every 500 ms.
+    /// Unified human search (design doc 49 §4.2, 232 §3.1, 233 §8) over sessions, artifacts,
+    /// current knowledge, knowledge history, notes/boards/whiteboards/decks, meetings,
+    /// sources, notebooks and recorded terminals: one group per selected category in fixed order,
+    /// each `ready`/`indexing`/`unavailable`/`error` on its own. `categories` omitted → all nine,
+    /// `[]` → none; `limit` per category, default 10, max 50; optional `scope` filters
+    /// project-bearing categories before truncation (knowledge is harness-wide and included unless
+    /// excluded via `categories`). Blank query → no groups, no cache work. Clients re-ask only
+    /// `indexing` groups (`categories: [that]`) every 500 ms.
     #[method(name = "search")]
     async fn search(
         &self,
         query: String,
         categories: Option<Vec<SearchCategory>>,
         limit: Option<u32>,
+        scope: Option<::search::SearchScope>,
     ) -> RpcResult<SearchResponse>;
     /// Retry `search`'s failed owners without matching: the selected owners
     /// (omitted → all four) drop failed/stale search build state so the next
@@ -220,14 +222,15 @@ impl CompositionApiServer for Server {
         query: String,
         categories: Option<Vec<SearchCategory>>,
         limit: Option<u32>,
+        scope: Option<::search::SearchScope>,
     ) -> RpcResult<SearchResponse> {
-        tracing::debug!(%query, ?categories, ?limit, "rpc search");
+        tracing::debug!(%query, ?categories, ?limit, ?scope, "rpc search");
         search::run_scoped(
             &self.rt,
             query,
             categories,
             limit,
-            search::SearchScope::Owner,
+            scope.unwrap_or_default(),
         )
         .await
         .map_err(|e| {

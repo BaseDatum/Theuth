@@ -349,6 +349,7 @@ test('ToolCallProgress names the file being written; ToolCallStarted clears it; 
     preview: null,
     pages: 3,
     origin: null,
+    project: null,
     created_at: 0,
   }
   s = apply(s, { type: 'ArtifactShown', session: S, call_id: 'c1', artifact }, ctx())
@@ -371,6 +372,7 @@ const APP_ARTIFACT = {
   preview: null,
   pages: null,
   origin: null,
+  project: null,
   created_at: 0,
 }
 

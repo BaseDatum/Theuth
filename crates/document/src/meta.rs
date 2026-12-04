@@ -501,6 +501,15 @@ pub struct DocSummary {
     pub project: Option<String>,
 }
 
+impl DocSummary {
+    /// Attach the document's `docs.project` label (since `meta.json` / [`DocMeta`]
+    /// does not store `project`; SQLite `docs.project` is truth).
+    pub fn with_project(mut self, project: Option<String>) -> Self {
+        self.project = project;
+        self
+    }
+}
+
 impl From<&DocMeta> for DocSummary {
     fn from(m: &DocMeta) -> Self {
         Self {
@@ -511,6 +520,8 @@ impl From<&DocMeta> for DocSummary {
             created_ms: m.created_ms,
             updated_ms: m.updated_ms,
             bytes: 0,
+            // `DocMeta` (`meta.json`) does not carry `project`; callers with store
+            // access should prefer `Store::summary` or `.with_project(...)`.
             project: None,
         }
     }

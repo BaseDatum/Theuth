@@ -57,9 +57,10 @@ impl Tool for Glob {
         let limit = a.limit.unwrap_or(GLOB_LIMIT).max(1) as usize;
         let shown = root.display().to_string();
         let pattern = a.pattern;
+        let session = cx.session;
         let ((files, truncated), stats) = tokio::task::spawn_blocking({
             let pattern = pattern.clone();
-            move || glob(&root, &pattern, limit, a.hidden)
+            move || glob_for_session(&root, Some(session), &pattern, limit, a.hidden)
         })
         .await??;
         Ok(render(
@@ -121,8 +122,19 @@ fn anchored_prefix(pattern: &str) -> Option<PathBuf> {
 /// `root`, newest modification time first (ties by path). Stops after
 /// `limit + 1` matches; the flag says whether that happened. The message of
 /// `Err` is what the model reads.
+#[cfg(test)]
 fn glob(
     root: &Path,
+    pattern: &str,
+    limit: usize,
+    hidden: bool,
+) -> anyhow::Result<(Found, WalkStats)> {
+    glob_for_session(root, None, pattern, limit, hidden)
+}
+
+fn glob_for_session(
+    root: &Path,
+    session: Option<runtime::SessionId>,
     pattern: &str,
     limit: usize,
     hidden: bool,
@@ -176,6 +188,11 @@ fn glob(
                     return Continue;
                 }
                 let path = entry.path();
+                if let Some(sid) = session
+                    && !crate::guard_gate::path_allowed_for_session(sid, path)
+                {
+                    return Continue;
+                }
                 let rel = path.strip_prefix(root).unwrap_or(path);
                 let hit = if by_name {
                     path.file_name().is_some_and(|n| matcher.is_match(n))

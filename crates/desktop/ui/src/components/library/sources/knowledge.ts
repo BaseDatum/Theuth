@@ -16,6 +16,7 @@ export const knowledgeSource: LibrarySource = {
   singular: 'Knowledge',
   icon: BookOpen,
   tint: 'bg-[var(--project-faience)]/14 text-[var(--project-faience)]',
+  global: true,
   useRows(ctx: LibrarySourceContext): LibrarySourceResult {
     const hasKnowledgeQuery = useQuerySupport(['knowledge_list'])
     const canKnowledge = supports(ctx.discovery, knowledgeRequirements)

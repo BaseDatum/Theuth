@@ -302,7 +302,7 @@ test('dashes flank the grabber in palette order, cap each category, blink on out
 test('artifacts left the header for the bar: a narrow sand dash each opens it; the opened tray lists them in a tile', async () => {
   const st = useSessions.getState()
   st.ensure('s1')
-  const art = (n: number) => ({ id: `a${n}`, session: 's1', call_id: `c${n}`, name: `a${n}.md`, title: `report ${n}`, kind: 'markdown' as const, mime: 'text/markdown', bytes: 10, version: 1, path: `/a${n}.md`, source: null, preview: null, pages: null, origin: null, created_at: n })
+  const art = (n: number) => ({ id: `a${n}`, session: 's1', call_id: `c${n}`, name: `a${n}.md`, title: `report ${n}`, kind: 'markdown' as const, mime: 'text/markdown', bytes: 10, version: 1, path: `/a${n}.md`, source: null, preview: null, pages: null, origin: null, project: null, created_at: n })
   st.setArtifacts('s1', [art(1), art(2)])
   await mount()
   const dashes = [...document.querySelectorAll<HTMLButtonElement>('div[aria-label="2 artifacts"] button')]

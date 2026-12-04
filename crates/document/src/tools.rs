@@ -971,7 +971,7 @@ pub struct CreateArgs {
     /// 144 §13.2: file the new note in this notebook (a `DocId`) as a `note` item.
     #[serde(default)]
     pub notebook: Option<String>,
-    /// File the new note or board under this project (a name from `project_list`); omitted = ungrouped.
+    /// File the new note or board under this project (a name from `project_list`); omitted defaults to the calling session's project, `""` opts out (Unfiled).
     #[serde(default)]
     pub project: Option<String>,
 }
@@ -995,6 +995,18 @@ impl Tool for CreateTool {
 
     async fn call(&self, a: CreateArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
         anyhow::ensure!(!a.title.trim().is_empty(), "title must not be empty");
+        let project = match tools::project_gate::resolve_tool_project(
+            a.project.as_deref(),
+            cx.session,
+        )
+        .await
+        {
+            Ok(p) => p,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        if let Err(e) = tools::project_gate::check_not_archived(project.as_deref()) {
+            return Ok(ToolOutput::err(e));
+        }
         let by = Principal::Agent {
             session: cx.session.0,
         };
@@ -1092,12 +1104,6 @@ impl Tool for CreateTool {
                 }
             }
         }
-        let project = a
-            .project
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .map(str::to_owned);
         if let Some(p) = &project {
             let r = self
                 .0
@@ -2008,5 +2014,111 @@ mod tests {
             r,
             "json-render block 2:\n- /elements/e/props/text: not verbatim, src/util.rs L1-L3 is missing (file, range or symbol gone); no definition named `helper` in src/util.rs — if the lines exist, drop `symbol` or name the definition that starts at L1\n"
         );
+    }
+
+    #[tokio::test]
+    async fn doc_create_and_wb_create_default_to_session_project_and_respect_opt_out_and_archive() {
+        let _g = crate::actor::tests::ARCHIVE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+        let (d, _dir) = docs().await;
+        let test_cx = cx();
+        let sid = test_cx.session;
+        tools::project_gate::register_session_project_resolver(std::sync::Arc::new(move |s| {
+            Box::pin(async move { (s == sid).then(|| "  Alpha  ".to_owned()) })
+        }));
+
+        // wb_create with omitted project inherits calling session's project.
+        let wb = crate::wb::tools::Whiteboards::new(d.actor.clone());
+        let out = crate::wb::tools::WbCreateTool(wb.clone())
+            .call(
+                crate::wb::tools::WbCreateArgs {
+                    title: "Board 1".into(),
+                    project: None,
+                },
+                test_cx.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(
+            out.structured.as_ref().and_then(|v| v["project"].as_str()),
+            Some("Alpha")
+        );
+        let wb_id = DocId::parse(
+            out.structured
+                .as_ref()
+                .unwrap()["whiteboard"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            d.actor
+                .ask(crate::actor::ProjectOf { doc: wb_id })
+                .await
+                .unwrap(),
+            Some("Alpha".into())
+        );
+
+        // wb_create with explicit "" opts out to Unfiled (None).
+        let out2 = crate::wb::tools::WbCreateTool(wb.clone())
+            .call(
+                crate::wb::tools::WbCreateArgs {
+                    title: "Board 2".into(),
+                    project: Some(String::new()),
+                },
+                test_cx.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(!out2.is_error, "{}", out2.content);
+        assert!(
+            out2.structured
+                .as_ref()
+                .unwrap()["project"]
+                .is_null()
+        );
+
+        // Archiving "Alpha" refuses both doc_create (defaulting to session project) and wb_create.
+        tools::project_gate::set_archived_projects(["Alpha".to_owned()]);
+        let doc_out = CreateTool(d.clone())
+            .call(
+                CreateArgs {
+                    title: "Note in archived".into(),
+                    markdown: None,
+                    kind: None,
+                    root: None,
+                    notebook: None,
+                    project: None,
+                },
+                test_cx.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(doc_out.is_error);
+        assert!(
+            doc_out.content.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{}",
+            doc_out.content
+        );
+
+        let wb_arch = crate::wb::tools::WbCreateTool(wb)
+            .call(
+                crate::wb::tools::WbCreateArgs {
+                    title: "Board in archived".into(),
+                    project: None,
+                },
+                test_cx,
+            )
+            .await
+            .unwrap();
+        assert!(wb_arch.is_error);
+        assert!(
+            wb_arch.content.contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{}",
+            wb_arch.content
+        );
+
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
     }
 }

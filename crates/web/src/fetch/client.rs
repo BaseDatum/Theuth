@@ -163,8 +163,45 @@ pub(super) fn reqwest_client(cfg: &ClientConfig) -> Result<reqwest::Client, Clie
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(GuardedResolver {
             private: cfg.private,
+            session: None,
         })
         .build()
+        .map_err(|e| ClientError::Build(e.to_string()))
+}
+
+/// Build a guarded `reqwest::Client` for `session` with `redirect::Policy::none()`, routing
+/// through the session's filtering guard proxy when configured or checking every resolved IP
+/// against `tools::guard_gate::check_http_resolved_ips` (B4). Returns `Ok(None)` for bare,
+/// unguarded, or open-fence sessions so bare sessions stay completely unchanged.
+pub(super) fn guarded_reqwest_client_for_session(
+    cfg: &ClientConfig,
+    session: runtime::SessionId,
+) -> Result<Option<reqwest::Client>, ClientError> {
+    // Check via `tools::guard_gate::guarded_http_client_for_session` whether `session`
+    // is guarded under a non-open fence; if `None`, keep bare behavior unchanged.
+    let guarded = tools::guard_gate::guarded_http_client_for_session(session)
+        .map_err(|e| ClientError::Build(format!("guarded HTTP client setup failed: {e}")))?;
+    if guarded.is_none() {
+        return Ok(None);
+    }
+    let mut builder = reqwest::Client::builder()
+        .user_agent(&cfg.user_agent)
+        .timeout(cfg.read_timeout)
+        .connect_timeout(cfg.connect_timeout)
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(proxy_url) = tools::spawn_wrap::spawn_wrap().and_then(|w| w.proxy_url(session)) {
+        let proxy = reqwest::Proxy::all(&proxy_url)
+            .map_err(|e| ClientError::Build(format!("invalid guard proxy `{proxy_url}`: {e}")))?;
+        builder = builder.proxy(proxy);
+    } else {
+        builder = builder.dns_resolver(GuardedResolver {
+            private: cfg.private,
+            session: Some(session),
+        });
+    }
+    builder
+        .build()
+        .map(Some)
         .map_err(|e| ClientError::Build(e.to_string()))
 }
 
@@ -182,6 +219,11 @@ impl ReqwestClient {
         Ok(Self {
             client: reqwest_client(cfg)?,
         })
+    }
+
+    /// Wrap a pre-built `reqwest::Client` (used for per-session guarded clients).
+    pub(super) fn from_client(client: reqwest::Client) -> Self {
+        Self { client }
     }
 }
 
@@ -275,6 +317,7 @@ impl wreq::dns::Resolve for GuardedWreqResolver {
         let parsed = name.as_str().parse::<reqwest::dns::Name>();
         let guard = GuardedResolver {
             private: self.private,
+            session: None,
         };
         Box::pin(async move {
             let name = parsed.map_err(|e| {

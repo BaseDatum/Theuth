@@ -1,5 +1,7 @@
 import { useQuerySupport } from '@/rpc/capabilities'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { resolveDefaultProject } from '@/lib/cross-space'
+import { lastProject, useActiveLens } from '@/lib/lens'
 import { notify as toast } from '@/lib/notify'
 import { notebookKeys, useNotebooksApi } from '@/lib/notebooks-rpc'
 
@@ -10,12 +12,16 @@ export function useNotebooks(archived = false, enabled = true) {
   return useQuery({ enabled: enabled && canQuery1, queryKey: notebookKeys.list(archived), queryFn: () => nb.notebook_list(archived) })
 }
 
-/** `notebook_create` → the new row; the caller navigates. */
+/** `notebook_create` → the new row filed under the active Space's default project; the caller navigates. */
 export function useCreateNotebook(onCreated: (id: string) => void) {
   const nb = useNotebooksApi()
+  const activeLens = useActiveLens()
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (title: string) => nb.notebook_create(title, null, null),
+    mutationFn: (title: string) => {
+      const project = resolveDefaultProject(activeLens, { lastProject: lastProject(activeLens.id) })
+      return nb.notebook_create(title, null, project)
+    },
     onSuccess: (n) => {
       void qc.invalidateQueries({ queryKey: notebookKeys.all })
       onCreated(n.doc.id)

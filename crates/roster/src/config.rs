@@ -105,7 +105,7 @@ pub struct ScoreWeights {
     pub mutating: u32,
     /// Per task priority weight.
     pub task_per_weight: u32,
-    /// The task's project is in `tasks.project_order`.
+    /// The task's active (non-archived) project is in `tasks.project_order`.
     pub task_ranked_project: u32,
     /// Cap of the task points.
     pub task_max: u32,

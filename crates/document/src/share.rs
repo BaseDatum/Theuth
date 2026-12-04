@@ -265,6 +265,9 @@ impl DocumentActor {
         by: &Principal,
         write: bool,
     ) -> Result<(), String> {
+        if write {
+            self.check_doc_project_active(doc).await?;
+        }
         let Some(pub_) = by.member() else {
             return Ok(());
         };

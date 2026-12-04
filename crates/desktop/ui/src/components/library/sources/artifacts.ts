@@ -59,7 +59,7 @@ export const artifactsSource: LibrarySource = {
           sub: a.kind || undefined,
           title: a.title || a.name || 'Untitled artifact',
           meta: metaParts.join(' · ') || null,
-          project: ctx.projectsBySession.get(a.session),
+          project: (a.project ?? ctx.projectsBySession.get(a.session)) ?? undefined,
           updatedAt: a.created_at > 1_000_000_000_000 ? a.created_at : a.created_at * 1000,
           open: () => void ctx.navigate({ to: '/artifacts/$callId', params: { callId: a.call_id } }),
           popout: ctx.canPopout ? () => void openPopout({ kind: 'artifact', callId: a.call_id }) : undefined,

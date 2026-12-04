@@ -543,6 +543,7 @@ mod tests {
             origin: None,
             media: None,
             created_at: 0,
+            project: None,
         }
     }
 

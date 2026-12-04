@@ -25,6 +25,7 @@ import { type SearchRequest, isAppliedSearchEvent, useSearchState } from '@/lib/
 import { PhoneStatusLine } from '@/components/status/PhoneStatusLine'
 import { StatusBar } from '@/components/status/StatusBar'
 import { OnboardingHost } from '@/components/onboarding/OnboardingHost'
+import { PeekHost } from '@/components/peek'
 import { NewTaskHost } from '@/components/tasks/TaskModal'
 import { useLiveTasks } from '@/components/tasks/queries'
 
@@ -87,6 +88,7 @@ export function MainShell() {
             <div className="relative flex min-h-0 flex-1 flex-col">
               <Outlet />
               {costsVisited && <Capability required={costsRequirements} hide><CostsResident /></Capability>}
+              <PeekHost />
             </div>
           </ResidentCtx>
           <Capability required={meetingRequirements} hide><MeetingBar /></Capability>

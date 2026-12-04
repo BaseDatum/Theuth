@@ -365,10 +365,31 @@ impl XSearchTool {
     }
 
     async fn run(&self, a: XSearchArgs) -> ToolOutput {
+        self.run_for_session(a, None).await
+    }
+
+    async fn run_for_session(
+        &self,
+        a: XSearchArgs,
+        session: Option<runtime::SessionId>,
+    ) -> ToolOutput {
         let query = a.query.trim();
         if query.is_empty() {
             return ToolOutput::err("query must not be empty");
         }
+        let endpoint = format!("{}/responses", self.base);
+        let guarded_http = if let Some(sid) = session {
+            if let Err(msg) = tools::guard_gate::check_http_redirect_hop(sid, &endpoint) {
+                return ToolOutput::err(msg);
+            }
+            match tools::guard_gate::guarded_http_client_for_session(sid) {
+                Ok(c) => c,
+                Err(e) => return ToolOutput::err(format!("xAI guarded HTTP client error: {e}")),
+            }
+        } else {
+            None
+        };
+        let http = guarded_http.as_ref().unwrap_or(&self.http);
         let (def, filters) = match tool_def(&a, Utc::now().date_naive()) {
             Ok(v) => v,
             Err(e) => return ToolOutput::err(e),
@@ -387,9 +408,8 @@ impl XSearchTool {
             "store": false,
         });
         let started = Instant::now();
-        let resp = self
-            .http
-            .post(format!("{}/responses", self.base))
+        let resp = http
+            .post(&endpoint)
             .timeout(Duration::from_millis(self.cfg.timeout_ms.max(1)))
             .bearer_auth(&token)
             .json(&body)
@@ -397,7 +417,17 @@ impl XSearchTool {
             .await;
         let resp = match resp {
             Ok(r) => r,
-            Err(e) => return ToolOutput::err(format!("xAI request failed: {e}")),
+            Err(e) => {
+                let mut source = std::error::Error::source(&e);
+                while let Some(s) = source {
+                    let msg = s.to_string();
+                    if msg.contains("denied by environment") {
+                        return ToolOutput::err(msg);
+                    }
+                    source = s.source();
+                }
+                return ToolOutput::err(format!("xAI request failed: {e}"));
+            }
         };
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
@@ -462,8 +492,8 @@ impl Tool for XSearchTool {
         )
     }
 
-    async fn call(&self, args: XSearchArgs, _: ToolCx) -> anyhow::Result<ToolOutput> {
-        Ok(self.run(args).await)
+    async fn call(&self, args: XSearchArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        Ok(self.run_for_session(args, Some(cx.session)).await)
     }
 }
 
@@ -744,6 +774,218 @@ mod tests {
         assert!(none.is_error && none.content.contains("/login xai"));
         let bad = tool(&server, &dir, Some("k")).run(args("  ")).await;
         assert!(bad.is_error && bad.content.contains("query"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn b4_search_x_denies_ungranted_host_and_refuses_redirects_to_metadata_or_denied_host() {
+        use web::Provider as _;
+
+        let dir = tempdir("b4");
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/responses"))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("location", "http://169.254.169.254/latest/meta-data/"),
+            )
+            .mount(&server)
+            .await;
+
+        let addr = *server.address();
+        let xtool = tool(&server, &dir, Some("k"));
+
+        // 1. Guarded session that does NOT grant the API host is denied immediately with explain-style reason.
+        let denied_session = runtime::SessionId::new();
+        tools::spawn_wrap::sync_overlay_cache(
+            denied_session,
+            Some(&tools::spawn_wrap::SessionOverlay {
+                env_names: vec!["acme-prod".to_owned()],
+                guarded: true,
+                fence: "strict".to_owned(),
+                host_rules: vec!["only-other.example".to_owned()],
+                ..Default::default()
+            }),
+        );
+        let denied = xtool
+            .run_for_session(args("rust"), Some(denied_session))
+            .await;
+        assert!(denied.is_error, "ungranted search_x host must be denied");
+        assert!(
+            denied.content.contains("denied by environment acme-prod"),
+            "expected explain-style denial, got: {}",
+            denied.content
+        );
+        assert!(
+            server.received_requests().await.unwrap().is_empty(),
+            "ungranted host must not receive any request"
+        );
+        tools::spawn_wrap::sync_overlay_cache(denied_session, None);
+
+        // 2. Guarded session granting the API host refuses a 307 redirect to 169.254.169.254.
+        let guarded_session = runtime::SessionId::new();
+        tools::spawn_wrap::sync_overlay_cache(
+            guarded_session,
+            Some(&tools::spawn_wrap::SessionOverlay {
+                env_names: vec!["acme-prod".to_owned()],
+                guarded: true,
+                fence: "strict".to_owned(),
+                host_rules: vec![format!("127.0.0.1:{}", addr.port())],
+                ..Default::default()
+            }),
+        );
+        let redir_meta = xtool
+            .run_for_session(args("rust"), Some(guarded_session))
+            .await;
+        assert!(redir_meta.is_error, "redirect to 169.254.169.254 must be refused");
+        assert!(
+            redir_meta.content.contains("denied by environment acme-prod"),
+            "expected explain-style denial on redirect, got: {}",
+            redir_meta.content
+        );
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            1,
+            "initial POST /responses must hit the granted mock server before redirect refusal"
+        );
+
+        // 3. Also verify redirect to a denied hostname is refused.
+        let server2 = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/responses"))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("location", "https://evil.example/responses"),
+            )
+            .mount(&server2)
+            .await;
+        let addr2 = *server2.address();
+        tools::spawn_wrap::sync_overlay_cache(
+            guarded_session,
+            Some(&tools::spawn_wrap::SessionOverlay {
+                env_names: vec!["acme-prod".to_owned()],
+                guarded: true,
+                fence: "strict".to_owned(),
+                host_rules: vec![format!("127.0.0.1:{}", addr2.port())],
+                ..Default::default()
+            }),
+        );
+        let xtool2 = tool(&server2, &dir, Some("k"));
+        let redir_evil = xtool2
+            .run_for_session(args("rust"), Some(guarded_session))
+            .await;
+        assert!(redir_evil.is_error, "redirect to evil.example must be refused");
+        assert!(
+            redir_evil.content.contains("denied by environment acme-prod"),
+            "expected explain-style denial on evil redirect, got: {}",
+            redir_evil.content
+        );
+        assert_eq!(
+            server2.received_requests().await.unwrap().len(),
+            1,
+            "initial POST /responses must hit server2 before redirect refusal"
+        );
+
+        // 4. Prove the per-hop redirect check is actively enforced (would fail if removed):
+        //    redirect from a granted server to a live second MockServer that returns 200 OK.
+        //    When only server3 is granted, the redirect is blocked and target receives 0 requests.
+        //    When both server3 and target are granted, the 307 redirect is followed and succeeds.
+        let target = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/responses"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "output_text": "Redirected answer." })),
+            )
+            .mount(&target)
+            .await;
+        let server3 = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/responses"))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("location", format!("{}/responses", target.uri())),
+            )
+            .mount(&server3)
+            .await;
+        let addr3 = *server3.address();
+        let target_addr = *target.address();
+
+        tools::spawn_wrap::sync_overlay_cache(
+            guarded_session,
+            Some(&tools::spawn_wrap::SessionOverlay {
+                env_names: vec!["acme-prod".to_owned()],
+                guarded: true,
+                fence: "strict".to_owned(),
+                host_rules: vec![format!("127.0.0.1:{}", addr3.port())],
+                ..Default::default()
+            }),
+        );
+        let xtool3 = tool(&server3, &dir, Some("k"));
+        let redir_denied_target = xtool3
+            .run_for_session(args("rust"), Some(guarded_session))
+            .await;
+        assert!(
+            redir_denied_target.is_error,
+            "redirect to ungranted live target must be refused"
+        );
+        assert!(
+            redir_denied_target
+                .content
+                .contains("denied by environment acme-prod"),
+            "expected explain-style denial on ungranted target redirect, got: {}",
+            redir_denied_target.content
+        );
+        assert!(
+            target.received_requests().await.unwrap().is_empty(),
+            "ungranted redirect target must not receive any request"
+        );
+
+        tools::spawn_wrap::sync_overlay_cache(
+            guarded_session,
+            Some(&tools::spawn_wrap::SessionOverlay {
+                env_names: vec!["acme-prod".to_owned()],
+                guarded: true,
+                fence: "strict".to_owned(),
+                host_rules: vec![
+                    format!("127.0.0.1:{}", addr3.port()),
+                    format!("127.0.0.1:{}", target_addr.port()),
+                ],
+                ..Default::default()
+            }),
+        );
+        let redir_allowed_target = xtool3
+            .run_for_session(args("rust"), Some(guarded_session))
+            .await;
+        assert!(
+            !redir_allowed_target.is_error,
+            "redirect to granted live target must succeed, got: {}",
+            redir_allowed_target.content
+        );
+        assert_eq!(redir_allowed_target.content, "Redirected answer.");
+        assert_eq!(target.received_requests().await.unwrap().len(), 1);
+        tools::spawn_wrap::sync_overlay_cache(guarded_session, None);
+
+        // 5. External providers expose their API URLs for guard checks.
+        assert_eq!(
+            crate::brave::Brave::new("k", Duration::from_secs(1)).api_urls(),
+            vec![crate::brave::SEARCH_URL.to_owned()]
+        );
+        assert_eq!(
+            crate::firecrawl::Firecrawl::new("https://api.firecrawl.dev/", "k", Duration::from_secs(1))
+                .api_urls(),
+            vec!["https://api.firecrawl.dev".to_owned()]
+        );
+        assert_eq!(
+            crate::openserp::Openserp::new("http://127.0.0.1:7000/", &[], None, Duration::from_secs(1))
+                .api_urls(),
+            vec!["http://127.0.0.1:7000".to_owned()]
+        );
+        assert_eq!(
+            crate::searxng::Searxng::new("http://127.0.0.1:8080/", Duration::from_secs(1)).api_urls(),
+            vec!["http://127.0.0.1:8080".to_owned()]
+        );
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

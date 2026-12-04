@@ -15,7 +15,11 @@ use rpc_core::Server;
 pub trait DocumentWhiteboardsApi {
     /// Create an empty whiteboard (no helper import); `title` defaults to `Whiteboard`.
     #[method(name = "whiteboard_create", with_extensions)]
-    async fn whiteboard_create(&self, title: Option<String>) -> RpcResult<WhiteboardCreated>;
+    async fn whiteboard_create(
+        &self,
+        title: Option<String>,
+        project: Option<String>,
+    ) -> RpcResult<WhiteboardCreated>;
     /// Store one image blob of a whiteboard (`snap/<card>/<ver>`, `mark/<mark>`, `img/<ulid>`):
     /// `mime` ∈ `image/png`, `image/jpeg`, `image/webp`, `data` base64, ≤ 3 MiB decoded; overwrites.
     #[method(name = "wb_blob_put", with_extensions)]
@@ -53,14 +57,34 @@ impl DocumentWhiteboardsApiServer for Server {
         &self,
         ext: &Extensions,
         title: Option<String>,
+        project: Option<String>,
     ) -> RpcResult<WhiteboardCreated> {
         let (_, by) = principal(ext)?;
+        let project = match project.as_deref() {
+            Some(raw) if raw.trim().is_empty() => None,
+            Some(raw) => tools::project_gate::normalize_project(Some(raw))
+                .map_err(rpc_core::failed)?,
+            None => None,
+        };
+        tools::project_gate::check_not_archived(project.as_deref()).map_err(rpc_core::failed)?;
+        let actor = documents()?;
         let m = document::wb::CreateWhiteboard {
             title,
             by,
             home: document::Homing::Here,
         };
-        doc_send(&documents()?, m).await
+        let created = doc_send(&actor, m).await?;
+        if let Some(p) = project {
+            doc_send(
+                &actor,
+                document::actor::SetProject {
+                    doc: created.doc.clone(),
+                    project: Some(p),
+                },
+            )
+            .await?;
+        }
+        Ok(created)
     }
 
     async fn wb_blob_put(

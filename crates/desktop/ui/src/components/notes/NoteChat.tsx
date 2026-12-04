@@ -10,6 +10,7 @@ import { toolsRequirements } from '@/components/chat/requirements'
 import { useTileHost } from '@/components/tiles/host'
 import { useInsideTile } from '@/components/tiles/tile-context'
 import type { AttachRef } from '@/lib/attach'
+import { activeSpaceDefaultProject, resolveTargetProject } from '@/lib/cross-space'
 import { PLAIN_OPTIONS, useDrafts } from '@/lib/drafts'
 import { EMPTY, useNoteChat } from '@/lib/note-chat'
 import { isSoloPopout } from '@/lib/popout'
@@ -135,8 +136,10 @@ export function NoteChat({
     dismiss()
     if (!session) {
       const pick = useDrafts.getState().pick
+      const targetProject = activeSpaceDefaultProject({ hostProject: resolveTargetProject('note', note) })
       const { session: id } = await api.create_session({
         ...PLAIN_OPTIONS,
+        project: targetProject,
         model: pick.model,
         effort: pick.effort,
       })

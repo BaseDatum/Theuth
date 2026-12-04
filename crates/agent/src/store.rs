@@ -69,12 +69,14 @@ pub mod endless;
 pub mod harness;
 mod knowledge_harvester;
 mod moved;
+pub mod project_envs;
 pub mod projects;
 pub mod suffixes;
 pub mod terminals;
 pub mod title_guard;
 pub mod turn_usage;
 pub mod whiteboards;
+pub mod workspaces;
 pub use capture::ATTACHED;
 pub use durability::Scope;
 pub use terminals::TERMINAL_REPLICA_TABLES;
@@ -514,6 +516,7 @@ struct SessionRow {
     mesh_id: Option<String>,
     stream_of: Option<String>,
     stream_fork_seq: Option<i64>,
+    environments: Option<String>,
 }
 
 /// Scalar subquery: column `$col` of the root above the outer `sessions` row
@@ -553,7 +556,7 @@ macro_rules! session_cols {
              sessions.observed_cancel, sessions.observed_description, sessions.observed_tool_call, \
              sessions.observed_detail, sessions.observed_cost_rule, sessions.finished_at, ",
             root_col!("mesh_id"),
-            " AS mesh_id, sessions.stream_of, sessions.stream_fork_seq"
+            " AS mesh_id, sessions.stream_of, sessions.stream_fork_seq, sessions.environments"
         )
     };
 }
@@ -573,7 +576,7 @@ macro_rules! session_cols_with_root {
          sessions.acp_session, sessions.observed_source, sessions.observed_state, sessions.observed_stop, \
          sessions.observed_cancel, sessions.observed_description, sessions.observed_tool_call, \
          sessions.observed_detail, sessions.observed_cost_rule, sessions.finished_at, \
-         r.mesh_id AS mesh_id, sessions.stream_of, sessions.stream_fork_seq"
+         r.mesh_id AS mesh_id, sessions.stream_of, sessions.stream_fork_seq, sessions.environments"
     };
 }
 
@@ -634,6 +637,11 @@ impl SessionRow {
                 .transpose()
                 .context("bad stream_of id")?,
             stream_fork_seq: r.stream_fork_seq,
+            environments: r
+                .environments
+                .as_deref()
+                .and_then(|j| serde_json::from_str::<Vec<String>>(j).ok())
+                .unwrap_or_default(),
         })
     }
 
@@ -811,7 +819,8 @@ const ROOT_HOPS: usize = 32;
 /// `0078_session_always_ask` adds `sessions.always_ask`. **80:**
 /// `0080_session_mesh_id` adds `sessions.mesh_id`. **91 (238):**
 /// `0091_desk_streams` adds `sessions.stream_of` and `sessions.stream_fork_seq`.
-pub const SESSIONS_WIRE_SCHEMA: u32 = 91;
+/// **92 (232):** `0092_session_environments` adds `sessions.environments`.
+pub const SESSIONS_WIRE_SCHEMA: u32 = 92;
 
 impl Store {
     /// Open (creating) the database in WAL mode and run migrations. Two
@@ -1267,6 +1276,8 @@ impl Store {
         let mut tables = vec!["projects", "cost_owners"];
         tables.extend(contacts::RECORD_TABLES);
         tables.extend(suffixes::SUFFIX_TABLES);
+        tables.extend(project_envs::PROJECT_ENV_TABLES);
+        tables.extend(workspaces::WORKSPACE_TABLES);
         tables.extend(TERMINAL_REPLICA_TABLES);
         tables
     }
@@ -1383,7 +1394,10 @@ impl Store {
         let tables = Self::record_replica_tables();
         let handle = replica::attach(&self.write, &tables).await?;
         self.spawn_record_replica_listener(&handle);
-        Ok((handle.announce_unstamped().await?, handle))
+        Ok((
+            handle.announce_unstamped().await? + self.reannounce_workspaces_once(&handle).await?,
+            handle,
+        ))
     }
 
     /// Attach the record-replica tables and peer FTS listener to an explicit [`replica::Engine`]
@@ -1396,7 +1410,10 @@ impl Store {
         let tables = Self::record_replica_tables();
         let handle = engine.attach(&self.write, &tables).await?;
         self.spawn_record_replica_listener(&handle);
-        Ok((handle.announce_unstamped().await?, handle))
+        Ok((
+            handle.announce_unstamped().await? + self.reannounce_workspaces_once(&handle).await?,
+            handle,
+        ))
     }
 
     /// Log rows above `seq` that are not orphaned, in seq order: what a peer
@@ -2016,6 +2033,44 @@ impl Store {
                 .await?;
         match row.and_then(|(j,)| j) {
             Some(j) => serde_json::from_str(&j).context("sessions.always_ask"),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// 232 §13.6: persist the session's active environment names as
+    /// `sessions.environments` (JSON array of strings; empty stores NULL).
+    pub async fn set_session_environments(
+        &self,
+        id: SessionId,
+        names: &[String],
+    ) -> anyhow::Result<()> {
+        let json = (!names.is_empty())
+            .then(|| serde_json::to_string(names))
+            .transpose()?;
+        let mut tx = self.begin_write().await?;
+        let res = sqlx::query("UPDATE sessions SET environments = ? WHERE id = ?")
+            .bind(json)
+            .bind(id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        anyhow::ensure!(
+            res.rows_affected() > 0,
+            "session {id} not found when persisting environments"
+        );
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// 232 §13.6: active environment names persisted for `id`; empty when bare
+    /// or session does not exist.
+    pub async fn session_environments(&self, id: SessionId) -> anyhow::Result<Vec<String>> {
+        let row: Option<(Option<String>,)> =
+            sqlx::query_as("SELECT environments FROM sessions WHERE id = ?")
+                .bind(id.to_string())
+                .fetch_optional(&self.read)
+                .await?;
+        match row.and_then(|(j,)| j) {
+            Some(j) => serde_json::from_str(&j).context("sessions.environments"),
             None => Ok(Vec::new()),
         }
     }
@@ -2986,7 +3041,7 @@ impl Store {
              FROM sessions \
              LEFT JOIN roots ON roots.id = sessions.id \
              LEFT JOIN sessions r ON r.id = roots.root_id \
-             WHERE sessions.kind != 'advisor'",
+             WHERE sessions.kind NOT IN ('advisor', 'system')",
         )
         .fetch_all(&self.read)
         .await?;
@@ -3015,7 +3070,7 @@ impl Store {
              COALESCE(json_extract(m.excluded, '$.whole'), 0) \
              FROM messages m JOIN sessions s ON s.id = m.session_id \
              WHERE m.seq < COALESCE(s.cut_at, 9223372036854775807) \
-             AND s.kind != 'advisor' \
+             AND s.kind NOT IN ('advisor', 'system') \
              AND json_extract(m.body, '$.role') IN ('User', 'Assistant') \
              ORDER BY m.session_id, m.seq",
         )
@@ -3411,13 +3466,13 @@ impl Store {
         let now = chrono::Utc::now().to_rfc3339();
         let inserted = sqlx::query(concat!(
             "INSERT INTO sessions (id, created_at, updated_at, title, tags, model, parent, name, effort, cwd, context_revision, project, owner, epoch, knowledge_identity, \
-             memory, endless_base, endless_filter, endless_view_bytes, endless_paused, endless_spend_override, endless_model, endless_agent_model, endless_effort, endless_agent_effort, endless_tail_mode, endless_tail_low, endless_tail_high) \
+             memory, endless_base, endless_filter, endless_view_bytes, endless_paused, endless_spend_override, endless_model, endless_agent_model, endless_effort, endless_agent_effort, endless_tail_mode, endless_tail_low, endless_tail_high, environments) \
              SELECT ?, ?, ?, title, tags, model, NULL, NULL, effort, cwd, context_revision, ",
             root_col!("project"),
             ", ?, 1, ",
             root_col!("knowledge_identity"),
-            ", memory, endless_base, endless_filter, endless_view_bytes, endless_paused, endless_spend_override, endless_model, endless_agent_model, endless_effort, endless_agent_effort, endless_tail_mode, endless_tail_low, endless_tail_high \
-             FROM sessions WHERE id = ?"
+            ", memory, endless_base, endless_filter, endless_view_bytes, endless_paused, endless_spend_override, endless_model, endless_agent_model, endless_effort, endless_agent_effort, endless_tail_mode, endless_tail_low, endless_tail_high, \
+             environments FROM sessions WHERE id = ?"
         ))
         .bind(&new)
         .bind(&now)
@@ -3598,14 +3653,14 @@ impl Store {
         sqlx::query(concat!(
             "INSERT INTO sessions (id, created_at, updated_at, title, tags, model, parent, name, effort, cwd, context_revision, project, owner, epoch, knowledge_identity, kind, desk, stream_of, stream_fork_seq, \
              hidden_tools, unattended, \
-             memory, endless_base, endless_filter, endless_view_bytes, endless_paused, endless_spend_override, endless_model, endless_agent_model, endless_effort, endless_agent_effort, endless_tail_mode, endless_tail_low, endless_tail_high) \
+             memory, endless_base, endless_filter, endless_view_bytes, endless_paused, endless_spend_override, endless_model, endless_agent_model, endless_effort, endless_agent_effort, endless_tail_mode, endless_tail_low, endless_tail_high, environments) \
              SELECT ?1, ?2, ?2, ?3, tags, model, ?4, ?5, effort, cwd, context_revision, ",
             root_col!("project"),
             ", ?6, 1, ",
             root_col!("knowledge_identity"),
             ", 'stream', NULL, ?4, ?7, \
              hidden_tools, unattended, \
-             memory, endless_base, endless_filter, endless_view_bytes, endless_paused, endless_spend_override, endless_model, endless_agent_model, endless_effort, endless_agent_effort, endless_tail_mode, endless_tail_low, endless_tail_high \
+             memory, endless_base, endless_filter, endless_view_bytes, endless_paused, endless_spend_override, endless_model, endless_agent_model, endless_effort, endless_agent_effort, endless_tail_mode, endless_tail_low, endless_tail_high, environments \
              FROM sessions WHERE id = ?4"
         ))
         .bind(&new)
@@ -4243,7 +4298,7 @@ impl Store {
             " FROM sessions \
              LEFT JOIN roots ON roots.id = sessions.id \
              LEFT JOIN sessions r ON r.id = roots.root_id \
-             WHERE (? OR sessions.kind != 'advisor') \
+             WHERE (? OR sessions.kind != 'advisor') AND sessions.kind != 'system' \
              ORDER BY sessions.pinned DESC, sessions.updated_at DESC, sessions.id DESC"
         ))
         .bind(include_advisors)
@@ -4272,7 +4327,7 @@ impl Store {
             " FROM sessions \
              LEFT JOIN roots ON roots.id = sessions.id \
              LEFT JOIN sessions r ON r.id = roots.root_id \
-             WHERE sessions.kind != 'advisor' AND r.mesh_id = ? \
+             WHERE sessions.kind NOT IN ('advisor', 'system') AND r.mesh_id = ? \
              ORDER BY sessions.pinned DESC, sessions.updated_at DESC, sessions.id DESC"
         ))
         .bind(mesh_id)
@@ -5623,8 +5678,8 @@ mod tests {
     #[tokio::test]
     async fn sessions_wire_schema_tracks_the_replicated_columns() {
         const SNAPSHOT: (u32, &str) = (
-            91,
-            "sessions: id,created_at,title,model,parent,name,effort,cut_at,agent,acp_session,cwd,updated_at,pinned,todo_version,context_revision,scope,alias,project,archived,tags,harness_model,unattended,owner,epoch,desk,harness_commands,context_size,acp_skills,last_stop,finished_at,kind,memory,endless_base,endless_filter,endless_view_bytes,budget,observed_source,observed_state,observed_stop,observed_cancel,observed_description,observed_tool_call,observed_detail,observed_cursor,observed_cost_rule,notebook,acp_previous,endless_paused,endless_spend_override,endless_model,endless_agent_model,approvals,communication,contact_inbox,hidden_tools,endless_effort,endless_agent_effort,knowledge_identity,endless_tail_mode,endless_tail_low,endless_tail_high,always_ask,mesh_id,stream_of,stream_fork_seq
+            92,
+            "sessions: id,created_at,title,model,parent,name,effort,cut_at,agent,acp_session,cwd,updated_at,pinned,todo_version,context_revision,scope,alias,project,archived,tags,harness_model,unattended,owner,epoch,desk,harness_commands,context_size,acp_skills,last_stop,finished_at,kind,memory,endless_base,endless_filter,endless_view_bytes,budget,observed_source,observed_state,observed_stop,observed_cancel,observed_description,observed_tool_call,observed_detail,observed_cursor,observed_cost_rule,notebook,acp_previous,endless_paused,endless_spend_override,endless_model,endless_agent_model,approvals,communication,contact_inbox,hidden_tools,endless_effort,endless_agent_effort,knowledge_identity,endless_tail_mode,endless_tail_low,endless_tail_high,always_ask,mesh_id,stream_of,stream_fork_seq,environments
 messages: session_id,seq,body,excluded,vision,at,thinking_ms,advisory,channel,moved,peer
 epochs: session_id,n,at_seq,tail_from,head,created_at,excluded
 todo_snapshots: session_id,at_seq,k,source,items
@@ -8600,6 +8655,39 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
             .await
             .unwrap();
         assert!(store.session_always_ask(id).await.is_err());
+    }
+
+    /// 232 §13.6: per-session active environments round-trip, populate
+    /// `SessionSummary::environments`, survive reopen, and clear to NULL.
+    #[tokio::test]
+    async fn session_environments_round_trips_and_survives_reopen() {
+        let (store, id, dir) = seeded().await;
+        assert!(store.session_environments(id).await.unwrap().is_empty());
+        assert!(store.session(id).await.unwrap().unwrap().environments.is_empty());
+        let names = vec!["acme-prod".to_string(), "acme-eks".to_string()];
+        store.set_session_environments(id, &names).await.unwrap();
+        assert_eq!(
+            store.session(id).await.unwrap().unwrap().environments,
+            names
+        );
+        store.close().await;
+        drop(store);
+        let store = Store::open(&dir.path().join("sessions.sqlite"), None)
+            .await
+            .unwrap();
+        assert_eq!(store.session_environments(id).await.unwrap(), names);
+        assert_eq!(
+            store.session(id).await.unwrap().unwrap().environments,
+            names
+        );
+        store.set_session_environments(id, &[]).await.unwrap();
+        let raw: Option<String> =
+            sqlx::query_scalar("SELECT environments FROM sessions WHERE id = ?")
+                .bind(id.to_string())
+                .fetch_one(&store.read)
+                .await
+                .unwrap();
+        assert_eq!(raw, None);
     }
 
     /// 197: a fence and a `show` source come out under the revision guard,

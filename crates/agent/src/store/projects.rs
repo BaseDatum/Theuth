@@ -85,6 +85,15 @@ impl Store {
         .collect())
     }
 
+    /// Names of every project row whose status is `'archived'`.
+    pub async fn archived_project_names(&self) -> anyhow::Result<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT name FROM projects WHERE status = 'archived' ORDER BY name",
+        )
+        .fetch_all(&self.read)
+        .await?)
+    }
+
     /// The row of project `name`, if any.
     pub async fn project_row(&self, name: &str) -> anyhow::Result<Option<Project>> {
         Ok(sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!(
@@ -327,10 +336,11 @@ mod tests {
     }
 
     /// `projects` is a record-replica table, not a session-log one: 0079 left the session wire
-    /// schema where 219's 0078 put it; `0080_session_mesh_id` bumped it to 80 since.
+    /// schema where 219's 0078 put it; `0080_session_mesh_id` (80), `0091_desk_streams` (91), and
+    /// `0092_session_environments` (92) bumped it since.
     #[tokio::test]
     async fn record_table_no_wire_bump() {
-        assert_eq!(crate::store::SESSIONS_WIRE_SCHEMA, 91);
+        assert_eq!(crate::store::SESSIONS_WIRE_SCHEMA, 92);
         assert!(
             !super::super::capture::ATTACHED
                 .iter()

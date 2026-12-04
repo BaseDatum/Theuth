@@ -36,15 +36,17 @@ test('188: fifteen categories in column order (#3 Prompt after Agent, Compute af
   }
 })
 
-test('225 + 221 §8: Security holds Vault (at `vault`, twelve vault methods) then Secrets (at `external-secrets`; `secrets` still redirects to the page)', () => {
+test('225 + 221 §8 + 232: Security holds Vault (at `vault`, twelve vault methods), Secrets (at `external-secrets`; `secrets` still redirects to the page), then Environments (at `environment-settings`; `environments` redirects to Vault)', () => {
   const security = CATEGORIES.find((category) => category.id === 'security')!
   expect(security.tabs.map((tab) => [tab.id, tab.label])).toEqual([
     ['vault', 'Vault'],
     ['external-secrets', 'Secrets'],
+    ['environment-settings', 'Environments'],
   ])
   expect(security.tabs[0].required?.methods).toHaveLength(12)
   expect(security.tabs[0].required?.methods).toContain('vault_unseal_requests')
   expect(isTab('secrets')).toBe(false)
+  expect(isTab('environments')).toBe(false)
   expect(security.tabs.find((tab) => tab.id === 'external-secrets')?.required?.methods).toEqual(['get_external_settings', 'set_external_setting'])
 })
 
@@ -196,7 +198,7 @@ test('the scope of every tab, as the settings recon placed it', () => {
   expect(by('everywhere')).toEqual(['prompts', 'mesh', 'devices', 'cloud-nodes', 'shared', 'contacts', 'shared-chats', 'shared-notes', 'sharing', 'domains', 'tools', 'browser'])
   expect(by('hub')).toEqual(['dreaming', 'double', 'signal', 'slack', 'telegram'])
   expect(by('machine', true)).toEqual(['models', 'helpers', 'providers', 'loop', 'memory', 'approvals', 'advisor', 'autoresearch', 'system', 'voice-dictionary', 'templates', 'briefs', 'categories', 'builtins', 'search', 'plugins'])
-  expect(by('machine', false)).toEqual(['app', 'harnesses', 'decision', 'voice', 'dictation', 'voice-key', 'voice-history', 'meetings', 'detection', 'live', 'speakers', 'calendar', 'upcoming', 'machine', 'messaging', 'vms', 'events', 'vault', 'external-secrets', 'mcp', 'computer'])
+  expect(by('machine', false)).toEqual(['app', 'harnesses', 'decision', 'voice', 'dictation', 'voice-key', 'voice-history', 'meetings', 'detection', 'live', 'speakers', 'calendar', 'upcoming', 'machine', 'messaging', 'vms', 'events', 'vault', 'external-secrets', 'environment-settings', 'mcp', 'computer'])
 })
 
 test('notApplicable: a headless engine dims the mic, display and user tabs only; the desktop daemon dims none', () => {

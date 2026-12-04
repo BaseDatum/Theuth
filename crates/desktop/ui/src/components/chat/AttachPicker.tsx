@@ -28,10 +28,12 @@ import {
   loadRecents,
   nextTab,
 } from '@/lib/attach-picker'
+import { resolveTargetProject } from '@/lib/cross-space'
+import { inLens, MAIN_ID, useActiveLens } from '@/lib/lens'
 import { useKeyboardInset } from '@/lib/mobile'
 import { isPrivate } from '@/lib/private'
 import { queryKeys, useApi } from '@/lib/rpc'
-import { LIMITS } from '@/lib/search'
+import { callScopedSearch, LIMITS, scopedSearchQueryKey, searchScopeForLens } from '@/lib/search'
 import { SearchQueue } from '@/lib/search-queue'
 import { cn } from '@/lib/utils'
 import { useEngines } from '@/link/engines'
@@ -129,8 +131,12 @@ export function AttachPicker({
   const [highlighted, setHighlighted] = useState('')
   const [preview, setPreview] = useState(true)
   const [showArchived, setShowArchived] = useState(false)
+  const [everywhere, setEverywhere] = useState(false)
   const [limits, setLimits] = useState<Partial<Record<SearchCategory, number>>>({})
   const [pressed, setPressed] = useState<Row | null>(null)
+  const activeLens = useActiveLens()
+  const showScopeToggle = activeLens.id !== MAIN_ID
+  const scope = useMemo(() => searchScopeForLens(activeLens, everywhere), [activeLens, everywhere])
   const inputRef = useRef<HTMLInputElement>(null)
   const pressTimer = useRef<number | null>(null)
   const now = useMemo(() => new Date(), [open]) // eslint-disable-line react-hooks/exhaustive-deps -- one clock per open
@@ -146,6 +152,7 @@ export function AttachPicker({
       setDebounced('')
       setSelected(new Map())
       setHighlighted('')
+      setEverywhere(false)
       setLimits({})
       setPressed(null)
       return
@@ -221,17 +228,18 @@ export function AttachPicker({
   // ---- Query path: one `search` per tab selection, per-category Show more pages, a poll while a group indexes (49 §4.5).
   const cats = categoriesFor(tab)
   const searching = open && debounced !== '' && cats.length > 0
+  const searchReqKey = `${debounced}\0${scope.scopeKey}`
   const base = useQuery({
-    queryKey: queryKeys.search(debounced, cats, LIMITS[0], -1),
-    queryFn: () => queue.run(debounced, () => api.search(debounced, cats, LIMITS[0])),
+    queryKey: scopedSearchQueryKey(debounced, cats, LIMITS[0], -1, scope.scopeKey),
+    queryFn: () => queue.run(searchReqKey, () => callScopedSearch(api, debounced, cats, LIMITS[0], scope.params)),
     enabled: canQuery1_6 && (searching),
     refetchInterval: (q) => (q.state.data?.groups.some((g) => g.page.state === 'indexing') ? INDEXING_POLL_MS : false),
   })
   const moreCats = cats.filter((c) => (limits[c] ?? LIMITS[0]) > LIMITS[0])
   const more = useQueries({
     queries: moreCats.map((c) => ({
-      queryKey: queryKeys.search(debounced, [c], limits[c] ?? LIMITS[0], -1),
-      queryFn: () => queue.run(debounced, () => api.search(debounced, [c], limits[c] ?? LIMITS[0])),
+      queryKey: scopedSearchQueryKey(debounced, [c], limits[c] ?? LIMITS[0], -1, scope.scopeKey),
+      queryFn: () => queue.run(searchReqKey, () => callScopedSearch(api, debounced, [c], limits[c] ?? LIMITS[0], scope.params)),
       enabled: canQuery1_7 && (searching),
     })),
   })
@@ -343,7 +351,15 @@ export function AttachPicker({
 
   if (browsing) {
     if (tab === 'all') {
-      const recent = recents.slice(0, 8).map(fromRef)
+      const recent = recents
+        .filter((r) => {
+          if (!scope.scoped) return true
+          if (r.kind === 'knowledge' || r.kind === 'terminal' || r.kind === 'file') return true
+          const p = resolveTargetProject(r.kind, r.id)
+          return inLens(activeLens, p)
+        })
+        .slice(0, 8)
+        .map(fromRef)
       if (recent.length) groups.push({ id: 'recent', heading: 'Recent', rows: recent })
       if (session) {
         const rows = inThisChat(mine.data ?? [], entries, 6, now).map(fromRef)
@@ -359,6 +375,7 @@ export function AttachPicker({
             id: 'note',
             heading: TAB_LABEL.note,
             rows: [...(notes.data ?? [])]
+              .filter((d) => !scope.scoped || inLens(activeLens, d.project ?? null))
               .sort((a, b) => Number(b.updated_ms) - Number(a.updated_ms))
               .slice(0, n)
               .map((d) => row({ kind: 'note', doc: d }, now)),
@@ -367,7 +384,7 @@ export function AttachPicker({
         case 'knowledge':
           groups.push({
             id: 'knowledge',
-            heading: TAB_LABEL.knowledge,
+            heading: `${TAB_LABEL.knowledge}${scope.scoped ? ' · Global' : ''}`,
             rows: [...(knowledge.data ?? [])]
               .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''))
               .slice(0, n)
@@ -379,9 +396,14 @@ export function AttachPicker({
             id: 'artifact',
             heading: TAB_LABEL.artifact,
             rows: latestVersions(artifacts.data ?? [])
+              .filter((a) => {
+                if (!scope.scoped) return true
+                const p = (a as { project?: string | null }).project ?? sessions.data?.find((s) => s.id === a.session)?.project ?? null
+                return inLens(activeLens, p)
+              })
               .slice(0, n)
               .map((a) => {
-                const p = sessions.data?.find((s) => s.id === a.session)?.project
+                const p = (a as { project?: string | null }).project ?? sessions.data?.find((s) => s.id === a.session)?.project
                 return row({ kind: 'artifact', artifact: a, sessionTitle: sessionTitle(a.session) }, now, {
                   badges: p && p !== project ? [p] : [],
                 })
@@ -398,7 +420,8 @@ export function AttachPicker({
                   s.parent === null &&
                   s.id !== session &&
                   (showArchived || !s.archived) &&
-                  (s.retention !== 'private' || (session !== null && isPrivate(session))),
+                  (s.retention !== 'private' || (session !== null && isPrivate(session))) &&
+                  (!scope.scoped || inLens(activeLens, s.project ?? null)),
               )
               .slice(0, n)
               .map((s) => row({ kind: 'session', session: s }, now, { badges: s.project ? [s.project] : [], archived: s.archived })),
@@ -414,7 +437,10 @@ export function AttachPicker({
           groups.push({
             id: 'meeting',
             heading: TAB_LABEL.meeting,
-            rows: (meetings.data ?? []).slice(0, n).map((m) => row({ kind: 'meeting', meeting: m }, now)),
+            rows: (meetings.data ?? [])
+              .filter((m) => !scope.scoped || inLens(activeLens, m.project ?? null))
+              .slice(0, n)
+              .map((m) => row({ kind: 'meeting', meeting: m }, now)),
           })
           break
       }
@@ -692,7 +718,39 @@ export function AttachPicker({
           />
         </div>
       )}
-      <div className="shrink-0 border-b">{tabs}</div>
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b">
+        <div className="min-w-0 flex-1">{tabs}</div>
+        {showScopeToggle && (
+          <div className="shrink-0 pr-2" onKeyDown={(e) => e.stopPropagation()}>
+            <ToggleGroup
+              type="single"
+              value={everywhere ? 'everywhere' : 'space'}
+              onValueChange={(v) => {
+                if (!v) return
+                setEverywhere(v === 'everywhere')
+                setLimits({})
+              }}
+              aria-label="Attach scope"
+              className="rounded-full border border-border-subtle p-0.5"
+            >
+              <ToggleGroupItem
+                value="space"
+                data-testid="attach-scope-space"
+                className="h-6 rounded-full px-2 text-[11px] text-fg-secondary data-[state=on]:bg-accent data-[state=on]:text-foreground"
+              >
+                {activeLens.name}
+              </ToggleGroupItem>
+              <ToggleGroupItem
+                value="everywhere"
+                data-testid="attach-scope-everywhere"
+                className="h-6 rounded-full px-2 text-[11px] text-fg-secondary data-[state=on]:bg-accent data-[state=on]:text-foreground"
+              >
+                Everywhere
+              </ToggleGroupItem>
+            </ToggleGroup>
+          </div>
+        )}
+      </div>
       <div aria-live="polite" className="sr-only">
         {announce}
       </div>

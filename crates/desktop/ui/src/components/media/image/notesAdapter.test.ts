@@ -299,6 +299,7 @@ describe('extractImageMediaSpec', () => {
     source: null,
     version: 1,
     created_at: 100,
+    project: null,
     ...overrides,
   })
 

@@ -20,6 +20,8 @@ import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { SidebarMenuAction, useSidebarIsMobile } from '@/components/ui/sidebar'
 import { openNewChat } from '@/components/chat/NewChatPane'
+import { openAcrossLenses } from '@/lib/cross-space'
+import { inLens, type Lens, MAIN_ID, useActiveLens } from '@/lib/lens'
 import { chatLeaves, usePanes } from '@/lib/panes'
 import { routed } from '@/lib/owner'
 import { queryKeys, useApi } from '@/lib/rpc'
@@ -310,16 +312,54 @@ export function watchListOffset(
   return () => ro.disconnect()
 }
 
+/** Filter `sessions` to those whose root session belongs to `lens` (Main includes everything incl. Unfiled). */
+export function filterSessionsByLens(sessions: readonly SessionSummary[], lens: Lens): SessionSummary[] {
+  const visible = sessions.filter((s) => s.kind !== 'system')
+  if (lens.id === MAIN_ID || lens.projects === null) return visible
+  const byId = new Map(visible.map((s) => [s.id, s]))
+  const rootProject = (s: SessionSummary): string | null => {
+    const visited = new Set<string>()
+    let cur: SessionSummary | undefined = s
+    while (cur) {
+      if (cur.project) return cur.project
+      if (!cur.parent || visited.has(cur.parent)) break
+      visited.add(cur.id)
+      cur = byId.get(cur.parent)
+    }
+    return null
+  }
+  return visible.filter((s) => inLens(lens, rootProject(s)))
+}
+
+/** Running root sessions outside `lens` (for the `"N running elsewhere"` pill in sidebar & rail). */
+export function runningOutsideLens(
+  roots: readonly SessionSummary[],
+  activeSet: ReadonlySet<string>,
+  lens: Lens,
+): SessionSummary[] {
+  if (lens.id === MAIN_ID || lens.projects === null || activeSet.size === 0) return []
+  return roots.filter(
+    (s) =>
+      activeSet.has(s.id) &&
+      s.desk == null &&
+      notAdvisor(s) &&
+      notStudy(s) &&
+      !inLens(lens, s.project),
+  )
+}
+
 /**
  * What the chat list and the collapsed rail's sections are built from: `list_sessions`, its subtrees, the roots in
  * `Active` (ACTIVE-TOP) and those lingering there (LINGER), and which sessions wait on the user (`prompting`).
+ * Scoped to the active Space lens; running chats outside the Space are returned in `runningElsewhere`.
  */
 export function useSidebarSessions() {
   const canQuery1 = useQuerySupport(["list_sessions"])
   const api = useApi()
-  const { data: sessions = [] } = useQuery({ enabled: canQuery1, queryKey: queryKeys.sessions, queryFn: () => api.list_sessions() })
-  const subs = useMemo(() => subtrees(sessions), [sessions])
-  const roots = useMemo(() => sessions.filter((s) => s.parent === null), [sessions])
+  const activeLens = useActiveLens()
+  const { data: allSessions = [] } = useQuery({ enabled: canQuery1, queryKey: queryKeys.sessions, queryFn: () => api.list_sessions() })
+  const allSubs = useMemo(() => subtrees(allSessions), [allSessions])
+  const allRoots = useMemo(() => allSessions.filter((s) => s.parent === null), [allSessions])
   const approvals = useApprovals((s) => s.pending)
   const asks = useAsks((s) => s.pending)
   const secrets = useSecretRequests((s) => s.pending)
@@ -333,40 +373,60 @@ export function useSidebarSessions() {
   const activeSessionsKey = useSessions((s) => s.activeSessionsKey)
   // Driven by O(1) `activeSessionsKey` so 60 Hz streaming deltas never re-scan 1,500+ sessions.
   const hot = useMemo(
-    () => activeRoots(roots, subs, sessionsStore.getState().sessions, prompting).join('\n'),
-    [roots, subs, prompting, activeSessionsKey, sessionsStore],
+    () => activeRoots(allRoots, allSubs, sessionsStore.getState().sessions, prompting).join('\n'),
+    [allRoots, allSubs, prompting, activeSessionsKey, sessionsStore],
   )
-  const activeSet = useMemo(() => new Set(hot ? hot.split('\n') : []), [hot])
+  const allActiveSet = useMemo(() => new Set(hot ? hot.split('\n') : []), [hot])
   // LINGER: when this client watched each root leave `active` (a job or terminal ends with no persisted turn end).
   const [seen, setSeen] = useState<ReadonlyMap<string, number>>(() => new Map())
   const [now, setNow] = useState(() => Date.now())
-  const wasActive = useRef(activeSet)
+  const wasActive = useRef(allActiveSet)
   useEffect(() => {
-    const left = [...wasActive.current].filter((id) => !activeSet.has(id))
-    wasActive.current = activeSet
+    const left = [...wasActive.current].filter((id) => !allActiveSet.has(id))
+    wasActive.current = allActiveSet
     if (!left.length) return
     const t = Date.now()
     setSeen((prev) => new Map([...prev, ...left.map((id): [string, number] => [id, t])]))
     setNow(t)
-  }, [activeSet])
+  }, [allActiveSet])
   const windowMs = useLinger((s) => s.hours) * HOUR
   // Keyed by a joined string like `hot`, so the map (and the rows) stay the same object until a root enters or leaves.
   const recentKey = useMemo(
-    () => [...lingeringRoots(roots, subs, activeSet, seen, now, windowMs)].map(([id, t]) => `${id} ${t}`).join('\n'),
-    [roots, subs, activeSet, seen, now, windowMs],
+    () => [...lingeringRoots(allRoots, allSubs, allActiveSet, seen, now, windowMs)].map(([id, t]) => `${id} ${t}`).join('\n'),
+    [allRoots, allSubs, allActiveSet, seen, now, windowMs],
   )
-  const recent = useMemo(
+  const allRecent = useMemo(
     (): ReadonlyMap<string, number> => new Map(recentKey ? recentKey.split('\n').map((l): [string, number] => { const [id = '', t = '0'] = l.split(' '); return [id, Number(t)] }) : []),
     [recentKey],
   )
   // Re-evaluate when the first lingering root's window ends, so it files back into its place on time.
   useEffect(() => {
-    const at = lingerExpiry(recent, windowMs)
+    const at = lingerExpiry(allRecent, windowMs)
     if (at === null) return
     const timer = setTimeout(() => setNow(Date.now()), Math.max(0, at - Date.now()) + 250)
     return () => clearTimeout(timer)
-  }, [recent, windowMs])
-  return { sessions, subs, activeSet, recent, prompting }
+  }, [allRecent, windowMs])
+
+  const sessions = useMemo(() => filterSessionsByLens(allSessions, activeLens), [allSessions, activeLens])
+  const visibleIds = useMemo(() => new Set(sessions.map((s) => s.id)), [sessions])
+  const subs = useMemo(() => (activeLens.id === MAIN_ID ? allSubs : subtrees(sessions)), [activeLens.id, allSubs, sessions])
+  const activeSet = useMemo(() => {
+    if (activeLens.id === MAIN_ID) return allActiveSet
+    const scoped = new Set<string>()
+    for (const id of allActiveSet) if (visibleIds.has(id)) scoped.add(id)
+    return scoped
+  }, [activeLens.id, allActiveSet, visibleIds])
+  const recent = useMemo(() => {
+    if (activeLens.id === MAIN_ID) return allRecent
+    const scoped = new Map<string, number>()
+    for (const [id, t] of allRecent) if (visibleIds.has(id)) scoped.set(id, t)
+    return scoped
+  }, [activeLens.id, allRecent, visibleIds])
+  const runningElsewhere = useMemo(
+    () => runningOutsideLens(allRoots, allActiveSet, activeLens),
+    [allRoots, allActiveSet, activeLens],
+  )
+  return { sessions, subs, activeSet, recent, prompting, runningElsewhere }
 }
 
 /**
@@ -393,7 +453,7 @@ export function SessionList({
   active: string | undefined
   tick?: Ticks
 }) {
-  const { sessions, subs, activeSet, recent } = useSidebarSessions()
+  const { sessions, subs, activeSet, recent, runningElsewhere = [] } = useSidebarSessions()
   const api = useApi()
   const qc = useQueryClient()
   const navigate = useNavigate()
@@ -523,6 +583,57 @@ export function SessionList({
   }, [reveal, scrollEl, rows, collapsed, v, tick])
   return (
     <>
+      {runningElsewhere.length > 0 && !tick && (
+        <div className="shrink-0 px-2.5 pt-2 pb-1">
+          {runningElsewhere.length === 1 ? (
+            <button
+              type="button"
+              data-testid="running-elsewhere-pill"
+              onClick={() => {
+                const s = runningElsewhere[0]!
+                openAcrossLenses(
+                  { kind: 'session', id: s.id, project: s.project, title: s.title ?? undefined },
+                  { navigate: (href) => void navigate({ href }) },
+                )
+              }}
+              className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border-subtle bg-layer-2 px-2.5 py-0.5 text-[11px] text-fg-secondary transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden />
+              <span className="truncate">1 running elsewhere</span>
+            </button>
+          ) : (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  data-testid="running-elsewhere-pill"
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border-subtle bg-layer-2 px-2.5 py-0.5 text-[11px] text-fg-secondary transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden />
+                  <span className="truncate">{runningElsewhere.length} running elsewhere</span>
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-64">
+                {runningElsewhere.map((s) => (
+                  <DropdownMenuItem
+                    key={s.id}
+                    onSelect={() =>
+                      openAcrossLenses(
+                        { kind: 'session', id: s.id, project: s.project, title: s.title ?? undefined },
+                        { navigate: (href) => void navigate({ href }) },
+                      )
+                    }
+                  >
+                    <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden />
+                    <span className="min-w-0 flex-1 truncate">{s.title?.trim() || 'Untitled chat'}</span>
+                    <span className="shrink-0 text-[10px] text-fg-tertiary">{s.project ?? 'Unfiled'}</span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+        </div>
+      )}
       {/* `shrink-0`: a flex item of the scroller; without it the column layout squeezes the measured height away. */}
       <ul ref={list} className="relative block shrink-0" style={{ height: v.getTotalSize() }}>
         {v.getVirtualItems().map((item) => {

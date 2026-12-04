@@ -300,6 +300,24 @@ impl SharedDeckState {
         self.deleted_decks.lock().contains(deck_id)
     }
 
+    /// 233 §6.2: read a Deck's project label from `document::actor::ProjectOf`.
+    pub async fn deck_project(&self, deck_id: &str) -> Option<String> {
+        self.document
+            .ask(document::actor::ProjectOf {
+                doc: DocId(deck_id.to_owned()),
+            })
+            .send()
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// 233 §6.2: refuse Deck writes / script runs when the Deck's project is archived.
+    pub async fn check_deck_project_active(&self, deck_id: &str) -> Result<(), String> {
+        let project = self.deck_project(deck_id).await;
+        tools::project_gate::check_not_archived(project.as_deref())
+    }
+
     pub fn head_pending_approval(&self, deck_id: &str) -> Option<PendingApproval> {
         self.pending_approvals
             .lock()
@@ -1250,6 +1268,7 @@ impl DeckOwner {
         }
         match op {
             RuntimeControlOp::Start => {
+                self.shared.check_deck_project_active(&self.deck_id).await?;
                 let Some(script) = self.active_script.clone() else {
                     return Err(
                         "no approved script revision for this Deck (pending revisions require owner approval before starting)".into(),
@@ -1348,6 +1367,7 @@ impl DeckOwner {
                 Ok(self.status())
             }
             RuntimeControlOp::Resume => {
+                self.shared.check_deck_project_active(&self.deck_id).await?;
                 let Some(script) = self.active_script.clone() else {
                     return Err("no approved script revision to resume".into());
                 };
@@ -1371,6 +1391,7 @@ impl DeckOwner {
                 Ok(self.status())
             }
             RuntimeControlOp::RunOnce => {
+                self.shared.check_deck_project_active(&self.deck_id).await?;
                 let Some(script) = self.active_script.clone() else {
                     return Err(
                         "no approved script revision for this Deck (pending revisions require owner approval)".into(),
@@ -1469,6 +1490,11 @@ impl DeckOwner {
             self.broadcast_status();
             return;
         };
+        if let Err(err) = self.shared.check_deck_project_active(&self.deck_id).await {
+            tracing::info!(deck = %self.deck_id, reason = %err, "skipping scheduled deck tick: project archived");
+            self.schedule_next_wake(&script, None);
+            return;
+        }
         let turn_epoch = self.run_epoch;
         if let Err(err) = self.ensure_checkout(&script, turn_epoch).await {
             if err != DECK_TURN_CANCELLED && !self.is_fenced(turn_epoch, script.rev).await {
@@ -2205,6 +2231,15 @@ impl DeckOwner {
             ));
         }
 
+        if let Err(err) = self.shared.check_deck_project_active(&self.deck_id).await {
+            return Ok(err_resp(
+                InteractErrorCode::ExecutionError,
+                err,
+                0,
+                self.run_epoch,
+            ));
+        }
+
         if let Err(err) = self.refresh_scripts_from_store().await {
             return Ok(err_resp(
                 InteractErrorCode::ExecutionError,
@@ -2512,6 +2547,7 @@ impl Message<ListDecks> for DeckSupervisor {
                 home_engine_id: status.mesh.as_ref().map(|m| m.home_engine_id.clone()),
                 trusted: status.trusted,
                 pin,
+                project: d.project,
                 updated_ms: d.updated_ms,
             });
         }
@@ -2524,6 +2560,7 @@ pub struct CreateDeckMsg {
     pub title: Option<String>,
     pub description: Option<String>,
     pub example: bool,
+    pub project: Option<String>,
     pub by: Principal,
 }
 
@@ -2535,6 +2572,12 @@ impl Message<CreateDeckMsg> for DeckSupervisor {
         m: CreateDeckMsg,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
+        let project = match m.project.as_deref() {
+            Some(raw) if raw.trim().is_empty() => None,
+            Some(raw) => agent::project::normalize_project(Some(raw))?,
+            None => None,
+        };
+        tools::project_gate::check_not_archived(project.as_deref())?;
         let detail = if m.example {
             crate::example::create_workspace_pulse_example(self, m.by).await?
         } else {
@@ -2562,6 +2605,17 @@ impl Message<CreateDeckMsg> for DeckSupervisor {
             self.publish_changed(&deck_id, created.title, false).await;
             self.build_detail(&deck_id, m.by).await?
         };
+        if let Some(p) = project {
+            self.shared
+                .document
+                .ask(document::actor::SetProject {
+                    doc: DocId(detail.doc.doc_id.clone()),
+                    project: Some(p),
+                })
+                .send()
+                .await
+                .map_err(|e| format!("{e}"))?;
+        }
         Ok(detail)
     }
 }
@@ -2832,6 +2886,14 @@ impl Message<RecoverEnabledDecksMsg> for DeckSupervisor {
             }
 
             if !(rec.stream_enabled || rec.schedule_enabled) || rec.active_rev.is_none() {
+                continue;
+            }
+            if let Err(err) = self.shared.check_deck_project_active(&rec.deck_id).await {
+                tracing::info!(
+                    deck = %rec.deck_id,
+                    reason = %err,
+                    "skipping boot auto-resume for Deck in archived project"
+                );
                 continue;
             }
             match self.shared.store.get_active_script(&rec.deck_id).await {
@@ -3125,6 +3187,7 @@ impl Message<ScheduleSetMsg> for DeckSupervisor {
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         let doc = self.verify_deck_exists(&m.deck_id).await?;
+        self.shared.check_deck_project_active(&m.deck_id).await?;
         let _ = self.require_home(&m.deck_id).await?;
         let rec = self
             .shared
@@ -3197,6 +3260,7 @@ impl Message<PinSetMsg> for DeckSupervisor {
 
     async fn handle(&mut self, m: PinSetMsg, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let doc = self.verify_deck_exists(&m.deck_id).await?;
+        self.shared.check_deck_project_active(&m.deck_id).await?;
         let rec = self
             .shared
             .store
@@ -3204,6 +3268,7 @@ impl Message<PinSetMsg> for DeckSupervisor {
             .await
             .map_err(|e| format!("{e:#}"))?;
         let (status, _, _) = self.get_runtime_snapshot(&m.deck_id).await?;
+        let project = self.shared.deck_project(&m.deck_id).await;
         self.publish_changed(&m.deck_id, doc.title.clone(), false)
             .await;
         Ok(DeckSummary {
@@ -3219,6 +3284,7 @@ impl Message<PinSetMsg> for DeckSupervisor {
             pending_rev: status.pending_rev,
             home_engine_id: status.mesh.as_ref().map(|mesh| mesh.home_engine_id.clone()),
             pin: rec.pin,
+            project,
             updated_ms: Utc::now().timestamp_millis(),
         })
     }
@@ -3431,6 +3497,7 @@ impl Message<ProposeScriptMsg> for DeckSupervisor {
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         let doc = self.verify_deck_exists(&m.deck_id).await?;
+        self.shared.check_deck_project_active(&m.deck_id).await?;
         validate_script_proposal(&m.code, &m.declared_actions, &m.triggers, &m.change_summary)
             .map_err(|e| format!("{e:#}"))?;
         if let Some(expr) = m.schedule_cron.as_deref() {
@@ -3549,6 +3616,7 @@ impl Message<ApproveScriptMsg> for DeckSupervisor {
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         let doc = self.verify_deck_exists(&m.deck_id).await?;
+        self.shared.check_deck_project_active(&m.deck_id).await?;
         // Re-validate trigger routine targets at approval time before mutating status.
         if let Some(candidate) = self
             .shared

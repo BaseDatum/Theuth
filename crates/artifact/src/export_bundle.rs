@@ -621,7 +621,13 @@ impl State {
             let (session, call_id) = m
                 .record
                 .unwrap_or_else(|| (EXPORT_SESSION, format!("export-{}", uuid::Uuid::now_v7())));
-            let s = self.show_as(session, call_id, args, false).await?;
+            let prov = crate::store::Provenance {
+                source_doc: m.doc,
+                notebook: None,
+            };
+            let s = self
+                .show_with_provenance(session, call_id, args, false, prov)
+                .await?;
             warnings.extend(s.receipt.warnings);
             return Ok(ExportResult {
                 artifact_id: Some(s.artifact.id),

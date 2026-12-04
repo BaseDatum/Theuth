@@ -50,6 +50,7 @@ mod email;
 pub mod fs;
 pub mod git;
 pub mod glob;
+pub mod guard_gate;
 pub mod images;
 pub mod jobs;
 pub mod journal;
@@ -57,6 +58,7 @@ pub mod mcp;
 pub mod osc_hooks;
 pub mod osc_segment;
 pub mod proctree;
+pub mod project_gate;
 pub mod pty;
 pub mod registry;
 pub mod reminder;
@@ -68,6 +70,7 @@ pub mod secrets;
 #[cfg(not(target_os = "ios"))]
 pub mod shell;
 pub mod shell_registry;
+pub mod spawn_wrap;
 pub mod terminal_history;
 pub mod terminal_log;
 #[cfg(all(test, not(target_os = "ios")))]
@@ -105,7 +108,7 @@ pub use jobs::CloseSessions;
 pub use jobs::SetOwnerIdle;
 pub use jobs::{
     Adopt, CancelJob, CancelOrigin, InstallActivity, InstallTerminalMesh, JOBS_ACTOR, JobCounts,
-    JobEvent, JobExit, JobId, JobView, Jobs, ListJobs, LiveCounts, LiveCountsRow,
+    JobEvent, JobExit, JobId, JobView, Jobs, KillEnvJobs, ListJobs, LiveCounts, LiveCountsRow,
     format_terminal_rows,
 };
 pub use journal::{
@@ -113,10 +116,10 @@ pub use journal::{
     QuestionKind, QuestionRow, QuestionState, WaitKind, WaitRow,
 };
 pub use mcp::{
-    AddRepo, AddServer, ListServers, Mcp, McpAuth, McpHomeAction, McpLogin, McpLogout, McpProgress,
-    McpServer, McpState, McpTestResult, McpTestStatus, McpToolInfo, Progress, RemoveServer,
-    RepoInfo, Restart, SetGate, SetMcpHome, StartServer, SyncMcp, TestServer, peers_changed,
-    set_machine, set_paired_check,
+    AddRepo, AddServer, CloseSessionEnvMcp, ListServers, Mcp, McpAuth, McpHomeAction, McpLogin,
+    McpLogout, McpProgress, McpServer, McpState, McpTestResult, McpTestStatus, McpToolInfo,
+    Progress, RemoveServer, RepoInfo, Restart, SetGate, SetMcpHome, StartServer, SyncMcp,
+    TestServer, invalidate_session_env_mcp, peers_changed, set_machine, set_paired_check,
 };
 pub use proctree::{PtyThresholds, TreeQuiet};
 pub use pty::{
@@ -138,7 +141,8 @@ pub use registry::{
     UnregisterTool, UserActivation,
 };
 pub use registry::{
-    AllowSecretsForSession, AlwaysAskError, AlwaysAskState, BuiltinsSwitchError, CloseTreeAll,
+    AllowSecretsForSession, AlwaysAskError, AlwaysAskState, BuiltinsSwitchError, BumpHiddenEpoch,
+    CloseTreeAll,
     DefaultHiddenCategories, DeleteToolCategory, ExpectParticipants, GetAlwaysAsk, HarnessInvoke,
     HiddenEpoch, InvokeHumanOnly, LOOP_LOCAL_TOOLS, ListBuiltins, ListToolCategories,
     MCP_SERVER_HIDE_PREFIX, OpenTree, ParticipantsReady, RegisterLifecycle, RestoreAlwaysAsk,

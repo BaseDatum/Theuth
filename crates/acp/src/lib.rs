@@ -23,7 +23,8 @@ pub use agents::{
 pub use harness::{
     ChildAnnounce, ChildSource, ChildState, ConfigOption, ConfigValue, Connect, CostRule, Dialer,
     Harness, LineDuplex, Permission, ProbeResult, SelectedAuth, SetOptionResult, Transport, Turn,
-    Update, current_model, login, merge_claude_plugin_meta, probe,
+    Update, current_model, login, merge_claude_disable_sandbox_meta, merge_claude_plugin_meta,
+    probe,
 };
 pub use mesh::{MeshDialer, line_duplex};
 pub use meta::{META_KEY, SessionMeta};

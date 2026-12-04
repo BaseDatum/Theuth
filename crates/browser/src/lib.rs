@@ -184,7 +184,8 @@ pub fn warmup(cfg: &BrowserConfig) {
 #[derive(kameo::Actor)]
 pub struct Browsers {
     cfg: BrowserConfig,
-    sessions: HashMap<SessionId, (session::Handle, Instant)>,
+    /// Per-session isolate handle, last-used timestamp, and the proxy URL it was spawned with.
+    sessions: HashMap<SessionId, (session::Handle, Instant, Option<String>)>,
     /// Sessions that ran `browser_run` and are still in a turn / open (57 §2.1): while any
     /// is here the browser checkpoint stays resident; the last one leaving releases it.
     systemone: HashSet<SessionId>,
@@ -204,20 +205,49 @@ impl Browsers {
         }
     }
 
-    /// Live handle for `session`, spawning a thread on first use or after the
-    /// previous one died; stamps `last_used`.
-    fn handle(&mut self, session: SessionId) -> session::Handle {
-        let cfg = &self.cfg;
-        let (handle, last_used) = self
-            .sessions
-            .entry(session)
-            .or_insert_with(|| (session::spawn(cfg), Instant::now()));
-        if handle.is_closed() {
-            tracing::warn!(%session, "browser thread gone, spawning a fresh one");
-            *handle = session::spawn(cfg);
-            // The new isolate holds nothing: the next tool call loads the profile again.
-            profile::take(session);
+    /// Effective proxy URL for `session`: guarded sessions with `fence != open` route through the
+    /// session's guard filtering proxy (or fail closed to an unreachable loopback port if none is
+    /// exposed); `open` fence leaves network unrestricted (no session proxy, M7).
+    fn effective_proxy(&self, session: SessionId) -> Option<String> {
+        if !::tools::spawn_wrap::session_is_guarded(session) {
+            return self.cfg.proxy.clone();
         }
+        if let Some(url) = ::tools::spawn_wrap::spawn_wrap().and_then(|w| w.proxy_url(session)) {
+            return Some(url);
+        }
+        let is_open_fence = ::tools::spawn_wrap::cached_session_overlay(session).is_some_and(
+            |ov| {
+                let f = ov.fence.trim();
+                f.is_empty() || f.eq_ignore_ascii_case("open")
+            },
+        );
+        if is_open_fence {
+            return self.cfg.proxy.clone();
+        }
+        Some("http://127.0.0.1:0".to_owned())
+    }
+
+    /// Live handle for `session`, spawning a thread on first use, after the previous one died,
+    /// or whenever the session's effective proxy changed (e.g. toggling `guard: sandboxed`).
+    fn handle(&mut self, session: SessionId) -> session::Handle {
+        let desired_proxy = self.effective_proxy(session);
+        let needs_spawn = match self.sessions.get(&session) {
+            None => true,
+            Some((h, _, active_proxy)) => h.is_closed() || *active_proxy != desired_proxy,
+        };
+        if needs_spawn {
+            if self.sessions.contains_key(&session) {
+                tracing::info!(%session, "browser proxy/state changed, spawning fresh isolate");
+                profile::take(session);
+            }
+            let mut cfg = self.cfg.clone();
+            cfg.proxy = desired_proxy.clone();
+            let handle = session::spawn(&cfg);
+            self.sessions
+                .insert(session, (handle.clone(), Instant::now(), desired_proxy));
+            return handle;
+        }
+        let (handle, last_used, _) = self.sessions.get_mut(&session).expect("checked above");
         *last_used = Instant::now();
         handle.clone()
     }
@@ -248,7 +278,7 @@ impl Browsers {
     /// ends (and a `CloseTree` ack comes) at most that much later; the push runs after.
     fn drop_session(&mut self, session: SessionId) -> Option<session::Handle> {
         self.systemone_done(session, "browser session closed");
-        let handle = self.sessions.remove(&session).map(|(h, _)| h);
+        let handle = self.sessions.remove(&session).map(|(h, _, _)| h);
         if let Some(loaded) = profile::take(session)
             && let Some(h) = handle.as_ref().filter(|h| !h.is_closed())
         {
@@ -396,7 +426,7 @@ impl Message<Screenshot> for Browsers {
     async fn handle(&mut self, m: Screenshot, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
-        let Some((handle, _)) = self.sessions.get(&m.session) else {
+        let Some((handle, _, _)) = self.sessions.get(&m.session) else {
             tx.send(None);
             return reply;
         };
@@ -473,7 +503,7 @@ impl Message<Sweep> for Browsers {
         let gone: Vec<SessionId> = self
             .sessions
             .iter()
-            .filter(|(_, (_, last_used))| last_used.elapsed() >= idle)
+            .filter(|(_, (_, last_used, _))| last_used.elapsed() >= idle)
             .map(|(s, _)| *s)
             .collect();
         for session in gone {
@@ -617,10 +647,65 @@ impl runtime::Plugin for BrowserPlugin {
 
 #[cfg(test)]
 mod tests {
-    use super::BrowserConfig;
+    use super::{BrowserConfig, Browsers};
+    use runtime::SessionId;
 
     #[test]
     fn private_network_allowed_by_default() {
         assert!(BrowserConfig::default().allow_private_network);
+    }
+
+    #[test]
+    fn m7_effective_proxy_open_fence_has_no_sinkhole_standard_and_strict_fail_closed() {
+        let browsers = Browsers::new(BrowserConfig::default());
+
+        // 1. Bare / unguarded session -> None (or cfg.proxy).
+        let bare = SessionId::new();
+        assert_eq!(browsers.effective_proxy(bare), None);
+
+        // 2. Guarded session with `fence: "open"` -> None (no dead sinkhole proxy, M7).
+        let open_sess = SessionId::new();
+        ::tools::spawn_wrap::sync_overlay_cache(
+            open_sess,
+            Some(&::tools::spawn_wrap::SessionOverlay {
+                guarded: true,
+                fence: "open".to_owned(),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(browsers.effective_proxy(open_sess), None);
+        ::tools::spawn_wrap::sync_overlay_cache(open_sess, None);
+
+        // 3. Guarded session with `fence: "standard"` and no session proxy -> fail-closed sinkhole.
+        let std_sess = SessionId::new();
+        ::tools::spawn_wrap::sync_overlay_cache(
+            std_sess,
+            Some(&::tools::spawn_wrap::SessionOverlay {
+                guarded: true,
+                fence: "standard".to_owned(),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            browsers.effective_proxy(std_sess).as_deref(),
+            Some("http://127.0.0.1:0")
+        );
+        ::tools::spawn_wrap::sync_overlay_cache(std_sess, None);
+
+        // 4. Guarded session with `fence: "strict"` and no session proxy -> fail-closed sinkhole.
+        let strict_sess = SessionId::new();
+        ::tools::spawn_wrap::sync_overlay_cache(
+            strict_sess,
+            Some(&::tools::spawn_wrap::SessionOverlay {
+                guarded: true,
+                fence: "strict".to_owned(),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            browsers.effective_proxy(strict_sess).as_deref(),
+            Some("http://127.0.0.1:0")
+        );
+        ::tools::spawn_wrap::sync_overlay_cache(strict_sess, None);
     }
 }

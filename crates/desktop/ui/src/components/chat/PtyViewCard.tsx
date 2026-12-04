@@ -13,6 +13,7 @@ import { ToolSpinner } from './Indicators'
 import { OpenLabel, openLabel, useHostTileOpen } from './ViewOpenedCard'
 import { LiveJob } from './JobsSheet'
 import { toolCardFill } from './tool-card'
+import { ToolEnvChips, extractToolCallEnvs } from './ToolEnvChips'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 /** `pty`: an interactive terminal (`start()` or spawned); else a `shell()` background job, shown as its log. */
@@ -70,11 +71,12 @@ const popOut = (job: JobRef, call: Pick<PtyCall, 'title' | 'engine' | 'ownerTerm
  * opens its terminal tile; with no tile there its own window, or on iOS the `/pty` page; pop out where windows exist.
  * A background job opens its log tile; with no tile there (a phone) the card unfolds the live log itself.
  */
-export function PtyViewCard({ tool }: { tool: Tool }) {
+export function PtyViewCard({ tool, session }: { tool: Tool; session?: string }) {
   const host = useTileHost()
   const navigate = useNavigate()
   const [log, setLog] = useState(false)
   const call = ptyCall(tool)
+  const callEnvs = extractToolCallEnvs(tool.args)
   const tileKey = call.job
     ? call.pty && call.engine
       ? `${call.engine}:${call.job.job}`
@@ -102,7 +104,10 @@ export function PtyViewCard({ tool }: { tool: Tool }) {
       <div className="flex min-w-0 items-center gap-3">
         <Icon className="size-5 shrink-0 text-fg-secondary" />
         <div className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate font-medium">{call.title || 'Terminal'}</span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="truncate font-medium">{call.title || 'Terminal'}</span>
+            {callEnvs.length > 0 && <ToolEnvChips envs={callEnvs} session={session} />}
+          </div>
           {job && <span className="truncate font-mono text-xs text-fg-secondary">{job.job}{!call.pty && ' · log'}{call.finished && ' · finished'}</span>}
         </div>
         {running && <ToolSpinner />}

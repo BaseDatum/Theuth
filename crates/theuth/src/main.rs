@@ -3,6 +3,7 @@
 
 mod bench_models;
 mod external_backends;
+mod guard_cli;
 mod hook;
 mod k8s_cli;
 mod link_cli;
@@ -1662,7 +1663,8 @@ const HARNESS_SKILL: &str = include_str!("../harness.md");
 /// Creates the data-dir skeleton on first run. Existing files are never
 /// overwritten, except `skills/harness.md`, `skills/visualize.md`,
 /// `skills/pdf.md`, `skills/loops.md`, `skills/routines.md`, `skills/apps.md`,
-/// `skills/notes.md`, `skills/board.md`, `skills/whiteboard.md`, `skills/decks.md`, `skills/decide.md`,
+/// `skills/notes.md`, `skills/board.md`, `skills/whiteboard.md`, `skills/decks.md`,
+/// `skills/environments.md`, `skills/decide.md`,
 /// `skills/double.md`, `skills/native-apps.md`, `skills/cells.md` and `skills/forma.md`, which the binary owns and rewrites so
 /// they always describe the running version. 136: `skills/dreaming.md`,
 /// `sensors/dreaming.py` (binary-owned) and `schedules/dreaming.md` (once)
@@ -1687,6 +1689,7 @@ fn first_run(data_dir: &Path, config_path: &Path) -> std::io::Result<()> {
             document::tools::WHITEBOARD_SKILL.to_owned(),
         ), // 218:A3
         ("decks.md", decks::DECKS_SKILL.to_owned()), // 229
+        ("environments.md", environments::ENVIRONMENTS_SKILL.to_owned()), // 232
         ("decide.md", decision::tool::DECIDE_SKILL.to_owned()),
         ("double.md", double::tool::DOUBLE_SKILL.to_owned()),
         ("native-apps.md", computer::NATIVE_APPS_SKILL.to_owned()),
@@ -1752,6 +1755,12 @@ fn main() -> anyhow::Result<()> {
     // worker's stdout is the protocol channel (08 §9).
     if std::env::args().nth(1).as_deref() == Some("subprocess") {
         std::process::exit(i32::from(worker::run()));
+    }
+    // 232 §7: OS-sandbox trampoline runs before Tokio/daemon init so the child
+    // inherits no daemon threads, locks, or handles.
+    if std::env::args().nth(1).as_deref() == Some("guard-exec") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(guard_cli::run(args));
     }
     // 159 Z: the autoresearch handlers (begin → brief render → per-kind sections, log → gate →
     // finalize) are deep chains of large async fns; a debug build's poll frames pass tokio's
@@ -2267,6 +2276,8 @@ async fn run() -> anyhow::Result<()> {
             Box::new(external_backends::ExternalBackendsPlugin), // 221
             Box::new(document::DocumentPlugin),
             Box::new(decks::DecksPlugin),
+            Box::new(guard::GuardPlugin), // 232
+            Box::new(environments::EnvironmentsPlugin::new()), // 232
             Box::new(knowledge::KnowledgePlugin),
             Box::new(web::WebPlugin),
             Box::new(browser::BrowserPlugin),
@@ -2434,6 +2445,7 @@ fn rpc_composition(
         browser::rpc_module(server.clone()),
         document::rpc_module(server.clone()),
         decks::rpc_module(server.clone()),
+        environments::rpc_module(server.clone()),
         knowledge::rpc_module(server.clone()),
         link::rpc_module(server.clone()),
         roster::rpc_module(server.clone()),
@@ -2633,6 +2645,8 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
         Box::new(external_backends::ExternalBackendsPlugin), // 221
         Box::new(document::DocumentPlugin),
         Box::new(decks::DecksPlugin),
+        Box::new(guard::GuardPlugin), // 232
+        Box::new(environments::EnvironmentsPlugin::new()), // 232
         Box::new(knowledge::KnowledgePlugin),
         Box::new(web::WebPlugin),
         Box::new(browser::BrowserPlugin),
@@ -3104,6 +3118,65 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&forma_path).unwrap(),
             theuth_3d::FORMA_SKILL
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn first_run_installs_and_registers_environments_builtin_skill() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "theuth-environments-skill-smoke-{}-{unique}",
+            std::process::id(),
+        ));
+        let cfg = dir.join("config.yaml");
+        first_run(&dir, &cfg).expect("first_run installs built-in skills");
+
+        let skills_dir = agent::skills::dir(&dir);
+        let env_path = skills_dir.join("environments.md");
+        assert!(
+            env_path.is_file(),
+            "skills/environments.md must be installed"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&env_path).unwrap(),
+            environments::ENVIRONMENTS_SKILL
+        );
+
+        let indexed = agent::skills::index(&skills_dir);
+        let meta = indexed
+            .iter()
+            .find(|s| s.name == "environments")
+            .expect("environments skill must be discoverable in agent::skills::index");
+        assert!(
+            meta.path.ends_with("skills/environments.md")
+                || meta.path.ends_with("skills\\environments.md"),
+            "unexpected environments skill path: {}",
+            meta.path
+        );
+        assert!(
+            !meta.description.trim().is_empty(),
+            "environments skill description must be populated from front matter"
+        );
+
+        let loaded =
+            agent::skills::body(&skills_dir, meta).expect("load environments skill body");
+        assert_eq!(loaded.name, "environments");
+        assert!(loaded.body.contains("env_put"));
+        assert!(loaded.body.contains("env_test"));
+        assert!(loaded.body.contains("env_draft"));
+        assert!(loaded.body.contains("env_request"));
+
+        // Binary-owned overwrite semantics: stale skills/environments.md is refreshed on startup.
+        std::fs::write(&env_path, "---\nname: environments\n---\nstale copy\n").unwrap();
+        first_run(&dir, &cfg).expect("second first_run refreshes stale environments.md");
+        assert_eq!(
+            std::fs::read_to_string(&env_path).unwrap(),
+            environments::ENVIRONMENTS_SKILL
         );
 
         let _ = std::fs::remove_dir_all(&dir);

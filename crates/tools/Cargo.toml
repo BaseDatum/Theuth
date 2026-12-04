@@ -7,6 +7,7 @@ license.workspace = true
 description = "Tool registry, approval gate, builtin tools (shell, fs), MCP tool source"
 
 [dependencies]
+access-rules = { path = "../access-rules" }
 rpc-core = { workspace = true }
 rpc-core-macros = { workspace = true }
 jsonrpsee = { workspace = true }

@@ -72,13 +72,17 @@ pub const SETTINGS_FORWARDABLE: &[&str] = &[
     "a2a_exports",
     "a2a_status",
     "add_acp",
+    "add_env_allow_pattern",
     "approval_effort",
     "approval_model",
+    "approve_environment",
+    "archive_environment",
     "autoresearch.mechanism",
     "autoresearch.settings.get",
     "autoresearch.settings.set",
     "calendar_settings_get",
     "calendar_settings_set",
+    "check_environment_logins",
     "computer_permissions",
     "config_flag_get",
     "config_flag_set",
@@ -87,6 +91,7 @@ pub const SETTINGS_FORWARDABLE: &[&str] = &[
     "decision_stats",
     "decision_training",
     "delete_decision_training",
+    "delete_environment",
     "delete_tool_category",
     "dictation_status",
     "dictionary_counts",
@@ -102,18 +107,27 @@ pub const SETTINGS_FORWARDABLE: &[&str] = &[
     "epochs_settings_set",
     "escalate_effort",
     "escalate_model",
+    "explain_environment",
+    "extend_session_environment",
     "get_always_ask",
     "get_approval_ux_settings",
     "get_approvals",
     "get_communication",
+    "get_environment",
+    "get_machine_inventory",
+    "get_project_environments",
+    "get_session_environments",
     "handoffs_list",
     "info",
     "knowledge_harvester_effort",
     "knowledge_harvester_model",
+    "list_access_requests",
     "list_acp",
     "list_acp_registry",
     "list_aws_profiles",
     "list_builtins",
+    "list_env_allow_patterns",
+    "list_environments",
     "list_input_devices",
     "list_mcp",
     "list_models",
@@ -154,6 +168,8 @@ pub const SETTINGS_FORWARDABLE: &[&str] = &[
     "polish_effort",
     "polish_model",
     "provider_models",
+    "put_environment",
+    "put_machine_inventory",
     "refresh_all_models",
     "refresh_provider_models",
     "reload_a2a",
@@ -161,6 +177,9 @@ pub const SETTINGS_FORWARDABLE: &[&str] = &[
     "remove_provider",
     "reset_prompt_section",
     "reset_provider_models",
+    "resolve_access_request",
+    "revoke_env_allow_pattern",
+    "run_environment_login",
     "sandboxes_list",
     "search_provider_test",
     "search_settings_get",
@@ -208,10 +227,12 @@ pub const SETTINGS_FORWARDABLE: &[&str] = &[
     "set_polish_effort",
     "set_polish_enabled",
     "set_polish_model",
+    "set_project_environments",
     "set_prompt_section",
     "set_prompt_section_enabled",
     "set_pty_idle",
     "set_schedule_run_timeout",
+    "set_session_environments",
     "set_shape",
     "set_shape_enabled",
     "set_status_every",
@@ -229,11 +250,13 @@ pub const SETTINGS_FORWARDABLE: &[&str] = &[
     "set_vision_model",
     "subagent_effort",
     "subagent_model",
+    "test_environment",
     "test_summary_call",
     "theuth_agent_effort",
     "theuth_agent_model",
     "title_effort",
     "title_model",
+    "unarchive_environment",
     "update_apply",
     "update_status",
     "upsert_tool_category",
@@ -466,7 +489,11 @@ pub fn classify(e: ErrorObjectOwned) -> ErrorObjectOwned {
             SEALED
         }
         jsonrpsee::types::error::METHOD_NOT_FOUND_CODE | rpc_core::NOT_RUNNING => NOT_APPLICABLE,
-        _ if lower.contains("needs a human press") || lower.contains("needs the owner's press") => {
+        _ if lower.contains("needs a human press")
+            || lower.contains("needs the owner's press")
+            || lower.contains("requires a direct human press")
+            || lower.contains("requires human owner confirmation") =>
+        {
             NEEDS_PRESS
         }
         c => c,
@@ -532,6 +559,15 @@ pub fn needs_press(method: &str, params: &Value) -> bool {
                 .and_then(Value::as_bool)
                 == Some(false)
         }
+        "approve_environment"
+        | "add_env_allow_pattern"
+        | "unarchive_environment"
+        | "check_environment_logins"
+        | "run_environment_login"
+        | "resolve_access_request"
+        | "extend_session_environment"
+        | "set_session_environments"
+        | "set_project_environments" => true,
         _ => false,
     }
 }

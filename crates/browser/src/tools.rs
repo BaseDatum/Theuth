@@ -174,6 +174,9 @@ impl Ctx {
     /// forget or sign out everywhere queued for the isolate run (209 §6), so no call after the
     /// change sends a forgotten cookie.
     pub(crate) async fn ensure_profile(&self, session: SessionId) -> anyhow::Result<()> {
+        if ::tools::spawn_wrap::session_is_guarded(session) {
+            return Ok(());
+        }
         if profile::has_pending(session) {
             let guard = profile::guard(session);
             let _held = guard.lock().await;

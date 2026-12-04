@@ -9661,6 +9661,16 @@ impl Turn {
             self.maybe_reminder_nudge(round).await;
         }
         let (head, mut msgs) = self.projected(&images);
+        // 232 §21.4: inject per-turn session context line derived strictly from the session
+        // (project, active environments with fence/rules, and `created in lens X` if known).
+        // Omitted for bare sessions with no project/envs/lens so existing prompts are unchanged.
+        if let Some(ctx_line) =
+            crate::env_hooks::session_context_line(&self.shared.store, self.shared.id).await
+        {
+            msgs.push(ChatMessage::user(format!(
+                "<session_context>\n{ctx_line}\n</session_context>"
+            )));
+        }
         // 137 D4: the view blocks precede the turn's rows, one user message
         // each with the transport's cache marks; empty once an overflow cut
         // moved the view into the head (D11).

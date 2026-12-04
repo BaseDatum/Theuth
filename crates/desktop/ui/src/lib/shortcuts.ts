@@ -62,8 +62,8 @@ export const DEFS: Record<ShortcutId, Def> = {
   'talk-transcript': { label: 'Show or hide the talk transcript', chord: 'Mod+Shift+T', scope: 'window', inEditable: true },
   // Shares ⌘⇧T with the talk transcript: `Panes` (its listener) is never mounted on the talk route.
   'reopen-closed': { label: 'Reopen closed pane', chord: 'Mod+Shift+T', scope: 'window', inEditable: true },
-  'workspace-switcher': { label: 'Switch workspace', chord: 'Mod+Backquote', scope: 'window', inEditable: true },
-  'new-workspace': { label: 'New workspace', chord: 'Mod+Shift+N', scope: 'window', inEditable: true },
+  'workspace-switcher': { label: 'Switch Space', chord: 'Mod+Backquote', scope: 'window', inEditable: true },
+  'new-workspace': { label: 'New Space', chord: 'Mod+Shift+N', scope: 'window', inEditable: true },
   send: { label: 'Send', chord: 'Enter', scope: 'composer' },
   interject: { label: 'Send and interrupt the running turn', chord: 'Mod+Enter', scope: 'composer' },
   newline: { label: 'New line', chord: 'Shift+Enter', scope: 'composer' },

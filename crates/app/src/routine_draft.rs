@@ -83,6 +83,9 @@ pub struct RoutineDraft {
     pub expires: Option<String>,
     /// Sensor wall clock (`20s`).
     pub timeout: Option<String>,
+    /// 232 §17.4 L3: optional environment names to activate on the run's session at fire start.
+    #[serde(default)]
+    pub environments: Vec<String>,
 }
 
 impl RoutineDraft {
@@ -116,6 +119,7 @@ impl RoutineDraft {
             runtime: None,
             expires: self.expires.clone(),
             timeout: self.timeout.clone(),
+            environments: self.environments.clone(),
         }
     }
 }
@@ -330,6 +334,9 @@ fn parts(d: &RoutineDraft) -> String {
     if let Some(t) = &d.run_timeout {
         run.push(format!("run_timeout {t}"));
     }
+    if !d.environments.is_empty() {
+        run.push(format!("environments {}", d.environments.join(", ")));
+    }
     let join = |v: Vec<String>, empty: &str| {
         if v.is_empty() {
             empty.to_owned()
@@ -485,6 +492,7 @@ mod tests {
             memory: None,
             expires: None,
             timeout: None,
+            environments: Vec::new(),
         }
     }
 
@@ -734,5 +742,36 @@ mod tests {
             validate(&invalid, &sensors).unwrap_err(),
             "on: requires type or match"
         );
+    }
+
+    #[test]
+    fn environments_carry_through_schedule_args_and_card() {
+        let d = RoutineDraft {
+            environments: vec!["acme-staging".into(), "metrics-ro".into()],
+            ..draft("brief")
+        };
+        let args = d.schedule_args();
+        assert_eq!(args.environments, vec!["acme-staging", "metrics-ro"]);
+
+        let rendered = schedule::tools::render_args(&args);
+        assert!(
+            rendered.contains("environments: [\"acme-staging\", \"metrics-ro\"]"),
+            "{rendered}"
+        );
+
+        let (src, _) = source(std::slice::from_ref(&d), &BTreeSet::new(), "");
+        assert!(
+            src.contains("Run `environments acme-staging, metrics-ro`"),
+            "{src}"
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sensors = agent::sensor::SensorRunner::new(
+            tmp.path().to_path_buf(),
+            None,
+            None,
+            Default::default(),
+        );
+        assert!(validate(&d, &sensors).is_ok());
     }
 }

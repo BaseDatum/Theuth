@@ -152,6 +152,9 @@ pub struct ScheduleArgs {
     pub expires: Option<String>,
     /// 40 §2: "sensor wall clock; default `20s`, ≤ `60s`, `< every / 2`; requires `when`".
     pub timeout: Option<String>,
+    /// 232 §17.4 L3: optional environment names to activate on the run's session at fire start.
+    #[serde(default)]
+    pub environments: Vec<String>,
 }
 
 /// `schedule`: validate and atomically write `<dir>/<name>.md`, answer with
@@ -194,6 +197,7 @@ fn render_args_on(a: &ScheduleArgs, engine: Option<&str>) -> String {
         // 136 §2.3 / D4: `budget:` and `cap:` are written by hand or by the bundled dreaming routine, not by the tool.
         budget: None,
         cap: None,
+        environments: &a.environments,
         cwd: a.cwd.as_deref(),
         approvals: a.approvals.unwrap_or(true),
         // 40 §1.12 / 108 D12: a watcher defaults to `enabled: false`; an

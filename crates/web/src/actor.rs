@@ -108,13 +108,23 @@ impl WebActor {
         tx: ReplySender<Result<SearchResponse, String>>,
     ) {
         let providers = self.providers.clone();
-        let client = self.client.clone();
+        let (client, guarded_session) = match m.session {
+            Some(sid) => match tools::guard_gate::guarded_http_client_for_session(sid) {
+                Ok(Some(c)) => (c, Some(sid)),
+                Ok(None) => (self.client.clone(), None),
+                Err(e) => {
+                    tx.send(Err(format!("guarded HTTP client error: {e}")));
+                    return;
+                }
+            },
+            None => (self.client.clone(), None),
+        };
         let cfg = self.config();
         let drift = Arc::clone(&self.drift);
         let health = Arc::clone(&self.health);
         spawn_under(activity, async move {
             tx.send(
-                aggregate::search(
+                aggregate::search_for_session(
                     &providers,
                     &client,
                     &m.query,
@@ -122,6 +132,7 @@ impl WebActor {
                     &cfg,
                     &drift,
                     &health,
+                    guarded_session,
                 )
                 .await,
             );
@@ -135,6 +146,7 @@ impl WebActor {
         url: url::Url,
         read: bool,
         lan: bool,
+        session: Option<runtime::SessionId>,
         activity: Option<Activity>,
         tx: ReplySender<Result<Rendered, String>>,
     ) {
@@ -149,15 +161,43 @@ impl WebActor {
             tx.send(Err(CONTACT_NO_RENDER.to_owned()));
             return;
         }
-        let client = self.client.clone();
-        // The grant rides into the detached work explicitly, like the activity.
+        let client = match session {
+            Some(sid) => {
+                if let Err(msg) = tools::guard_gate::check_http_redirect_hop(sid, url.as_str()) {
+                    tx.send(Err(msg));
+                    return;
+                }
+                for api_url in p.api_urls() {
+                    if let Err(msg) = tools::guard_gate::check_http_redirect_hop(sid, &api_url) {
+                        tx.send(Err(msg));
+                        return;
+                    }
+                }
+                match tools::guard_gate::guarded_http_client_for_session(sid) {
+                    Ok(Some(c)) => c,
+                    Ok(None) => self.client.clone(),
+                    Err(e) => {
+                        tx.send(Err(format!("guarded HTTP client error: {e}")));
+                        return;
+                    }
+                }
+            }
+            None => self.client.clone(),
+        };
+        // The grant and session ride into the detached work explicitly, like the activity.
         spawn_under(
             activity,
             tools::egress::scope(lan, async move {
-                let r = if read {
-                    p.read(&client, &url).await
-                } else {
-                    p.render(&client, &url).await
+                let run = async {
+                    if read {
+                        p.read(&client, &url).await
+                    } else {
+                        p.render(&client, &url).await
+                    }
+                };
+                let r = match session {
+                    Some(sid) => crate::fetch::scope_session(sid, run).await,
+                    None => run.await,
                 };
                 tx.send(r.map_err(|e| format!("{}: {e}", p.meta().name)));
             }),
@@ -200,6 +240,8 @@ pub struct Search {
     pub query: Query,
     /// Subset of provider names; `None` = every provider serving the category.
     pub providers: Option<Vec<String>>,
+    /// Calling session for guarded HTTP enforcement (232 B4); `None` = bare.
+    pub session: Option<runtime::SessionId>,
 }
 
 /// `ask` → `Result<Rendered, String>` through the browser of the `scrape`
@@ -212,6 +254,8 @@ pub struct Render {
     pub url: url::Url,
     /// The caller's `tools::egress::lan()`, read in the caller's task.
     pub lan: bool,
+    /// Calling session for guarded HTTP enforcement (232 B4); `None` = bare.
+    pub session: Option<runtime::SessionId>,
 }
 
 /// `ask` → `Result<Rendered, String>`: the page's real content the cheapest
@@ -224,6 +268,8 @@ pub struct Read {
     pub url: url::Url,
     /// The caller's `tools::egress::lan()`, read in the caller's task.
     pub lan: bool,
+    /// Calling session for guarded HTTP enforcement (232 B4); `None` = bare.
+    pub session: Option<runtime::SessionId>,
 }
 
 impl Message<RegisterProvider> for WebActor {
@@ -294,12 +340,12 @@ impl Message<Render> for WebActor {
 
     async fn handle(
         &mut self,
-        Render { url, lan }: Render,
+        Render { url, lan, session }: Render,
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         if let Some(tx) = tx {
-            self.page(url, false, lan, None, tx);
+            self.page(url, false, lan, session, None, tx);
         }
         reply
     }
@@ -315,7 +361,14 @@ impl Message<Tracked<Render>> for WebActor {
     ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         if let Some(tx) = tx {
-            self.page(m.message.url, false, m.message.lan, m.activity, tx);
+            self.page(
+                m.message.url,
+                false,
+                m.message.lan,
+                m.message.session,
+                m.activity,
+                tx,
+            );
         }
         reply
     }
@@ -326,12 +379,12 @@ impl Message<Read> for WebActor {
 
     async fn handle(
         &mut self,
-        Read { url, lan }: Read,
+        Read { url, lan, session }: Read,
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         if let Some(tx) = tx {
-            self.page(url, true, lan, None, tx);
+            self.page(url, true, lan, session, None, tx);
         }
         reply
     }
@@ -347,7 +400,14 @@ impl Message<Tracked<Read>> for WebActor {
     ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         if let Some(tx) = tx {
-            self.page(m.message.url, true, m.message.lan, m.activity, tx);
+            self.page(
+                m.message.url,
+                true,
+                m.message.lan,
+                m.message.session,
+                m.activity,
+                tx,
+            );
         }
         reply
     }
@@ -562,7 +622,11 @@ mod tests {
         let asked = tokio::time::timeout(
             Duration::from_millis(50),
             actor.ask(Tracked {
-                message: Read { url, lan: true },
+                message: Read {
+                    url,
+                    lan: true,
+                    session: None,
+                },
                 activity: Some(owner.clone()),
             }),
         )
