@@ -816,6 +816,7 @@ impl Engine {
     /// True when no connected peer speaks `records/1` and every known non-stale
     /// peer in `remote_vv` (within [`PEER_RETENTION`]) has proven
     /// `theuth/records/2` (and at least one such peer exists).
+    #[cfg(test)]
     pub(crate) fn all_known_peers_records2(&self) -> bool {
         self.all_known_peers_records2_at(self.now_ms())
     }
