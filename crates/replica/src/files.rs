@@ -141,6 +141,9 @@ pub async fn mirror_at(
             return;
         }
     };
+    if let Err(e) = platform::startup::ensure_incremental_auto_vacuum(&pool, &db, table).await {
+        tracing::warn!("{table}: auto_vacuum migration failed: {e:#}; continuing");
+    }
     match mirror(&pool, &dir, table, policy).await {
         Ok(_) => tracing::info!("{table}: {} replicates", dir.display()),
         Err(e) => tracing::warn!("{table}: {e:#}; {} stays local", dir.display()),
