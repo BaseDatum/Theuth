@@ -1317,6 +1317,32 @@ fn jittered(base: Duration) -> Duration {
     Duration::from_millis((ms + ms * permille / 1000).max(1) as u64)
 }
 
+/// Whether an error from `Transport::open(..., ALPN_DOCSYNC)` indicates the remote peer refused
+/// the ALPN (rather than a transient disconnect, timeout, or network partition).
+fn is_alpn_refused(err: &anyhow::Error) -> bool {
+    let msg = format!("{err:#}").to_ascii_lowercase();
+    contains_tls_alpn_alert(&msg)
+        || msg.contains("0x178")
+        || msg.contains("no_application_protocol")
+        || msg.contains("no application protocol")
+        || msg.contains("noapplicationprotocol")
+        || msg.contains("peer doesn't support any known protocol")
+        || msg.contains("unsupported alpn")
+        || msg.contains("does not support")
+}
+
+fn contains_tls_alpn_alert(msg: &str) -> bool {
+    let mut rest = msg;
+    while let Some(idx) = rest.find("error 120") {
+        let after = &rest[idx + "error 120".len()..];
+        if !after.starts_with(|c: char| c.is_ascii_digit()) {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
 async fn dial_peer_loop(
     hub: Arc<Hub>,
     transport: Arc<dyn Transport>,
@@ -1344,7 +1370,24 @@ async fn dial_peer_loop(
                 }
             }
             Err(e) => {
-                tracing::debug!(peer = %peer, error = %e, "docsync: open failed (peer may not support docsync yet)");
+                if is_alpn_refused(&e) && transport.peers().contains(&peer) {
+                    if hub.store.is_peer_docsync(&peer.0) {
+                        tracing::warn!(
+                            peer = %peer,
+                            error = %e,
+                            "docsync: peer refused ALPN while connected; dropping from docsync_peers"
+                        );
+                        if let Err(err) = hub.store.unmark_peer_docsync(&peer.0).await {
+                            tracing::warn!(
+                                peer = %peer,
+                                error = %err,
+                                "docsync: failed to drop downgraded peer from docsync_peers"
+                            );
+                        }
+                    }
+                } else {
+                    tracing::debug!(peer = %peer, error = %e, "docsync: open failed (peer may not support docsync yet)");
+                }
             }
         }
         tokio::select! {
@@ -2639,6 +2682,107 @@ mod tests {
         assert_eq!(c4.manifest_cache_misses.load(Relaxed), 0);
         assert_eq!(c4.manifest_cache_hits.load(Relaxed), 4);
         assert_eq!(to_map(m4), map3);
+
+        a.shutdown.cancel();
+    }
+
+    /// 10. Flipping `mirror_snapshots_enabled()` from `false` to `true` (via pairing a new
+    ///     unproven peer OR dropping a downgraded peer that refuses `ALPN_DOCSYNC` while
+    ///     connected) backfills existing live documents into `documents/mirror/`.
+    #[tokio::test]
+    async fn mirror_backfill_on_unproven_peer_and_alpn_downgrade() {
+        assert!(is_alpn_refused(&anyhow::anyhow!(
+            "the cryptographic handshake failed: error 120: peer doesn't support any known protocol"
+        )));
+        assert!(is_alpn_refused(&anyhow::anyhow!("unsupported ALPN")));
+        assert!(!is_alpn_refused(&anyhow::anyhow!("dial timed out")));
+        assert!(!is_alpn_refused(&anyhow::anyhow!("error 1200: unrelated")));
+
+        let switch = Arc::new(Switch::default());
+        let a = test_node("eng-a", &switch, 20).await;
+        let b = test_node("eng-b", &switch, 20).await;
+
+        a.store.set_paired_peers([b.id.0.clone()]);
+        let _ha = serve_on(
+            a.id.clone(),
+            a.transport.clone(),
+            a.actor.clone(),
+            a.store.clone(),
+            a.shutdown.clone(),
+        );
+        let _hb = serve_on(
+            b.id.clone(),
+            b.transport.clone(),
+            b.actor.clone(),
+            b.store.clone(),
+            b.shutdown.clone(),
+        );
+
+        wait_until("A proves B supports docsync", || async {
+            a.store.is_peer_docsync(&b.id.0)
+        })
+        .await;
+        assert!(!a.store.mirror_snapshots_enabled());
+
+        // Create & snapshot doc 1 while mirror snapshots are disabled -> no mirror snapshot.yjs.
+        let m1 = test_meta(Binding::Knowledge("facts/backfill-1".into()), "Backfill 1");
+        a.store.create(&m1).await.unwrap();
+        let d1 = Doc::with_client_id(11);
+        let u1 = make_text_update(11, None, "created-while-docsync-only");
+        d1.transact_mut()
+            .apply_update(yrs::Update::decode_v1(&u1).unwrap())
+            .unwrap();
+        a.store.snapshot(&m1.id, &d1, None).unwrap();
+
+        let snap1 = mirror::file_name(&m1.id, MirrorFile::Snapshot);
+        assert!(
+            !a.store.mirror_dir().join(&snap1).is_file(),
+            "snapshot.yjs must not be mirrored while all paired peers support docsync"
+        );
+
+        // Pair a pre-docsync peer -> `mirror_snapshots_enabled()` flips false->true -> backfill!
+        a.store
+            .set_paired_peers([b.id.0.clone(), "eng-legacy".to_owned()]);
+        assert!(a.store.mirror_snapshots_enabled());
+        wait_until("doc 1 snapshot backfilled into mirror/", || async {
+            a.store.mirror_dir().join(&snap1).is_file()
+        })
+        .await;
+
+        // Remove the legacy peer -> mirror snapshots turn off again.
+        a.store.set_paired_peers([b.id.0.clone()]);
+        assert!(!a.store.mirror_snapshots_enabled());
+
+        // Create & snapshot doc 2 while mirror snapshots are disabled.
+        let m2 = test_meta(Binding::Knowledge("facts/backfill-2".into()), "Backfill 2");
+        a.store.create(&m2).await.unwrap();
+        let d2 = Doc::with_client_id(12);
+        let u2 = make_text_update(12, None, "before-downgrade");
+        d2.transact_mut()
+            .apply_update(yrs::Update::decode_v1(&u2).unwrap())
+            .unwrap();
+        a.store.snapshot(&m2.id, &d2, None).unwrap();
+        let snap2 = mirror::file_name(&m2.id, MirrorFile::Snapshot);
+        assert!(!a.store.mirror_dir().join(&snap2).is_file());
+
+        // Simulate B downgrading to a pre-docsync build while still connected on the mesh:
+        // B starts refusing ALPN_DOCSYNC and closes its docsync stream so A's dialer re-dials.
+        switch.no_docsync.lock().insert(b.id.clone());
+        b.shutdown.cancel();
+
+        wait_until(
+            "A drops downgraded B from docsync_peers and backfills doc 2",
+            || async {
+                !a.store.is_peer_docsync(&b.id.0)
+                    && a.store.mirror_snapshots_enabled()
+                    && a.store.mirror_dir().join(&snap2).is_file()
+            },
+        )
+        .await;
+
+        // Downgrade persists across Store reopen.
+        let reopened = Store::open(a._dir.path()).await.unwrap();
+        assert!(!reopened.is_peer_docsync(&b.id.0));
 
         a.shutdown.cancel();
     }

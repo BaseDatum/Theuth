@@ -744,6 +744,30 @@ impl Store {
         Ok(())
     }
 
+    /// Remove `peer` from `docsync_peers` (for example when a connected peer downgrades and
+    /// refuses `ALPN_DOCSYNC`). If this flips [`Self::mirror_snapshots_enabled`] from `false` to
+    /// `true`, spawns a background mirror backfill for all live documents.
+    pub async fn unmark_peer_docsync(&self, peer: &str) -> anyhow::Result<bool> {
+        let (removed, flipped_on) = {
+            let paired = self.paired_peers.lock().unwrap_or_else(|p| p.into_inner());
+            let mut proven = self.docsync_peers.lock().unwrap_or_else(|p| p.into_inner());
+            let was_enabled = Self::mirror_snapshots_enabled_locked(paired.as_deref(), &proven);
+            let removed = proven.remove(peer);
+            let now_enabled = Self::mirror_snapshots_enabled_locked(paired.as_deref(), &proven);
+            (removed, !was_enabled && now_enabled)
+        };
+        if removed {
+            sqlx::query("DELETE FROM docsync_peers WHERE peer = ?")
+                .bind(peer)
+                .execute(&self.db)
+                .await?;
+        }
+        if flipped_on {
+            self.spawn_mirror_backfill();
+        }
+        Ok(removed)
+    }
+
     /// Whether `peer` has proven `theuth/docsync/1` support.
     pub fn is_peer_docsync(&self, peer: &str) -> bool {
         self.docsync_peers
@@ -752,10 +776,35 @@ impl Store {
             .contains(peer)
     }
 
-    /// Update the set of currently paired mesh peers (excluding self).
+    fn mirror_snapshots_enabled_locked(
+        paired: Option<&[String]>,
+        proven: &HashSet<String>,
+    ) -> bool {
+        let Some(peers) = paired else {
+            return true;
+        };
+        if peers.is_empty() {
+            return true;
+        }
+        !peers.iter().all(|p| proven.contains(p))
+    }
+
+    /// Update the set of currently paired mesh peers (excluding self). If this flips
+    /// [`Self::mirror_snapshots_enabled`] from `false` to `true`, spawns a background pass calling
+    /// [`Self::mirror_write`] for all live documents so pre-docsync peers receive existing docs.
     pub fn set_paired_peers(&self, peers: impl IntoIterator<Item = String>) {
         let list: Vec<String> = peers.into_iter().collect();
-        *self.paired_peers.lock().unwrap_or_else(|p| p.into_inner()) = Some(list);
+        let flipped_on = {
+            let mut paired = self.paired_peers.lock().unwrap_or_else(|p| p.into_inner());
+            let proven = self.docsync_peers.lock().unwrap_or_else(|p| p.into_inner());
+            let was_enabled = Self::mirror_snapshots_enabled_locked(paired.as_deref(), &proven);
+            *paired = Some(list);
+            let now_enabled = Self::mirror_snapshots_enabled_locked(paired.as_deref(), &proven);
+            !was_enabled && now_enabled
+        };
+        if flipped_on {
+            self.spawn_mirror_backfill();
+        }
     }
 
     /// Whether `snapshot.yjs` must still be written into `documents/mirror/` for mixed-version
@@ -763,14 +812,65 @@ impl Store {
     /// peer has proven `theuth/docsync/1` support; otherwise `true`.
     pub fn mirror_snapshots_enabled(&self) -> bool {
         let paired = self.paired_peers.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(peers) = paired.as_ref() else {
-            return true;
-        };
-        if peers.is_empty() {
-            return true;
-        }
         let proven = self.docsync_peers.lock().unwrap_or_else(|p| p.into_inner());
-        !peers.iter().all(|p| proven.contains(p))
+        Self::mirror_snapshots_enabled_locked(paired.as_deref(), &proven)
+    }
+
+    fn spawn_mirror_backfill(&self) {
+        let store = self.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                store.backfill_mirror_snapshots().await;
+            });
+        } else {
+            for id in store.live_disk_ids() {
+                if !store.mirror_snapshots_enabled() {
+                    break;
+                }
+                if let Err(e) = store.mirror_write(&id) {
+                    tracing::warn!(doc = %id, error = %e, "documents: mirror backfill write failed");
+                }
+            }
+        }
+    }
+
+    async fn backfill_mirror_snapshots(&self) {
+        let deleted = match self.deleted_ids().await {
+            Ok(d) => d,
+            Err(e) => {
+                tracing::warn!(error = %e, "documents: mirror backfill deleted_ids failed");
+                HashSet::new()
+            }
+        };
+        let store = self.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let mut backfilled = 0usize;
+            for id in store.live_disk_ids() {
+                if deleted.contains(&id) {
+                    continue;
+                }
+                if !store.mirror_snapshots_enabled() {
+                    break;
+                }
+                match store.mirror_write(&id) {
+                    Ok(()) => backfilled += 1,
+                    Err(e) => {
+                        tracing::warn!(
+                            doc = %id,
+                            error = %e,
+                            "documents: mirror backfill write failed"
+                        );
+                    }
+                }
+            }
+            if backfilled > 0 {
+                tracing::info!(
+                    docs = backfilled,
+                    "documents: backfilled mirror snapshots for pre-docsync fallback"
+                );
+            }
+        })
+        .await;
     }
 
     /// Live document directories on disk (directories under `documents/` whose name is a valid
