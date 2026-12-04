@@ -8,6 +8,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { Dot, Empty, Row, Section, bounded, errorText, useAction } from '@/components/settings/shared'
+import { McpEdgeSection } from '@/components/settings/McpEdgeSection'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -108,6 +109,7 @@ export function Mcp() {
           </Button>
         </Row>
       </Section>
+      <McpEdgeSection />
       <Section title="Recent calls">
         {audit.isError ? (
           <Empty>{errorText(audit.error)}</Empty>

@@ -6,6 +6,8 @@ import {
   firstVisitors,
   isEventsShare,
   isInDangerWindow,
+  isMcpShare,
+  isTemporaryShare,
   machineBreakdown,
   newlyLive,
   parseTermsError,
@@ -15,6 +17,7 @@ import {
   shareHostPath,
   shareSourceKind,
   soonestExpiryMs,
+  sourceLabel,
   summarize,
   termsRefusal,
   termsToast,
@@ -198,4 +201,36 @@ test('tray badge: LIVE leads while sharing, attention count follows; tooltip say
   expect(trayBadge(0, 0)).toEqual({ title: null, tooltip: 'theuth · nothing needs you' })
   expect(trayBadge(2, 0)).toEqual({ title: '●2', tooltip: 'theuth · 2 need you' })
   expect(trayBadge(1, 2)).toEqual({ title: '◉ LIVE 2 ●1', tooltip: 'theuth · sharing publicly (2) · 1 needs you' })
+})
+
+test('237: source="mcp" is labelled "MCP server", kind "MCP", and counts as a temporary share in pill and tray', () => {
+  const now = 1_000_000
+  const mcp = share('mcp1', 'live', {
+    host: 'mcp.sky.tun.zip',
+    path: '/mcp',
+    url: 'https://mcp.sky.tun.zip/mcp',
+    source: 'mcp',
+    interstitial: false,
+    expires_ms: now + 8 * 3_600_000,
+  })
+  expect(sourceLabel('mcp')).toBe('MCP server')
+  expect(shareSourceKind('mcp')).toBe('MCP')
+  expect(isMcpShare(mcp)).toBe(true)
+  expect(isEventsShare(mcp)).toBe(false)
+  expect(isTemporaryShare(mcp)).toBe(true)
+
+  const map = { mcp1: mcp }
+  expect(activeShares(map).map((s) => s.id)).toEqual(['mcp1'])
+  expect(summarize(map, {})).toEqual({ live: 1, pending: 0, visitors: null })
+  expect(pillModel(map, null, now)).toMatchObject({
+    mode: 'active',
+    count: 1,
+    label: 'Public · mcp.sky.tun.zip/mcp · 8h',
+    compactLabel: 'Public · 8h',
+  })
+  expect(newlyLive({}, map)).toEqual(['mcp1'])
+  expect(trayBadge(0, summarize(map, {}).live)).toEqual({
+    title: '◉ LIVE 1',
+    tooltip: 'theuth · sharing publicly (1) · nothing needs you',
+  })
 })
