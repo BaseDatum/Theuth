@@ -1,0 +1,987 @@
+//! Windows.Graphics.Capture (WGC) per-window capture on a shared `ID3D11Device`,
+//! runtime WinRT capability probing (`ApiInformation::IsPropertyPresent`),
+//! pool recreation on resize, and `WTS_SESSION_LOCK` / `OpenInputDesktop` UAC
+//! Secure Desktop watcher (design 240 §2.0, §2.1, §3.4, §5).
+
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use tokio::sync::mpsc;
+use tracing::{debug, info, warn};
+use windows::Foundation::Metadata::ApiInformation;
+use windows::Foundation::{TimeSpan, TypedEventHandler};
+use windows::Graphics::Capture::{
+    Direct3D11CaptureFramePool, GraphicsCaptureAccess, GraphicsCaptureAccessKind,
+    GraphicsCaptureItem, GraphicsCaptureSession,
+};
+use windows::Graphics::DirectX::DirectXPixelFormat;
+use windows::Graphics::SizeInt32;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::StationsAndDesktops::{
+    CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, OpenInputDesktop,
+};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
+use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
+    GetMessageW, GetWindowTextLengthW, GetWindowTextW, HWND_MESSAGE, IsWindow, MSG,
+    PostThreadMessageW, RegisterClassW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_QUIT, WNDCLASSW,
+};
+use windows::core::{GUID, HRESULT, IUnknown, Interface, PCWSTR, h};
+
+use crate::frame::{
+    CodecKind, Frame, FrameFlags, FrameHeader, FrameType, GeometryPayload, REASON_WINDOW_CLOSED,
+};
+use crate::host::{
+    ControlMode, EncoderBackend, HostError, HostPlatform, QualityUpdate, StreamConfig,
+    WindowCapabilities,
+};
+use crate::windows::encoder::{D3d11Context, WindowsEncoder};
+use crate::windows::resize::{get_window_logical_bounds, window_dpi_scale};
+
+const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+const WTS_SESSION_LOCK: usize = 0x7;
+const WTS_SESSION_UNLOCK: usize = 0x8;
+const NOTIFY_FOR_THIS_SESSION: u32 = 0;
+const DESKTOP_READOBJECTS: u32 = 0x0001;
+const RPC_E_CHANGED_MODE_HR: i32 = 0x8001_0106_u32 as i32;
+
+// Local FFI binding for `wtsapi32.dll` session lock notifications (`Win32_System_RemoteDesktop`
+// is not enabled in Wave 0 `crates/winstream/Cargo.toml`).
+#[link(name = "wtsapi32")]
+unsafe extern "system" {
+    fn WTSRegisterSessionNotification(hwnd: HWND, dwflags: u32) -> i32;
+    fn WTSUnRegisterSessionNotification(hwnd: HWND) -> i32;
+}
+
+/// Shared runtime controls updated by `WindowsHost` methods (`request_idr`, `set_control_mode`,
+/// `resize_window`, `update_quality`, `close_stream`) and observed by the WGC capture loop.
+pub struct CaptureSharedState {
+    stop: AtomicBool,
+    force_idr: AtomicBool,
+    emit_geometry: AtomicBool,
+    clamped: AtomicBool,
+    degraded_inplace: AtomicBool,
+    control_mode: AtomicU8,
+    background_input: AtomicBool,
+    session_locked: AtomicBool,
+    quality_update: Mutex<Option<QualityUpdate>>,
+    wake_lock: Mutex<bool>,
+    wake_cv: Condvar,
+}
+
+impl CaptureSharedState {
+    /// Construct initial shared capture control state.
+    pub fn new(
+        background_input: bool,
+        degraded_inplace: bool,
+        initial_mode: ControlMode,
+    ) -> Self {
+        Self {
+            stop: AtomicBool::new(false),
+            force_idr: AtomicBool::new(true),
+            emit_geometry: AtomicBool::new(true),
+            clamped: AtomicBool::new(false),
+            degraded_inplace: AtomicBool::new(degraded_inplace),
+            control_mode: AtomicU8::new(mode_to_u8(initial_mode)),
+            background_input: AtomicBool::new(background_input),
+            session_locked: AtomicBool::new(false),
+            quality_update: Mutex::new(None),
+            wake_lock: Mutex::new(false),
+            wake_cv: Condvar::new(),
+        }
+    }
+
+    /// Wake the capture worker thread immediately.
+    pub fn notify_wake(&self) {
+        if let Ok(mut pending) = self.wake_lock.lock() {
+            *pending = true;
+            self.wake_cv.notify_one();
+        }
+    }
+
+    /// Request an immediate IDR keyframe on the next captured frame.
+    pub fn request_idr(&self) {
+        self.force_idr.store(true, Ordering::Release);
+        self.notify_wake();
+    }
+
+    /// Update active control mode (`Pid` / `Hid`) and trigger a `Geometry (0x05)` update.
+    pub fn set_control_mode(&self, mode: ControlMode) {
+        self.control_mode.store(mode_to_u8(mode), Ordering::Release);
+        self.emit_geometry.store(true, Ordering::Release);
+        self.notify_wake();
+    }
+
+    /// Read current control mode.
+    #[must_use]
+    pub fn control_mode(&self) -> ControlMode {
+        u8_to_mode(self.control_mode.load(Ordering::Acquire))
+    }
+
+    /// Update `degraded_inplace` status (e.g. after `pop_out`) and emit `Geometry`.
+    pub fn set_degraded_inplace(&self, degraded: bool) {
+        self.degraded_inplace.store(degraded, Ordering::Release);
+        self.emit_geometry.store(true, Ordering::Release);
+        self.notify_wake();
+    }
+
+    /// Read current `degraded_inplace` status.
+    #[must_use]
+    pub fn degraded_inplace(&self) -> bool {
+        self.degraded_inplace.load(Ordering::Acquire)
+    }
+
+    /// Record latest resize clamp state, force IDR, and emit `Geometry`.
+    pub fn notify_resized(&self, clamped: bool) {
+        self.clamped.store(clamped, Ordering::Release);
+        self.force_idr.store(true, Ordering::Release);
+        self.emit_geometry.store(true, Ordering::Release);
+        self.notify_wake();
+    }
+
+    /// Trigger a `Geometry (0x05)` refresh (e.g. when focus changes).
+    pub fn notify_geometry(&self) {
+        self.emit_geometry.store(true, Ordering::Release);
+        self.notify_wake();
+    }
+
+    /// Queue a dynamic quality/bitrate update.
+    pub fn update_quality(&self, quality: QualityUpdate) {
+        if let Ok(mut slot) = self.quality_update.lock() {
+            *slot = Some(quality);
+        }
+        self.notify_wake();
+    }
+
+    /// Signal the capture loop to stop cleanly.
+    pub fn request_stop(&self) {
+        self.stop.store(true, Ordering::Release);
+        self.notify_wake();
+    }
+
+    fn set_session_locked(&self, locked: bool) {
+        self.session_locked.store(locked, Ordering::Release);
+        self.notify_wake();
+    }
+
+    fn wait_for_wake(&self, timeout: Duration) {
+        if let Ok(mut pending) = self.wake_lock.lock() {
+            if *pending {
+                *pending = false;
+                return;
+            }
+            if let Ok((mut guard, _)) = self.wake_cv.wait_timeout(pending, timeout) {
+                *guard = false;
+            }
+        }
+    }
+}
+
+const fn mode_to_u8(mode: ControlMode) -> u8 {
+    match mode {
+        ControlMode::Pid => 0,
+        ControlMode::Hid => 1,
+    }
+}
+
+const fn u8_to_mode(v: u8) -> ControlMode {
+    match v {
+        0 => ControlMode::Pid,
+        _ => ControlMode::Hid,
+    }
+}
+
+/// Initialization summary returned synchronously once WGC + encoder are running.
+#[derive(Clone, Copy, Debug)]
+pub struct CaptureInitInfo {
+    /// Negotiated wire codec (`Avc1`, `Hvc1`, `Jpeg`).
+    pub codec: CodecKind,
+    /// Active encoder backend (`Mediafoundation`, `Openh264`, `Jpeg`).
+    pub encoder: EncoderBackend,
+    /// Initial encoded frame width in physical pixels.
+    pub width_px: u32,
+    /// Initial encoded frame height in physical pixels.
+    pub height_px: u32,
+    /// Initial logical window width.
+    pub logical_w: f64,
+    /// Initial logical window height.
+    pub logical_h: f64,
+    /// Initial window DPI scale factor.
+    pub scale: f32,
+}
+
+/// Running WGC per-window capture + encode worker.
+pub struct WgcCaptureHandle {
+    /// Shared controls for IDR, control mode, geometry, quality, and shutdown.
+    pub shared: Arc<CaptureSharedState>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl WgcCaptureHandle {
+    /// Spawn a WGC capture + encode session for `hwnd` on the shared [`D3d11Context`].
+    pub fn start(
+        hwnd: HWND,
+        d3d: D3d11Context,
+        stream_cfg: StreamConfig,
+        shared: Arc<CaptureSharedState>,
+        tx: mpsc::Sender<Frame>,
+    ) -> Result<(Self, CaptureInitInfo), HostError> {
+        let raw_hwnd = hwnd.0 as usize;
+        let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<CaptureInitInfo, HostError>>(1);
+        let shared_worker = Arc::clone(&shared);
+
+        let worker = thread::Builder::new()
+            .name(format!("winstream-wgc-{raw_hwnd:x}"))
+            .spawn(move || {
+                let target_hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
+                run_capture_thread(target_hwnd, d3d, stream_cfg, shared_worker, tx, init_tx);
+            })
+            .map_err(|e| HostError::Other(format!("failed to spawn WGC capture thread: {e}")))?;
+
+        let init_info = init_rx.recv().map_err(|_| {
+            HostError::Other("WGC capture thread terminated before initialization".to_owned())
+        })??;
+
+        Ok((
+            Self {
+                shared,
+                worker: Some(worker),
+            },
+            init_info,
+        ))
+    }
+
+    /// Stop the WGC capture session and join its worker thread.
+    pub fn stop(&mut self) {
+        self.shared.request_stop();
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for WgcCaptureHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// RAII WinRT/COM MTA initializer for worker threads.
+struct ComWinRtGuard {
+    uninit_ro: bool,
+    uninit_com: bool,
+}
+
+impl ComWinRtGuard {
+    fn init_mta() -> Self {
+        // SAFETY: Initializing WinRT MTA on this dedicated worker thread.
+        let ro_res = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+        let uninit_ro = ro_res.is_ok();
+        let mut uninit_com = false;
+        if !uninit_ro {
+            // SAFETY: Fallback COM MTA initialization; tolerate `RPC_E_CHANGED_MODE`.
+            let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            uninit_com = hr.is_ok() && hr.0 != RPC_E_CHANGED_MODE_HR;
+        }
+        Self {
+            uninit_ro,
+            uninit_com,
+        }
+    }
+}
+
+impl Drop for ComWinRtGuard {
+    fn drop(&mut self) {
+        if self.uninit_ro {
+            // SAFETY: Matching `RoInitialize` on this thread.
+            unsafe { RoUninitialize() };
+        } else if self.uninit_com {
+            // SAFETY: Matching `CoInitializeEx` on this thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// Best-effort WinRT `GraphicsCaptureAccess::RequestAccessAsync(Borderless)` invocation
+/// using raw COM vtable slot 6 on `IGraphicsCaptureAccessStatics` (`743ed370-06ec-5040-a58a-901f0f757095`),
+/// avoiding any dependency on `Security_Authorization_AppCapabilityAccess` in `Cargo.toml`.
+fn request_borderless_access_best_effort() {
+    #[repr(C)]
+    struct IGraphicsCaptureAccessStaticsVtblRaw {
+        base: windows::core::IInspectable_Vtbl,
+        request_access_async: unsafe extern "system" fn(
+            this: *mut core::ffi::c_void,
+            request: GraphicsCaptureAccessKind,
+            operation: *mut *mut core::ffi::c_void,
+        ) -> HRESULT,
+    }
+
+    #[repr(transparent)]
+    #[derive(Clone)]
+    struct RawAccessStatics(IUnknown);
+
+    // SAFETY: Matches WinRT `IGraphicsCaptureAccessStatics` IID and vtable layout in Windows 10/11 SDK.
+    unsafe impl Interface for RawAccessStatics {
+        type Vtable = IGraphicsCaptureAccessStaticsVtblRaw;
+        const IID: GUID = GUID::from_u128(0x743ed370_06ec_5040_a58a_901f0f757095);
+    }
+
+    let Ok(factory) = windows::core::factory::<GraphicsCaptureAccess, RawAccessStatics>() else {
+        return;
+    };
+
+    let mut async_op_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: Calling `RequestAccessAsync(Borderless)` on the WinRT activation factory.
+    let hr = unsafe {
+        (Interface::vtable(&factory).request_access_async)(
+            factory.as_raw(),
+            GraphicsCaptureAccessKind::Borderless,
+            &mut async_op_ptr,
+        )
+    };
+    if hr.is_ok() && !async_op_ptr.is_null() {
+        // Release the returned `IAsyncOperation` COM interface cleanly.
+        // SAFETY: `async_op_ptr` is a newly AddRef'd COM interface pointer returned by WinRT.
+        let _op: IUnknown = unsafe { IUnknown::from_raw(async_op_ptr) };
+    }
+}
+
+/// Probe and apply optional Windows 10/11 WGC session properties via `ApiInformation::IsPropertyPresent`.
+fn configure_wgc_session(session: &GraphicsCaptureSession, fps: u32) {
+    let type_name = h!("Windows.Graphics.Capture.GraphicsCaptureSession");
+
+    // Disable OS hardware cursor baked into captured frames (client renders its own cursor).
+    if ApiInformation::IsPropertyPresent(type_name, h!("IsCursorCaptureEnabled")).unwrap_or(false)
+        && let Err(err) = session.SetIsCursorCaptureEnabled(false)
+    {
+        debug!(%err, "WGC SetIsCursorCaptureEnabled(false) declined");
+    }
+
+    // Best-effort borderless capture (non-fatal if Windows/policy requires yellow local border).
+    if ApiInformation::IsPropertyPresent(type_name, h!("IsBorderRequired")).unwrap_or(false) {
+        request_borderless_access_best_effort();
+        if let Err(err) = session.SetIsBorderRequired(false) {
+            debug!(%err, "WGC SetIsBorderRequired(false) declined (non-fatal, local-only border)");
+        }
+    }
+
+    // Win11 24H2+: include popups/menus/secondary windows belonging to the captured window.
+    if ApiInformation::IsPropertyPresent(type_name, h!("IncludeSecondaryWindows")).unwrap_or(false)
+        && let Err(err) = session.SetIncludeSecondaryWindows(true)
+    {
+        debug!(%err, "WGC SetIncludeSecondaryWindows(true) declined");
+    }
+
+    // Frame pacing via MinUpdateInterval (100ns ticks).
+    if ApiInformation::IsPropertyPresent(type_name, h!("MinUpdateInterval")).unwrap_or(false) {
+        let interval_100ns = (10_000_000i64 / i64::from(fps.clamp(15, 60))).max(1);
+        let _ = session.SetMinUpdateInterval(TimeSpan {
+            Duration: interval_100ns,
+        });
+    }
+}
+
+/// Check whether the current thread can open the interactive input desktop.
+///
+/// Returns `false` when the Windows Lock Screen or UAC Secure Desktop (`Winlogon`) is active.
+#[must_use]
+pub fn is_input_desktop_accessible() -> bool {
+    // SAFETY: Probing interactive input desktop accessibility without modifying desktop state.
+    match unsafe {
+        OpenInputDesktop(
+            DESKTOP_CONTROL_FLAGS(0),
+            false,
+            DESKTOP_ACCESS_FLAGS(DESKTOP_READOBJECTS),
+        )
+    } {
+        Ok(hdesk) => {
+            // SAFETY: Immediately closing opened desktop handle.
+            let _ = unsafe { CloseDesktop(hdesk) };
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Background hidden `HWND_MESSAGE` thread subscribed to `WTS_SESSION_LOCK` / `WTS_SESSION_UNLOCK`.
+struct SessionLockWatcher {
+    thread_id: Arc<AtomicU32>,
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+static WTS_LOCK_SHARED: Mutex<Option<Arc<CaptureSharedState>>> = Mutex::new(None);
+
+impl SessionLockWatcher {
+    fn start(shared: Arc<CaptureSharedState>) -> Self {
+        if let Ok(mut slot) = WTS_LOCK_SHARED.lock() {
+            *slot = Some(shared);
+        }
+
+        let thread_id = Arc::new(AtomicU32::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let tid_clone = Arc::clone(&thread_id);
+        let stop_clone = Arc::clone(&stop);
+
+        let join = thread::Builder::new()
+            .name("winstream-wts-lock".to_owned())
+            .spawn(move || {
+                // SAFETY: Reading Win32 thread ID for clean `WM_QUIT` teardown.
+                let tid = unsafe { GetCurrentThreadId() };
+                tid_clone.store(tid, Ordering::Release);
+
+                let class_name: Vec<u16> = OsStr::new("TheuthWinStreamWtsWatcher")
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+
+                let wc = WNDCLASSW {
+                    lpfnWndProc: Some(wts_wnd_proc),
+                    lpszClassName: PCWSTR(class_name.as_ptr()),
+                    ..Default::default()
+                };
+                // SAFETY: Registering private message-only window class (idempotent if already registered).
+                unsafe {
+                    let _ = RegisterClassW(&wc);
+                }
+
+                // SAFETY: Creating a hidden `HWND_MESSAGE` window to receive `WM_WTSSESSION_CHANGE`.
+                let msg_hwnd = unsafe {
+                    CreateWindowExW(
+                        WINDOW_EX_STYLE(0),
+                        PCWSTR(class_name.as_ptr()),
+                        PCWSTR::null(),
+                        WINDOW_STYLE(0),
+                        0,
+                        0,
+                        0,
+                        0,
+                        Some(HWND_MESSAGE),
+                        None,
+                        None,
+                        None,
+                    )
+                };
+
+                let Ok(hwnd) = msg_hwnd else {
+                    return;
+                };
+
+                // SAFETY: Subscribing hidden window to `WTS_SESSION_LOCK`/`UNLOCK` for this session.
+                let registered =
+                    unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) } != 0;
+
+                let mut msg = MSG::default();
+                while !stop_clone.load(Ordering::Acquire) {
+                    // SAFETY: Standard Win32 message loop for WTS notifications.
+                    let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+                    if ret.0 <= 0 {
+                        break;
+                    }
+                    unsafe {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+
+                if registered {
+                    // SAFETY: Unregistering session notification before destroying window.
+                    unsafe {
+                        let _ = WTSUnRegisterSessionNotification(hwnd);
+                    }
+                }
+                // SAFETY: Destroying message-only window on its owning thread.
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+            })
+            .ok();
+
+        Self {
+            thread_id,
+            stop,
+            join,
+        }
+    }
+}
+
+impl Drop for SessionLockWatcher {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let tid = self.thread_id.load(Ordering::Acquire);
+        if tid != 0 {
+            // SAFETY: Waking `GetMessageW` cleanly with `WM_QUIT`.
+            let _ = unsafe { PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        }
+        if let Some(handle) = self.join.take() {
+            let _ = handle.join();
+        }
+        if let Ok(mut slot) = WTS_LOCK_SHARED.lock() {
+            *slot = None;
+        }
+    }
+}
+
+unsafe extern "system" fn wts_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_WTSSESSION_CHANGE {
+        if let Ok(slot) = WTS_LOCK_SHARED.lock()
+            && let Some(shared) = slot.as_ref()
+        {
+            match wparam.0 {
+                WTS_SESSION_LOCK => shared.set_session_locked(true),
+                WTS_SESSION_UNLOCK => shared.set_session_locked(false),
+                _ => {}
+            }
+        }
+        return LRESULT(0);
+    }
+    // SAFETY: Forwarding all other messages to `DefWindowProcW`.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+fn read_window_title(hwnd: HWND) -> String {
+    // SAFETY: Querying window text length and UTF-16 title into a local buffer.
+    let len = unsafe { GetWindowTextLengthW(hwnd) };
+    if len <= 0 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; (len as usize) + 1];
+    let copied = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    if copied <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..copied as usize])
+}
+
+fn run_capture_thread(
+    hwnd: HWND,
+    d3d: D3d11Context,
+    stream_cfg: StreamConfig,
+    shared: Arc<CaptureSharedState>,
+    tx: mpsc::Sender<Frame>,
+    init_tx: std::sync::mpsc::SyncSender<Result<CaptureInitInfo, HostError>>,
+) {
+    let _com_guard = ComWinRtGuard::init_mta();
+
+    // Create GraphicsCaptureItem for target HWND.
+    let item: GraphicsCaptureItem = match (|| -> Result<GraphicsCaptureItem, HostError> {
+        let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
+            .map_err(|e| {
+                HostError::Unavailable(format!(
+                    "Windows.Graphics.Capture interop unavailable (requires Windows 10 1903+): {e}"
+                ))
+            })?;
+        // SAFETY: `CreateForWindow` binds a valid `HWND` to a WGC `GraphicsCaptureItem`.
+        unsafe { interop.CreateForWindow::<GraphicsCaptureItem>(hwnd) }.map_err(|e| {
+            HostError::PermissionDenied(format!(
+                "WGC CreateForWindow(hwnd-{:x}) failed: {e}",
+                hwnd.0 as usize
+            ))
+        })
+    })() {
+        Ok(i) => i,
+        Err(err) => {
+            let _ = init_tx.send(Err(err));
+            return;
+        }
+    };
+
+    let mut pool_size: SizeInt32 = match item.Size() {
+        Ok(s) if s.Width > 0 && s.Height > 0 => s,
+        _ => SizeInt32 {
+            Width: 640,
+            Height: 480,
+        },
+    };
+
+    let frame_pool = match Direct3D11CaptureFramePool::CreateFreeThreaded(
+        &d3d.winrt_device,
+        DirectXPixelFormat::B8G8R8A8UIntNormalized,
+        2,
+        pool_size,
+    ) {
+        Ok(p) => p,
+        Err(err) => {
+            let _ = init_tx.send(Err(HostError::Other(format!(
+                "Direct3D11CaptureFramePool::CreateFreeThreaded failed: {err}"
+            ))));
+            return;
+        }
+    };
+
+    let session = match frame_pool.CreateCaptureSession(&item) {
+        Ok(s) => s,
+        Err(err) => {
+            let _ = init_tx.send(Err(HostError::Other(format!(
+                "CreateCaptureSession failed: {err}"
+            ))));
+            return;
+        }
+    };
+
+    configure_wgc_session(&session, stream_cfg.fps);
+
+    // Initialize tiered Windows encoder (MF HW MFT -> optional openh264 -> JPEG).
+    let mut encoder = match WindowsEncoder::new(
+        d3d.clone(),
+        stream_cfg.clone(),
+        pool_size.Width.max(2) as u32,
+        pool_size.Height.max(2) as u32,
+    ) {
+        Ok(e) => e,
+        Err(err) => {
+            let _ = init_tx.send(Err(err));
+            return;
+        }
+    };
+
+    // Wire `item.Closed` and `frame_pool.FrameArrived` callbacks.
+    let closed_flag = Arc::new(AtomicBool::new(false));
+    let closed_cb_flag = Arc::clone(&closed_flag);
+    let closed_shared = Arc::clone(&shared);
+    let closed_token = item
+        .Closed(&TypedEventHandler::<GraphicsCaptureItem, _>::new(
+            move |_, _| {
+                closed_cb_flag.store(true, Ordering::Release);
+                closed_shared.notify_wake();
+                Ok(())
+            },
+        ))
+        .ok();
+
+    let arrived_flag = Arc::new(AtomicBool::new(false));
+    let arrived_cb_flag = Arc::clone(&arrived_flag);
+    let arrived_shared = Arc::clone(&shared);
+    let arrived_token = frame_pool
+        .FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, _>::new(
+            move |_, _| {
+                arrived_cb_flag.store(true, Ordering::Release);
+                arrived_shared.notify_wake();
+                Ok(())
+            },
+        ))
+        .ok();
+
+    if let Err(err) = session.StartCapture() {
+        let _ = init_tx.send(Err(HostError::Other(format!(
+            "GraphicsCaptureSession::StartCapture failed: {err}"
+        ))));
+        return;
+    }
+
+    let (init_bounds, init_scale) = get_window_logical_bounds(hwnd).unwrap_or((
+        crate::host::WindowBounds {
+            x: 0.0,
+            y: 0.0,
+            width: f64::from(pool_size.Width),
+            height: f64::from(pool_size.Height),
+        },
+        window_dpi_scale(hwnd),
+    ));
+    let (enc_w, enc_h) = encoder.encoded_size();
+
+    let init_info = CaptureInitInfo {
+        codec: encoder.codec(),
+        encoder: encoder.backend(),
+        width_px: enc_w,
+        height_px: enc_h,
+        logical_w: init_bounds.width,
+        logical_h: init_bounds.height,
+        scale: init_scale,
+    };
+    if init_tx.send(Ok(init_info)).is_err() {
+        let _ = session.Close();
+        let _ = frame_pool.Close();
+        return;
+    }
+
+    let _wts_watcher = SessionLockWatcher::start(Arc::clone(&shared));
+
+    let start_time = Instant::now();
+    let mut gop_id: u32 = 0;
+    let mut seq: u32 = 0;
+    let mut lock_error_emitted = false;
+    let mut last_title = read_window_title(hwnd);
+    let mut last_focused = unsafe { GetForegroundWindow() == hwnd };
+    let mut last_desktop_probe = Instant::now();
+    let mut last_recovery_step = Instant::now();
+    let mut had_drop_since_recovery = false;
+
+    info!(
+        hwnd = format_args!("hwnd-{:x}", hwnd.0 as usize),
+        codec = ?encoder.codec(),
+        backend = ?encoder.backend(),
+        width_px = enc_w,
+        height_px = enc_h,
+        "started Windows WGC capture loop"
+    );
+
+    while !shared.stop.load(Ordering::Acquire) {
+        if closed_flag.load(Ordering::Acquire) || unsafe { !IsWindow(Some(hwnd)).as_bool() } {
+            if let Ok(closed_frame) = Frame::closed(REASON_WINDOW_CLOSED) {
+                let _ = tx.try_send(closed_frame);
+            }
+            break;
+        }
+
+        // Apply any queued dynamic quality / bitrate update.
+        if let Ok(mut slot) = shared.quality_update.lock()
+            && let Some(q) = slot.take()
+        {
+            encoder.update_quality(q.max_edge, q.fps, q.bitrate_factor);
+            if let Some(new_fps) = q.fps {
+                configure_wgc_session(&session, new_fps);
+            }
+        }
+
+        // Check WTS session lock + periodic UAC Secure Desktop (`OpenInputDesktop`) probe.
+        let mut locked_now = shared.session_locked.load(Ordering::Acquire);
+        if !locked_now && last_desktop_probe.elapsed() >= Duration::from_millis(500) {
+            last_desktop_probe = Instant::now();
+            if !is_input_desktop_accessible() {
+                locked_now = true;
+            }
+        }
+        if locked_now {
+            if !lock_error_emitted {
+                lock_error_emitted = true;
+                if let Ok(err_frame) = Frame::error(
+                    "Windows session locked or UAC Secure Desktop active; streaming will resume automatically on unlock",
+                    true,
+                ) {
+                    let _ = tx.try_send(err_frame);
+                }
+            }
+            shared.wait_for_wake(Duration::from_millis(250));
+            continue;
+        } else if lock_error_emitted {
+            // Session unlocked / returned from UAC Secure Desktop: force IDR + refresh geometry.
+            lock_error_emitted = false;
+            shared.force_idr.store(true, Ordering::Release);
+            shared.emit_geometry.store(true, Ordering::Release);
+            info!("Windows session unlocked / input desktop restored; resuming stream with IDR");
+        }
+
+        // Detect title or focus changes periodically and emit `Geometry (0x05)`.
+        let cur_title = read_window_title(hwnd);
+        let cur_focused = unsafe { GetForegroundWindow() == hwnd };
+        if cur_title != last_title || cur_focused != last_focused {
+            last_title = cur_title;
+            last_focused = cur_focused;
+            shared.emit_geometry.store(true, Ordering::Release);
+        }
+
+        if shared.emit_geometry.swap(false, Ordering::AcqRel)
+            && let Ok((bounds, scale)) = get_window_logical_bounds(hwnd)
+        {
+            let degraded = shared.degraded_inplace();
+            let mode = shared.control_mode();
+            let caps = WindowCapabilities {
+                background_input: shared.background_input.load(Ordering::Acquire),
+                resize: true,
+                virtual_display: !degraded,
+                take_control: true,
+                encoder: encoder.backend(),
+                platform: HostPlatform::Windows,
+            };
+            let geom = GeometryPayload {
+                logical_w: bounds.width,
+                logical_h: bounds.height,
+                window_x: bounds.x,
+                window_y: bounds.y,
+                scale,
+                clamped: shared.clamped.load(Ordering::Acquire),
+                title: last_title.clone(),
+                focused: last_focused,
+                control_mode: mode,
+                degraded_inplace: degraded,
+                capabilities: caps,
+            };
+            if let Ok(geom_frame) = Frame::geometry(&geom) {
+                let _ = tx.try_send(geom_frame);
+            }
+        }
+
+        // Drain latest available WGC frame (coalesce if 2 queued so we always encode freshest).
+        let mut latest_frame = None;
+        while let Ok(f) = frame_pool.TryGetNextFrame() {
+            latest_frame = Some(f);
+        }
+        arrived_flag.store(false, Ordering::Release);
+
+        let Some(frame) = latest_frame else {
+            // Periodic gentle bitrate recovery (+10% every 2s without drops per §3.6).
+            if last_recovery_step.elapsed() >= Duration::from_secs(2) {
+                last_recovery_step = Instant::now();
+                if !had_drop_since_recovery {
+                    encoder.adjust_bitrate_factor(1.10);
+                }
+                had_drop_since_recovery = false;
+            }
+            shared.wait_for_wake(Duration::from_millis(50));
+            continue;
+        };
+
+        let content_size = frame.ContentSize().unwrap_or(pool_size);
+        if content_size.Width > 0
+            && content_size.Height > 0
+            && (content_size.Width != pool_size.Width || content_size.Height != pool_size.Height)
+        {
+            pool_size = content_size;
+            if let Err(err) = frame_pool.Recreate(
+                &d3d.winrt_device,
+                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                2,
+                pool_size,
+            ) {
+                warn!(%err, width = pool_size.Width, height = pool_size.Height, "WGC frame pool Recreate failed");
+            } else {
+                shared.force_idr.store(true, Ordering::Release);
+                shared.emit_geometry.store(true, Ordering::Release);
+            }
+        }
+
+        let surface = match frame.Surface() {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        let access: IDirect3DDxgiInterfaceAccess = match surface.cast() {
+            Ok(a) => a,
+            Err(_) => continue,
+        };
+        // SAFETY: Extracting underlying `ID3D11Texture2D` from WinRT `IDirect3DSurface`.
+        let tex: ID3D11Texture2D = match unsafe { access.GetInterface() } {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+
+        let pts_us = start_time.elapsed().as_micros() as u64;
+        let force_idr = shared.force_idr.swap(false, Ordering::AcqRel);
+
+        let encoded = match encoder.encode_texture(
+            &tex,
+            pool_size.Width.max(2) as u32,
+            pool_size.Height.max(2) as u32,
+            pts_us,
+            force_idr,
+        ) {
+            Ok(Some(pkt)) => pkt,
+            Ok(None) => continue,
+            Err(err) => {
+                warn!(%err, "Windows frame encode error");
+                continue;
+            }
+        };
+
+        // Release WGC frame promptly so pool buffer returns to DWM.
+        let _ = frame.Close();
+
+        let (bounds, scale) = get_window_logical_bounds(hwnd).unwrap_or((
+            crate::host::WindowBounds {
+                x: 0.0,
+                y: 0.0,
+                width: f64::from(encoded.width_px),
+                height: f64::from(encoded.height_px),
+            },
+            1.0,
+        ));
+
+        let mut flags = FrameFlags::NONE;
+        if encoder.codec() == CodecKind::Hvc1 {
+            flags = flags.with(FrameFlags::CODEC_HEVC);
+        }
+        if scale > 1.0 {
+            flags = flags.with(FrameFlags::HIDPI_2X);
+        }
+        if shared.degraded_inplace() {
+            flags = flags.with(FrameFlags::DEGRADED_INPLACE);
+        }
+        if shared.control_mode() == ControlMode::Hid {
+            flags = flags.with(FrameFlags::CONTROL_HID);
+        }
+
+        if encoded.is_keyframe || encoded.config.is_some() {
+            gop_id = gop_id.wrapping_add(1).max(1);
+        }
+
+        let base_header = FrameHeader {
+            version: crate::frame::WIRE_VERSION,
+            frame_type: FrameType::VideoDelta,
+            flags,
+            gop_id,
+            seq,
+            pts_us,
+            width_px: encoded.width_px.min(u32::from(u16::MAX)) as u16,
+            height_px: encoded.height_px.min(u32::from(u16::MAX)) as u16,
+            logical_w: bounds.width.round().clamp(0.0, f64::from(u16::MAX)) as u16,
+            logical_h: bounds.height.round().clamp(0.0, f64::from(u16::MAX)) as u16,
+            payload_len: 0,
+        };
+
+        if let Some(cfg_payload) = encoded.config
+            && let Ok(cfg_frame) = Frame::video_config(base_header, &cfg_payload)
+            && tx.try_send(cfg_frame).is_err()
+            && tx.is_closed()
+        {
+            break;
+        }
+
+        seq = seq.wrapping_add(1);
+        let frame_type = match encoder.codec() {
+            CodecKind::Jpeg => FrameType::JpegFrame,
+            CodecKind::Avc1 | CodecKind::Hvc1 => {
+                if encoded.is_keyframe {
+                    FrameType::VideoKey
+                } else {
+                    FrameType::VideoDelta
+                }
+            }
+        };
+        let mut media_hdr = base_header;
+        media_hdr.frame_type = frame_type;
+        media_hdr.seq = seq;
+
+        let Ok(media_frame) = Frame::new(media_hdr, encoded.data) else {
+            continue;
+        };
+
+        match tx.try_send(media_frame) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                // Bounded backpressure (§3.6): drop frame, step bitrate down 25%, request IDR.
+                had_drop_since_recovery = true;
+                encoder.adjust_bitrate_factor(0.75);
+                shared.force_idr.store(true, Ordering::Release);
+                debug!("Windows capture outbound channel full; stepping bitrate down 25% and forcing IDR");
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                break;
+            }
+        }
+    }
+
+    if let Some(tok) = arrived_token {
+        let _ = frame_pool.RemoveFrameArrived(tok);
+    }
+    if let Some(tok) = closed_token {
+        let _ = item.RemoveClosed(tok);
+    }
+    let _ = session.Close();
+    let _ = frame_pool.Close();
+    debug!(hwnd = format_args!("hwnd-{:x}", hwnd.0 as usize), "stopped Windows WGC capture loop");
+}
