@@ -1,5 +1,5 @@
 import { KeyRound, Layers, Lock, ShieldCheck } from 'lucide-react'
-import { environmentsRequirements } from '@/components/environments/api'
+import { environmentsRequirements } from '@/components/environments/requirements'
 import { EnvironmentsSettings } from '@/components/environments/EnvironmentsSettings'
 import { SecretsSettingsTab } from '@/components/library/secrets/SettingsTab'
 import type { SettingsCategory } from '@/components/settings/types'

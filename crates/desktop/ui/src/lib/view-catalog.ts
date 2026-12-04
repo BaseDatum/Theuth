@@ -13,7 +13,7 @@ import { requirements as tasksRequirements } from '@/components/tasks/requiremen
 import { requirements as projectsRequirements } from '@/components/projects/requirements'
 import { requirements as whiteboardRequirements } from '@/components/whiteboard/requirements'
 import { requirements as deckRequirements } from '@/components/decks/requirements'
-import { environmentsRequirements } from '@/components/environments/api'
+import { environmentsRequirements } from '@/components/environments/requirements'
 import { nodeTerminalRequirements } from '@/components/cloud/requirements'
 import { searchRequirements } from '@/components/sidebar/requirements'
 import { placementsOf, pluginStore } from '@/lib/plugins'

@@ -64,10 +64,8 @@ export const SESSION_ENVIRONMENT_METHODS = [
   'set_session_environments',
 ] as const
 
-export const environmentsRequirements: Requirements = {
-  methods: ['list_environments'],
-  topics: [],
-}
+import { environmentsRequirements } from './requirements'
+export { environmentsRequirements }
 
 export const sessionEnvironmentsRequirements: Requirements = {
   methods: ['get_session_environments', 'set_session_environments'],

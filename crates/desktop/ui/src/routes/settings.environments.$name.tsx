@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { EnvironmentDetailPage } from '@/components/environments/EnvironmentDetailPage'
-import { environmentsRequirements } from '@/components/environments/api'
+import { environmentsRequirements } from '@/components/environments/requirements'
 import { withCapability } from '@/rpc/capabilities'
 
 export const Route = createFileRoute('/settings/environments/$name')({
