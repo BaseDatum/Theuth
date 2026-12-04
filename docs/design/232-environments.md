@@ -230,7 +230,7 @@ teardown:                                                                   (hum
   - `path`, `host`: union of allows for guard; per-call attribution matches each env's own explicit `path` grants and positive `host` allow rules.
   - `mcp`: union of servers; per-server env maps apply to the env(s) listing that server.
   - `policy.rules`: evaluated **per call** — strictest among the environments that call USES (`read_only > ask_all > ask_writes > normal`); a call using no environment gets only the session's normal approval settings.
-  - `policy.guard` / `policy.fence`: strictest wins session-wide (`sandboxed > off`, `strict > standard > open`; session-wide guard scoping is the next open question for the owner — see §26).
+  - `policy.guard` / `policy.fence`: strictest wins session-wide (`sandboxed > off`, `strict > standard > open`; session-wide by owner decision 2026-12-04 — see §26).
   - `policy.inherit_to_subagents`: subagents inherit their parent's active set (narrow-only); the same per-call attribution applies inside the child.
 
 ## 6. Materialization Per Surface
@@ -992,4 +992,4 @@ A call may use multiple active environments; otherwise it uses none.
 - Subagents inherit the parent's active environments as before; the same per-call attribution applies inside the child.
 
 ### 26.4 Out of Scope (Next Question for Owner)
-- **Guard confinement remains session-wide:** the OS sandbox fence (`open` | `standard` | `strict`), guarded-session MCP server visibility filtering, and guarded-session host/path denials remain session-wide (with per-call scoping applied to `sockets` and unrequested `<config_dir>/envs/<name>/` directories). Whether guard confinement itself should also become per-call or stay session-wide is the next question for the owner.
+- **Guard confinement remains session-wide:** the OS sandbox fence (`open` | `standard` | `strict`), guarded-session MCP server visibility filtering, and guarded-session host/path denials remain session-wide (with per-call scoping applied to `sockets` and unrequested `<config_dir>/envs/<name>/` directories). **Decision 2026-12-04 (owner):** guard confinement stays session-wide — "if the environment is sensitive enough to completely sandbox it, then it should confine the whole chat." Approval rules and credentials remain per call.
