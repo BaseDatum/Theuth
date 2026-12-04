@@ -435,8 +435,9 @@ export function useSessionEnvironments(session: string | null | undefined, enabl
 export function useEnvironmentLogins(name: string, enabled = true, engine?: string | null) {
   const api = useOptionalEnvironmentsApi(engine)
   const supported = useEnvironmentsSupport()
+  // `check_environment_logins` is press-gated on the engine (`needs_press`) and always fails over `engine_call`.
   return useQuery({
-    enabled: enabled && supported && api !== null && name.length > 0 && name !== 'machine',
+    enabled: enabled && supported && api !== null && !engine && name.length > 0 && name !== 'machine',
     queryKey: engine
       ? (['environments', name, 'logins', engine] as const)
       : (['environments', name, 'logins'] as const),

@@ -14,10 +14,13 @@ import { Switch } from '@/components/ui/switch'
 import { notify as toast } from '@/lib/notify'
 import { cn } from '@/lib/utils'
 import {
+  formatEnvError,
+  remotePressTooltip,
   useEnvironmentsList,
   useEnvironmentsSupport,
   useInvalidateEnvironments,
   useOptionalEnvironmentsApi,
+  useRemoteMachineLabel,
   useSessionEnvironments,
   useSessionEnvironmentsSupport,
   useSessionOwnerEngine,
@@ -78,11 +81,12 @@ export function EnvironmentsSheet({
 }) {
   const navigate = useNavigate()
   const ownerEngine = useSessionOwnerEngine(session, targetEngine)
-  // Session-scoped RPCs (`get/set_session_environments`) forward to the session's owner on the
-  // connected engine; machine-scoped RPCs (`list_environments`, `extend_session_environment`)
-  // target the session's owner engine explicitly (§25).
+  const ownerLabel = useRemoteMachineLabel(ownerEngine)
+  const isRemoteOwner = ownerEngine !== null
+  const remoteTip = isRemoteOwner ? remotePressTooltip(ownerLabel) : undefined
+  // Session-scoped RPCs (`get/set_session_environments`, `extend_session_environment`) run on the
+  // connected engine's session API; machine-scoped RPCs (`list_environments`) target the owner engine (§25).
   const sessionApi = useOptionalEnvironmentsApi()
-  const ownerApi = useOptionalEnvironmentsApi(ownerEngine)
   const invalidate = useInvalidateEnvironments()
   const canToggle = useSessionEnvironmentsSupport()
   const list = useEnvironmentsList(open, ownerEngine)
@@ -135,7 +139,7 @@ export function EnvironmentsSheet({
         toast.info(`${name} will turn off after current jobs finish`)
       }
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      toast.error(formatEnvError(e, ownerLabel))
     } finally {
       setPendingName(null)
     }
@@ -154,14 +158,18 @@ export function EnvironmentsSheet({
   }
 
   const extendAutoOff = async (name: string, title: string, minutes?: number) => {
-    if (!session || !ownerApi) return
+    if (!session || !sessionApi) return
+    if (isRemoteOwner) {
+      toast.error(remoteTip!)
+      return
+    }
     setExtendingName(name)
     try {
-      await ownerApi.extend_session_environment(session, name, minutes ?? null)
+      await sessionApi.extend_session_environment(session, name, minutes ?? null)
       invalidate(name, session)
       toast.success(`Extended auto-off for ${title || name}`)
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      toast.error(formatEnvError(e, ownerLabel))
     } finally {
       setExtendingName(null)
     }
@@ -283,7 +291,8 @@ export function EnvironmentsSheet({
                             <button
                               type="button"
                               data-env-extend={env.name}
-                              disabled={!session || extendingName === env.name || isBusy}
+                              disabled={!session || extendingName === env.name || isBusy || isRemoteOwner}
+                              title={remoteTip}
                               onClick={() => void extendAutoOff(env.name, env.title)}
                               className="rounded px-1.5 py-0.5 text-[11px] font-semibold underline decoration-current/40 underline-offset-2 transition-colors hover:bg-layer-2 hover:decoration-current disabled:opacity-50"
                             >

@@ -10,6 +10,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { useState } from 'react'
+import { isRemote, useSettingsMachines } from '@/components/settings/machine-target'
 import { Empty, Section, errorText, useAction } from '@/components/settings/shared'
 import type { TabProps } from '@/components/settings/types'
 import {
@@ -27,7 +28,9 @@ import { Button } from '@/components/ui/button'
 import { notify } from '@/lib/notify'
 import { Unavailable } from '@/rpc/capabilities'
 import {
+  formatEnvError,
   isEnvUnsupported,
+  remotePressTooltip,
   useEnvironmentsApi,
   useEnvironmentsList,
   useInvalidateEnvironments,
@@ -52,6 +55,9 @@ import type { EnvironmentSummary } from './types'
  */
 export function EnvironmentsSettings(_props: TabProps) {
   const api = useEnvironmentsApi()
+  const machines = useSettingsMachines()
+  const remoteTarget = isRemote(machines?.target ?? null) ? machines!.target : null
+  const remoteTip = remoteTarget ? remotePressTooltip(remoteTarget.name) : undefined
   const navigate = useNavigate()
   const invalidate = useInvalidateEnvironments()
   const list = useEnvironmentsList()
@@ -66,6 +72,7 @@ export function EnvironmentsSettings(_props: TabProps) {
       invalidate(env.name)
       notify.success(`Approved ${env.title}`)
     },
+    onError: (e) => notify.error(formatEnvError(e, remoteTarget?.name)),
   })
 
   const archive = useAction((name: string) => api.archive_environment(name), {
@@ -80,6 +87,7 @@ export function EnvironmentsSettings(_props: TabProps) {
       invalidate(env.name)
       notify.success(`Unarchived ${env.title}`)
     },
+    onError: (e) => notify.error(formatEnvError(e, remoteTarget?.name)),
   })
 
   const remove = useAction((name: string) => api.delete_environment(name), {
@@ -199,6 +207,7 @@ export function EnvironmentsSettings(_props: TabProps) {
                 env={env}
                 approving={approve.isPending}
                 archiving={archive.isPending}
+                remoteTip={remoteTip}
                 onApprove={() => approve.mutate(env.name)}
                 onArchive={() => archive.mutate(env.name)}
                 onDelete={() => setDeleting(env)}
@@ -228,6 +237,7 @@ export function EnvironmentsSettings(_props: TabProps) {
                   key={env.name}
                   env={env}
                   unarchiving={unarchive.isPending}
+                  remoteTip={remoteTip}
                   onUnarchive={() => unarchive.mutate(env.name)}
                   onDelete={() => setDeleting(env)}
                 />
@@ -280,6 +290,7 @@ function EnvRow({
   approving,
   archiving,
   unarchiving,
+  remoteTip,
   onApprove,
   onArchive,
   onUnarchive,
@@ -290,6 +301,7 @@ function EnvRow({
   approving?: boolean
   archiving?: boolean
   unarchiving?: boolean
+  remoteTip?: string
   onApprove?: () => void
   onArchive?: () => void
   onUnarchive?: () => void
@@ -334,7 +346,7 @@ function EnvRow({
 
       <div className="flex shrink-0 items-center gap-1.5">
         {env.status === 'draft' && !archived && onApprove && (
-          <Button size="sm" variant="default" disabled={approving} onClick={onApprove}>
+          <Button size="sm" variant="default" disabled={approving || Boolean(remoteTip)} title={remoteTip} onClick={onApprove}>
             <Check className="size-3.5" /> Approve
           </Button>
         )}
@@ -350,7 +362,7 @@ function EnvRow({
           </Button>
         )}
         {archived && onUnarchive ? (
-          <Button size="sm" variant="outline" disabled={unarchiving} onClick={onUnarchive}>
+          <Button size="sm" variant="outline" disabled={unarchiving || Boolean(remoteTip)} title={remoteTip} onClick={onUnarchive}>
             <ArchiveRestore className="size-3.5" /> Unarchive
           </Button>
         ) : (

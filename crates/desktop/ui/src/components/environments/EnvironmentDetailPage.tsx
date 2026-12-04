@@ -33,6 +33,7 @@ import { MachinePicker } from '@/components/settings/MachinePicker'
 import {
   MachineScope,
   SettingsMachinesProvider,
+  isRemote,
   useSettingsMachines,
   useSettingsMachinesValue,
 } from '@/components/settings/machine-target'
@@ -59,7 +60,9 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
 import { Unavailable, useQuerySupport } from '@/rpc/capabilities'
 import {
+  formatEnvError,
   isEnvUnsupported,
+  remotePressTooltip,
   useEnvAllowPatterns,
   useEnvironment,
   useEnvironmentLogins,
@@ -157,6 +160,9 @@ function ChildEnvironmentDetailPage({ name }: { name: string }) {
     insideTile && focusedPane && !isDraft(focusedPane) && !isFrame(focusedPane) ? focusedPane : null
 
   const navigate = useNavigate()
+  const machines = useSettingsMachines()
+  const remoteTarget = isRemote(machines?.target ?? null) ? machines!.target : null
+  const remoteTip = remoteTarget ? remotePressTooltip(remoteTarget.name) : undefined
   const api = useEnvironmentsApi()
   const invalidate = useInvalidateEnvironments()
 
@@ -186,6 +192,7 @@ function ChildEnvironmentDetailPage({ name }: { name: string }) {
       invalidate(env.name)
       notify.success(`Approved ${env.title}`)
     },
+    onError: (e) => notify.error(formatEnvError(e, remoteTarget?.name)),
   })
 
   const archive = useAction(() => api.archive_environment(name), {
@@ -202,6 +209,7 @@ function ChildEnvironmentDetailPage({ name }: { name: string }) {
       invalidate(env.name)
       notify.success(`Unarchived ${env.title}`)
     },
+    onError: (e) => notify.error(formatEnvError(e, remoteTarget?.name)),
   })
 
   const save = useAction(
@@ -319,12 +327,23 @@ function ChildEnvironmentDetailPage({ name }: { name: string }) {
             ) : (
               <>
                 {env.status === 'draft' && (
-                  <Button size="sm" disabled={approve.isPending} onClick={() => approve.mutate()}>
+                  <Button
+                    size="sm"
+                    disabled={approve.isPending || remoteTarget !== null}
+                    title={remoteTip}
+                    onClick={() => approve.mutate()}
+                  >
                     <Check className="size-3.5" /> {approve.isPending ? 'Approving…' : 'Approve'}
                   </Button>
                 )}
                 {archived ? (
-                  <Button size="sm" variant="default" disabled={unarchive.isPending} onClick={() => unarchive.mutate()}>
+                  <Button
+                    size="sm"
+                    variant="default"
+                    disabled={unarchive.isPending || remoteTarget !== null}
+                    title={remoteTip}
+                    onClick={() => unarchive.mutate()}
+                  >
                     <ArchiveRestore className="size-3.5" /> {unarchive.isPending ? 'Unarchiving…' : 'Unarchive'}
                   </Button>
                 ) : (
@@ -515,11 +534,14 @@ function CompositionTab({
   chatSession: string | null
   onEdit: () => void
 }) {
+  const machines = useSettingsMachines()
+  const remoteTarget = isRemote(machines?.target ?? null) ? machines!.target : null
+  const remoteTip = remoteTarget ? remotePressTooltip(remoteTarget.name) : undefined
   const api = useEnvironmentsApi()
   const invalidate = useInvalidateEnvironments()
   const groups = useMemo(() => groupPrimitives(env.primitives), [env.primitives])
   const hasLogins = useMemo(() => env.primitives.some((p) => p.kind === 'login'), [env.primitives])
-  const loginsQuery = useEnvironmentLogins(env.name, hasLogins)
+  const loginsQuery = useEnvironmentLogins(env.name, hasLogins && remoteTarget === null)
   const checks = env.checks?.items
 
   const parentLabel = parentDisplayName(env.parent)
@@ -571,6 +593,10 @@ function CompositionTab({
   }, [loginsQuery.data])
 
   const triggerLogin = async (loginName: string) => {
+    if (remoteTarget) {
+      notify.error(remoteTip!)
+      return
+    }
     setSigningInName(loginName)
     try {
       const outcome = await api.run_environment_login(env.name, loginName, chatSession)
@@ -583,7 +609,7 @@ function CompositionTab({
         notify.error(`Sign-in ${loginName} ended with state: ${outcome.state}`)
       }
     } catch (e) {
-      notify.error(e instanceof Error ? e.message : String(e))
+      notify.error(formatEnvError(e, remoteTarget?.name))
     } finally {
       setSigningInName(null)
     }
@@ -664,7 +690,8 @@ function CompositionTab({
               {group.kind === 'login' && (
                 <button
                   type="button"
-                  disabled={loginsQuery.isFetching}
+                  disabled={loginsQuery.isFetching || remoteTarget !== null}
+                  title={remoteTip}
                   onClick={() => void loginsQuery.refetch()}
                   className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium tracking-normal text-fg-secondary normal-case hover:bg-layer-2 hover:text-foreground disabled:opacity-50"
                 >
@@ -757,7 +784,8 @@ function CompositionTab({
                           <Button
                             size="sm"
                             variant={effectiveState === 'expired' ? 'default' : 'outline'}
-                            disabled={isRunning}
+                            disabled={isRunning || remoteTarget !== null}
+                            title={remoteTip}
                             onClick={() => void triggerLogin(primitive.name)}
                             className="ml-auto h-7 text-xs"
                           >

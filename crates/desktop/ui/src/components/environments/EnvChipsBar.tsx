@@ -22,8 +22,11 @@ import {
 import { notify as toast } from '@/lib/notify'
 import { cn } from '@/lib/utils'
 import {
+  formatEnvError,
+  remotePressTooltip,
   useEnvironmentsApi,
   useInvalidateEnvironments,
+  useRemoteMachineLabel,
   useSessionEnvironments,
   useSessionOwnerEngine,
 } from './api'
@@ -57,6 +60,9 @@ export function EnvChipsBar({
 }) {
   const navigate = useNavigate()
   const ownerEngine = useSessionOwnerEngine(session)
+  const ownerLabel = useRemoteMachineLabel(ownerEngine)
+  const isRemoteOwner = ownerEngine !== null
+  const remoteTip = isRemoteOwner ? remotePressTooltip(ownerLabel) : undefined
   const sessionApi = useEnvironmentsApi()
   const ownerApi = useEnvironmentsApi(ownerEngine)
   const invalidate = useInvalidateEnvironments()
@@ -99,7 +105,7 @@ export function EnvChipsBar({
         toast.info(`${name} will turn off after current jobs finish`)
       }
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      toast.error(formatEnvError(e, ownerLabel))
     } finally {
       setTurningOff(null)
     }
@@ -119,32 +125,44 @@ export function EnvChipsBar({
   }
 
   const reactivate = async (env: ActiveEnvSummary) => {
+    if (isRemoteOwner) {
+      toast.error(remoteTip!)
+      return
+    }
     setReactivating(env.name)
     try {
       await ownerApi.unarchive_environment(env.name)
       invalidate(env.name, session)
       toast.success(`Re-activated ${env.title || env.name}`)
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      toast.error(formatEnvError(e, ownerLabel))
     } finally {
       setReactivating(null)
     }
   }
 
   const extendAutoOff = async (env: ActiveEnvSummary, minutes?: number) => {
+    if (isRemoteOwner) {
+      toast.error(remoteTip!)
+      return
+    }
     setExtending(env.name)
     try {
-      await ownerApi.extend_session_environment(session, env.name, minutes ?? null)
+      await sessionApi.extend_session_environment(session, env.name, minutes ?? null)
       invalidate(env.name, session)
       toast.success(`Extended auto-off for ${env.title || env.name}`)
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      toast.error(formatEnvError(e, ownerLabel))
     } finally {
       setExtending(null)
     }
   }
 
   const signIn = async (env: ActiveEnvSummary) => {
+    if (isRemoteOwner) {
+      toast.error(remoteTip!)
+      return
+    }
     setSigningIn(env.name)
     try {
       const def = await ownerApi.get_environment(env.name)
@@ -171,7 +189,7 @@ export function EnvChipsBar({
         toast.error(`Sign-in for ${env.title || env.name} did not complete (${outcome.state})`)
       }
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      toast.error(formatEnvError(e, ownerLabel))
     } finally {
       setSigningIn(null)
     }
@@ -240,7 +258,8 @@ export function EnvChipsBar({
                   <span className="text-[11px] font-normal opacity-90">paused</span>
                   <button
                     type="button"
-                    disabled={isReactivating || busy}
+                    disabled={isReactivating || busy || isRemoteOwner}
+                    title={remoteTip}
                     onClick={() => void reactivate(env)}
                     className="inline-flex items-center gap-1 rounded-full bg-danger/15 px-1.5 py-0.5 text-[11px] font-semibold text-danger transition-colors hover:bg-danger/25 disabled:opacity-50"
                   >
@@ -300,7 +319,8 @@ export function EnvChipsBar({
               {chip.showSignIn && (
                 <button
                   type="button"
-                  disabled={isSigningIn || busy}
+                  disabled={isSigningIn || busy || isRemoteOwner}
+                  title={remoteTip}
                   onClick={() => void signIn(env)}
                   className="inline-flex items-center gap-1 rounded-full bg-amber-600/20 px-1.5 py-0.5 text-[11px] font-semibold text-amber-950 transition-colors hover:bg-amber-600/30 disabled:opacity-50 dark:bg-amber-500/25 dark:text-amber-100 dark:hover:bg-amber-500/35"
                 >
@@ -334,7 +354,8 @@ export function EnvChipsBar({
                       <>
                         <DropdownMenuItem
                           data-env-chip-extend={env.name}
-                          disabled={extending === env.name}
+                          disabled={extending === env.name || isRemoteOwner}
+                          title={remoteTip}
                           onSelect={() => void extendAutoOff(env)}
                         >
                           <Clock className="size-3.5" />

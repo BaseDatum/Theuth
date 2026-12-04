@@ -12,18 +12,22 @@ import {
   aimedAt,
   usePickedMachine,
 } from '@/components/settings/machine-target'
+import { ENGINE_CALL_ERROR } from '@/lib/engine-call'
 import type { Machine } from '@/lib/mesh-machines'
 import { queryKeys } from '@/lib/rpc'
 import { LOCAL } from '@/link/engines'
 import type { Api } from '@/rpc/bindings/client'
+import { RpcError } from '@/rpc/client'
 import { useConnection } from '@/store/connection'
 import { AccessRequestCard } from './AccessRequestCard'
+import { formatEnvError } from './api'
 import { EnvDraftCard } from './EnvDraftCard'
 import { EnvLoginCard } from './EnvLoginCard'
 import { EnvRequestCard } from './EnvRequestCard'
+import { EnvironmentDetailPage } from './EnvironmentDetailPage'
 import { EnvironmentsSettings } from './EnvironmentsSettings'
 import { EnvironmentsSheet } from './EnvironmentsSheet'
-import type { EnvironmentSummary, SessionEnvironmentsState } from './types'
+import type { Environment, EnvironmentSummary, SessionEnvironmentsState } from './types'
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -348,5 +352,134 @@ describe('232 §25: per-machine environments UI', () => {
     } finally {
       await unmount()
     }
+  })
+
+  test('remote machine Settings and DetailPage disable press-gated buttons with tooltip, skip check_environment_logins over engine_call, and format needsPress error (joint review #7)', async () => {
+    const forwardedCalls: Array<{ engine: string; method: string; params: unknown }> = []
+    const mac: Machine = {
+      id: 'mac-1',
+      name: 'Mac',
+      kind: 'local',
+      connected: true,
+      client: LOCAL,
+      forwarded: false,
+      hub: true,
+      online: true,
+      sealed: false,
+      path: null,
+    }
+    const p50: Machine = {
+      id: 'p50-1',
+      name: 'P50',
+      kind: 'peer',
+      connected: false,
+      client: LOCAL,
+      forwarded: true,
+      hub: false,
+      online: true,
+      sealed: false,
+      path: 'direct',
+    }
+    const draftEnv: EnvironmentSummary = { ...REMOTE_ENV, name: 'draft-box', title: 'Draft Box', status: 'draft' }
+    const archivedEnv: EnvironmentSummary = { ...REMOTE_ENV, name: 'old-box', title: 'Old Box', status: 'archived', archived: true }
+    const detailEnv: Environment = {
+      name: 'draft-box',
+      title: 'Draft Box',
+      parent: 'machine',
+      color: 'blue',
+      status: 'draft',
+      policy: { rules: 'normal', fence: 'open', guard: 'sandboxed', auto_off: null, inherit_to_subagents: false },
+      primitives: [{ kind: 'login', name: 'aws-sso', command: 'aws sso login' }],
+      history: [],
+    }
+    const hubApi = {
+      list_environments: vi.fn(async () => []),
+      get_environment: vi.fn(async () => detailEnv),
+      check_environment_logins: vi.fn(async () => ({ logins: [] })),
+      get_machine_inventory: vi.fn(async () => ({ engine: 'mac-1', scanned_at_ms: 0, items: [] })),
+      engine_call: vi.fn(async (engine: string, method: string, params: unknown) => {
+        forwardedCalls.push({ engine, method, params })
+        if (method === 'info') return { name: 'P50', engine: 'p50-1' }
+        if (method === 'list_environments') return [draftEnv, archivedEnv]
+        if (method === 'get_environment') return detailEnv
+        if (method === 'get_machine_inventory') return { engine: 'p50-1', scanned_at_ms: 1700000000000, items: [] }
+        if (method === 'check_environment_logins') throw new RpcError(ENGINE_CALL_ERROR.needsPress, 'needs press')
+        return null
+      }),
+    }
+    useConnection.setState({
+      api: hubApi as unknown as Api,
+      discovery: { phase: 'legacy' } as never,
+    })
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const settings: SettingsMachines = {
+      machines: [mac, p50],
+      target: p50,
+      connected: mac,
+      api: hubApi as unknown as Api,
+      local: hubApi as unknown as Api,
+      meshClient: LOCAL,
+      qc,
+      tab: null,
+      open: () => {},
+    }
+
+    // 1. Settings list disables Approve & Unarchive on remote machine with direct-connection tooltip.
+    const listMount = await mount(
+      createElement(
+        SettingsMachinesProvider,
+        { value: settings },
+        createElement(MachineScope, {
+          machine: aimedAt({ scope: 'machine' }, p50),
+          children: createElement(EnvironmentsSettings, { focus: null, progress: null }),
+        }),
+      ),
+      qc,
+    )
+    try {
+      // Expand Archived section so Unarchive button renders.
+      const archivedToggle = [...listMount.container.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('Archived (1)'),
+      )
+      expect(archivedToggle).toBeDefined()
+      await act(async () => {
+        archivedToggle!.click()
+      })
+      const approveBtn = [...listMount.container.querySelectorAll('button')].find((b) => b.textContent?.includes('Approve'))
+      const unarchiveBtn = [...listMount.container.querySelectorAll('button')].find((b) => b.textContent?.includes('Unarchive'))
+      expect(approveBtn?.disabled).toBe(true)
+      expect(approveBtn?.title).toContain('direct connection to P50')
+      expect(unarchiveBtn?.disabled).toBe(true)
+      expect(unarchiveBtn?.title).toContain('direct connection to P50')
+    } finally {
+      await listMount.unmount()
+    }
+
+    // 2. Detail page for env with login primitive NEVER fires check_environment_logins and disables press-gated buttons.
+    const detailMount = await mount(
+      createElement(
+        SettingsMachinesProvider,
+        { value: settings },
+        createElement(EnvironmentDetailPage, { name: 'draft-box' }),
+      ),
+      qc,
+    )
+    try {
+      expect(forwardedCalls.some((c) => c.method === 'check_environment_logins')).toBe(false)
+      expect(hubApi.check_environment_logins).not.toHaveBeenCalled()
+      for (const label of ['Approve', 'Check status', 'Sign in']) {
+        const btn = [...detailMount.container.querySelectorAll('button')].find((b) => b.textContent?.includes(label))
+        expect(btn, `detail button "${label}"`).toBeDefined()
+        expect(btn!.disabled, `detail button "${label}" should be disabled on remote`).toBe(true)
+        expect(btn!.title).toContain('direct connection to P50')
+      }
+    } finally {
+      await detailMount.unmount()
+    }
+
+    // 3. formatEnvError handles -32054 NEEDS_PRESS with a direct-connection explanation.
+    const needsPressErr = new RpcError(ENGINE_CALL_ERROR.needsPress, 'approve_environment needs the owner press')
+    expect(formatEnvError(needsPressErr, 'P50')).toContain('direct connection to P50')
   })
 })
