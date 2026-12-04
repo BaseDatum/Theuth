@@ -1905,16 +1905,25 @@ async fn limits_doc_size_update_size_awareness_cap() {
         })
     };
 
+    async fn next_non_export(sub: &mut tokio::sync::mpsc::Receiver<DocEvent>) -> DocEvent {
+        loop {
+            let ev = next_event(sub).await;
+            if !matches!(ev, DocEvent::Exported) {
+                return ev;
+            }
+        }
+    }
+
     apply("a".repeat(1024)).await.unwrap();
     assert!(matches!(
-        next_event(&mut sub).await,
+        next_non_export(&mut sub).await,
         DocEvent::Update { .. }
     ));
     let err = apply("b".repeat(4096)).await.unwrap_err();
     assert!(err.to_string().starts_with("DocTooLarge"), "{err}");
     apply("c".repeat(64)).await.unwrap();
     // The refused update never reached the subscriber: the next event is the small one.
-    match next_event(&mut sub).await {
+    match next_non_export(&mut sub).await {
         DocEvent::Update { update, .. } => {
             assert!(update.len() < 1024, "the refused 4 KiB update leaked")
         }
@@ -1928,7 +1937,12 @@ async fn limits_doc_size_update_size_awareness_cap() {
     // One update over 48 KiB (base64) is refused before it is decoded or applied.
     let err = apply("d".repeat(40 * 1024)).await.unwrap_err();
     assert!(err.to_string().starts_with("UpdateTooLarge"), "{err}");
-    assert!(sub.try_recv().is_err(), "nothing fanned out");
+    while let Ok(ev) = sub.try_recv() {
+        assert!(
+            matches!(ev, DocEvent::Exported),
+            "nothing fanned out, got {ev:?}"
+        );
+    }
 
     // Awareness: five states in one second from one connection → four relayed.
     let mut aw = yrs::sync::Awareness::new(Doc::new());
@@ -1949,6 +1963,9 @@ async fn limits_doc_size_update_size_awareness_cap() {
     }
     let mut relayed = 0;
     while let Ok(ev) = sub.try_recv() {
+        if matches!(ev, DocEvent::Exported) {
+            continue;
+        }
         assert!(matches!(ev, DocEvent::Awareness { .. }), "{ev:?}");
         relayed += 1;
     }
