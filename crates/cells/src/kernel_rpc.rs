@@ -439,7 +439,7 @@ async fn host_of(scope: &Scope) -> Option<String> {
         Scope::Doc(_) => return None,
     };
     // The chip shows the peer's name ("Sky's Mac mini"), its id prefix when it has none.
-    let name = rpc_core::ask::<mesh::Mesh, _>(mesh::MESH_ACTOR, mesh::Status)
+    let name = rpc_core::ask::<mesh::Mesh, _>(mesh::MESH_ACTOR, mesh::Peers)
         .await
         .ok()
         .and_then(|s| s.peers.into_iter().find(|p| p.id.0 == id))

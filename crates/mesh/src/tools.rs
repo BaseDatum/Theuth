@@ -61,10 +61,7 @@ impl Tool for MeshPeersTool {
             Ok(s) => s,
             Err(e) => return Ok(ToolOutput::err(e.to_string())),
         };
-        let stats = match actor.ask(crate::ListStats).await {
-            Ok(s) => s,
-            Err(e) => return Ok(ToolOutput::err(e.to_string())),
-        };
+        let stats = &status.stats;
         let hub = status.lease.holder.clone();
         let mut lines = Vec::new();
         let me = crate::Peer {

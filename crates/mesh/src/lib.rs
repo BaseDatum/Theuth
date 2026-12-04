@@ -73,8 +73,8 @@ pub use config::MeshConfig;
 pub use net::ALPN_MESH;
 pub use types::{
     Accelerator, AlpnTraffic, DocsGateState, EngineClass, EngineId, EngineStats, HubPref,
-    LeaseState, MeshEvent, MeshStatus, NearbyEngine, PairCeremony, Peer, PeerEvent, PeerId,
-    PeerPath, QuarantinedPeer, RelayState, UnpairPreview,
+    LeaseState, MeshEvent, MeshLease, MeshPeers, MeshStatus, NearbyEngine, PairCeremony, Peer,
+    PeerEvent, PeerId, PeerPath, QuarantinedPeer, RelayState, UnpairPreview,
 };
 
 #[cfg(not(target_os = "ios"))]
@@ -487,6 +487,16 @@ pub async fn has_stored_paired(data_dir: &std::path::Path) -> bool {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct Status;
 
+/// `ask` → `Result<MeshLease, String>`: this engine's identity and current hub lease from
+/// in-memory state (no SQLite, no stats, no replica or docs-gate round trips).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct Lease;
+
+/// `ask` → `Result<MeshPeers, String>`: this engine's identity, paired peers, and hub lease
+/// (skips `engine_stats`, `availability_30d`, `replica::stats`, `quarantined`, and `docs_gate`).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct Peers;
+
 /// `ask` → `Result<Peer, String>`: pair with the engine behind `pairing`
 /// (`t mesh add <string>`, 67 §4.1). Mutual and transitive: both sides learn
 /// each other's peer set.
@@ -717,6 +727,17 @@ impl Ctx {
 
     fn lease(&self) -> LeaseState {
         Self::lock(&self.live).lease.clone()
+    }
+
+    async fn peers_snapshot(&self) -> Result<MeshPeers, String> {
+        let peers = self.store.peers().await.map_err(|e| e.to_string())?;
+        let peers = peers.iter().map(|p| self.net.peer_of(p)).collect();
+        Ok(MeshPeers {
+            self_id: self.net.id.clone(),
+            self_name: self.net.name(),
+            peers,
+            lease: self.lease(),
+        })
     }
 
     fn is_hub(&self) -> bool {
@@ -1209,6 +1230,27 @@ impl Message<Status> for Mesh {
 
     async fn handle(&mut self, _: Status, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         self.ctx.status().await
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<Lease> for Mesh {
+    type Reply = Result<MeshLease, String>;
+
+    async fn handle(&mut self, _: Lease, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        Ok(MeshLease {
+            self_id: self.ctx.net.id.clone(),
+            lease: self.ctx.lease(),
+        })
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<Peers> for Mesh {
+    type Reply = Result<MeshPeers, String>;
+
+    async fn handle(&mut self, _: Peers, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.ctx.peers_snapshot().await
     }
 }
 
@@ -1848,6 +1890,7 @@ impl runtime::Plugin for MeshPlugin {
             );
             let stats = probed.unwrap_or(fallback_stats);
             let mut handle = None;
+            let mut feed = None;
             if matches!(replica, Ok(Some(_))) {
                 match replica::attach(
                     c.store.pool(),
@@ -1859,6 +1902,11 @@ impl runtime::Plugin for MeshPlugin {
                         tracing::info!(
                             "mesh: peers/engine_stats/availability/mesh_meta replicated"
                         );
+                        // Subscribe immediately after attach (before `write_stats` / `recompute`)
+                        // and clear any pre-subscribe availability cache entries so no early
+                        // replicated batch can leave stale availability cached.
+                        feed = Some(h.subscribe());
+                        c.store.invalidate_availability_cache();
                         let _ = c.replica_handle.set(h.clone());
                         handle = Some(h);
                     }
@@ -1883,45 +1931,49 @@ impl runtime::Plugin for MeshPlugin {
                 if let Err(e) = h.restamp_own_stats(&id).await {
                     tracing::warn!("mesh: engine_stats restamp: {e:#}");
                 }
-                // Subscribe to incoming replicated updates so mesh_meta / engine_stats /
-                // peers changes trigger immediate lease recomputation + MeshEvent::Changed.
-                let mut feed = h.subscribe();
-                let own_origin = h.origin().clone();
-                let c2 = c.clone();
-                let stop = c.rt.shutdown.clone();
-                tokio::spawn(async move {
-                    loop {
-                        tokio::select! {
-                            () = stop.cancelled() => break,
-                            ev = feed.recv() => match ev {
-                                Ok(batch) => {
-                                    if batch.origin == own_origin {
-                                        continue;
+                // Consume incoming replicated updates so mesh_meta / engine_stats /
+                // peers / availability changes trigger immediate cache invalidation,
+                // lease recomputation, and MeshEvent::Changed.
+                if let Some(mut feed) = feed {
+                    let own_origin = h.origin().clone();
+                    let c2 = c.clone();
+                    let stop = c.rt.shutdown.clone();
+                    tokio::spawn(async move {
+                        loop {
+                            tokio::select! {
+                                () = stop.cancelled() => break,
+                                ev = feed.recv() => match ev {
+                                    Ok(batch) => {
+                                        if batch.origin == own_origin {
+                                            continue;
+                                        }
+                                        invalidate_replicated_availability(&c2.store, &batch.changes);
+                                        let (need_recompute, reason) =
+                                            replica_change_effect(&batch.changes);
+                                        if need_recompute {
+                                            c2.recompute("replica").await;
+                                        }
+                                        if let Some(reason) = reason {
+                                            c2.emit(MeshEvent::Changed {
+                                                reason: reason.into(),
+                                            })
+                                            .await;
+                                        }
                                     }
-                                    let (need_recompute, reason) =
-                                        replica_change_effect(&batch.changes);
-                                    if need_recompute {
+                                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                                        c2.store.invalidate_availability_cache();
                                         c2.recompute("replica").await;
-                                    }
-                                    if let Some(reason) = reason {
                                         c2.emit(MeshEvent::Changed {
-                                            reason: reason.into(),
+                                            reason: "replica".into(),
                                         })
                                         .await;
                                     }
+                                    Err(broadcast::error::RecvError::Closed) => break,
                                 }
-                                Err(broadcast::error::RecvError::Lagged(_)) => {
-                                    c2.recompute("replica").await;
-                                    c2.emit(MeshEvent::Changed {
-                                        reason: "replica".into(),
-                                    })
-                                    .await;
-                                }
-                                Err(broadcast::error::RecvError::Closed) => break,
                             }
                         }
-                    }
-                });
+                    });
+                }
                 reannounce_on_connect_with(&c.rt, h, "engine_stats", "id = ?", id, None);
             }
         });
@@ -1941,6 +1993,39 @@ impl runtime::Plugin for MeshPlugin {
         // Background loops, all ending on shutdown; the lease loop releases first.
         let cancel = rt.shutdown.child_token();
         tokio::spawn(net.clone().run_connector(cancel.clone()));
+        let (c, compact_cancel) = (ctx.clone(), cancel.clone());
+        tokio::spawn(async move {
+            let first = tokio::time::Instant::now() + Duration::from_secs(120);
+            let mut every = tokio::time::interval_at(first, Duration::from_secs(3600));
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut indexes_ensured = false;
+            loop {
+                tokio::select! {
+                    _ = compact_cancel.cancelled() => break,
+                    _ = every.tick() => {
+                        match c.store.compact_availability(now_ms()).await {
+                            Ok(r) if r.expired > 0 || r.merged > 0 => {
+                                tracing::info!(
+                                    expired = r.expired,
+                                    merged = r.merged,
+                                    "mesh: compacted availability ledger"
+                                );
+                            }
+                            Ok(_) => {}
+                            Err(e) => tracing::warn!("mesh: compact availability: {e:#}"),
+                        }
+                        if !indexes_ensured {
+                            match c.store.ensure_availability_indexes().await {
+                                Ok(()) => indexes_ensured = true,
+                                Err(e) => {
+                                    tracing::warn!("mesh: ensure availability indexes: {e:#}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
         let c = ctx.clone();
         tokio::spawn(async move {
             let mut every =
@@ -2049,6 +2134,23 @@ async fn tell_secrets_engine(rt: Runtime, id: EngineId) {
         .await
     {
         let _ = s.tell(secrets::SetEngine(id.0)).await;
+    }
+}
+
+/// Invalidate cached `availability_30d` entries touched by incoming replicated changes.
+#[cfg(not(target_os = "ios"))]
+fn invalidate_replicated_availability(store: &store::Store, changes: &[replica::Change]) {
+    for ch in changes {
+        if ch.table != "availability" {
+            continue;
+        }
+        // `availability.id` is `observer|subject|from_ms`.
+        if let Some(subject) = ch.pk.split('|').nth(1).filter(|s| !s.is_empty()) {
+            store.invalidate_availability_subject(&EngineId(subject.to_owned()));
+        } else {
+            store.invalidate_availability_cache();
+            return;
+        }
     }
 }
 
@@ -2331,5 +2433,141 @@ mod tests {
             replica_change_effect(&[mk("availability", "a", Some("state"))]),
             (false, None)
         );
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn status_uses_availability_cache_and_peers_and_lease_skip_availability() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::new(Default::default(), dir.path().to_path_buf());
+        let id = identity::Identity::load_or_create(&dir.path().join(DIR)).unwrap();
+        let store = store::Store::open(&dir.path().join(DB), id.id())
+            .await
+            .unwrap();
+        let net = Net::bind(
+            net::BindOpts {
+                secret: id.secret,
+                relay: "none".into(),
+                discovery: false,
+                bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                storm_frames_per_sec: 50,
+                first_seen_ms: id.first_seen_ms,
+                vault: None,
+                mdns: None,
+            },
+            store.clone(),
+            "test-box".into(),
+            HubPref::Eligible,
+        )
+        .await
+        .unwrap();
+
+        let peer = EngineId("peer-1".into());
+        let now = now_ms();
+        let mk_stats = |eid: EngineId| EngineStats {
+            id: eid,
+            uptime_since_ms: now,
+            class: EngineClass::Server,
+            availability_30d: 1.0,
+            harnesses: vec!["native".into()],
+            repos: vec![],
+            display: false,
+            gpu: false,
+            accelerator: None,
+            os: "linux".into(),
+            os_name: "Linux".into(),
+            arch: "x86_64".into(),
+            host: "host".into(),
+            hub_pref: HubPref::Eligible,
+            class_pinned: false,
+        };
+        store
+            .put_stats(&mk_stats(net.id.clone()), HubPref::Eligible, now, now)
+            .await
+            .unwrap();
+        store
+            .put_stats(&mk_stats(peer.clone()), HubPref::Eligible, now, now)
+            .await
+            .unwrap();
+        store
+            .availability_open(&net.id, &peer, true, now.saturating_sub(10_000))
+            .await
+            .unwrap();
+        store
+            .availability_touch(&net.id, &peer, now)
+            .await
+            .unwrap();
+
+        let (events, _) = broadcast::channel(16);
+        let (gossip_tx, _) = broadcast::channel(16);
+        let ctx = Arc::new(Ctx {
+            rt,
+            cfg: Mutex::new(MeshConfig::default()),
+            config_path: dir.path().join("config.yaml"),
+            store: store.clone(),
+            net: net.clone(),
+            events,
+            gossip_tx,
+            replica_handle: std::sync::OnceLock::new(),
+            first_seen_ms: id.first_seen_ms,
+            started_ms: now,
+            live: Mutex::new(Live {
+                lease: LeaseState {
+                    holder: Some(net.id.clone()),
+                    since_ms: now,
+                    reason: "elected".into(),
+                },
+                seen: HashMap::new(),
+                self_stats: mk_stats(net.id.clone()),
+                stats_hlc: String::new(),
+                touches: store::Touches::new(600_000),
+            }),
+        });
+        let actor = Mesh::spawn(Mesh { ctx });
+
+        // Cold cache: Peers and Lease never touch availability.
+        assert_eq!(store.availability_db_queries(), 0);
+        let lease = actor.ask(Lease).await.unwrap();
+        assert_eq!(lease.self_id, net.id);
+        assert_eq!(lease.lease.holder.as_ref(), Some(&net.id));
+        let peers_snap = actor.ask(Peers).await.unwrap();
+        assert_eq!(peers_snap.self_id, net.id);
+        assert_eq!(peers_snap.lease, lease.lease);
+        assert_eq!(store.availability_db_queries(), 0);
+
+        // First Status call queries availability once per engine_stats row (2 rows).
+        let st1 = actor.ask(Status).await.unwrap();
+        assert_eq!(st1.stats.len(), 2);
+        assert_eq!(store.availability_db_queries(), 2);
+
+        // Subsequent Status calls hit the cache: zero additional availability queries.
+        for _ in 0..5 {
+            let st = actor.ask(Status).await.unwrap();
+            assert_eq!(st.stats, st1.stats);
+        }
+        assert_eq!(store.availability_db_queries(), 2);
+
+        // Incoming replicated availability change invalidates only that subject.
+        let ch = replica::Change {
+            table: "availability".into(),
+            pk: format!("other|{}|1000", peer.0),
+            column: Some("to_ms".into()),
+            value: None,
+            hlc: replica::Hlc {
+                wall_ms: 1,
+                counter: 0,
+                origin: replica::PeerId("other".into()),
+            },
+            deleted: false,
+        };
+        invalidate_replicated_availability(&store, &[ch]);
+        let _ = actor.ask(Status).await.unwrap();
+        assert_eq!(
+            store.availability_db_queries(),
+            3,
+            "only the invalidated peer should be recomputed"
+        );
+
+        net.shutdown().await;
     }
 }

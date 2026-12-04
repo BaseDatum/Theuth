@@ -519,7 +519,7 @@ async fn machine_names() -> HashMap<String, String> {
     let Ok(mesh) = mesh::rpc_support::mesh_actor() else {
         return HashMap::new();
     };
-    let Ok(s) = mesh.ask(mesh::Status).await else {
+    let Ok(s) = mesh.ask(mesh::Peers).await else {
         return HashMap::new();
     };
     std::iter::once((s.self_id.0, s.self_name))

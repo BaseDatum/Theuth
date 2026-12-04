@@ -220,8 +220,8 @@ impl Tool for DesktopHandoffTool {
                     return Ok(ToolOutput::err("reason: say what the user has to do"));
                 }
                 let engine = match mesh::actor() {
-                    Some(m) => match m.ask(mesh::Status).await {
-                        Ok(s) => s.self_id.0,
+                    Some(m) => match m.ask(mesh::Lease).await {
+                        Ok(l) => l.self_id.0,
                         Err(_) => platform::process::hostname().to_owned(),
                     },
                     None => platform::process::hostname().to_owned(),

@@ -73,7 +73,7 @@ pub async fn is_lease_holder() -> bool {
     let Some(mesh) = crate::actor() else {
         return false;
     };
-    mesh.ask(crate::Status)
+    mesh.ask(crate::Lease)
         .await
         .is_ok_and(|s| s.lease.holder.as_ref() == Some(&s.self_id))
 }
