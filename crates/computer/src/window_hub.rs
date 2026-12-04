@@ -1674,7 +1674,7 @@ impl WindowHub {
                         recoverable: true,
                     });
                     let mut guard = in_ctrl_send.lock().await;
-                    if write_quinn_json(&mut *guard, &err_msg).await.is_err() {
+                    if write_quinn_json(&mut guard, &err_msg).await.is_err() {
                         break;
                     }
                 }
@@ -1701,7 +1701,7 @@ impl WindowHub {
                 FrameType::Geometry => {
                     if let Ok(geom) = serde_json::from_slice::<GeometryPayload>(&frame.payload) {
                         let mut guard = ctrl_send.lock().await;
-                        if write_quinn_json(&mut *guard, &winstream::ServerControlMsg::Geometry(geom))
+                        if write_quinn_json(&mut guard, &winstream::ServerControlMsg::Geometry(geom))
                             .await
                             .is_err()
                         {
@@ -1713,7 +1713,7 @@ impl WindowHub {
                     if let Ok(closed) = serde_json::from_slice::<ClosedPayload>(&frame.payload) {
                         let mut guard = ctrl_send.lock().await;
                         let _ = write_quinn_json(
-                            &mut *guard,
+                            &mut guard,
                             &winstream::ServerControlMsg::Closed(closed),
                         )
                         .await;
@@ -1723,7 +1723,7 @@ impl WindowHub {
                 FrameType::Error => {
                     if let Ok(err_p) = serde_json::from_slice::<ErrorPayload>(&frame.payload) {
                         let mut guard = ctrl_send.lock().await;
-                        if write_quinn_json(&mut *guard, &winstream::ServerControlMsg::Error(err_p))
+                        if write_quinn_json(&mut guard, &winstream::ServerControlMsg::Error(err_p))
                             .await
                             .is_err()
                         {
@@ -1736,10 +1736,9 @@ impl WindowHub {
                     if let Some((gop_id, ref mut send)) = current_uni
                         && gop_id == frame.header.gop_id
                         && write_quinn_frame(send, &frame).await.is_err()
+                        && let Some((_, mut prev)) = current_uni.take()
                     {
-                        if let Some((_, mut prev)) = current_uni.take() {
-                            let _ = prev.reset(0u32.into());
-                        }
+                        let _ = prev.reset(0u32.into());
                     }
                 }
                 FrameType::VideoKey => {
@@ -1763,14 +1762,12 @@ impl WindowHub {
                     current_uni = Some((frame.header.gop_id, uni));
                 }
                 FrameType::VideoDelta => {
-                    if let Some((gop_id, ref mut send)) = current_uni {
-                        if gop_id == frame.header.gop_id {
-                            if write_quinn_frame(send, &frame).await.is_err() {
-                                if let Some((_, mut prev)) = current_uni.take() {
-                                    let _ = prev.reset(0u32.into());
-                                }
-                            }
-                        }
+                    if let Some((gop_id, ref mut send)) = current_uni
+                        && gop_id == frame.header.gop_id
+                        && write_quinn_frame(send, &frame).await.is_err()
+                        && let Some((_, mut prev)) = current_uni.take()
+                    {
+                        let _ = prev.reset(0u32.into());
                     }
                 }
                 FrameType::JpegFrame => {
@@ -2213,6 +2210,7 @@ async fn handle_ws_tcp(hub: Arc<WindowHub>, tcp: tokio::net::TcpStream) -> anyho
     let redeemed = Arc::new(std::sync::Mutex::new(None::<PendingGrant>));
     let redeemed_cb = Arc::clone(&redeemed);
 
+    #[allow(clippy::result_large_err)]
     let ws = tokio_tungstenite::accept_hdr_async(
         tcp,
         move |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
@@ -2289,14 +2287,12 @@ async fn handle_ws_tcp(hub: Arc<WindowHub>, tcp: tokio::net::TcpStream) -> anyho
                                 if let Ok(frame) = Frame::decode_bytes(bytes)
                                     && frame.header.frame_type == FrameType::ClientControl
                                     && let Ok(msg) = serde_json::from_slice::<ClientControlMsg>(&frame.payload)
-                                {
-                                    if let Err(e) = hub
+                                    && let Err(e) = hub
                                         .handle_client_control(&window_id, caller, interactive, msg)
                                         .await
-                                        && let Ok(err_frame) = Frame::error(e.to_string(), true)
-                                    {
-                                        let _ = err_tx.try_send(err_frame);
-                                    }
+                                    && let Ok(err_frame) = Frame::error(e.to_string(), true)
+                                {
+                                    let _ = err_tx.try_send(err_frame);
                                 }
                             }
                             Some(Ok(WsMessage::Ping(p))) => {
@@ -2806,21 +2802,19 @@ mod tests {
             RemoteWindowPolicy::ViewOnly,
             RemoteWindowPolicy::Off,
         ] {
-            assert_eq!(check_read_policy(CallerKind::Local, policy).unwrap(), true);
+            assert!(check_read_policy(CallerKind::Local, policy).unwrap());
             assert!(check_mutate_policy(CallerKind::Local, policy).is_ok());
         }
 
         // RemoteOwner: Allow -> interactive + mutate ok.
-        assert_eq!(
-            check_read_policy(CallerKind::RemoteOwner, RemoteWindowPolicy::Allow).unwrap(),
-            true
+        assert!(
+            check_read_policy(CallerKind::RemoteOwner, RemoteWindowPolicy::Allow).unwrap()
         );
         assert!(check_mutate_policy(CallerKind::RemoteOwner, RemoteWindowPolicy::Allow).is_ok());
 
         // RemoteOwner: ViewOnly -> read ok (interactive = false), mutate refused.
-        assert_eq!(
-            check_read_policy(CallerKind::RemoteOwner, RemoteWindowPolicy::ViewOnly).unwrap(),
-            false
+        assert!(
+            !check_read_policy(CallerKind::RemoteOwner, RemoteWindowPolicy::ViewOnly).unwrap()
         );
         let err = check_mutate_policy(CallerKind::RemoteOwner, RemoteWindowPolicy::ViewOnly)
             .unwrap_err();
