@@ -8,15 +8,26 @@ description = "Screenshot, pointer/keyboard, accessibility-tree and clipboard to
 
 [dependencies]
 runtime = { workspace = true }
+wire = { workspace = true }
 rpc-core = { workspace = true }
 rpc-core-macros = { workspace = true }
 agent = { workspace = true }
 browser = { workspace = true }
+replica = { workspace = true }
+mesh = { workspace = true }
+winstream = { workspace = true }
 jsonrpsee = { workspace = true }
 platform = { workspace = true }
 tools = { workspace = true }
 kameo = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["net"] }
+tokio-util = { workspace = true }
+tokio-tungstenite = { workspace = true }
+futures = { workspace = true }
+bytes = { workspace = true }
+rand = { workspace = true }
+hex = { workspace = true }
+percent-encoding = { workspace = true }
 async-trait = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }
@@ -31,6 +42,12 @@ ts-rs = { workspace = true, optional = true }
 agent-desktop-core = { workspace = true }
 # 161: the clipboard tools (`clipboard.rs`).
 arboard = { workspace = true }
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+iroh = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-graphics = { workspace = true }
@@ -70,9 +87,10 @@ agent-desktop-linux = { workspace = true }
 
 [dev-dependencies]
 figment = { workspace = true }
+tempfile = "3"
 
 [features]
-ts = ["dep:ts-rs", "runtime/ts", "tools/ts"]
+ts = ["dep:ts-rs", "runtime/ts", "tools/ts", "winstream/ts"]
 
 [lints]
 workspace = true
