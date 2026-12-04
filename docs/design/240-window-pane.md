@@ -1,6 +1,6 @@
 # 240 — Live native window panes (`show_window`)
 
-Status: planned (2026-12-04). Branch: `feat/window-pane`.
+Status: built (2026-12-04), branch feat/window-pane.
 
 ## 1. What and why
 
@@ -916,3 +916,25 @@ cd crates/desktop/ui && bun run check && bun run test && bun run build
 | **TCP WebSocket HoL blocking on lossy cellular WAN (Web SPA / Mode 4)** | Medium | Keep `MAX_QUEUED_FRAMES = 3` at the sender before Noise encryption, drop delta frames + step down active encoder bitrate + force IDR on recovery, and default remote clients to `1×` scale / 30 fps / `1440` max edge (with HEVC opt-in saving ~30–40% bitrate). Engine↔Engine mesh uses iroh QUIC 1-uni-stream-per-GOP with `reset()` to eliminate inter-GOP HoL natively. |
 | **Multi-viewer resize ping-pong** | Low–Medium | Gate `ResizeObserver` on `isVisibleHost(el)` and `capabilities.resize`, default "Sync size" off on phone viewports, and only emit `window_resize` when the pane is visible and size changes by ≥4 px after a 150 ms settle. |
 | **Wire ABI / exposure test regressions** | Low | Isolate all generated fixtures/bindings in Lane 7; `WindowViewOpened` uses strictly non-sensitive field names and never leaks loopback grants, portal tokens, or credentials. |
+
+---
+
+## 8. As built
+
+Implemented across 7 builder lanes on `feat/window-pane` (2026-12-04). Notable deviations and integration notes relative to §§2–5:
+
+- **Core contract & macOS / Desktop UDS (Lanes 1a, 1b — `20cbc1117`, `0c370a415`, `ac4e03f04`):**
+  - Exported a late-bound `winstream::WindowBridgeSlot` for `runtime::Runtime::extension` so `crates/link` can look up the bridge registered during `ComputerPlugin` startup without a crate dependency cycle.
+  - Added `winstream::macos::vdisplay::begin_shutdown()` invoked from `theuth-desktop`'s exit path (`RunEvent::Exit` / `quit::on_exit`) so virtual-display teardown runs inline instead of dispatching onto a stopping AppKit main run loop.
+- **Windows 10/11 host (Lane 2 — `ad6cd7153`):**
+  - Added an intermediate Media Foundation synchronous software MFT fallback tier (Microsoft H.264 Encoder) and stall-detection fallback between async hardware MFTs and optional `sw-openh264` / JPEG.
+  - Declared minimal local `extern "system"` FFI bindings for `kernel32!ProcessIdToSessionId` and `wtsapi32!WTS{,Un}RegisterSessionNotification` instead of adding `Win32_System_RemoteDesktop` to `crates/winstream/Cargo.toml`.
+- **Linux X11 + Wayland host (Lane 3 — `7c5388cf0`, `d008e6b16`):**
+  - Implemented `xdg-desktop-portal` (`RemoteDesktop`, `ScreenCast`, `Request`, `Session`) directly over `zbus 5` rather than through `ashpd`, and did not need `gstreamer-allocators`. Lane 7 removed both unused dependencies from `crates/winstream/Cargo.toml` and resolved Linux-only warnings (`missing_docs` on `x11rb::atom_manager!` in `src/linux/x11/ewmh.rs` and unused `codec` when `linux-gst` is disabled in `src/linux/encoder.rs`).
+- **Engine hub, `show_window` tool & `ScreensApi` RPCs (Lane 4 — `03e156dff`):**
+  - Implemented `WindowHub`, `ShowWindowTool`, all 8 `window_*` RPCs, loopback WS single-use grant server, 3-frame bounded backpressure queue with bitrate step-down/IDR recovery, `WindowBridge`, and `computer::window_hub::window_alpn_handler()`. Lane 7 resolved clippy lints in `window_hub.rs` (`explicit_auto_deref`, `collapsible_if`, `result_large_err` on the `tokio_tungstenite::accept_hdr_async` callback, and `bool_assert_comparison`).
+- **Mesh `ALPN_WINDOW`, Link Mode 4 & `rpc-compose` (Lane 5 — `745f01e8c`, `f65274263`, `1c890d480`):**
+  - Added `replica::ALPN_WINDOW`, paired-peer-only `WindowGate` + `DialWindow` on `mesh::Mesh`, Noise Mode 4 `run_window` (and a standalone `link::conn::window_alpn_handler` exercised by `link` tests via `WindowBridgeSlot`), while `rpc-compose/src/acp.rs` wires `computer::window_hub::window_alpn_handler()` onto `Mesh` and `client_mirror.rs` republishes `ComputerWindowEvent`.
+- **UI & generated wire bindings (Lanes 6, 7 — `84cee6bf3`..`4462812a9` + Lane 7):**
+  - `components/window/wire.ts` retains the 32-byte binary frame codec and generic RPC helpers; once Lane 7 regenerated wire fixtures (`openrpc-v1.json`, `methods.json`, `wire_exposure.txt`) and TS bindings (`just ts-desktop`), `requirements.ts` (`windowRequirements`) and `App.tsx` (`on("computer.window-view-opened@1", "WindowViewOpened", ...)`) were updated from temporary casts to the generated typed bindings, with `rpc/topics.ts` admitting `computer.window-view-opened@1` automatically from generated `TOPICS`.
+  - Cross-OS live runtime smoke tests on P50 (Windows) and Linux containers/VMs remain manual verification per §6.2; macOS host verification, wire snapshot/exposure tests, UI typecheck/build/unit suites, and Rust checks/tests/clippy passed in Lane 7.
