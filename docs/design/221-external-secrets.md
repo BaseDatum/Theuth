@@ -323,6 +323,7 @@ published desktop app and the `t` releases build with `--features bitwarden`. Li
 - Builds without the feature stay as they are.
 
 **D26 — theuth's own source is licensed GPL-3.0-or-later (owner, 2026-11-25).**
+- Amended 2026-12-04 (owner): theuth's own source is now AGPL-3.0-or-later; LICENSE, NOTICE, crate licence fields and packaging updated accordingly.
 - `LICENSE` carries the GPL-3.0 text.
 - `license = "GPL-3.0-or-later"` goes in `[workspace.package]` and in every crate.
 - The release binaries are GPL-3.0 works (D22). The "or later" applies to theuth's own code. The

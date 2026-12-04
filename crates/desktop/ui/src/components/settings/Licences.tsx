@@ -13,7 +13,7 @@ const FILES = [
 
 type File = (typeof FILES)[number][0]
 
-/** Settings › App: theuth's licence (GPL-3.0-or-later, D26), the NOTICE for the linked Bitwarden SDK and the third-party notices. */
+/** Settings › App: theuth's licence (AGPL-3.0-or-later, D26), the NOTICE for the linked Bitwarden SDK and the third-party notices. */
 export function Licences() {
   const [open, setOpen] = useState<File | null>(null)
   const [text, setText] = useState<string | null>(null)
@@ -28,7 +28,7 @@ export function Licences() {
   }
   return (
     <>
-      <Row label="Licences" description="theuth is free software under GPL-3.0-or-later; this app links Bitwarden's SDK under its GPL-3.0 option.">
+      <Row label="Licences" description="theuth is free software under AGPL-3.0-or-later; this app links Bitwarden's SDK under its GPL-3.0 option.">
         {FILES.map(([name, label]) => (
           <Button key={name} variant="outline" size="sm" onClick={() => show(name)}>
             {label}

@@ -95,7 +95,7 @@ serde = { workspace = true }
 [dev-dependencies]
 tempfile = "3"
 
-# 221 D22: release binaries ship with Bitwarden (and are GPL-3.0 works), so it is a default;
+# 221 D22: release binaries ship with Bitwarden (and are AGPL-3.0 works, with the Bitwarden SDK under its GPL-3.0 option), so it is a default;
 # `--no-default-features` builds without the SDK.
 [features]
 default = ["bitwarden"]

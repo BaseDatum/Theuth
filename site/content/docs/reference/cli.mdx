@@ -27,7 +27,7 @@ each other; most subcommands talk to a running engine over JSON-RPC.
 | `t --update [--stop-cells]` | one update check now; prints `up to date (<version>)`, `theuth <from> → <to>`, or asks for `sudo t --update` when the binary is not writable; exit 1 on `update: <error>`. A Homebrew install runs `brew upgrade --formula theuth`. Logs go to stderr (`RUST_LOG=debug t --update`). While user cells run on this data dir's engine it asks `wait / stop / cancel`; without a terminal it refuses unless `--stop-cells` |
 | `t --secret-set NAME [--secret-note <text>]`, `t --secret-rm NAME`, `t --secret-list` | vault management; see [Secrets](/docs/reference/secrets) |
 | `t --app-parser-hash` | print the app library hash this build embeds. Apps are validated in-process; the updater still probes a new binary with this flag, and releases ship a small `theuth-app-parser-<hash>` compatibility stub for older updaters |
-| `t --licenses` | print the embedded `NOTICE`, `LICENSE` (GPL-3.0) and `THIRD-PARTY-NOTICES` and exit |
+| `t --licenses` | print the embedded `NOTICE`, `LICENSE` (AGPL-3.0) and `THIRD-PARTY-NOTICES` and exit |
 | `t --bench-models [--accelerator auto\|cpu\|webgpu\|directml\|cuda]` | load ONNX Runtime, run the speech encoder and the decision model once each, print the time and device of each; exit 2 naming what is missing |
 | `t --decision-export <prefix> [--since YYYY-MM-DD] [--out <file>] [--format fixture\|laya]` | fold decision training rows into a fixture |
 

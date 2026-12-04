@@ -17,7 +17,7 @@
   <a href="https://github.com/BaseDatum/Theuth/actions/workflows/release.yml"><img src="https://github.com/BaseDatum/Theuth/actions/workflows/release.yml/badge.svg" alt="Release CI"></a>
   <a href="https://github.com/BaseDatum/Theuth/releases/latest"><img src="https://img.shields.io/github/v/release/BaseDatum/Theuth?label=release&labelColor=1a1612&color=8f2f1f&style=flat" alt="Latest Release"></a>
   <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/rust-edition%202024-8f2f1f?labelColor=1a1612&style=flat" alt="Rust Edition 2024"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-8f2f1f?labelColor=1a1612&style=flat" alt="License: GPL-3.0-or-later"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-8f2f1f?labelColor=1a1612&style=flat" alt="License: AGPL-3.0-or-later"></a>
   <a href="https://theuth.io/docs"><img src="https://img.shields.io/badge/docs-theuth.io-8f2f1f?labelColor=1a1612&style=flat" alt="Documentation"></a>
 </p>
 
@@ -271,6 +271,6 @@ Full guides and reference documentation live at [**theuth.io/docs**](https://the
 
 ## License
 
-- **Source code:** Licensed under the GNU General Public License, version 3 or later (**`GPL-3.0-or-later`**) — see [`LICENSE`](LICENSE).
-- **Distributed binaries & Bitwarden SDK:** Released binaries enable the default `bitwarden` Cargo feature, linking [`bitwarden/sdk-internal`](https://github.com/bitwarden/sdk-internal) under its **`GPL-3.0`** option only, which makes distributed binaries works covered by **`GPL-3.0`** as a whole — see [`NOTICE`](NOTICE). Building from source with `--no-default-features` omits the Bitwarden SDK.
+- **Source code:** Licensed under the GNU Affero General Public License, version 3 or later (**`AGPL-3.0-or-later`**) — see [`LICENSE`](LICENSE).
+- **Distributed binaries & Bitwarden SDK:** Released binaries enable the default `bitwarden` Cargo feature, linking [`bitwarden/sdk-internal`](https://github.com/bitwarden/sdk-internal) under its **`GPL-3.0`** option only, and are distributed as a whole under **`AGPL-3.0`** (with the Bitwarden parts remaining under **`GPL-3.0`**) — see [`NOTICE`](NOTICE). Building from source with `--no-default-features` omits the Bitwarden SDK.
 - **Third-party notices:** Complete dependency licenses are listed in [`THIRD-PARTY-NOTICES`](THIRD-PARTY-NOTICES).

@@ -1,12 +1,13 @@
-# cargo-deny (`cargo deny check licenses`), 221 D22/D26/B10. theuth is GPL-3.0-or-later and the
-# release binaries are GPL-3.0 works, so any GPL-3.0-compatible licence is allowed. Anything else
-# fails, including a crate under the Bitwarden SDK licence alone: `bitwarden/sdk-internal` is
-# `GPL-3.0-only OR LicenseRef-Bitwarden-SDK`, which passes through its GPL-3.0-only side (D3);
-# `LicenseRef-Bitwarden-SDK` itself is never allowed.
+# cargo-deny (`cargo deny check licenses`), 221 D22/D26/B10 (amended 2026-12-04: AGPL). theuth is
+# AGPL-3.0-or-later and the release binaries are AGPL-3.0 works, so any AGPL-3.0-compatible
+# licence is allowed. Anything else fails, including a crate under the Bitwarden SDK licence alone:
+# `bitwarden/sdk-internal` is `GPL-3.0-only OR LicenseRef-Bitwarden-SDK`, which passes through its
+# GPL-3.0-only side (D3; compatible with AGPL-3.0 via §13); `LicenseRef-Bitwarden-SDK` itself is
+# never allowed.
 
 [licenses]
 allow = [
-    # Copyleft, GPL-3.0-compatible.
+    # Copyleft, AGPL-3.0-compatible.
     "GPL-3.0-only",
     "GPL-3.0-or-later",
     "GPL-2.0-or-later",
@@ -54,6 +55,6 @@ crate = "mp3lame-sys"
 expression = "LGPL-3.0-only"
 license-files = []
 
-# theuth's own crates: `license.workspace = true` (GPL-3.0-or-later); checked like any other.
+# theuth's own crates: `license.workspace = true` (AGPL-3.0-or-later); checked like any other.
 [licenses.private]
 ignore = false
