@@ -549,6 +549,7 @@ impl SecretsActor {
             Ok(b) => {
                 b.apply_settings(&settings);
                 self.externals.set_account(conn, cfg.summary());
+                self.externals.set_settings(conn, settings);
                 if let Err(e) = self.externals.insert(b) {
                     tracing::warn!("secrets: connection {conn}: {e}");
                 }
@@ -963,6 +964,7 @@ impl Message<SetSetting> for SecretsActor {
             }
             return Err(e);
         }
+        self.externals.set_settings(&conn, next.clone());
         if let Some(b) = self.externals.by_conn(&conn) {
             b.apply_settings(&next);
         }
@@ -1754,6 +1756,90 @@ pub(crate) mod tests {
             done.store(true, std::sync::atomic::Ordering::SeqCst);
             assert!(x.is_ok() && y.is_ok());
             assert_eq!(answering.await.unwrap(), 1, "one card for both calls");
+        });
+    }
+
+    /// Bug 4 end-to-end: `SecretsActor` propagates `ConnSettings.mcp_config_refs`
+    /// into `Externals` on build and `SetSetting`, and `Hook::resolve_external_mcp`
+    /// checks both `mcp_config_refs` and `ToolRegistry`'s `secret:<backend>/<conn>:read`
+    /// always-ask flag.
+    #[test]
+    fn mcp_config_refs_setting_and_read_always_ask_gate_external_mcp_expansion() {
+        serial(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (a, reg, vault) = start(dir.path()).await;
+            a.ask(AddConnection {
+                conn: "personal".into(),
+                cfg: bw(),
+            })
+            .await
+            .unwrap();
+            let ext = a.ask(GetExternals).await.unwrap();
+            // Unlock the fake Bitwarden connection so only policy gates apply.
+            ext.by_conn("personal")
+                .unwrap()
+                .unlock(Zeroizing::new("pw".into()))
+                .await
+                .unwrap();
+            let hook = crate::external::Hook::new(vault, ext.clone(), Duration::from_secs(5));
+            let args = serde_json::json!(["{{secret:bw/personal/x#password}}"]);
+
+            use ::tools::secrets::Secrets as _;
+            // 1. Default: mcp_config_refs is false → refused.
+            let err = hook.resolve_external_mcp(&args).await.unwrap_err();
+            assert!(err.contains("mcp_config_refs"), "{err}");
+
+            // 2. Enable mcp_config_refs via SetSetting, read is still always-ask → refused.
+            a.ask(SetSetting {
+                conn: Some("personal".into()),
+                key: "mcp_config_refs".into(),
+                value: true.into(),
+                dry_run: false,
+            })
+            .await
+            .unwrap();
+            let err = hook.resolve_external_mcp(&args).await.unwrap_err();
+            assert!(err.contains("always-ask"), "{err}");
+
+            // 3. Disable always-ask on secret:bw/personal:read → succeeds!
+            reg.ask(::tools::SetAlwaysAsk {
+                session: None,
+                tool: ::tools::secrets::always_ask_key(
+                    "bw",
+                    "personal",
+                    ::tools::secrets::Direction::Read,
+                ),
+                on: false,
+            })
+            .await
+            .unwrap();
+            let mut expanded = args.clone();
+            let fetched = hook.resolve_external_mcp(&expanded).await.unwrap();
+            assert_eq!(hook.expand_with(&mut expanded, &fetched).unwrap(), 1);
+            assert_eq!(expanded[0], VALUE);
+
+            // 4. Locking the connection fails fast without raising an unlock card.
+            ext.by_conn("personal").unwrap().lock().await;
+            let err = hook.resolve_external_mcp(&args).await.unwrap_err();
+            assert!(err.contains("locked"), "{err}");
+            assert!(ext.unlock_requests().is_empty(), "no unlock card for MCP");
+
+            // 5. Turning mcp_config_refs back off immediately blocks expansion again.
+            ext.by_conn("personal")
+                .unwrap()
+                .unlock(Zeroizing::new("pw".into()))
+                .await
+                .unwrap();
+            a.ask(SetSetting {
+                conn: Some("personal".into()),
+                key: "mcp_config_refs".into(),
+                value: false.into(),
+                dry_run: false,
+            })
+            .await
+            .unwrap();
+            let err = hook.resolve_external_mcp(&args).await.unwrap_err();
+            assert!(err.contains("mcp_config_refs"), "{err}");
         });
     }
 }

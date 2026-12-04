@@ -478,6 +478,9 @@ pub struct Externals {
     map: RwLock<BTreeMap<String, Arc<dyn ExternalBackend>>>,
     /// Per connection, the account the unlock card names (`me@… · vault.bitwarden.eu`).
     accounts: RwLock<BTreeMap<String, String>>,
+    /// Per connection, the D20 [`crate::settings::ConnSettings`] (read by `Hook` at MCP connect
+    /// time for `mcp_config_refs`; defaults to safe `ConnSettings::default()` when absent).
+    settings: RwLock<BTreeMap<String, crate::settings::ConnSettings>>,
     /// The bus the unlock card goes out on, and how long it waits; `None` = no card (a locked
     /// connection fails the call).
     unlock: Option<(runtime::Runtime, Duration)>,
@@ -544,6 +547,26 @@ impl Externals {
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         a.insert(conn.to_owned(), account);
+    }
+
+    /// Record the D20 settings of `conn` so [`Hook::resolve_external_mcp`] can enforce
+    /// `mcp_config_refs` without messaging [`SecretsActor`].
+    pub fn set_settings(&self, conn: &str, settings: crate::settings::ConnSettings) {
+        let mut s = self
+            .settings
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        s.insert(conn.to_owned(), settings);
+    }
+
+    /// The recorded D20 settings of `conn`, or the safe default (`mcp_config_refs: false`).
+    pub fn settings(&self, conn: &str) -> crate::settings::ConnSettings {
+        self.settings
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(conn)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// §9.4: ask the user to unlock `b` on the unlock card and unlock it with the typed password.
@@ -701,7 +724,16 @@ impl Externals {
     pub fn remove(&self, backend: &str, conn: &str) -> Option<Arc<dyn ExternalBackend>> {
         let mut map = self.map.write().unwrap_or_else(PoisonError::into_inner);
         if map.get(conn).is_some_and(|b| b.backend() == backend) {
-            map.remove(conn)
+            let removed = map.remove(conn);
+            self.accounts
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(conn);
+            self.settings
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(conn);
+            removed
         } else {
             None
         }
@@ -828,6 +860,22 @@ fn external_placeholders(args: &serde_json::Value) -> Vec<Found> {
     out
 }
 
+/// Whether `secret:<backend>/<conn>:read` is currently in global `tools.always_ask`.
+/// Fail-closed: no tool registry, or a registry error, counts as asking.
+async fn read_always_asks(backend: &str, conn: &str) -> bool {
+    let key = ::tools::secrets::always_ask_key(backend, conn, Direction::Read);
+    match kameo::actor::ActorRef::<::tools::ToolRegistry>::lookup(::tools::REGISTRY_ACTOR) {
+        Ok(Some(reg)) => reg
+            .ask(::tools::GetAlwaysAsk { session: None })
+            .await
+            .map(|s| s.global.contains(&key))
+            .unwrap_or(true),
+        _ => true,
+    }
+}
+
+type ReadAlwaysAskCheck = Arc<dyn Fn(&str, &str) -> BoxFuture<'static, bool> + Send + Sync>;
+
 /// The `tools::secrets` hook (37 §3.4, 221 §3.3): the vault for local placeholders and the
 /// registered connections for external ones.
 pub struct Hook {
@@ -835,6 +883,8 @@ pub struct Hook {
     externals: Arc<Externals>,
     /// `secrets.external.timeout_secs`: the bound on one backend call.
     timeout: Duration,
+    /// Checks whether `secret:<backend>/<conn>:read` is in global `tools.always_ask`.
+    read_always_asks: ReadAlwaysAskCheck,
 }
 
 impl Hook {
@@ -844,7 +894,27 @@ impl Hook {
             vault,
             externals,
             timeout,
+            read_always_asks: Arc::new(|backend, conn| {
+                let backend = backend.to_owned();
+                let conn = conn.to_owned();
+                Box::pin(async move { read_always_asks(&backend, &conn).await })
+            }),
         }
+    }
+
+    /// Override the `read` always-ask check in tests so parallel unit tests do not collide on the
+    /// process-global `REGISTRY_ACTOR`.
+    #[cfg(test)]
+    pub(crate) fn with_read_always_asks(
+        mut self,
+        f: impl Fn(&str, &str) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        let f = Arc::new(f);
+        self.read_always_asks = Arc::new(move |backend, conn| {
+            let answer = f(backend, conn);
+            Box::pin(async move { answer })
+        });
+        self
     }
 
     /// The access of `conn` in `dir`, when `conn` is a registered connection.
@@ -871,9 +941,11 @@ impl Hook {
         })
     }
 
-    /// [`::tools::secrets::Secrets::resolve_external`]: fetch every external placeholder in
-    /// `args`, each once; the first failure fails the call.
-    async fn resolve(&self, args: &serde_json::Value) -> Result<Fetched, String> {
+    /// Fetch every external placeholder in `args`, each once; the first failure fails the call.
+    /// When `mcp` is `true` (unattended MCP config expansion, 221 §3.3 / D20), each connection
+    /// must have `mcp_config_refs` enabled and its `read` direction must not be always-ask, and a
+    /// locked connection fails immediately instead of waiting on an unlock card.
+    async fn resolve(&self, args: &serde_json::Value, mcp: bool) -> Result<Fetched, String> {
         let found = external_placeholders(args);
         let mut fetched = Fetched::default();
         for f in found {
@@ -887,8 +959,29 @@ impl Hook {
                     f.backend, r.conn
                 ));
             };
+            if mcp {
+                let settings = self.externals.settings(&r.conn);
+                if !settings.mcp_config_refs {
+                    return Err(format!(
+                        "{}/{} is not enabled for MCP config references: turn on mcp_config_refs on {}/{} or import the secret into the local vault with secret_external_import",
+                        f.backend, r.conn, f.backend, r.conn
+                    ));
+                }
+                if (self.read_always_asks)(&f.backend, &r.conn).await {
+                    return Err(format!(
+                        "{}/{} cannot expand in MCP config while its read direction is always-ask: disable read always-ask on {}/{} (keeping mcp_config_refs on) or import the secret into the local vault with secret_external_import",
+                        f.backend, r.conn, f.backend, r.conn
+                    ));
+                }
+            }
             let body = &f.text["{{secret:".len()..f.text.len() - "}}".len()];
             match b.status() {
+                ConnStatus::Locked if mcp => {
+                    return Err(format!(
+                        "{}/{} is locked on this engine; unlock it from the Secrets page",
+                        f.backend, r.conn
+                    ));
+                }
                 ConnStatus::Locked => {
                     let reason = format!("a tool call uses {body}");
                     self.externals.request_unlock(&b, reason).await?;
@@ -1082,7 +1175,14 @@ impl ::tools::secrets::Secrets for Hook {
         args: &'a serde_json::Value,
         _cx: ResolveCx,
     ) -> BoxFuture<'a, Result<Fetched, String>> {
-        Box::pin(self.resolve(args))
+        Box::pin(self.resolve(args, false))
+    }
+
+    fn resolve_external_mcp<'a>(
+        &'a self,
+        args: &'a serde_json::Value,
+    ) -> BoxFuture<'a, Result<Fetched, String>> {
+        Box::pin(self.resolve(args, true))
     }
 
     fn redact<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
@@ -1485,5 +1585,180 @@ pub(crate) mod tests {
             false,
         );
         assert!(list_reads.is_empty());
+    }
+
+    /// Bug 4 regression (secrets hook side): `resolve_external_mcp` resolves
+    /// `aws/CONN/NAME` and `bw/CONN/ITEM#field` only when `mcp_config_refs` is
+    /// enabled and `read` is not always-ask, remembers values in the scrub set,
+    /// and fails fast on locked/logged-out connections.
+    #[tokio::test]
+    async fn resolve_external_mcp_enforces_mcp_config_refs_and_always_ask() {
+        struct NamedFake {
+            backend: &'static str,
+            conn: &'static str,
+            status: ConnStatus,
+        }
+        #[async_trait::async_trait]
+        impl ExternalBackend for NamedFake {
+            fn backend(&self) -> &'static str {
+                self.backend
+            }
+            fn conn(&self) -> &str {
+                self.conn
+            }
+            fn status(&self) -> ConnStatus {
+                self.status.clone()
+            }
+            async fn probe(&self) -> Result<ConnStatus, ExtError> {
+                Ok(self.status.clone())
+            }
+            async fn list(&self, _: ListQuery) -> Result<ListPage, ExtError> {
+                Ok(ListPage::default())
+            }
+            async fn describe(&self, _: &ExtRef) -> Result<ExtEntry, ExtError> {
+                Err(ExtError::Unsupported("describe".into()))
+            }
+            async fn get(&self, r: &ExtRef) -> Result<(Zeroizing<String>, ExtVersion), ExtError> {
+                let val = match &r.key {
+                    Some(k) => format!("{}/{}:{}#{k}", self.backend, self.conn, r.id),
+                    None => format!("{}/{}:{}", self.backend, self.conn, r.id),
+                };
+                Ok((
+                    Zeroizing::new(val),
+                    ExtVersion {
+                        id: "v1".into(),
+                        stages: Vec::new(),
+                        changed: None,
+                    },
+                ))
+            }
+            async fn create(
+                &self,
+                _: &Location,
+                _: Value<'_>,
+            ) -> Result<(ExtRef, ExtVersion), ExtError> {
+                Err(ExtError::Unsupported("create".into()))
+            }
+            async fn update(
+                &self,
+                _: &ExtRef,
+                _: Value<'_>,
+                _: Option<&ExtVersion>,
+            ) -> Result<ExtVersion, ExtError> {
+                Err(ExtError::Unsupported("update".into()))
+            }
+            async fn delete(
+                &self,
+                _: &ExtRef,
+                _: DeleteMode,
+                _: Option<&ExtVersion>,
+            ) -> Result<DeleteOutcome, ExtError> {
+                Err(ExtError::Unsupported("delete".into()))
+            }
+            async fn restore(&self, _: &ExtRef) -> Result<ExtVersion, ExtError> {
+                Err(ExtError::Unsupported("restore".into()))
+            }
+            async fn lock(&self) {}
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(Vault::open(dir.path(), KeyStore::File).await.unwrap());
+        let ext = Arc::new(Externals::default());
+        ext.insert(Arc::new(NamedFake {
+            backend: "aws",
+            conn: "prod",
+            status: ConnStatus::Ready,
+        }))
+        .unwrap();
+        ext.insert(Arc::new(NamedFake {
+            backend: "bw",
+            conn: "personal",
+            status: ConnStatus::Ready,
+        }))
+        .unwrap();
+        ext.insert(Arc::new(NamedFake {
+            backend: "bw",
+            conn: "locked",
+            status: ConnStatus::Locked,
+        }))
+        .unwrap();
+
+        let ask_read = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ask_flag = ask_read.clone();
+        let hook = Hook::new(vault.clone(), ext.clone(), Duration::from_secs(5))
+            .with_read_always_asks(move |_, _| ask_flag.load(std::sync::atomic::Ordering::SeqCst));
+
+        // 1. Default ConnSettings has mcp_config_refs = false → rejected.
+        let aws_args = json!(["{{secret:aws/prod/app/db}}"]);
+        let err = hook.resolve_external_mcp(&aws_args).await.unwrap_err();
+        assert!(
+            err.contains("mcp_config_refs") && err.contains("secret_external_import"),
+            "{err}"
+        );
+
+        // 2. Enable mcp_config_refs, but read is always-ask → rejected.
+        let enabled = crate::settings::ConnSettings {
+            mcp_config_refs: true,
+            ..Default::default()
+        };
+        ext.set_settings("prod", enabled.clone());
+        ext.set_settings("personal", enabled.clone());
+        ext.set_settings("locked", enabled);
+        ask_read.store(true, std::sync::atomic::Ordering::SeqCst);
+        let err = hook.resolve_external_mcp(&aws_args).await.unwrap_err();
+        assert!(
+            err.contains("always-ask") && err.contains("secret_external_import"),
+            "{err}"
+        );
+
+        // 3. Turn off read always-ask → both aws/CONN/NAME and bw/CONN/ITEM#field resolve & scrub.
+        ask_read.store(false, std::sync::atomic::Ordering::SeqCst);
+        let mut both = json!([
+            "{{secret:aws/prod/app/db}}",
+            "{{secret:bw/personal/item-42#password}}"
+        ]);
+        let fetched = hook.resolve_external_mcp(&both).await.unwrap();
+        assert_eq!(hook.expand_with(&mut both, &fetched).unwrap(), 2);
+        assert_eq!(both[0], "aws/prod:app/db");
+        assert_eq!(both[1], "bw/personal:item-42#password");
+        assert_eq!(
+            vault.redact("leaked aws/prod:app/db and bw/personal:item-42#password"),
+            "leaked {{secret:aws/prod/app/db}} and {{secret:bw/personal/item-42#password}}"
+        );
+
+        // 4. Locked connection fails immediately for MCP (never waits on an unlock card).
+        let locked_args = json!(["{{secret:bw/locked/item-1#password}}"]);
+        let err = hook.resolve_external_mcp(&locked_args).await.unwrap_err();
+        assert!(err.contains("locked"), "{err}");
+
+        // 5. GatedHook forwards resolve_external_mcp when unsealed and rejects when sealed.
+        let gate_dir = tempfile::tempdir().unwrap();
+        let hook = Arc::new(hook);
+        let unsealed_gate = crate::seal::Gate::boot(gate_dir.path(), KeyStore::Sealed)
+            .await
+            .unwrap();
+        let gated_open = crate::seal::GatedHook::new(unsealed_gate.clone());
+        gated_open.set(hook.clone());
+        let fetched = gated_open.resolve_external_mcp(&aws_args).await.unwrap();
+        assert_eq!(fetched.get("{{secret:aws/prod/app/db}}"), Some("aws/prod:app/db"));
+
+        // Add a master password and reboot so the vault starts genuinely sealed.
+        unsealed_gate
+            .add_password(Zeroizing::new("mcp-test-master-password".into()))
+            .await
+            .unwrap();
+        drop(unsealed_gate);
+        let sealed_gate = crate::seal::Gate::boot(gate_dir.path(), KeyStore::Sealed)
+            .await
+            .unwrap();
+        assert!(sealed_gate.is_sealed());
+        let gated_sealed = crate::seal::GatedHook::new(sealed_gate);
+        gated_sealed.set(hook);
+        // No secret placeholders → short-circuits cleanly even while sealed.
+        let plain = json!(["no-secrets-here"]);
+        assert!(gated_sealed.resolve_external_mcp(&plain).await.unwrap().is_empty());
+        // With a placeholder → refused while sealed.
+        let err = gated_sealed.resolve_external_mcp(&aws_args).await.unwrap_err();
+        assert!(err.contains("sealed"), "{err}");
     }
 }

@@ -1450,59 +1450,61 @@ mod tests {
         assert_eq!(err2.code(), rpc_core::UNAUTHORIZED);
     }
 
-    #[tokio::test]
-    async fn set_ux_setting_gates_loosening_without_press_and_allows_tightening() {
-        let dir = tempfile::tempdir().unwrap();
-        let vault = Arc::new(
-            secrets::Vault::open(dir.path(), secrets::KeyStore::File)
-                .await
-                .unwrap(),
-        );
-        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
-        let actor = secrets::SecretsActor::spawn(secrets::SecretsActor::new(
-            vault,
-            rt,
-            Duration::from_secs(30),
-        ));
+    #[test]
+    fn set_ux_setting_gates_loosening_without_press_and_allows_tightening() {
+        crate::connections::tests::serial(async {
+            let dir = tempfile::tempdir().unwrap();
+            let vault = Arc::new(
+                secrets::Vault::open(dir.path(), secrets::KeyStore::File)
+                    .await
+                    .unwrap(),
+            );
+            let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+            let actor = secrets::SecretsActor::spawn(secrets::SecretsActor::new(
+                vault,
+                rt,
+                Duration::from_secs(30),
+            ));
 
-        // Tightening without press succeeds.
-        set_ux_setting(&actor, false, "allow_vault_show".into(), false.into())
-            .await
-            .unwrap();
-        assert!(
-            !actor
-                .ask(GetSecretUxSettings)
+            // Tightening without press succeeds.
+            set_ux_setting(&actor, false, "allow_vault_show".into(), false.into())
                 .await
-                .unwrap()
-                .allow_vault_show
-        );
+                .unwrap();
+            assert!(
+                !actor
+                    .ask(GetSecretUxSettings)
+                    .await
+                    .unwrap()
+                    .allow_vault_show
+            );
 
-        // Loosening without press fails closed (no approval actor running).
-        let err = set_ux_setting(&actor, false, "allow_vault_show".into(), true.into())
-            .await
-            .unwrap_err();
-        assert!(
-            err.contains("approval"),
-            "expected approval gate error: {err}"
-        );
-        assert!(
-            !actor
-                .ask(GetSecretUxSettings)
+            // Loosening without press fails closed (no approval actor running).
+            let err = set_ux_setting(&actor, false, "allow_vault_show".into(), true.into())
                 .await
-                .unwrap()
-                .allow_vault_show
-        );
+                .unwrap_err();
+            assert!(
+                err.contains("approval"),
+                "expected approval gate error: {err}"
+            );
+            assert!(
+                !actor
+                    .ask(GetSecretUxSettings)
+                    .await
+                    .unwrap()
+                    .allow_vault_show
+            );
 
-        // Loosening with owner press succeeds.
-        set_ux_setting(&actor, true, "allow_vault_show".into(), true.into())
-            .await
-            .unwrap();
-        assert!(
-            actor
-                .ask(GetSecretUxSettings)
+            // Loosening with owner press succeeds.
+            set_ux_setting(&actor, true, "allow_vault_show".into(), true.into())
                 .await
-                .unwrap()
-                .allow_vault_show
-        );
+                .unwrap();
+            assert!(
+                actor
+                    .ask(GetSecretUxSettings)
+                    .await
+                    .unwrap()
+                    .allow_vault_show
+            );
+        });
     }
 }
