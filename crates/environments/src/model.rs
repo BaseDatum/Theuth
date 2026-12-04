@@ -1310,6 +1310,32 @@ pub struct EnvRequestAccessReceipt {
 impl wire::WireEvent for EnvironmentsEvent {
     const TOPIC: &'static str = "environments.changed";
     const VERSION: u32 = 1;
+    /// 216 §7.3, reviewed: `key` names an env-var or vault/external secret identifier (never a
+    /// secret value) and `device_code` is the boolean `--use-device-code` login flag.
+    const REVIEWED_PUBLIC: &'static [&'static str] = &[
+        "AccessRequested.request.adds.device_code",
+        "AccessRequested.request.adds.key",
+    ];
+
+    fn policy(json: &serde_json::Value) -> wire::EventPolicy {
+        let mut p = wire::EventPolicy::legacy_fields(json);
+        match json.get("type").and_then(serde_json::Value::as_str) {
+            Some("EnvironmentsChanged" | "LoginState") => {
+                p.always_wanted = true;
+            }
+            Some("AccessRequested") => {
+                if p.session.is_none() {
+                    p.session = json
+                        .get("request")
+                        .and_then(|r| r.get("session"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned);
+                }
+            }
+            _ => {}
+        }
+        p
+    }
 }
 
 /// One row returned by the `env_list` agent tool (§13.5).
@@ -1676,5 +1702,51 @@ policy:
 
         assert!(GuardMode::Off < GuardMode::Sandboxed);
         assert!(GuardMode::Sandboxed < GuardMode::Vm);
+    }
+
+    #[test]
+    fn environments_event_policy_routes_access_requested_and_broadcast_variants() {
+        use wire::WireEvent as _;
+
+        let changed = serde_json::to_value(EnvironmentsEvent::EnvironmentsChanged {
+            name: "prod".into(),
+            kind: EnvironmentChangeKind::Put,
+        })
+        .unwrap();
+        let p = EnvironmentsEvent::policy(&changed);
+        assert!(p.always_wanted);
+        assert_eq!(p.session, None);
+
+        let login = serde_json::to_value(EnvironmentsEvent::LoginState {
+            name: "prod".into(),
+            logins: Vec::new(),
+            needs_login: true,
+            login_expires_at_ms: None,
+        })
+        .unwrap();
+        let p = EnvironmentsEvent::policy(&login);
+        assert!(p.always_wanted);
+
+        let sid = SessionId::new();
+        let req = serde_json::to_value(EnvironmentsEvent::AccessRequested {
+            request: AccessRequest {
+                id: "req-1".into(),
+                session: sid,
+                env: "prod".into(),
+                created_ms: 1,
+                resolved_ms: None,
+                status: AccessRequestStatus::Pending,
+                items: Vec::new(),
+                adds: Vec::new(),
+                widens: Vec::new(),
+                reason: "need read".into(),
+                scope: AccessRequestScope::Session,
+                note: None,
+            },
+        })
+        .unwrap();
+        let p = EnvironmentsEvent::policy(&req);
+        assert!(!p.always_wanted);
+        assert_eq!(p.session.as_deref(), Some(sid.to_string().as_str()));
     }
 }

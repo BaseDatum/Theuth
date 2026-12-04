@@ -72,6 +72,7 @@ pub const SETTINGS_FORWARDABLE: &[&str] = &[
     "a2a_exports",
     "a2a_status",
     "add_acp",
+    "add_env_allow_pattern",
     "approve_environment",
     "archive_environment",
     "autoresearch.mechanism",
@@ -123,6 +124,7 @@ pub const SETTINGS_FORWARDABLE: &[&str] = &[
     "list_acp_registry",
     "list_aws_profiles",
     "list_builtins",
+    "list_env_allow_patterns",
     "list_environments",
     "list_input_devices",
     "list_mcp",
@@ -174,6 +176,7 @@ pub const SETTINGS_FORWARDABLE: &[&str] = &[
     "reset_prompt_section",
     "reset_provider_models",
     "resolve_access_request",
+    "revoke_env_allow_pattern",
     "run_environment_login",
     "sandboxes_list",
     "search_provider_test",
@@ -553,6 +556,7 @@ pub fn needs_press(method: &str, params: &Value) -> bool {
                 == Some(false)
         }
         "approve_environment"
+        | "add_env_allow_pattern"
         | "unarchive_environment"
         | "check_environment_logins"
         | "run_environment_login"

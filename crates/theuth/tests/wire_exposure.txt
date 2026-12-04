@@ -65,6 +65,7 @@ agent.peer-delivered conditional: text and files removed when origin.contact_mod
 agent.peer-message#PeerMessageChanged public
 agent.projects#ProjectsChanged public
 agent.suffixes#SuffixesChanged public
+agent.workspaces#WorkspacesChanged public
 app.calls#AppCallChanged public
 artifact.diff-view-opened#DiffViewOpened public
 artifact.fence-snapshot-requested internal
@@ -118,6 +119,12 @@ double.version#DoubleVersionActivated public
 dreaming.finished#DreamNightFinished public
 dreaming.started#DreamNightStarted public
 dreaming.undone#DreamUndone public
+environments.changed#AccessDenied public
+environments.changed#AccessGranted public
+environments.changed#AccessRequested public reviewed=request.adds.device_code,request.adds.key
+environments.changed#EnvironmentsChanged public
+environments.changed#LoginState public
+environments.changed#SessionEnvironmentsChanged public
 knowledge.changed#KnowledgeChanged public
 link.events#DevicePaired public
 link.events#DevicesChanged public
