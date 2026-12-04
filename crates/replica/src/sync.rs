@@ -38,7 +38,7 @@ use tokio_util::codec::{Framed, LengthDelimitedCodec};
 
 use crate::engine::Engine;
 use crate::reconcile;
-use crate::types::{ByteStream, ChangeBatch, PeerEvent, PeerId, Transport};
+use crate::types::{ByteStream, Change, ChangeBatch, PeerEvent, PeerId, Transport};
 use crate::{ALPN_RECORDS, ALPN_RECORDS2};
 
 const TAG_HELLO: u8 = 0;
@@ -66,12 +66,26 @@ pub(crate) struct ActiveStream {
     is_dialer: bool,
     protocol: u8,
     cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    repair_tx: Option<tokio::sync::mpsc::UnboundedSender<Vec<Change>>>,
 }
 
 impl ActiveStream {
     pub(crate) fn is_records2(&self) -> bool {
         self.protocol == PROTO_RECORDS2
     }
+
+    pub(crate) fn send_repair(&self, changes: Vec<Change>) {
+        if let Some(tx) = &self.repair_tx {
+            let _ = tx.send(changes);
+        }
+    }
+}
+
+struct ClaimedStream {
+    _guard: StreamGuard,
+    cancel_rx: tokio::sync::oneshot::Receiver<()>,
+    repair_rx: Option<tokio::sync::mpsc::UnboundedReceiver<Vec<Change>>>,
+    learned_at: u64,
 }
 
 struct StreamGuard {
@@ -354,7 +368,7 @@ impl Engine {
         is_dialer: bool,
         theirs_vv: &HashMap<PeerId, u64>,
         protocol: u8,
-    ) -> Option<(StreamGuard, tokio::sync::oneshot::Receiver<()>, u64)> {
+    ) -> Option<ClaimedStream> {
         let mut active = self.active_streams.lock();
         if let Some(existing) = active.get_mut(remote) {
             let want_dialer = self.origin < *remote;
@@ -372,6 +386,12 @@ impl Engine {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             + 1;
         let (tx, rx) = tokio::sync::oneshot::channel();
+        let (repair_tx, repair_rx) = if protocol == PROTO_RECORDS2 {
+            let (rtx, rrx) = tokio::sync::mpsc::unbounded_channel();
+            (Some(rtx), Some(rrx))
+        } else {
+            (None, None)
+        };
         active.insert(
             remote.clone(),
             ActiveStream {
@@ -380,21 +400,23 @@ impl Engine {
                 is_dialer,
                 protocol,
                 cancel: Some(tx),
+                repair_tx,
             },
         );
         // Atomically replace `remote_vv` while holding `active_streams` so no racing stream can
         // clobber it out of order.
         let now = crate::engine::now_ms();
         self.learn_at(remote, theirs_vv, now);
-        Some((
-            StreamGuard {
+        Some(ClaimedStream {
+            _guard: StreamGuard {
                 engine: self.clone(),
                 remote: remote.clone(),
                 epoch,
             },
-            rx,
-            now,
-        ))
+            cancel_rx: rx,
+            repair_rx,
+            learned_at: now,
+        })
     }
 }
 
@@ -523,18 +545,25 @@ pub(crate) async fn run_stream_v2(
         postcard::from_bytes(&first[1..]).map_err(|e| StreamV2Error::BeforeHello(e.into()))?;
     let remote = theirs.origin.clone();
 
-    let Some((_guard, mut cancel_rx, learned_at)) = engine.claim_stream(
+    let Some(ClaimedStream {
+        _guard,
+        mut cancel_rx,
+        repair_rx,
+        learned_at,
+    }) = engine.claim_stream(
         &remote,
         link,
         is_dialer,
         &theirs.version_vector,
         PROTO_RECORDS2,
-    ) else {
+    )
+    else {
         tracing::debug!(
             "replica: dropping duplicate records/2 stream for {remote} (canonical already active)"
         );
         return Ok(());
     };
+    let mut repair_rx = repair_rx.expect("records/2 stream always has repair channel");
     if let Err(e) = engine
         .store
         .save_peer_vv(&remote, &theirs.version_vector, learned_at)
@@ -599,7 +628,9 @@ pub(crate) async fn run_stream_v2(
                 Some(&TAG_REPAIR) => {
                     let chunk: reconcile::RepairChunk = postcard::from_bytes(&bytes[1..])?;
                     engine.count_reconciled_received(&chunk.changes);
-                    engine.apply_repair(&chunk.changes).await?;
+                    engine
+                        .apply_repair_from(&chunk.changes, Some(&remote))
+                        .await?;
                 }
                 Some(&TAG_HELLO) => {}
                 other => anyhow::bail!("bad frame tag {other:?}"),
@@ -610,37 +641,45 @@ pub(crate) async fn run_stream_v2(
 
     let writer = async {
         loop {
-            match feed.recv().await {
-                Ok(batch) => {
-                    // Synthetic seq=0 notifications (from `apply_repair`) are
-                    // for local projections only and are never broadcast.
-                    if batch.seq == 0 {
-                        continue;
-                    }
-                    if engine.mark_sent(&remote, &batch) {
-                        if batch.origin != engine.origin {
-                            engine.count_relayed(&batch.changes);
+            tokio::select! {
+                res = feed.recv() => match res {
+                    Ok(batch) => {
+                        // Synthetic seq=0 notifications (from `apply_repair`) are
+                        // for local projections only and are never broadcast.
+                        if batch.seq == 0 {
+                            continue;
                         }
-                        sink.send(frame(TAG_BATCH, &postcard::to_allocvec(&batch)?))
-                            .await?;
-                        if let Err(e) = engine
-                            .store
-                            .upsert_peer_vv_entry(
-                                &remote,
-                                &batch.origin,
-                                batch.seq,
-                                crate::engine::now_ms(),
-                            )
-                            .await
-                        {
-                            tracing::warn!("replica: persist peer_vv entry for {remote}: {e:#}");
+                        if engine.mark_sent(&remote, &batch) {
+                            if batch.origin != engine.origin {
+                                engine.count_relayed(&batch.changes);
+                            }
+                            sink.send(frame(TAG_BATCH, &postcard::to_allocvec(&batch)?))
+                                .await?;
+                            if let Err(e) = engine
+                                .store
+                                .upsert_peer_vv_entry(
+                                    &remote,
+                                    &batch.origin,
+                                    batch.seq,
+                                    crate::engine::now_ms(),
+                                )
+                                .await
+                            {
+                                tracing::warn!("replica: persist peer_vv entry for {remote}: {e:#}");
+                            }
                         }
                     }
-                }
-                Err(broadcast::error::RecvError::Lagged(n)) => {
-                    anyhow::bail!("feed lagged by {n}; resyncing")
-                }
-                Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                    Err(broadcast::error::RecvError::Lagged(n)) => {
+                        anyhow::bail!("feed lagged by {n}; resyncing")
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                },
+                maybe_repair = repair_rx.recv() => match maybe_repair {
+                    Some(changes) => {
+                        reconcile::send_repair_changes(engine, &mut sink, changes).await?;
+                    }
+                    None => return Ok(()),
+                },
             }
         }
     };
@@ -668,6 +707,7 @@ pub(crate) async fn run_stream_v1(
     let (mut sink, mut inbound) = framed.split();
     // Subscribe before snapshotting the vector so nothing falls between them.
     let mut feed = engine.subscribe();
+    let mut v1_repair_feed = engine.subscribe_v1_repairs();
 
     let hello = Hello {
         origin: engine.origin.clone(),
@@ -690,13 +730,19 @@ pub(crate) async fn run_stream_v1(
     anyhow::ensure!(first.first() == Some(&TAG_HELLO), "expected hello");
     let theirs: Hello = postcard::from_bytes(&first[1..])?;
     let remote = theirs.origin.clone();
-    let Some((_guard, cancel_rx, learned_at)) = engine.claim_stream(
+    let Some(ClaimedStream {
+        _guard,
+        cancel_rx,
+        learned_at,
+        ..
+    }) = engine.claim_stream(
         &remote,
         link,
         is_dialer,
         &theirs.version_vector,
         PROTO_RECORDS1,
-    ) else {
+    )
+    else {
         tracing::debug!(
             "replica: dropping duplicate stream for {remote} (canonical already active)"
         );
@@ -810,35 +856,62 @@ pub(crate) async fn run_stream_v1(
         }
 
         loop {
-            match feed.recv().await {
-                Ok(batch) => {
-                    if batch.seq == 0 {
-                        continue;
+            tokio::select! {
+                res = feed.recv() => match res {
+                    Ok(batch) => {
+                        if batch.seq == 0 {
+                            continue;
+                        }
+                        if engine.mark_sent(&remote, &batch) {
+                            if batch.origin != engine.origin {
+                                engine.count_relayed(&batch.changes);
+                            }
+                            sink.send(frame(TAG_BATCH, &postcard::to_allocvec(&batch)?))
+                                .await?;
+                            if let Err(e) = engine
+                                .store
+                                .upsert_peer_vv_entry(
+                                    &remote,
+                                    &batch.origin,
+                                    batch.seq,
+                                    crate::engine::now_ms(),
+                                )
+                                .await
+                            {
+                                tracing::warn!("replica: persist peer_vv entry for {remote}: {e:#}");
+                            }
+                        }
                     }
-                    if engine.mark_sent(&remote, &batch) {
-                        if batch.origin != engine.origin {
+                    Err(broadcast::error::RecvError::Lagged(n)) => {
+                        anyhow::bail!("feed lagged by {n}; resyncing")
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                },
+                res = v1_repair_feed.recv() => match res {
+                    Ok(batch) => {
+                        if engine.mark_sent(&remote, &batch) {
                             engine.count_relayed(&batch.changes);
-                        }
-                        sink.send(frame(TAG_BATCH, &postcard::to_allocvec(&batch)?))
-                            .await?;
-                        if let Err(e) = engine
-                            .store
-                            .upsert_peer_vv_entry(
-                                &remote,
-                                &batch.origin,
-                                batch.seq,
-                                crate::engine::now_ms(),
-                            )
-                            .await
-                        {
-                            tracing::warn!("replica: persist peer_vv entry for {remote}: {e:#}");
+                            sink.send(frame(TAG_BATCH, &postcard::to_allocvec(&batch)?))
+                                .await?;
+                            if let Err(e) = engine
+                                .store
+                                .upsert_peer_vv_entry(
+                                    &remote,
+                                    &batch.origin,
+                                    batch.seq,
+                                    crate::engine::now_ms(),
+                                )
+                                .await
+                            {
+                                tracing::warn!("replica: persist peer_vv entry for {remote}: {e:#}");
+                            }
                         }
                     }
-                }
-                Err(broadcast::error::RecvError::Lagged(n)) => {
-                    anyhow::bail!("feed lagged by {n}; resyncing")
-                }
-                Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                    Err(broadcast::error::RecvError::Lagged(n)) => {
+                        anyhow::bail!("v1 repair feed lagged by {n}; resyncing")
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                },
             }
         }
     };
@@ -957,7 +1030,7 @@ mod sync_unit_tests {
         let mut vv_hi = HashMap::new();
         vv_hi.insert(lo.origin.clone(), 42);
         // Canonical stream on `lo` is `is_dialer = true`.
-        let (_g1, _rx1, _) = lo
+        let _claimed = lo
             .claim_stream(
                 &hi.origin,
                 &PeerId("hi".into()),

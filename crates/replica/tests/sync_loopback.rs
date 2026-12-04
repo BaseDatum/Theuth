@@ -35,15 +35,29 @@ impl Switch {
 struct Loop {
     me: PeerId,
     switch: Arc<Switch>,
+    v1_only: bool,
     inboxes: Mutex<HashMap<String, Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Inbound>>>>>,
     events: broadcast::Sender<PeerEvent>,
 }
 
 impl Loop {
     fn new(name: &str, switch: &Arc<Switch>) -> Arc<Self> {
+        Self::with_mode(name, switch, false)
+    }
+
+    fn new_v1(name: &str, switch: &Arc<Switch>) -> Arc<Self> {
+        Self::with_mode(name, switch, true)
+    }
+
+    fn with_mode(name: &str, switch: &Arc<Switch>, v1_only: bool) -> Arc<Self> {
         let me = PeerId(name.to_owned());
         let mut rxs = HashMap::new();
-        for alpn in [replica::ALPN_RECORDS, replica::ALPN_RECORDS2] {
+        let alpns: &[&str] = if v1_only {
+            &[replica::ALPN_RECORDS]
+        } else {
+            &[replica::ALPN_RECORDS, replica::ALPN_RECORDS2]
+        };
+        for &alpn in alpns {
             let (tx, rx) = mpsc::unbounded_channel();
             switch
                 .inboxes
@@ -55,6 +69,7 @@ impl Loop {
         Arc::new(Self {
             me,
             switch: switch.clone(),
+            v1_only,
             inboxes: Mutex::new(rxs),
             events: broadcast::channel(64).0,
         })
@@ -77,6 +92,11 @@ impl Transport for Loop {
             self.switch.linked(&self.me, peer),
             "{} is unreachable",
             peer
+        );
+        anyhow::ensure!(
+            !(self.v1_only && alpn == replica::ALPN_RECORDS2),
+            "{} only speaks records/1",
+            self.me
         );
         let (mine, theirs) = tokio::io::duplex(1 << 20);
         let inboxes = self.switch.inboxes.lock();
@@ -129,11 +149,20 @@ fn link(switch: &Switch, a: &Loop, b: &Loop, up: bool) {
 struct Node {
     engine: Arc<Engine>,
     pool: SqlitePool,
+    handle: replica::ReplicaHandle,
     transport: Arc<Loop>,
     _dir: tempfile::TempDir,
 }
 
 async fn node(name: &str, switch: &Arc<Switch>) -> Node {
+    node_with_mode(name, switch, false).await
+}
+
+async fn node_v1(name: &str, switch: &Arc<Switch>) -> Node {
+    node_with_mode(name, switch, true).await
+}
+
+async fn node_with_mode(name: &str, switch: &Arc<Switch>, v1_only: bool) -> Node {
     let dir = tempfile::tempdir().unwrap();
     let engine = Engine::open(&dir.path().join("replica.sqlite"))
         .await
@@ -152,12 +181,17 @@ async fn node(name: &str, switch: &Arc<Switch>) -> Node {
         .execute(&pool)
         .await
         .unwrap();
-    engine.attach(&pool, &["tasks"]).await.unwrap();
-    let transport = Loop::new(name, switch);
+    let handle = engine.attach(&pool, &["tasks"]).await.unwrap();
+    let transport = if v1_only {
+        Loop::new_v1(name, switch)
+    } else {
+        Loop::new(name, switch)
+    };
     engine.register_transport(transport.clone());
     Node {
         engine,
         pool,
+        handle,
         transport,
         _dir: dir,
     }
@@ -522,5 +556,84 @@ async fn a_partial_update_lands_on_a_not_null_table() {
             body(&a.pool).await
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Finding C: A--B--C relay of `theuth/records/2` repair changes.
+/// B is already live-connected to both a `records/2` peer (`c_v2`) and a
+/// `records/1` peer (`c_v1`). When A connects to B and repairs B's state
+/// (inserts, updates, and tombstones), B must relay winning repair changes to
+/// `c_v2` as `TAG_REPAIR` and to `c_v1` via outbox/`TAG_BATCH` without either
+/// peer reconnecting.
+#[tokio::test]
+async fn reconcile_repair_relays_to_v2_and_v1_peers_without_reconnect() {
+    let switch = Arc::new(Switch::default());
+    let a = node("A", &switch).await;
+    let b = node("B", &switch).await;
+    let c_v2 = node("C_v2", &switch).await;
+    let c_v1 = node_v1("C_v1", &switch).await;
+
+    // B is already connected to both C_v2 (records/2) and C_v1 (records/1).
+    link(&switch, &b.transport, &c_v2.transport, true);
+    link(&switch, &b.transport, &c_v1.transport, true);
+
+    exec(
+        &b.pool,
+        "INSERT INTO tasks (id, title, state) VALUES ('b1', 'from B', 'todo')",
+    )
+    .await;
+    b.handle.flush().await.unwrap();
+    converge(
+        &[&b.pool, &c_v2.pool, &c_v1.pool],
+        &[row("b1", "from B", "todo")],
+    )
+    .await;
+
+    // A writes offline before ever connecting to B, so A->B transfer happens
+    // purely via `theuth/records/2` Negentropy repair (`TAG_REPAIR`).
+    exec(
+        &a.pool,
+        "INSERT INTO tasks (id, title, state) VALUES ('a1', 'from A', 'todo'), ('a2', 'temp', 'todo')",
+    )
+    .await;
+    a.handle.flush().await.unwrap();
+    exec(&a.pool, "UPDATE tasks SET state = 'done' WHERE id = 'a1'").await;
+    a.handle.flush().await.unwrap();
+    exec(&a.pool, "DELETE FROM tasks WHERE id = 'a2'").await;
+    a.handle.flush().await.unwrap();
+
+    // Connect A to B while B--C_v2 and B--C_v1 stay open in live mode.
+    link(&switch, &a.transport, &b.transport, true);
+    let want = [row("a1", "from A", "done"), row("b1", "from B", "todo")];
+    converge(&[&a.pool, &b.pool, &c_v2.pool, &c_v1.pool], &want).await;
+
+    // Verify transport paths: C_v2 received relayed TAG_REPAIR frames; C_v1 stayed on records/1.
+    let c2_stats = c_v2.engine.stats().await.unwrap();
+    let c1_stats = c_v1.engine.stats().await.unwrap();
+    assert!(
+        c2_stats.reconciled_received >= 2,
+        "C_v2 should receive relayed TAG_REPAIR changes: {c2_stats:?}"
+    );
+    assert_eq!(
+        c1_stats.reconciled_received, 0,
+        "C_v1 must receive relayed repairs over records/1 batches, not records/2: {c1_stats:?}"
+    );
+
+    // Also verify tombstone relay via repair: partition A, delete `b1` on A, reconnect A--B.
+    link(&switch, &a.transport, &b.transport, false);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    exec(&a.pool, "DELETE FROM tasks WHERE id = 'b1'").await;
+    a.handle.flush().await.unwrap();
+
+    link(&switch, &a.transport, &b.transport, true);
+    converge(
+        &[&a.pool, &b.pool, &c_v2.pool, &c_v1.pool],
+        &[row("a1", "from A", "done")],
+    )
+    .await;
+
+    for n in [&a, &b, &c_v2, &c_v1] {
+        let st = n.engine.stats().await.unwrap();
+        assert_eq!(st.echo, 0, "no echo on {}: {st:?}", n.transport.me);
     }
 }

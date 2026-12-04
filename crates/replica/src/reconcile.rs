@@ -342,7 +342,9 @@ pub(crate) async fn reconcile_stream(
                         received += chunk.changes.len() as u64;
                         received_clocks.lock().record(&chunk.changes);
                         engine.count_reconciled_received(&chunk.changes);
-                        engine.apply_repair(&chunk.changes).await?;
+                        engine
+                            .apply_repair_from(&chunk.changes, Some(remote))
+                            .await?;
                     }
                     Some(&TAG_REPAIR_DONE) => return Ok::<u64, anyhow::Error>(received),
                     other => {
@@ -408,7 +410,9 @@ pub(crate) async fn reconcile_stream(
                         received += chunk.changes.len() as u64;
                         received_clocks.lock().record(&chunk.changes);
                         engine.count_reconciled_received(&chunk.changes);
-                        engine.apply_repair(&chunk.changes).await?;
+                        engine
+                            .apply_repair_from(&chunk.changes, Some(remote))
+                            .await?;
                     }
                     Some(&TAG_REPAIR_DONE) => {
                         repair_done = true;
@@ -735,4 +739,44 @@ async fn send_chunk(
     let payload = postcard::to_allocvec(&RepairChunk { changes })?;
     sink.send(frame(TAG_REPAIR, &payload)).await?;
     Ok(())
+}
+
+/// Stream an arbitrary set of repair changes over `sink` as bounded `TAG_REPAIR`
+/// chunks, keeping all changes of each `(table, pk)` atomic in one chunk so
+/// `NOT NULL` inserts never split across frames.
+pub(crate) async fn send_repair_changes(
+    engine: &Engine,
+    sink: &mut FrameSink,
+    changes: Vec<Change>,
+) -> anyhow::Result<u64> {
+    if changes.is_empty() {
+        return Ok(0);
+    }
+    let mut by_row: BTreeMap<(String, String), Vec<Change>> = BTreeMap::new();
+    for c in changes {
+        by_row
+            .entry((c.table.clone(), c.pk.clone()))
+            .or_default()
+            .push(c);
+    }
+    let mut chunk: Vec<Change> = Vec::new();
+    let mut chunk_bytes = 0usize;
+    let mut total_sent = 0u64;
+    for row_changes in by_row.into_values() {
+        flush_if_needed(
+            engine,
+            sink,
+            &mut chunk,
+            &mut chunk_bytes,
+            &row_changes,
+            &mut total_sent,
+        )
+        .await?;
+        chunk_bytes += row_changes.iter().map(estimate_change_bytes).sum::<usize>();
+        chunk.extend(row_changes);
+    }
+    if !chunk.is_empty() {
+        send_chunk(engine, sink, &mut chunk, &mut chunk_bytes, &mut total_sent).await?;
+    }
+    Ok(total_sent)
 }

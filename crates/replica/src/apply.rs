@@ -139,7 +139,7 @@ impl Engine {
             // never landed. Its rows and shadow clocks roll back and its
             // changes are parked for retry; the other tables land.
             match self
-                .apply_table_saved(&mut book, &attached, &batch.origin, table, rows)
+                .apply_table_saved(&mut book, &attached, &batch.origin, table, rows, None)
                 .await?
             {
                 Ok(lost) => reannounce.extend(
@@ -344,7 +344,7 @@ impl Engine {
                         continue;
                     }
                     let res = if batch.origin.0 == REPAIR_ORIGIN {
-                        self.apply_repair_locked(&batch.changes).await
+                        self.apply_repair_locked(&batch.changes, None).await
                     } else {
                         self.apply_locked(&batch).await
                     };
@@ -455,7 +455,7 @@ impl Engine {
             }
             let origin = &changes[0].hlc.origin;
             match self
-                .apply_table_saved(tx, &attached, origin, table, &rows)
+                .apply_table_saved(tx, &attached, origin, table, &rows, None)
                 .await?
             {
                 Ok(_) => {
@@ -495,6 +495,7 @@ impl Engine {
         origin: &crate::PeerId,
         table: &str,
         rows: &BTreeMap<&str, Vec<&Change>>,
+        mut won: Option<&mut Vec<Change>>,
     ) -> anyhow::Result<Result<Vec<String>, anyhow::Error>> {
         sqlx::query("SAVEPOINT replica_table")
             .execute(&mut *book)
@@ -502,7 +503,19 @@ impl Engine {
         let now = self.now_ms();
         let mut skipped = Vec::new();
         let mut stashed = false;
-        match apply_table(attached, table, rows, book, &mut skipped, now, &mut stashed).await {
+        let won_start = won.as_ref().map_or(0, |w| w.len());
+        match apply_table(
+            attached,
+            table,
+            rows,
+            book,
+            &mut skipped,
+            now,
+            &mut stashed,
+            won.as_deref_mut(),
+        )
+        .await
+        {
             Ok(lost) => {
                 if stashed {
                     let (expired, over) =
@@ -533,6 +546,9 @@ impl Engine {
                 Ok(Ok(lost))
             }
             Err(e) => {
+                if let Some(w) = won {
+                    w.truncate(won_start);
+                }
                 sqlx::query("ROLLBACK TO replica_table")
                     .execute(&mut *book)
                     .await?;
@@ -654,7 +670,7 @@ impl Engine {
                         }
                         let peer = crate::PeerId(origin.clone());
                         match self
-                            .apply_table_saved(tx, &attached, &peer, table, &rows)
+                            .apply_table_saved(tx, &attached, &peer, table, &rows, None)
                             .await?
                         {
                             Ok(lost) => {
@@ -859,6 +875,7 @@ impl Engine {
 /// [`APPLY_CHUNK_ROWS`] rows on the table's pool (shadow clocks into `book`),
 /// yielding between chunks so large bursts do not starve single-writer pools;
 /// returns the pks whose delete lost (to re-announce).
+#[allow(clippy::too_many_arguments)]
 async fn apply_table(
     attached: &Attached,
     table: &str,
@@ -867,6 +884,7 @@ async fn apply_table(
     skipped: &mut Vec<String>,
     now: u64,
     stashed: &mut bool,
+    mut won: Option<&mut Vec<Change>>,
 ) -> anyhow::Result<Vec<String>> {
     let entries: Vec<(&str, &Vec<&Change>)> = rows.iter().map(|(pk, cs)| (*pk, cs)).collect();
     let mut lost = Vec::new();
@@ -879,7 +897,16 @@ async fn apply_table(
             .get(0);
         for &(pk, changes) in chunk {
             if apply_row(
-                attached, table, pk, changes, &mut tx, book, skipped, now, stashed,
+                attached,
+                table,
+                pk,
+                changes,
+                &mut tx,
+                book,
+                skipped,
+                now,
+                stashed,
+                won.as_deref_mut(),
             )
             .await
             .with_context(|| format!("pk {pk}"))?
@@ -946,10 +973,11 @@ async fn apply_row(
     skipped: &mut Vec<String>,
     now: u64,
     stashed: &mut bool,
+    mut won: Option<&mut Vec<Change>>,
 ) -> anyhow::Result<bool> {
     let mut tomb = store::tombstone(book, table, pk).await?;
     let mut clocks = store::col_clocks(book, table, pk).await?;
-    let mut winners: HashMap<&str, (&Hlc, Val)> = HashMap::new();
+    let mut winners: HashMap<&str, (&Change, Val)> = HashMap::new();
     let mut deleted = false;
     let mut lost_delete = false;
     // Columns non-NULL here, read on the first wall-zero change that needs it.
@@ -967,7 +995,7 @@ async fn apply_row(
         if c.deleted {
             let newest = clocks
                 .values()
-                .chain(winners.values().map(|w| w.0))
+                .chain(winners.values().map(|w| &w.0.hlc))
                 .max()
                 .cloned();
             let beats_row = newest.is_none_or(|n| c.hlc > n);
@@ -1010,7 +1038,7 @@ async fn apply_row(
             }
         }
         clocks.insert(col.to_owned(), c.hlc.clone());
-        winners.insert(col, (&c.hlc, Val::decode(c.value.as_deref())?));
+        winners.insert(col, (*c, Val::decode(c.value.as_deref())?));
     }
 
     if deleted {
@@ -1027,12 +1055,25 @@ async fn apply_row(
         }
     }
     if winners.is_empty() {
+        if deleted
+            && let Some(t) = &tomb
+            && let Some(out) = won.as_deref_mut()
+        {
+            out.push(Change {
+                table: table.to_owned(),
+                pk: pk.to_owned(),
+                column: None,
+                value: None,
+                hlc: t.clone(),
+                deleted: true,
+            });
+        }
         return Ok(lost_delete);
     }
 
     let row_hlc = winners
         .values()
-        .map(|w| w.0)
+        .map(|w| &w.0.hlc)
         .max()
         .expect("non-empty")
         .to_text();
@@ -1077,15 +1118,33 @@ async fn apply_row(
             // A partial row for a pk this engine never received: the insert is still in flight
             // from a third engine, or lies below a pruned outbox (the Hello gap snapshot covers
             // that on the next connect). Skipped; the col clocks stay unset so it lands then.
+            if deleted
+                && let Some(t) = &tomb
+                && let Some(out) = won.as_deref_mut()
+            {
+                out.push(Change {
+                    table: table.to_owned(),
+                    pk: pk.to_owned(),
+                    column: None,
+                    value: None,
+                    hlc: t.clone(),
+                    deleted: true,
+                });
+            }
             skipped.push(format!("pk {pk}: {e}"));
             return Ok(lost_delete);
         }
     }
-    for (col, (hlc, _)) in &winners {
-        store::set_col_clock(book, table, pk, col, hlc).await?;
+    for (col, (change, _)) in &winners {
+        store::set_col_clock(book, table, pk, col, &change.hlc).await?;
     }
     if !deleted {
         store::unbury(book, table, pk).await?;
+    }
+    if let Some(out) = won.as_deref_mut() {
+        for &col in &cols {
+            out.push(winners[col].0.clone());
+        }
     }
     Ok(lost_delete)
 }
@@ -1139,6 +1198,17 @@ impl Engine {
     /// `warn_skew`) without advancing the local clock; only in-bounds changes
     /// are applied and observed.
     pub async fn apply_repair(&self, changes: &[Change]) -> anyhow::Result<()> {
+        self.apply_repair_from(changes, None).await
+    }
+
+    /// Like [`Self::apply_repair`], recording the peer `source` that sent the
+    /// repair so winning changes are propagated to other connected peers
+    /// without echoing back to `source`.
+    pub(crate) async fn apply_repair_from(
+        &self,
+        changes: &[Change],
+        source: Option<&crate::PeerId>,
+    ) -> anyhow::Result<()> {
         if changes.is_empty() {
             return Ok(());
         }
@@ -1146,13 +1216,17 @@ impl Engine {
         if let Err(e) = self.retry_skewed_locked_except(None).await {
             tracing::warn!("replica: retry skewed: {e:#}");
         }
-        self.apply_repair_locked(changes).await?;
+        self.apply_repair_locked(changes, source).await?;
         Ok(())
     }
 
     /// Core `apply_repair` body; caller holds `write_lock`. Returns `true` when
     /// at least one in-bounds change was processed.
-    async fn apply_repair_locked(&self, changes: &[Change]) -> anyhow::Result<bool> {
+    async fn apply_repair_locked(
+        &self,
+        changes: &[Change],
+        source: Option<&crate::PeerId>,
+    ) -> anyhow::Result<bool> {
         if changes.is_empty() {
             return Ok(false);
         }
@@ -1212,6 +1286,7 @@ impl Engine {
             self.clock.observe_at(&c.hlc, now);
         }
 
+        let mut won: Vec<Change> = Vec::new();
         let mut reannounce: Vec<(Attached, String, String)> = Vec::new();
         let mut parked: Vec<String> = Vec::new();
         let mut book = self.store.pool().begin_with("BEGIN IMMEDIATE").await?;
@@ -1238,7 +1313,14 @@ impl Engine {
                 continue;
             };
             match self
-                .apply_table_saved(&mut book, &attached, &repair_origin, table, rows)
+                .apply_table_saved(
+                    &mut book,
+                    &attached,
+                    &repair_origin,
+                    table,
+                    rows,
+                    Some(&mut won),
+                )
                 .await?
             {
                 Ok(lost) => reannounce.extend(
@@ -1287,6 +1369,14 @@ impl Engine {
             seq: 0,
             changes: in_bounds,
         });
+
+        // Relay winning repair changes to other connected peers (excluding `source`):
+        // v2 peers receive chunked `TAG_REPAIR` frames; v1 peers receive them via
+        // the outbox + `v1_repair_feed` path.
+        if !won.is_empty() {
+            self.push_repair_to_v2_peers(source, &won);
+            self.emit_repair_outbox_locked(won).await?;
+        }
 
         let touched: Vec<&str> = touched_owned.iter().map(String::as_str).collect();
         match self.retry_parked_locked(&touched).await {

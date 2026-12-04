@@ -260,6 +260,10 @@ pub struct Engine {
     /// Every batch applied or captured, origin preserved: the UI feed and the
     /// live sync input.
     pub(crate) feed: broadcast::Sender<ChangeBatch>,
+    /// Winning repair changes emitted to `outbox` for `theuth/records/1` peers
+    /// (v2 peers receive them as `TAG_REPAIR` chunks instead, avoiding duplicate
+    /// `TAG_BATCH` traffic and echo back to the repair source).
+    pub(crate) v1_repair_feed: broadcast::Sender<ChangeBatch>,
     /// Serializes capture-persist and apply: one writer of `outbox`, the
     /// clocks and `seq` at a time.
     pub(crate) write_lock: tokio::sync::Mutex<()>,
@@ -314,6 +318,7 @@ impl Engine {
             .collect();
         let repair_park_seq = store.next_repair_seq().await?;
         let (feed, _) = broadcast::channel(FEED_CAPACITY);
+        let (v1_repair_feed, _) = broadcast::channel(FEED_CAPACITY);
         Ok(Arc::new(Self {
             store,
             origin,
@@ -321,6 +326,7 @@ impl Engine {
             next_seq: Mutex::new(next_seq),
             tables: Mutex::new(HashMap::new()),
             feed,
+            v1_repair_feed,
             write_lock: tokio::sync::Mutex::new(()),
             remote_vv: Mutex::new(persisted_vv),
             active_streams: Mutex::new(HashMap::new()),
@@ -381,6 +387,12 @@ impl Engine {
     /// peer, `origin` preserved.
     pub fn subscribe(&self) -> broadcast::Receiver<ChangeBatch> {
         self.feed.subscribe()
+    }
+
+    /// Outbox batches emitted from winning `apply_repair` changes, consumed by
+    /// `theuth/records/1` live streams.
+    pub(crate) fn subscribe_v1_repairs(&self) -> broadcast::Receiver<ChangeBatch> {
+        self.v1_repair_feed.subscribe()
     }
 
     /// A fresh stamp at least `wall_ms` (a file mtime, or [`now_ms`]).
@@ -707,6 +719,47 @@ impl Engine {
 
         let _ = self.feed.send(batch.clone());
         Ok(batch)
+    }
+
+    /// Persist winning repair changes to `outbox` and publish them on
+    /// `v1_repair_feed` so live and reconnecting `theuth/records/1` peers
+    /// receive them (without echoing duplicate `TAG_BATCH` frames to v2 peers).
+    /// Shadow clocks and tombstones were already committed by `apply_repair`.
+    /// Caller holds `write_lock`.
+    pub(crate) async fn emit_repair_outbox_locked(
+        &self,
+        changes: Vec<Change>,
+    ) -> anyhow::Result<ChangeBatch> {
+        let seq = {
+            let mut s = self.next_seq.lock();
+            let seq = *s;
+            *s += 1;
+            seq
+        };
+        let batch = ChangeBatch {
+            origin: self.origin.clone(),
+            seq,
+            changes,
+        };
+        let bytes = postcard::to_allocvec(&batch)?;
+        store::insert_batch(self.store.pool(), &batch.origin, batch.seq, &bytes).await?;
+        let _ = self.v1_repair_feed.send(batch.clone());
+        Ok(batch)
+    }
+
+    /// Queue `changes` to be streamed as `TAG_REPAIR` chunks to every active
+    /// `theuth/records/2` peer except `exclude`.
+    pub(crate) fn push_repair_to_v2_peers(&self, exclude: Option<&PeerId>, changes: &[Change]) {
+        if changes.is_empty() {
+            return;
+        }
+        let active = self.active_streams.lock();
+        for (peer, stream) in active.iter() {
+            if exclude == Some(peer) {
+                continue;
+            }
+            stream.send_repair(changes.to_vec());
+        }
     }
 
     /// Periodic background maintenance: prune outbox, retry ready skewed
