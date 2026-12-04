@@ -127,6 +127,53 @@ const ADD_PAYLOAD: &str = "ALTER TABLE cell_latest ADD COLUMN payload TEXT NOT N
 /// completed handshake. Never added to [`TABLES`] (strictly per-engine).
 const CREATE_DOCSYNC_PEERS: &str = "CREATE TABLE IF NOT EXISTS docsync_peers (\
     peer TEXT PRIMARY KEY, docsync INTEGER NOT NULL DEFAULT 1, proven_ms INTEGER NOT NULL)";
+/// Local-only cache of closed-doc `(sv_v1, ds_hash)` keyed by on-disk `(snapshot.yjs, updates.log)`
+/// file identity so `docsync::build_manifest` only Yjs-decodes documents whose files changed.
+/// Never added to [`TABLES`] (strictly per-engine).
+const CREATE_DOCSYNC_MANIFEST_CACHE: &str = "CREATE TABLE IF NOT EXISTS docsync_manifest_cache (\
+    doc TEXT PRIMARY KEY, \
+    snap_mtime_ns INTEGER NOT NULL, snap_size INTEGER NOT NULL, snap_ino INTEGER NOT NULL, \
+    log_mtime_ns INTEGER NOT NULL, log_size INTEGER NOT NULL, log_ino INTEGER NOT NULL, \
+    sv BLOB NOT NULL, ds_hash INTEGER NOT NULL)";
+
+/// On-disk identity of a document's Yjs files (`snapshot.yjs` and `updates.log`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DiskIdentity {
+    pub(crate) snap_mtime_ns: i64,
+    pub(crate) snap_size: u64,
+    pub(crate) snap_ino: u64,
+    pub(crate) log_mtime_ns: i64,
+    pub(crate) log_size: u64,
+    pub(crate) log_ino: u64,
+}
+
+/// Cached manifest summary `(sv_v1, ds_hash)` for a closed document at [`DiskIdentity`].
+#[derive(Clone, Debug)]
+pub(crate) struct CachedDocState {
+    pub(crate) identity: DiskIdentity,
+    pub(crate) sv: Vec<u8>,
+    pub(crate) ds_hash: u64,
+}
+
+fn file_identity(path: &Path) -> (i64, u64, u64) {
+    let Ok(meta) = fs::metadata(path) else {
+        return (0, 0, 0);
+    };
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_nanos()).ok())
+        .unwrap_or(0);
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt as _;
+        meta.ino()
+    };
+    #[cfg(not(unix))]
+    let ino = 0;
+    (mtime_ns, meta.len(), ino)
+}
 
 /// The replicated tables (69 §5, 144 §3.3): attached to the record replica by the plugin; per-column
 /// LWW under the replica's HLC (the engine stamps `hlc`, the store never writes it).
@@ -155,6 +202,9 @@ pub struct Store {
     docsync_peers: Arc<Mutex<HashSet<String>>>,
     /// Currently paired peer ids (excluding self); `None` until the mesh reports them.
     paired_peers: Arc<Mutex<Option<Vec<String>>>>,
+    /// Closed-doc `(sv_v1, ds_hash)` cache keyed by on-disk file identity (persisted in
+    /// `docsync_manifest_cache`).
+    manifest_cache: Arc<Mutex<HashMap<DocId, CachedDocState>>>,
 }
 
 /// What the mirror merges did in this process (69 E2: the echo audit); read as [`DocStats`].
@@ -265,6 +315,7 @@ impl Store {
             CREATE_CELL_LATEST,
             CREATE_CELL_LATEST_DOC,
             CREATE_DOCSYNC_PEERS,
+            CREATE_DOCSYNC_MANIFEST_CACHE,
         ] {
             sqlx::query(sql).execute(&db).await?;
         }
@@ -285,6 +336,34 @@ impl Store {
                 .fetch_all(&db)
                 .await?;
         let docsync_peers: HashSet<String> = proven_rows.into_iter().map(|(p,)| p).collect();
+        type ManifestCacheRow = (String, i64, i64, i64, i64, i64, i64, Vec<u8>, i64);
+        let cache_rows: Vec<ManifestCacheRow> = sqlx::query_as(
+            "SELECT doc, snap_mtime_ns, snap_size, snap_ino, \
+                 log_mtime_ns, log_size, log_ino, sv, ds_hash \
+                 FROM docsync_manifest_cache",
+        )
+        .fetch_all(&db)
+        .await?;
+        let manifest_cache: HashMap<DocId, CachedDocState> = cache_rows
+            .into_iter()
+            .map(|(doc, sm, ss, si, lm, ls, li, sv, ds_hash)| {
+                (
+                    DocId(doc),
+                    CachedDocState {
+                        identity: DiskIdentity {
+                            snap_mtime_ns: sm,
+                            snap_size: ss as u64,
+                            snap_ino: si as u64,
+                            log_mtime_ns: lm,
+                            log_size: ls as u64,
+                            log_ino: li as u64,
+                        },
+                        sv,
+                        ds_hash: ds_hash as u64,
+                    },
+                )
+            })
+            .collect();
         let store = Self {
             root,
             db,
@@ -293,6 +372,7 @@ impl Store {
             vault: None,
             docsync_peers: Arc::new(Mutex::new(docsync_peers)),
             paired_peers: Arc::new(Mutex::new(None)),
+            manifest_cache: Arc::new(Mutex::new(manifest_cache)),
         };
         store.migrate_ids().await?;
         store.add_links_n().await?;
@@ -479,6 +559,12 @@ impl Store {
             .bind(from.as_str())
             .execute(&self.db)
             .await?;
+        let _ = sqlx::query("DELETE FROM docsync_manifest_cache WHERE doc = ?")
+            .bind(from.as_str())
+            .execute(&self.db)
+            .await;
+        self.invalidate_manifest_cache(from);
+        self.invalidate_manifest_cache(to);
         self.mirror_remove(from);
         self.mirror_write(to)?;
         tracing::info!(from = %from, to = %to, binding = %binding.key(), "documents: id converged");
@@ -575,6 +661,7 @@ impl Store {
         .bind(meta.updated_ms)
         .execute(&self.db)
         .await?;
+        self.invalidate_manifest_cache(&meta.id);
         self.mirror_write(&meta.id)?;
         Ok(())
     }
@@ -665,6 +752,30 @@ impl Store {
         Ok(())
     }
 
+    /// Remove `peer` from `docsync_peers` (for example when a connected peer downgrades and
+    /// refuses `ALPN_DOCSYNC`). If this flips [`Self::mirror_snapshots_enabled`] from `false` to
+    /// `true`, spawns a background mirror backfill for all live documents.
+    pub async fn unmark_peer_docsync(&self, peer: &str) -> anyhow::Result<bool> {
+        let (removed, flipped_on) = {
+            let paired = self.paired_peers.lock().unwrap_or_else(|p| p.into_inner());
+            let mut proven = self.docsync_peers.lock().unwrap_or_else(|p| p.into_inner());
+            let was_enabled = Self::mirror_snapshots_enabled_locked(paired.as_deref(), &proven);
+            let removed = proven.remove(peer);
+            let now_enabled = Self::mirror_snapshots_enabled_locked(paired.as_deref(), &proven);
+            (removed, !was_enabled && now_enabled)
+        };
+        if removed {
+            sqlx::query("DELETE FROM docsync_peers WHERE peer = ?")
+                .bind(peer)
+                .execute(&self.db)
+                .await?;
+        }
+        if flipped_on {
+            self.spawn_mirror_backfill();
+        }
+        Ok(removed)
+    }
+
     /// Whether `peer` has proven `theuth/docsync/1` support.
     pub fn is_peer_docsync(&self, peer: &str) -> bool {
         self.docsync_peers
@@ -673,10 +784,35 @@ impl Store {
             .contains(peer)
     }
 
-    /// Update the set of currently paired mesh peers (excluding self).
+    fn mirror_snapshots_enabled_locked(
+        paired: Option<&[String]>,
+        proven: &HashSet<String>,
+    ) -> bool {
+        let Some(peers) = paired else {
+            return true;
+        };
+        if peers.is_empty() {
+            return true;
+        }
+        !peers.iter().all(|p| proven.contains(p))
+    }
+
+    /// Update the set of currently paired mesh peers (excluding self). If this flips
+    /// [`Self::mirror_snapshots_enabled`] from `false` to `true`, spawns a background pass calling
+    /// [`Self::mirror_write`] for all live documents so pre-docsync peers receive existing docs.
     pub fn set_paired_peers(&self, peers: impl IntoIterator<Item = String>) {
         let list: Vec<String> = peers.into_iter().collect();
-        *self.paired_peers.lock().unwrap_or_else(|p| p.into_inner()) = Some(list);
+        let flipped_on = {
+            let mut paired = self.paired_peers.lock().unwrap_or_else(|p| p.into_inner());
+            let proven = self.docsync_peers.lock().unwrap_or_else(|p| p.into_inner());
+            let was_enabled = Self::mirror_snapshots_enabled_locked(paired.as_deref(), &proven);
+            *paired = Some(list);
+            let now_enabled = Self::mirror_snapshots_enabled_locked(paired.as_deref(), &proven);
+            !was_enabled && now_enabled
+        };
+        if flipped_on {
+            self.spawn_mirror_backfill();
+        }
     }
 
     /// Whether `snapshot.yjs` must still be written into `documents/mirror/` for mixed-version
@@ -684,14 +820,65 @@ impl Store {
     /// peer has proven `theuth/docsync/1` support; otherwise `true`.
     pub fn mirror_snapshots_enabled(&self) -> bool {
         let paired = self.paired_peers.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(peers) = paired.as_ref() else {
-            return true;
-        };
-        if peers.is_empty() {
-            return true;
-        }
         let proven = self.docsync_peers.lock().unwrap_or_else(|p| p.into_inner());
-        !peers.iter().all(|p| proven.contains(p))
+        Self::mirror_snapshots_enabled_locked(paired.as_deref(), &proven)
+    }
+
+    fn spawn_mirror_backfill(&self) {
+        let store = self.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                store.backfill_mirror_snapshots().await;
+            });
+        } else {
+            for id in store.live_disk_ids() {
+                if !store.mirror_snapshots_enabled() {
+                    break;
+                }
+                if let Err(e) = store.mirror_write(&id) {
+                    tracing::warn!(doc = %id, error = %e, "documents: mirror backfill write failed");
+                }
+            }
+        }
+    }
+
+    async fn backfill_mirror_snapshots(&self) {
+        let deleted = match self.deleted_ids().await {
+            Ok(d) => d,
+            Err(e) => {
+                tracing::warn!(error = %e, "documents: mirror backfill deleted_ids failed");
+                HashSet::new()
+            }
+        };
+        let store = self.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let mut backfilled = 0usize;
+            for id in store.live_disk_ids() {
+                if deleted.contains(&id) {
+                    continue;
+                }
+                if !store.mirror_snapshots_enabled() {
+                    break;
+                }
+                match store.mirror_write(&id) {
+                    Ok(()) => backfilled += 1,
+                    Err(e) => {
+                        tracing::warn!(
+                            doc = %id,
+                            error = %e,
+                            "documents: mirror backfill write failed"
+                        );
+                    }
+                }
+            }
+            if backfilled > 0 {
+                tracing::info!(
+                    docs = backfilled,
+                    "documents: backfilled mirror snapshots for pre-docsync fallback"
+                );
+            }
+        })
+        .await;
     }
 
     /// Live document directories on disk (directories under `documents/` whose name is a valid
@@ -738,6 +925,93 @@ impl Store {
     /// Raw bytes of `documents/<id>/meta.json`, if present.
     pub fn read_meta_raw(&self, id: &DocId) -> anyhow::Result<Option<Vec<u8>>> {
         Ok(read_opt(&self.dir(id).join(META))?)
+    }
+
+    /// Current on-disk identity of `id`'s `snapshot.yjs` and `updates.log`.
+    pub(crate) fn disk_identity(&self, id: &DocId) -> DiskIdentity {
+        let dir = self.dir(id);
+        let (snap_mtime_ns, snap_size, snap_ino) = file_identity(&dir.join(SNAPSHOT));
+        let (log_mtime_ns, log_size, log_ino) = file_identity(&dir.join(LOG));
+        DiskIdentity {
+            snap_mtime_ns,
+            snap_size,
+            snap_ino,
+            log_mtime_ns,
+            log_size,
+            log_ino,
+        }
+    }
+
+    /// Look up cached `(sv_v1, ds_hash)` for `id` if its on-disk identity matches `identity`.
+    pub(crate) fn manifest_cache_get(
+        &self,
+        id: &DocId,
+        identity: DiskIdentity,
+    ) -> Option<(Vec<u8>, u64)> {
+        let cache = self
+            .manifest_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        cache
+            .get(id)
+            .filter(|e| e.identity == identity)
+            .map(|e| (e.sv.clone(), e.ds_hash))
+    }
+
+    /// Update the in-memory manifest cache for `id`.
+    pub(crate) fn manifest_cache_put_mem(&self, id: &DocId, state: CachedDocState) {
+        self.manifest_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id.clone(), state);
+    }
+
+    /// Drop any in-memory cached manifest state for `id`.
+    pub(crate) fn invalidate_manifest_cache(&self, id: &DocId) {
+        self.manifest_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(id);
+    }
+
+    /// Persist newly computed closed-doc manifest cache entries to SQLite in one transaction.
+    pub(crate) async fn manifest_cache_persist(
+        &self,
+        entries: &[(DocId, CachedDocState)],
+    ) -> anyhow::Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.db.begin().await?;
+        for (id, c) in entries {
+            sqlx::query(
+                "INSERT INTO docsync_manifest_cache \
+                 (doc, snap_mtime_ns, snap_size, snap_ino, log_mtime_ns, log_size, log_ino, sv, ds_hash) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT(doc) DO UPDATE SET \
+                 snap_mtime_ns = excluded.snap_mtime_ns, \
+                 snap_size = excluded.snap_size, \
+                 snap_ino = excluded.snap_ino, \
+                 log_mtime_ns = excluded.log_mtime_ns, \
+                 log_size = excluded.log_size, \
+                 log_ino = excluded.log_ino, \
+                 sv = excluded.sv, \
+                 ds_hash = excluded.ds_hash",
+            )
+            .bind(id.as_str())
+            .bind(c.identity.snap_mtime_ns)
+            .bind(c.identity.snap_size as i64)
+            .bind(c.identity.snap_ino as i64)
+            .bind(c.identity.log_mtime_ns)
+            .bind(c.identity.log_size as i64)
+            .bind(c.identity.log_ino as i64)
+            .bind(&c.sv)
+            .bind(c.ds_hash as i64)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     /// Copy `meta.json` (and `snapshot.yjs` when [`Self::mirror_snapshots_enabled`] is `true`) of
@@ -861,6 +1135,7 @@ impl Store {
                 write_atomic(&dir.join(SNAPSHOT), snap)?;
             }
             File::create(dir.join(LOG))?;
+            self.invalidate_manifest_cache(&id);
             let mut projected = self.projected.lock().unwrap_or_else(|p| p.into_inner());
             projected.insert(
                 mirror::file_name(&id, MirrorFile::Meta),
@@ -930,6 +1205,7 @@ impl Store {
             fs::create_dir_all(dir.join(SNAPSHOTS))?;
             write_atomic(&dir.join(SNAPSHOT), &snap_out)?;
             File::create(dir.join(LOG))?;
+            self.invalidate_manifest_cache(id);
             if is_mirror_snapshot {
                 write_atomic(&dir.join(META), meta_raw)?;
                 let mut projected = self.projected.lock().unwrap_or_else(|p| p.into_inner());
@@ -1031,6 +1307,7 @@ impl Store {
             .encode_state_as_update_v1(&StateVector::default());
         write_atomic(&dir.join(SNAPSHOT), &full)?;
         File::create(dir.join(LOG))?;
+        self.invalidate_manifest_cache(id);
         if self.mirror_snapshots_enabled() {
             self.mirror_write(id)?;
         }
@@ -1068,6 +1345,7 @@ impl Store {
         let dir = self.dir(id);
         write_atomic(&dir.join(SNAPSHOT), bytes)?;
         File::create(dir.join(LOG))?;
+        self.invalidate_manifest_cache(id);
         self.projected
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -1165,6 +1443,7 @@ impl Store {
         f.write_all(&rec)?;
         // ponytail: one fsync per accepted update; batch per tick if typing latency shows it.
         f.sync_data()?;
+        self.invalidate_manifest_cache(id);
         Ok(rec.len())
     }
 
@@ -1178,6 +1457,7 @@ impl Store {
         let dir = self.dir(id);
         write_atomic(&dir.join(SNAPSHOT), &bytes)?;
         File::create(dir.join(LOG))?;
+        self.invalidate_manifest_cache(id);
         if let Some(label) = label {
             let name = format!("{}-{}", now_ms(), sanitize(label));
             fs::create_dir_all(dir.join(SNAPSHOTS))?;
@@ -1348,6 +1628,11 @@ impl Store {
             .bind(id.as_str())
             .execute(&self.db)
             .await?;
+        let _ = sqlx::query("DELETE FROM docsync_manifest_cache WHERE doc = ?")
+            .bind(id.as_str())
+            .execute(&self.db)
+            .await;
+        self.invalidate_manifest_cache(id);
         self.mirror_remove(id);
         Ok(())
     }

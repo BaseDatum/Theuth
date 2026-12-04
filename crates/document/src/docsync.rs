@@ -5,7 +5,7 @@
 //!
 //! 1. **Connect & manifest** (lower peer id dials, as other mesh protocols do): both sides
 //!    concurrently exchange a compact manifest of live documents (`DocId` → Yjs v1 `StateVector`
-//!    + canonical `DeleteSet` hash). Once both manifests arrive, the peer is persisted as
+//!    and canonical `DeleteSet` hash). Once both manifests arrive, the peer is persisted as
 //!    docsync-capable in `docsync_peers`.
 //! 2. **Catch-up**: each side sends, for every document where the peer is behind,
 //!    `encode_state_as_update_v1(&peer_sv)` (a diff), and for documents the peer lacks, the full
@@ -214,6 +214,12 @@ pub struct DocSyncCounters {
     pub updates_recv: AtomicU64,
     /// Total completed handshakes.
     pub handshakes: AtomicU64,
+    /// Closed-doc manifest lookups served from the `(sv_v1, ds_hash)` cache without Yjs decode.
+    pub manifest_cache_hits: AtomicU64,
+    /// Closed-doc manifest lookups that required loading and Yjs-decoding from disk.
+    pub manifest_cache_misses: AtomicU64,
+    /// Outbound document updates skipped because they exceeded `MAX_REASSEMBLED_BYTES`.
+    pub oversized_skipped: AtomicU64,
 }
 
 #[derive(Clone, Debug)]
@@ -226,6 +232,14 @@ struct PeerHandle {
     epoch: u64,
     live_tx: mpsc::UnboundedSender<DocId>,
     cancel: CancellationToken,
+    /// `true` once the manifest handshake has completed.
+    ready: bool,
+}
+
+#[cfg(test)]
+struct ManifestGate {
+    registered_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    proceed_rx: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
 struct Hub {
@@ -234,6 +248,10 @@ struct Hub {
     counters: Arc<DocSyncCounters>,
     next_epoch: AtomicU64,
     peers: Mutex<HashMap<PeerId, PeerHandle>>,
+    /// Docs already logged at WARN level for exceeding `MAX_REASSEMBLED_BYTES`.
+    oversized_warned: Mutex<HashSet<DocId>>,
+    #[cfg(test)]
+    manifest_gate: Mutex<Option<ManifestGate>>,
 }
 
 impl Hub {
@@ -251,11 +269,21 @@ impl Hub {
                 epoch,
                 live_tx,
                 cancel,
+                ready: false,
             },
         ) {
             prev.cancel.cancel();
         }
         epoch
+    }
+
+    fn mark_peer_ready(&self, peer: &PeerId, epoch: u64) {
+        let mut map = self.peers.lock();
+        if let Some(p) = map.get_mut(peer)
+            && p.epoch == epoch
+        {
+            p.ready = true;
+        }
     }
 
     fn unregister_peer(&self, peer: &PeerId, epoch: u64) {
@@ -282,7 +310,24 @@ impl Hub {
     }
 
     fn connected_peers(&self) -> Vec<PeerId> {
-        self.peers.lock().keys().cloned().collect()
+        self.peers
+            .lock()
+            .iter()
+            .filter(|(_, p)| p.ready)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    fn warn_oversized_once(&self, peer: &PeerId, doc: &DocId, bytes: usize) {
+        if self.oversized_warned.lock().insert(doc.clone()) {
+            tracing::warn!(
+                peer = %peer,
+                doc = %doc,
+                bytes,
+                max = MAX_REASSEMBLED_BYTES,
+                "docsync: skipping update exceeding MAX_REASSEMBLED_BYTES"
+            );
+        }
     }
 }
 
@@ -310,7 +355,7 @@ impl DocSyncHandle {
 
     /// Whether `peer` currently has an active post-handshake docsync stream.
     pub fn is_peer_connected(&self, peer: &PeerId) -> bool {
-        self.hub.peers.lock().contains_key(peer)
+        self.hub.peers.lock().get(peer).is_some_and(|p| p.ready)
     }
 }
 
@@ -393,13 +438,10 @@ impl Message<DocSyncEncode> for DocumentActor {
             return DocSyncEncodeReply::Closed;
         };
         let (our_sv, our_ds_hash) = store::doc_state_summary(&o.doc);
-        let peer_sv = match &m.peer_sv {
-            Some(raw) => match StateVector::decode_v1(raw) {
-                Ok(sv) => Some(sv),
-                Err(_) => None,
-            },
-            None => None,
-        };
+        let peer_sv = m
+            .peer_sv
+            .as_deref()
+            .and_then(|raw| StateVector::decode_v1(raw).ok());
         if let (Some(psv), Some(pds)) = (&peer_sv, m.peer_ds_hash)
             && !needs_send(&our_sv, our_ds_hash, psv, pds)
         {
@@ -465,10 +507,11 @@ pub(crate) fn needs_send(
 }
 
 /// Build the full local manifest (live, non-deleted documents: open docs from RAM, closed docs
-/// loaded off-actor in `spawn_blocking`).
+/// served from the store's on-disk-identity cache or loaded off-actor in `spawn_blocking`).
 async fn build_manifest(
     actor: &ActorRef<DocumentActor>,
     store: &Store,
+    counters: &DocSyncCounters,
 ) -> anyhow::Result<Vec<ManifestEntry>> {
     let OpenStatesReply(open_states) = actor
         .ask(DocSyncOpenStates)
@@ -476,9 +519,12 @@ async fn build_manifest(
         .map_err(|e| anyhow::anyhow!("docsync open states: {e}"))?;
     let deleted = store.deleted_ids().await?;
     let store_clone = store.clone();
-    tokio::task::spawn_blocking(move || {
+    let (entries, dirty, hits, misses) = tokio::task::spawn_blocking(move || {
         let mut seen = HashSet::new();
         let mut entries = Vec::new();
+        let mut dirty = Vec::new();
+        let mut hits = 0u64;
+        let mut misses = 0u64;
         for (id, (sv, ds_hash)) in &open_states {
             if deleted.contains(id) {
                 continue;
@@ -494,12 +540,34 @@ async fn build_manifest(
             if deleted.contains(&id) || seen.contains(&id) {
                 continue;
             }
+            let identity = store_clone.disk_identity(&id);
+            if let Some((sv, ds_hash)) = store_clone.manifest_cache_get(&id, identity) {
+                hits += 1;
+                entries.push(ManifestEntry {
+                    doc: id.0,
+                    sv,
+                    ds_hash,
+                });
+                continue;
+            }
             match store_clone.load(&id) {
                 Ok(loaded) => {
+                    misses += 1;
                     let (sv, ds_hash) = store::doc_state_summary(&loaded.doc);
+                    let sv_bytes = sv.encode_v1();
+                    // Re-check identity after load so a concurrent write never poisons the cache.
+                    if store_clone.disk_identity(&id) == identity {
+                        let cached = store::CachedDocState {
+                            identity,
+                            sv: sv_bytes.clone(),
+                            ds_hash,
+                        };
+                        store_clone.manifest_cache_put_mem(&id, cached.clone());
+                        dirty.push((id.clone(), cached));
+                    }
                     entries.push(ManifestEntry {
                         doc: id.0,
-                        sv: sv.encode_v1(),
+                        sv: sv_bytes,
                         ds_hash,
                     });
                 }
@@ -508,10 +576,18 @@ async fn build_manifest(
                 }
             }
         }
-        entries
+        (entries, dirty, hits, misses)
     })
     .await
-    .context("docsync manifest task panicked")
+    .context("docsync manifest task panicked")?;
+    counters.manifest_cache_hits.fetch_add(hits, Relaxed);
+    counters.manifest_cache_misses.fetch_add(misses, Relaxed);
+    if !dirty.is_empty()
+        && let Err(e) = store.manifest_cache_persist(&dirty).await
+    {
+        tracing::warn!(error = %e, "docsync: failed to persist manifest cache");
+    }
+    Ok(entries)
 }
 
 /// Encode a diff (or full state + `meta.json` when `need_meta`) for `doc`, reading from RAM if
@@ -618,6 +694,11 @@ pub(crate) fn build_update_frames(
     ds_hash: u64,
     next_transfer_id: &mut u64,
 ) -> anyhow::Result<Vec<Bytes>> {
+    anyhow::ensure!(
+        update.len() <= MAX_REASSEMBLED_BYTES,
+        "docsync update {} bytes exceeds MAX_REASSEMBLED_BYTES ({MAX_REASSEMBLED_BYTES})",
+        update.len()
+    );
     let meta_len = meta.as_ref().map_or(0, Vec::len);
     if update.len() + meta_len + sv.len() + doc.len() + 64 <= CHUNK_PAYLOAD_MAX {
         let msg = Msg::Update {
@@ -689,6 +770,40 @@ async fn write_frame(sink: &mut WireSink, frame: Bytes) -> anyhow::Result<()> {
         .context("docsync write failed")
 }
 
+/// Send one encoded document update, or warn once and skip it if it exceeds
+/// `MAX_REASSEMBLED_BYTES` so the receiver never tears down the stream in a reconnect loop.
+async fn send_encoded_update(
+    hub: &Hub,
+    peer: &PeerId,
+    doc_id: &DocId,
+    enc: EncodedUpdate,
+    sink: &mut WireSink,
+    transfer_id: &mut u64,
+) -> anyhow::Result<bool> {
+    if enc.update.len() > MAX_REASSEMBLED_BYTES {
+        hub.warn_oversized_once(peer, doc_id, enc.update.len());
+        hub.counters.oversized_skipped.fetch_add(1, Relaxed);
+        return Ok(false);
+    }
+    let payload_len = enc.update.len() as u64;
+    let frames = build_update_frames(
+        doc_id.as_str(),
+        enc.update,
+        enc.meta,
+        enc.sv,
+        enc.ds_hash,
+        transfer_id,
+    )?;
+    for f in frames {
+        write_frame(sink, f).await?;
+    }
+    hub.counters
+        .update_bytes_sent
+        .fetch_add(payload_len, Relaxed);
+    hub.counters.updates_sent.fetch_add(1, Relaxed);
+    Ok(true)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Stream lifecycle: handshake + concurrent reader & writer
 // ---------------------------------------------------------------------------------------------
@@ -721,9 +836,34 @@ async fn run_stream(
 ) -> anyhow::Result<()> {
     let (mut sink, mut source) = framed(stream).split();
 
+    // Subscribe to live notifications BEFORE building the manifest so any document created or
+    // snapshotted while building the manifest or handshaking is queued in `live_rx` rather than
+    // silently missed.
+    let stream_cancel = shutdown.child_token();
+    let (live_tx, mut live_rx) = mpsc::unbounded_channel::<DocId>();
+    let epoch = hub.register_peer(&peer, live_tx, stream_cancel.clone());
+    let _guard = PeerGuard {
+        hub: hub.clone(),
+        peer: peer.clone(),
+        epoch,
+    };
+
+    #[cfg(test)]
+    {
+        let gate = hub.manifest_gate.lock().take();
+        if let Some(mut gate) = gate {
+            if let Some(tx) = gate.registered_tx.take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = gate.proceed_rx.take() {
+                let _ = rx.await;
+            }
+        }
+    }
+
     // Step 1: build our manifest and exchange manifests concurrently so neither side wedges on a
     // full transport window.
-    let local_manifest = build_manifest(&hub.actor, &hub.store).await?;
+    let local_manifest = build_manifest(&hub.actor, &hub.store, &hub.counters).await?;
     let local_by_id: Vec<(DocId, StateVector, u64)> = local_manifest
         .iter()
         .filter_map(|e| {
@@ -782,15 +922,17 @@ async fn run_stream(
         }
     };
 
-    let peer_manifest = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
-        let (send_res, recv_res) = tokio::join!(send_manifest, recv_manifest);
-        send_res?;
-        recv_res
-    })
-    .await
-    .context("docsync handshake timed out")??;
+    let peer_manifest = tokio::select! {
+        _ = stream_cancel.cancelled() => return Ok(()),
+        res = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+            let (send_res, recv_res) = tokio::join!(send_manifest, recv_manifest);
+            send_res?;
+            recv_res
+        }) => res.context("docsync handshake timed out")??,
+    };
 
-    // Handshake complete: persist that `peer` proves docsync support.
+    // Handshake complete: persist that `peer` proves docsync support and mark the stream ready.
+    hub.mark_peer_ready(&peer, epoch);
     if let Err(e) = hub.store.mark_peer_docsync(&peer.0).await {
         tracing::warn!(peer = %peer, error = %e, "docsync: failed to persist peer capability");
     }
@@ -801,16 +943,6 @@ async fn run_stream(
         peer_docs = peer_manifest.len(),
         "docsync: handshake complete"
     );
-
-    // Register this peer for live broadcasts.
-    let stream_cancel = shutdown.child_token();
-    let (live_tx, mut live_rx) = mpsc::unbounded_channel::<DocId>();
-    let epoch = hub.register_peer(&peer, live_tx, stream_cancel.clone());
-    let _guard = PeerGuard {
-        hub: hub.clone(),
-        peer: peer.clone(),
-        epoch,
-    };
 
     let peer_acked: Arc<Mutex<HashMap<DocId, PeerDocState>>> = Arc::new(Mutex::new(peer_manifest));
     let (ack_tx, mut ack_rx) = mpsc::unbounded_channel::<Msg>();
@@ -835,6 +967,10 @@ async fn run_stream(
     let writer_peer = peer.clone();
     let writer = async move {
         let mut transfer_id = 0u64;
+        // Track the post-send state of each doc shipped during catch-up so the post-catchup
+        // drain of `live_rx` skips notifications already covered while still shipping any edit
+        // that landed after catch-up encoded that doc.
+        let mut catchup_sent: HashMap<DocId, PeerDocState> = HashMap::new();
         // Catch-up pass (interleaving ACKs promptly so neither side stalls).
         for doc_id in catchup_docs {
             while let Ok(ack) = ack_rx.try_recv() {
@@ -848,23 +984,86 @@ async fn run_stream(
                 encode_doc_update(&writer_hub.actor, &writer_hub.store, &doc_id, ps.as_ref())
                     .await?
             {
-                let payload_len = enc.update.len() as u64;
-                let frames = build_update_frames(
-                    doc_id.as_str(),
-                    enc.update,
-                    enc.meta,
-                    enc.sv,
-                    enc.ds_hash,
+                let sent_sv = StateVector::decode_v1(&enc.sv).ok();
+                let sent_ds = enc.ds_hash;
+                if send_encoded_update(
+                    &writer_hub,
+                    &writer_peer,
+                    &doc_id,
+                    enc,
+                    &mut sink,
                     &mut transfer_id,
-                )?;
-                for f in frames {
-                    write_frame(&mut sink, f).await?;
+                )
+                .await?
+                    && let Some(sv) = sent_sv
+                {
+                    let mut effective = ps.unwrap_or_else(|| PeerDocState {
+                        sv: StateVector::default(),
+                        ds_hash: 0,
+                    });
+                    effective.sv.merge(sv);
+                    effective.ds_hash = sent_ds;
+                    catchup_sent.insert(doc_id, effective);
                 }
-                writer_hub
-                    .counters
-                    .update_bytes_sent
-                    .fetch_add(payload_len, Relaxed);
-                writer_hub.counters.updates_sent.fetch_add(1, Relaxed);
+            }
+        }
+
+        // Drain notifications queued during manifest/handshake/catch-up, deduping against what
+        // catch-up already sent.
+        let mut queued = Vec::new();
+        let mut seen = HashSet::new();
+        while let Ok(next) = live_rx.try_recv() {
+            if seen.insert(next.clone()) {
+                queued.push(next);
+            }
+        }
+        for id in queued {
+            while let Ok(ack) = ack_rx.try_recv() {
+                write_frame(&mut sink, ack.encode()?).await?;
+            }
+            if writer_cancel.is_cancelled() {
+                return Ok::<(), anyhow::Error>(());
+            }
+            let acked_ps = writer_acked.lock().get(&id).cloned();
+            let effective_ps = match (acked_ps, catchup_sent.get(&id)) {
+                (Some(mut acked), Some(sent)) => {
+                    if needs_send(&sent.sv, sent.ds_hash, &acked.sv, acked.ds_hash) {
+                        acked.sv.merge(sent.sv.clone());
+                        acked.ds_hash = sent.ds_hash;
+                    }
+                    Some(acked)
+                }
+                (None, Some(sent)) => Some(sent.clone()),
+                (acked, None) => acked,
+            };
+            match encode_doc_update(
+                &writer_hub.actor,
+                &writer_hub.store,
+                &id,
+                effective_ps.as_ref(),
+            )
+            .await
+            {
+                Ok(Some(enc)) => {
+                    let _ = send_encoded_update(
+                        &writer_hub,
+                        &writer_peer,
+                        &id,
+                        enc,
+                        &mut sink,
+                        &mut transfer_id,
+                    )
+                    .await?;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(
+                        peer = %writer_peer,
+                        doc = %id,
+                        error = %e,
+                        "docsync: failed to encode queued post-handshake update"
+                    );
+                }
             }
         }
 
@@ -903,23 +1102,15 @@ async fn run_stream(
                         .await
                         {
                             Ok(Some(enc)) => {
-                                let payload_len = enc.update.len() as u64;
-                                let frames = build_update_frames(
-                                    id.as_str(),
-                                    enc.update,
-                                    enc.meta,
-                                    enc.sv,
-                                    enc.ds_hash,
+                                let _ = send_encoded_update(
+                                    &writer_hub,
+                                    &writer_peer,
+                                    &id,
+                                    enc,
+                                    &mut sink,
                                     &mut transfer_id,
-                                )?;
-                                for f in frames {
-                                    write_frame(&mut sink, f).await?;
-                                }
-                                writer_hub
-                                    .counters
-                                    .update_bytes_sent
-                                    .fetch_add(payload_len, Relaxed);
-                                writer_hub.counters.updates_sent.fetch_add(1, Relaxed);
+                                )
+                                .await?;
                             }
                             Ok(None) => {}
                             Err(e) => {
@@ -1156,6 +1347,32 @@ fn jittered(base: Duration) -> Duration {
     Duration::from_millis((ms + ms * permille / 1000).max(1) as u64)
 }
 
+/// Whether an error from `Transport::open(..., ALPN_DOCSYNC)` indicates the remote peer refused
+/// the ALPN (rather than a transient disconnect, timeout, or network partition).
+fn is_alpn_refused(err: &anyhow::Error) -> bool {
+    let msg = format!("{err:#}").to_ascii_lowercase();
+    contains_tls_alpn_alert(&msg)
+        || msg.contains("0x178")
+        || msg.contains("no_application_protocol")
+        || msg.contains("no application protocol")
+        || msg.contains("noapplicationprotocol")
+        || msg.contains("peer doesn't support any known protocol")
+        || msg.contains("unsupported alpn")
+        || msg.contains("does not support")
+}
+
+fn contains_tls_alpn_alert(msg: &str) -> bool {
+    let mut rest = msg;
+    while let Some(idx) = rest.find("error 120") {
+        let after = &rest[idx + "error 120".len()..];
+        if !after.starts_with(|c: char| c.is_ascii_digit()) {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
 async fn dial_peer_loop(
     hub: Arc<Hub>,
     transport: Arc<dyn Transport>,
@@ -1183,7 +1400,24 @@ async fn dial_peer_loop(
                 }
             }
             Err(e) => {
-                tracing::debug!(peer = %peer, error = %e, "docsync: open failed (peer may not support docsync yet)");
+                if is_alpn_refused(&e) && transport.peers().contains(&peer) {
+                    if hub.store.is_peer_docsync(&peer.0) {
+                        tracing::warn!(
+                            peer = %peer,
+                            error = %e,
+                            "docsync: peer refused ALPN while connected; dropping from docsync_peers"
+                        );
+                        if let Err(err) = hub.store.unmark_peer_docsync(&peer.0).await {
+                            tracing::warn!(
+                                peer = %peer,
+                                error = %err,
+                                "docsync: failed to drop downgraded peer from docsync_peers"
+                            );
+                        }
+                    }
+                } else {
+                    tracing::debug!(peer = %peer, error = %e, "docsync: open failed (peer may not support docsync yet)");
+                }
             }
         }
         tokio::select! {
@@ -1210,6 +1444,9 @@ pub fn serve_on(
         counters: Arc::new(DocSyncCounters::default()),
         next_epoch: AtomicU64::new(0),
         peers: Mutex::new(HashMap::new()),
+        oversized_warned: Mutex::new(HashSet::new()),
+        #[cfg(test)]
+        manifest_gate: Mutex::new(None),
     });
     let handle = DocSyncHandle { hub: hub.clone() };
 
@@ -2209,6 +2446,495 @@ mod tests {
             a.store.read_meta(&m.id).is_err(),
             "deleted document must not be resurrected by stale peer"
         );
+
+        a.shutdown.cancel();
+        b.shutdown.cancel();
+    }
+
+    /// 8. Registering the peer before `build_manifest` captures both edits made between subscribe
+    ///    and manifest (deduped against catch-up) and docs created/snapshotted after
+    ///    `build_manifest` while the manifest handshake is still in flight.
+    #[tokio::test]
+    async fn edits_between_subscribe_and_handshake_are_delivered_and_deduped() {
+        let switch = Arc::new(Switch::default());
+        let a = test_node("eng-a", &switch, 20).await;
+        let peer_b = PeerId("eng-b".into());
+
+        let (reg_tx, reg_rx) = tokio::sync::oneshot::channel();
+        let (go_tx, go_rx) = tokio::sync::oneshot::channel();
+        let hub_a = Arc::new(Hub {
+            actor: a.actor.clone(),
+            store: a.store.clone(),
+            counters: Arc::new(DocSyncCounters::default()),
+            next_epoch: AtomicU64::new(0),
+            peers: Mutex::new(HashMap::new()),
+            oversized_warned: Mutex::new(HashSet::new()),
+            manifest_gate: Mutex::new(Some(ManifestGate {
+                registered_tx: Some(reg_tx),
+                proceed_rx: Some(go_rx),
+            })),
+        });
+        let handle_a = DocSyncHandle { hub: hub_a.clone() };
+        a.actor.ask(SetDocSync(handle_a.clone())).await.unwrap();
+
+        let b64 = |v: &[u8]| base64::engine::general_purpose::STANDARD.encode(v);
+
+        // Seed `doc_between` before the stream starts.
+        let m_between = test_meta(Binding::Knowledge("facts/between".into()), "Between");
+        a.store.create(&m_between).await.unwrap();
+        a.actor
+            .ask(OpenDoc {
+                doc: m_between.id.clone(),
+                sv: None,
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap();
+        let u0 = make_text_update(1, None, "init");
+        a.actor
+            .ask(ApplyUpdate {
+                doc: m_between.id.clone(),
+                update: b64(&u0),
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        a.actor.ask(Tick).await.unwrap();
+
+        let (stream_a, stream_b) = tokio::io::duplex(1 << 20);
+        let stream_task = tokio::spawn(run_stream(
+            hub_a.clone(),
+            peer_b.clone(),
+            Box::new(stream_a),
+            a.shutdown.clone(),
+        ));
+
+        // Wait until A has subscribed on Hub, right before `build_manifest`.
+        reg_rx.await.unwrap();
+        assert!(
+            !handle_a.is_peer_connected(&peer_b),
+            "peer must not report ready before handshake completes"
+        );
+
+        // Window 1: edit & snapshot `doc_between` between subscribe and `build_manifest`.
+        let cur = a.store.load(&m_between.id).unwrap().doc;
+        let u1 = make_text_update(1, Some(&cur), " between");
+        a.actor
+            .ask(ApplyUpdate {
+                doc: m_between.id.clone(),
+                update: b64(&u1),
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        a.actor.ask(Tick).await.unwrap();
+
+        // Let A proceed into `build_manifest` and send its manifest.
+        go_tx.send(()).unwrap();
+
+        let (mut b_sink, mut b_source) = framed(Box::new(stream_b)).split();
+        let mut a_manifest_ids = HashSet::new();
+        loop {
+            let raw = b_source.next().await.unwrap().unwrap();
+            match Msg::decode(&raw).unwrap() {
+                Msg::Manifest { entries, done } => {
+                    for e in entries {
+                        a_manifest_ids.insert(e.doc);
+                    }
+                    if done {
+                        break;
+                    }
+                }
+                other => panic!("expected Manifest, got tag {}", other.tag()),
+            }
+        }
+        assert!(a_manifest_ids.contains(m_between.id.as_str()));
+
+        // Window 2: A's `build_manifest` is DONE, handshake is still waiting for B's manifest.
+        // Create and snapshot `doc_during` now -> NOT in A's manifest, ONLY in `live_rx`.
+        let m_during = test_meta(Binding::Knowledge("facts/during".into()), "During");
+        a.store.create(&m_during).await.unwrap();
+        a.actor
+            .ask(OpenDoc {
+                doc: m_during.id.clone(),
+                sv: None,
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap();
+        let u_during = make_text_update(2, None, "during-handshake");
+        a.actor
+            .ask(ApplyUpdate {
+                doc: m_during.id.clone(),
+                update: b64(&u_during),
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        a.actor.ask(Tick).await.unwrap();
+        assert!(!a_manifest_ids.contains(m_during.id.as_str()));
+
+        // Complete handshake by sending B's empty manifest.
+        let empty_manifest = Msg::Manifest {
+            entries: Vec::new(),
+            done: true,
+        }
+        .encode()
+        .unwrap();
+        b_sink.send(empty_manifest).await.unwrap();
+
+        // Receive all updates shipped by A (without sending ACKs, to verify `catchup_sent` dedupe).
+        let mut received: HashMap<String, Vec<Vec<u8>>> = HashMap::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while received.len() < 2 {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let raw = tokio::time::timeout(remaining, b_source.next())
+                .await
+                .expect("timed out waiting for both updates")
+                .unwrap()
+                .unwrap();
+            match Msg::decode(&raw).unwrap() {
+                Msg::Update { doc, update, .. } => {
+                    received.entry(doc).or_default().push(update);
+                }
+                other => panic!("unexpected frame tag {}", other.tag()),
+            }
+        }
+        // Confirm no duplicate frame follows for `doc_between`.
+        let extra = tokio::time::timeout(Duration::from_millis(100), b_source.next()).await;
+        assert!(
+            extra.is_err(),
+            "expected no duplicate update after catch-up dedupe"
+        );
+
+        assert_eq!(
+            received.get(m_between.id.as_str()).map(Vec::len),
+            Some(1),
+            "doc_between must be shipped exactly once (deduped against catch-up)"
+        );
+        assert_eq!(
+            received.get(m_during.id.as_str()).map(Vec::len),
+            Some(1),
+            "doc_during created after build_manifest must be delivered via live_rx drain"
+        );
+
+        let decode_text = |bytes: &[u8]| {
+            let d = Doc::new();
+            d.transact_mut()
+                .apply_update(yrs::Update::decode_v1(bytes).unwrap())
+                .unwrap();
+            d.get_or_insert_text("t").get_string(&d.transact())
+        };
+        assert_eq!(
+            decode_text(&received[m_between.id.as_str()][0]),
+            "init between"
+        );
+        assert_eq!(
+            decode_text(&received[m_during.id.as_str()][0]),
+            "during-handshake"
+        );
+        assert!(handle_a.is_peer_connected(&peer_b));
+
+        a.shutdown.cancel();
+        let _ = stream_task.await;
+    }
+
+    /// 9. Closed-doc manifest summaries `(sv_v1, ds_hash)` are cached by on-disk file identity
+    ///    (in memory and persisted in SQLite) so reconnects and restarts decode only changed docs.
+    #[tokio::test]
+    async fn manifest_cache_avoids_redecoding_unchanged_closed_docs() {
+        let switch = Arc::new(Switch::default());
+        let a = test_node("eng-a", &switch, 20).await;
+
+        let mut docs = Vec::new();
+        for i in 0..4u64 {
+            let m = test_meta(
+                Binding::Knowledge(format!("facts/cached-{i}")),
+                &format!("Cached {i}"),
+            );
+            a.store.create(&m).await.unwrap();
+            let d = Doc::with_client_id(i + 1);
+            let u = make_text_update(i + 1, None, &format!("body-{i}"));
+            d.transact_mut()
+                .apply_update(yrs::Update::decode_v1(&u).unwrap())
+                .unwrap();
+            a.store.snapshot(&m.id, &d, None).unwrap();
+            docs.push((m.id, d));
+        }
+
+        // First manifest: all 4 closed docs are cache misses (decoded from disk).
+        let c1 = DocSyncCounters::default();
+        let m1 = build_manifest(&a.actor, &a.store, &c1).await.unwrap();
+        assert_eq!(m1.len(), 4);
+        assert_eq!(c1.manifest_cache_misses.load(Relaxed), 4);
+        assert_eq!(c1.manifest_cache_hits.load(Relaxed), 0);
+
+        // Second manifest without changes: all 4 served from cache without disk decode.
+        let c2 = DocSyncCounters::default();
+        let m2 = build_manifest(&a.actor, &a.store, &c2).await.unwrap();
+        assert_eq!(c2.manifest_cache_misses.load(Relaxed), 0);
+        assert_eq!(c2.manifest_cache_hits.load(Relaxed), 4);
+        let to_map = |v: Vec<ManifestEntry>| -> HashMap<String, (Vec<u8>, u64)> {
+            v.into_iter().map(|e| (e.doc, (e.sv, e.ds_hash))).collect()
+        };
+        let map1 = to_map(m1);
+        assert_eq!(to_map(m2), map1);
+
+        // Mutate doc 0 via `snapshot` and doc 1 via `append` -> only those 2 miss and update.
+        let u_snap = make_text_update(1, Some(&docs[0].1), " updated-snap");
+        docs[0]
+            .1
+            .transact_mut()
+            .apply_update(yrs::Update::decode_v1(&u_snap).unwrap())
+            .unwrap();
+        a.store.snapshot(&docs[0].0, &docs[0].1, None).unwrap();
+
+        let u_log = make_text_update(2, Some(&docs[1].1), " updated-log");
+        a.store
+            .append(&docs[1].0, &Principal::Owner { device: None }, &u_log)
+            .unwrap();
+
+        let c3 = DocSyncCounters::default();
+        let m3 = build_manifest(&a.actor, &a.store, &c3).await.unwrap();
+        assert_eq!(c3.manifest_cache_misses.load(Relaxed), 2);
+        assert_eq!(c3.manifest_cache_hits.load(Relaxed), 2);
+        let map3 = to_map(m3);
+        assert_ne!(map3[docs[0].0.as_str()], map1[docs[0].0.as_str()]);
+        assert_ne!(map3[docs[1].0.as_str()], map1[docs[1].0.as_str()]);
+        assert_eq!(map3[docs[2].0.as_str()], map1[docs[2].0.as_str()]);
+        assert_eq!(map3[docs[3].0.as_str()], map1[docs[3].0.as_str()]);
+
+        // Reopen Store (simulating process restart): SQLite cache avoids decoding all 4 docs.
+        let reopened = Store::open(a._dir.path()).await.unwrap();
+        let c4 = DocSyncCounters::default();
+        let m4 = build_manifest(&a.actor, &reopened, &c4).await.unwrap();
+        assert_eq!(c4.manifest_cache_misses.load(Relaxed), 0);
+        assert_eq!(c4.manifest_cache_hits.load(Relaxed), 4);
+        assert_eq!(to_map(m4), map3);
+
+        a.shutdown.cancel();
+    }
+
+    /// 10. Flipping `mirror_snapshots_enabled()` from `false` to `true` (via pairing a new
+    ///     unproven peer OR dropping a downgraded peer that refuses `ALPN_DOCSYNC` while
+    ///     connected) backfills existing live documents into `documents/mirror/`.
+    #[tokio::test]
+    async fn mirror_backfill_on_unproven_peer_and_alpn_downgrade() {
+        assert!(is_alpn_refused(&anyhow::anyhow!(
+            "the cryptographic handshake failed: error 120: peer doesn't support any known protocol"
+        )));
+        assert!(is_alpn_refused(&anyhow::anyhow!("unsupported ALPN")));
+        assert!(!is_alpn_refused(&anyhow::anyhow!("dial timed out")));
+        assert!(!is_alpn_refused(&anyhow::anyhow!("error 1200: unrelated")));
+
+        let switch = Arc::new(Switch::default());
+        let a = test_node("eng-a", &switch, 20).await;
+        let b = test_node("eng-b", &switch, 20).await;
+
+        a.store.set_paired_peers([b.id.0.clone()]);
+        let _ha = serve_on(
+            a.id.clone(),
+            a.transport.clone(),
+            a.actor.clone(),
+            a.store.clone(),
+            a.shutdown.clone(),
+        );
+        let _hb = serve_on(
+            b.id.clone(),
+            b.transport.clone(),
+            b.actor.clone(),
+            b.store.clone(),
+            b.shutdown.clone(),
+        );
+
+        wait_until("A proves B supports docsync", || async {
+            a.store.is_peer_docsync(&b.id.0)
+        })
+        .await;
+        assert!(!a.store.mirror_snapshots_enabled());
+
+        // Create & snapshot doc 1 while mirror snapshots are disabled -> no mirror snapshot.yjs.
+        let m1 = test_meta(Binding::Knowledge("facts/backfill-1".into()), "Backfill 1");
+        a.store.create(&m1).await.unwrap();
+        let d1 = Doc::with_client_id(11);
+        let u1 = make_text_update(11, None, "created-while-docsync-only");
+        d1.transact_mut()
+            .apply_update(yrs::Update::decode_v1(&u1).unwrap())
+            .unwrap();
+        a.store.snapshot(&m1.id, &d1, None).unwrap();
+
+        let snap1 = mirror::file_name(&m1.id, MirrorFile::Snapshot);
+        assert!(
+            !a.store.mirror_dir().join(&snap1).is_file(),
+            "snapshot.yjs must not be mirrored while all paired peers support docsync"
+        );
+
+        // Pair a pre-docsync peer -> `mirror_snapshots_enabled()` flips false->true -> backfill!
+        a.store
+            .set_paired_peers([b.id.0.clone(), "eng-legacy".to_owned()]);
+        assert!(a.store.mirror_snapshots_enabled());
+        wait_until("doc 1 snapshot backfilled into mirror/", || async {
+            a.store.mirror_dir().join(&snap1).is_file()
+        })
+        .await;
+
+        // Remove the legacy peer -> mirror snapshots turn off again.
+        a.store.set_paired_peers([b.id.0.clone()]);
+        assert!(!a.store.mirror_snapshots_enabled());
+
+        // Create & snapshot doc 2 while mirror snapshots are disabled.
+        let m2 = test_meta(Binding::Knowledge("facts/backfill-2".into()), "Backfill 2");
+        a.store.create(&m2).await.unwrap();
+        let d2 = Doc::with_client_id(12);
+        let u2 = make_text_update(12, None, "before-downgrade");
+        d2.transact_mut()
+            .apply_update(yrs::Update::decode_v1(&u2).unwrap())
+            .unwrap();
+        a.store.snapshot(&m2.id, &d2, None).unwrap();
+        let snap2 = mirror::file_name(&m2.id, MirrorFile::Snapshot);
+        assert!(!a.store.mirror_dir().join(&snap2).is_file());
+
+        // Simulate B downgrading to a pre-docsync build while still connected on the mesh:
+        // B starts refusing ALPN_DOCSYNC and closes its docsync stream so A's dialer re-dials.
+        switch.no_docsync.lock().insert(b.id.clone());
+        b.shutdown.cancel();
+
+        wait_until(
+            "A drops downgraded B from docsync_peers and backfills doc 2",
+            || async {
+                !a.store.is_peer_docsync(&b.id.0)
+                    && a.store.mirror_snapshots_enabled()
+                    && a.store.mirror_dir().join(&snap2).is_file()
+            },
+        )
+        .await;
+
+        // Downgrade persists across Store reopen.
+        let reopened = Store::open(a._dir.path()).await.unwrap();
+        assert!(!reopened.is_peer_docsync(&b.id.0));
+
+        a.shutdown.cancel();
+    }
+
+    /// 11. An outbound document update exceeding `MAX_REASSEMBLED_BYTES` is skipped on the sender
+    ///     (logging WARN once) instead of being sent and causing the receiver to bail in an
+    ///     infinite reconnect loop; other documents continue syncing on the same stream.
+    #[tokio::test]
+    async fn oversized_update_is_skipped_without_poisoning_stream() {
+        let mut tid = 0;
+        assert!(
+            build_update_frames(
+                "doc-too-big",
+                vec![0u8; MAX_REASSEMBLED_BYTES + 1],
+                None,
+                Vec::new(),
+                0,
+                &mut tid,
+            )
+            .is_err(),
+            "build_update_frames must reject payloads above MAX_REASSEMBLED_BYTES"
+        );
+
+        let switch = Arc::new(Switch::default());
+        let a = test_node("eng-a", &switch, 20).await;
+        let b = test_node("eng-b", &switch, 20).await;
+
+        // One oversized document (> 32 MiB) and one normal document on A.
+        let m_big = test_meta(Binding::Knowledge("facts/oversized".into()), "Oversized");
+        let m_ok = test_meta(Binding::Knowledge("facts/ok".into()), "Ok");
+        a.store.create(&m_big).await.unwrap();
+        a.store.create(&m_ok).await.unwrap();
+
+        let big_payload = "a".repeat(MAX_REASSEMBLED_BYTES + 64 * 1024);
+        let d_big = Doc::with_client_id(50);
+        let u_big = make_text_update(50, None, &big_payload);
+        assert!(u_big.len() > MAX_REASSEMBLED_BYTES);
+        d_big
+            .transact_mut()
+            .apply_update(yrs::Update::decode_v1(&u_big).unwrap())
+            .unwrap();
+        a.store.snapshot(&m_big.id, &d_big, None).unwrap();
+
+        let d_ok = Doc::with_client_id(51);
+        let u_ok = make_text_update(51, None, "healthy-doc");
+        d_ok.transact_mut()
+            .apply_update(yrs::Update::decode_v1(&u_ok).unwrap())
+            .unwrap();
+        a.store.snapshot(&m_ok.id, &d_ok, None).unwrap();
+
+        let ha = serve_on(
+            a.id.clone(),
+            a.transport.clone(),
+            a.actor.clone(),
+            a.store.clone(),
+            a.shutdown.clone(),
+        );
+        let hb = serve_on(
+            b.id.clone(),
+            b.transport.clone(),
+            b.actor.clone(),
+            b.store.clone(),
+            b.shutdown.clone(),
+        );
+
+        // Normal doc must sync and the oversized doc must be skipped without tearing down the stream.
+        wait_until("normal doc syncs and oversized doc is skipped", || async {
+            b.store.read_meta(&m_ok.id).is_ok()
+                && doc_text(&b.store, &m_ok.id) == "healthy-doc"
+                && ha.counters().oversized_skipped.load(Relaxed) >= 1
+        })
+        .await;
+
+        // Trigger a second live notification on the oversized doc to verify warn-once + still healthy.
+        ha.notify_updated(m_big.id.clone());
+        wait_until("second oversized skip recorded", || async {
+            ha.counters().oversized_skipped.load(Relaxed) >= 2
+        })
+        .await;
+
+        assert!(
+            b.store.read_meta(&m_big.id).is_err(),
+            "oversized doc must not be delivered"
+        );
+        assert_eq!(
+            ha.counters().handshakes.load(Relaxed),
+            1,
+            "stream must not reconnect-loop on oversized doc"
+        );
+        assert_eq!(hb.counters().handshakes.load(Relaxed), 1);
+        assert!(ha.is_peer_connected(&b.id));
+
+        // Verify the same stream still carries subsequent live edits cleanly.
+        a.actor
+            .ask(OpenDoc {
+                doc: m_ok.id.clone(),
+                sv: None,
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap();
+        let u_ok2 = make_text_update(51, Some(&d_ok), " +live");
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&u_ok2);
+        a.actor
+            .ask(ApplyUpdate {
+                doc: m_ok.id.clone(),
+                update: b64,
+                by: Principal::Owner { device: None },
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        a.actor.ask(Tick).await.unwrap();
+
+        wait_until("subsequent live edit arrives on same stream", || async {
+            let _ = b.actor.ask(Tick).await;
+            doc_text(&b.store, &m_ok.id) == "healthy-doc +live"
+        })
+        .await;
+        assert_eq!(ha.counters().handshakes.load(Relaxed), 1);
 
         a.shutdown.cancel();
         b.shutdown.cancel();
