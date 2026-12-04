@@ -5,6 +5,7 @@
 //!
 //! Environment variables:
 //! - `WHATSAPP_STORE_PATH`: SQLite store path (default: `$HOME/.theuth/whatsapp-spike/wa.db`)
+//! - `WHATSAPP_DEVICE_NAME`: companion device name shown on the phone (default: `theuth`)
 //! - `WHATSAPP_PAIR_PHONE`: optional international phone number to also request
 //!   an 8-character pairing code as an alternative to QR scanning.
 
@@ -65,15 +66,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pair_phone = std::env::var("WHATSAPP_PAIR_PHONE")
         .ok()
         .filter(|s| !s.trim().is_empty());
+    let device_name = std::env::var("WHATSAPP_DEVICE_NAME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "theuth".to_owned());
 
     println!("WhatsApp spike store: {}", store_path.display());
+    println!("Companion device name: {device_name}");
     if let Some(ref to) = target_jid {
         println!("Stdin lines will be sent to: {to}");
     } else {
         println!("No recipient argv[1] provided — running in receive-only mode.");
     }
 
-    let transport: Arc<dyn WhatsAppTransport> = Arc::new(WaRsTransport::new());
+    let transport: Arc<dyn WhatsAppTransport> =
+        Arc::new(WaRsTransport::with_device_name(device_name));
     let mut events = transport.events();
 
     transport.connect(&store_path).await?;
@@ -142,20 +149,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             )
                         })
                         .unwrap_or_default();
+                    let alt = msg
+                        .sender_alt
+                        .as_ref()
+                        .map(|a| format!(" alt={a}"))
+                        .unwrap_or_default();
                     println!(
-                        "[{kind}] chat={} from={} id={} from_me={}: {body}{media_note}",
+                        "[{kind}] chat={} from={}{alt} id={} from_me={}: {body}{media_note}",
                         msg.chat, who, msg.id, msg.from_me
                     );
                 }
                 TransportEvent::Reaction(r) => {
+                    let alt = r
+                        .sender_alt
+                        .as_ref()
+                        .map(|a| format!(" alt={a}"))
+                        .unwrap_or_default();
                     println!(
-                        "[reaction] chat={} from={} target={} emoji={:?}",
+                        "[reaction] chat={} from={}{alt} target={} emoji={:?}",
                         r.chat, r.sender, r.target_id, r.emoji
                     );
                 }
                 TransportEvent::Receipt(r) => {
+                    let alt = r
+                        .sender_alt
+                        .as_ref()
+                        .map(|a| format!(" alt={a}"))
+                        .unwrap_or_default();
                     println!(
-                        "[receipt] chat={} from={} kind={:?} ids={:?}",
+                        "[receipt] chat={} from={}{alt} kind={:?} ids={:?}",
                         r.chat, r.sender, r.kind, r.message_ids
                     );
                 }

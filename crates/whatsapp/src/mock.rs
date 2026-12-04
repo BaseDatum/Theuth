@@ -96,7 +96,10 @@ struct Inner {
     ops: Mutex<Vec<RecordedOp>>,
     next_id: AtomicU64,
     echo_sends: Mutex<bool>,
+    send_error: Mutex<Option<String>>,
     media_blobs: Mutex<std::collections::HashMap<String, Vec<u8>>>,
+    lid_to_pn: Mutex<std::collections::HashMap<Jid, Jid>>,
+    pn_to_lid: Mutex<std::collections::HashMap<Jid, Jid>>,
 }
 
 /// Scriptable in-memory [`WhatsAppTransport`] for unit tests.
@@ -129,7 +132,10 @@ impl MockTransport {
                 ops: Mutex::new(Vec::new()),
                 next_id: AtomicU64::new(1),
                 echo_sends: Mutex::new(false),
+                send_error: Mutex::new(None),
                 media_blobs: Mutex::new(std::collections::HashMap::new()),
+                lid_to_pn: Mutex::new(std::collections::HashMap::new()),
+                pn_to_lid: Mutex::new(std::collections::HashMap::new()),
             }),
         }
     }
@@ -166,6 +172,25 @@ impl MockTransport {
     /// Seeds a fake media blob keyed by `direct_path` for `download_media`.
     pub fn seed_media(&self, direct_path: impl Into<String>, bytes: Vec<u8>) {
         lock(&self.inner.media_blobs).insert(direct_path.into(), bytes);
+    }
+
+    /// Seeds a bidirectional LID ⇄ phone-number JID mapping for
+    /// [`WhatsAppTransport::resolve_phone`] / [`WhatsAppTransport::resolve_lid`].
+    pub fn seed_lid_pn(&self, lid: &Jid, phone: &Jid) {
+        let lid_bare = lid.to_bare();
+        let pn_bare = phone.to_bare();
+        lock(&self.inner.lid_to_pn).insert(lid_bare.clone(), pn_bare.clone());
+        lock(&self.inner.pn_to_lid).insert(pn_bare, lid_bare);
+    }
+
+    /// Forces `send_text` / `send_media` to fail with `err` when `Some`.
+    pub fn set_send_error(&self, err: Option<String>) {
+        *lock(&self.inner.send_error) = err;
+    }
+
+    /// Clears recorded operations.
+    pub fn clear_ops(&self) {
+        lock(&self.inner.ops).clear();
     }
 
     /// Transitions the link state and emits [`TransportEvent::LinkStateChanged`].
@@ -313,6 +338,9 @@ impl WhatsAppTransport for MockTransport {
         reply_to: Option<&ReplyTo>,
     ) -> Result<MessageId> {
         self.ensure_linked()?;
+        if let Some(err) = lock(&self.inner.send_error).clone() {
+            return Err(TransportError::Backend(err));
+        }
         let id = self.next_message_id();
         lock(&self.inner.ops).push(RecordedOp::SendText {
             to: to.clone(),
@@ -325,10 +353,18 @@ impl WhatsAppTransport for MockTransport {
                 LinkState::Linked { jid } => jid,
                 _ => to.clone(),
             };
+            let sender_alt = if sender.is_phone() {
+                lock(&self.inner.pn_to_lid).get(&sender.to_bare()).cloned()
+            } else if sender.is_lid() {
+                lock(&self.inner.lid_to_pn).get(&sender.to_bare()).cloned()
+            } else {
+                None
+            };
             self.push_event(TransportEvent::Message(Box::new(InboundMessage {
                 id: id.clone(),
                 chat: to.clone(),
                 sender,
+                sender_alt,
                 chat_kind: if to.is_group() {
                     ChatKind::Group
                 } else {
@@ -347,6 +383,9 @@ impl WhatsAppTransport for MockTransport {
 
     async fn send_media(&self, to: &Jid, media: MediaAttachment) -> Result<MessageId> {
         self.ensure_linked()?;
+        if let Some(err) = lock(&self.inner.send_error).clone() {
+            return Err(TransportError::Backend(err));
+        }
         let id = self.next_message_id();
         lock(&self.inner.ops).push(RecordedOp::SendMedia {
             to: to.clone(),
@@ -405,6 +444,26 @@ impl WhatsAppTransport for MockTransport {
         Ok(())
     }
 
+    async fn resolve_phone(&self, jid: &Jid) -> Result<Option<Jid>> {
+        if jid.is_phone() {
+            return Ok(Some(jid.to_bare()));
+        }
+        if !jid.is_lid() {
+            return Ok(None);
+        }
+        Ok(lock(&self.inner.lid_to_pn).get(&jid.to_bare()).cloned())
+    }
+
+    async fn resolve_lid(&self, jid: &Jid) -> Result<Option<Jid>> {
+        if jid.is_lid() {
+            return Ok(Some(jid.to_bare()));
+        }
+        if !jid.is_phone() {
+            return Ok(None);
+        }
+        Ok(lock(&self.inner.pn_to_lid).get(&jid.to_bare()).cloned())
+    }
+
     async fn unlink(&self) -> Result<()> {
         lock(&self.inner.ops).push(RecordedOp::Unlink);
         *lock(&self.inner.initial_linked_jid) = None;
@@ -460,6 +519,7 @@ mod tests {
                 id: MessageId::new("MSG-1"),
                 chat: Jid::parse("120363040237990503@g.us").unwrap(),
                 sender: Jid::parse("15551234567@s.whatsapp.net").unwrap(),
+                sender_alt: Some(Jid::parse("11163324698812@lid").unwrap()),
                 chat_kind: ChatKind::Group,
                 from_me: false,
                 push_name: Some("Alice".into()),
@@ -488,6 +548,7 @@ mod tests {
             TransportEvent::Reaction(InboundReaction {
                 chat: Jid::parse("15551234567@s.whatsapp.net").unwrap(),
                 sender: Jid::parse("15551234567@s.whatsapp.net").unwrap(),
+                sender_alt: None,
                 chat_kind: ChatKind::Direct,
                 target_id: MessageId::new("MSG-1"),
                 target_sender: None,
@@ -496,11 +557,21 @@ mod tests {
             }),
             TransportEvent::Receipt(InboundReceipt {
                 chat: Jid::parse("15551234567@s.whatsapp.net").unwrap(),
-                sender: Jid::parse("15551234567@s.whatsapp.net").unwrap(),
+                sender: Jid::parse("11163324698812@lid").unwrap(),
+                sender_alt: Some(Jid::parse("15551234567@s.whatsapp.net").unwrap()),
                 chat_kind: ChatKind::Direct,
                 kind: ReceiptKind::Read,
                 message_ids: vec![MessageId::new("MSG-1")],
                 timestamp_ms: 1_700_000_002_000,
+            }),
+            TransportEvent::Receipt(InboundReceipt {
+                chat: Jid::parse("15551234567@s.whatsapp.net").unwrap(),
+                sender: Jid::parse("15551234567@s.whatsapp.net").unwrap(),
+                sender_alt: None,
+                chat_kind: ChatKind::Direct,
+                kind: ReceiptKind::ServerAck,
+                message_ids: vec![MessageId::new("MSG-2")],
+                timestamp_ms: 1_700_000_003_000,
             }),
         ];
 
@@ -694,5 +765,34 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// Spike regression: sending to `14092230336@s.whatsapp.net` with a receipt
+    /// returning from `11163324698812@lid` resolves to the exact same canonical
+    /// user identity in both directions.
+    #[tokio::test]
+    async fn lid_pn_resolution_maps_same_user() {
+        let pn = Jid::parse("14092230336@s.whatsapp.net").unwrap();
+        let lid = Jid::parse("11163324698812@lid").unwrap();
+        let lid_with_device = Jid::parse("11163324698812:4@lid").unwrap();
+        let mock = MockTransport::new();
+        mock.seed_lid_pn(&lid, &pn);
+
+        assert_eq!(mock.resolve_phone(&lid).await.unwrap(), Some(pn.clone()));
+        assert_eq!(
+            mock.resolve_phone(&lid_with_device).await.unwrap(),
+            Some(pn.clone())
+        );
+        assert_eq!(mock.resolve_phone(&pn).await.unwrap(), Some(pn.clone()));
+        assert_eq!(mock.resolve_lid(&pn).await.unwrap(), Some(lid.clone()));
+        assert_eq!(mock.resolve_lid(&lid).await.unwrap(), Some(lid.clone()));
+        assert_eq!(mock.canonical_jid(&lid).await.unwrap(), pn);
+        assert_eq!(mock.canonical_jid(&pn).await.unwrap(), pn);
+        assert_eq!(pn.to_e164().as_deref(), Some("+14092230336"));
+        assert_eq!(lid.to_e164(), None);
+
+        let unknown = Jid::parse("99999999999999@lid").unwrap();
+        assert_eq!(mock.resolve_phone(&unknown).await.unwrap(), None);
+        assert_eq!(mock.canonical_jid(&unknown).await.unwrap(), unknown);
     }
 }

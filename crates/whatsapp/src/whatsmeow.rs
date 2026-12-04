@@ -138,10 +138,15 @@ pub mod ffi {
 
     unsafe extern "C" {
         /// Opens the SQLite store at `store_path` (UTF-8, NUL-terminated) and
-        /// creates a `whatsmeow.Client`. Returns `0` on failure and writes a
-        /// malloc'd UTF-8 error message to `*err_out` (caller frees with
-        /// [`wa_free`]).
-        pub fn wa_open(store_path: *const c_char, err_out: *mut *mut c_char) -> WaHandle;
+        /// creates a `whatsmeow.Client` with companion display name `device_name`
+        /// (UTF-8, NUL-terminated; `"theuth"` when NULL/empty) and desktop
+        /// platform type. Returns `0` on failure and writes a malloc'd UTF-8
+        /// error message to `*err_out` (caller frees with [`wa_free`]).
+        pub fn wa_open(
+            store_path: *const c_char,
+            device_name: *const c_char,
+            err_out: *mut *mut c_char,
+        ) -> WaHandle;
 
         /// Connects an already-linked handle, or starts pairing when unlinked.
         ///
@@ -166,6 +171,18 @@ pub mod ffi {
             err_out: *mut *mut c_char,
         ) -> *mut c_char;
 
+        /// Resolves a JID between phone-number (`@s.whatsapp.net`) and LID
+        /// (`@lid`) forms. `target_kind` is `"phone"` or `"lid"`. Returns a
+        /// malloc'd UTF-8 JID string when known (caller frees with [`wa_free`]),
+        /// or `NULL` when unmapped (with `*err_out` NULL) or on error (with
+        /// `*err_out` populated).
+        pub fn wa_resolve_jid(
+            handle: WaHandle,
+            jid: *const c_char,
+            target_kind: *const c_char,
+            err_out: *mut *mut c_char,
+        ) -> *mut c_char;
+
         /// Polls the handle's event queue for up to `timeout_ms` milliseconds.
         /// Returns a malloc'd UTF-8 JSON string deserializable as
         /// [`crate::transport::TransportEvent`] (caller frees with [`wa_free`]),
@@ -187,6 +204,7 @@ pub mod ffi {
 /// Stub [`WhatsAppTransport`] backed by Go's `whatsmeow` via [`ffi`].
 #[derive(Debug)]
 pub struct WhatsmeowTransport {
+    device_name: String,
     state_rx: watch::Receiver<LinkState>,
     _state_tx: watch::Sender<LinkState>,
 }
@@ -198,14 +216,29 @@ impl Default for WhatsmeowTransport {
 }
 
 impl WhatsmeowTransport {
-    /// Creates an uninitialized `whatsmeow` transport handle.
+    /// Creates an uninitialized `whatsmeow` transport handle with default
+    /// device name `"theuth"`.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_device_name("theuth")
+    }
+
+    /// Creates an uninitialized `whatsmeow` transport handle with a custom
+    /// companion device name.
+    #[must_use]
+    pub fn with_device_name(device_name: impl Into<String>) -> Self {
         let (_state_tx, state_rx) = watch::channel(LinkState::Unlinked);
         Self {
+            device_name: device_name.into(),
             state_rx,
             _state_tx,
         }
+    }
+
+    /// Configured companion device display name.
+    #[must_use]
+    pub fn device_name(&self) -> &str {
+        &self.device_name
     }
 }
 
@@ -270,6 +303,14 @@ impl WhatsAppTransport for WhatsmeowTransport {
     }
 
     async fn typing(&self, _to: &Jid, _state: TypingState) -> Result<()> {
+        unimplemented!("whatsmeow C ABI backend is a documented stub in this spike")
+    }
+
+    async fn resolve_phone(&self, _jid: &Jid) -> Result<Option<Jid>> {
+        unimplemented!("whatsmeow C ABI backend is a documented stub in this spike")
+    }
+
+    async fn resolve_lid(&self, _jid: &Jid) -> Result<Option<Jid>> {
         unimplemented!("whatsmeow C ABI backend is a documented stub in this spike")
     }
 

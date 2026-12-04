@@ -22,6 +22,7 @@ use whatsapp_rust::proto_helpers::{MessageBuilderExt, MessageExt};
 use whatsapp_rust::protobuf::MessageField;
 use whatsapp_rust::store::SqliteStore;
 use whatsapp_rust::wacore::download::MediaType;
+use whatsapp_rust::wacore::store::DevicePropsOverride;
 use whatsapp_rust::wacore::types::events::{self as wa_events, Event, Subscription};
 use whatsapp_rust::wacore::types::presence::ReceiptType;
 use whatsapp_rust::wacore_binary::jid::Jid as WaJid;
@@ -45,6 +46,7 @@ struct ActiveSession {
 }
 
 struct Inner {
+    device_name: String,
     session: AsyncMutex<Option<ActiveSession>>,
     state_tx: watch::Sender<LinkState>,
     state_rx: watch::Receiver<LinkState>,
@@ -103,14 +105,32 @@ impl std::fmt::Debug for WaRsTransport {
     }
 }
 
+/// Default linked-device display name shown on the phone.
+pub const DEFAULT_DEVICE_NAME: &str = "theuth";
+
 impl WaRsTransport {
-    /// Creates an idle [`WaRsTransport`]. Call [`WhatsAppTransport::connect`]
-    /// with a SQLite database path to open the store and connect.
+    /// Creates an idle [`WaRsTransport`] using the default device name (`"theuth"`).
+    /// Call [`WhatsAppTransport::connect`] with a SQLite database path to open
+    /// the store and connect.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_device_name(DEFAULT_DEVICE_NAME)
+    }
+
+    /// Creates an idle [`WaRsTransport`] whose companion device appears on the
+    /// phone as `device_name` with a desktop platform type.
+    #[must_use]
+    pub fn with_device_name(device_name: impl Into<String>) -> Self {
+        let name = device_name.into();
+        let device_name = if name.trim().is_empty() {
+            DEFAULT_DEVICE_NAME.to_owned()
+        } else {
+            name
+        };
         let (state_tx, state_rx) = watch::channel(LinkState::Unlinked);
         Self {
             inner: Arc::new(Inner {
+                device_name,
                 session: AsyncMutex::new(None),
                 state_tx,
                 state_rx,
@@ -120,6 +140,12 @@ impl WaRsTransport {
                 store_path: StdMutex::new(None),
             }),
         }
+    }
+
+    /// Configured companion device display name.
+    #[must_use]
+    pub fn device_name(&self) -> &str {
+        &self.inner.device_name
     }
 
     async fn client(&self) -> Result<Arc<Client>> {
@@ -163,12 +189,16 @@ impl WhatsAppTransport for WaRsTransport {
         *lock(&self.inner.store_path) = Some(store_path.to_path_buf());
 
         let inner_ev = self.inner.clone();
+        let device_props = DevicePropsOverride::new()
+            .with_os(self.inner.device_name.clone())
+            .with_platform_type(wa::device_props::PlatformType::DESKTOP);
         let bot = Bot::builder()
             .with_backend(backend)
+            .with_device_props(device_props)
             .on_event(move |event, client| {
                 let inner = inner_ev.clone();
                 async move {
-                    handle_wa_event(&inner, &event, &client);
+                    handle_wa_event(&inner, &event, &client).await;
                 }
             })
             .build()
@@ -409,6 +439,42 @@ impl WhatsAppTransport for WaRsTransport {
             .map_err(|e| TransportError::Backend(format!("chatstate: {e}")))
     }
 
+    async fn resolve_phone(&self, jid: &Jid) -> Result<Option<Jid>> {
+        if jid.is_phone() {
+            return Ok(Some(jid.to_bare()));
+        }
+        if !jid.is_lid() {
+            return Ok(None);
+        }
+        let client = self.client().await?;
+        let wa_jid = parse_wa_jid(jid)?;
+        let entry = client
+            .get_lid_pn_entry(&wa_jid)
+            .await
+            .map_err(|e| TransportError::Store(format!("resolve_phone({jid}): {e}")))?;
+        Ok(entry
+            .filter(|e| !e.phone_number.is_empty())
+            .map(|e| Jid::from_raw(format!("{}@{}", e.phone_number, Jid::USER_SERVER))))
+    }
+
+    async fn resolve_lid(&self, jid: &Jid) -> Result<Option<Jid>> {
+        if jid.is_lid() {
+            return Ok(Some(jid.to_bare()));
+        }
+        if !jid.is_phone() {
+            return Ok(None);
+        }
+        let client = self.client().await?;
+        let wa_jid = parse_wa_jid(jid)?;
+        let entry = client
+            .get_lid_pn_entry(&wa_jid)
+            .await
+            .map_err(|e| TransportError::Store(format!("resolve_lid({jid}): {e}")))?;
+        Ok(entry
+            .filter(|e| !e.lid.is_empty())
+            .map(|e| Jid::from_raw(format!("{}@{}", e.lid, Jid::LID_SERVER))))
+    }
+
     async fn unlink(&self) -> Result<()> {
         let active = self.inner.session.lock().await.take();
         self.inner.clear_qr_stream();
@@ -427,7 +493,7 @@ impl WhatsAppTransport for WaRsTransport {
     }
 }
 
-fn handle_wa_event(inner: &Inner, event: &Event, client: &Client) {
+async fn handle_wa_event(inner: &Inner, event: &Event, client: &Client) {
     match event {
         Event::PairingQrCode(qr) => {
             inner.set_state(LinkState::Pairing);
@@ -506,24 +572,24 @@ fn handle_wa_event(inner: &Inner, event: &Event, client: &Client) {
         }
         Event::Messages(batch) => {
             for wa_events::InboundMessage { message, info, .. } in batch.iter() {
-                dispatch_inbound_message(inner, message, info);
+                dispatch_inbound_message(inner, client, message, info).await;
             }
         }
         Event::Receipt(receipt) => {
             let chat = wa_jid_to_neutral(&receipt.source.chat);
             let sender = wa_jid_to_neutral(&receipt.source.sender);
+            let sender_alt = resolve_sender_alt(
+                client,
+                &receipt.source.sender,
+                receipt.source.sender_alt.as_ref(),
+            )
+            .await;
             let chat_kind = if receipt.source.is_group {
                 ChatKind::Group
             } else {
                 ChatKind::Direct
             };
-            let kind = match receipt.r#type {
-                ReceiptType::Delivered => ReceiptKind::Delivered,
-                ReceiptType::Read => ReceiptKind::Read,
-                ReceiptType::ReadSelf => ReceiptKind::ReadSelf,
-                ReceiptType::Played | ReceiptType::PlayedSelf => ReceiptKind::Played,
-                _ => ReceiptKind::Other,
-            };
+            let kind = map_receipt_type(&receipt.r#type);
             let message_ids = receipt
                 .message_ids
                 .iter()
@@ -532,6 +598,7 @@ fn handle_wa_event(inner: &Inner, event: &Event, client: &Client) {
             inner.emit(TransportEvent::Receipt(InboundReceipt {
                 chat,
                 sender,
+                sender_alt,
                 chat_kind,
                 kind,
                 message_ids,
@@ -542,14 +609,58 @@ fn handle_wa_event(inner: &Inner, event: &Event, client: &Client) {
     }
 }
 
-fn dispatch_inbound_message(
+fn map_receipt_type(rt: &ReceiptType) -> ReceiptKind {
+    match rt {
+        ReceiptType::Delivered => ReceiptKind::Delivered,
+        ReceiptType::Read => ReceiptKind::Read,
+        ReceiptType::ReadSelf => ReceiptKind::ReadSelf,
+        ReceiptType::Played | ReceiptType::PlayedSelf => ReceiptKind::Played,
+        ReceiptType::Sent | ReceiptType::Sender | ReceiptType::Inactive => ReceiptKind::ServerAck,
+        ReceiptType::Other(raw) => match raw.as_str() {
+            "" | "delivery" => ReceiptKind::Delivered,
+            "read" => ReceiptKind::Read,
+            "read-self" => ReceiptKind::ReadSelf,
+            "played" | "played-self" => ReceiptKind::Played,
+            "sent" | "sender" | "inactive" => ReceiptKind::ServerAck,
+            _ => ReceiptKind::Other,
+        },
+        _ => ReceiptKind::Other,
+    }
+}
+
+async fn resolve_sender_alt(
+    client: &Client,
+    sender: &WaJid,
+    explicit_alt: Option<&WaJid>,
+) -> Option<Jid> {
+    if let Some(alt) = explicit_alt {
+        let neutral = wa_jid_to_neutral(alt).to_bare();
+        if !neutral.as_str().is_empty() {
+            return Some(neutral);
+        }
+    }
+    let entry = client.get_lid_pn_entry(sender).await.ok().flatten()?;
+    if sender.server.is_lid_family() {
+        (!entry.phone_number.is_empty())
+            .then(|| Jid::from_raw(format!("{}@{}", entry.phone_number, Jid::USER_SERVER)))
+    } else if sender.server.is_pn_family() {
+        (!entry.lid.is_empty()).then(|| Jid::from_raw(format!("{}@{}", entry.lid, Jid::LID_SERVER)))
+    } else {
+        None
+    }
+}
+
+async fn dispatch_inbound_message(
     inner: &Inner,
+    client: &Client,
     message: &wa::Message,
     info: &whatsapp_rust::wacore::types::message::MessageInfo,
 ) {
     let base = message.get_base_message();
     let chat = wa_jid_to_neutral(&info.source.chat);
     let sender = wa_jid_to_neutral(&info.source.sender);
+    let sender_alt =
+        resolve_sender_alt(client, &info.source.sender, info.source.sender_alt.as_ref()).await;
     let chat_kind = if info.source.is_group {
         ChatKind::Group
     } else {
@@ -572,6 +683,7 @@ fn dispatch_inbound_message(
         inner.emit(TransportEvent::Reaction(InboundReaction {
             chat,
             sender,
+            sender_alt,
             chat_kind,
             target_id: MessageId::new(target_id),
             target_sender,
@@ -597,6 +709,7 @@ fn dispatch_inbound_message(
         id: MessageId::new(info.id.as_str()),
         chat,
         sender,
+        sender_alt,
         chat_kind,
         from_me: info.source.is_from_me,
         push_name,
@@ -957,5 +1070,39 @@ mod tests {
             Some("15550001111@s.whatsapp.net")
         );
         assert_eq!(reply.quoted_text.as_deref(), Some("original"));
+    }
+
+    #[test]
+    fn receipt_types_map_cleanly() {
+        assert_eq!(map_receipt_type(&ReceiptType::Delivered), ReceiptKind::Delivered);
+        assert_eq!(map_receipt_type(&ReceiptType::Read), ReceiptKind::Read);
+        assert_eq!(map_receipt_type(&ReceiptType::ReadSelf), ReceiptKind::ReadSelf);
+        assert_eq!(map_receipt_type(&ReceiptType::Played), ReceiptKind::Played);
+        assert_eq!(map_receipt_type(&ReceiptType::PlayedSelf), ReceiptKind::Played);
+        assert_eq!(map_receipt_type(&ReceiptType::Sent), ReceiptKind::ServerAck);
+        assert_eq!(map_receipt_type(&ReceiptType::Sender), ReceiptKind::ServerAck);
+        assert_eq!(map_receipt_type(&ReceiptType::Inactive), ReceiptKind::ServerAck);
+        assert_eq!(
+            map_receipt_type(&ReceiptType::Other("read".into())),
+            ReceiptKind::Read
+        );
+        assert_eq!(
+            map_receipt_type(&ReceiptType::Other("read-self".into())),
+            ReceiptKind::ReadSelf
+        );
+        assert_eq!(
+            map_receipt_type(&ReceiptType::Other("custom".into())),
+            ReceiptKind::Other
+        );
+    }
+
+    #[test]
+    fn default_and_custom_device_names() {
+        assert_eq!(WaRsTransport::new().device_name(), "theuth");
+        assert_eq!(WaRsTransport::with_device_name("  ").device_name(), "theuth");
+        assert_eq!(
+            WaRsTransport::with_device_name("theuth-office").device_name(),
+            "theuth-office"
+        );
     }
 }

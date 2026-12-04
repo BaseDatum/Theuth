@@ -56,6 +56,10 @@ libsqlite3-sys = { version = "0.36", default-features = false, features = ["bund
 - `WaRsTransport`: initial `LinkState::Unlinked` state and `TransportError::NotOpen` guard before `connect()`.
 - `MockTransport` contract suite: `Jid` validation, full `TransportEvent` JSON round-trip (proving C-ABI schema fidelity), link-state transitions (`Unlinked -> Pairing -> Linked -> Disconnected -> Unlinked`), QR + pair-code ordering, send echo, reactions, receipts, typing, and media download.
 
+- **Companion device name & platform:** `Bot::builder().with_device_props(DevicePropsOverride::new().with_os(device_name).with_platform_type(wa::device_props::PlatformType::DESKTOP))` sets the companion device name (default `"theuth"`, from `WhatsAppConfig.device_name` / `WHATSAPP_DEVICE_NAME`) and desktop platform type instead of WhatsApp's default `UNKNOWN` ("Other device").
+- **LID ⇄ phone-number resolution:** `Client::get_lid_pn_entry(&wa_jid)` (cache-aside over `SqliteStore`) backs `WhatsAppTransport::resolve_phone`, `resolve_lid`, and `canonical_jid`, and populates `sender_alt` on `InboundMessage`, `InboundReaction`, and `InboundReceipt`.
+- **Receipt kinds:** `ReceiptType::Delivered`, `Read`, `ReadSelf`, `Played`/`PlayedSelf`, and `Sent`/`Sender`/`Inactive` (`ReceiptKind::ServerAck`) are all mapped explicitly.
+
 ### Wired & compiled (not exercised against live WhatsApp servers)
 
 The spike intentionally did not perform live pairing or network I/O; these paths are implemented in `crates/whatsapp/src/wa_rs.rs`, type-checked, clippy-clean, and linked into `examples/pair`:

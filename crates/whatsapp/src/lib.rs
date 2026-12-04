@@ -256,14 +256,14 @@ fn delete_store(data_dir: &Path) -> std::io::Result<()> {
 fn default_transport(device_name: &str) -> Arc<dyn WhatsAppTransport> {
     #[cfg(feature = "backend-whatsapp-rust")]
     {
-        Arc::new(wa_rs::WaRsTransport::new())
+        Arc::new(wa_rs::WaRsTransport::with_device_name(device_name))
     }
     #[cfg(all(
         not(feature = "backend-whatsapp-rust"),
         feature = "backend-whatsmeow"
     ))]
     {
-        Arc::new(whatsmeow::WhatsmeowTransport::new())
+        Arc::new(whatsmeow::WhatsmeowTransport::with_device_name(device_name))
     }
     #[cfg(all(
         not(feature = "backend-whatsapp-rust"),
@@ -506,11 +506,82 @@ pub use link::qr;
 /// registered, rotates QR payloads (each passed to `on_url`) until the phone
 /// scans one, returns the account E.164 number.
 pub async fn link_oneshot(
-    _data_dir: &Path,
-    _cfg: &WhatsAppConfig,
-    _on_url: impl FnMut(&str),
+    data_dir: &Path,
+    cfg: &WhatsAppConfig,
+    on_url: impl FnMut(&str),
 ) -> anyhow::Result<String> {
-    todo!("implemented in channel milestone")
+    let transport = default_transport(&cfg.device_name);
+    link_oneshot_with(transport, &store_path(data_dir), on_url).await
+}
+
+async fn link_oneshot_with(
+    transport: Arc<dyn WhatsAppTransport>,
+    db_path: &Path,
+    mut on_url: impl FnMut(&str),
+) -> anyhow::Result<String> {
+    use futures::StreamExt as _;
+
+    let mut expired: u32 = 0;
+    let mut faults: u32 = 0;
+    let mut saw_pairing = false;
+    loop {
+        let mut events = transport.events();
+        if let Err(e) = transport.connect(db_path).await {
+            let delay = chat_common::backoff_delay(faults);
+            faults = faults.saturating_add(1);
+            tracing::warn!(error = %e, retry_in = ?delay, "whatsapp connect failed");
+            tokio::time::sleep(delay).await;
+            continue;
+        }
+        faults = 0;
+        let mut reconnect = false;
+        while let Some(ev) = events.next().await {
+            match ev {
+                TransportEvent::QrCode(qr) => {
+                    saw_pairing = true;
+                    on_url(&qr.code);
+                }
+                TransportEvent::LinkStateChanged {
+                    state: LinkState::Pairing,
+                } => {
+                    saw_pairing = true;
+                }
+                TransportEvent::LinkStateChanged {
+                    state: LinkState::Linked { jid },
+                } => {
+                    let number = jid
+                        .to_e164()
+                        .unwrap_or_else(|| jid.to_bare().to_string());
+                    let _ = transport.disconnect().await;
+                    if !saw_pairing {
+                        anyhow::bail!(
+                            "already linked as {number}; t --headless to run, /whatsapp unlink to relink"
+                        );
+                    }
+                    return Ok(number);
+                }
+                TransportEvent::LinkStateChanged {
+                    state: LinkState::Disconnected { .. },
+                } => {
+                    reconnect = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if !reconnect {
+            // Stream closed unexpectedly.
+            let _ = transport.disconnect().await;
+        }
+        expired = expired.saturating_add(1);
+        let pause = if expired >= channel::MAX_FAST_LINK_ATTEMPTS {
+            channel::LINK_SLOW_PAUSE
+        } else {
+            channel::LINK_CHAIN_PAUSE
+        };
+        tracing::info!(attempt = expired, pause = ?pause, "whatsapp link cycle ended; fresh QR follows");
+        tokio::time::sleep(pause).await;
+    }
 }
 
 /// Tool text for a pairing QR payload.
@@ -715,5 +786,43 @@ mod tests {
         let s = "a \"q\" \\ b\nc";
         let v: String = serde_yaml::from_str(&yaml_str(s)).unwrap();
         assert_eq!(v, s);
+    }
+
+    #[tokio::test]
+    async fn link_oneshot_emits_qr_and_returns_linked_e164() {
+        let transport = mock::MockTransport::new();
+        transport.script_qr("2@test-qr-payload", 60);
+        let t2 = transport.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            t2.complete_pairing(Jid::parse("14092230336@s.whatsapp.net").unwrap());
+        });
+        let mut seen = Vec::new();
+        let num = link_oneshot_with(
+            Arc::new(transport),
+            Path::new("/tmp/test-wa-oneshot.db"),
+            |u| seen.push(u.to_owned()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(seen, vec!["2@test-qr-payload"]);
+        assert_eq!(num, "+14092230336");
+    }
+
+    #[tokio::test]
+    async fn link_oneshot_refuses_when_already_linked() {
+        let transport = mock::MockTransport::new()
+            .with_saved_session(Jid::parse("14092230336@s.whatsapp.net").unwrap());
+        let err = link_oneshot_with(
+            Arc::new(transport),
+            Path::new("/tmp/test-wa-oneshot-linked.db"),
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("already linked as +14092230336"),
+            "{err}"
+        );
     }
 }

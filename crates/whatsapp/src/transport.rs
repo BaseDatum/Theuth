@@ -149,6 +149,34 @@ impl Jid {
     pub fn is_direct(&self) -> bool {
         matches!(self.server(), Self::USER_SERVER | Self::LID_SERVER)
     }
+
+    /// Returns `true` if this JID uses the phone-number server (`@s.whatsapp.net`).
+    #[must_use]
+    pub fn is_phone(&self) -> bool {
+        self.server() == Self::USER_SERVER
+    }
+
+    /// Returns `true` if this JID uses the anonymous LID server (`@lid`).
+    #[must_use]
+    pub fn is_lid(&self) -> bool {
+        self.server() == Self::LID_SERVER
+    }
+
+    /// Extracts an E.164 phone number (`+<digits>`) if this is a phone-number
+    /// JID (`@s.whatsapp.net`), stripping any `:device` suffix.
+    #[must_use]
+    pub fn to_e164(&self) -> Option<String> {
+        if !self.is_phone() {
+            return None;
+        }
+        let user = self.user();
+        let bare = user.split_once(':').map_or(user, |(u, _)| u);
+        if (7..=15).contains(&bare.len()) && bare.bytes().all(|b| b.is_ascii_digit()) {
+            Some(format!("+{bare}"))
+        } else {
+            None
+        }
+    }
 }
 
 impl fmt::Display for Jid {
@@ -365,6 +393,10 @@ pub struct InboundMessage {
     pub chat: Jid,
     /// Sender JID (equals `chat` in direct chats; participant JID in groups).
     pub sender: Jid,
+    /// Alternate identity for `sender` when known (phone JID when `sender` is
+    /// a `@lid`, or LID JID when `sender` is `@s.whatsapp.net`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_alt: Option<Jid>,
     /// Whether this message arrived in a direct chat or a group.
     pub chat_kind: ChatKind,
     /// `true` if sent by our own account (e.g. synced from primary phone).
@@ -415,6 +447,9 @@ pub struct InboundReaction {
     pub chat: Jid,
     /// Sender who placed or removed the reaction.
     pub sender: Jid,
+    /// Alternate identity for `sender` when known (PN ⇄ LID).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_alt: Option<Jid>,
     /// Whether this happened in a direct chat or a group.
     pub chat_kind: ChatKind,
     /// Message ID that was reacted to.
@@ -439,6 +474,8 @@ pub enum ReceiptKind {
     ReadSelf,
     /// Voice note or video note played by recipient.
     Played,
+    /// Server acknowledgement, sent-not-delivered, or companion sender-sync receipt.
+    ServerAck,
     /// Other/unknown receipt variant.
     Other,
 }
@@ -450,6 +487,9 @@ pub struct InboundReceipt {
     pub chat: Jid,
     /// Peer who emitted the receipt (participant JID in groups).
     pub sender: Jid,
+    /// Alternate identity for `sender` when known (PN ⇄ LID).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_alt: Option<Jid>,
     /// Whether this receipt belongs to a direct chat or a group.
     pub chat_kind: ChatKind,
     /// Receipt type.
@@ -589,6 +629,31 @@ pub trait WhatsAppTransport: Send + Sync {
 
     /// Updates our typing / voice-recording presence indicator in `to`.
     async fn typing(&self, to: &Jid, state: TypingState) -> Result<()>;
+
+    /// Resolves a JID (typically `@lid`) to its bare phone-number JID
+    /// (`<digits>@s.whatsapp.net`) when the mapping is known to the backend.
+    ///
+    /// Passing a phone-number JID returns its bare form directly; passing a
+    /// group or unknown LID returns `Ok(None)`.
+    async fn resolve_phone(&self, jid: &Jid) -> Result<Option<Jid>>;
+
+    /// Resolves a JID (typically `@s.whatsapp.net`) to its bare anonymous LID
+    /// JID (`<digits>@lid`) when the mapping is known to the backend.
+    ///
+    /// Passing a LID JID returns its bare form directly; passing a group or
+    /// unmapped phone number returns `Ok(None)`.
+    async fn resolve_lid(&self, jid: &Jid) -> Result<Option<Jid>>;
+
+    /// Resolves `jid` to its canonical user identity: bare phone-number JID
+    /// (`@s.whatsapp.net`) when known, otherwise the bare `jid` unchanged.
+    async fn canonical_jid(&self, jid: &Jid) -> Result<Jid> {
+        if jid.is_lid()
+            && let Some(pn) = self.resolve_phone(jid).await?
+        {
+            return Ok(pn);
+        }
+        Ok(jid.to_bare())
+    }
 
     /// Logs out and unlinks this companion device from the WhatsApp account,
     /// transitioning back to [`LinkState::Unlinked`].
