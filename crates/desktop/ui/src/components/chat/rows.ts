@@ -5,10 +5,13 @@ import { BATCH_MIN_APPROVALS, type SecretApprovalBatch } from '@/store/secret-ba
 import type { Entry } from '@/store/sessions'
 import type { ElementFormRequested } from '@/lib/element-form-wire'
 import { foldRuns, type Run } from './ToolRunCard'
+import { type ActivityItem, firstEntry, foldActivity, type FoldedItem, isActivityGroup } from './ActivityGroupCard'
 
 export type Row =
   | { key: string; entry: Entry; prompts: Prompt[] | null }
   | { key: string; run: Run; prompts: Prompt[] | null }
+  /** Two or more consecutive non-prose activity rows collapsed into one outer group row. */
+  | { key: string; activity: ActivityItem[]; prompts: Prompt[] | null }
   /** A prompt with no row of its own, appended after the last entry: `from` names the child session it belongs to. */
   | { key: string; prompt: Prompt; from?: AgentInfo }
   /** Batched secret-read approvals (>= 2 pending calls coalesced into one card). */
@@ -18,8 +21,15 @@ export type Row =
   /** `1 h 12 min later · 15:15` between two rows at least an hour apart (74 §5). */
   | { key: string; gap: string }
 
-/** `at` of a row: the entry's, or the first entry's of a folded run; a loose prompt has none. */
-export const rowAt = (row: Row): number | undefined => ('entry' in row ? row.entry.at : 'run' in row ? row.run[0]?.at : undefined)
+/** `at` of a row: the entry's, or the first entry's of a folded run/activity group; a loose prompt has none. */
+export const rowAt = (row: Row): number | undefined =>
+  'entry' in row
+    ? row.entry.at
+    : 'run' in row
+      ? row.run[0]?.at
+      : 'activity' in row
+        ? firstEntry(row.activity[0])?.at
+        : undefined
 
 /** 103 F4: a decision raised by `escalate` is an `ask_user` whose one question carries the `decision:<id>` key
  * (`tasks/src/lib.rs ask_user`; the ask's own id is a plain uuid). Same test as `AskCard.tsx decisionKey`. */
@@ -46,9 +56,14 @@ export function buildRows(
   forms: readonly ElementFormRequested[] = [],
   batches: readonly SecretApprovalBatch[] = [],
 ): Row[] {
-  const items = foldRuns(entries, pinned, collapse)
+  const folded = foldRuns(entries, pinned, collapse)
+  const items: FoldedItem[] = collapse ? foldActivity(folded, pinned) : folded
   const rows: Row[] = items.map((item) =>
-    Array.isArray(item) ? { key: (item[0] as Entry).id, run: item, prompts: null } : { key: item.id, entry: item, prompts: null },
+    isActivityGroup(item)
+      ? { key: firstEntry(item.items[0])!.id, activity: item.items, prompts: null }
+      : Array.isArray(item)
+        ? { key: (item[0] as Entry).id, run: item, prompts: null }
+        : { key: item.id, entry: item, prompts: null },
   )
   const activeBatches = batches.filter((b) => b.approvals.length >= BATCH_MIN_APPROVALS)
   const batchedIds = new Set<string>()
@@ -67,8 +82,13 @@ export function buildRows(
     const waits = (e: Entry) => e.kind === 'tool' && e.name === tool && !e.result
     let i = items.length - 1
     while (i >= 0) {
-      const item = items[i] as Entry | Run
-      if (Array.isArray(item) ? item.some(waits) : waits(item)) break
+      const item = items[i] as FoldedItem
+      const hit = isActivityGroup(item)
+        ? item.items.some((sub) => (Array.isArray(sub) ? sub.some(waits) : waits(sub)))
+        : Array.isArray(item)
+          ? item.some(waits)
+          : waits(item)
+      if (hit) break
       i--
     }
     const row = rows[i]
