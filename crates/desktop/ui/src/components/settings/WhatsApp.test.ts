@@ -26,10 +26,16 @@ async function render(): Promise<string> {
   return paint()
 }
 
-const base = (state: WhatsAppEvent | null, registered = false, number: string | null = null): WhatsAppStatus => ({
+const base = (
+  state: WhatsAppEvent | null,
+  registered = false,
+  number: string | null = null,
+  device_name = DEFAULT_WHATSAPP_DEVICE_NAME,
+): WhatsAppStatus => ({
   state,
   registered,
   number,
+  device_name,
   owner: '',
   allowed: [],
   threads: [],
@@ -51,8 +57,8 @@ test('whatsappState: one phrase per variant and fallback when state is null', ()
 
 test('whatsappDeviceName: defaults to "theuth" and honours device_name when present', () => {
   expect(whatsappDeviceName(base(null))).toBe(DEFAULT_WHATSAPP_DEVICE_NAME)
-  expect(whatsappDeviceName({ ...base(null), device_name: 'work-mac' } as WhatsAppStatus)).toBe('work-mac')
-  expect(whatsappDeviceName({ ...base(null), device_name: '   ' } as WhatsAppStatus)).toBe('theuth')
+  expect(whatsappDeviceName(base(null, false, null, 'work-mac'))).toBe('work-mac')
+  expect(whatsappDeviceName(base(null, false, null, '   '))).toBe('theuth')
 })
 
 test('card: unlinked account shows "not linked", device name "theuth", Link button, and no QR block', async () => {
