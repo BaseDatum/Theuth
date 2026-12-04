@@ -1,8 +1,20 @@
 // 240 §6.1: `WindowViewCard` receipt parsing unit tests across all platform window ID grammars.
 
-import { describe, expect, test } from 'vitest'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { createElement, type ReactNode } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, test, vi } from 'vitest'
+import type { EnvironmentSummary } from '@/components/environments/types'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { queryKeys } from '@/lib/rpc'
 import type { Entry } from '@/store/sessions'
+import { MessageTool } from './MessageTool'
 import { splitEnginePrefix, windowCall } from './WindowViewCard'
+
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({ children }: { children: ReactNode }) => children,
+  useNavigate: () => vi.fn(),
+}))
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 
@@ -129,5 +141,66 @@ describe('windowCall receipt parser (§3.1, §4.1)', () => {
       engine: 'studio',
       interactive: true,
     })
+  })
+})
+
+describe('MessageTool dispatch for show_pty and show_window', () => {
+  const renderCard = (entry: Tool, session: string, envs: EnvironmentSummary[] = []) => {
+    const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
+    qc.setQueryData(queryKeys.environments, envs)
+    return renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: qc },
+        createElement(TooltipProvider, null, createElement(MessageTool, { tool: entry, session })),
+      ),
+    )
+  }
+
+  test('renders WindowViewCard for show_window tool calls', () => {
+    const html = renderCard(
+      tool({
+        name: 'show_window',
+        args: { app: 'TextEdit', title: 'Untitled.txt' },
+        result: result(
+          'window view opened · Untitled.txt · tile window:w-42?engine=studio&app=TextEdit&interactive=false',
+        ),
+      }),
+      'sess-1',
+    )
+    expect(html).toContain('data-window-card="studio:w-42"')
+    expect(html).toContain('data-window-engine="studio"')
+    expect(html).toContain('Untitled.txt')
+    expect(html).toContain('TextEdit · w-42')
+    expect(html).toContain('view-only')
+  })
+
+  test('renders PtyViewCard with session forwarded for show_pty tool calls', () => {
+    const prodEnv: EnvironmentSummary = {
+      name: 'acme-prod',
+      title: 'Acme Prod',
+      parent: 'machine',
+      color: 'orange',
+      status: 'approved',
+      rules: 'ask_all',
+      fence: 'standard',
+      guard: 'sandboxed',
+      auto_off: '30m',
+      primitive_counts: { var: 1, secret: 0, file: 0, path: 0, host: 0, mcp: 0 },
+      checks_passed: true,
+      active_sessions: ['sess-1'],
+    }
+    const html = renderCard(
+      tool({
+        name: 'show_pty',
+        args: { command: 'psql', title: 'Prod DB', env: ['acme-prod'] },
+        result: result('pty view opened · Prod DB · tile pty:sess-1/j9'),
+      }),
+      'sess-1',
+      [prodEnv],
+    )
+    expect(html).toContain('data-pty-card="sess-1/j9"')
+    expect(html).toContain('Prod DB')
+    expect(html).toContain('data-tool-env-chip="acme-prod"')
   })
 })
