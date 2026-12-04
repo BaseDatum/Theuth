@@ -487,7 +487,7 @@ test('openDraftSession sends active custom Space as workspace to create_session 
       activeWorkspaceId: 'ws_01work',
       workspaces: [
         { id: MAIN_ID, name: 'Main', status: 'active', projects: null, environments: [], layout: null },
-        { id: 'ws_01work', name: 'Work', status: 'active', projects: [], environments: ['prod-aws'], layout: null },
+        { id: 'ws_01work', name: 'Work', status: 'active', projects: [], environments: [{ env: 'prod-aws', mode: 'on' }], layout: null },
       ],
     })
 

@@ -57,7 +57,7 @@ vi.mock('@/rpc/capabilities', () => ({
 
 vi.mock('@/lib/cross-space', async (original) => ({
   ...(await original<object>()),
-  openAcrossLenses: (...args: unknown[]) => state.openAcrossLenses(...args),
+  openAcrossLenses: (...args: unknown[]) => (state.openAcrossLenses as (...a: unknown[]) => unknown)(...args),
 }))
 
 vi.mock('@/components/chat/Panes', () => ({

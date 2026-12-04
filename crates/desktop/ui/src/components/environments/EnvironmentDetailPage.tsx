@@ -609,7 +609,7 @@ function CompositionTab({
         notify.error(`Sign-in ${loginName} ended with state: ${outcome.state}`)
       }
     } catch (e) {
-      notify.error(formatEnvError(e, remoteTarget?.name))
+      notify.error(formatEnvError(e))
     } finally {
       setSigningInName(null)
     }

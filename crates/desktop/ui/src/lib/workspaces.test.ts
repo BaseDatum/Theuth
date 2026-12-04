@@ -508,8 +508,6 @@ test('active custom Space and its cached metadata survive reload after server sy
       projects: ['Alpha', 'Beta'],
       environments: [],
       created_ms: 1000,
-      updated_ms: 1000,
-      archived_ms: null,
     },
   ])
 
@@ -524,8 +522,6 @@ test('active custom Space and its cached metadata survive reload after server sy
     projects: ['Infra'],
     environments: [],
     created_ms: 2000,
-    updated_ms: 2000,
-    archived_ms: null,
   })
   usePanes.getState().switchWorkspace('ws_01ops')
   usePanes.getState().place('', 'ops-chat', 'right')

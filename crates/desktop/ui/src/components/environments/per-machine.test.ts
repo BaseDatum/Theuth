@@ -292,34 +292,42 @@ describe('232 §25: per-machine environments UI', () => {
     const draftTool = {
       kind: 'tool' as const,
       id: 't1',
+      callId: 'c1',
+      child: false,
       name: 'env_draft',
       args: { name: 'linux-gpu' },
       pending: false,
-      result: { output: JSON.stringify({ names: ['linux-gpu'] }), isError: false },
+      result: { output: JSON.stringify({ names: ['linux-gpu'] }), isError: false, files: [] },
     }
     const loginTool = {
       kind: 'tool' as const,
       id: 't2',
+      callId: 'c2',
+      child: false,
       name: 'env_login',
       args: { env: 'linux-gpu', login: 'aws-sso' },
       pending: false,
-      result: { output: JSON.stringify({ env: 'linux-gpu', login: 'aws-sso' }), isError: false },
+      result: { output: JSON.stringify({ env: 'linux-gpu', login: 'aws-sso' }), isError: false, files: [] },
     }
     const reqTool = {
       kind: 'tool' as const,
       id: 't3',
+      callId: 'c3',
+      child: false,
       name: 'env_request',
       args: { names: ['linux-gpu'] },
       pending: false,
-      result: { output: JSON.stringify({ names: ['linux-gpu'], activated: ['linux-gpu'], denied: [] }), isError: false },
+      result: { output: JSON.stringify({ names: ['linux-gpu'], activated: ['linux-gpu'], denied: [] }), isError: false, files: [] },
     }
     const accessTool = {
       kind: 'tool' as const,
       id: 't4',
+      callId: 'c4',
+      child: false,
       name: 'env_request_access',
       args: { env: 'linux-gpu' },
       pending: false,
-      result: { output: JSON.stringify({ request_id: 'req-1', env: 'linux-gpu', status: 'pending' }), isError: false },
+      result: { output: JSON.stringify({ request_id: 'req-1', env: 'linux-gpu', status: 'pending' }), isError: false, files: [] },
     }
 
     const { container, unmount } = await mount(
@@ -388,9 +396,10 @@ describe('232 §25: per-machine environments UI', () => {
       parent: 'machine',
       color: 'blue',
       status: 'draft',
+      created_by: 'human',
       policy: { rules: 'normal', fence: 'open', guard: 'sandboxed', auto_off: null, inherit_to_subagents: false },
       primitives: [{ kind: 'login', name: 'aws-sso', command: 'aws sso login' }],
-      history: [],
+      checks: null,
     }
     const hubApi = {
       list_environments: vi.fn(async () => []),
@@ -488,18 +497,22 @@ describe('232 §25: per-machine environments UI', () => {
     const draftTool = {
       kind: 'tool' as const,
       id: 't-offline-1',
+      callId: 'c-offline-1',
+      child: false,
       name: 'env_draft',
       args: { name: 'offline-env' },
       pending: false,
-      result: { output: JSON.stringify({ names: ['offline-env'] }), isError: false },
+      result: { output: JSON.stringify({ names: ['offline-env'] }), isError: false, files: [] },
     }
     const loginTool = {
       kind: 'tool' as const,
       id: 't-offline-2',
+      callId: 'c-offline-2',
+      child: false,
       name: 'env_login',
       args: { env: 'offline-env', login: 'sso' },
       pending: false,
-      result: { output: JSON.stringify({ env: 'offline-env', login: 'sso' }), isError: false },
+      result: { output: JSON.stringify({ env: 'offline-env', login: 'sso' }), isError: false, files: [] },
     }
 
     const { container, unmount } = await mount(
