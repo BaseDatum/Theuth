@@ -6,6 +6,7 @@ import './glass.css'
 import { ChevronDown, ChevronUp, MessageSquare } from 'lucide-react'
 import { type ReactNode, type Ref, type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { ApprovalCard } from '@/components/chat/ApprovalCard'
+import { ApprovalGroupCard } from '@/components/chat/ApprovalGroupCard'
 import { BatchApprovalCard } from '@/components/chat/BatchApprovalCard'
 import { Composer } from '@/components/chat/Composer'
 import { useTileHost } from '@/components/tiles/host'
@@ -13,6 +14,7 @@ import type { AttachRef } from '@/lib/attach'
 import { activePaneOf } from '@/lib/composer-focus'
 import { usePanes } from '@/lib/panes'
 import { cn } from '@/lib/utils'
+import { useApprovalGroups } from '@/store/approval-groups'
 import { useApprovals } from '@/store/approvals'
 import { useSecretApprovalBatches } from '@/store/secret-batch'
 import { statusLine, useSessionField } from '@/store/sessions'
@@ -130,7 +132,9 @@ export function FloatingComposerDock({
   const statusText = useSessionField(session ?? '', 'statusText')
   const children = useSessionField(session ?? '', 'children')
   const { batches, now: batchNow, sealBatch, settings: secretUx } = useSecretApprovalBatches(session ?? undefined, children)
+  const { groups, now: groupNow, settings: approvalUx } = useApprovalGroups(session ?? undefined, children)
   const waitingBatch = session ? batches[0] : undefined
+  const waitingGroup = session ? groups[0] : undefined
   const waiting = useApprovals((s) => (session ? s.pending.find((p) => p.session === session) : undefined))
   const working = running
     ? (statusLine(activity ?? 'thinking', statusText) ??
@@ -140,9 +144,11 @@ export function FloatingComposerDock({
     statusOverride ??
     (waitingBatch
       ? `waiting for you: ${waitingBatch.approvals.length} secret reads`
-      : waiting
-        ? `waiting for you: ${waiting.tool}`
-        : working)
+      : waitingGroup
+        ? `waiting for you: ${waitingGroup.members.filter((m) => m.outcome === 'pending').length} ${waitingGroup.tool} calls`
+        : waiting
+          ? `waiting for you: ${waiting.tool}`
+          : working)
 
   // Measure the dock's top edge from its host container's bottom so floating overlays (ReplyBubble,
   // ApprovalCard, and Whiteboard Cluster) always sit cleanly above the dock as it grows.
@@ -259,9 +265,9 @@ export function FloatingComposerDock({
   return (
     <>
       {reply && !hideOverlays && <ReplyBubble {...reply} floating beside={beside} />}
-      {(waitingBatch || waiting) && !hideOverlays && (
+      {(waitingBatch || waitingGroup || waiting) && !hideOverlays && (
         <div
-          className={`wb-rise absolute z-20 bottom-[var(--wb-dock,calc(80px+var(--safe-bottom,0px)))] ${waitingBatch ? 'max-h-[65vh] w-[min(560px,calc(100vw-48px))] overflow-y-auto' : 'w-[min(360px,calc(100vw-48px))]'} rounded-xl shadow-lg [&>*]:my-0 ${beside ? 'right-[calc(94px+var(--safe-right,0px))]' : 'right-[calc(24px+var(--safe-right,0px))]'}`}
+          className={`wb-rise absolute z-20 bottom-[var(--wb-dock,calc(80px+var(--safe-bottom,0px)))] ${waitingBatch || waitingGroup ? 'max-h-[65vh] w-[min(560px,calc(100vw-48px))] overflow-y-auto' : 'w-[min(360px,calc(100vw-48px))]'} rounded-xl shadow-lg [&>*]:my-0 ${beside ? 'right-[calc(94px+var(--safe-right,0px))]' : 'right-[calc(24px+var(--safe-right,0px))]'}`}
           onPointerDown={(e) => e.stopPropagation()}
         >
           {waitingBatch ? (
@@ -271,6 +277,13 @@ export function FloatingComposerDock({
               agents={children}
               allowSessionRemember={secretUx.allow_session_remember}
               onSeal={sealBatch}
+            />
+          ) : waitingGroup ? (
+            <ApprovalGroupCard
+              group={waitingGroup}
+              now={groupNow}
+              agents={children}
+              collapseAfter={approvalUx.collapse_after}
             />
           ) : (
             waiting && <ApprovalCard approval={waiting} />

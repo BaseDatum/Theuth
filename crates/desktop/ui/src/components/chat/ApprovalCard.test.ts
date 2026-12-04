@@ -1,11 +1,15 @@
+import '@/components/settings/test-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { createElement, type ReactNode } from 'react'
+import { act, createElement, type ReactNode } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
+import type { ApprovalUxApi } from '@/lib/approval-ux-wire'
 import { queryKeys } from '@/lib/rpc'
 import type { ApprovalRequested } from "@/rpc/bindings/event.rpc_2estream.output"
 import type { AskRequested } from "@/rpc/bindings/method.roster.output"
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
+import { useApprovalExplain } from '@/store/approval-explain'
 import { active } from '@/store/engine-scope'
 import { dispatch } from '@/store/sessions'
 import { ApprovalCard, offersAlwaysAsk, relayedLine } from './ApprovalCard'
@@ -111,5 +115,157 @@ test('219 §6.1: no "Always ask for" offer on a human-only card, the nil session
     expect(html).not.toContain('Always ask for')
   } finally {
     can.mark = false
+  }
+})
+
+test('239 single-card explanation states 1-6: explaining shimmer, ready, caution, obvious, failed + Retry, cancelled', async () => {
+  const ap = approval('exp-s1')
+  const renderCard = (uxApi?: ApprovalUxApi | null) => {
+    const client = new QueryClient()
+    client.setQueryData(queryKeys.sessions, [{ id: ap.session, owner: 'me', here: true }])
+    return renderToStaticMarkup(
+      createElement(QueryClientProvider, {
+        client,
+        children: createElement(ApprovalCard, { approval: ap, uxApi }) as ReactNode,
+      }),
+    )
+  }
+
+  try {
+    // State 1: Explaining shimmer + buttons remain live (never disabled).
+    dispatch([
+      {
+        key: 'tools.approval-explained@1' as never,
+        event: {
+          type: 'ApprovalExplained',
+          id: ap.id,
+          session: ap.session,
+          state: 'explaining',
+        } as never,
+      },
+    ])
+    const s1 = renderCard()
+    expect(s1).toContain('data-approval-explain="explaining"')
+    expect(s1).toContain('Explaining…')
+    expect(s1).not.toMatch(/<button[^>]*\sdisabled(?:="")?(?:\s|>)[^>]*>Allow<\/button>/)
+    expect(s1).not.toMatch(/<button[^>]*\sdisabled(?:="")?(?:\s|>)[^>]*>Deny<\/button>/)
+
+    // State 2: Explained sentence + muted `title model` source tag.
+    dispatch([
+      {
+        key: 'tools.approval-explained@1' as never,
+        event: {
+          type: 'ApprovalExplained',
+          id: ap.id,
+          session: ap.session,
+          state: 'ready',
+          text: 'Stops git tracking .orig files older than a week.',
+          source: 'title model',
+        } as never,
+      },
+    ])
+    const s2 = renderCard()
+    expect(s2).toContain('data-approval-explain="ready"')
+    expect(s2).toContain('Stops git tracking .orig files older than a week.')
+    expect(s2).toContain('title model')
+
+    // State 3: Caution red text + bold prefix.
+    dispatch([
+      {
+        key: 'tools.approval-explained@1' as never,
+        event: {
+          type: 'ApprovalExplained',
+          id: ap.id,
+          session: ap.session,
+          state: 'ready',
+          caution: 'Public',
+          text: 'Publishes release v0.42.0 immediately.',
+          source: 'title model',
+        } as never,
+      },
+    ])
+    const s3 = renderCard()
+    expect(s3).toContain('data-approval-explain="caution"')
+    expect(s3).toContain('text-danger')
+    expect(s3).toContain('>Public: </strong>')
+    expect(s3).toContain('Publishes release v0.42.0 immediately.')
+
+    // State 4: Obvious -> no explanation line rendered.
+    dispatch([
+      {
+        key: 'tools.approval-explained@1' as never,
+        event: {
+          type: 'ApprovalExplained',
+          id: ap.id,
+          session: ap.session,
+          state: 'obvious',
+        } as never,
+      },
+    ])
+    const s4 = renderCard()
+    expect(s4).not.toContain('data-approval-explain=')
+
+    // State 5: Failed -> muted timeout line + Retry calls explain_approvals with force=true.
+    const uxApi: ApprovalUxApi = {
+      getApprovalUxSettings: vi.fn(),
+      setApprovalUxSettings: vi.fn(),
+      explainApprovals: vi.fn(async () => true),
+      doubleEvaluateGroup: vi.fn(async () => null),
+    }
+    dispatch([
+      {
+        key: 'tools.approval-explained@1' as never,
+        event: {
+          type: 'ApprovalExplained',
+          id: ap.id,
+          session: ap.session,
+          state: 'failed',
+          error: 'model timed out',
+        } as never,
+      },
+    ])
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const qc = new QueryClient()
+    qc.setQueryData(queryKeys.sessions, [{ id: ap.session, owner: 'me', here: true }])
+    await act(async () => {
+      root.render(
+        createElement(QueryClientProvider, {
+          client: qc,
+          children: createElement(ApprovalCard, { approval: ap, uxApi }) as ReactNode,
+        }),
+      )
+    })
+    expect(host.querySelector('[data-approval-explain="failed"]')?.textContent).toContain(
+      'No explanation — model timed out.',
+    )
+    const retryBtn = host.querySelector<HTMLButtonElement>('[data-approval-explain-retry]')!
+    await act(async () => retryBtn.click())
+    expect(uxApi.explainApprovals).toHaveBeenCalledWith({
+      approval_ids: [ap.id],
+      mode: 'each',
+      force: true,
+    })
+    expect(useApprovalExplain.getState().byId[ap.id]?.state).toBe('explaining')
+    await act(async () => root.unmount())
+    host.remove()
+
+    // State 6: Decided while explaining -> approval resolves & cancelled explanation renders cleanly with no line.
+    dispatch([
+      { key: 'tools.approval-requested@1', event: ap },
+      {
+        key: 'tools.approval-explained@1' as never,
+        event: { type: 'ApprovalExplained', id: ap.id, session: ap.session, state: 'cancelled' } as never,
+      },
+      {
+        key: 'tools.approval-resolved@1',
+        event: { type: 'ApprovalResolved', id: ap.id, decision: 'allow', timed_out: false, dismissed: false },
+      },
+    ])
+    expect(active().approvals.getState().pending.some((p) => p.id === ap.id)).toBe(false)
+    expect(renderCard()).not.toContain('data-approval-explain=')
+  } finally {
+    useApprovalExplain.getState().clear()
   }
 })

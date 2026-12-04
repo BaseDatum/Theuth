@@ -23,8 +23,9 @@ const RUNG_NAME = ['observe', 'suggest', 'act with grace', 'silent']
 
 export const pct = (p: number): string => `${Math.round(p * 100)} %`
 
-/** `double · Allow · 91 %`. */
-export const chipText = (p: Pick<DoublePredicted, 'choice' | 'p'>): string => `double · ${p.choice} · ${pct(p.p)}`
+/** `double · Allow · 91 %`, or `double · none` when the double has no suggestion yet (`choice === 'none'` at 0 %). */
+export const chipText = (p: Pick<DoublePredicted, 'choice' | 'p'>): string =>
+  p.choice === 'none' && p.p === 0 ? 'double · none' : `double · ${p.choice} · ${pct(p.p)}`
 
 /** Whole seconds until `iso`, never negative; `null` when `iso` is absent or unparsable. */
 export function secondsLeft(iso: string | null | undefined, now = Date.now()): number | null {
@@ -107,13 +108,37 @@ export function useDoubleCard(ids: readonly (string | null | undefined)[]) {
   }
 }
 
-/** The chip. `recommended`: the model's own recommended label, shown beside the double's when they disagree. */
-export function DoubleChip({ ids, recommended, className }: { ids: readonly (string | null | undefined)[]; recommended?: string; className?: string }) {
+/** The chip. `recommended`: the model's own recommended label, shown beside the double's when they disagree.
+ * `showNone`: render a muted `double · none` pill when no prediction has arrived yet (used on grouped approval cards). */
+export function DoubleChip({
+  ids,
+  recommended,
+  className,
+  showNone = false,
+}: {
+  ids: readonly (string | null | undefined)[]
+  recommended?: string
+  className?: string
+  showNone?: boolean
+}) {
   const api = useApi()
   const card = useDoubleCard(ids)
   const [shown, setShown] = useScopedDisclosure(`double|${ids.join('|')}`)
   const p = card.prediction
-  if (!p) return null
+  if (!p) {
+    if (!showNone) return null
+    return (
+      <span
+        data-double-none=""
+        className={cn(
+          'inline-flex items-center rounded-full border border-border-subtle px-2 py-0.5 text-[11px] leading-4 text-fg-secondary whitespace-nowrap',
+          className,
+        )}
+      >
+        double · none
+      </span>
+    )
+  }
   const stop = (e: MouseEvent) => e.stopPropagation()
   if (card.answered && card.id) {
     return (
@@ -134,7 +159,7 @@ export function DoubleChip({ ids, recommended, className }: { ids: readonly (str
         <button
           type="button"
           onClick={stop}
-          aria-label={`double: ${p.choice}, ${pct(p.p)}, rung ${p.rung}`}
+          aria-label={p.choice === 'none' && p.p === 0 ? `double: none, rung ${p.rung}` : `double: ${p.choice}, ${pct(p.p)}, rung ${p.rung}`}
           className={cn(
             'inline-flex max-w-full items-center gap-1.5 rounded-full border px-2 py-0.5 text-left text-xs leading-5 tabular-nums transition-colors hover:bg-accent/60',
             p.rung <= 0 && 'border-transparent text-fg-tertiary',

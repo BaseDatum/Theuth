@@ -42,7 +42,9 @@ const shape = (rows: Row[]) =>
             ? `p:${r.prompt.id}`
             : 'batch' in r
               ? r.batch.id
-              : 'gap',
+              : 'group' in r
+                ? r.group.id
+                : 'gap',
   )
 
 const T = 1_000_000
@@ -127,4 +129,38 @@ test('buildRows collapses consecutive mixed activity items into one activity row
   const expanded = buildRows(es, [approval('ap1', 'shell')], 'desk', undefined, false)
   expect(shape(expanded)).toEqual(['u1', 'n1', 'r1', 't2', 'a1'])
   expect((expanded[3] as Extract<Row, { entry: Entry }>).prompts?.map((p) => p.id)).toEqual(['ap1'])
+})
+
+test('239 grouped approvals collapse into one group row while destructive and ungrouped approvals keep their own cards', () => {
+  const g1 = approval('g1', 'shell', 'desk')
+  const g2 = approval('g2', 'shell', 'kid')
+  const g3 = approval('g3', 'shell', 'desk')
+  const dest: ApprovalRequested = { ...approval('d1', 'pods_delete', 'desk'), risk: 'destructive' }
+  const group = {
+    id: 'group:desk:shell:mutating:1',
+    rootSession: 'desk',
+    tool: 'shell',
+    risk: 'mutating' as const,
+    members: [
+      { approval: g1, outcome: 'pending' as const },
+      { approval: g2, outcome: 'pending' as const },
+      { approval: g3, outcome: 'pending' as const },
+    ],
+    ids: ['g1', 'g2', 'g3'],
+    openedAt: T,
+    lastArrivedAt: T + 300,
+    closesAt: T + 1800,
+    sealed: true,
+    activated: true,
+    snapshot: false,
+  }
+  const rows = buildRows(entries, [g1, g2, g3, dest], 'desk', child, false, undefined, [], [], [group])
+  expect(shape(rows)).toEqual(['u1', 't1', 'u2', 't2', 'p:d1', 'group:desk:shell:mutating:1'])
+  expect((rows[3] as Extract<Row, { entry: Entry }>).prompts).toBeNull()
+
+  // An unactivated bucket (< min_group_size) does NOT collapse into a group row.
+  const unactivated = { ...group, id: 'group:desk:shell:mutating:2', activated: false }
+  const separate = buildRows(entries, [g1, g2], 'desk', child, false, undefined, [], [], [unactivated])
+  expect(shape(separate)).toEqual(['u1', 't1', 'u2', 't2', 'p:g2'])
+  expect((separate[3] as Extract<Row, { entry: Entry }>).prompts?.map((p) => p.id)).toEqual(['g1'])
 })

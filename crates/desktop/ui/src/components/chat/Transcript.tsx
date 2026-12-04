@@ -13,6 +13,7 @@ import { cn } from '@/lib/utils'
 import { type Prompt, useApprovals, useAsks, useSecretRequests } from '@/store/approvals'
 import { useElementForms } from '@/store/element-forms'
 import { useScope } from '@/store/engine-scope'
+import { useApprovalGroups } from '@/store/approval-groups'
 import { useSecretApprovalBatches } from '@/store/secret-batch'
 import {
   type Activity,
@@ -22,6 +23,7 @@ import {
   useEntries,
   useSessionField,
 } from '@/store/sessions'
+import { ApprovalGroupCard } from './ApprovalGroupCard'
 import { BatchApprovalCard } from './BatchApprovalCard'
 import { FormPromptCard, Message, PromptCard } from './Message'
 import { ActivityIndicator } from './Indicators'
@@ -360,9 +362,10 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   const formsById = useElementForms((s) => s.pending)
   const forms = useMemo(() => Object.values(formsById), [formsById])
   const { batches, now: batchNow, sealBatch, settings: secretUx } = useSecretApprovalBatches(session, children)
+  const { groups, now: groupNow, settings: approvalUx } = useApprovalGroups(session, children)
   const rows = useMemo(
-    () => buildRows(entries, pending, session, children, collapse, pinnedThinking, forms, batches),
-    [entries, pending, session, children, collapse, pinnedThinking, forms, batches],
+    () => buildRows(entries, pending, session, children, collapse, pinnedThinking, forms, batches, groups),
+    [entries, pending, session, children, collapse, pinnedThinking, forms, batches, groups],
   )
   const rowsRef = useRef(rows)
   rowsRef.current = rows
@@ -876,6 +879,13 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
         agents={children}
         allowSessionRemember={secretUx.allow_session_remember}
         onSeal={sealBatch}
+      />
+    ) : 'group' in row ? (
+      <ApprovalGroupCard
+        group={row.group}
+        now={groupNow}
+        agents={children}
+        collapseAfter={approvalUx.collapse_after}
       />
     ) : (
       <PromptCard prompt={row.prompt} from={row.from} />

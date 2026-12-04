@@ -1,6 +1,7 @@
 import { useQuerySupport } from '@/rpc/capabilities'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
+import { AlertCircle, AlertTriangle, Sparkles } from 'lucide-react'
 import { memo, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { Badge } from '@/components/ui/badge'
@@ -13,6 +14,12 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { alwaysAskWhyText, setAlwaysAsk, useInvalidateAlwaysAsk } from '@/lib/always-ask'
+import {
+  type ApprovalUxApi,
+  useApprovalUxApi,
+  useApprovalUxMethod,
+  useApprovalUxSettings,
+} from '@/lib/approval-ux-wire'
 import { chatName } from '@/lib/attach'
 import { describe } from '@/lib/describe'
 import { useEngineLabel } from '@/lib/owner'
@@ -21,8 +28,11 @@ import type { ApprovalRequested } from "@/rpc/bindings/event.rpc_2estream.output
 import type { Decision } from "@/rpc/bindings/event.tools_2eapproval_2dresolved.output"
 import type { Risk } from "@/rpc/bindings/method.agent.output"
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
+import { useApprovalExplain } from '@/store/approval-explain'
+import { useApprovalGroups } from '@/store/approval-groups'
 import { useApprovals } from '@/store/approvals'
 import { useSecretApprovalBatches } from '@/store/secret-batch'
+import { ApprovalGroupCard } from './ApprovalGroupCard'
 import { BatchApprovalCard } from './BatchApprovalCard'
 import { DoubleCard, DoubleChip, preselect, useDoubleCard } from './DoubleChip'
 import { SharePublishApproval } from '@/components/public-share/SharePublishApproval'
@@ -62,11 +72,21 @@ export function offersAlwaysAsk(approval: ApprovalRequested): boolean {
  * make its tool always ask in this chat. */
 export const ApprovalCard = memo(function ApprovalCard({
   approval,
+  uxApi: uxApiOverride,
 }: {
   approval: ApprovalRequested
+  /** Optional RPC override (used by tests); defaults to connected approval-ux API. */
+  uxApi?: ApprovalUxApi | null
 }) {
   const canQuery1 = useQuerySupport(["list_sessions"])
   const api = useApi()
+  const connectedUxApi = useApprovalUxApi()
+  const uxApi = uxApiOverride !== undefined ? uxApiOverride : connectedUxApi
+  const canExplainMethod = useApprovalUxMethod('explain_approvals')
+  const canExplain = uxApiOverride !== undefined ? uxApiOverride !== null : canExplainMethod && uxApi !== null
+  const { settings: uxSettings } = useApprovalUxSettings()
+  const explanation = useApprovalExplain((s) => s.byId[approval.id])
+  const markExplaining = useApprovalExplain((s) => s.markExplaining)
   // The card's session decides: owner ≠ this engine → relayed (`list_sessions` is the sidebar's warm cache).
   const sessions = useQuery({ enabled: canQuery1, queryKey: queryKeys.sessions, queryFn: () => api.list_sessions() })
   const row = sessions.data?.find((s) => s.id === approval.session)
@@ -83,6 +103,13 @@ export const ApprovalCard = memo(function ApprovalCard({
   const always = approval.always_ask === true
   // L1+: the double's pick is the filled button (the model has no `recommended` on an approval); it never answers always-ask.
   const pick = always ? null : preselect(double.prediction, ['Allow', 'Deny'])
+  const retryExplain = () => {
+    if (!uxApi) return
+    markExplaining(approval.id, approval.session)
+    void uxApi
+      .explainApprovals({ approval_ids: [approval.id], mode: 'each', force: true })
+      .catch((e) => toast.error(e instanceof Error ? e.message : String(e)))
+  }
   const decide = async (decision: Decision) => {
     setBusy(true)
     try {
@@ -110,6 +137,7 @@ export const ApprovalCard = memo(function ApprovalCard({
   }
   // 210 §7.3: human-only, so no double chip; the share layout replaces the generic argument dump.
   if (approval.tool === 'share_publish') return <SharePublishApproval args={approval.args} busy={busy} decide={(d) => void decide(d)} />
+  const cautionPrefix = explanation?.caution?.replace(/:+\s*$/, '').trim() || null
   return (
     <DoubleCard ids={[approval.id]} anchor={approval.id} className="my-2 rounded-xl border border-warning-border bg-warning-bg px-4 py-3 text-sm">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -133,6 +161,59 @@ export const ApprovalCard = memo(function ApprovalCard({
       <pre className="mt-1 max-w-full overflow-x-auto font-mono text-xs leading-5 text-fg-secondary whitespace-pre-wrap">
         {describe(approval.tool, approval.args).join('\n')}
       </pre>
+      {/* 239: single-card plain-language explanation states 1-6 (buttons below are never blocked). */}
+      {explanation?.state === 'explaining' && (
+        <div
+          data-approval-explain="explaining"
+          className="mt-2 flex min-h-[19px] items-start gap-2 text-[13px] leading-[1.45]"
+        >
+          <Sparkles className="mt-0.5 size-3.5 shrink-0 text-fg-secondary opacity-70" aria-hidden="true" />
+          <div className="min-w-0 flex-1">
+            <span className="text-xs text-fg-secondary">Explaining…</span>
+            <div className="mt-1.5 h-2.5 w-[72%] animate-pulse rounded-full bg-fg-primary/10" aria-hidden="true" />
+          </div>
+        </div>
+      )}
+      {explanation?.state === 'ready' && explanation.text && (
+        <div
+          data-approval-explain={cautionPrefix ? 'caution' : 'ready'}
+          className={`mt-2 flex min-h-[19px] items-start gap-2 text-[13px] leading-[1.45] ${cautionPrefix ? 'text-danger' : 'text-foreground'}`}
+        >
+          {cautionPrefix ? (
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+          ) : (
+            <Sparkles className="mt-0.5 size-3.5 shrink-0 text-fg-secondary opacity-70" aria-hidden="true" />
+          )}
+          <div className="min-w-0 flex-1">
+            {cautionPrefix && <strong className="font-semibold">{cautionPrefix}: </strong>}
+            <span>{explanation.text}</span>
+            <span className="ml-1.5 whitespace-nowrap text-[11px] text-fg-secondary">
+              {explanation.source || 'title model'}
+            </span>
+          </div>
+        </div>
+      )}
+      {explanation?.state === 'failed' && (
+        <div
+          data-approval-explain="failed"
+          className="mt-2 flex items-start gap-2 text-xs leading-[1.45] text-fg-secondary"
+        >
+          <AlertCircle className="mt-0.5 size-3.5 shrink-0 opacity-70" aria-hidden="true" />
+          <div>
+            No explanation — {explanation.error || 'model timed out'}.{' '}
+            {canExplain && (
+              <button
+                type="button"
+                data-approval-explain-retry=""
+                onClick={retryExplain}
+                className="cursor-pointer underline underline-offset-2 hover:text-foreground"
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button
           variant={pick === 1 ? 'outline' : 'default'}
@@ -152,6 +233,18 @@ export const ApprovalCard = memo(function ApprovalCard({
         >
           Deny
         </Button>
+        {!explanation && uxSettings.explain_mode === 'off' && canExplain && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-approval-explain-ask=""
+            className="text-fg-secondary pointer-coarse:h-11"
+            onClick={retryExplain}
+          >
+            Explain
+          </Button>
+        )}
         {offersAlwaysAsk(approval) && canMark && !marked && (
           <Button variant="ghost" size="sm" className="ml-auto text-fg-secondary pointer-coarse:h-11" onClick={() => void mark()}>
             {`Always ask for ${approval.tool}`}
@@ -162,7 +255,7 @@ export const ApprovalCard = memo(function ApprovalCard({
   )
 })
 
-/** Every pending approval across sessions, each with a link to its session. Batched secret-read approvals (>= 2) render as one BatchApprovalCard. */
+/** Every pending approval across sessions, each with a link to its session. Batched secret-read approvals (>= 2) render as BatchApprovalCard; same-tool groups (>= min_group_size) render as ApprovalGroupCard. */
 export function ApprovalsSheet({
   open,
   onOpenChange,
@@ -172,9 +265,11 @@ export function ApprovalsSheet({
 }) {
   const pending = useApprovals((s) => s.pending)
   const { allBatches, now, sealBatch, settings } = useSecretApprovalBatches()
-  const batchedIds = new Set<string>()
-  for (const b of allBatches) for (const id of b.ids) batchedIds.add(id)
-  const unbatched = pending.filter((p) => !batchedIds.has(p.id))
+  const { allGroups, now: groupNow, settings: approvalUx } = useApprovalGroups()
+  const hiddenIds = new Set<string>()
+  for (const b of allBatches) for (const id of b.ids) hiddenIds.add(id)
+  for (const g of allGroups) for (const m of g.members) if (m.outcome === 'pending') hiddenIds.add(m.approval.id)
+  const unbatched = pending.filter((p) => !hiddenIds.has(p.id))
   // The sidebar keeps `list_sessions` warm; a chat the cache lacks is just "chat", never an id.
   const sessions = useQueryClient().getQueryData<SessionSummary[]>(queryKeys.sessions)
   const name = (id: string) => {
@@ -207,6 +302,23 @@ export function ApprovalsSheet({
                 sessionTitle={name(batch.rootSession)}
                 allowSessionRemember={settings.allow_session_remember}
                 onSeal={sealBatch}
+              />
+            </div>
+          ))}
+          {allGroups.map((group) => (
+            <div key={group.id}>
+              <Link
+                to="/c/$session"
+                params={{ session: group.rootSession }}
+                onClick={() => onOpenChange(false)}
+                className="text-xs text-fg-accent hover:underline"
+              >
+                open {name(group.rootSession)}
+              </Link>
+              <ApprovalGroupCard
+                group={group}
+                now={groupNow}
+                collapseAfter={approvalUx.collapse_after}
               />
             </div>
           ))}

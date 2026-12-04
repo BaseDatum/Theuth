@@ -1,6 +1,7 @@
 import { withGaps } from '@/lib/time'
 import type { AgentInfo } from '@/store/ui-events'
 import type { Prompt } from '@/store/approvals'
+import type { ApprovalGroup } from '@/store/approval-groups-core'
 import { BATCH_MIN_APPROVALS, type SecretApprovalBatch } from '@/store/secret-batch'
 import type { Entry } from '@/store/sessions'
 import type { ElementFormRequested } from '@/lib/element-form-wire'
@@ -16,6 +17,8 @@ export type Row =
   | { key: string; prompt: Prompt; from?: AgentInfo }
   /** Batched secret-read approvals (>= 2 pending calls coalesced into one card). */
   | { key: string; batch: SecretApprovalBatch }
+  /** 239: grouped same-tool read_only / mutating approvals (>= min_group_size calls). */
+  | { key: string; group: ApprovalGroup }
   /** 209 §4.10: a child session's form card (its tool row is in the child's transcript), labelled with the child. */
   | { key: string; form: ElementFormRequested; from: AgentInfo }
   /** `1 h 12 min later · 15:15` between two rows at least an hour apart (74 §5). */
@@ -55,6 +58,7 @@ export function buildRows(
   pinned?: ReadonlySet<string>,
   forms: readonly ElementFormRequested[] = [],
   batches: readonly SecretApprovalBatch[] = [],
+  groups: readonly ApprovalGroup[] = [],
 ): Row[] {
   const folded = foldRuns(entries, pinned, collapse)
   const items: FoldedItem[] = collapse ? foldActivity(folded, pinned) : folded
@@ -68,10 +72,15 @@ export function buildRows(
   const activeBatches = batches.filter((b) => b.approvals.length >= BATCH_MIN_APPROVALS)
   const batchedIds = new Set<string>()
   for (const b of activeBatches) for (const id of b.ids) batchedIds.add(id)
+  const activeGroups = groups.filter((g) => g.activated && g.members.some((m) => m.outcome === 'pending'))
+  const groupedIds = new Set<string>()
+  for (const g of activeGroups) {
+    for (const m of g.members) if (m.outcome === 'pending') groupedIds.add(m.approval.id)
+  }
   const loose: Row[] = []
   for (const prompt of pending) {
     if (isDecision(prompt)) continue
-    if (prompt.type === 'ApprovalRequested' && batchedIds.has(prompt.id)) continue
+    if (prompt.type === 'ApprovalRequested' && (batchedIds.has(prompt.id) || groupedIds.has(prompt.id))) continue
     if (prompt.session !== session) {
       const from = children?.[prompt.session]
       if (from) loose.push({ key: prompt.id, prompt, from })
@@ -97,6 +106,9 @@ export function buildRows(
   }
   for (const batch of activeBatches) {
     loose.push({ key: batch.id, batch })
+  }
+  for (const group of activeGroups) {
+    loose.push({ key: group.id, group })
   }
   for (const form of forms) {
     const from = form.session !== session ? children?.[form.session] : undefined

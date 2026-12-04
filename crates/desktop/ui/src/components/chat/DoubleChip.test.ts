@@ -110,3 +110,34 @@ test('take over calls double_take_over(question_id); true marks the card taken, 
   expect(await takeOver(api, 'q2')).toBe(false)
   expect(doubleStore.getState().takenOver.q2).toBeUndefined()
 })
+
+test('239 group framing: showNone renders muted double · none pill; L0 none prediction omits 0 %; preselect maps group actions', () => {
+  doubleStore.setState({ predicted: {}, answered: {}, takenOver: {} })
+  // Without showNone: empty string (unchanged). With showNone: muted pill.
+  expect(renderToStaticMarkup(createElement(DoubleChip, { ids: ['group:1'] }))).toBe('')
+  const nonePill = renderToStaticMarkup(createElement(DoubleChip, { ids: ['group:1'], showNone: true }))
+  expect(nonePill).toContain('data-double-none')
+  expect(nonePill).toContain('double · none')
+
+  // Engine L0 group prediction (`choice: 'none', p: 0`) renders cleanly without `0 %`.
+  const groupL0 = predicted({
+    question_id: 'group:1',
+    class: 'approval_group:shell:mutating:root',
+    choice: 'none',
+    p: 0,
+    rung: 0,
+  })
+  expect(chipText(groupL0)).toBe('double · none')
+  doubleStore.getState().predict(groupL0)
+  const l0Html = renderToStaticMarkup(createElement(DoubleChip, { ids: ['group:1'], showNone: true }))
+  expect(l0Html).toContain('○')
+  expect(l0Html).toContain('double · none')
+  expect(l0Html).not.toContain('0 %')
+
+  // L1 preselect on group action buttons: Allow all (0), Allow routine (1), Deny all (2).
+  const options = ['Allow all', 'Allow routine', 'Deny all'] as const
+  expect(preselect(predicted({ rung: 1, choice: 'Allow all' }), options)).toBe(0)
+  expect(preselect(predicted({ rung: 1, choice: 'Allow routine' }), options)).toBe(1)
+  expect(preselect(predicted({ rung: 1, choice: 'Deny all' }), options)).toBe(2)
+  expect(preselect(groupL0, options)).toBeNull()
+})

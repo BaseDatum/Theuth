@@ -171,6 +171,7 @@ export function estimateRow(row: Row, contentWidth: number): number {
   if ('gap' in row) return GAP_HEIGHT
   if ('prompt' in row) return 160
   if ('batch' in row) return 280
+  if ('group' in row) return 320
   if ('form' in row) return 360
   if ('run' in row || 'activity' in row) return RUN_HEIGHT
   const e = row.entry
