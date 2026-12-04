@@ -610,7 +610,7 @@ pub fn rpc_module(server: Server) -> rpc_core::DescribedModule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{EnvColor, EnvPolicy, EnvStatus};
+    use crate::model::{EnvColor, EnvPolicy, EnvStatus, GuardMode};
     use crate::store::{ENVIRONMENTS_DIR, EnvStore};
     use runtime::Runtime;
 
@@ -644,6 +644,8 @@ mod tests {
             checks: None,
             revision: 0,
             approved_revision: None,
+            guard: GuardMode::Off,
+            hidden_paths: Vec::new(),
         }
     }
 
@@ -802,6 +804,8 @@ mod tests {
             checks: None,
             revision: 0,
             approved_revision: None,
+            guard: GuardMode::Off,
+            hidden_paths: Vec::new(),
         };
         svc.put(env).await.unwrap();
         svc.approve("timed-env").await.unwrap();

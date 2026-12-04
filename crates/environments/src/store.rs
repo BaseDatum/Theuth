@@ -540,15 +540,7 @@ impl EnvStore {
         env.approved_revision = Some(env.revision);
 
         // Write pinned snapshot first so live sessions immediately see it.
-        let snap_path = self.approved_snapshot_path(name, env.revision)?;
-        if let Some(parent) = snap_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| StoreError::Io(format!("create {}: {e}", parent.display())))?;
-        }
-        let yaml = serde_yaml::to_string(&env)
-            .map_err(|e| StoreError::Io(format!("serialize {}: {e}", env.name)))?;
-        platform::files::write_atomic(&snap_path, yaml.as_bytes())
-            .map_err(|e| StoreError::Io(format!("write {}: {e}", snap_path.display())))?;
+        self.write_approved_snapshot(&env)?;
 
         self.write_raw(&env)?;
         Ok(env)
@@ -674,8 +666,7 @@ impl EnvStore {
             std::fs::create_dir_all(parent)
                 .map_err(|e| StoreError::Io(format!("create {}: {e}", parent.display())))?;
         }
-        let yaml = serde_yaml::to_string(env)
-            .map_err(|e| StoreError::Io(format!("serialize {}: {e}", env.name)))?;
+        let yaml = serialize_env_yaml(env)?;
         platform::files::write_atomic(&snap_path, yaml.as_bytes())
             .map_err(|e| StoreError::Io(format!("write {}: {e}", snap_path.display())))?;
         Ok(())
@@ -1008,12 +999,24 @@ impl EnvStore {
         let path = self.path_for(&env.name)?;
         std::fs::create_dir_all(&self.dir)
             .map_err(|e| StoreError::Io(format!("create {}: {e}", self.dir.display())))?;
-        let yaml = serde_yaml::to_string(env)
-            .map_err(|e| StoreError::Io(format!("serialize {}: {e}", env.name)))?;
+        let yaml = serialize_env_yaml(env)?;
         platform::files::write_atomic(&path, yaml.as_bytes())
             .map_err(|e| StoreError::Io(format!("write {}: {e}", path.display())))?;
         Ok(())
     }
+}
+
+/// Serialize an [`Environment`] to YAML while omitting transient per-machine computed fields
+/// (`guard` and `hidden_paths`) so on-disk YAML files remain portable and clean.
+fn serialize_env_yaml(env: &Environment) -> Result<String, StoreError> {
+    let mut val = serde_yaml::to_value(env)
+        .map_err(|e| StoreError::Io(format!("serialize {}: {e}", env.name)))?;
+    if let serde_yaml::Value::Mapping(ref mut map) = val {
+        map.remove(serde_yaml::Value::String("guard".to_owned()));
+        map.remove(serde_yaml::Value::String("hidden_paths".to_owned()));
+    }
+    serde_yaml::to_string(&val)
+        .map_err(|e| StoreError::Io(format!("serialize {}: {e}", env.name)))
 }
 
 /// Validate §20.1 narrow-only constraints of `child` against a concrete (non-`machine`) `parent`.
@@ -1389,6 +1392,8 @@ mod tests {
             checks: None,
             revision: 0,
             approved_revision: None,
+            guard: GuardMode::Off,
+            hidden_paths: Vec::new(),
         }
     }
 

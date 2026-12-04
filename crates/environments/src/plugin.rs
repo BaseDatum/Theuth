@@ -20,9 +20,9 @@ use wire::RuntimeWire as _;
 
 use crate::login::LoginRunner;
 use crate::materialize::{
-    ToolsSecretExpander, cleanup_session_dir, compute_deny_paths, default_runtime_root,
-    explicit_path_grants, materialize_in, materialize_single_with, materialize_with, merge_policy,
-    prune_session_env_dirs, resolved_sockets, sweep_runtime_dir,
+    ToolsSecretExpander, cleanup_session_dir, compute_deny_paths, compute_effective_confinement,
+    default_runtime_root, explicit_path_grants, materialize_in, materialize_single_with,
+    materialize_with, merge_policy, prune_session_env_dirs, resolved_sockets, sweep_runtime_dir,
 };
 use crate::model::{
     AccessDecision, AccessRequest, AccessRequestDecision, AccessRequestItemInput,
@@ -433,21 +433,54 @@ impl EnvironmentsService {
             .is_some_and(|s| s.active_names.iter().any(|n| n == name))
     }
 
-    /// List all environments as [`EnvironmentSummary`] with live `active_sessions` and `needs_login`.
+    /// Compute effective `(guard, hidden_paths)` for one environment on this machine.
+    #[must_use]
+    pub fn effective_confinement(
+        &self,
+        env: &Environment,
+        inventory: Option<&MachineInventory>,
+    ) -> (GuardMode, Vec<String>) {
+        compute_effective_confinement(env, inventory, &self.rt.data_dir, None)
+    }
+
+    /// Populate transient derived `guard` and `hidden_paths` on `env` for wire responses.
+    fn with_confinement(
+        &self,
+        mut env: Environment,
+        inventory: Option<&MachineInventory>,
+    ) -> Environment {
+        let (guard, hidden_paths) = self.effective_confinement(&env, inventory);
+        env.guard = guard;
+        env.hidden_paths = hidden_paths;
+        env
+    }
+
+    /// List all environments as [`EnvironmentSummary`] with live `active_sessions`, `needs_login`,
+    /// effective `guard`, and `hidden_paths`.
     pub fn list_summaries(&self) -> Result<Vec<EnvironmentSummary>, StoreError> {
         let envs = self.store.list()?;
+        let inventory = self.get_machine_inventory().ok();
         Ok(envs
             .iter()
             .map(|e| {
                 let needs_login = self.login_runner.needs_login(&e.name);
-                e.summary_with_login(self.active_sessions_for(&e.name), needs_login)
+                let (guard, hidden_paths) = self.effective_confinement(e, inventory.as_ref());
+                e.summary_with_confinement(
+                    self.active_sessions_for(&e.name),
+                    needs_login,
+                    guard,
+                    hidden_paths,
+                )
             })
             .collect())
     }
 
-    /// Load a single environment definition by name (`"machine"` returns synthesized Machine).
+    /// Load a single environment definition by name (`"machine"` returns synthesized Machine),
+    /// enriched with effective `guard` and `hidden_paths` on this machine.
     pub fn get(&self, name: &str) -> Result<Environment, StoreError> {
-        self.store.get(name)
+        let env = self.store.get(name)?;
+        let inventory = self.get_machine_inventory().ok();
+        Ok(self.with_confinement(env, inventory.as_ref()))
     }
 
     /// Load the pinned approved snapshot for `name` (refuses drafts and archived envs).
@@ -464,7 +497,8 @@ impl EnvironmentsService {
                 kind: EnvironmentChangeKind::Put,
             })
             .await;
-        Ok((saved, warnings))
+        let inventory = self.get_machine_inventory().ok();
+        Ok((self.with_confinement(saved, inventory.as_ref()), warnings))
     }
 
     /// Approve an environment (caller MUST enforce human press / approval card first).
@@ -497,7 +531,8 @@ impl EnvironmentsService {
                 kind: EnvironmentChangeKind::Approved,
             })
             .await;
-        Ok(approved)
+        let inventory = self.get_machine_inventory().ok();
+        Ok(self.with_confinement(approved, inventory.as_ref()))
     }
 
     /// Archive an environment (§21.3): live sessions carrying it are **paused** (every tool call
@@ -523,7 +558,8 @@ impl EnvironmentsService {
                 kind: EnvironmentChangeKind::Archived,
             })
             .await;
-        Ok(archived)
+        let inventory = self.get_machine_inventory().ok();
+        Ok(self.with_confinement(archived, inventory.as_ref()))
     }
 
     /// Unarchive an environment (§21.3); if restored to `Approved`, unpauses live sessions that
@@ -567,7 +603,8 @@ impl EnvironmentsService {
                 kind: EnvironmentChangeKind::Unarchived,
             })
             .await;
-        Ok(restored)
+        let inventory = self.get_machine_inventory().ok();
+        Ok(self.with_confinement(restored, inventory.as_ref()))
     }
 
     /// Delete an environment from disk.
@@ -621,6 +658,7 @@ impl EnvironmentsService {
 
     fn build_session_summaries(&self, session: SessionId) -> Vec<ActiveEnvSummary> {
         let paused_env = tools::registry::session_env_paused(session);
+        let inventory = self.get_machine_inventory().ok();
         let (names, expires) = self
             .sessions
             .read()
@@ -637,12 +675,17 @@ impl EnvironmentsService {
                         .as_deref()
                         .is_some_and(|p| p.starts_with(&format!("environment {n} ")));
                 match self.store.get(n) {
-                    Ok(env) => env.active_summary_full(
-                        expires.get(n).copied(),
-                        needs_login,
-                        login_exp,
-                        is_paused,
-                    ),
+                    Ok(env) => {
+                        let (guard, _) = self.effective_confinement(&env, inventory.as_ref());
+                        let mut summary = env.active_summary_full(
+                            expires.get(n).copied(),
+                            needs_login,
+                            login_exp,
+                            is_paused,
+                        );
+                        summary.guard = guard;
+                        summary
+                    }
                     Err(_) => ActiveEnvSummary {
                         name: n.clone(),
                         title: n.clone(),
@@ -1511,6 +1554,7 @@ impl EnvOverlay for ServiceOverlay {
         session: SessionId,
         active: &[String],
     ) -> anyhow::Result<Vec<WireActiveEnvSummary>> {
+        let inventory = self.0.get_machine_inventory().ok();
         let expires_map: HashMap<String, i64> = self
             .0
             .sessions
@@ -1521,12 +1565,13 @@ impl EnvOverlay for ServiceOverlay {
         let mut out = Vec::with_capacity(active.len());
         for name in active {
             if let Ok(env) = self.0.store.get(name) {
+                let (guard, _) = self.0.effective_confinement(&env, inventory.as_ref());
                 out.push(WireActiveEnvSummary {
                     name: env.name,
                     title: env.title,
                     color: env.color.as_str().to_owned(),
                     rules: env.policy.rules.as_str().to_owned(),
-                    guard: env.policy.guard.as_str().to_owned(),
+                    guard: guard.as_str().to_owned(),
                     expires_at_ms: expires_map.get(name).copied(),
                 });
             } else {
@@ -1580,6 +1625,7 @@ impl agent::env_hooks::EnvRuntimeHook for ServiceRuntimeHook {
             .get(&session)
             .map(|s| s.expires_at_ms.clone())
             .unwrap_or_default();
+        let inventory = self.0.get_machine_inventory().ok();
         let paused_env = tools::registry::session_env_paused(session);
         let mut out = Vec::with_capacity(active.len());
         for name in active {
@@ -1591,12 +1637,13 @@ impl agent::env_hooks::EnvRuntimeHook for ServiceRuntimeHook {
                     .is_some_and(|p| p.starts_with(&format!("environment {name} ")));
             if let Ok(env) = self.0.store.get(name) {
                 let archived = env.status == EnvStatus::Archived;
+                let (guard, _) = self.0.effective_confinement(&env, inventory.as_ref());
                 out.push(agent::env_hooks::SessionActiveEnv {
                     name: env.name.clone(),
                     title: env.title.clone(),
                     color: env.color.as_str().to_owned(),
                     rules: env.policy.rules.as_str().to_owned(),
-                    guard: env.effective_guard().as_str().to_owned(),
+                    guard: guard.as_str().to_owned(),
                     expires_at_ms: expires_map.get(name).copied(),
                     needs_login,
                     login_expires_at_ms,
@@ -2343,6 +2390,8 @@ mod tests {
             checks: None,
             revision: 0,
             approved_revision: None,
+            guard: GuardMode::Off,
+            hidden_paths: Vec::new(),
         }
     }
 
@@ -3098,5 +3147,116 @@ mod tests {
         assert_eq!(states.len(), 1);
         assert_eq!(states[0].name, "sso");
         assert_eq!(states[0].state, LoginStatus::Ok);
+    }
+
+    #[tokio::test]
+    async fn service_exposes_effective_guard_and_hidden_paths_for_open_env_and_machine() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_service(tmp.path());
+
+        // Populate machine inventory with a kube context and a gcloud config.
+        svc.put_machine_inventory(MachineInventory {
+            engine: "test-host".to_owned(),
+            scanned_at_ms: 1_700_000_000_000,
+            items: vec![
+                crate::model::InventoryItem {
+                    kind: "kube_context".to_owned(),
+                    name: "rwx".to_owned(),
+                    detail: String::new(),
+                    paths: vec![
+                        "~/.kube/config".to_owned(),
+                        "~/.kube/rwx/**".to_owned(),
+                    ],
+                },
+                crate::model::InventoryItem {
+                    kind: "gcloud_config".to_owned(),
+                    name: "default".to_owned(),
+                    detail: String::new(),
+                    paths: vec!["~/.config/gcloud".to_owned()],
+                },
+            ],
+        })
+        .unwrap();
+
+        // Create k8s-rwx-like env: fence open, stored policy.guard = off, two kube paths.
+        let mut env = simple_env("k8s-rwx", None, false);
+        env.policy.fence = Fence::Open;
+        env.policy.guard = GuardMode::Off;
+        env.primitives = vec![
+            Primitive::Path {
+                glob: "~/.kube/config".to_owned(),
+                access: crate::model::PathAccess::Read,
+            },
+            Primitive::Path {
+                glob: "~/.kube/rwx/**".to_owned(),
+                access: crate::model::PathAccess::Read,
+            },
+        ];
+        let (saved, _) = svc.put(env).await.unwrap();
+        assert_eq!(saved.guard, GuardMode::Sandboxed);
+        assert!(saved.hidden_paths.iter().any(|p| p == "~/.config/gcloud"));
+        assert!(saved.hidden_paths.iter().any(|p| p == "theuth data"));
+
+        // Verify on-disk YAML does NOT persist transient top-level `guard` or `hidden_paths`.
+        let raw_yaml =
+            std::fs::read_to_string(tmp.path().join("environments/k8s-rwx.yaml")).unwrap();
+        assert!(
+            !raw_yaml.contains("\nhidden_paths:") && !raw_yaml.starts_with("hidden_paths:"),
+            "transient hidden_paths must not be written to YAML:\n{raw_yaml}"
+        );
+
+        let approved = svc.approve("k8s-rwx").await.unwrap();
+        assert_eq!(approved.guard, GuardMode::Sandboxed);
+
+        // get_environment returns effective guard (sandboxed) even though stored policy.guard is off.
+        let detail = svc.get("k8s-rwx").unwrap();
+        assert_eq!(detail.policy.guard, GuardMode::Off);
+        assert_eq!(detail.guard, GuardMode::Sandboxed);
+        assert!(
+            detail.hidden_paths.iter().any(|p| p == "~/.config/gcloud"),
+            "expected ~/.config/gcloud in hidden_paths: {:?}",
+            detail.hidden_paths
+        );
+        assert!(
+            detail.hidden_paths.iter().any(|p| p == "theuth data"),
+            "expected 'theuth data' in hidden_paths: {:?}",
+            detail.hidden_paths
+        );
+        assert!(
+            !detail.hidden_paths.iter().any(|p| p == "~/.kube/config"),
+            "kept ~/.kube/config should not be hidden: {:?}",
+            detail.hidden_paths
+        );
+
+        // list_environments summary also exposes effective guard and hidden_paths.
+        let summaries = svc.list_summaries().unwrap();
+        let k8s_summary = summaries.iter().find(|s| s.name == "k8s-rwx").unwrap();
+        assert_eq!(k8s_summary.guard, GuardMode::Sandboxed);
+        assert!(k8s_summary.hidden_paths.iter().any(|p| p == "~/.config/gcloud"));
+        assert!(k8s_summary.hidden_paths.iter().any(|p| p == "theuth data"));
+
+        // EnvOverlay::describe_active and ServiceRuntimeHook::describe_active derive sandboxed too.
+        let sid = SessionId::new();
+        let overlay_hook = ServiceOverlay(svc.clone());
+        let overlay_active = overlay_hook
+            .describe_active(sid, &["k8s-rwx".to_owned()])
+            .await
+            .unwrap();
+        assert_eq!(overlay_active[0].guard, "sandboxed");
+
+        let runtime_hook = ServiceRuntimeHook(svc.clone());
+        let runtime_active = agent::env_hooks::EnvRuntimeHook::describe_active(
+            &runtime_hook,
+            sid,
+            &["k8s-rwx".to_owned()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(runtime_active[0].guard, "sandboxed");
+
+        // Machine environment reports guard: off and empty hidden_paths.
+        let machine = svc.get(crate::model::MACHINE_ENV_NAME).unwrap();
+        assert_eq!(machine.guard, GuardMode::Off);
+        assert!(machine.hidden_paths.is_empty());
     }
 }

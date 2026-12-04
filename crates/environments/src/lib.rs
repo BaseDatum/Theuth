@@ -28,8 +28,9 @@ pub mod wildcard;
 pub const ENVIRONMENTS_SKILL: &str = include_str!("../ENVIRONMENTS_SKILL.md");
 
 pub use materialize::{
-    MergedPolicy, RUNTIME_ENV_SUBDIR, SecretExpander, ToolsSecretExpander, cleanup_session_dir,
-    compute_deny_paths, compute_deny_paths_with_home, default_runtime_root, materialize,
+    MergedPolicy, RUNTIME_ENV_SUBDIR, SecretExpander, THEUTH_DATA_DISPLAY_LABEL,
+    ToolsSecretExpander, cleanup_session_dir, compute_deny_paths, compute_deny_paths_with_home,
+    compute_effective_confinement, default_runtime_root, format_hidden_paths, materialize,
     materialize_in, materialize_with, merge_policy, resolve_env_file_refs, session_env_dir,
     sweep_runtime_dir,
 };

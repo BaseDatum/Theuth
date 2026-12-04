@@ -252,6 +252,8 @@ mod tests {
             checks: None,
             revision: 0,
             approved_revision: None,
+            guard: GuardMode::Off,
+            hidden_paths: Vec::new(),
         }
     }
 

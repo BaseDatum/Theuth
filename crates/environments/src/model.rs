@@ -432,6 +432,12 @@ pub struct Environment {
     /// Revision last approved by a human, if any (§17.4 L1, §19.1).
     #[serde(default)]
     pub approved_revision: Option<u64>,
+    /// Effective derived guard mode on this machine (`off` | `sandboxed`), computed on read (never stored in YAML).
+    #[serde(default)]
+    pub guard: GuardMode,
+    /// Computed credential/data locations hidden from chats using this environment (`~/…` display form, `"theuth data"` for the data dir).
+    #[serde(default)]
+    pub hidden_paths: Vec<String>,
 }
 
 impl Environment {
@@ -461,6 +467,8 @@ impl Environment {
             checks: None,
             revision: 0,
             approved_revision: Some(0),
+            guard: GuardMode::Off,
+            hidden_paths: Vec::new(),
         }
     }
 
@@ -511,6 +519,23 @@ impl Environment {
         active_sessions: Vec<SessionId>,
         needs_login: bool,
     ) -> EnvironmentSummary {
+        self.summary_with_confinement(
+            active_sessions,
+            needs_login,
+            self.effective_guard(),
+            Vec::new(),
+        )
+    }
+
+    /// Build an [`EnvironmentSummary`] with explicit `needs_login`, derived `guard`, and `hidden_paths`.
+    #[must_use]
+    pub fn summary_with_confinement(
+        &self,
+        active_sessions: Vec<SessionId>,
+        needs_login: bool,
+        guard: GuardMode,
+        hidden_paths: Vec<String>,
+    ) -> EnvironmentSummary {
         let archived = self.status == EnvStatus::Archived;
         let paused = archived && !active_sessions.is_empty();
         EnvironmentSummary {
@@ -521,7 +546,8 @@ impl Environment {
             status: self.status,
             rules: self.policy.rules,
             fence: self.policy.fence,
-            guard: self.effective_guard(),
+            guard,
+            hidden_paths,
             auto_off: self.policy.auto_off.clone(),
             primitive_counts: PrimitiveCounts::from_primitives(&self.primitives),
             checks_passed: self.checks.as_ref().map(|c| c.passed),
@@ -728,6 +754,9 @@ pub struct EnvironmentSummary {
     pub fence: Fence,
     /// Derived guard mode.
     pub guard: GuardMode,
+    /// Computed credential/data locations hidden from chats using this environment (`~/…` display form, `"theuth data"` for the data dir).
+    #[serde(default)]
+    pub hidden_paths: Vec<String>,
     /// Optional auto-off humantime duration string.
     pub auto_off: Option<String>,
     /// Counts per primitive kind.
@@ -1680,6 +1709,8 @@ policy:
             checks: None,
             revision: 0,
             approved_revision: None,
+            guard: GuardMode::Off,
+            hidden_paths: Vec::new(),
         };
         assert!(validate_environment_logins(&env).is_err());
 

@@ -507,6 +507,71 @@ pub fn compute_deny_paths_with_home(
     deny_set.into_iter().collect()
 }
 
+/// Display label shown in `hidden_paths` for the theuth data directory.
+pub const THEUTH_DATA_DISPLAY_LABEL: &str = "theuth data";
+
+/// Compute an environment's effective confinement `(guard, hidden_paths)` on this machine.
+///
+/// - `machine` always reports `(GuardMode::Off, vec![])`.
+/// - Non-machine environments compute `deny_paths` against `inventory` + `access_rules::credential_paths()`
+///   minus kept grants, plus `data_dir`, derive `guard = env.effective_guard_with_denies(!deny_paths.is_empty())`,
+///   and format each deny path as home-relative `~/…` (with `data_dir` shown as `"theuth data"`).
+#[must_use]
+pub fn compute_effective_confinement(
+    env: &Environment,
+    inventory: Option<&MachineInventory>,
+    data_dir: &Path,
+    home: Option<&Path>,
+) -> (GuardMode, Vec<String>) {
+    if env.name == crate::model::MACHINE_ENV_NAME {
+        return (GuardMode::Off, Vec::new());
+    }
+    let deny_paths = compute_deny_paths_with_home(&[env], inventory, data_dir, home);
+    let guard = env.effective_guard_with_denies(!deny_paths.is_empty());
+    let hidden_paths = format_hidden_paths(&deny_paths, data_dir, home);
+    (guard, hidden_paths)
+}
+
+/// Format computed `deny_paths` for UI display: home-relative `~/…`, with `data_dir` shown as `"theuth data"`.
+#[must_use]
+pub fn format_hidden_paths(
+    deny_paths: &[PathBuf],
+    data_dir: &Path,
+    home: Option<&Path>,
+) -> Vec<String> {
+    let resolved_home: Option<PathBuf> = home.map(Path::to_path_buf).or_else(dirs::home_dir);
+    let mut paths: BTreeSet<String> = BTreeSet::new();
+    let mut has_data_dir = false;
+
+    for p in deny_paths {
+        if !data_dir.as_os_str().is_empty() && p == data_dir {
+            has_data_dir = true;
+            continue;
+        }
+        let display = if let Some(ref h) = resolved_home
+            && let Ok(rel) = p.strip_prefix(h)
+        {
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            if rel_str.is_empty() {
+                "~".to_owned()
+            } else {
+                format!("~/{rel_str}")
+            }
+        } else {
+            p.to_string_lossy().replace('\\', "/")
+        };
+        if !display.is_empty() {
+            paths.insert(display);
+        }
+    }
+
+    let mut out: Vec<String> = paths.into_iter().collect();
+    if has_data_dir {
+        out.push(THEUTH_DATA_DISPLAY_LABEL.to_owned());
+    }
+    out
+}
+
 /// If `path` ends with a pure directory wildcard component (`/**` or `/*`) and has no earlier
 /// glob wildcards, return the concrete directory prefix. Returns `None` for filename-level
 /// globs with literal prefixes/suffixes (like `/Users/alice/.ssh/id_*`) so callers never
@@ -1300,6 +1365,8 @@ mod tests {
             checks: None,
             revision: 0,
             approved_revision: None,
+            guard: GuardMode::Off,
+            hidden_paths: Vec::new(),
         };
 
         let env_b = Environment {
@@ -1357,6 +1424,8 @@ mod tests {
             checks: None,
             revision: 0,
             approved_revision: None,
+            guard: GuardMode::Off,
+            hidden_paths: Vec::new(),
         };
 
         let expander = MapSecretExpander::new(&[
@@ -1441,6 +1510,8 @@ mod tests {
             checks: None,
             revision: 1,
             approved_revision: Some(1),
+            guard: GuardMode::Off,
+            hidden_paths: Vec::new(),
         };
 
         // 1. Plain var clash -> error
@@ -1537,6 +1608,8 @@ mod tests {
             checks: None,
             revision: 1,
             approved_revision: Some(1),
+            guard: GuardMode::Off,
+            hidden_paths: Vec::new(),
         };
         let inv = MachineInventory {
             engine: "eng-1".to_owned(),
@@ -1584,6 +1657,8 @@ mod tests {
             checks: None,
             revision: 1,
             approved_revision: Some(1),
+            guard: GuardMode::Off,
+            hidden_paths: Vec::new(),
         };
         let denied = compute_deny_paths_with_home(&[&env], None, &home.join(".theuth"), Some(home));
         assert!(!denied.contains(&ssh_dir));
@@ -1616,6 +1691,8 @@ mod tests {
             checks: None,
             revision: 1,
             approved_revision: Some(1),
+            guard: GuardMode::Off,
+            hidden_paths: Vec::new(),
         };
         let expander = MapSecretExpander::new(&[("{{secret:my-secret}}", "real-secret-val")]);
         let mat = materialize_in(&config_dir, session, &[&env_var_sec], &expander)
@@ -1644,6 +1721,8 @@ mod tests {
             checks: None,
             revision: 1,
             approved_revision: Some(1),
+            guard: GuardMode::Off,
+            hidden_paths: Vec::new(),
         };
         let mcp_b = Environment {
             name: "mcp-b".to_owned(),
@@ -1660,6 +1739,8 @@ mod tests {
             checks: None,
             revision: 1,
             approved_revision: Some(1),
+            guard: GuardMode::Off,
+            hidden_paths: Vec::new(),
         };
         let err = materialize_in(&config_dir, session, &[&mcp_a, &mcp_b], &MapSecretExpander::new(&[]))
             .await
@@ -1669,5 +1750,87 @@ mod tests {
             err.contains("kubernetes") && err.contains("NAMESPACE") && err.contains("clash"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn effective_confinement_reports_sandboxed_and_hidden_paths_for_open_k8s_and_off_for_machine() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let data_dir = home.join(".theuth-test-data");
+
+        // k8s-rwx-like env: fence open, stored guard: off, two kube paths kept.
+        let k8s_rwx = Environment {
+            name: "k8s-rwx".to_owned(),
+            title: "K8s RWX".to_owned(),
+            parent: crate::model::default_parent(),
+            color: EnvColor::Blue,
+            status: EnvStatus::Approved,
+            created_by: "human".to_owned(),
+            primitives: vec![
+                Primitive::Path {
+                    glob: "~/.kube/config".to_owned(),
+                    access: PathAccess::Read,
+                },
+                Primitive::Path {
+                    glob: "~/.kube/rwx/**".to_owned(),
+                    access: PathAccess::Read,
+                },
+            ],
+            policy: EnvPolicy {
+                fence: Fence::Open,
+                guard: GuardMode::Off,
+                ..EnvPolicy::default()
+            },
+            checks: None,
+            revision: 1,
+            approved_revision: Some(1),
+            guard: GuardMode::Off,
+            hidden_paths: Vec::new(),
+        };
+        let inv = MachineInventory {
+            engine: "mac-test".to_owned(),
+            scanned_at_ms: 1_700_000_000_000,
+            items: vec![
+                crate::model::InventoryItem {
+                    kind: "kube_context".to_owned(),
+                    name: "rwx".to_owned(),
+                    detail: String::new(),
+                    paths: vec!["~/.kube/config".to_owned(), "~/.kube/rwx/cluster.yaml".to_owned()],
+                },
+                crate::model::InventoryItem {
+                    kind: "gcloud_config".to_owned(),
+                    name: "work".to_owned(),
+                    detail: String::new(),
+                    paths: vec!["~/.config/gcloud".to_owned()],
+                },
+            ],
+        };
+
+        let (guard, hidden) =
+            compute_effective_confinement(&k8s_rwx, Some(&inv), &data_dir, Some(home));
+        assert_eq!(guard, GuardMode::Sandboxed);
+        assert!(
+            hidden.iter().any(|p| p == "~/.config/gcloud"),
+            "gcloud must be hidden in home-relative form: {hidden:?}"
+        );
+        assert!(
+            hidden.iter().any(|p| p == THEUTH_DATA_DISPLAY_LABEL),
+            "theuth data dir must be shown as '{THEUTH_DATA_DISPLAY_LABEL}': {hidden:?}"
+        );
+        assert!(
+            !hidden.iter().any(|p| p == "~/.kube/config"),
+            "kept kube path must not appear in hidden_paths: {hidden:?}"
+        );
+        assert!(
+            !hidden.iter().any(|p| p.contains(".theuth-test-data")),
+            "raw data_dir path must be replaced by '{THEUTH_DATA_DISPLAY_LABEL}': {hidden:?}"
+        );
+
+        // Machine environment always reports Off and no hidden paths.
+        let machine = Environment::synthesized_machine();
+        let (machine_guard, machine_hidden) =
+            compute_effective_confinement(&machine, Some(&inv), &data_dir, Some(home));
+        assert_eq!(machine_guard, GuardMode::Off);
+        assert!(machine_hidden.is_empty(), "machine must hide nothing: {machine_hidden:?}");
     }
 }
