@@ -3953,6 +3953,31 @@ impl Message<BindSession> for Schedule {
     }
 }
 
+fn spawn_schedules_mirror(
+    rt: &Runtime,
+    pool: sqlx::SqlitePool,
+    dir: PathBuf,
+) -> tokio::task::JoinHandle<()> {
+    let rt = rt.clone();
+    tokio::spawn(async move {
+        if rt
+            .lookup_when::<replica::Replica>(replica::REPLICA_ACTOR)
+            .await
+            .is_none()
+        {
+            tracing::info!(
+                "{DIR}: replica plugin not running; {} stays local",
+                dir.display()
+            );
+            return;
+        }
+        match replica::files::mirror(&pool, &dir, DIR, Some(Arc::new(RoutinePolicy))).await {
+            Ok(_) => tracing::info!("{DIR}: {} replicates", dir.display()),
+            Err(e) => tracing::warn!("{DIR}: {e:#}; {} stays local", dir.display()),
+        }
+    })
+}
+
 /// The plugin (34 §5): reads `schedule`, opens the store, spawns [`Schedule`]
 /// as [`SCHEDULE_ACTOR`], subscribes it to [`agent::AgentEvent`], starts the
 /// watcher and the tick loop, and registers the `schedule` tool once the
@@ -3984,15 +4009,6 @@ impl runtime::Plugin for SchedulePlugin {
             tracing::warn!("schedule unavailable: {}: {e}", dir.display());
             return Ok(());
         }
-        // 67 §5.1: the directory is a replicated table; a hand edit anywhere lands everywhere.
-        // 185: except the plugin-owned local routines; same-name routines keep both.
-        tokio::spawn(replica::files::mirror_at(
-            rt.data_dir.join(DB),
-            dir.clone(),
-            DIR,
-            std::time::Duration::from_secs(120),
-            Some(Arc::new(RoutinePolicy)),
-        ));
         // 109 §4.6 step 12: a run whose session has an open turn stays open
         // and re-attaches to the resumed turn's `TurnFinished`; `agent`
         // started before us, so its answer is final. 139 §5.1 item 5: only
@@ -4015,6 +4031,11 @@ impl runtime::Plugin for SchedulePlugin {
                     return Ok(());
                 }
             };
+        // 67 §5.1: the directory is a replicated table; a hand edit anywhere lands everywhere.
+        // 185: except the plugin-owned local routines; same-name routines keep both.
+        // Reuse the store's pool after `Store::open_sparing` finishes migrations + VACUUM so no
+        // second pool races DDL/VACUUM on `schedule.sqlite`.
+        spawn_schedules_mirror(rt, store.pool().clone(), dir.clone());
         let timeout = Duration::from_secs(cfg.run_timeout_secs);
         // 40 §4.2: the sensor-profile pool; the worker is this binary (`t subprocess`,
         // 08 §9) as for the main runtime. Without it Monty sensors are `Unavailable`.
@@ -7467,5 +7488,104 @@ mod event_dispatch_tests {
             rendered.contains("  debounce: \"30s\\nevery: 1m\"\n"),
             "debounce must be YAML-quoted via yaml_str: {rendered}"
         );
+    }
+
+    #[tokio::test]
+    async fn schedules_mirror_reuses_store_pool_after_open_and_vacuum() {
+        use runtime::Plugin as _;
+        use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().to_path_buf();
+        let db = data_dir.join(DB);
+        let dir = data_dir.join(DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("daily.md"), "---\nevery: 1h\n---\nping\n").unwrap();
+
+        // Seed a legacy `schedule.sqlite` with auto_vacuum = 0 (NONE) so Store::open_sparing
+        // must run both sqlx migrations and a full VACUUM.
+        {
+            let opts = SqliteConnectOptions::new()
+                .filename(&db)
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Wal);
+            let legacy = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(opts)
+                .await
+                .unwrap();
+            sqlx::query("CREATE TABLE legacy_pad (id INTEGER PRIMARY KEY, body BLOB)")
+                .execute(&legacy)
+                .await
+                .unwrap();
+            let blob = vec![0x5Au8; 4096];
+            for i in 0..32_i64 {
+                sqlx::query("INSERT INTO legacy_pad (id, body) VALUES (?, ?)")
+                    .bind(i)
+                    .bind(&blob)
+                    .execute(&legacy)
+                    .await
+                    .unwrap();
+            }
+            sqlx::query("DROP TABLE legacy_pad")
+                .execute(&legacy)
+                .await
+                .unwrap();
+            sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+                .execute(&legacy)
+                .await
+                .unwrap();
+            legacy.close().await;
+        }
+
+        // Start replica first so REPLICA_ACTOR is already live when schedule opens its store
+        // (the exact condition under which spawning mirror_at before Store::open raced).
+        let rt = Runtime::new(figment::Figment::new(), data_dir.clone());
+        Box::new(replica::ReplicaPlugin).start(&rt).await.unwrap();
+
+        let (store, spared) = store::Store::open_sparing(&db, &HashSet::new())
+            .await
+            .unwrap();
+        assert!(spared.is_empty());
+
+        let mode: i64 = sqlx::query_scalar("PRAGMA auto_vacuum")
+            .persistent(false)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(mode, 2, "Store::open_sparing must migrate to auto_vacuum=2");
+
+        // Now attach the schedules mirror on the store's own pool.
+        let handle = spawn_schedules_mirror(&rt, store.pool().clone(), dir.clone());
+        handle.await.unwrap();
+
+        // Wait briefly for the mirror's initial background scan to project `daily.md`.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut found = false;
+        while tokio::time::Instant::now() < deadline {
+            let count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM schedules WHERE path = 'daily.md'")
+                    .fetch_one(store.pool())
+                    .await
+                    .unwrap_or(0);
+            if count == 1 {
+                found = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            found,
+            "mirror reusing store.pool() must populate the `schedules` table"
+        );
+
+        // Store's own `runs` table remains healthy on the shared pool.
+        store
+            .insert_run("daily", None, Local::now(), Some("ok"))
+            .await
+            .unwrap();
+        assert_eq!(store.history("daily", 5).await.unwrap().len(), 1);
+
+        rt.shutdown.cancel();
     }
 }
