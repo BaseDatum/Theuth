@@ -44,6 +44,7 @@ firecrawl-native = { path = "crates/firecrawl-native" }
 scrape = { path = "crates/scrape" }
 routes = { path = "crates/routes" }
 computer = { path = "crates/computer" }
+winstream = { path = "crates/winstream" }  # 240: live native window panes (`show_window`)
 surface = { path = "crates/surface" }
 link = { path = "crates/link" }
 nodes = { path = "crates/nodes" }
@@ -392,10 +393,14 @@ xcap = { version = "0.9", default-features = false }
 enigo = "0.6"
 image = { version = "0.25", default-features = false, features = ["png"] }
 objc2-core-graphics = { version = "0.3", features = ["CGWindow"] }
-# Spike 121: in-process macOS screenshots via SCScreenshotManager. Pulls apple-cf +
+# Spike 121 + 240: in-process macOS screenshots & live SCStream capture. Pulls apple-cf +
 # apple-metal and compiles a Swift bridge in build.rs (needs `swift` + macOS SDK on
 # every macOS build host). `macos_15_0` = the desktop app's floor; `macos_14_0` would do.
-screencapturekit = { version = "11", default-features = false, features = ["macos_15_0"] }
+screencapturekit = { version = "12.0.1", default-features = false, features = ["macos_15_0"] }
+# 240: VideoToolbox hardware H.264/HEVC encoding for live window panes.
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn", "bitflags"] }  # 240
+objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMAttachment", "CMBase", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMTime", "bitflags"] }  # 240
+objc2-video-toolbox = { version = "0.3.2", default-features = false, features = ["std", "VTBase", "VTCompressionProperties", "VTCompressionSession", "VTErrors", "VTSession", "VTUtilities", "VTVideoEncoderList", "bitflags", "block2", "objc2", "objc2-core-media", "objc2-core-video"] }  # 240
 # 96: the accessibility reader behind `screen_context` (AXUIElement hit-test + attributes);
 # objc2's ApplicationServices bindings, same family and versions as the entries above.
 objc2-application-services = { version = "0.3", default-features = false, features = ["std", "HIServices", "AXUIElement", "AXError", "libc"] }  # 96
