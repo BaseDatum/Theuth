@@ -10,8 +10,9 @@
 //! dir. No peer has it → "unavailable: …".
 //!
 //! Wire: `LengthDelimitedCodec` frames of postcard. One [`Req`] per stream,
-//! then [`Reply`] frames: `Missing`, or `Chunk`… `End` (files stream in
-//! [`CHUNK`]-byte pieces, well under [`MAX_FRAME`]), or one `Record`.
+//! then [`Reply`] frames: `Missing`, or `Located` (for `iroh-blobs` transfer),
+//! or `Chunk`… `End` (legacy fallback: files stream in [`CHUNK`]-byte pieces,
+//! well under [`MAX_FRAME`]), or one `Record`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -39,8 +40,11 @@ use crate::store::Stores;
 pub const MAX_FRAME: usize = 64 * 1024 * 1024;
 /// File bytes per `Chunk` frame.
 const CHUNK: usize = 4 * 1024 * 1024;
-/// Per-peer budget for one fetch.
+/// Per-peer budget for one fetch (or idle window during an `iroh-blobs` download).
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// Per-peer budget for a `Req::Locate` metadata lookup.
+#[cfg(not(target_os = "ios"))]
+const LOCATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// One request per stream.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +78,13 @@ pub enum Req {
         /// The holder's local id; never a path.
         id: String,
     },
+    /// Look up the BLAKE3 hash and byte size of a logical mesh path (`artifacts/<name>`,
+    /// `attachments/<name>`, or `spill/<session>/<call_id>.txt`) for transfer over
+    /// `iroh-blobs`. Appended so pre-upgrade peers keep identical postcard discriminants.
+    Locate {
+        /// Logical relative path under `<data_dir>`.
+        path: String,
+    },
 }
 
 /// Answer frames.
@@ -87,6 +98,14 @@ pub enum Reply {
     End,
     /// An [`crate::Artifact`] as JSON (paths are the serving engine's).
     Record(Vec<u8>),
+    /// Answer to [`Req::Locate`]: the BLAKE3 hash (32 bytes) and file size in the
+    /// responder's `iroh-blobs` store. Appended for wire compatibility.
+    Located {
+        /// Raw 32-byte BLAKE3 digest (`iroh_blobs::Hash::from_bytes`).
+        blake3: [u8; 32],
+        /// File size in bytes.
+        size: u64,
+    },
 }
 
 type Stream = Framed<Box<dyn ByteStream>, LengthDelimitedCodec>;
@@ -253,14 +272,80 @@ pub fn spill_path(data_dir: &Path, session: SessionId, call_id: &str) -> PathBuf
 }
 
 /// Serve `theuth/artifacts/1` until shutdown; waits for the mesh transport first.
+/// On non-iOS engines this also opens `<data_dir>/blobs/` (`iroh-blobs` [`FsStore`])
+/// and registers it on the mesh's iroh router so paired peers can fetch blobs directly.
 pub async fn serve(rt: Runtime, stores: Arc<Stores>) {
-    if let Some(transport) = replica::transport(&rt).await {
-        serve_on(rt, transport, stores).await;
+    let Some(transport) = replica::transport(&rt).await else {
+        return;
+    };
+    #[cfg(not(target_os = "ios"))]
+    let blobs = if let Some(net) = ::mesh::net() {
+        let dir = rt.data_dir.join(crate::blobs::BLOBS_DIR);
+        match crate::blobs::BlobService::open(&dir, net.clone()).await {
+            Ok(svc) => {
+                net.set_blobs(svc.protocol());
+                crate::blobs::install_global(svc.clone());
+                Some(svc)
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "iroh-blobs store unavailable, continuing on legacy artifacts protocol: {e:#}"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "ios"))]
+    serve_on_with_blobs(rt, transport, stores, blobs).await;
+    #[cfg(target_os = "ios")]
+    serve_on(rt, transport, stores).await;
+}
+
+/// The accept loop of [`serve`] on a given transport (legacy protocol only).
+pub async fn serve_on(rt: Runtime, transport: Arc<dyn Transport>, stores: Arc<Stores>) {
+    #[cfg(not(target_os = "ios"))]
+    serve_on_with_blobs(rt, transport, stores, None).await;
+    #[cfg(target_os = "ios")]
+    serve_on_inner(rt, transport, stores).await;
+}
+
+/// The accept loop of [`serve`] on a given transport, with an optional `iroh-blobs` service
+/// answering [`Req::Locate`] requests.
+#[cfg(not(target_os = "ios"))]
+pub async fn serve_on_with_blobs(
+    rt: Runtime,
+    transport: Arc<dyn Transport>,
+    stores: Arc<Stores>,
+    blobs: Option<Arc<crate::blobs::BlobService>>,
+) {
+    loop {
+        let accepted = tokio::select! {
+            () = rt.shutdown.cancelled() => return,
+            a = transport.accept(ALPN_ARTIFACTS) => a,
+        };
+        match accepted {
+            Ok((peer, stream)) => {
+                let (rt, stores, blobs) = (rt.clone(), stores.clone(), blobs.clone());
+                tokio::spawn(async move {
+                    if let Err(e) =
+                        answer_with_blobs(&rt, &stores, framed(stream), blobs.as_deref()).await
+                    {
+                        tracing::debug!(%peer, error = %e, "artifacts mesh stream ended");
+                    }
+                });
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "artifacts mesh accept");
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        }
     }
 }
 
-/// The accept loop of [`serve`] on a given transport.
-pub async fn serve_on(rt: Runtime, transport: Arc<dyn Transport>, stores: Arc<Stores>) {
+#[cfg(target_os = "ios")]
+async fn serve_on_inner(rt: Runtime, transport: Arc<dyn Transport>, stores: Arc<Stores>) {
     loop {
         let accepted = tokio::select! {
             () = rt.shutdown.cancelled() => return,
@@ -283,8 +368,66 @@ pub async fn serve_on(rt: Runtime, transport: Arc<dyn Transport>, stores: Arc<St
     }
 }
 
-/// One accepted stream: request in, reply frames out.
-pub async fn answer(rt: &Runtime, stores: &Stores, mut framed: Stream) -> anyhow::Result<()> {
+/// Resolve a [`Req::Locate`] logical relative path to `(allowed_root, candidate_file)`.
+/// Only `artifacts/<name>`, `attachments/<name>`, and `spill/<session>/<sanitized>.txt`
+/// are accepted; any traversal or unknown prefix is rejected.
+fn resolve_locate_path(
+    rt: &Runtime,
+    stores: &Stores,
+    rel_path: &str,
+) -> anyhow::Result<(PathBuf, PathBuf)> {
+    if let Some(name) = rel_path.strip_prefix("artifacts/") {
+        anyhow::ensure!(plain_name(name), "bad blob name");
+        let root = stores.durable().dir.clone();
+        return Ok((root.clone(), root.join(name)));
+    }
+    if let Some(name) = rel_path.strip_prefix("attachments/") {
+        anyhow::ensure!(plain_name(name), "bad attachment name");
+        let root = attachments_dir(&rt.data_dir);
+        return Ok((root.clone(), root.join(name)));
+    }
+    if let Some(rest) = rel_path.strip_prefix("spill/") {
+        let Some((sess_str, file)) = rest.split_once('/') else {
+            anyhow::bail!("bad spill path");
+        };
+        anyhow::ensure!(plain_name(file), "bad spill file name");
+        let session: SessionId = sess_str
+            .parse()
+            .map_err(|_| anyhow::anyhow!("bad spill session"))?;
+        let Some(stem) = file.strip_suffix(".txt") else {
+            anyhow::bail!("bad spill extension");
+        };
+        anyhow::ensure!(
+            !stem.is_empty() && agent::spill::sanitize(stem) == stem,
+            "bad spill call id"
+        );
+        let root = rt.data_dir.join("spill");
+        return Ok((root, spill_path(&rt.data_dir, session, stem)));
+    }
+    anyhow::bail!("unsupported locate path")
+}
+
+/// One accepted stream: request in, reply frames out (without an `iroh-blobs` store).
+pub async fn answer(rt: &Runtime, stores: &Stores, framed: Stream) -> anyhow::Result<()> {
+    #[cfg(not(target_os = "ios"))]
+    {
+        answer_with_blobs(rt, stores, framed, None).await
+    }
+    #[cfg(target_os = "ios")]
+    {
+        answer_inner(rt, stores, framed).await
+    }
+}
+
+/// One accepted stream: request in, reply frames out, optionally backed by `blobs` for
+/// [`Req::Locate`].
+#[cfg(not(target_os = "ios"))]
+pub async fn answer_with_blobs(
+    rt: &Runtime,
+    stores: &Stores,
+    mut framed: Stream,
+    blobs: Option<&crate::blobs::BlobService>,
+) -> anyhow::Result<()> {
     let first = framed
         .next()
         .await
@@ -320,6 +463,82 @@ pub async fn answer(rt: &Runtime, stores: &Stores, mut framed: Stream) -> anyhow
         }
         #[cfg(not(unix))]
         Req::GetContactFile { .. } => contact_missing(&mut framed).await,
+        Req::Locate { path } => {
+            let (root, candidate) = resolve_locate_path(rt, stores, &path)?;
+            match tokio::fs::metadata(&candidate).await {
+                Ok(meta) if meta.is_file() => {}
+                Ok(_) => {
+                    framed.send(encode(&Reply::Missing)?).await?;
+                    return Ok(());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    framed.send(encode(&Reply::Missing)?).await?;
+                    return Ok(());
+                }
+                Err(e) => return Err(e.into()),
+            }
+            let (real_root, real_file) = tokio::task::spawn_blocking(move || {
+                Ok::<_, std::io::Error>((
+                    std::fs::canonicalize(&root)?,
+                    std::fs::canonicalize(&candidate)?,
+                ))
+            })
+            .await??;
+            anyhow::ensure!(
+                real_file.starts_with(&real_root),
+                "locate path escapes its directory"
+            );
+            let Some(svc) = blobs else {
+                // Close stream without answering `Missing` so the fetcher falls back to
+                // the legacy chunk protocol rather than treating the file as absent.
+                anyhow::bail!("blobs store unavailable");
+            };
+            let (hash, size) = svc.import_file(&path, &real_file).await?;
+            framed
+                .send(encode(&Reply::Located {
+                    blake3: *hash.as_bytes(),
+                    size,
+                })?)
+                .await?;
+            Ok(())
+        }
+    }
+}
+
+#[cfg(target_os = "ios")]
+async fn answer_inner(rt: &Runtime, stores: &Stores, mut framed: Stream) -> anyhow::Result<()> {
+    let first = framed
+        .next()
+        .await
+        .ok_or_else(|| anyhow::anyhow!("closed before the request"))??;
+    let req: Req = postcard::from_bytes(&first)?;
+    match req {
+        Req::Get { hash } => {
+            anyhow::ensure!(plain_name(&hash), "bad blob name");
+            send_file(&mut framed, &stores.durable().dir.join(hash)).await
+        }
+        Req::GetSpill { session, call_id } => {
+            send_file(&mut framed, &spill_path(&rt.data_dir, session, &call_id)).await
+        }
+        Req::Record { call_id } => {
+            let reply = match stores.durable().get(&call_id).await {
+                Ok(a) => Reply::Record(serde_json::to_vec(&a)?),
+                Err(_) => Reply::Missing,
+            };
+            framed.send(encode(&reply)?).await?;
+            Ok(())
+        }
+        Req::GetAttachment { name } => {
+            anyhow::ensure!(plain_name(&name), "bad attachment name");
+            send_file(&mut framed, &attachments_dir(&rt.data_dir).join(name)).await
+        }
+        #[cfg(unix)]
+        Req::GetContactFile { id } => {
+            send_contact_file(&mut framed, &rt.data_dir, held(id).await).await
+        }
+        #[cfg(not(unix))]
+        Req::GetContactFile { .. } => contact_missing(&mut framed).await,
+        Req::Locate { .. } => anyhow::bail!("blobs store unavailable on iOS"),
     }
 }
 
@@ -466,12 +685,168 @@ async fn ask_one(
     anyhow::bail!("peer closed mid-answer")
 }
 
-/// Fetch a file answered as `Chunk`… `End` into `dest` (written beside it,
-/// renamed into place); `Ok(false)` when no connected peer has it. Each peer
-/// attempt starts a fresh temp file, so one that fails mid-stream never
-/// leaves its bytes in front of the next peer's. With `expect_sha`, a reply
-/// whose sha256 does not start with it is discarded and the next peer asked.
+/// Outcome of a single [`Req::Locate`] probe against one peer.
+#[cfg(not(target_os = "ios"))]
+enum LocateOutcome {
+    /// Peer has the file imported in its `iroh-blobs` store.
+    Found { blake3: [u8; 32], size: u64 },
+    /// Peer answered `Reply::Missing`: it does not hold the file.
+    Missing,
+    /// Peer closed the stream, rejected the unknown variant, timed out, or has no blobs store:
+    /// fall back to the legacy chunk protocol for this peer.
+    Unsupported,
+}
+
+#[cfg(not(target_os = "ios"))]
+async fn locate_one(t: &dyn Transport, peer: &PeerId, path: &str) -> LocateOutcome {
+    let Ok(req) = encode(&Req::Locate {
+        path: path.to_owned(),
+    }) else {
+        return LocateOutcome::Unsupported;
+    };
+    let probe = async {
+        let mut framed = framed(t.open(peer, ALPN_ARTIFACTS).await?);
+        framed.send(req).await?;
+        let Some(frame) = framed.next().await else {
+            return Ok(LocateOutcome::Unsupported);
+        };
+        let reply: Reply = postcard::from_bytes(&frame?)?;
+        Ok::<_, anyhow::Error>(match reply {
+            Reply::Located { blake3, size } => LocateOutcome::Found { blake3, size },
+            Reply::Missing => LocateOutcome::Missing,
+            _ => LocateOutcome::Unsupported,
+        })
+    };
+    match tokio::time::timeout(LOCATE_TIMEOUT, probe).await {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(e)) => {
+            tracing::debug!(%peer, error = %e, "artifacts locate fell back to chunks");
+            LocateOutcome::Unsupported
+        }
+        Err(_) => {
+            tracing::debug!(%peer, "artifacts locate timed out; falling back to chunks");
+            LocateOutcome::Unsupported
+        }
+    }
+}
+
+/// Fetch a file into `dest` (written beside it, renamed atomically into place);
+/// `Ok(false)` when no connected peer has it.
+///
+/// Legacy chunk-only wrapper kept for unit tests and iOS.
+#[cfg(any(test, target_os = "ios"))]
 async fn fetch_file(
+    t: &dyn Transport,
+    prefer: Option<&PeerId>,
+    req: &Req,
+    dest: &Path,
+    expect_sha: Option<&str>,
+) -> anyhow::Result<bool> {
+    #[cfg(not(target_os = "ios"))]
+    {
+        fetch_file_with_blobs(t, prefer, None, req, dest, expect_sha, None).await
+    }
+    #[cfg(target_os = "ios")]
+    {
+        fetch_file_legacy(t, prefer, req, dest, expect_sha).await
+    }
+}
+
+/// Fetch a file into `dest`, preferring `Req::Locate` + `iroh-blobs` multi-source verified
+/// transfer when `blobs` and `rel_path` are available, and falling back to the legacy chunk
+/// protocol per peer when a peer does not understand `Locate` or refuses `iroh_blobs::ALPN`.
+#[cfg(not(target_os = "ios"))]
+async fn fetch_file_with_blobs(
+    t: &dyn Transport,
+    prefer: Option<&PeerId>,
+    rel_path: Option<&str>,
+    legacy_req: &Req,
+    dest: &Path,
+    expect_sha: Option<&str>,
+    blobs: Option<&crate::blobs::BlobService>,
+) -> anyhow::Result<bool> {
+    let peers = ordered(t, prefer);
+    if peers.is_empty() {
+        return Ok(false);
+    }
+    let mut known_missing = std::collections::HashSet::new();
+    let mut legacy_bytes: Option<Bytes> = None;
+
+    for peer in &peers {
+        if let (Some(svc), Some(rel)) = (blobs, rel_path) {
+            match locate_one(t, peer, rel).await {
+                LocateOutcome::Missing => {
+                    known_missing.insert(peer.clone());
+                    continue;
+                }
+                LocateOutcome::Found { blake3, size } => {
+                    let hash = iroh_blobs::Hash::from_bytes(blake3);
+                    let mut providers = Vec::with_capacity(peers.len());
+                    providers.push(peer.clone());
+                    for other in &peers {
+                        if other != peer && !known_missing.contains(other) {
+                            providers.push(other.clone());
+                        }
+                    }
+                    match svc
+                        .download_to_path(hash, size, &providers, dest, expect_sha, TIMEOUT)
+                        .await
+                    {
+                        Ok(()) => return Ok(true),
+                        Err(crate::blobs::DownloadError::Verification(msg)) => {
+                            tracing::debug!(
+                                %peer,
+                                error = %msg,
+                                "artifacts blob failed verification; skipping peer"
+                            );
+                            continue;
+                        }
+                        Err(crate::blobs::DownloadError::Transfer(e)) => {
+                            tracing::debug!(
+                                %peer,
+                                error = %e,
+                                "artifacts blob transfer failed; falling back to legacy chunks"
+                            );
+                        }
+                    }
+                }
+                LocateOutcome::Unsupported => {}
+            }
+        }
+
+        // Legacy chunk protocol (pre-upgrade peer, blobs unavailable, or mock test transport).
+        let req_bytes = match &legacy_bytes {
+            Some(b) => b.clone(),
+            None => {
+                let b = encode(legacy_req)?;
+                legacy_bytes = Some(b.clone());
+                b
+            }
+        };
+        if let Some(parent) = dest.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let tmp = dest.with_extension(format!("part-{}", std::process::id()));
+        let outcome =
+            tokio::time::timeout(TIMEOUT, receive_file(t, peer, req_bytes, &tmp, expect_sha)).await;
+        match outcome {
+            Ok(Ok(true)) => {
+                tokio::fs::rename(&tmp, dest).await?;
+                return Ok(true);
+            }
+            Ok(Ok(false)) => {
+                known_missing.insert(peer.clone());
+            }
+            Ok(Err(e)) => tracing::debug!(%peer, error = %e, "artifacts fetch"),
+            Err(_) => tracing::debug!(%peer, "artifacts fetch timed out"),
+        }
+        let _ = tokio::fs::remove_file(&tmp).await;
+    }
+    Ok(false)
+}
+
+#[cfg(target_os = "ios")]
+async fn fetch_file_legacy(
     t: &dyn Transport,
     prefer: Option<&PeerId>,
     req: &Req,
@@ -557,10 +932,49 @@ pub async fn fetch_blob(
         return Ok(dest);
     }
     let t = transport().await.ok_or_else(offline)?;
+    #[cfg(not(target_os = "ios"))]
+    {
+        fetch_blob_with_blobs(
+            t.as_ref(),
+            dir,
+            name,
+            prefer,
+            crate::blobs::global().as_deref(),
+        )
+        .await
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let req = Req::Get {
+            hash: name.to_owned(),
+        };
+        if fetch_file(t.as_ref(), prefer, &req, &dest, None).await? {
+            Ok(dest)
+        } else {
+            Err(offline())
+        }
+    }
+}
+
+/// [`fetch_blob`] over an explicit transport and optional `iroh-blobs` service.
+#[cfg(not(target_os = "ios"))]
+pub async fn fetch_blob_with_blobs(
+    t: &dyn Transport,
+    dir: &Path,
+    name: &str,
+    prefer: Option<&PeerId>,
+    blobs: Option<&crate::blobs::BlobService>,
+) -> anyhow::Result<PathBuf> {
+    anyhow::ensure!(plain_name(name), "{name}: not a blob name");
+    let dest = dir.join(name);
+    if tokio::fs::try_exists(&dest).await? {
+        return Ok(dest);
+    }
+    let rel_path = format!("artifacts/{name}");
     let req = Req::Get {
         hash: name.to_owned(),
     };
-    if fetch_file(t.as_ref(), prefer, &req, &dest, None).await? {
+    if fetch_file_with_blobs(t, prefer, Some(&rel_path), &req, &dest, None, blobs).await? {
         Ok(dest)
     } else {
         Err(offline())
@@ -580,11 +994,52 @@ pub async fn fetch_spill(
         return Ok(dest);
     }
     let t = transport().await.ok_or_else(offline)?;
+    #[cfg(not(target_os = "ios"))]
+    {
+        fetch_spill_with_blobs(
+            t.as_ref(),
+            data_dir,
+            session,
+            call_id,
+            prefer,
+            crate::blobs::global().as_deref(),
+        )
+        .await
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let req = Req::GetSpill {
+            session,
+            call_id: call_id.to_owned(),
+        };
+        if fetch_file(t.as_ref(), prefer, &req, &dest, None).await? {
+            Ok(dest)
+        } else {
+            Err(offline())
+        }
+    }
+}
+
+/// [`fetch_spill`] over an explicit transport and optional `iroh-blobs` service.
+#[cfg(not(target_os = "ios"))]
+pub async fn fetch_spill_with_blobs(
+    t: &dyn Transport,
+    data_dir: &Path,
+    session: SessionId,
+    call_id: &str,
+    prefer: Option<&PeerId>,
+    blobs: Option<&crate::blobs::BlobService>,
+) -> anyhow::Result<PathBuf> {
+    let dest = spill_path(data_dir, session, call_id);
+    if tokio::fs::try_exists(&dest).await? {
+        return Ok(dest);
+    }
+    let rel_path = format!("spill/{session}/{}.txt", agent::spill::sanitize(call_id));
     let req = Req::GetSpill {
         session,
         call_id: call_id.to_owned(),
     };
-    if fetch_file(t.as_ref(), prefer, &req, &dest, None).await? {
+    if fetch_file_with_blobs(t, prefer, Some(&rel_path), &req, &dest, None, blobs).await? {
         Ok(dest)
     } else {
         Err(offline())
@@ -614,6 +1069,39 @@ pub async fn fetch_attachment_via(
     name: &str,
     prefer: Option<&PeerId>,
 ) -> anyhow::Result<PathBuf> {
+    #[cfg(not(target_os = "ios"))]
+    {
+        fetch_attachment_with_blobs(t, dir, name, prefer, crate::blobs::global().as_deref()).await
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let sha = hash_prefix(name)
+            .filter(|_| plain_name(name))
+            .ok_or_else(|| anyhow::anyhow!("{name}: not an attachment name"))?;
+        let dest = dir.join(name);
+        if tokio::fs::try_exists(&dest).await? {
+            return Ok(dest);
+        }
+        let req = Req::GetAttachment {
+            name: name.to_owned(),
+        };
+        if fetch_file(t, prefer, &req, &dest, Some(sha)).await? {
+            Ok(dest)
+        } else {
+            Err(nobody())
+        }
+    }
+}
+
+/// [`fetch_attachment`] over an explicit transport and optional `iroh-blobs` service.
+#[cfg(not(target_os = "ios"))]
+pub async fn fetch_attachment_with_blobs(
+    t: &dyn Transport,
+    dir: &Path,
+    name: &str,
+    prefer: Option<&PeerId>,
+    blobs: Option<&crate::blobs::BlobService>,
+) -> anyhow::Result<PathBuf> {
     let sha = hash_prefix(name)
         .filter(|_| plain_name(name))
         .ok_or_else(|| anyhow::anyhow!("{name}: not an attachment name"))?;
@@ -621,10 +1109,11 @@ pub async fn fetch_attachment_via(
     if tokio::fs::try_exists(&dest).await? {
         return Ok(dest);
     }
+    let rel_path = format!("attachments/{name}");
     let req = Req::GetAttachment {
         name: name.to_owned(),
     };
-    if fetch_file(t, prefer, &req, &dest, Some(sha)).await? {
+    if fetch_file_with_blobs(t, prefer, Some(&rel_path), &req, &dest, Some(sha), blobs).await? {
         Ok(dest)
     } else {
         Err(nobody())
@@ -1569,6 +2058,575 @@ mod tests {
                     .await
                     .expect("the Missing answer is bounded");
             assert!(sent.is_err());
+        }
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    mod blobs_tests {
+        use super::*;
+        use crate::blobs::{BLOBS_DIR, BlobService};
+        use iroh_blobs::api::blobs::BlobStatus;
+        use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt as _, GetRequest};
+        use std::time::Duration;
+
+        struct LoopbackEngine {
+            dir: tempfile::TempDir,
+            rt: Runtime,
+            stores: Arc<Stores>,
+            net: Arc<::mesh::net::Net>,
+            blobs: Option<Arc<BlobService>>,
+        }
+
+        impl LoopbackEngine {
+            async fn new(name: &str, with_blobs: bool, register_blobs_alpn: bool) -> Self {
+                let dir = tempfile::tempdir().unwrap();
+                let secret = iroh::SecretKey::generate();
+                let mesh_store = ::mesh::store::Store::open(
+                    &dir.path().join("mesh.sqlite"),
+                    ::mesh::EngineId(secret.public().to_string()),
+                )
+                .await
+                .unwrap();
+                let net = ::mesh::net::Net::bind(
+                    ::mesh::net::BindOpts {
+                        secret,
+                        relay: String::new(),
+                        discovery: false,
+                        bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                        storm_frames_per_sec: 50,
+                        first_seen_ms: 1_000,
+                        vault: None,
+                        mdns: None,
+                    },
+                    mesh_store,
+                    name.into(),
+                    ::mesh::HubPref::Eligible,
+                )
+                .await
+                .unwrap();
+                let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+                let state = crate::State::open(dir.path(), rt.clone(), vec![])
+                    .await
+                    .unwrap();
+                let stores = Arc::new(Stores::new(Arc::new(state)));
+                let blobs = if with_blobs {
+                    let svc = BlobService::open(&dir.path().join(BLOBS_DIR), net.clone())
+                        .await
+                        .unwrap();
+                    if register_blobs_alpn {
+                        net.set_blobs(svc.protocol());
+                    }
+                    Some(svc)
+                } else {
+                    None
+                };
+                Self {
+                    dir,
+                    rt,
+                    stores,
+                    net,
+                    blobs,
+                }
+            }
+
+            fn peer_id(&self) -> PeerId {
+                PeerId(self.net.id.0.clone())
+            }
+
+            fn spawn_serve(&self) {
+                let rt = self.rt.clone();
+                let transport: Arc<dyn Transport> = self.net.clone();
+                let stores = self.stores.clone();
+                let blobs = self.blobs.clone();
+                tokio::spawn(async move {
+                    serve_on_with_blobs(rt, transport, stores, blobs).await;
+                });
+            }
+
+            async fn shutdown(&self) {
+                self.rt.shutdown.cancel();
+                self.net.shutdown().await;
+                if let Some(svc) = &self.blobs {
+                    svc.shutdown().await;
+                }
+            }
+        }
+
+        async fn pair_connected(a: &LoopbackEngine, b: &LoopbackEngine) {
+            b.net.add_peer(&a.net.pairing_string().await).await.unwrap();
+            for _ in 0..400 {
+                if a.net.is_connected(&b.net.endpoint.id())
+                    && b.net.is_connected(&a.net.endpoint.id())
+                    && a.net.is_paired(&b.net.endpoint.id())
+                    && b.net.is_paired(&a.net.endpoint.id())
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("loopback pair did not connect in time");
+        }
+
+        fn deterministic_bytes(len: usize, seed: u8) -> Vec<u8> {
+            (0..len)
+                .map(|i| ((i.wrapping_mul(31) ^ (i >> 7)) as u8).wrapping_add(seed))
+                .collect()
+        }
+
+        /// Two loopback endpoints: fetch a 5 MB attachment, a 1 MB artifact blob, and a spill
+        /// file over `iroh-blobs` (`Locate` + verified BLAKE3 streaming), byte-equal.
+        #[tokio::test]
+        async fn five_mb_attachment_blob_and_spill_transfer_over_iroh_blobs() {
+            let owner = LoopbackEngine::new("owner", true, true).await;
+            let fetcher = LoopbackEngine::new("fetcher", true, true).await;
+            pair_connected(&owner, &fetcher).await;
+            owner.spawn_serve();
+            fetcher.spawn_serve();
+
+            // 5 MiB + 137 bytes attachment.
+            let att_bytes = deterministic_bytes(5 * 1024 * 1024 + 137, 7);
+            let att_name = sha_name(&att_bytes, "bin");
+            let owner_att = attachments_dir(owner.dir.path());
+            tokio::fs::create_dir_all(&owner_att).await.unwrap();
+            tokio::fs::write(owner_att.join(&att_name), &att_bytes)
+                .await
+                .unwrap();
+
+            let owner_id = owner.peer_id();
+            let fetcher_att = attachments_dir(fetcher.dir.path());
+            let fetched_att = fetch_attachment_with_blobs(
+                fetcher.net.as_ref(),
+                &fetcher_att,
+                &att_name,
+                Some(&owner_id),
+                fetcher.blobs.as_deref(),
+            )
+            .await
+            .expect("5 MB attachment fetched over iroh-blobs");
+            assert_eq!(tokio::fs::read(&fetched_att).await.unwrap(), att_bytes);
+
+            // Confirm the blob actually landed in fetcher's FsStore (not legacy chunks).
+            let expected_hash = iroh_blobs::Hash::new(&att_bytes);
+            let status = fetcher
+                .blobs
+                .as_ref()
+                .unwrap()
+                .store()
+                .blobs()
+                .status(expected_hash)
+                .await
+                .unwrap();
+            assert_eq!(
+                status,
+                BlobStatus::Complete {
+                    size: att_bytes.len() as u64,
+                }
+            );
+
+            // Artifact blob (1 MiB) and spill file over iroh-blobs too.
+            let blob_bytes = deterministic_bytes(1024 * 1024 + 19, 42);
+            let blob_name = sha_name(&blob_bytes, "dat");
+            tokio::fs::write(owner.stores.durable().dir.join(&blob_name), &blob_bytes)
+                .await
+                .unwrap();
+            let fetched_blob = fetch_blob_with_blobs(
+                fetcher.net.as_ref(),
+                &fetcher.stores.durable().dir,
+                &blob_name,
+                Some(&owner_id),
+                fetcher.blobs.as_deref(),
+            )
+            .await
+            .expect("artifact blob fetched over iroh-blobs");
+            assert_eq!(tokio::fs::read(&fetched_blob).await.unwrap(), blob_bytes);
+            assert!(
+                fetcher
+                    .blobs
+                    .as_ref()
+                    .unwrap()
+                    .store()
+                    .blobs()
+                    .has(iroh_blobs::Hash::new(&blob_bytes))
+                    .await
+                    .unwrap()
+            );
+
+            let session = SessionId::new();
+            let spill_bytes = deterministic_bytes(128 * 1024 + 3, 99);
+            let owner_spill = spill_path(owner.dir.path(), session, "call_1");
+            tokio::fs::create_dir_all(owner_spill.parent().unwrap())
+                .await
+                .unwrap();
+            tokio::fs::write(&owner_spill, &spill_bytes).await.unwrap();
+            let fetched_spill = fetch_spill_with_blobs(
+                fetcher.net.as_ref(),
+                fetcher.dir.path(),
+                session,
+                "call_1",
+                Some(&owner_id),
+                fetcher.blobs.as_deref(),
+            )
+            .await
+            .expect("spill fetched over iroh-blobs");
+            assert_eq!(tokio::fs::read(&fetched_spill).await.unwrap(), spill_bytes);
+
+            // Traversal paths on Locate are refused.
+            assert!(matches!(
+                locate_one(fetcher.net.as_ref(), &owner_id, "../mesh.sqlite").await,
+                LocateOutcome::Unsupported
+            ));
+
+            // Older engine compatibility: a legacy client (no BlobService) still fetches from
+            // this upgraded owner over the old chunk protocol.
+            let legacy_dest = fetcher.dir.path().join("legacy-client-copy.bin");
+            assert!(
+                fetch_file(
+                    fetcher.net.as_ref(),
+                    Some(&owner_id),
+                    &Req::GetAttachment {
+                        name: att_name.clone(),
+                    },
+                    &legacy_dest,
+                    hash_prefix(&att_name),
+                )
+                .await
+                .unwrap()
+            );
+            assert_eq!(tokio::fs::read(&legacy_dest).await.unwrap(), att_bytes);
+
+            owner.shutdown().await;
+            fetcher.shutdown().await;
+        }
+
+        /// Mixed-version fallback: when a peer does not answer `Locate` (old engine without
+        /// blobs) OR answers `Locate` but does not accept `iroh_blobs::ALPN`, the fetcher falls
+        /// back to the legacy chunk protocol and retrieves the file byte-equal.
+        #[tokio::test]
+        async fn fallback_to_legacy_chunks_when_blobs_unavailable() {
+            // Subcase A: peer has no BlobService (simulating a pre-upgrade engine).
+            let legacy_owner = LoopbackEngine::new("legacy", false, false).await;
+            let fetcher = LoopbackEngine::new("fetcher", true, true).await;
+            pair_connected(&legacy_owner, &fetcher).await;
+            legacy_owner.spawn_serve();
+
+            let bytes_a = deterministic_bytes(5 * 1024 * 1024 + 55, 13);
+            let name_a = sha_name(&bytes_a, "bin");
+            let src_a = attachments_dir(legacy_owner.dir.path());
+            tokio::fs::create_dir_all(&src_a).await.unwrap();
+            tokio::fs::write(src_a.join(&name_a), &bytes_a)
+                .await
+                .unwrap();
+
+            let legacy_id = legacy_owner.peer_id();
+            let got_a = fetch_attachment_with_blobs(
+                fetcher.net.as_ref(),
+                &attachments_dir(fetcher.dir.path()),
+                &name_a,
+                Some(&legacy_id),
+                fetcher.blobs.as_deref(),
+            )
+            .await
+            .expect("fallback to legacy chunks when Locate unsupported");
+            assert_eq!(tokio::fs::read(&got_a).await.unwrap(), bytes_a);
+            assert!(
+                !fetcher
+                    .blobs
+                    .as_ref()
+                    .unwrap()
+                    .store()
+                    .blobs()
+                    .has(iroh_blobs::Hash::new(&bytes_a))
+                    .await
+                    .unwrap(),
+                "delivered via legacy chunk protocol, not iroh-blobs"
+            );
+
+            legacy_owner.shutdown().await;
+
+            // Subcase B: peer answers Locate with hash, but its router never registered blobs
+            // ALPN (`set_blobs` omitted -> BlobsGate closes with `blobs unavailable`).
+            let no_alpn_owner = LoopbackEngine::new("no-alpn", true, false).await;
+            pair_connected(&no_alpn_owner, &fetcher).await;
+            no_alpn_owner.spawn_serve();
+
+            let bytes_b = deterministic_bytes(512 * 1024 + 7, 29);
+            let name_b = sha_name(&bytes_b, "bin");
+            let src_b = attachments_dir(no_alpn_owner.dir.path());
+            tokio::fs::create_dir_all(&src_b).await.unwrap();
+            tokio::fs::write(src_b.join(&name_b), &bytes_b)
+                .await
+                .unwrap();
+
+            let no_alpn_id = no_alpn_owner.peer_id();
+            let got_b = fetch_attachment_with_blobs(
+                fetcher.net.as_ref(),
+                &attachments_dir(fetcher.dir.path()),
+                &name_b,
+                Some(&no_alpn_id),
+                fetcher.blobs.as_deref(),
+            )
+            .await
+            .expect("fallback to legacy chunks when blobs ALPN refused");
+            assert_eq!(tokio::fs::read(&got_b).await.unwrap(), bytes_b);
+
+            no_alpn_owner.shutdown().await;
+            fetcher.shutdown().await;
+        }
+
+        /// Access control: a non-paired node (contact or stranger) dialing `iroh_blobs::ALPN`
+        /// directly with the exact `EndpointAddr` and blob `Hash` is refused by `BlobsGate`.
+        #[tokio::test]
+        async fn non_paired_node_is_refused_blobs_access() {
+            let owner = LoopbackEngine::new("owner", true, true).await;
+            let stranger = LoopbackEngine::new("stranger", true, true).await;
+            owner.spawn_serve();
+
+            let secret_bytes = b"paired mesh peers only".to_vec();
+            let secret_name = sha_name(&secret_bytes, "txt");
+            let src = attachments_dir(owner.dir.path());
+            tokio::fs::create_dir_all(&src).await.unwrap();
+            let file_path = src.join(&secret_name);
+            tokio::fs::write(&file_path, &secret_bytes).await.unwrap();
+
+            let (hash, _) = owner
+                .blobs
+                .as_ref()
+                .unwrap()
+                .import_file(&format!("attachments/{secret_name}"), &file_path)
+                .await
+                .unwrap();
+
+            // Stranger dials owner directly on iroh_blobs::ALPN and attempts a fetch.
+            let attempt = async {
+                let conn = stranger
+                    .net
+                    .endpoint
+                    .connect(owner.net.endpoint.addr(), iroh_blobs::ALPN)
+                    .await?;
+                stranger
+                    .blobs
+                    .as_ref()
+                    .unwrap()
+                    .store()
+                    .remote()
+                    .fetch(conn, hash)
+                    .await?;
+                anyhow::Ok(())
+            };
+            let res = tokio::time::timeout(Duration::from_secs(10), attempt)
+                .await
+                .expect("refusal should happen promptly");
+            assert!(res.is_err(), "unpaired stranger must be refused: {res:?}");
+            assert!(
+                !stranger
+                    .blobs
+                    .as_ref()
+                    .unwrap()
+                    .store()
+                    .blobs()
+                    .has(hash)
+                    .await
+                    .unwrap(),
+                "stranger must not receive any blob bytes"
+            );
+
+            owner.shutdown().await;
+            stranger.shutdown().await;
+        }
+
+        /// Resumability: when an earlier transfer left partial verified chunks in `FsStore`,
+        /// the next fetch resumes from that partial state and completes byte-equal.
+        #[tokio::test]
+        async fn interrupted_blob_fetch_resumes_from_partial_data() {
+            let owner = LoopbackEngine::new("owner", true, true).await;
+            let fetcher = LoopbackEngine::new("fetcher", true, true).await;
+            pair_connected(&owner, &fetcher).await;
+            owner.spawn_serve();
+
+            let bytes = deterministic_bytes(5 * 1024 * 1024 + 91, 51);
+            let name = sha_name(&bytes, "bin");
+            let src = attachments_dir(owner.dir.path());
+            tokio::fs::create_dir_all(&src).await.unwrap();
+            let src_file = src.join(&name);
+            tokio::fs::write(&src_file, &bytes).await.unwrap();
+
+            let (hash, size) = owner
+                .blobs
+                .as_ref()
+                .unwrap()
+                .import_file(&format!("attachments/{name}"), &src_file)
+                .await
+                .unwrap();
+
+            // Simulate an interrupted first attempt by pulling only the first 256 chunks (256 KiB).
+            let conn = fetcher
+                .net
+                .endpoint
+                .connect(owner.net.endpoint.addr(), iroh_blobs::ALPN)
+                .await
+                .unwrap();
+            let partial_req = GetRequest::blob_ranges(hash, ChunkRanges::chunks(..256));
+            fetcher
+                .blobs
+                .as_ref()
+                .unwrap()
+                .store()
+                .remote()
+                .execute_get(conn, partial_req)
+                .await
+                .unwrap();
+
+            let before = fetcher
+                .blobs
+                .as_ref()
+                .unwrap()
+                .store()
+                .blobs()
+                .status(hash)
+                .await
+                .unwrap();
+            assert!(
+                matches!(before, BlobStatus::Partial { .. }),
+                "expected partial blob before resume, got {before:?}"
+            );
+
+            // Second attempt resumes from the partial and exports the complete 5 MB file.
+            let owner_id = owner.peer_id();
+            let dest = fetch_attachment_with_blobs(
+                fetcher.net.as_ref(),
+                &attachments_dir(fetcher.dir.path()),
+                &name,
+                Some(&owner_id),
+                fetcher.blobs.as_deref(),
+            )
+            .await
+            .expect("resumed blob fetch succeeds");
+            assert_eq!(tokio::fs::read(&dest).await.unwrap(), bytes);
+            assert_eq!(
+                fetcher
+                    .blobs
+                    .as_ref()
+                    .unwrap()
+                    .store()
+                    .blobs()
+                    .status(hash)
+                    .await
+                    .unwrap(),
+                BlobStatus::Complete { size }
+            );
+
+            owner.shutdown().await;
+            fetcher.shutdown().await;
+        }
+
+        /// Multi-source transfer: preferred peer is tried first; if the preferred peer answers
+        /// `Locate` with the hash but cannot serve `iroh_blobs::ALPN`, `Downloader` fails over
+        /// to another connected peer as an additional provider without falling back to chunks.
+        #[tokio::test]
+        async fn multi_source_prefers_preferred_peer_and_fails_over_to_additional_provider() {
+            // `prefer` has BlobService for Locate, but its router does not serve iroh_blobs::ALPN;
+            // `secondary` serves iroh_blobs::ALPN and already holds the blob in its store.
+            let prefer = LoopbackEngine::new("prefer", true, false).await;
+            let secondary = LoopbackEngine::new("secondary", true, true).await;
+            let fetcher = LoopbackEngine::new("fetcher", true, true).await;
+            pair_connected(&prefer, &fetcher).await;
+            pair_connected(&secondary, &fetcher).await;
+            prefer.spawn_serve();
+            secondary.spawn_serve();
+
+            let bytes = deterministic_bytes(1024 * 1024 + 33, 77);
+            let name = sha_name(&bytes, "bin");
+            for eng in [&prefer, &secondary] {
+                let dir = attachments_dir(eng.dir.path());
+                tokio::fs::create_dir_all(&dir).await.unwrap();
+                tokio::fs::write(dir.join(&name), &bytes).await.unwrap();
+            }
+            // Pre-import on `secondary` so it can serve the hash as an additional provider
+            // immediately when `Downloader` fails over from `prefer`.
+            let (hash, size) = secondary
+                .blobs
+                .as_ref()
+                .unwrap()
+                .import_file(
+                    &format!("attachments/{name}"),
+                    &attachments_dir(secondary.dir.path()).join(&name),
+                )
+                .await
+                .unwrap();
+
+            let prefer_id = prefer.peer_id();
+            let got = fetch_attachment_with_blobs(
+                fetcher.net.as_ref(),
+                &attachments_dir(fetcher.dir.path()),
+                &name,
+                Some(&prefer_id),
+                fetcher.blobs.as_deref(),
+            )
+            .await
+            .expect("multi-source iroh-blobs fetch failed over to secondary provider");
+            assert_eq!(tokio::fs::read(&got).await.unwrap(), bytes);
+            assert_eq!(
+                fetcher
+                    .blobs
+                    .as_ref()
+                    .unwrap()
+                    .store()
+                    .blobs()
+                    .status(hash)
+                    .await
+                    .unwrap(),
+                BlobStatus::Complete { size },
+                "delivered via iroh-blobs from additional provider, not legacy chunks"
+            );
+
+            prefer.shutdown().await;
+            secondary.shutdown().await;
+            fetcher.shutdown().await;
+        }
+
+        /// Verification: if a peer holds tampered bytes under an attachment name whose SHA-256
+        /// prefix does not match, `iroh-blobs` rejects it at export verification, leaves no
+        /// dest file behind, and moves on to another peer holding the real bytes.
+        #[tokio::test]
+        async fn tampered_attachment_over_blobs_is_rejected_and_skipped() {
+            let bad = LoopbackEngine::new("bad", true, true).await;
+            let good = LoopbackEngine::new("good", true, true).await;
+            let fetcher = LoopbackEngine::new("fetcher", true, true).await;
+            pair_connected(&bad, &fetcher).await;
+            pair_connected(&good, &fetcher).await;
+            bad.spawn_serve();
+            good.spawn_serve();
+
+            let real_bytes = deterministic_bytes(256 * 1024 + 11, 5);
+            let name = sha_name(&real_bytes, "bin");
+            let bad_dir = attachments_dir(bad.dir.path());
+            tokio::fs::create_dir_all(&bad_dir).await.unwrap();
+            tokio::fs::write(bad_dir.join(&name), b"tampered payload")
+                .await
+                .unwrap();
+
+            let good_dir = attachments_dir(good.dir.path());
+            tokio::fs::create_dir_all(&good_dir).await.unwrap();
+            tokio::fs::write(good_dir.join(&name), &real_bytes)
+                .await
+                .unwrap();
+
+            // Prefer `bad`: verification rejects it and moves on to `good`.
+            let bad_id = bad.peer_id();
+            let got = fetch_attachment_with_blobs(
+                fetcher.net.as_ref(),
+                &attachments_dir(fetcher.dir.path()),
+                &name,
+                Some(&bad_id),
+                fetcher.blobs.as_deref(),
+            )
+            .await
+            .expect("valid peer wins after bad peer fails sha256 verification");
+            assert_eq!(tokio::fs::read(&got).await.unwrap(), real_bytes);
+
+            bad.shutdown().await;
+            good.shutdown().await;
+            fetcher.shutdown().await;
         }
     }
 }

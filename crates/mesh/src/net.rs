@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use data_encoding::BASE32_NOPAD;
+use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::{
     ConnectOptions, Connection, QuicTransportConfig, RecvStream, SendStream, VarInt, presets,
 };
@@ -24,6 +25,7 @@ use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr,
 };
+use iroh_blobs::BlobsProtocol;
 use iroh_gossip::net::Gossip;
 use replica::{ByteStream, PeerEvent, PeerId, Transport};
 use serde::{Deserialize, Serialize};
@@ -497,6 +499,11 @@ pub struct Net {
     pub(crate) nearby: crate::nearby::State,
     /// 183 §7.2: the a2a plugin's `theuth/a2a/1` handler, once installed.
     contacts: std::sync::OnceLock<Arc<dyn ContactAlpn>>,
+    /// Blobs protocol handler (`iroh_blobs::ALPN`), installed by the artifact plugin.
+    blobs: std::sync::OnceLock<BlobsProtocol>,
+    /// In-memory address lookup fed with paired peers' addresses so `iroh-blobs`
+    /// `Downloader` can dial loopback/LAN peers without discovery or relays.
+    blobs_lookup: MemoryLookup,
     /// 183 §7.2: `theuth/a2a/1` connections by contact, both directions (dialed ones are
     /// reused; Remove or Block closes them all).
     a2a_conns: Mutex<HashMap<EndpointId, Vec<Connection>>>,
@@ -561,6 +568,10 @@ impl Net {
         // 183 §7.2: always registered; [`A2aGate`] refuses everyone until the a2a plugin
         // installs its handler, and then everyone but contacts and an open window's strangers.
         alpns.push(ALPN_A2A.as_bytes().to_vec());
+        // Always registered; [`BlobsGate`] refuses unpaired peers (contacts/strangers) and
+        // refuses until the artifact plugin installs its store via [`Net::set_blobs`].
+        alpns.push(iroh_blobs::ALPN.to_vec());
+        let blobs_lookup = MemoryLookup::new();
         let transport_config = QuicTransportConfig::builder()
             .keep_alive_interval(Duration::from_secs(15))
             .max_idle_timeout(Some(VarInt::from_u32(60_000).into()))
@@ -568,6 +579,7 @@ impl Net {
         let builder = Endpoint::builder(presets::Minimal)
             .secret_key(opts.secret)
             .alpns(alpns)
+            .address_lookup(blobs_lookup.clone())
             .relay_mode(relay_mode)
             .transport_config(transport_config);
         let builder = match opts.bind_addr {
@@ -600,6 +612,7 @@ impl Net {
             let mut rb = Router::builder(endpoint.clone())
                 .accept(ALPN_MESH, Control(weak.clone()))
                 .accept(ALPN_A2A, A2aGate { net: weak.clone() })
+                .accept(iroh_blobs::ALPN, BlobsGate { net: weak.clone() })
                 .accept(
                     replica::ALPN_GOSSIP,
                     Gated {
@@ -648,6 +661,8 @@ impl Net {
                 keyring: crate::keys::State::default(),
                 nearby: crate::nearby::State::new(opts.mdns),
                 contacts: std::sync::OnceLock::new(),
+                blobs: std::sync::OnceLock::new(),
+                blobs_lookup,
                 a2a_conns: Mutex::new(HashMap::new()),
                 a2a_stream_budgets: Mutex::new(HashMap::new()),
                 docs: DocsLive::default(),
@@ -920,6 +935,31 @@ impl Net {
     /// 183 §7.2: install the a2a plugin's `theuth/a2a/1` handler (the first call wins).
     pub fn set_contacts(&self, handler: Arc<dyn ContactAlpn>) {
         let _ = self.contacts.set(handler);
+    }
+
+    /// Install the `iroh-blobs` handler served over [`iroh_blobs::ALPN`] to paired mesh peers
+    /// (the first call wins).
+    pub fn set_blobs(&self, handler: BlobsProtocol) {
+        let _ = self.blobs.set(handler);
+    }
+
+    /// Refresh the endpoint's in-memory address lookup for `id` from stored peer hints and
+    /// any active control-connection paths so `iroh-blobs` can dial direct/loopback peers.
+    pub async fn refresh_peer_addr(&self, id: EndpointId) {
+        let mut addr = self.addr_for(id).await;
+        if let Some(conn) = self.control_conn(&id) {
+            for p in conn.paths().iter() {
+                addr.addrs.insert(p.remote_addr().clone());
+            }
+        }
+        if !addr.addrs.is_empty() {
+            self.blobs_lookup.add_endpoint_info(addr);
+        }
+    }
+
+    /// Whether `id` is currently blocked by the dev drop file (always `false` in release).
+    pub fn is_dropped(&self, id: &EndpointId) -> bool {
+        self.dropped(id)
     }
 
     /// 183 §7.2: one bidirectional `theuth/a2a/1` stream to `eid` (a contact, or the inviter
@@ -2334,6 +2374,40 @@ impl ProtocolHandler for Inbound {
             net.deliver_inbound(self.alpn, (pid.clone(), stream)).await;
         }
         Ok(())
+    }
+}
+
+/// Paired-peers-only gate in front of the `iroh-blobs` protocol handler installed via
+/// [`Net::set_blobs`]. Contacts and strangers are refused before reaching the store.
+#[derive(Debug, Clone)]
+struct BlobsGate {
+    net: std::sync::Weak<Net>,
+}
+
+impl ProtocolHandler for BlobsGate {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let Some(net) = self.net.upgrade() else {
+            return Ok(());
+        };
+        let peer = connection.remote_id();
+        if !net.is_paired(&peer) || net.dropped(&peer) {
+            connection.close(0u32.into(), b"not paired");
+            return Ok(());
+        }
+        let Some(handler) = net.blobs.get().cloned() else {
+            connection.close(0u32.into(), b"blobs unavailable");
+            return Ok(());
+        };
+        net.track_inbound(peer, &connection);
+        handler.accept(connection).await
+    }
+
+    async fn shutdown(&self) {
+        if let Some(net) = self.net.upgrade()
+            && let Some(handler) = net.blobs.get().cloned()
+        {
+            handler.shutdown().await;
+        }
     }
 }
 
