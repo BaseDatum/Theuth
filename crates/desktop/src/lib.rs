@@ -60,6 +60,8 @@ mod sso;
 mod web_rules;
 #[cfg(desktop)]
 mod webview;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod window_driver;
 #[cfg(desktop)]
 mod window_glass;
 
@@ -104,6 +106,9 @@ pub fn run() {
             // 221 D20: the sleep / screen-lock observers too.
             #[cfg(target_os = "macos")]
             power::shutdown();
+            // 240 §2.3: stop active window streams, restore moved windows, and tear down virtual displays.
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            window_driver::shutdown();
             quit::on_exit(app)
         }
         // 166 D2: a Dock click.
@@ -531,6 +536,10 @@ mod desktop {
                 // 221 D20 `lock_on_sleep`: sleep and screen lock → `power-lock` → the webview → the engine.
                 #[cfg(target_os = "macos")]
                 crate::power::init(app.handle());
+                // 240 §2.2: host the private UDS native window driver inside the signed desktop bundle
+                // (macOS always; Linux when running under Wayland).
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                crate::window_driver::start(app.handle());
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
                 deep_links(app.handle());
                 // 166 R1: last, so a user launch shows a window that is fully set up.

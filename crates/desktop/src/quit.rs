@@ -231,6 +231,9 @@ pub fn on_exit(app: &AppHandle) {
         log_err(win.hide(), "hide window at exit");
     }
     flush_window_server();
+    // 240 §2.3: restore moved windows & tear down UDS driver before stopping the daemon.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    crate::window_driver::shutdown();
     companion::terminate();
     app.state::<Launch>().shutdown();
     update::install_pending(app);
