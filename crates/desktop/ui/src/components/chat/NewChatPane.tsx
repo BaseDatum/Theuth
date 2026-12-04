@@ -5,6 +5,7 @@ import { type UseNavigateResult, useNavigate } from '@tanstack/react-router'
 import { Box, Check, ChevronDown, ChevronRight, Cpu, Folder, HatGlasses, Loader2, Plus, Pyramid } from 'lucide-react'
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { Composer, type DraftCreate } from '@/components/chat/Composer'
+import { ModeInfo } from '@/components/chat/ModeInfo'
 import { ModePicker } from '@/components/chat/ModePicker'
 import { Header } from '@/components/chat/Header'
 import { EclipseMark } from '@/components/Mark'
@@ -963,35 +964,15 @@ export function CreateOptions({
         <NewChatProjectMenu id={pid} value={project} onChange={onProject} />
         {target}
       </div>
+      {allowMemory && (
+        <Capability required={endlessRequirements} hide>
+          <ModeInfo mode={effectiveMemory} compactor={compactor} priv={priv} logSupported={logSupported} />
+        </Capability>
+      )}
       {syncingNote && (
         <div role="status" className="mt-3 flex items-center gap-2 rounded-xl border border-warning-border/40 bg-warning-bg/60 px-3 py-2 text-xs text-fg-secondary">
           <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" aria-hidden="true" />
           <span>{syncingNote}</span>
-        </div>
-      )}
-      {allowMemory && effectiveMemory === 'endless' && (
-        <div className="mt-3 rounded-xl border border-border-subtle bg-muted/40 p-3">
-          <p className="font-medium">Fractal context</p>
-          <ul className="mt-1 list-disc space-y-0.5 pl-5 text-fg-secondary">
-            <li>Every turn starts from a compressed view of the whole chat; nothing is deleted, the distant past just gets coarser.</li>
-            <li>A background summariser keeps the view fresh; the first answer after a long turn may wait a few seconds for it.</li>
-            <li>zoom and recall bring any past message back word for word.</li>
-          </ul>
-          <p className="mt-2 text-xs text-fg-tertiary">Compactor: {compactor}</p>
-        </div>
-      )}
-      {allowMemory && effectiveMemory === 'log' && !priv && (
-        <div className="mt-3 rounded-xl border border-border-subtle bg-muted/40 p-3">
-          <div className="flex items-center justify-between gap-2">
-            <p className="font-medium">Log mode</p>
-            <Button size="xs" variant="ghost" onClick={() => onMemory('epochs')}>
-              Switch to epochs
-            </Button>
-          </div>
-          <ul className="mt-1 list-disc space-y-0.5 pl-5 text-fg-secondary">
-            <li>Older turns leave the window verbatim in the local index and are represented by deterministic markers; no summary model runs.</li>
-            <li>Full-text and trigram search bring any past message back word for word.</li>
-          </ul>
         </div>
       )}
       {allowPrivate && priv && (

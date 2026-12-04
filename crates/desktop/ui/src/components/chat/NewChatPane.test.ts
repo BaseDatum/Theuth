@@ -49,7 +49,7 @@ const render = (props: Partial<Parameters<typeof CreateOptions>[0]>) =>
     }),
   )
 
-test('the flat 3-way ModePicker sits in the options row after Private and before the icon-only Project picker; Epochs shows no notice', () => {
+test('the flat 3-way ModePicker sits in the options row after Private and before the icon-only Project picker; Epochs shows collapsed ModeInfo', () => {
   const html = render({})
   expect(html).toMatch(
     /aria-label="Private session".*data-variant="flat"[^>]*aria-label="Context mode".*>Epochs<\/button>.*>Fractal<\/button>.*>Log<\/button>.*data-variant="ghost"[^>]*aria-label="Project: None"[^>]*>.*lucide-pyramid.*lucide-chevron-down/s,
@@ -58,8 +58,9 @@ test('the flat 3-way ModePicker sits in the options row after Private and before
   expect(html).not.toMatch(/>Project</)
   expect(html).not.toMatch(/>None</)
   expect(html).not.toContain('∞')
-  expect(html).not.toContain('Every turn starts from a compressed view')
-  expect(html).not.toContain('Log mode')
+  expect(html).toMatch(/aria-expanded="false"[^>]*>.*Classic context windows, folded into a summary when full\.<\/span>/s)
+  expect(html).toContain('Best for short, focused chats.')
+  expect(html).not.toContain('Switch to epochs')
 
   const picked = render({ project: 'theuth' })
   expect(picked).toContain('aria-label="Project: theuth"')
@@ -72,21 +73,20 @@ test('the Private switch is icon-only: the incognito hat-and-glasses glyph, no v
   expect(html).not.toMatch(/<span>Private<\/span>/)
 })
 
-test('Fractal selected: neutral notice with the three sentences and the compactor line; the model name when one is set', () => {
+test('Fractal selected: collapsed ModeInfo with summary, explanation, diagram, and compactor line; the model name when one is set', () => {
   const html = render({ memory: 'endless' })
   expect(html).toMatch(/data-state="on"[^>]*aria-checked="true"[^>]*>Fractal<\/button>/)
-  expect(html).toMatch(/border-border-subtle bg-muted\/40[^"]*"><p class="font-medium">Fractal context<\/p>/)
-  expect(html).not.toMatch(/bg-warning-bg.*Fractal context/s)
+  expect(html).toMatch(/aria-expanded="false"[^>]*>.*Older turns summarised into a zoomable tree\.<\/span>/s)
+  expect(html).toContain('border-border-subtle bg-muted/40')
+  expect(html).not.toMatch(/bg-warning-bg.*Fractal/s)
   expect(html).not.toMatch(/endless|memory/i)
-  expect(html).toContain('Every turn starts from a compressed view of the whole chat; nothing is deleted, the distant past just gets coarser.')
-  expect(html).toContain('A background summariser keeps the view fresh; the first answer after a long turn may wait a few seconds for it.')
-  expect(html).toContain('zoom and recall bring any past message back word for word.')
-  expect(html).toContain('Compactor: Same as the session')
+  expect(html).toContain('starts every turn from a compressed view of the whole chat.')
+  expect(html).toContain('Best for long-running work. Compactor: Same as the session')
   const named = render({
     memory: 'endless',
     settings: receiveComponent('method.agent.output.EndlessConfig', { default_chat: true, default_desk: true, default_meeting: false, view_bytes: 128000, meeting_view_bytes: 32000, node_bytes: 512, slack: 0.125, settle_secs: 45, jobs: 8, tries: 5, retry_secs: 10, cap_chars: 30000, backfill_max_units: 2000, model: 'anthropic/claude-haiku-4-5' }),
   })
-  expect(named).toContain('Compactor: anthropic/claude-haiku-4-5')
+  expect(named).toContain('Best for long-running work. Compactor: anthropic/claude-haiku-4-5')
 })
 
 test('createOptions: passes explicit memory mode (epochs | endless | log), downgrades private+log to epochs, and keeps private/project unchanged', () => {
@@ -363,7 +363,8 @@ test('CreateOptions hides Private and Context mode picker and notices when a har
   const html = render({ harness: 'omp', priv: true, memory: 'endless' })
   expect(html).not.toContain('aria-label="Private session"')
   expect(html).not.toContain('aria-label="Context mode"')
-  expect(html).not.toContain('Every turn starts from a compressed view')
+  expect(html).not.toContain('Older turns summarised into a zoomable tree.')
+  expect(html).not.toContain('mode details')
   expect(html).not.toContain('Not stored on this machine')
   expect(html).toContain('aria-label="Project: None"')
 })
@@ -432,20 +433,22 @@ test('MachineBar renders borderless icon-only Node (Box + chevron) and Folder (F
   expect(privHtml).toMatch(/disabled=""[^>]*aria-label="Node: xeus"/)
 })
 
-test('235 §D: CreateOptions shows Log mode notice when log is selected, disables Log and falls back to Epochs when private', () => {
+test('235 §D: CreateOptions shows Log ModeInfo when log is selected (without Switch to epochs), disables Log and falls back to Epochs when private', () => {
   const logHtml = render({ memory: 'log' })
-  expect(logHtml).toContain('Log mode')
-  expect(logHtml).toContain('Switch to epochs')
+  expect(logHtml).toContain('Older turns kept verbatim in a searchable local log.')
+  expect(logHtml).toContain('Best when exact wording matters. Not available in private chats.')
+  expect(logHtml).not.toContain('Switch to epochs')
   expect(logHtml).toMatch(/data-state="on"[^>]*aria-checked="true"[^>]*>Log<\/button>/)
   expect(logHtml).not.toMatch(/<button[^>]* disabled=""[^>]*>Log<\/button>/)
 
   const privLogHtml = render({ memory: 'log', priv: true })
-  expect(privLogHtml).not.toContain('>Log mode</p>')
+  expect(privLogHtml).not.toContain('Older turns kept verbatim in a searchable local log.')
+  expect(privLogHtml).toContain('Classic context windows, folded into a summary when full.')
   expect(privLogHtml).toMatch(/data-state="on"[^>]*aria-checked="true"[^>]*>Epochs<\/button>/)
   expect(privLogHtml).toMatch(/<button[^>]* disabled=""[^>]*title="Private sessions cannot use Log mode"[^>]*>Log<\/button>/)
 
-  expect(render({ memory: 'log', harness: 'omp' })).not.toContain('Log mode')
-  expect(render({ memory: 'epochs' })).not.toContain('Log mode')
+  expect(render({ memory: 'log', harness: 'omp' })).not.toContain('Older turns kept verbatim in a searchable local log.')
+  expect(render({ memory: 'epochs' })).not.toContain('Older turns kept verbatim in a searchable local log.')
 })
 
 test('CreateOptions centers its wrapping control row horizontally under the composer', () => {

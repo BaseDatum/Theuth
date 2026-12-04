@@ -7,10 +7,22 @@ import type { MemoryMode } from '@/rpc/bindings/method.agent.output'
 export { MEMORY_MODE_LABELS }
 export const MEMORY_MODES: readonly MemoryMode[] = ['epochs', 'endless', 'log'] as const
 
+/** One-line mode summaries shared by `ModeInfo` and `ModePicker`'s default tooltips so copy does not drift. */
+export const MEMORY_MODE_SUMMARIES: Record<MemoryMode, string> = {
+  epochs: 'Classic context windows, folded into a summary when full.',
+  endless: 'Older turns summarised into a zoomable tree.',
+  log: 'Older turns kept verbatim in a searchable local log.',
+}
+
+const tooltipFor = (mode: MemoryMode): string => {
+  const s = MEMORY_MODE_SUMMARIES[mode].replace(/\.$/, '')
+  return `${MEMORY_MODE_LABELS[mode]}: ${s.slice(0, 1).toLowerCase()}${s.slice(1)}`
+}
+
 const DEFAULT_TITLES: Record<MemoryMode, string> = {
-  epochs: 'Epochs: classic context windows folded into a summary head when full',
-  endless: 'Fractal: older turns summarised into a zoomable tree',
-  log: 'Log: older turns kept verbatim in a searchable local log',
+  epochs: tooltipFor('epochs'),
+  endless: tooltipFor('endless'),
+  log: tooltipFor('log'),
 }
 
 export type ModePickerVariant = 'flat' | 'segmented'
