@@ -242,3 +242,25 @@ test('top-level external harness session row shows its HarnessGlyph; native row 
   expect(glyph('theuth')).toBeNull()
   expect(glyph('antigravity')).toBeNull()
 })
+
+test('on phone (isMobile): hides session popout button while keeping the Chat options menu', async () => {
+  const prevMatchMedia = window.matchMedia
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes('max-width: 767px'),
+    media: query,
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia
+  try {
+    await mount()
+    expect(document.querySelector('button[aria-label="Open in new window"]')).toBeNull()
+    expect(document.querySelector('button[aria-label="Open in new pane"]')).toBeNull()
+    expect(document.querySelector('button[aria-label="Chat options"]')).not.toBeNull()
+  } finally {
+    window.matchMedia = prevMatchMedia
+  }
+})

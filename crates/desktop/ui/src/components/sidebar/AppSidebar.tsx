@@ -224,9 +224,13 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   // The Chat row's ▸ ("New chat on", only with peers) sits at the right edge; the row actions shift left of it.
   const peers = machineRows(useMesh().data).length > 0
   // Reserve right padding for each row's one-click pane/window actions so hovering never shifts the label.
+  // On phone (`isMobile`), `SidebarRowActions` is hidden so rows reclaim the full width.
   const popoutAllowed = canPopout()
-  const pad = popoutAllowed ? 'pr-14' : 'pr-8'
-  const chatPad = popoutAllowed ? (peers ? 'pr-20' : 'pr-14') : (peers ? 'pr-14' : 'pr-8')
+  const pad = isMobile ? undefined : popoutAllowed ? 'pr-14' : 'pr-8'
+  const chatPad = isMobile ? (peers ? 'pr-8' : undefined) : popoutAllowed ? (peers ? 'pr-20' : 'pr-14') : (peers ? 'pr-14' : 'pr-8')
+  const closeMobile = () => {
+    if (isMobile) setOpenMobile(false)
+  }
   const openViewInPane = (path: string, title: string, fallback?: () => void) => {
     if (isMobile) setOpenMobile(false)
     openInPaneBeside({ kind: 'view', path, title }, navigate, {
@@ -506,7 +510,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
         <SidebarMenu className="px-1.5">
           <Capability required={attentionRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-inbox">
             <SidebarMenuButton asChild isActive={section === 'attention'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
-              <Link to="/attention" {...dragInbox}>
+              <Link to="/attention" {...dragInbox} onClick={closeMobile}>
                 <Bird /> Inbox
                 <AttentionBadge />
               </Link>
@@ -527,11 +531,12 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 {...dragNew}
                 onClick={(e) => {
                   e.preventDefault()
+                  closeMobile()
                   openNewChat(navigate)
                 }}
               >
                 <MessageCircle /> Chat
-                <span className="ml-auto text-xs text-fg-tertiary">{label(newChat)}</span>
+                {!isMobile && <span className="ml-auto text-xs text-fg-tertiary">{label(newChat)}</span>}
               </Link>
             </SidebarMenuButton>
             {/* New chat creates nothing until its first send (`/new`), so its window is that page; every press a new
@@ -565,7 +570,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
           </SidebarMenuItem></Capability>
           {agentsTab && (<SidebarMenuItem className="group/popout-row" data-tour="nav-agents">
             <SidebarMenuButton asChild isActive={section === 'agents'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
-              <Link to={agentsTab.to} {...dragAgents}>
+              <Link to={agentsTab.to} {...dragAgents} onClick={closeMobile}>
                 <Feather /> Agents
               </Link>
             </SidebarMenuButton>
@@ -578,7 +583,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
           </SidebarMenuItem>)}
           {projectsTab && (<SidebarMenuItem className="group/popout-row" data-tour="nav-projects">
             <SidebarMenuButton asChild isActive={section === 'projects'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
-              <Link to={projectsTab.to} {...dragProjects}>
+              <Link to={projectsTab.to} {...dragProjects} onClick={closeMobile}>
                 <Pyramid /> Projects
               </Link>
             </SidebarMenuButton>
@@ -592,7 +597,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
           <LibraryRow className="h-9 rounded-[10px] px-2.5" />
           <Capability required={secretsRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-vault">
             <SidebarMenuButton asChild isActive={section === 'vault'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
-              <Link to="/secrets" preload="intent" {...dragVault}>
+              <Link to="/secrets" preload="intent" {...dragVault} onClick={closeMobile}>
                 <Vault /> Vault
               </Link>
             </SidebarMenuButton>
@@ -606,7 +611,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
           {/* Sky, 2026-11-02: the costs dashboard (160) gets its own row; the HUD SPEND button stays too. */}
           <Capability required={costsRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-costs">
             <SidebarMenuButton asChild isActive={section === 'costs'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
-              <Link to="/costs" preload="intent" {...dragCosts}>
+              <Link to="/costs" preload="intent" {...dragCosts} onClick={closeMobile}>
                 <Scale /> Costs
               </Link>
             </SidebarMenuButton>
@@ -635,7 +640,10 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               isActive={section === 'settings'}
               className={cn('h-9 rounded-[10px] px-2.5', pad)}
               {...dragSettings}
-              onClick={() => void (isMobile ? navigate({ to: '/settings' }) : settings(navigate, 'appearance'))}
+              onClick={() => {
+                closeMobile()
+                void (isMobile ? navigate({ to: '/settings' }) : settings(navigate, 'appearance'))
+              }}
             >
               <Settings2 /> Settings
               <span className="ml-auto text-xs text-fg-tertiary">v{__APP_VERSION__}</span>

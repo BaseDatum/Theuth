@@ -2,6 +2,7 @@ import type { useNavigate } from '@tanstack/react-router'
 import { AppWindow, Columns2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { openCreatedInPane } from '@/components/chat/Panes'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { type DragPayload, type DropPlacement, INSET_TARGET, usePanes } from '@/lib/panes'
 import { canPopout } from '@/lib/popout'
 import { cn } from '@/lib/utils'
@@ -66,7 +67,8 @@ export type SidebarRowActionsProps = {
 /**
  * Shared one-click "Open in new pane" (`Columns2`) and "Open in new window" (`AppWindow`) icon buttons
  * used on top-level sidebar rows, collapsed rail hover popovers, and `LibraryPopover` entries.
- * Respects `canPopout()` so the new-window action is hidden on platforms without popout windows.
+ * Hidden on phone viewports (`useIsMobile()`, `<768px`) where taps open routes full screen;
+ * desktop and iPad (`>=768px`) keep full behaviour and respect `canPopout()` for new-window actions.
  */
 export function SidebarRowActions({
   name,
@@ -82,6 +84,8 @@ export function SidebarRowActions({
   actionAttr = 'sidebar',
   className,
 }: SidebarRowActionsProps) {
+  const isMobile = useIsMobile()
+  if (isMobile) return null
   const allowWindow = canPopout() && Boolean(onOpenWindow)
   const paneAriaLabel = name ? `Open ${name} in new pane` : 'Open in new pane'
   const windowAriaLabel = name ? `Open ${name} in new window` : 'Open in new window'

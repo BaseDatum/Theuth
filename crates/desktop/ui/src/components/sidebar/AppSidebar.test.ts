@@ -9,7 +9,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { openNewChat } from '@/components/chat/NewChatPane'
 import { openNewTaskModal } from '@/components/tasks/TaskModal'
-import { SidebarProvider } from '@/components/ui/sidebar'
+import { SidebarProvider, useSidebar } from '@/components/ui/sidebar'
 import { isDraft, tileLeaf, usePanes } from '@/lib/panes'
 import { tiling, untile } from '@/lib/panes.testing'
 import { canPopout, openPopout, popoutLabel, type PopoutTarget } from '@/lib/popout'
@@ -741,4 +741,108 @@ test('collapsed rail toggle clears iPadOS window controls on iPad only; macOS, w
       expect(cls).not.toContain(IPAD_PT)
     },
   )
+})
+
+function stubMatchMedia(matcher: (query: string) => boolean) {
+  const prev = window.matchMedia
+  window.matchMedia = ((query: string) => ({
+    matches: matcher(query),
+    media: query,
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia
+  return () => {
+    window.matchMedia = prev
+  }
+}
+
+test('on phone (isMobile): SidebarRowActions and Chat shortcut hint are hidden, and tapping any row closes the mobile sheet', async () => {
+  const restoreMedia = stubMatchMedia((q) => q.includes('max-width: 767px'))
+  let controls: ReturnType<typeof useSidebar> | null = null
+  function Capture() {
+    controls = useSidebar()
+    return null
+  }
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  client = new QueryClient()
+  try {
+    const shell = createElement(
+      SidebarProvider,
+      { rail: true, defaultOpen: true },
+      createElement(Capture),
+      createElement(AppSidebar, { session: 'root' }),
+    )
+    await act(async () => root.render(createElement(QueryClientProvider, { client, children: shell })))
+    expect(controls!.isMobile).toBe(true)
+
+    const openSheet = async () => {
+      await act(async () => controls!.setOpenMobile(true))
+      expect(document.querySelector('[data-mobile="true"]')).not.toBeNull()
+    }
+
+    await openSheet()
+    // No SidebarRowActions (pane or window) anywhere in the mobile sidebar sheet.
+    expect(document.querySelector('[data-sidebar-row-action]')).toBeNull()
+    expect(document.querySelector('button[aria-label$="in new pane"]')).toBeNull()
+    expect(document.querySelector('button[aria-label$="in new window"]')).toBeNull()
+    for (const name of ['Inbox', 'Chat', 'Task', 'Agents', 'Projects', 'Library', 'Vault', 'Costs', 'Settings']) {
+      expect(row(name).paneButton, `${name} pane button`).toBeNull()
+      expect(row(name).button, `${name} window button`).toBeNull()
+    }
+
+    // Chat row hides the keyboard-shortcut hint on phone.
+    expect(row('Chat').item.textContent?.trim()).toBe('Chat')
+
+    // Tapping each link row closes the mobile sheet even when href has not changed yet.
+    for (const name of ['Inbox', 'Agents', 'Projects', 'Vault', 'Costs']) {
+      await openSheet()
+      const link = row(name).item.querySelector<HTMLAnchorElement>('a')!
+      await act(async () => {
+        link.addEventListener('click', (e) => e.preventDefault(), { once: true })
+        link.click()
+      })
+      expect(controls!.openMobile, `${name} closes mobile sheet`).toBe(false)
+    }
+
+    // Chat row opens new chat and closes the mobile sheet.
+    await openSheet()
+    await click(row('Chat').item.querySelector<HTMLAnchorElement>('a[aria-label="New chat"]')!)
+    expect(openNewChat).toHaveBeenCalledWith(navigate)
+    expect(controls!.openMobile).toBe(false)
+
+    // Task row opens the task modal and closes the mobile sheet.
+    await openSheet()
+    await click(row('Task').item.querySelector<HTMLButtonElement>('button[aria-label="New task"]')!)
+    expect(openNewTaskModal).toHaveBeenCalledTimes(1)
+    expect(controls!.openMobile).toBe(false)
+
+    // Settings row routes to /settings full screen and closes the mobile sheet.
+    await openSheet()
+    await click(row('Settings').item.querySelector<HTMLButtonElement>('button')!)
+    expect(navigate).toHaveBeenCalledWith({ to: '/settings' })
+    expect(controls!.openMobile).toBe(false)
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    restoreMedia()
+  }
+})
+
+test('on iPad (>=768px, coarse pointer): SidebarRowActions pane buttons remain rendered', async () => {
+  vi.mocked(canPopout).mockReturnValue(false)
+  const restoreMedia = stubMatchMedia((q) => q.includes('pointer: coarse'))
+  try {
+    await mount()
+    for (const name of ['Inbox', 'Chat', 'Task', 'Agents', 'Projects', 'Library', 'Vault', 'Costs', 'Settings']) {
+      expect(row(name).paneButton, `iPad ${name} pane button`).not.toBeNull()
+      expect(row(name).button, `iPad ${name} window button`).toBeNull()
+    }
+  } finally {
+    restoreMedia()
+  }
 })

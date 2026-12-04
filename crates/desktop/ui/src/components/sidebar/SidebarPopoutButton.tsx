@@ -1,5 +1,6 @@
 import { AppWindow } from 'lucide-react'
 import { SidebarMenuAction } from '@/components/ui/sidebar'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { canPopout, openPopout, type PopoutTarget } from '@/lib/popout'
 import { cn } from '@/lib/utils'
 
@@ -8,7 +9,8 @@ import { cn } from '@/lib/utils'
  * open, or, on a creation row, the row's own create step that opens the created thing's window itself.
  */
 export function SidebarPopoutButton({ target, className }: { target: PopoutTarget | (() => void) | null; className?: string }) {
-  if (!target || !canPopout()) return null
+  const isMobile = useIsMobile()
+  if (isMobile || !target || !canPopout()) return null
   return (
     <SidebarMenuAction
       data-sidebar="popout-action"

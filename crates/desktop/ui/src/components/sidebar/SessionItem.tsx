@@ -33,7 +33,7 @@ import { useProjects } from '@/components/chat/ProjectPicker'
 import { parseSpoken } from '@/lib/injected'
 import { parseNote } from '@/lib/voice-note'
 import { Input } from '@/components/ui/input'
-import { SidebarMenuAction, SidebarMenuButton } from '@/components/ui/sidebar'
+import { SidebarMenuAction, SidebarMenuButton, useSidebarActions, useSidebarIsMobile } from '@/components/ui/sidebar'
 import { touch } from '@/lib/hotkeys'
 import { openMeeting, useMeetingForSession } from '@/lib/meeting-link'
 import { canPopout, openPopout } from '@/lib/popout'
@@ -514,6 +514,8 @@ export const SessionItem = memo(function SessionItem({
 }) {
   const liveTags = useSessionField(id, 'tags') ?? tags
   const liveAgent = useSessionField(id, 'agent') ?? agent
+  const isMobile = useSidebarIsMobile()
+  const { setOpenMobile } = useSidebarActions()
   const shown = useRowTitle(id, title, created)
   const tip = liveTags.length ? `${shown} · ${liveTags.join(', ')}` : shown
   const drag = useSessionDrag(id, shown)
@@ -579,7 +581,7 @@ export const SessionItem = memo(function SessionItem({
             asChild
             isActive={active}
             aria-selected={selected}
-            className={cn('h-9 rounded-[10px] px-2.5', canPopout() && 'pointer-fine:pr-16!', selected && 'bg-sidebar-accent', archived && 'text-fg-tertiary')}
+            className={cn('h-9 rounded-[10px] px-2.5', canPopout() && !isMobile && 'pointer-fine:pr-16!', selected && 'bg-sidebar-accent', archived && 'text-fg-tertiary')}
           >
             <Link
               to="/c/$session"
@@ -597,6 +599,7 @@ export const SessionItem = memo(function SessionItem({
                   select(id, e.shiftKey ? 'range' : 'toggle')
                 } else {
                   select(id, 'clear')
+                  if (isMobile) setOpenMobile(false)
                 }
               }}
             >
