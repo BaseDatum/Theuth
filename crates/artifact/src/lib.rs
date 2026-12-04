@@ -1121,12 +1121,35 @@ impl runtime::Plugin for ArtifactPlugin {
 }
 
 #[cfg(test)]
+pub(crate) static GLOBAL_ACTOR_TEST_LOCK: tokio::sync::Mutex<()> =
+    tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
+pub(crate) async fn evict_actor<A: kameo::Actor>(name: &str) {
+    if let Ok(Some(actor)) = kameo::actor::ActorRef::<A>::lookup(name) {
+        actor.kill();
+        actor.wait_for_shutdown().await;
+    }
+    kameo::registry::ACTOR_REGISTRY
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(name);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use runtime::Plugin as _;
 
     #[tokio::test]
     async fn artifact_plugin_registers_doc_attachment_tools() {
+        let _lock = GLOBAL_ACTOR_TEST_LOCK.lock().await;
+        evict_actor::<::tools::ToolRegistry>(::tools::REGISTRY_ACTOR).await;
+        evict_actor::<::tools::Approval>(::tools::APPROVAL_ACTOR).await;
+        evict_actor::<::tools::AskUser>(::tools::ASK_ACTOR).await;
+        evict_actor::<::tools::Jobs>(::tools::JOBS_ACTOR).await;
+        evict_actor::<ArtifactActor>(ARTIFACT_ACTOR).await;
+
         let dir = tempfile::tempdir().unwrap();
         let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
         Box::new(::tools::ToolsPlugin).start(&rt).await.unwrap();
@@ -1160,5 +1183,10 @@ mod tests {
         assert!(names.iter().any(|n| n == "render_visual"));
 
         rt.shutdown.cancel();
+        evict_actor::<ArtifactActor>(ARTIFACT_ACTOR).await;
+        evict_actor::<::tools::ToolRegistry>(::tools::REGISTRY_ACTOR).await;
+        evict_actor::<::tools::Approval>(::tools::APPROVAL_ACTOR).await;
+        evict_actor::<::tools::AskUser>(::tools::ASK_ACTOR).await;
+        evict_actor::<::tools::Jobs>(::tools::JOBS_ACTOR).await;
     }
 }

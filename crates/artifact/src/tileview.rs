@@ -1295,13 +1295,14 @@ mod tests {
         use kameo::actor::Spawn as _;
         use wire::RuntimeWire as _;
 
+        let _lock = crate::GLOBAL_ACTOR_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
         crate::declare_wire(&rt).await.unwrap();
         let mut rx = rt.wire_events();
 
-        let jobs = match ActorRef::<Jobs>::lookup(tools::JOBS_ACTOR).ok().flatten() {
-            Some(existing) => existing,
+        let (jobs, spawned_jobs) = match ActorRef::<Jobs>::lookup(tools::JOBS_ACTOR).ok().flatten() {
+            Some(existing) => (existing, false),
             None => {
                 let actor = Jobs::spawn(Jobs::new(
                     rt.clone(),
@@ -1309,7 +1310,7 @@ mod tests {
                     std::time::Duration::from_secs(60),
                 ));
                 let _ = actor.register(tools::JOBS_ACTOR);
-                actor
+                (actor, true)
             }
         };
 
@@ -1371,6 +1372,9 @@ mod tests {
                 by_session: None,
             })
             .await;
+        if spawned_jobs {
+            crate::evict_actor::<Jobs>(tools::JOBS_ACTOR).await;
+        }
     }
 
     #[cfg(not(target_os = "ios"))]
