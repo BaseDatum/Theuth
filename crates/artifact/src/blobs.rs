@@ -137,7 +137,8 @@ impl BlobService {
         let size = meta.len();
         let modified = meta.modified().ok();
 
-        if let Some(hit) = self.cache.lock().get(&abs_path).cloned()
+        let cached = self.cache.lock().get(&abs_path).cloned();
+        if let Some(hit) = cached
             && hit.size == size
             && hit.modified == modified
             && self.store.blobs().has(hit.hash).await.unwrap_or(false)
