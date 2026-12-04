@@ -79,12 +79,38 @@ impl std::fmt::Display for DownloadError {
 
 impl std::error::Error for DownloadError {}
 
+type InFlightKey = (PathBuf, u64, Option<SystemTime>);
+type ImportResult = Result<(Hash, u64), String>;
+type InFlightMap = HashMap<InFlightKey, tokio::sync::watch::Receiver<Option<ImportResult>>>;
+
+struct InFlightGuard {
+    in_flight: Arc<Mutex<InFlightMap>>,
+    key: Option<InFlightKey>,
+}
+
+impl InFlightGuard {
+    fn remove_now(&mut self) {
+        if let Some(key) = self.key.take() {
+            self.in_flight.lock().remove(&key);
+        }
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.remove_now();
+    }
+}
+
 /// Per-engine persistent `iroh-blobs` store, multi-provider downloader, and path-to-hash cache.
 pub struct BlobService {
     store: FsStore,
     downloader: Downloader,
     net: Arc<::mesh::net::Net>,
-    cache: Mutex<HashMap<PathBuf, CachedHash>>,
+    cache: Arc<Mutex<HashMap<PathBuf, CachedHash>>>,
+    in_flight: Arc<Mutex<InFlightMap>>,
+    #[cfg(test)]
+    import_executions: Arc<AtomicU64>,
 }
 
 impl BlobService {
@@ -104,8 +130,16 @@ impl BlobService {
             store,
             downloader,
             net,
-            cache: Mutex::new(HashMap::new()),
+            cache: Arc::new(Mutex::new(HashMap::new())),
+            in_flight: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(test)]
+            import_executions: Arc::new(AtomicU64::new(0)),
         }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn import_executions(&self) -> u64 {
+        self.import_executions.load(Ordering::SeqCst)
     }
 
     /// Protocol handler to register on `mesh::net::Net` via `Net::set_blobs`.
@@ -126,6 +160,11 @@ impl BlobService {
     /// Import `local_path` (associated with logical mesh path `rel_path`) into the store on
     /// demand using [`ImportMode::TryReference`], reusing the cached `(hash, size)` whenever the
     /// file's size and mtime are unchanged and the store still holds the complete blob.
+    ///
+    /// Concurrent imports for the same `(path, size, mtime)` share a single in-flight store
+    /// import task (which runs off the caller's runtime inside [`FsStore`]'s dedicated runtime)
+    /// so duplicate `Req::Locate` calls do not hash the file multiple times and cancelling one
+    /// caller does not abort another's wait.
     pub async fn import_file(
         &self,
         rel_path: &str,
@@ -146,28 +185,66 @@ impl BlobService {
             return Ok((hit.hash, hit.size));
         }
 
-        let tag_name = format!("theuth:{rel_path}");
-        let haf = self
-            .store
-            .blobs()
-            .add_path_with_opts(AddPathOptions {
-                path: abs_path.clone(),
-                format: BlobFormat::Raw,
-                mode: ImportMode::TryReference,
-            })
-            .with_named_tag(tag_name)
-            .await
-            .map_err(|e| anyhow::anyhow!("import {}: {e}", abs_path.display()))?;
+        let key: InFlightKey = (abs_path.clone(), size, modified);
+        let mut rx = {
+            let mut guard = self.in_flight.lock();
+            if let Some(existing) = guard.get(&key) {
+                existing.clone()
+            } else {
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                guard.insert(key.clone(), rx.clone());
+                let store = self.store.clone();
+                let cache = self.cache.clone();
+                let in_flight = self.in_flight.clone();
+                let tag_name = format!("theuth:{rel_path}");
+                let path = abs_path.clone();
+                #[cfg(test)]
+                let executions = self.import_executions.clone();
+                tokio::spawn(async move {
+                    let mut remove_guard = InFlightGuard {
+                        in_flight,
+                        key: Some(key),
+                    };
+                    #[cfg(test)]
+                    executions.fetch_add(1, Ordering::SeqCst);
+                    let res = store
+                        .blobs()
+                        .add_path_with_opts(AddPathOptions {
+                            path: path.clone(),
+                            format: BlobFormat::Raw,
+                            mode: ImportMode::TryReference,
+                        })
+                        .with_named_tag(tag_name)
+                        .await;
+                    let outcome = match res {
+                        Ok(haf) => {
+                            cache.lock().insert(
+                                path,
+                                CachedHash {
+                                    hash: haf.hash,
+                                    size,
+                                    modified,
+                                },
+                            );
+                            Ok((haf.hash, size))
+                        }
+                        Err(e) => Err(format!("import {}: {e}", path.display())),
+                    };
+                    remove_guard.remove_now();
+                    let _ = tx.send(Some(outcome));
+                });
+                rx
+            }
+        };
 
-        self.cache.lock().insert(
-            abs_path,
-            CachedHash {
-                hash: haf.hash,
-                size,
-                modified,
-            },
-        );
-        Ok((haf.hash, size))
+        let waited = rx
+            .wait_for(|v| v.is_some())
+            .await
+            .map_err(|_| anyhow::anyhow!("import {} aborted", abs_path.display()))?;
+        match waited.as_ref().expect("wait_for guarantees Some") {
+            Ok((hash, sz)) => Ok((*hash, *sz)),
+            Err(msg) => Err(anyhow::anyhow!("{msg}")),
+        }
     }
 
     /// Record an already-present local file in the path-to-hash cache so subsequent `Locate`

@@ -42,9 +42,10 @@ pub const MAX_FRAME: usize = 64 * 1024 * 1024;
 const CHUNK: usize = 4 * 1024 * 1024;
 /// Per-peer budget for one fetch (or idle window during an `iroh-blobs` download).
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-/// Per-peer budget for a `Req::Locate` metadata lookup.
+/// Per-peer budget for a `Req::Locate` metadata lookup (includes first-time BLAKE3 + bao
+/// outboard import of multi-GB files on slow disks).
 #[cfg(not(target_os = "ios"))]
-const LOCATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const LOCATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// One request per stream.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2627,6 +2628,50 @@ mod tests {
             bad.shutdown().await;
             good.shutdown().await;
             fetcher.shutdown().await;
+        }
+
+        /// Concurrent `import_file` / `Req::Locate` calls for the same uncached file share one
+        /// single in-flight import rather than hashing the file multiple times in parallel, and
+        /// `LOCATE_TIMEOUT` gives large files ample headroom.
+        #[tokio::test]
+        async fn concurrent_locate_imports_deduplicate_single_import() {
+            assert!(
+                LOCATE_TIMEOUT >= Duration::from_secs(120),
+                "LOCATE_TIMEOUT should allow multi-GB hashing, got {LOCATE_TIMEOUT:?}"
+            );
+
+            let owner = LoopbackEngine::new("owner", true, true).await;
+            let bytes = deterministic_bytes(4 * 1024 * 1024 + 17, 61);
+            let name = sha_name(&bytes, "bin");
+            let att_dir = attachments_dir(owner.dir.path());
+            tokio::fs::create_dir_all(&att_dir).await.unwrap();
+            let path = att_dir.join(&name);
+            tokio::fs::write(&path, &bytes).await.unwrap();
+
+            let svc = owner.blobs.as_ref().unwrap().clone();
+            let rel = format!("attachments/{name}");
+            let expected_hash = iroh_blobs::Hash::new(&bytes);
+
+            let mut futs = Vec::new();
+            for _ in 0..8 {
+                let svc = svc.clone();
+                let rel = rel.clone();
+                let path = path.clone();
+                futs.push(async move { svc.import_file(&rel, &path).await });
+            }
+            let results = futures::future::join_all(futs).await;
+            for res in results {
+                let (hash, size) = res.expect("concurrent import succeeds");
+                assert_eq!(hash, expected_hash);
+                assert_eq!(size, bytes.len() as u64);
+            }
+            assert_eq!(
+                svc.import_executions(),
+                1,
+                "all concurrent callers should share a single store import"
+            );
+
+            owner.shutdown().await;
         }
     }
 }
