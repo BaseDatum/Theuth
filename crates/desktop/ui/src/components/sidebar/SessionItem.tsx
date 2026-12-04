@@ -36,6 +36,7 @@ import { Input } from '@/components/ui/input'
 import { SidebarMenuAction, SidebarMenuButton, useSidebarActions, useSidebarIsMobile } from '@/components/ui/sidebar'
 import { touch } from '@/lib/hotkeys'
 import { openMeeting, useMeetingForSession } from '@/lib/meeting-link'
+import { usePanes } from '@/lib/panes'
 import { canPopout, openPopout } from '@/lib/popout'
 import { useApi, queryKeys } from '@/lib/rpc'
 import { isHarnessSession } from '@/lib/sessionCaps'
@@ -599,7 +600,10 @@ export const SessionItem = memo(function SessionItem({
                   select(id, e.shiftKey ? 'range' : 'toggle')
                 } else {
                   select(id, 'clear')
-                  if (isMobile) setOpenMobile(false)
+                  if (isMobile) {
+                    usePanes.getState().show(id)
+                    setOpenMobile(false)
+                  }
                 }
               }}
             >

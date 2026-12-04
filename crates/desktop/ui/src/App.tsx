@@ -23,6 +23,7 @@ import { routeMenuEdit } from '@/lib/menuEditRouter'
 import { useMeetingSettings } from '@/lib/meeting-settings'
 import { notify } from '@/lib/notify'
 import { notifyIfHidden } from '@/lib/os-notify'
+import { isMobileLayout } from '@/hooks/use-mobile'
 import { chatLeaves, closeWeb, resetPanes, usePanes } from '@/lib/panes'
 import { closeAllWebViews, installWebViewEvents, useWebViews } from '@/lib/web-views'
 import { webViewOpened } from '@/lib/web-arrival'
@@ -552,9 +553,10 @@ function usePointConfigure(): void {
   }, [annotate])
 }
 
-/** `session` is on screen: the URL's chat, or any pane split beside it. */
+/** `session` is on screen: the URL's chat, or any pane split beside it (phones never tile). */
 function visible(session: string): boolean {
   if (router.state.location.pathname === `/c/${session}`) return true
+  if (isMobileLayout()) return false
   return usePanes.getState().leaves.includes(session)
 }
 
@@ -698,7 +700,7 @@ function useEventFocus(st: Stores): void {
       const { leaves } = usePanes.getState()
       const next = deriveFocus({
         pathname: router.state.location.pathname,
-        leaves: chatLeaves(leaves),
+        leaves: isMobileLayout() ? [] : chatLeaves(leaves),
         popout: popoutSession(POPOUT),
         desk: voiceKey.useVoiceKey.getState().desk,
       })

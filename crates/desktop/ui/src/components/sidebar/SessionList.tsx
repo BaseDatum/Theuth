@@ -18,7 +18,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { SidebarMenuAction } from '@/components/ui/sidebar'
+import { SidebarMenuAction, useSidebarIsMobile } from '@/components/ui/sidebar'
 import { openNewChat } from '@/components/chat/NewChatPane'
 import { chatLeaves, usePanes } from '@/lib/panes'
 import { routed } from '@/lib/owner'
@@ -399,8 +399,9 @@ export function SessionList({
   const navigate = useNavigate()
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set())
   const [archivedOpen, setArchivedOpen] = useState(false)
+  const isMobile = useSidebarIsMobile()
   const leaves = usePanes((s) => s.leaves)
-  const open = useMemo(() => (leaves.length ? chatLeaves(leaves) : active ? [active] : []), [leaves, active])
+  const open = useMemo(() => (!isMobile && leaves.length ? chatLeaves(leaves) : active ? [active] : []), [isMobile, leaves, active])
   const rows = useMemo(
     () => buildRows(sessions, open, collapsed, archivedOpen, activeSet, recent),
     [sessions, open, collapsed, archivedOpen, activeSet, recent],

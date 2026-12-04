@@ -561,7 +561,10 @@ export function Panes({ session, kinds, icons = NO_ICONS, render }: { session: s
     const t = talk.currentTalk()
     const talking = talkPaneToKeep(t.phase === 'off' ? null : t.session)
     closeAllTiles()
-    if (session) crossLayout(true, session)
+    if (session) {
+      usePanes.getState().show(session)
+      crossLayout(true, session)
+    }
     if (talking) void navigate({ to: '/talk/$session', params: { session: talking } })
   }, [isMobile])
   // Back to tiling: the page shown full screen becomes its tile, once the workspace is there to take it.
@@ -582,7 +585,7 @@ export function Panes({ session, kinds, icons = NO_ICONS, render }: { session: s
       </div>
     )
   }
-  const leaf = session ? shown(leaves, focused, session) : (chatLeaves(leaves)[0] ?? '')
+  const leaf = shown(leaves, focused, session ?? '')
   if (!leaf) {
     return (
       <div className="relative min-h-0 min-w-0 flex-1">

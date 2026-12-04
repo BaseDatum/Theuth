@@ -6,6 +6,7 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { notify as toast } from '@/lib/notify'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { useSidebarIsMobile } from '@/components/ui/sidebar'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { AdvisorPill } from '@/components/chat/AdvisorPill'
 import { useAdvisor } from '@/components/chat/advisor'
@@ -52,9 +53,11 @@ export function LiveSession({ session, first, aboveComposer }: { session: string
   const canQuery1 = useQuerySupport(["list_sessions"])
   const api = useApi()
   const navigate = useNavigate()
+  const isMobile = useSidebarIsMobile()
   const focused = usePanes((s) => s.focused) === session
   // A chat beside web tiles only is the URL's chat: it has no close (it would come straight back, `useRoutedPane`).
-  const split = usePanes((s) => chatLeaves(s.leaves).length > 1)
+  // On phone (`isMobile`), the single visible chat is never a split pane even if persisted layout mirrors multiple leaves.
+  const split = usePanes((s) => !isMobile && chatLeaves(s.leaves).length > 1)
   // The engine this route mounted under: an RPC landing after a switch writes to its own stores, never the new engine's (48 §5).
   const { sessions: store } = useScope()
   const title = useSessionField(session, 'title')
