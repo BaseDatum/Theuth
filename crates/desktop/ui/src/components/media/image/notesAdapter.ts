@@ -1,5 +1,7 @@
 import { ShapeType, boundsFromPoints, type ImageAnnotation, type Polygon, type Polyline, type Rectangle } from '@annotorious/annotorious'
 import { requestFollowBottom } from '@/components/chat/follow'
+import type { Api } from '@/rpc/bindings/client'
+import type { MediaNote as WireMediaNote } from '@/rpc/bindings/method.artifact.output'
 import { useConnection } from '@/store/connection'
 import { onTopic, useSessions } from '@/store/sessions'
 import type {
@@ -427,12 +429,30 @@ export interface MediaNotesTransport {
   save(card: string, notes: MediaNote[], ctx?: NotesTransportContext): Promise<MediaNote[]>
 }
 
-type LaneANotesApi = {
-  media_notes_get?: (card: string, session?: string | null) => Promise<MediaNote[]>
-  media_notes_put?: (card: string, notes: MediaNote[], session?: string | null) => Promise<MediaNote[]>
-  media_notes?: (card: string, session?: string | null) => Promise<MediaNote[]>
-  media_notes_save?: (card: string, notes: MediaNote[], session?: string | null) => Promise<MediaNote[] | void>
-  media_notes_add?: (card: string, notes: MediaNote[], session?: string | null) => Promise<MediaNote[] | void>
+type LegacyNotesApi = Partial<Api> & {
+  media_notes?: (card: string, session?: string | null) => Promise<WireMediaNote[]>
+  media_notes_save?: (card: string, notes: WireMediaNote[], session?: string | null) => Promise<WireMediaNote[] | void>
+}
+
+function fromWireMediaNote(note: WireMediaNote): MediaNote {
+  return {
+    id: note.id,
+    card: note.card,
+    ...(typeof note.t_ms === 'number' ? { t_ms: note.t_ms } : {}),
+    target: {
+      selector: note.target.selector as MediaNoteSelector,
+      ...(note.target.normalized !== undefined && note.target.normalized !== null
+        ? { normalized: note.target.normalized as true | Record<string, unknown> }
+        : {}),
+      ...(typeof note.target.source === 'string' ? { source: note.target.source } : {}),
+    },
+    body: {
+      text: note.body.text,
+      ...(Array.isArray(note.body.tags) ? { tags: note.body.tags } : {}),
+    },
+    author: note.author,
+    created: note.created,
+  }
 }
 
 function isTauriWindow(): boolean {
@@ -477,19 +497,19 @@ function writeFallbackNotes(card: string, notes: MediaNote[]): MediaNote[] {
  */
 export const defaultNotesTransport: MediaNotesTransport = {
   async load(card: string, ctx?: NotesTransportContext): Promise<MediaNote[]> {
-    const api = useConnection.getState().api as unknown as LaneANotesApi | null
+    const api = useConnection.getState().api as LegacyNotesApi | null
     const session = ctx?.session ?? null
     if (typeof api?.media_notes_get === 'function') {
       try {
         const remote = await api.media_notes_get(card, session)
-        if (Array.isArray(remote)) return writeFallbackNotes(card, remote)
+        if (Array.isArray(remote)) return writeFallbackNotes(card, remote.map(fromWireMediaNote))
       } catch {
         // Fall through to next transport.
       }
     } else if (typeof api?.media_notes === 'function') {
       try {
         const remote = await api.media_notes(card, session)
-        if (Array.isArray(remote)) return writeFallbackNotes(card, remote)
+        if (Array.isArray(remote)) return writeFallbackNotes(card, remote.map(fromWireMediaNote))
       } catch {
         // Fall through to next transport.
       }
@@ -498,7 +518,7 @@ export const defaultNotesTransport: MediaNotesTransport = {
       try {
         const { invoke } = await import('@tauri-apps/api/core')
         const remote = await invoke<unknown>('media_notes_read', { artifactPath: ctx.artifactPath })
-        if (Array.isArray(remote)) return writeFallbackNotes(card, remote as MediaNote[])
+        if (Array.isArray(remote)) return writeFallbackNotes(card, (remote as WireMediaNote[]).map(fromWireMediaNote))
       } catch {
         // Fall through to local cache.
       }
@@ -508,12 +528,12 @@ export const defaultNotesTransport: MediaNotesTransport = {
 
   async save(card: string, notes: MediaNote[], ctx?: NotesTransportContext): Promise<MediaNote[]> {
     const saved = writeFallbackNotes(card, notes)
-    const api = useConnection.getState().api as unknown as LaneANotesApi | null
+    const api = useConnection.getState().api as LegacyNotesApi | null
     const session = ctx?.session ?? null
     if (typeof api?.media_notes_put === 'function') {
       try {
         const result = await api.media_notes_put(card, saved, session)
-        if (Array.isArray(result)) return writeFallbackNotes(card, result)
+        if (Array.isArray(result)) return writeFallbackNotes(card, result.map(fromWireMediaNote))
         return saved
       } catch {
         // Fall through to fallback transports.
@@ -521,7 +541,7 @@ export const defaultNotesTransport: MediaNotesTransport = {
     } else if (typeof api?.media_notes_save === 'function') {
       try {
         const result = await api.media_notes_save(card, saved, session)
-        if (Array.isArray(result)) return writeFallbackNotes(card, result)
+        if (Array.isArray(result)) return writeFallbackNotes(card, result.map(fromWireMediaNote))
         return saved
       } catch {
         // Fall through to fallback transports.
@@ -529,7 +549,7 @@ export const defaultNotesTransport: MediaNotesTransport = {
     } else if (typeof api?.media_notes_add === 'function') {
       try {
         const result = await api.media_notes_add(card, saved, session)
-        if (Array.isArray(result)) return writeFallbackNotes(card, result)
+        if (Array.isArray(result)) return writeFallbackNotes(card, result.map(fromWireMediaNote))
         return saved
       } catch {
         // Fall through to fallback transports.

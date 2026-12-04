@@ -8,18 +8,13 @@ import { privateOwner } from '@/lib/private'
 import { useApi } from '@/lib/rpc'
 import { useEngines } from '@/link/engines'
 import type { Api } from '@/rpc/bindings/client'
-import type { Artifact } from '@/rpc/bindings/method.artifact.output'
+import type { Artifact, MediaNote as WireMediaNote } from '@/rpc/bindings/method.artifact.output'
 import { useConnection } from '@/store/connection'
 import { on, onTopic } from '@/store/sessions'
 import { formatFeedbackMessage } from './dispatcher'
 import type { MediaControlEvent, MediaNote, MediaPeaksPayload, MediaReplyEvent } from './types'
 
-type DynamicApi = Api & {
-  /** Lane A RPC method: `media_control_reply(reply, session?) -> boolean`. */
-  media_control_reply?: (
-    reply: Omit<MediaReplyEvent, 'error'> & { error?: string | null },
-    session?: string | null,
-  ) => Promise<boolean>
+type LegacyApi = Partial<Api> & {
   answer_media_control?: (
     requestId: string,
     reply: MediaReplyEvent,
@@ -27,10 +22,27 @@ type DynamicApi = Api & {
   ) => Promise<unknown>
   media_reply?: (reply: MediaReplyEvent, session?: string | null) => Promise<unknown>
   media_snapshot?: (card: string, pngBase64: string, session?: string | null) => Promise<string | { path: string }>
-  media_notes_get?: (card: string, session?: string | null) => Promise<MediaNote[]>
-  media_notes_put?: (card: string, notes: MediaNote[], session?: string | null) => Promise<MediaNote[]>
-  media_notes_add?: (card: string, notes: MediaNote[], session?: string | null) => Promise<MediaNote[]>
-  media_notes?: (card: string, session?: string | null) => Promise<MediaNote[]>
+  media_notes?: (card: string, session?: string | null) => Promise<WireMediaNote[]>
+}
+
+function fromWireNote(note: WireMediaNote): MediaNote {
+  return {
+    id: note.id,
+    card: note.card,
+    ...(typeof note.t_ms === 'number' ? { t_ms: note.t_ms } : {}),
+    target: {
+      selector: note.target.selector,
+      ...(note.target.normalized !== undefined && note.target.normalized !== null
+        ? { normalized: note.target.normalized }
+        : {}),
+    },
+    body: {
+      text: note.body.text,
+      ...(Array.isArray(note.body.tags) ? { tags: note.body.tags } : {}),
+    },
+    author: note.author,
+    created: note.created,
+  }
 }
 
 type RawOnTopic = (topic: string, cb: (event: unknown) => void) => () => void
@@ -312,9 +324,9 @@ export function subscribeMediaNotes(
  * Prioritizes Lane A's `media_control_reply(reply, session)` RPC method.
  */
 export async function sendMediaReply(reply: MediaReplyEvent, session?: string): Promise<void> {
-  const api = useConnection.getState().api as DynamicApi | null
+  const api = useConnection.getState().api as LegacyApi | null
 
-  if (api?.media_control_reply) {
+  if (typeof api?.media_control_reply === 'function') {
     await api
       .media_control_reply(
         {
@@ -326,9 +338,9 @@ export async function sendMediaReply(reply: MediaReplyEvent, session?: string): 
         session ?? null,
       )
       .catch(() => {})
-  } else if (api?.answer_media_control) {
+  } else if (typeof api?.answer_media_control === 'function') {
     await api.answer_media_control(reply.request_id, reply, session ?? null).catch(() => {})
-  } else if (api?.media_reply) {
+  } else if (typeof api?.media_reply === 'function') {
     await api.media_reply(reply, session ?? null).catch(() => {})
   }
 
@@ -354,15 +366,15 @@ export async function saveSnapshotPng(
   cardId: string,
   session?: string,
 ): Promise<{ path?: string; png_base64?: string }> {
-  const dynApi = api as DynamicApi
+  const dynApi = api as LegacyApi
   const owner = privateOwner(session)
   const b64 = encode(new Uint8Array(await blob.arrayBuffer()))
 
-  if (dynApi.media_control_reply) {
+  if (typeof dynApi.media_control_reply === 'function') {
     return { png_base64: b64 }
   }
 
-  if (dynApi.media_snapshot) {
+  if (typeof dynApi.media_snapshot === 'function') {
     const res = await dynApi.media_snapshot(cardId, b64, owner ?? null)
     return typeof res === 'string' ? { path: res } : res
   }
@@ -373,20 +385,20 @@ export async function saveSnapshotPng(
 
 /** Load persisted notes for a card from Lane A's `media_notes_get` RPC, Tauri IPC, or sidecar JSON. */
 export async function loadMediaNotes(api: Api, artifact: Artifact): Promise<MediaNote[]> {
-  const dynApi = api as DynamicApi
+  const dynApi = api as LegacyApi
   const owner = privateOwner(artifact.session)
 
-  if (dynApi.media_notes_get) {
+  if (typeof dynApi.media_notes_get === 'function') {
     try {
       const res = await dynApi.media_notes_get(artifact.call_id, owner ?? null)
-      if (Array.isArray(res)) return res
+      if (Array.isArray(res)) return res.map(fromWireNote)
     } catch {
       // Fall through.
     }
-  } else if (dynApi.media_notes) {
+  } else if (typeof dynApi.media_notes === 'function') {
     try {
       const res = await dynApi.media_notes(artifact.call_id, owner ?? null)
-      if (Array.isArray(res)) return res
+      if (Array.isArray(res)) return res.map(fromWireNote)
     } catch {
       // Fall through.
     }
@@ -395,7 +407,7 @@ export async function loadMediaNotes(api: Api, artifact: Artifact): Promise<Medi
   if (isDesktop() && isLocal(useEngines.getState().active)) {
     try {
       const res = await invoke<unknown>('media_notes_read', { artifactPath: artifact.path })
-      if (Array.isArray(res)) return res as MediaNote[]
+      if (Array.isArray(res)) return (res as WireMediaNote[]).map(fromWireNote)
     } catch {
       // Fall through to RPC readText.
     }
@@ -404,9 +416,9 @@ export async function loadMediaNotes(api: Api, artifact: Artifact): Promise<Medi
   try {
     const raw = await readText(api, `${artifact.path}.notes.json`, owner)
     const parsed = JSON.parse(raw) as unknown
-    if (Array.isArray(parsed)) return parsed as MediaNote[]
+    if (Array.isArray(parsed)) return (parsed as WireMediaNote[]).map(fromWireNote)
     if (parsed && typeof parsed === 'object' && Array.isArray((parsed as { notes?: unknown }).notes)) {
-      return (parsed as { notes: MediaNote[] }).notes
+      return ((parsed as { notes: WireMediaNote[] }).notes).map(fromWireNote)
     }
   } catch {
     // Sidecar does not exist yet.
@@ -421,14 +433,14 @@ export async function persistMediaNotes(
   notes: MediaNote[],
   mode: 'put' | 'add' = 'put',
 ): Promise<void> {
-  const dynApi = api as DynamicApi
+  const dynApi = api as LegacyApi
   const owner = privateOwner(artifact.session)
 
-  if (mode === 'put' && dynApi.media_notes_put) {
+  if (mode === 'put' && typeof dynApi.media_notes_put === 'function') {
     await dynApi.media_notes_put(artifact.call_id, notes, owner ?? null).catch(() => {})
     return
   }
-  if (dynApi.media_notes_add) {
+  if (typeof dynApi.media_notes_add === 'function') {
     await dynApi.media_notes_add(artifact.call_id, notes, owner ?? null).catch(() => {})
     return
   }

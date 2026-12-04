@@ -13080,6 +13080,17 @@
             ],
             "description": "Rendering kind."
           },
+          "media": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.artifact_2eshown.output.MediaMeta"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Structured media metadata for `video`, `audio`, and `image` cards (media-kit contract §1)."
+          },
           "mime": {
             "description": "Mime type.",
             "type": "string"
@@ -13220,6 +13231,16 @@
             "type": "string"
           },
           {
+            "const": "video",
+            "description": "`mp4`, `webm`, `mov`, `m4v`.",
+            "type": "string"
+          },
+          {
+            "const": "audio",
+            "description": "`mp3`, `wav`, `ogg`, `m4a`, `flac`, `aac`.",
+            "type": "string"
+          },
+          {
             "const": "svg",
             "description": "`svg`.",
             "type": "string"
@@ -13266,6 +13287,209 @@
           }
         ]
       },
+      "event.artifact_2eshown.output.MediaCaption": {
+        "description": "A sibling `.vtt` / `.srt` caption track discovered alongside a video or audio file.",
+        "properties": {
+          "label": {
+            "description": "Human-readable label for the caption track selector.",
+            "type": "string"
+          },
+          "lang": {
+            "description": "BCP-47 language code (e.g. `\"en\"`, `\"es\"`, or `\"und\"` when unspecified).",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored artifact-sidecar path to the caption file.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lang",
+          "label",
+          "path"
+        ],
+        "type": "object"
+      },
+      "event.artifact_2eshown.output.MediaGalleryItem": {
+        "description": "One image item inside a multi-image gallery card (`show{paths: [...]}`).",
+        "properties": {
+          "bytes": {
+            "description": "File size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "height": {
+            "description": "Image height in pixels, when probed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mime": {
+            "description": "MIME type.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Display filename.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored blob path inside the artifact store.",
+            "type": "string"
+          },
+          "width": {
+            "description": "Image width in pixels, when probed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "mime",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "event.artifact_2eshown.output.MediaMeta": {
+        "description": "Card metadata for `video`, `audio`, and `image` artifacts (media-kit contract §1).",
+        "properties": {
+          "bytes": {
+            "description": "Blob size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "captions": {
+            "description": "Sibling `.vtt`/`.srt` caption files with the same stem.",
+            "items": {
+              "$ref": "#/components/schemas/event.artifact_2eshown.output.MediaCaption"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "channels": {
+            "description": "Audio channel count (audio/video).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "compare_to": {
+            "description": "Companion image path for before/after compare slider (`show{path, compare_to}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "description": "Duration in milliseconds (audio/video).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "fps": {
+            "description": "Frame rate in frames per second (video).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "group": {
+            "description": "Gallery group id: images sharing a group render as one gallery card.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "height": {
+            "description": "Visual height in pixels (video/image).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "items": {
+            "description": "Gallery items when `show{paths: [...]}` creates a single multi-image gallery card.",
+            "items": {
+              "$ref": "#/components/schemas/event.artifact_2eshown.output.MediaGalleryItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "`\"video\"`, `\"audio\"`, or `\"image\"`.",
+            "type": "string"
+          },
+          "mime": {
+            "description": "MIME type (e.g. `\"video/mp4\"`, `\"audio/wav\"`, `\"image/png\"`).",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored artifact blob path (mirrors `Artifact::path`).",
+            "type": "string"
+          },
+          "peaks_url": {
+            "description": "Path to pre-computed waveform peaks JSON sidecar (`{\"peaks\":[[min,max],...],\"per_second\":N}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "poster": {
+            "description": "Sibling poster image path (for video).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sample_rate": {
+            "description": "Audio sample rate in Hz (audio/video).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "width": {
+            "description": "Visual width in pixels (video/image).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "path",
+          "mime",
+          "bytes"
+        ],
+        "type": "object"
+      },
       "event.artifact_2eshown.output.SessionId": {
         "description": "Identifies a conversation; every event carries one.",
         "format": "uuid",
@@ -13300,6 +13524,17 @@
               }
             ],
             "description": "Rendering kind."
+          },
+          "media": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.artifact_2eshown.receiver.MediaMeta"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Structured media metadata for `video`, `audio`, and `image` cards (media-kit contract §1)."
           },
           "mime": {
             "description": "Mime type.",
@@ -13437,6 +13672,16 @@
             "type": "string"
           },
           {
+            "const": "video",
+            "description": "`mp4`, `webm`, `mov`, `m4v`.",
+            "type": "string"
+          },
+          {
+            "const": "audio",
+            "description": "`mp3`, `wav`, `ogg`, `m4a`, `flac`, `aac`.",
+            "type": "string"
+          },
+          {
             "const": "svg",
             "description": "`svg`.",
             "type": "string"
@@ -13482,6 +13727,209 @@
             "type": "string"
           }
         ]
+      },
+      "event.artifact_2eshown.receiver.MediaCaption": {
+        "description": "A sibling `.vtt` / `.srt` caption track discovered alongside a video or audio file.",
+        "properties": {
+          "label": {
+            "description": "Human-readable label for the caption track selector.",
+            "type": "string"
+          },
+          "lang": {
+            "description": "BCP-47 language code (e.g. `\"en\"`, `\"es\"`, or `\"und\"` when unspecified).",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored artifact-sidecar path to the caption file.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lang",
+          "label",
+          "path"
+        ],
+        "type": "object"
+      },
+      "event.artifact_2eshown.receiver.MediaGalleryItem": {
+        "description": "One image item inside a multi-image gallery card (`show{paths: [...]}`).",
+        "properties": {
+          "bytes": {
+            "description": "File size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "height": {
+            "description": "Image height in pixels, when probed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mime": {
+            "description": "MIME type.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Display filename.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored blob path inside the artifact store.",
+            "type": "string"
+          },
+          "width": {
+            "description": "Image width in pixels, when probed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "mime",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "event.artifact_2eshown.receiver.MediaMeta": {
+        "description": "Card metadata for `video`, `audio`, and `image` artifacts (media-kit contract §1).",
+        "properties": {
+          "bytes": {
+            "description": "Blob size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "captions": {
+            "description": "Sibling `.vtt`/`.srt` caption files with the same stem.",
+            "items": {
+              "$ref": "#/components/schemas/event.artifact_2eshown.receiver.MediaCaption"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "channels": {
+            "description": "Audio channel count (audio/video).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "compare_to": {
+            "description": "Companion image path for before/after compare slider (`show{path, compare_to}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "description": "Duration in milliseconds (audio/video).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "fps": {
+            "description": "Frame rate in frames per second (video).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "group": {
+            "description": "Gallery group id: images sharing a group render as one gallery card.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "height": {
+            "description": "Visual height in pixels (video/image).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "items": {
+            "description": "Gallery items when `show{paths: [...]}` creates a single multi-image gallery card.",
+            "items": {
+              "$ref": "#/components/schemas/event.artifact_2eshown.receiver.MediaGalleryItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "`\"video\"`, `\"audio\"`, or `\"image\"`.",
+            "type": "string"
+          },
+          "mime": {
+            "description": "MIME type (e.g. `\"video/mp4\"`, `\"audio/wav\"`, `\"image/png\"`).",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored artifact blob path (mirrors `Artifact::path`).",
+            "type": "string"
+          },
+          "peaks_url": {
+            "description": "Path to pre-computed waveform peaks JSON sidecar (`{\"peaks\":[[min,max],...],\"per_second\":N}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "poster": {
+            "description": "Sibling poster image path (for video).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sample_rate": {
+            "description": "Audio sample rate in Hz (audio/video).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "width": {
+            "description": "Visual width in pixels (video/image).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "path",
+          "mime",
+          "bytes"
+        ],
+        "type": "object"
       },
       "event.artifact_2eshown.receiver.SessionId": {
         "description": "Identifies a conversation; every event carries one.",
@@ -23427,6 +23875,484 @@
             "type": "object"
           }
         ]
+      },
+      "event.media_3acontrol.output.MediaControlRequestId": {
+        "description": "Correlation id linking a [`MediaControlRequested`] event to its [`MediaControlReply`].",
+        "type": "string"
+      },
+      "event.media_3acontrol.output.MediaControlRequested": {
+        "description": "Wire event emitted from Rust → UI on topic `media:control` (`media:control@1`).",
+        "properties": {
+          "action": {
+            "description": "Action name (`play`, `pause`, `seek`, `frame_step`, `rate`, `loop`, `mute`,\n`volume`, `captions`, `zoom`, `region`, `open`, `compare`, `snapshot`, `state`).",
+            "type": "string"
+          },
+          "args": {
+            "description": "Action arguments JSON object."
+          },
+          "card": {
+            "description": "Target artifact card id (`call_id` or content `id`).",
+            "type": "string"
+          },
+          "request_id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.media_3acontrol.output.MediaControlRequestId"
+              }
+            ],
+            "description": "Correlation id echoed back in [`MediaControlReply::request_id`]."
+          },
+          "session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.media_3acontrol.output.SessionId"
+              }
+            ],
+            "description": "Owning session of the calling tool."
+          },
+          "type": {
+            "const": "MediaControlRequested",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "session",
+          "card",
+          "action",
+          "args",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.media_3acontrol.output.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.media_3acontrol.receiver.MediaControlRequestId": {
+        "description": "Correlation id linking a [`MediaControlRequested`] event to its [`MediaControlReply`].",
+        "type": "string"
+      },
+      "event.media_3acontrol.receiver.MediaControlRequested": {
+        "description": "Wire event emitted from Rust → UI on topic `media:control` (`media:control@1`).",
+        "properties": {
+          "action": {
+            "description": "Action name (`play`, `pause`, `seek`, `frame_step`, `rate`, `loop`, `mute`,\n`volume`, `captions`, `zoom`, `region`, `open`, `compare`, `snapshot`, `state`).",
+            "type": "string"
+          },
+          "args": {
+            "description": "Action arguments JSON object."
+          },
+          "card": {
+            "description": "Target artifact card id (`call_id` or content `id`).",
+            "type": "string"
+          },
+          "request_id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.media_3acontrol.receiver.MediaControlRequestId"
+              }
+            ],
+            "description": "Correlation id echoed back in [`MediaControlReply::request_id`]."
+          },
+          "session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.media_3acontrol.receiver.SessionId"
+              }
+            ],
+            "description": "Owning session of the calling tool."
+          },
+          "type": {
+            "const": "MediaControlRequested",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "session",
+          "card",
+          "action",
+          "args",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.media_3acontrol.receiver.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.media_3acontrol_2dresolved.output.MediaControlRequestId": {
+        "description": "Correlation id linking a [`MediaControlRequested`] event to its [`MediaControlReply`].",
+        "type": "string"
+      },
+      "event.media_3acontrol_2dresolved.output.MediaControlResolved": {
+        "description": "Wire event emitted when a [`MediaControlRequested`] completes, times out, or is dropped.",
+        "properties": {
+          "request_id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.media_3acontrol_2dresolved.output.MediaControlRequestId"
+              }
+            ],
+            "description": "Correlation id of the resolved request."
+          },
+          "type": {
+            "const": "MediaControlResolved",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.media_3acontrol_2dresolved.receiver.MediaControlRequestId": {
+        "description": "Correlation id linking a [`MediaControlRequested`] event to its [`MediaControlReply`].",
+        "type": "string"
+      },
+      "event.media_3acontrol_2dresolved.receiver.MediaControlResolved": {
+        "description": "Wire event emitted when a [`MediaControlRequested`] completes, times out, or is dropped.",
+        "properties": {
+          "request_id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.media_3acontrol_2dresolved.receiver.MediaControlRequestId"
+              }
+            ],
+            "description": "Correlation id of the resolved request."
+          },
+          "type": {
+            "const": "MediaControlResolved",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.media_3anotes.output.MediaNote": {
+        "description": "One W3C Web Annotation note stored on a media card (media-kit contract §3).",
+        "properties": {
+          "author": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.media_3anotes.output.MediaNoteAuthor"
+              }
+            ],
+            "description": "`\"user\"` or `\"agent\"`."
+          },
+          "body": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.media_3anotes.output.MediaNoteBody"
+              }
+            ],
+            "description": "Annotation comment and optional tags."
+          },
+          "card": {
+            "description": "Artifact card id (`call_id` or content `id`).",
+            "type": "string"
+          },
+          "created": {
+            "description": "RFC-3339 creation timestamp.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Stable note identifier.",
+            "type": "string"
+          },
+          "t_ms": {
+            "description": "Optional playback timestamp in milliseconds (for video/audio notes).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "target": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.media_3anotes.output.MediaNoteTarget"
+              }
+            ],
+            "description": "Target selector (`FragmentSelector` or `SvgSelector`, normalized `0..1`)."
+          }
+        },
+        "required": [
+          "id",
+          "card",
+          "target",
+          "body",
+          "author",
+          "created"
+        ],
+        "type": "object"
+      },
+      "event.media_3anotes.output.MediaNoteAuthor": {
+        "description": "Who authored a [`MediaNote`].",
+        "oneOf": [
+          {
+            "const": "user",
+            "description": "Drawn/typed by the user in the UI.",
+            "type": "string"
+          },
+          {
+            "const": "agent",
+            "description": "Placed by an agent via `media_notes_add`.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.media_3anotes.output.MediaNoteBody": {
+        "description": "Annotation body: human comment text and optional tags.",
+        "properties": {
+          "tags": {
+            "description": "Optional categorization tags.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "text": {
+            "description": "Annotation comment text.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "event.media_3anotes.output.MediaNoteTarget": {
+        "description": "W3C Web Annotation target carrying a `FragmentSelector` or `SvgSelector`\nin normalized `0..1` coordinates.",
+        "properties": {
+          "normalized": {
+            "description": "Optional normalized `0..1` geometry metadata (e.g. `{x, y, w, h}`)."
+          },
+          "selector": {
+            "description": "W3C `FragmentSelector` or `SvgSelector` object (normalized `0..1`)."
+          },
+          "source": {
+            "description": "Optional W3C target source URI.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "selector"
+        ],
+        "type": "object"
+      },
+      "event.media_3anotes.output.MediaNotesUpdated": {
+        "description": "Wire event emitted when a card's notes are updated so live UI cards render\nnew agent-authored pins immediately.",
+        "properties": {
+          "card": {
+            "description": "Artifact card id (`call_id`).",
+            "type": "string"
+          },
+          "notes": {
+            "description": "Full updated note list for the card.",
+            "items": {
+              "$ref": "#/components/schemas/event.media_3anotes.output.MediaNote"
+            },
+            "type": "array"
+          },
+          "session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.media_3anotes.output.SessionId"
+              }
+            ],
+            "description": "Owning session of the artifact card."
+          },
+          "type": {
+            "const": "MediaNotesUpdated",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "card",
+          "notes",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.media_3anotes.output.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.media_3anotes.receiver.MediaNote": {
+        "description": "One W3C Web Annotation note stored on a media card (media-kit contract §3).",
+        "properties": {
+          "author": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.media_3anotes.receiver.MediaNoteAuthor"
+              }
+            ],
+            "description": "`\"user\"` or `\"agent\"`."
+          },
+          "body": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.media_3anotes.receiver.MediaNoteBody"
+              }
+            ],
+            "description": "Annotation comment and optional tags."
+          },
+          "card": {
+            "description": "Artifact card id (`call_id` or content `id`).",
+            "type": "string"
+          },
+          "created": {
+            "description": "RFC-3339 creation timestamp.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Stable note identifier.",
+            "type": "string"
+          },
+          "t_ms": {
+            "description": "Optional playback timestamp in milliseconds (for video/audio notes).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "target": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.media_3anotes.receiver.MediaNoteTarget"
+              }
+            ],
+            "description": "Target selector (`FragmentSelector` or `SvgSelector`, normalized `0..1`)."
+          }
+        },
+        "required": [
+          "id",
+          "card",
+          "target",
+          "body",
+          "author",
+          "created"
+        ],
+        "type": "object"
+      },
+      "event.media_3anotes.receiver.MediaNoteAuthor": {
+        "description": "Who authored a [`MediaNote`].",
+        "oneOf": [
+          {
+            "const": "user",
+            "description": "Drawn/typed by the user in the UI.",
+            "type": "string"
+          },
+          {
+            "const": "agent",
+            "description": "Placed by an agent via `media_notes_add`.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.media_3anotes.receiver.MediaNoteBody": {
+        "description": "Annotation body: human comment text and optional tags.",
+        "properties": {
+          "tags": {
+            "description": "Optional categorization tags.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "text": {
+            "description": "Annotation comment text.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "event.media_3anotes.receiver.MediaNoteTarget": {
+        "description": "W3C Web Annotation target carrying a `FragmentSelector` or `SvgSelector`\nin normalized `0..1` coordinates.",
+        "properties": {
+          "normalized": {
+            "description": "Optional normalized `0..1` geometry metadata (e.g. `{x, y, w, h}`)."
+          },
+          "selector": {
+            "description": "W3C `FragmentSelector` or `SvgSelector` object (normalized `0..1`)."
+          },
+          "source": {
+            "description": "Optional W3C target source URI.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "selector"
+        ],
+        "type": "object"
+      },
+      "event.media_3anotes.receiver.MediaNotesUpdated": {
+        "description": "Wire event emitted when a card's notes are updated so live UI cards render\nnew agent-authored pins immediately.",
+        "properties": {
+          "card": {
+            "description": "Artifact card id (`call_id`).",
+            "type": "string"
+          },
+          "notes": {
+            "description": "Full updated note list for the card.",
+            "items": {
+              "$ref": "#/components/schemas/event.media_3anotes.receiver.MediaNote"
+            },
+            "type": "array"
+          },
+          "session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.media_3anotes.receiver.SessionId"
+              }
+            ],
+            "description": "Owning session of the artifact card."
+          },
+          "type": {
+            "const": "MediaNotesUpdated",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "card",
+          "notes",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.media_3anotes.receiver.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
       },
       "event.meeting_2ebriefs.output.BriefEvent": {
         "description": "The brief cache changed (phase 5, 05 §0.8). The one meeting stream without\na `meeting`: the cache has none. `removed` = the row is gone. On the wire the\nvariant is `BriefChanged`: `ScheduleEvent` already owns `type: \"Changed\"` and\nthe desktop dispatches every event by that field alone.",
@@ -74163,6 +75089,17 @@
             ],
             "description": "Rendering kind."
           },
+          "media": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.app.output.MediaMeta"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Structured media metadata for `video`, `audio`, and `image` cards (media-kit contract §1)."
+          },
           "mime": {
             "description": "Mime type.",
             "type": "string"
@@ -74312,6 +75249,16 @@
             "type": "string"
           },
           {
+            "const": "video",
+            "description": "`mp4`, `webm`, `mov`, `m4v`.",
+            "type": "string"
+          },
+          {
+            "const": "audio",
+            "description": "`mp3`, `wav`, `ogg`, `m4a`, `flac`, `aac`.",
+            "type": "string"
+          },
+          {
             "const": "svg",
             "description": "`svg`.",
             "type": "string"
@@ -74357,6 +75304,209 @@
             "type": "string"
           }
         ]
+      },
+      "method.app.output.MediaCaption": {
+        "description": "A sibling `.vtt` / `.srt` caption track discovered alongside a video or audio file.",
+        "properties": {
+          "label": {
+            "description": "Human-readable label for the caption track selector.",
+            "type": "string"
+          },
+          "lang": {
+            "description": "BCP-47 language code (e.g. `\"en\"`, `\"es\"`, or `\"und\"` when unspecified).",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored artifact-sidecar path to the caption file.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lang",
+          "label",
+          "path"
+        ],
+        "type": "object"
+      },
+      "method.app.output.MediaGalleryItem": {
+        "description": "One image item inside a multi-image gallery card (`show{paths: [...]}`).",
+        "properties": {
+          "bytes": {
+            "description": "File size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "height": {
+            "description": "Image height in pixels, when probed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mime": {
+            "description": "MIME type.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Display filename.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored blob path inside the artifact store.",
+            "type": "string"
+          },
+          "width": {
+            "description": "Image width in pixels, when probed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "mime",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "method.app.output.MediaMeta": {
+        "description": "Card metadata for `video`, `audio`, and `image` artifacts (media-kit contract §1).",
+        "properties": {
+          "bytes": {
+            "description": "Blob size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "captions": {
+            "description": "Sibling `.vtt`/`.srt` caption files with the same stem.",
+            "items": {
+              "$ref": "#/components/schemas/method.app.output.MediaCaption"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "channels": {
+            "description": "Audio channel count (audio/video).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "compare_to": {
+            "description": "Companion image path for before/after compare slider (`show{path, compare_to}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "description": "Duration in milliseconds (audio/video).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "fps": {
+            "description": "Frame rate in frames per second (video).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "group": {
+            "description": "Gallery group id: images sharing a group render as one gallery card.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "height": {
+            "description": "Visual height in pixels (video/image).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "items": {
+            "description": "Gallery items when `show{paths: [...]}` creates a single multi-image gallery card.",
+            "items": {
+              "$ref": "#/components/schemas/method.app.output.MediaGalleryItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "`\"video\"`, `\"audio\"`, or `\"image\"`.",
+            "type": "string"
+          },
+          "mime": {
+            "description": "MIME type (e.g. `\"video/mp4\"`, `\"audio/wav\"`, `\"image/png\"`).",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored artifact blob path (mirrors `Artifact::path`).",
+            "type": "string"
+          },
+          "peaks_url": {
+            "description": "Path to pre-computed waveform peaks JSON sidecar (`{\"peaks\":[[min,max],...],\"per_second\":N}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "poster": {
+            "description": "Sibling poster image path (for video).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sample_rate": {
+            "description": "Audio sample rate in Hz (audio/video).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "width": {
+            "description": "Visual width in pixels (video/image).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "path",
+          "mime",
+          "bytes"
+        ],
+        "type": "object"
       },
       "method.app.output.Risk": {
         "description": "How much damage a tool can do; the only input to the approval policy.",
@@ -74608,6 +75758,17 @@
             ],
             "description": "Rendering kind."
           },
+          "media": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.app.receiver.MediaMeta"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Structured media metadata for `video`, `audio`, and `image` cards (media-kit contract §1)."
+          },
           "mime": {
             "description": "Mime type.",
             "type": "string"
@@ -74753,6 +75914,16 @@
             "type": "string"
           },
           {
+            "const": "video",
+            "description": "`mp4`, `webm`, `mov`, `m4v`.",
+            "type": "string"
+          },
+          {
+            "const": "audio",
+            "description": "`mp3`, `wav`, `ogg`, `m4a`, `flac`, `aac`.",
+            "type": "string"
+          },
+          {
             "const": "svg",
             "description": "`svg`.",
             "type": "string"
@@ -74798,6 +75969,209 @@
             "type": "string"
           }
         ]
+      },
+      "method.app.receiver.MediaCaption": {
+        "description": "A sibling `.vtt` / `.srt` caption track discovered alongside a video or audio file.",
+        "properties": {
+          "label": {
+            "description": "Human-readable label for the caption track selector.",
+            "type": "string"
+          },
+          "lang": {
+            "description": "BCP-47 language code (e.g. `\"en\"`, `\"es\"`, or `\"und\"` when unspecified).",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored artifact-sidecar path to the caption file.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lang",
+          "label",
+          "path"
+        ],
+        "type": "object"
+      },
+      "method.app.receiver.MediaGalleryItem": {
+        "description": "One image item inside a multi-image gallery card (`show{paths: [...]}`).",
+        "properties": {
+          "bytes": {
+            "description": "File size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "height": {
+            "description": "Image height in pixels, when probed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mime": {
+            "description": "MIME type.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Display filename.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored blob path inside the artifact store.",
+            "type": "string"
+          },
+          "width": {
+            "description": "Image width in pixels, when probed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "mime",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "method.app.receiver.MediaMeta": {
+        "description": "Card metadata for `video`, `audio`, and `image` artifacts (media-kit contract §1).",
+        "properties": {
+          "bytes": {
+            "description": "Blob size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "captions": {
+            "description": "Sibling `.vtt`/`.srt` caption files with the same stem.",
+            "items": {
+              "$ref": "#/components/schemas/method.app.receiver.MediaCaption"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "channels": {
+            "description": "Audio channel count (audio/video).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "compare_to": {
+            "description": "Companion image path for before/after compare slider (`show{path, compare_to}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "description": "Duration in milliseconds (audio/video).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "fps": {
+            "description": "Frame rate in frames per second (video).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "group": {
+            "description": "Gallery group id: images sharing a group render as one gallery card.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "height": {
+            "description": "Visual height in pixels (video/image).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "items": {
+            "description": "Gallery items when `show{paths: [...]}` creates a single multi-image gallery card.",
+            "items": {
+              "$ref": "#/components/schemas/method.app.receiver.MediaGalleryItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "`\"video\"`, `\"audio\"`, or `\"image\"`.",
+            "type": "string"
+          },
+          "mime": {
+            "description": "MIME type (e.g. `\"video/mp4\"`, `\"audio/wav\"`, `\"image/png\"`).",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored artifact blob path (mirrors `Artifact::path`).",
+            "type": "string"
+          },
+          "peaks_url": {
+            "description": "Path to pre-computed waveform peaks JSON sidecar (`{\"peaks\":[[min,max],...],\"per_second\":N}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "poster": {
+            "description": "Sibling poster image path (for video).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sample_rate": {
+            "description": "Audio sample rate in Hz (audio/video).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "width": {
+            "description": "Visual width in pixels (video/image).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "path",
+          "mime",
+          "bytes"
+        ],
+        "type": "object"
       },
       "method.app.receiver.Risk": {
         "description": "How much damage a tool can do; the only input to the approval policy.",
@@ -75211,6 +76585,225 @@
           }
         ]
       },
+      "method.artifact.input.MediaControlReply": {
+        "description": "Reply sent from UI → Rust (`media:reply` payload over RPC `media_control_reply`).",
+        "properties": {
+          "error": {
+            "description": "Error message when `ok` is `false`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "description": "`true` when the card executed the action; `false` when it failed.",
+            "type": "boolean"
+          },
+          "request_id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.input.MediaControlRequestId"
+              }
+            ],
+            "description": "Correlation id from [`MediaControlRequested::request_id`]."
+          },
+          "result": {
+            "description": "Optional structured result payload (e.g. state object or snapshot data/path)."
+          }
+        },
+        "required": [
+          "request_id",
+          "ok"
+        ],
+        "type": "object"
+      },
+      "method.artifact.input.MediaControlRequestId": {
+        "description": "Correlation id linking a [`MediaControlRequested`] event to its [`MediaControlReply`].",
+        "type": "string"
+      },
+      "method.artifact.input.MediaNote": {
+        "description": "One W3C Web Annotation note stored on a media card (media-kit contract §3).",
+        "properties": {
+          "author": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.input.MediaNoteAuthor"
+              }
+            ],
+            "description": "`\"user\"` or `\"agent\"`."
+          },
+          "body": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.input.MediaNoteBody"
+              }
+            ],
+            "description": "Annotation comment and optional tags."
+          },
+          "card": {
+            "description": "Artifact card id (`call_id` or content `id`).",
+            "type": "string"
+          },
+          "created": {
+            "description": "RFC-3339 creation timestamp.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Stable note identifier.",
+            "type": "string"
+          },
+          "t_ms": {
+            "description": "Optional playback timestamp in milliseconds (for video/audio notes).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "target": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.input.MediaNoteTarget"
+              }
+            ],
+            "description": "Target selector (`FragmentSelector` or `SvgSelector`, normalized `0..1`)."
+          }
+        },
+        "required": [
+          "id",
+          "card",
+          "target",
+          "body",
+          "author",
+          "created"
+        ],
+        "type": "object"
+      },
+      "method.artifact.input.MediaNoteAuthor": {
+        "description": "Who authored a [`MediaNote`].",
+        "oneOf": [
+          {
+            "const": "user",
+            "description": "Drawn/typed by the user in the UI.",
+            "type": "string"
+          },
+          {
+            "const": "agent",
+            "description": "Placed by an agent via `media_notes_add`.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.artifact.input.MediaNoteBody": {
+        "description": "Annotation body: human comment text and optional tags.",
+        "properties": {
+          "tags": {
+            "description": "Optional categorization tags.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "text": {
+            "description": "Annotation comment text.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "method.artifact.input.MediaNoteTarget": {
+        "description": "W3C Web Annotation target carrying a `FragmentSelector` or `SvgSelector`\nin normalized `0..1` coordinates.",
+        "properties": {
+          "normalized": {
+            "description": "Optional normalized `0..1` geometry metadata (e.g. `{x, y, w, h}`)."
+          },
+          "selector": {
+            "description": "W3C `FragmentSelector` or `SvgSelector` object (normalized `0..1`)."
+          },
+          "source": {
+            "description": "Optional W3C target source URI.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "selector"
+        ],
+        "type": "object"
+      },
+      "method.artifact.input.NewMediaNote": {
+        "description": "Input shape for adding new annotations via `media_notes_add` (omitted\n`id`, `author`, and `created` fields are populated automatically).",
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.input.MediaNoteAuthor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional author override (defaults to `\"agent\"` for tool calls, `\"user\"` for UI calls)."
+          },
+          "body": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.input.MediaNoteBody"
+              }
+            ],
+            "description": "Comment text and optional tags."
+          },
+          "created": {
+            "default": null,
+            "description": "Optional RFC-3339 timestamp (defaults to current UTC time).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "default": null,
+            "description": "Optional note id; generated (UUID v7) when omitted.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "t_ms": {
+            "default": null,
+            "description": "Optional playback timestamp in milliseconds (video/audio frame or timeline pin).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "target": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.input.MediaNoteTarget"
+              }
+            ],
+            "description": "W3C `FragmentSelector` or `SvgSelector` target in normalized `0..1` coordinates."
+          }
+        },
+        "required": [
+          "target",
+          "body"
+        ],
+        "type": "object"
+      },
       "method.artifact.input.PagePreviewAnswer": {
         "description": "A client's answer to a [`PagePreviewRequested`].",
         "oneOf": [
@@ -75498,6 +77091,17 @@
             ],
             "description": "Rendering kind."
           },
+          "media": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.MediaMeta"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Structured media metadata for `video`, `audio`, and `image` cards (media-kit contract §1)."
+          },
           "mime": {
             "description": "Mime type.",
             "type": "string"
@@ -75596,6 +77200,33 @@
         ],
         "type": "object"
       },
+      "method.artifact.output.ArtifactKindStorage": {
+        "description": "Per-kind artifact storage usage returned by `artifacts.storage_stats`.",
+        "properties": {
+          "bytes": {
+            "description": "Deduplicated stored blob bytes for this kind.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "count": {
+            "description": "Number of artifact records of this kind.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "description": "Artifact kind string (`\"video\"`, `\"audio\"`, `\"image\"`, `\"pdf\"`, …).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "bytes",
+          "count"
+        ],
+        "type": "object"
+      },
       "method.artifact.output.ArtifactMatchContext": {
         "description": "[`ReadSearchMatch`]'s answer: the same winning field a search would pick,\nwith up to [`CONTEXT_CHARS`] scalars around it and ranges rebased to it.",
         "properties": {
@@ -75624,6 +77255,73 @@
           "call_id",
           "match",
           "content_coverage"
+        ],
+        "type": "object"
+      },
+      "method.artifact.output.ArtifactStorageStats": {
+        "description": "Total artifact storage usage grouped by kind, returned by `artifacts.storage_stats`.",
+        "properties": {
+          "kinds": {
+            "description": "Per-kind totals, ordered by `bytes DESC, kind ASC`.",
+            "items": {
+              "$ref": "#/components/schemas/method.artifact.output.ArtifactKindStorage"
+            },
+            "type": "array"
+          },
+          "total_bytes": {
+            "description": "Sum of deduplicated stored bytes across all kinds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kinds",
+          "total_bytes"
+        ],
+        "type": "object"
+      },
+      "method.artifact.output.AttachmentRange": {
+        "description": "Ranged chunk payload returned by `get_attachment_range` so remote/web/private clients can\nstream and seek large media files without hitting the 64 MiB JSON-RPC frame cap.",
+        "properties": {
+          "bytes": {
+            "description": "Standard base64-encoded bytes for `[offset .. offset + len)`.",
+            "type": "string"
+          },
+          "eof": {
+            "description": "`true` when `offset + len >= total_bytes`.",
+            "type": "boolean"
+          },
+          "len": {
+            "description": "Unencoded byte length of this chunk.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mime": {
+            "description": "MIME type derived from the file extension.",
+            "type": "string"
+          },
+          "offset": {
+            "description": "Byte offset where this chunk starts.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_bytes": {
+            "description": "Total file size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "bytes",
+          "mime",
+          "offset",
+          "len",
+          "total_bytes",
+          "eof"
         ],
         "type": "object"
       },
@@ -75953,6 +77651,16 @@
             "type": "string"
           },
           {
+            "const": "video",
+            "description": "`mp4`, `webm`, `mov`, `m4v`.",
+            "type": "string"
+          },
+          {
+            "const": "audio",
+            "description": "`mp3`, `wav`, `ogg`, `m4a`, `flac`, `aac`.",
+            "type": "string"
+          },
+          {
             "const": "svg",
             "description": "`svg`.",
             "type": "string"
@@ -76018,6 +77726,328 @@
         "required": [
           "start",
           "end"
+        ],
+        "type": "object"
+      },
+      "method.artifact.output.MediaCaption": {
+        "description": "A sibling `.vtt` / `.srt` caption track discovered alongside a video or audio file.",
+        "properties": {
+          "label": {
+            "description": "Human-readable label for the caption track selector.",
+            "type": "string"
+          },
+          "lang": {
+            "description": "BCP-47 language code (e.g. `\"en\"`, `\"es\"`, or `\"und\"` when unspecified).",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored artifact-sidecar path to the caption file.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lang",
+          "label",
+          "path"
+        ],
+        "type": "object"
+      },
+      "method.artifact.output.MediaGalleryItem": {
+        "description": "One image item inside a multi-image gallery card (`show{paths: [...]}`).",
+        "properties": {
+          "bytes": {
+            "description": "File size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "height": {
+            "description": "Image height in pixels, when probed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mime": {
+            "description": "MIME type.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Display filename.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored blob path inside the artifact store.",
+            "type": "string"
+          },
+          "width": {
+            "description": "Image width in pixels, when probed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "mime",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "method.artifact.output.MediaMeta": {
+        "description": "Card metadata for `video`, `audio`, and `image` artifacts (media-kit contract §1).",
+        "properties": {
+          "bytes": {
+            "description": "Blob size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "captions": {
+            "description": "Sibling `.vtt`/`.srt` caption files with the same stem.",
+            "items": {
+              "$ref": "#/components/schemas/method.artifact.output.MediaCaption"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "channels": {
+            "description": "Audio channel count (audio/video).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "compare_to": {
+            "description": "Companion image path for before/after compare slider (`show{path, compare_to}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "description": "Duration in milliseconds (audio/video).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "fps": {
+            "description": "Frame rate in frames per second (video).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "group": {
+            "description": "Gallery group id: images sharing a group render as one gallery card.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "height": {
+            "description": "Visual height in pixels (video/image).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "items": {
+            "description": "Gallery items when `show{paths: [...]}` creates a single multi-image gallery card.",
+            "items": {
+              "$ref": "#/components/schemas/method.artifact.output.MediaGalleryItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "`\"video\"`, `\"audio\"`, or `\"image\"`.",
+            "type": "string"
+          },
+          "mime": {
+            "description": "MIME type (e.g. `\"video/mp4\"`, `\"audio/wav\"`, `\"image/png\"`).",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored artifact blob path (mirrors `Artifact::path`).",
+            "type": "string"
+          },
+          "peaks_url": {
+            "description": "Path to pre-computed waveform peaks JSON sidecar (`{\"peaks\":[[min,max],...],\"per_second\":N}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "poster": {
+            "description": "Sibling poster image path (for video).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sample_rate": {
+            "description": "Audio sample rate in Hz (audio/video).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "width": {
+            "description": "Visual width in pixels (video/image).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "path",
+          "mime",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "method.artifact.output.MediaNote": {
+        "description": "One W3C Web Annotation note stored on a media card (media-kit contract §3).",
+        "properties": {
+          "author": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.MediaNoteAuthor"
+              }
+            ],
+            "description": "`\"user\"` or `\"agent\"`."
+          },
+          "body": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.MediaNoteBody"
+              }
+            ],
+            "description": "Annotation comment and optional tags."
+          },
+          "card": {
+            "description": "Artifact card id (`call_id` or content `id`).",
+            "type": "string"
+          },
+          "created": {
+            "description": "RFC-3339 creation timestamp.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Stable note identifier.",
+            "type": "string"
+          },
+          "t_ms": {
+            "description": "Optional playback timestamp in milliseconds (for video/audio notes).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "target": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.MediaNoteTarget"
+              }
+            ],
+            "description": "Target selector (`FragmentSelector` or `SvgSelector`, normalized `0..1`)."
+          }
+        },
+        "required": [
+          "id",
+          "card",
+          "target",
+          "body",
+          "author",
+          "created"
+        ],
+        "type": "object"
+      },
+      "method.artifact.output.MediaNoteAuthor": {
+        "description": "Who authored a [`MediaNote`].",
+        "oneOf": [
+          {
+            "const": "user",
+            "description": "Drawn/typed by the user in the UI.",
+            "type": "string"
+          },
+          {
+            "const": "agent",
+            "description": "Placed by an agent via `media_notes_add`.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.artifact.output.MediaNoteBody": {
+        "description": "Annotation body: human comment text and optional tags.",
+        "properties": {
+          "tags": {
+            "description": "Optional categorization tags.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "text": {
+            "description": "Annotation comment text.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "method.artifact.output.MediaNoteTarget": {
+        "description": "W3C Web Annotation target carrying a `FragmentSelector` or `SvgSelector`\nin normalized `0..1` coordinates.",
+        "properties": {
+          "normalized": {
+            "description": "Optional normalized `0..1` geometry metadata (e.g. `{x, y, w, h}`)."
+          },
+          "selector": {
+            "description": "W3C `FragmentSelector` or `SvgSelector` object (normalized `0..1`)."
+          },
+          "source": {
+            "description": "Optional W3C target source URI.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "selector"
         ],
         "type": "object"
       },
@@ -76172,6 +78202,17 @@
             ],
             "description": "Rendering kind."
           },
+          "media": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.MediaMeta"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Structured media metadata for `video`, `audio`, and `image` cards (media-kit contract §1)."
+          },
           "mime": {
             "description": "Mime type.",
             "type": "string"
@@ -76266,6 +78307,33 @@
         ],
         "type": "object"
       },
+      "method.artifact.receiver.ArtifactKindStorage": {
+        "description": "Per-kind artifact storage usage returned by `artifacts.storage_stats`.",
+        "properties": {
+          "bytes": {
+            "description": "Deduplicated stored blob bytes for this kind.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "count": {
+            "description": "Number of artifact records of this kind.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "description": "Artifact kind string (`\"video\"`, `\"audio\"`, `\"image\"`, `\"pdf\"`, …).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "bytes",
+          "count"
+        ],
+        "type": "object"
+      },
       "method.artifact.receiver.ArtifactMatchContext": {
         "description": "[`ReadSearchMatch`]'s answer: the same winning field a search would pick,\nwith up to [`CONTEXT_CHARS`] scalars around it and ranges rebased to it.",
         "properties": {
@@ -76294,6 +78362,73 @@
           "call_id",
           "match",
           "content_coverage"
+        ],
+        "type": "object"
+      },
+      "method.artifact.receiver.ArtifactStorageStats": {
+        "description": "Total artifact storage usage grouped by kind, returned by `artifacts.storage_stats`.",
+        "properties": {
+          "kinds": {
+            "description": "Per-kind totals, ordered by `bytes DESC, kind ASC`.",
+            "items": {
+              "$ref": "#/components/schemas/method.artifact.receiver.ArtifactKindStorage"
+            },
+            "type": "array"
+          },
+          "total_bytes": {
+            "description": "Sum of deduplicated stored bytes across all kinds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kinds",
+          "total_bytes"
+        ],
+        "type": "object"
+      },
+      "method.artifact.receiver.AttachmentRange": {
+        "description": "Ranged chunk payload returned by `get_attachment_range` so remote/web/private clients can\nstream and seek large media files without hitting the 64 MiB JSON-RPC frame cap.",
+        "properties": {
+          "bytes": {
+            "description": "Standard base64-encoded bytes for `[offset .. offset + len)`.",
+            "type": "string"
+          },
+          "eof": {
+            "description": "`true` when `offset + len >= total_bytes`.",
+            "type": "boolean"
+          },
+          "len": {
+            "description": "Unencoded byte length of this chunk.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mime": {
+            "description": "MIME type derived from the file extension.",
+            "type": "string"
+          },
+          "offset": {
+            "description": "Byte offset where this chunk starts.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_bytes": {
+            "description": "Total file size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "bytes",
+          "mime",
+          "offset",
+          "len",
+          "total_bytes",
+          "eof"
         ],
         "type": "object"
       },
@@ -76614,6 +78749,16 @@
             "type": "string"
           },
           {
+            "const": "video",
+            "description": "`mp4`, `webm`, `mov`, `m4v`.",
+            "type": "string"
+          },
+          {
+            "const": "audio",
+            "description": "`mp3`, `wav`, `ogg`, `m4a`, `flac`, `aac`.",
+            "type": "string"
+          },
+          {
             "const": "svg",
             "description": "`svg`.",
             "type": "string"
@@ -76679,6 +78824,328 @@
         "required": [
           "start",
           "end"
+        ],
+        "type": "object"
+      },
+      "method.artifact.receiver.MediaCaption": {
+        "description": "A sibling `.vtt` / `.srt` caption track discovered alongside a video or audio file.",
+        "properties": {
+          "label": {
+            "description": "Human-readable label for the caption track selector.",
+            "type": "string"
+          },
+          "lang": {
+            "description": "BCP-47 language code (e.g. `\"en\"`, `\"es\"`, or `\"und\"` when unspecified).",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored artifact-sidecar path to the caption file.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lang",
+          "label",
+          "path"
+        ],
+        "type": "object"
+      },
+      "method.artifact.receiver.MediaGalleryItem": {
+        "description": "One image item inside a multi-image gallery card (`show{paths: [...]}`).",
+        "properties": {
+          "bytes": {
+            "description": "File size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "height": {
+            "description": "Image height in pixels, when probed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mime": {
+            "description": "MIME type.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Display filename.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored blob path inside the artifact store.",
+            "type": "string"
+          },
+          "width": {
+            "description": "Image width in pixels, when probed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "mime",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "method.artifact.receiver.MediaMeta": {
+        "description": "Card metadata for `video`, `audio`, and `image` artifacts (media-kit contract §1).",
+        "properties": {
+          "bytes": {
+            "description": "Blob size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "captions": {
+            "description": "Sibling `.vtt`/`.srt` caption files with the same stem.",
+            "items": {
+              "$ref": "#/components/schemas/method.artifact.receiver.MediaCaption"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "channels": {
+            "description": "Audio channel count (audio/video).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "compare_to": {
+            "description": "Companion image path for before/after compare slider (`show{path, compare_to}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "description": "Duration in milliseconds (audio/video).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "fps": {
+            "description": "Frame rate in frames per second (video).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "group": {
+            "description": "Gallery group id: images sharing a group render as one gallery card.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "height": {
+            "description": "Visual height in pixels (video/image).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "items": {
+            "description": "Gallery items when `show{paths: [...]}` creates a single multi-image gallery card.",
+            "items": {
+              "$ref": "#/components/schemas/method.artifact.receiver.MediaGalleryItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "`\"video\"`, `\"audio\"`, or `\"image\"`.",
+            "type": "string"
+          },
+          "mime": {
+            "description": "MIME type (e.g. `\"video/mp4\"`, `\"audio/wav\"`, `\"image/png\"`).",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored artifact blob path (mirrors `Artifact::path`).",
+            "type": "string"
+          },
+          "peaks_url": {
+            "description": "Path to pre-computed waveform peaks JSON sidecar (`{\"peaks\":[[min,max],...],\"per_second\":N}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "poster": {
+            "description": "Sibling poster image path (for video).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sample_rate": {
+            "description": "Audio sample rate in Hz (audio/video).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "width": {
+            "description": "Visual width in pixels (video/image).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "path",
+          "mime",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "method.artifact.receiver.MediaNote": {
+        "description": "One W3C Web Annotation note stored on a media card (media-kit contract §3).",
+        "properties": {
+          "author": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.MediaNoteAuthor"
+              }
+            ],
+            "description": "`\"user\"` or `\"agent\"`."
+          },
+          "body": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.MediaNoteBody"
+              }
+            ],
+            "description": "Annotation comment and optional tags."
+          },
+          "card": {
+            "description": "Artifact card id (`call_id` or content `id`).",
+            "type": "string"
+          },
+          "created": {
+            "description": "RFC-3339 creation timestamp.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Stable note identifier.",
+            "type": "string"
+          },
+          "t_ms": {
+            "description": "Optional playback timestamp in milliseconds (for video/audio notes).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "target": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.MediaNoteTarget"
+              }
+            ],
+            "description": "Target selector (`FragmentSelector` or `SvgSelector`, normalized `0..1`)."
+          }
+        },
+        "required": [
+          "id",
+          "card",
+          "target",
+          "body",
+          "author",
+          "created"
+        ],
+        "type": "object"
+      },
+      "method.artifact.receiver.MediaNoteAuthor": {
+        "description": "Who authored a [`MediaNote`].",
+        "oneOf": [
+          {
+            "const": "user",
+            "description": "Drawn/typed by the user in the UI.",
+            "type": "string"
+          },
+          {
+            "const": "agent",
+            "description": "Placed by an agent via `media_notes_add`.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.artifact.receiver.MediaNoteBody": {
+        "description": "Annotation body: human comment text and optional tags.",
+        "properties": {
+          "tags": {
+            "description": "Optional categorization tags.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "text": {
+            "description": "Annotation comment text.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "method.artifact.receiver.MediaNoteTarget": {
+        "description": "W3C Web Annotation target carrying a `FragmentSelector` or `SvgSelector`\nin normalized `0..1` coordinates.",
+        "properties": {
+          "normalized": {
+            "description": "Optional normalized `0..1` geometry metadata (e.g. `{x, y, w, h}`)."
+          },
+          "selector": {
+            "description": "W3C `FragmentSelector` or `SvgSelector` object (normalized `0..1`)."
+          },
+          "source": {
+            "description": "Optional W3C target source URI.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "selector"
         ],
         "type": "object"
       },
@@ -135663,6 +138130,17 @@
             ],
             "description": "Rendering kind."
           },
+          "media": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.rpc_2dcompose.output.MediaMeta"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Structured media metadata for `video`, `audio`, and `image` cards (media-kit contract §1)."
+          },
           "mime": {
             "description": "Mime type.",
             "type": "string"
@@ -136716,6 +139194,16 @@
             "type": "string"
           },
           {
+            "const": "video",
+            "description": "`mp4`, `webm`, `mov`, `m4v`.",
+            "type": "string"
+          },
+          {
+            "const": "audio",
+            "description": "`mp3`, `wav`, `ogg`, `m4a`, `flac`, `aac`.",
+            "type": "string"
+          },
+          {
             "const": "svg",
             "description": "`svg`.",
             "type": "string"
@@ -136781,6 +139269,209 @@
         "required": [
           "start",
           "end"
+        ],
+        "type": "object"
+      },
+      "method.rpc_2dcompose.output.MediaCaption": {
+        "description": "A sibling `.vtt` / `.srt` caption track discovered alongside a video or audio file.",
+        "properties": {
+          "label": {
+            "description": "Human-readable label for the caption track selector.",
+            "type": "string"
+          },
+          "lang": {
+            "description": "BCP-47 language code (e.g. `\"en\"`, `\"es\"`, or `\"und\"` when unspecified).",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored artifact-sidecar path to the caption file.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lang",
+          "label",
+          "path"
+        ],
+        "type": "object"
+      },
+      "method.rpc_2dcompose.output.MediaGalleryItem": {
+        "description": "One image item inside a multi-image gallery card (`show{paths: [...]}`).",
+        "properties": {
+          "bytes": {
+            "description": "File size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "height": {
+            "description": "Image height in pixels, when probed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mime": {
+            "description": "MIME type.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Display filename.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored blob path inside the artifact store.",
+            "type": "string"
+          },
+          "width": {
+            "description": "Image width in pixels, when probed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "mime",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "method.rpc_2dcompose.output.MediaMeta": {
+        "description": "Card metadata for `video`, `audio`, and `image` artifacts (media-kit contract §1).",
+        "properties": {
+          "bytes": {
+            "description": "Blob size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "captions": {
+            "description": "Sibling `.vtt`/`.srt` caption files with the same stem.",
+            "items": {
+              "$ref": "#/components/schemas/method.rpc_2dcompose.output.MediaCaption"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "channels": {
+            "description": "Audio channel count (audio/video).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "compare_to": {
+            "description": "Companion image path for before/after compare slider (`show{path, compare_to}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "description": "Duration in milliseconds (audio/video).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "fps": {
+            "description": "Frame rate in frames per second (video).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "group": {
+            "description": "Gallery group id: images sharing a group render as one gallery card.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "height": {
+            "description": "Visual height in pixels (video/image).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "items": {
+            "description": "Gallery items when `show{paths: [...]}` creates a single multi-image gallery card.",
+            "items": {
+              "$ref": "#/components/schemas/method.rpc_2dcompose.output.MediaGalleryItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "`\"video\"`, `\"audio\"`, or `\"image\"`.",
+            "type": "string"
+          },
+          "mime": {
+            "description": "MIME type (e.g. `\"video/mp4\"`, `\"audio/wav\"`, `\"image/png\"`).",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored artifact blob path (mirrors `Artifact::path`).",
+            "type": "string"
+          },
+          "peaks_url": {
+            "description": "Path to pre-computed waveform peaks JSON sidecar (`{\"peaks\":[[min,max],...],\"per_second\":N}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "poster": {
+            "description": "Sibling poster image path (for video).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sample_rate": {
+            "description": "Audio sample rate in Hz (audio/video).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "width": {
+            "description": "Visual width in pixels (video/image).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "path",
+          "mime",
+          "bytes"
         ],
         "type": "object"
       },
@@ -138609,6 +141300,17 @@
             ],
             "description": "Rendering kind."
           },
+          "media": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.rpc_2dcompose.receiver.MediaMeta"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Structured media metadata for `video`, `audio`, and `image` cards (media-kit contract §1)."
+          },
           "mime": {
             "description": "Mime type.",
             "type": "string"
@@ -139640,6 +142342,16 @@
             "type": "string"
           },
           {
+            "const": "video",
+            "description": "`mp4`, `webm`, `mov`, `m4v`.",
+            "type": "string"
+          },
+          {
+            "const": "audio",
+            "description": "`mp3`, `wav`, `ogg`, `m4a`, `flac`, `aac`.",
+            "type": "string"
+          },
+          {
             "const": "svg",
             "description": "`svg`.",
             "type": "string"
@@ -139705,6 +142417,209 @@
         "required": [
           "start",
           "end"
+        ],
+        "type": "object"
+      },
+      "method.rpc_2dcompose.receiver.MediaCaption": {
+        "description": "A sibling `.vtt` / `.srt` caption track discovered alongside a video or audio file.",
+        "properties": {
+          "label": {
+            "description": "Human-readable label for the caption track selector.",
+            "type": "string"
+          },
+          "lang": {
+            "description": "BCP-47 language code (e.g. `\"en\"`, `\"es\"`, or `\"und\"` when unspecified).",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored artifact-sidecar path to the caption file.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lang",
+          "label",
+          "path"
+        ],
+        "type": "object"
+      },
+      "method.rpc_2dcompose.receiver.MediaGalleryItem": {
+        "description": "One image item inside a multi-image gallery card (`show{paths: [...]}`).",
+        "properties": {
+          "bytes": {
+            "description": "File size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "height": {
+            "description": "Image height in pixels, when probed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mime": {
+            "description": "MIME type.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Display filename.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored blob path inside the artifact store.",
+            "type": "string"
+          },
+          "width": {
+            "description": "Image width in pixels, when probed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "mime",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "method.rpc_2dcompose.receiver.MediaMeta": {
+        "description": "Card metadata for `video`, `audio`, and `image` artifacts (media-kit contract §1).",
+        "properties": {
+          "bytes": {
+            "description": "Blob size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "captions": {
+            "description": "Sibling `.vtt`/`.srt` caption files with the same stem.",
+            "items": {
+              "$ref": "#/components/schemas/method.rpc_2dcompose.receiver.MediaCaption"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "channels": {
+            "description": "Audio channel count (audio/video).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "compare_to": {
+            "description": "Companion image path for before/after compare slider (`show{path, compare_to}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "description": "Duration in milliseconds (audio/video).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "fps": {
+            "description": "Frame rate in frames per second (video).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "group": {
+            "description": "Gallery group id: images sharing a group render as one gallery card.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "height": {
+            "description": "Visual height in pixels (video/image).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "items": {
+            "description": "Gallery items when `show{paths: [...]}` creates a single multi-image gallery card.",
+            "items": {
+              "$ref": "#/components/schemas/method.rpc_2dcompose.receiver.MediaGalleryItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "`\"video\"`, `\"audio\"`, or `\"image\"`.",
+            "type": "string"
+          },
+          "mime": {
+            "description": "MIME type (e.g. `\"video/mp4\"`, `\"audio/wav\"`, `\"image/png\"`).",
+            "type": "string"
+          },
+          "path": {
+            "description": "Stored artifact blob path (mirrors `Artifact::path`).",
+            "type": "string"
+          },
+          "peaks_url": {
+            "description": "Path to pre-computed waveform peaks JSON sidecar (`{\"peaks\":[[min,max],...],\"per_second\":N}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "poster": {
+            "description": "Sibling poster image path (for video).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sample_rate": {
+            "description": "Audio sample rate in Hz (audio/video).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "width": {
+            "description": "Visual width in pixels (video/image).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "path",
+          "mime",
+          "bytes"
         ],
         "type": "object"
       },
@@ -162285,6 +165200,23 @@
       "x-theuth-owner": "artifact"
     },
     {
+      "name": "artifacts.storage_stats",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.artifact.output.ArtifactStorageStats"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.artifact.receiver.ArtifactStorageStats"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "artifact"
+    },
+    {
       "name": "attention_dismiss",
       "paramStructure": "by-position",
       "params": [
@@ -173109,6 +176041,67 @@
       "x-theuth-owner": "artifact"
     },
     {
+      "name": "get_attachment_range",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "offset",
+          "required": true,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "len",
+          "required": true,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "session",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.input.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.artifact.output.AttachmentRange"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.artifact.receiver.AttachmentRange"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "artifact"
+    },
+    {
       "name": "get_communication",
       "paramStructure": "by-position",
       "params": [
@@ -176114,6 +179107,210 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "mcp-server"
+    },
+    {
+      "name": "media_control_reply",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "reply",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.artifact.input.MediaControlReply"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "session",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.input.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "boolean"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "boolean"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "artifact"
+    },
+    {
+      "name": "media_notes_add",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "card",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "notes",
+          "required": true,
+          "schema": {
+            "items": {
+              "$ref": "#/components/schemas/method.artifact.input.NewMediaNote"
+            },
+            "type": "array"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "session",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.input.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.artifact.output.MediaNote"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.artifact.receiver.MediaNote"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "artifact"
+    },
+    {
+      "name": "media_notes_get",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "card",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "session",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.input.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.artifact.output.MediaNote"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.artifact.receiver.MediaNote"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "artifact"
+    },
+    {
+      "name": "media_notes_put",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "card",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "notes",
+          "required": true,
+          "schema": {
+            "items": {
+              "$ref": "#/components/schemas/method.artifact.input.MediaNote"
+            },
+            "type": "array"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "session",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.input.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.artifact.output.MediaNote"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.artifact.receiver.MediaNote"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "artifact"
     },
     {
       "name": "meeting_briefs",
@@ -191669,6 +194866,39 @@
           "$ref": "#/components/schemas/event.link_2eevents.output.LinkEvent"
         },
         "topic": "link.events",
+        "version": 1
+      },
+      {
+        "exposure": "internal",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.media_3acontrol.receiver.MediaControlRequested"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.media_3acontrol.output.MediaControlRequested"
+        },
+        "topic": "media:control",
+        "version": 1
+      },
+      {
+        "exposure": "internal",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.media_3acontrol_2dresolved.receiver.MediaControlResolved"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.media_3acontrol_2dresolved.output.MediaControlResolved"
+        },
+        "topic": "media:control-resolved",
+        "version": 1
+      },
+      {
+        "exposure": "internal",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.media_3anotes.receiver.MediaNotesUpdated"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.media_3anotes.output.MediaNotesUpdated"
+        },
+        "topic": "media:notes",
         "version": 1
       },
       {

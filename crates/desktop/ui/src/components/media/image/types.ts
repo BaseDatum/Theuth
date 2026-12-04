@@ -43,9 +43,9 @@ export interface MediaMeta {
   compare_to?: string
 }
 
-/** Artifact extended with optional Lane A `media` metadata before OpenRPC bindings are regenerated. */
-export type MediaArtifact = Artifact & {
-  media?: Partial<MediaMeta>
+/** Artifact extended with optional partial `media` metadata (compatible with both generated `Artifact` and partial test fixtures). */
+export type MediaArtifact = Omit<Artifact, 'media'> & {
+  media?: Partial<MediaMeta> | Artifact['media']
 }
 
 /** Contract §3: W3C Media Fragment selector (`xywh=percent:x,y,w,h`). */
@@ -168,7 +168,7 @@ function asStringArray(value: unknown): string[] {
 export function extractImageMediaSpec(
   artifact: MediaArtifact,
   toolArgs?: unknown,
-  sessionArtifacts?: Iterable<Artifact>,
+  sessionArtifacts?: Iterable<MediaArtifact>,
 ): ImageMediaSpec {
   const args = asRecord(toolArgs)
   const meta = artifact.media
@@ -179,8 +179,8 @@ export function extractImageMediaSpec(
     name: artifact.name || basename(primaryPath),
     title: artifact.title || artifact.name || basename(primaryPath),
     callId: artifact.call_id,
-    width: meta?.width,
-    height: meta?.height,
+    width: meta?.width ?? undefined,
+    height: meta?.height ?? undefined,
   }
 
   // 1. Before/after compare mode (`show{path, compare_to}`)
@@ -207,8 +207,8 @@ export function extractImageMediaSpec(
         name: item.name || basename(item.path),
         title: idx === 0 && artifact.title ? artifact.title : item.name || basename(item.path),
         callId: idx === 0 ? artifact.call_id : undefined,
-        width: item.width,
-        height: item.height,
+        width: item.width ?? undefined,
+        height: item.height ?? undefined,
       })),
       group: asNonEmptyString(meta.group) ?? asNonEmptyString(args?.group),
       initialIndex: 0,
@@ -216,8 +216,9 @@ export function extractImageMediaSpec(
   }
 
   // 3. Explicit gallery paths (`show{paths:[...]}` or `meta.paths`)
+  const metaPaths = meta && 'paths' in meta ? meta.paths : undefined
   const explicitPaths = [
-    ...asStringArray(meta?.paths),
+    ...asStringArray(metaPaths),
     ...asStringArray(args?.paths),
   ]
   if (explicitPaths.length > 0) {
@@ -266,8 +267,8 @@ export function extractImageMediaSpec(
         name: s.name || basename(s.path),
         title: s.title || s.name,
         callId: s.call_id,
-        width: s.media?.width,
-        height: s.media?.height,
+        width: s.media?.width ?? undefined,
+        height: s.media?.height ?? undefined,
       }))
       const idx = Math.max(0, siblings.findIndex((s) => s.call_id === artifact.call_id))
       return {

@@ -1,4 +1,6 @@
 import { useEffect, useRef } from 'react'
+import type { Api } from '@/rpc/bindings/client'
+import type { MediaControlReply as WireMediaControlReply } from '@/rpc/bindings/method.artifact.input'
 import { useConnection } from '@/store/connection'
 import { onTopic } from '@/store/sessions'
 import type { MediaControlReply, MediaControlRequest, MediaImageState } from './types'
@@ -179,8 +181,7 @@ export function createMediaControlDispatcher(transport: MediaControlTransport): 
 }
 
 type RawOnTopic = (topic: string, cb: (event: unknown) => void) => () => void
-type MediaReplyApi = {
-  media_control_reply?: (reply: MediaControlReply, session?: string | null) => Promise<unknown>
+type LegacyMediaReplyApi = Partial<Api> & {
   media_reply?: (reply: MediaControlReply, session?: string | null) => Promise<unknown>
   answer_media_control?: (requestId: string, reply: MediaControlReply, session?: string | null) => Promise<unknown>
 }
@@ -247,9 +248,15 @@ export const defaultMediaControlTransport: MediaControlTransport = {
   async reply(payload, session) {
     const tasks: Array<Promise<unknown>> = []
 
-    const api = useConnection.getState().api as unknown as MediaReplyApi | null
-    if (typeof api?.media_control_reply === 'function') {
-      tasks.push(api.media_control_reply(payload, session ?? null).catch(() => undefined))
+    const api = useConnection.getState().api as LegacyMediaReplyApi | null
+    if (api && typeof api.media_control_reply === 'function') {
+      const wireReply: WireMediaControlReply = {
+        request_id: payload.request_id,
+        ok: payload.ok,
+        ...(payload.result !== undefined ? { result: payload.result } : {}),
+        error: payload.error ?? null,
+      }
+      tasks.push(api.media_control_reply(wireReply, session ?? null).catch(() => undefined))
     } else if (typeof api?.media_reply === 'function') {
       tasks.push(api.media_reply(payload, session ?? null).catch(() => undefined))
     } else if (typeof api?.answer_media_control === 'function') {

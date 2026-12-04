@@ -1,25 +1,17 @@
 import { fmtBytes } from '@/lib/files'
 import type { Api } from '@/rpc/bindings/client'
+import type { ArtifactKindStorage, ArtifactStorageStats } from '@/rpc/bindings/method.artifact.output'
 import type { RpcClient } from '@/rpc/client'
 import type { Discovery } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
 
-export interface ArtifactKindStorage {
-  kind: string
-  bytes: number
-  count: number
-}
-
-export interface ArtifactStorageStats {
-  kinds: ArtifactKindStorage[]
-  total_bytes: number
-}
+export type { ArtifactKindStorage, ArtifactStorageStats }
 
 export const ARTIFACT_STORAGE_METHOD = 'artifacts.storage_stats' as const
 
 /**
  * Whether the connected engine advertises `artifacts.storage_stats` (or runs in legacy mode).
- * Inspects the raw OpenRPC discovery document so the UI stays type-safe while bindings catch up.
+ * Checks the OpenRPC discovery document so the UI stays compatible with older engines.
  */
 export function supportsArtifactStorageStats(discovery: Discovery): boolean {
   if (discovery.phase === 'legacy') return true
@@ -32,12 +24,9 @@ export async function getArtifactStorageStats(
   api?: Api,
   client?: RpcClient | null,
 ): Promise<ArtifactStorageStats> {
-  const dyn = (api ?? useConnection.getState().api) as
-    | Record<string, (() => Promise<ArtifactStorageStats>) | undefined>
-    | null
-  const direct = dyn?.[ARTIFACT_STORAGE_METHOD] ?? dyn?.artifacts_storage_stats
-  if (typeof direct === 'function') {
-    return direct()
+  const target = api ?? useConnection.getState().api
+  if (target && typeof target[ARTIFACT_STORAGE_METHOD] === 'function') {
+    return target[ARTIFACT_STORAGE_METHOD]()
   }
   const rpc = client ?? useConnection.getState().client
   if (!rpc) {
