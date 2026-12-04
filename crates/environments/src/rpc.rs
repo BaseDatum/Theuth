@@ -516,7 +516,9 @@ async fn run_environment_login_on(
 
     let mut temp_dir_guard = None;
     let overlay_env = match tools::spawn_wrap::fetch_session_overlay(target_session).await {
-        Ok(Some(ov)) => tools::spawn_wrap::resolved_overlay_env(&ov),
+        Ok(Some(ov)) => ov
+            .resolve_env_for_names(std::slice::from_ref(&env.name))
+            .unwrap_or_else(|_| tools::spawn_wrap::resolved_overlay_env(&ov)),
         _ => {
             let (map, tmp) = crate::login::build_lightweight_overlay_async(env.clone()).await;
             temp_dir_guard = tmp;
@@ -572,7 +574,8 @@ async fn check_environment_logins_on(
     let overlay_env = if let Some(&sid) = active_sessions.first()
         && let Ok(Some(ov)) = tools::spawn_wrap::fetch_session_overlay(sid).await
     {
-        tools::spawn_wrap::resolved_overlay_env(&ov)
+        ov.resolve_env_for_names(std::slice::from_ref(&env.name))
+            .unwrap_or_else(|_| tools::spawn_wrap::resolved_overlay_env(&ov))
     } else {
         let (map, tmp) = crate::login::build_lightweight_overlay_async(env.clone()).await;
         temp_dir_guard = tmp;

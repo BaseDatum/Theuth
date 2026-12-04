@@ -13,15 +13,16 @@ use kameo::message::{Context, Message};
 use parking_lot::{Mutex, RwLock};
 use runtime::{Runtime, SessionId};
 use tools::spawn_wrap::{
-    ActiveEnvSummary as WireActiveEnvSummary, EnvOverlay, GuardProfile, SessionOverlay,
-    install_env_overlay, spawn_wrap, sync_overlay_cache,
+    ActiveEnvSummary as WireActiveEnvSummary, EnvOverlay, GuardProfile, PerEnvOverlay,
+    SessionOverlay, install_env_overlay, spawn_wrap, sync_overlay_cache,
 };
 use wire::RuntimeWire as _;
 
 use crate::login::LoginRunner;
 use crate::materialize::{
     ToolsSecretExpander, cleanup_session_dir, compute_deny_paths, default_runtime_root,
-    materialize_in, materialize_with, merge_policy, sweep_runtime_dir,
+    explicit_path_grants, materialize_in, materialize_single_with, materialize_with, merge_policy,
+    prune_session_env_dirs, resolved_sockets, sweep_runtime_dir,
 };
 use crate::model::{
     AccessDecision, AccessRequest, AccessRequestDecision, AccessRequestItemInput,
@@ -1036,8 +1037,37 @@ impl EnvironmentsService {
         }
 
         let vault = self.current_vault();
+        // Run merged materialization first to enforce L2 collision detection across active envs,
+        // then materialize each active environment into its own isolated `<config_dir>/envs/<name>/`
+        // directory and prune loose top-level files so unrequested envs' files are never exposed.
         let materialized =
             materialize_with(&self.runtime_root, session, &env_refs, vault.as_ref()).await?;
+
+        let mut per_env = Vec::with_capacity(envs.len());
+        for env in &envs {
+            let single =
+                materialize_single_with(&self.runtime_root, session, env, vault.as_ref()).await?;
+            let host_rules: Vec<String> = env
+                .primitives
+                .iter()
+                .filter_map(|p| match p {
+                    Primitive::Host { rule } => Some(rule.clone()),
+                    _ => None,
+                })
+                .collect();
+            per_env.push(PerEnvOverlay {
+                name: env.name.clone(),
+                rules: env.policy.rules.as_str().to_owned(),
+                path_grants: explicit_path_grants(env),
+                host_rules,
+                mcp_servers: single.mcp_servers.keys().cloned().collect(),
+                mcp_env: single.mcp_servers,
+                env: single.env,
+                config_dir: Some(single.config_dir),
+                sockets: resolved_sockets(env),
+            });
+        }
+        prune_session_env_dirs(&self.runtime_root, session, &active);
 
         let rules_str = if merged.rules == PolicyRules::Normal {
             None
@@ -1114,6 +1144,7 @@ impl EnvironmentsService {
             allow_host_automation: merged.allow_host_automation,
             fence: merged.fence.as_str().to_owned(),
             deny_paths,
+            per_env,
         };
 
         // Update sync policy & MCP unhiding caches for ToolRegistry (§15.2).
@@ -1133,6 +1164,7 @@ impl EnvironmentsService {
                     || prev.path_grants != overlay.path_grants
                     || prev.host_rules != overlay.host_rules
                     || prev.allow_host_automation != overlay.allow_host_automation
+                    || prev.per_env != overlay.per_env
             }
         };
         if mcp_or_guard_changed {
@@ -1150,7 +1182,9 @@ impl EnvironmentsService {
                 let login_runner = self.login_runner.clone();
                 let rt = self.rt.clone();
                 let env_clone = env.clone();
-                let env_vars = materialized.env.clone();
+                let env_vars = overlay
+                    .resolve_env_for_names(std::slice::from_ref(&env.name))
+                    .unwrap_or_else(|_| materialized.env.clone());
                 tokio::spawn(async move {
                     let logins = login_runner.check_env(&env_clone, &env_vars).await;
                     let needs_login = logins.iter().any(|l| l.state == LoginStatus::Expired);
@@ -1743,8 +1777,18 @@ impl agent::env_hooks::EnvRuntimeHook for ServiceRuntimeHook {
         let refs: Vec<&Environment> = envs.iter().collect();
         let merged = merge_policy(&refs).ok();
         let fence = merged.as_ref().map_or("open", |m| m.fence.as_str());
-        let rules = merged.as_ref().map_or("normal", |m| m.rules.as_str());
-        Some(format!("{} (fence {fence}, rules {rules})", active.join(", ")))
+        let env_list = if envs.is_empty() {
+            active.join(", ")
+        } else {
+            envs.iter()
+                .map(|e| format!("{} (rules {})", e.name, e.policy.rules.as_str()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let example = active.first().map(String::as_str).unwrap_or("<name>");
+        Some(format!(
+            "{env_list} [fence {fence}] — pass env: [\"{example}\"] on shell/start commands that need an environment's credentials; omit env when not needed"
+        ))
     }
 }
 
@@ -2472,7 +2516,11 @@ mod tests {
         assert_eq!(ov.env.get("HELLO_ENV").map(String::as_str), Some("val-short-ttl"));
         assert_eq!(ov.rules.as_deref(), Some("ask_writes"));
         assert_eq!(ov.rules_env.as_deref(), Some("short-ttl"));
-        assert!(ov.config_dir.as_ref().unwrap().join("conf.txt").exists());
+        assert_eq!(ov.per_env.len(), 1);
+        assert_eq!(ov.per_env[0].name, "short-ttl");
+        assert_eq!(ov.per_env[0].rules, "ask_writes");
+        assert!(ov.per_env[0].config_dir.as_ref().unwrap().join("conf.txt").exists());
+        assert!(!ov.config_dir.as_ref().unwrap().join("conf.txt").exists());
         assert_eq!(
             tools::spawn_wrap::session_rules(session),
             Some(("ask_writes".to_owned(), "short-ttl".to_owned()))

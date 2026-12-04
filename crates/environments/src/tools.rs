@@ -21,6 +21,10 @@ pub const PROMPT: &str = "Environments are named, toggleable access bundles stor
 `~/.theuth/environments/<name>.yaml` (plain vars, `{{secret:...}}` refs, generated config files, \
 filesystem path globs, network host rules, MCP server bindings, `login` sign-in flows, and \
 approval/guard policy). \
+Environment approval rules and credentials apply per call ONLY to calls that use that \
+environment's resources (its MCP servers, granted paths, allowed hosts, env tools, or \
+`shell`/`start`/`show_pty` calls that pass `env: [\"<name>\"]`). Commands that do not need an \
+environment's credentials should omit `env`. \
 Use `env_list` and `env_get` to inspect environments, `env_put` to write a draft (always lands as \
 `status: draft`, never store raw secrets—use `{{secret:...}}` placeholders), `env_test` to run \
 probe commands and `deny_path`/`deny_host` checks, `env_draft` to present draft environments to \

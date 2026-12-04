@@ -299,7 +299,9 @@ pub async fn run_login(
 ) -> LoginOutcome {
     let mut temp_dir_guard: Option<tempfile::TempDir> = None;
     let overlay_env = match tools::spawn_wrap::fetch_session_overlay(session).await {
-        Ok(Some(ov)) => tools::spawn_wrap::resolved_overlay_env(&ov),
+        Ok(Some(ov)) => ov
+            .resolve_env_for_names(std::slice::from_ref(&env.name))
+            .unwrap_or_else(|_| tools::spawn_wrap::resolved_overlay_env(&ov)),
         _ => {
             let (map, tmp) = build_lightweight_overlay_async(env.clone()).await;
             temp_dir_guard = tmp;

@@ -335,8 +335,9 @@ pub async fn session_context_line(store: &Store, session: SessionId) -> Option<S
         } else {
             "open"
         };
+        let example = active.first().map(String::as_str).unwrap_or("<name>");
         parts.push(format!(
-            "environments: {} (fence {fence}, rules {rules})",
+            "environments: {} (fence {fence}, rules {rules}) — pass env: [\"{example}\"] on shell/start commands that need an environment's credentials; omit env when not needed",
             active.join(", ")
         ));
     }
@@ -370,6 +371,7 @@ mod tests {
         let line = session_context_line(&store, s).await.expect("context line");
         assert!(line.contains("project: acme"), "{line}");
         assert!(line.contains("environments: acme-prod"), "{line}");
+        assert!(line.contains(r#"env: ["acme-prod"]"#), "{line}");
         assert!(line.contains("created in lens Ops"), "{line}");
 
         set_session_created_lens(s, None);

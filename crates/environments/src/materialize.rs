@@ -26,10 +26,123 @@ pub fn default_runtime_root() -> PathBuf {
         .join("theuth")
 }
 
-/// Directory `<runtime_root>/env/<session>/` for one session's materialized files.
+/// Directory `<runtime_root>/env/<session>/` for one session's materialized state.
 #[must_use]
 pub fn session_env_dir(runtime_root: &Path, session: SessionId) -> PathBuf {
     runtime_root.join(RUNTIME_ENV_SUBDIR).join(session.to_string())
+}
+
+/// Directory `<runtime_root>/env/<session>/envs/<env_name>/` for one active environment's
+/// isolated materialized files (232 owner decision 2026-12-04).
+#[must_use]
+pub fn session_per_env_dir(runtime_root: &Path, session: SessionId, env_name: &str) -> PathBuf {
+    session_env_dir(runtime_root, session)
+        .join("envs")
+        .join(env_name)
+}
+
+/// Explicit filesystem grants declared by one environment (`path` + `login.grants` +
+/// `sso_cache_grants`, with `~` expanded). Excludes ambient presets (`toolchain-caches`) so
+/// per-call attribution only matches paths the environment itself grants.
+#[must_use]
+pub fn explicit_path_grants(env: &Environment) -> Vec<tools::spawn_wrap::GuardPathGrant> {
+    let mut grants = Vec::new();
+    let mut seen: BTreeSet<(String, bool)> = BTreeSet::new();
+    let mut push = |glob: &str, write: bool| {
+        let expanded = access_rules::normalize_path_with_home(glob, None)
+            .unwrap_or_else(|_| glob.to_owned());
+        if seen.insert((expanded.clone(), write)) {
+            grants.push(tools::spawn_wrap::GuardPathGrant {
+                glob: expanded,
+                write,
+            });
+        }
+    };
+    let aws_cfg = crate::login::extract_aws_config_text(env);
+    for grant in crate::login::sso_cache_grants(env, &aws_cfg) {
+        push(&grant.glob, grant.access == PathAccess::Readwrite);
+    }
+    for prim in &env.primitives {
+        match prim {
+            Primitive::Path { glob, access } => push(glob, *access == PathAccess::Readwrite),
+            Primitive::Login { grants: lgrants, .. } => {
+                for g in lgrants {
+                    push(&g.glob, g.access == PathAccess::Readwrite);
+                }
+            }
+            _ => {}
+        }
+    }
+    grants
+}
+
+/// Resolved Unix socket connect grants declared by one environment.
+#[must_use]
+pub fn resolved_sockets(env: &Environment) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for prim in &env.primitives {
+        if let Primitive::Socket { path } = prim
+            && let Some(resolved) = resolve_socket_path(path)
+            && seen.insert(resolved.clone())
+        {
+            out.push(resolved);
+        }
+    }
+    out
+}
+
+/// Materialize one active environment into its isolated directory
+/// `<runtime_root>/env/<session>/envs/<env.name>/`.
+pub async fn materialize_single_with(
+    runtime_root: &Path,
+    session: SessionId,
+    env: &Environment,
+    vault: Option<&Arc<secrets::Vault>>,
+) -> anyhow::Result<MaterializedEnv> {
+    let dir = session_per_env_dir(runtime_root, session, &env.name);
+    let expander = ToolsSecretExpander {
+        vault: vault.cloned(),
+    };
+    materialize_in(&dir, session, &[env], &expander).await
+}
+
+/// Remove stale per-env directories under `<runtime_root>/env/<session>/envs/` for environments
+/// no longer in `active_names`, and remove any loose top-level credential files from
+/// `<runtime_root>/env/<session>/` (keeping `shell-state.json`, `tmp/`, and `envs/`).
+pub fn prune_session_env_dirs(runtime_root: &Path, session: SessionId, active_names: &[String]) {
+    let root = session_env_dir(runtime_root, session);
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name == "shell-state.json" || name.starts_with('.') {
+                continue;
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    let envs_root = root.join("envs");
+    if let Ok(entries) = std::fs::read_dir(&envs_root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !active_names.iter().any(|a| a == name) {
+                if path.is_dir() {
+                    let _ = std::fs::remove_dir_all(&path);
+                } else {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+    }
 }
 
 /// Startup sweep: purge any `<runtime_root>/env/*` directories left behind by a prior crash (§11).
