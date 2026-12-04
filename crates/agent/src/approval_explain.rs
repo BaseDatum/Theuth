@@ -993,8 +993,10 @@ mod tests {
         let tracker = Arc::new(Mutex::new(ExplainTracker::default()));
 
         // explain_mode == Off skips everything when force == false
-        let mut off = ApprovalUxSettings::default();
-        off.explain_mode = ApprovalExplainMode::Off;
+        let off = ApprovalUxSettings {
+            explain_mode: ApprovalExplainMode::Off,
+            ..Default::default()
+        };
         let events = Arc::new(Mutex::new(Vec::new()));
         let evs = events.clone();
         execute_single_explain(
