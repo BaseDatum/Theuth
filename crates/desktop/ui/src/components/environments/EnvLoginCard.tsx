@@ -4,9 +4,17 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ToolSpinner } from '@/components/chat/Indicators'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { usePickedMachine } from '@/components/settings/machine-target'
 import { notify as toast } from '@/lib/notify'
 import type { Entry } from '@/store/sessions'
-import { useEnvironmentsApi, useInvalidateEnvironments } from './api'
+import {
+  formatEnvError,
+  remotePressTooltip,
+  useEnvironmentsApi,
+  useInvalidateEnvironments,
+  useRemoteMachineLabel,
+  useSessionOwnerEngine,
+} from './api'
 import { LoginStatusBadge, NEEDS_LOGIN_BADGE_CLASS } from './Badges'
 import { formatLoginRemaining, parseEnvLoginResult } from './helpers'
 import type { LoginOutcome, LoginStatus } from './types'
@@ -28,10 +36,18 @@ export function EnvLoginCard({
   session: string
   readOnly?: boolean
 }) {
-  const api = useEnvironmentsApi()
+  const ownerEngine = useSessionOwnerEngine(session)
+  const ownerLabel = useRemoteMachineLabel(ownerEngine)
+  const isRemoteOwner = ownerEngine !== null
+  const remoteTip = isRemoteOwner ? remotePressTooltip(ownerLabel) : undefined
+  const api = useEnvironmentsApi(ownerEngine)
   const invalidate = useInvalidateEnvironments()
   const pending = !tool.interrupted && (tool.pending || !tool.result)
   const failed = tool.result?.isError === true
+
+  const selectOwnerMachine = () => {
+    usePickedMachine.getState().pick(ownerEngine ?? null)
+  }
 
   const receipt = useMemo(
     () => parseEnvLoginResult(tool.args, tool.result?.output),
@@ -70,7 +86,7 @@ export function EnvLoginCard({
         toast.error(`Sign-in finished with state: ${res.state}`)
       }
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
+      const msg = formatEnvError(e, ownerLabel)
       setRunError(msg)
       toast.error(msg)
     } finally {
@@ -208,7 +224,12 @@ export function EnvLoginCard({
       {!failed && !pending && (
         <div className="flex flex-wrap items-center gap-2 px-3.5 py-2.5">
           {!readOnly && receipt.env && receipt.login && outcome?.state !== 'ok' && (
-            <Button size="sm" disabled={signingIn} onClick={() => void triggerSignIn()}>
+            <Button
+              size="sm"
+              disabled={signingIn || isRemoteOwner}
+              title={remoteTip}
+              onClick={() => void triggerSignIn()}
+            >
               {signingIn ? (
                 <>
                   <RefreshCw className="size-3.5 animate-spin" /> Signing in…
@@ -226,13 +247,18 @@ export function EnvLoginCard({
           )}
           {receipt.env && (
             <Button size="sm" variant="outline" asChild>
-              <Link to="/settings/environments/$name" params={{ name: receipt.env }}>
+              <Link to="/settings/environments/$name" params={{ name: receipt.env }} onClick={selectOwnerMachine}>
                 <ExternalLink className="size-3" /> Inspect
               </Link>
             </Button>
           )}
           <span className="ml-auto text-[11px] text-fg-tertiary">
-            agent: env_login{outcome?.state === 'ok' ? ' · signed in' : ' · human press required'}
+            agent: env_login
+            {outcome?.state === 'ok'
+              ? ' · signed in'
+              : isRemoteOwner
+                ? ` · open on ${ownerLabel} to sign in`
+                : ' · human press required'}
           </span>
         </div>
       )}

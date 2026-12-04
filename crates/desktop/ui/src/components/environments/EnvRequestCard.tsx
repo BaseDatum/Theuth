@@ -2,11 +2,12 @@ import { Link } from '@tanstack/react-router'
 import { Check, Clock, ExternalLink, Layers, Power, X } from 'lucide-react'
 import { useMemo } from 'react'
 import { ToolSpinner } from '@/components/chat/Indicators'
+import { usePickedMachine } from '@/components/settings/machine-target'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import type { Entry } from '@/store/sessions'
-import { useEnvironmentsList } from './api'
+import { useEnvironmentsList, useSessionOwnerEngine } from './api'
 import { ASK_ALL_BAND_CLASS, EnvColorDot, EnvFenceBadge, EnvRulesBadge } from './Badges'
 import {
   formatEnvRequestAllowLabel,
@@ -24,15 +25,21 @@ type Tool = Extract<Entry, { kind: 'tool' }>
  */
 export function EnvRequestApproval({
   args,
+  session,
   busy,
   decide,
 }: {
   args: unknown
+  session?: string | null
   busy: boolean
   decide: (d: 'allow' | 'deny') => void
 }) {
+  const ownerEngine = useSessionOwnerEngine(session ?? null)
   const parsed = useMemo(() => parseEnvRequestArgs(args), [args])
-  const list = useEnvironmentsList(parsed.names.length > 0)
+  const list = useEnvironmentsList(parsed.names.length > 0, ownerEngine)
+  const selectOwnerMachine = () => {
+    usePickedMachine.getState().pick(ownerEngine ?? null)
+  }
 
   const rows = useMemo(() => {
     const byName = new Map((list.data ?? []).map((e) => [e.name, e]))
@@ -104,6 +111,7 @@ export function EnvRequestApproval({
                 <Link
                   to="/settings/environments/$name"
                   params={{ name }}
+                  onClick={selectOwnerMachine}
                   className="font-medium text-foreground hover:underline"
                 >
                   {summary?.title ?? name}
@@ -171,11 +179,13 @@ export function EnvRequestApproval({
  */
 export function EnvRequestCard({
   tool,
+  session,
 }: {
   tool: Tool
   session: string
   readOnly?: boolean
 }) {
+  const ownerEngine = useSessionOwnerEngine(session)
   const running = !tool.interrupted && (tool.pending || !tool.result)
   const failed = tool.result?.isError === true
 
@@ -183,7 +193,10 @@ export function EnvRequestCard({
     () => parseEnvRequestResult(tool.args, tool.result?.output),
     [tool.args, tool.result?.output],
   )
-  const list = useEnvironmentsList(receipt.names.length > 0)
+  const list = useEnvironmentsList(receipt.names.length > 0, ownerEngine)
+  const selectOwnerMachine = () => {
+    usePickedMachine.getState().pick(ownerEngine ?? null)
+  }
 
   const rows = useMemo(() => {
     const byName = new Map((list.data ?? []).map((e) => [e.name, e]))
@@ -263,6 +276,7 @@ export function EnvRequestCard({
                 <Link
                   to="/settings/environments/$name"
                   params={{ name }}
+                  onClick={selectOwnerMachine}
                   className="font-medium text-foreground hover:underline"
                 >
                   {summary?.title ?? name}
@@ -305,7 +319,7 @@ export function EnvRequestCard({
       <div className="flex flex-wrap items-center gap-2 px-3.5 py-2">
         {firstName && (
           <Button size="sm" variant="outline" asChild>
-            <Link to="/settings/environments/$name" params={{ name: firstName }}>
+            <Link to="/settings/environments/$name" params={{ name: firstName }} onClick={selectOwnerMachine}>
               <ExternalLink className="size-3" /> Inspect
             </Link>
           </Button>

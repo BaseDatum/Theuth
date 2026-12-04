@@ -22,12 +22,16 @@ import {
 } from '@/lib/approval-ux-wire'
 import { ASK_ALL_BAND_CLASS } from '@/components/environments/Badges'
 import {
+  formatEnvError,
+  remotePressTooltip,
   useAllowPatternsSupport,
   useInvalidateEnvironments,
   useOptionalEnvironmentsApi,
   useSessionEnvironments,
+  useSessionOwnerEngine,
 } from '@/components/environments/api'
 import { POLICY_RULES_LABEL, extractAllowPatternPrefix } from '@/components/environments/helpers'
+import { usePickedMachine } from '@/components/settings/machine-target'
 import { cn } from '@/lib/utils'
 import { chatName } from '@/lib/attach'
 import { describe } from '@/lib/describe'
@@ -133,11 +137,17 @@ export const ApprovalCard = memo(function ApprovalCard({
     envName && approval.risk !== 'destructive' && approval.session !== NIL_SESSION
       ? extractAllowPatternPrefix(approval.tool, approval.args)
       : null
-  const envApi = useOptionalEnvironmentsApi()
+  const ownerEngine = useSessionOwnerEngine(approval.session)
+  const isRemoteOwner = ownerEngine !== null
+  const envApi = useOptionalEnvironmentsApi(ownerEngine)
+  const sessionEnvApi = useOptionalEnvironmentsApi()
   const invalidateEnvs = useInvalidateEnvironments()
   const sessionEnvs = useSessionEnvironments(approval.session, !!envName && approval.session !== NIL_SESSION)
   const envActive = envName ? sessionEnvs.data?.active.find((e) => e.name === envName) : undefined
   const envRuleLabel = envActive ? POLICY_RULES_LABEL[envActive.rules] : 'ask all'
+  const selectOwnerMachine = () => {
+    usePickedMachine.getState().pick(ownerEngine ?? null)
+  }
   // L1+: the double's pick is the filled button (the model has no `recommended` on an approval); it never answers always-ask.
   const pick = always ? null : preselect(double.prediction, ['Allow', 'Deny'])
   const retryExplain = () => {
@@ -181,23 +191,23 @@ export const ApprovalCard = memo(function ApprovalCard({
       await decide('allow')
       toast.success(`Allowed "${allowPrefix}" in ${envName} for 1 h`)
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      toast.error(formatEnvError(e, owner))
     } finally {
       setAllowingPattern(false)
     }
   }
   const turnEnvOff = async () => {
-    if (!envApi || !envName || approval.session === NIL_SESSION) return
+    if (!sessionEnvApi || !envName || approval.session === NIL_SESSION) return
     setTurningEnvOff(true)
     try {
       await turnOffEnvAndDeny({
-        turnOff: () => envApi.set_session_environments(approval.session, envName, false),
+        turnOff: () => sessionEnvApi.set_session_environments(approval.session, envName, false),
         invalidate: () => invalidateEnvs(envName, approval.session),
         onTurnedOff: () => toast(`Turned off environment ${envName}`),
         deny: () => decide('deny'),
       })
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      toast.error(formatEnvError(e, owner))
     } finally {
       setTurningEnvOff(false)
     }
@@ -206,7 +216,7 @@ export const ApprovalCard = memo(function ApprovalCard({
   if (approval.tool === 'share_publish') return <SharePublishApproval args={approval.args} busy={busy} decide={(d) => void decide(d)} />
   // 232 §8 / mock §4: human-only one-press environment activation card replaces the generic JSON dump.
   if (approval.tool === 'env_request' || approval.tool === 'env.activate') {
-    return <EnvRequestApproval args={approval.args} busy={busy} decide={(d) => void decide(d)} />
+    return <EnvRequestApproval args={approval.args} session={approval.session} busy={busy} decide={(d) => void decide(d)} />
   }
   const cautionPrefix = explanation?.caution?.replace(/:+\s*$/, '').trim() || null
   const body = (
@@ -323,7 +333,8 @@ export const ApprovalCard = memo(function ApprovalCard({
           <Button
             size="sm"
             variant="outline"
-            disabled={busy || allowingPattern || turningEnvOff}
+            disabled={busy || allowingPattern || turningEnvOff || isRemoteOwner}
+            title={isRemoteOwner ? remotePressTooltip(owner) : undefined}
             onClick={() => void allowPatternForHour()}
           >
             {allowingPattern ? 'Allowing…' : `Allow \`${allowPrefix}\` in ${envName} for 1 h`}
@@ -356,7 +367,12 @@ export const ApprovalCard = memo(function ApprovalCard({
       >
         <div data-env-approval-band="" className={cn('flex flex-wrap items-center gap-1.5 px-4 py-1.5 text-xs font-semibold', ASK_ALL_BAND_CLASS)}>
           <span aria-hidden="true">◈</span>
-          <Link to="/settings/environments/$name" params={{ name: envName }} className="hover:underline">
+          <Link
+            to="/settings/environments/$name"
+            params={{ name: envName }}
+            onClick={selectOwnerMachine}
+            className="hover:underline"
+          >
             {envActive?.title ?? envName}
           </Link>
           <span aria-hidden="true">·</span>

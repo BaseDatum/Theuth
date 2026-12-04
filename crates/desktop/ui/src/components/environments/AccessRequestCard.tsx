@@ -6,6 +6,7 @@ import { SnoozeDismiss } from '@/components/attention/actions'
 import { setItemError } from '@/components/attention/queries'
 import { ToolSpinner } from '@/components/chat/Indicators'
 import { ATTENTION_KEY, dropFromList } from '@/components/hud/queries'
+import { usePickedMachine } from '@/components/settings/machine-target'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -15,9 +16,13 @@ import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
 import { type Entry, onTopic } from '@/store/sessions'
 import {
   accessRequestsQueryKey,
+  formatEnvError,
+  remotePressTooltip,
   useAccessRequests,
   useInvalidateEnvironments,
   useOptionalEnvironmentsApi,
+  useRemoteMachineLabel,
+  useSessionOwnerEngine,
 } from './api'
 import {
   accessItemKindLabel,
@@ -81,7 +86,11 @@ export function AccessRequestCard({
   session: string
   readOnly?: boolean
 }) {
-  const api = useOptionalEnvironmentsApi()
+  const ownerEngine = useSessionOwnerEngine(session)
+  const ownerLabel = useRemoteMachineLabel(ownerEngine)
+  const isRemoteOwner = ownerEngine !== null
+  const remoteTip = isRemoteOwner ? remotePressTooltip(ownerLabel) : undefined
+  const api = useOptionalEnvironmentsApi(ownerEngine)
   const invalidate = useInvalidateEnvironments()
   const qc = useQueryClient()
   const running = !tool.interrupted && (tool.pending || !tool.result)
@@ -97,7 +106,12 @@ export function AccessRequestCard({
     session,
     status: 'all',
     enabled: !running && !failed,
+    engine: ownerEngine,
   })
+
+  const selectOwnerMachine = () => {
+    usePickedMachine.getState().pick(ownerEngine ?? null)
+  }
 
   const liveReq = useMemo(() => {
     const rows = liveList.data ?? []
@@ -186,7 +200,7 @@ export function AccessRequestCard({
         toast.info(`Denied access request for ${updated.env}`)
       }
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      toast.error(formatEnvError(e, ownerLabel))
     } finally {
       setResolving(null)
     }
@@ -324,7 +338,8 @@ export function AccessRequestCard({
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   size="sm"
-                  disabled={resolving !== null || !api}
+                  disabled={resolving !== null || !api || isRemoteOwner}
+                  title={remoteTip}
                   onClick={() => void resolve('add')}
                 >
                   <Check className="size-3.5" />
@@ -335,7 +350,8 @@ export function AccessRequestCard({
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={resolving !== null || !api}
+                  disabled={resolving !== null || !api || isRemoteOwner}
+                  title={remoteTip}
                   onClick={() => void resolve('session')}
                 >
                   <Clock className="size-3.5" />
@@ -345,13 +361,14 @@ export function AccessRequestCard({
                   size="sm"
                   variant="ghost"
                   className="text-danger hover:bg-danger-bg hover:text-danger"
-                  disabled={resolving !== null || !api}
+                  disabled={resolving !== null || !api || isRemoteOwner}
+                  title={remoteTip}
                   onClick={() => void resolve('deny')}
                 >
                   <X className="size-3.5" />
                   {resolving === 'deny' ? 'Denying…' : 'Deny'}
                 </Button>
-                {!showNoteInput && (
+                {!showNoteInput && !isRemoteOwner && (
                   <button
                     type="button"
                     className="text-[11px] text-fg-tertiary hover:text-foreground hover:underline"
@@ -360,9 +377,14 @@ export function AccessRequestCard({
                     + note
                   </button>
                 )}
+                {isRemoteOwner && (
+                  <span className="text-[11px] text-fg-tertiary">
+                    Open on {ownerLabel} to respond
+                  </span>
+                )}
                 {current.env && (
                   <Button size="sm" variant="ghost" asChild className="ml-auto">
-                    <Link to="/settings/environments/$name" params={{ name: current.env }}>
+                    <Link to="/settings/environments/$name" params={{ name: current.env }} onClick={selectOwnerMachine}>
                       Inspect
                       <ArrowUpRight className="size-3" />
                     </Link>
@@ -374,7 +396,7 @@ export function AccessRequestCard({
           {(readOnly || current.status !== 'pending' || !current.id) && current.env && (
             <div className="flex items-center gap-2">
               <Button size="sm" variant="outline" asChild>
-                <Link to="/settings/environments/$name" params={{ name: current.env }}>
+                <Link to="/settings/environments/$name" params={{ name: current.env }} onClick={selectOwnerMachine}>
                   Inspect {current.env}
                   <ArrowUpRight className="size-3" />
                 </Link>
@@ -403,12 +425,16 @@ export function AccessRequestInboxItem({
   onResolved?: () => void
 }) {
   const requestId = accessRequestIdFromAttentionId(item.id)
-  const api = useOptionalEnvironmentsApi()
+  const ownerEngine = useSessionOwnerEngine(item.session)
+  const ownerLabel = useRemoteMachineLabel(ownerEngine)
+  const isRemoteOwner = ownerEngine !== null
+  const remoteTip = isRemoteOwner ? remotePressTooltip(ownerLabel) : undefined
+  const api = useOptionalEnvironmentsApi(ownerEngine)
   const invalidate = useInvalidateEnvironments()
   const qc = useQueryClient()
 
   useAccessRequestLiveSync(requestId !== null)
-  const pendingRows = useAccessRequests({ status: 'pending', enabled: requestId !== null })
+  const pendingRows = useAccessRequests({ status: 'pending', enabled: requestId !== null, engine: ownerEngine })
   const req = useMemo(
     () => (requestId ? pendingRows.data?.find((r) => r.id === requestId) ?? null : null),
     [pendingRows.data, requestId],
@@ -441,7 +467,7 @@ export function AccessRequestInboxItem({
       }
       onResolved?.()
     } catch (e) {
-      setItemError([item.id], e instanceof Error ? e.message : String(e))
+      setItemError([item.id], formatEnvError(e, ownerLabel))
     } finally {
       setResolving(null)
     }
@@ -489,7 +515,8 @@ export function AccessRequestInboxItem({
       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
         <Button
           size="xs"
-          disabled={resolving !== null || !api || !requestId}
+          disabled={resolving !== null || !api || !requestId || isRemoteOwner}
+          title={remoteTip}
           onClick={() => void resolve('add')}
         >
           {resolving === 'add' ? 'Adding…' : `Add to ${targetEnv}`}
@@ -497,7 +524,8 @@ export function AccessRequestInboxItem({
         <Button
           size="xs"
           variant="outline"
-          disabled={resolving !== null || !api || !requestId}
+          disabled={resolving !== null || !api || !requestId || isRemoteOwner}
+          title={remoteTip}
           onClick={() => void resolve('session')}
         >
           {resolving === 'session' ? 'Granting…' : 'This session only'}
@@ -506,12 +534,13 @@ export function AccessRequestInboxItem({
           size="xs"
           variant="outline"
           className="text-danger hover:bg-danger-bg hover:text-danger"
-          disabled={resolving !== null || !api || !requestId}
+          disabled={resolving !== null || !api || !requestId || isRemoteOwner}
+          title={remoteTip}
           onClick={() => void resolve('deny')}
         >
           {resolving === 'deny' ? 'Denying…' : 'Deny'}
         </Button>
-        {!noteOpen && (
+        {!noteOpen && !isRemoteOwner && (
           <button
             type="button"
             className="text-[11px] text-fg-tertiary hover:text-foreground hover:underline"
@@ -519,6 +548,9 @@ export function AccessRequestInboxItem({
           >
             + note
           </button>
+        )}
+        {isRemoteOwner && (
+          <span className="text-[11px] text-fg-tertiary">Open on {ownerLabel} to respond</span>
         )}
         <SnoozeDismiss item={item} size="xs" onResolved={onResolved} />
       </div>

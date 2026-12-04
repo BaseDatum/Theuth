@@ -6,7 +6,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo } from 'react'
 import { useDraftTarget } from '@/lib/drafts'
-import { forEngine, namedParams } from '@/lib/engine-call'
+import { forEngine, isEngineCallError, namedParams } from '@/lib/engine-call'
 import { queryKeys } from '@/lib/rpc'
 import type { Api } from '@/rpc/bindings/client'
 import { RpcError, type RpcClient } from '@/rpc/client'
@@ -339,6 +339,28 @@ export function useAccessRequestsSupport(): boolean {
 export const isEnvUnsupported = (e: unknown): boolean =>
   e instanceof UnsupportedCapability || (e instanceof RpcError && e.code === -32601)
 
+/** Tooltip / notice for environment actions gated on a direct human press (`NEEDS_PRESS` / `-32054`). */
+export function remotePressTooltip(machineName?: string | null): string {
+  return machineName
+    ? `Requires a direct connection to ${machineName} — open Settings or this chat on that machine.`
+    : 'Requires a direct connection to that machine — open Settings or this chat directly on it.'
+}
+
+/** Human-readable error text for environment RPCs, handling remote `-32054 NEEDS_PRESS` errors clearly. */
+export function formatEnvError(e: unknown, machineName?: string | null): string {
+  if (isEngineCallError(e, 'needsPress')) return remotePressTooltip(machineName)
+  return e instanceof Error ? e.message : String(e)
+}
+
+/** Resolve a display label for a remote engine id from the cached mesh roster (never throws when disconnected). */
+export function useRemoteMachineLabel(engine: string | null): string | null {
+  const qc = useQueryClient()
+  if (!engine) return null
+  const mesh = qc.getQueryData<{ peers?: readonly { id: string; name?: string }[] }>(['mesh'])
+  const peer = mesh?.peers?.find((p) => p.id === engine)
+  return peer?.name?.trim() || engine
+}
+
 export const machineInventoryQueryKey = ['environments', 'machine-inventory'] as const
 export const projectEnvironmentsQueryKey = (project: string) => ['environments', 'project', project] as const
 export const envAllowPatternsQueryKey = (session: string) => ['environments', 'allow-patterns', session] as const
@@ -424,16 +446,19 @@ export function useEnvironmentLogins(name: string, enabled = true, engine?: stri
 }
 
 export function useAccessRequests(
-  opts: { session?: string | null; status?: 'pending' | 'all'; enabled?: boolean } = {},
+  opts: { session?: string | null; status?: 'pending' | 'all'; enabled?: boolean; engine?: string | null } = {},
 ) {
-  const api = useOptionalEnvironmentsApi()
+  const engine = opts.engine ?? null
+  const api = useOptionalEnvironmentsApi(engine)
   const supported = useAccessRequestsSupport()
   const enabled = opts.enabled ?? true
   const session = opts.session ?? null
   const status = opts.status ?? 'all'
   return useQuery({
     enabled: enabled && supported && api !== null,
-    queryKey: [...accessRequestsQueryKey, session, status] as const,
+    queryKey: engine
+      ? ([...accessRequestsQueryKey, session, status, engine] as const)
+      : ([...accessRequestsQueryKey, session, status] as const),
     queryFn: () => api!.list_access_requests(session, status),
     retry: false,
   })

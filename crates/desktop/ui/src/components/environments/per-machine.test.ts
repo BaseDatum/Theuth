@@ -13,9 +13,14 @@ import {
   usePickedMachine,
 } from '@/components/settings/machine-target'
 import type { Machine } from '@/lib/mesh-machines'
+import { queryKeys } from '@/lib/rpc'
 import { LOCAL } from '@/link/engines'
 import type { Api } from '@/rpc/bindings/client'
 import { useConnection } from '@/store/connection'
+import { AccessRequestCard } from './AccessRequestCard'
+import { EnvDraftCard } from './EnvDraftCard'
+import { EnvLoginCard } from './EnvLoginCard'
+import { EnvRequestCard } from './EnvRequestCard'
 import { EnvironmentsSettings } from './EnvironmentsSettings'
 import { EnvironmentsSheet } from './EnvironmentsSheet'
 import type { EnvironmentSummary, SessionEnvironmentsState } from './types'
@@ -238,5 +243,110 @@ describe('232 §25: per-machine environments UI', () => {
     })
     expect(usePickedMachine.getState().picked).toBeNull()
     await unmount()
+  })
+
+  test('EnvDraftCard, EnvLoginCard, EnvRequestCard, and AccessRequestCard route reads to session owner engine and disable press-gated actions on remote sessions (joint review #6)', async () => {
+    const engineCalls: Array<{ engine: string; method: string; params: unknown }> = []
+    const api = {
+      list_sessions: vi.fn(async () => [{ id: 'sess-remote', here: false, owner: 'p50-1' }]),
+      list_environments: vi.fn(async () => []),
+      list_access_requests: vi.fn(async () => []),
+      approve_environment: vi.fn(),
+      run_environment_login: vi.fn(),
+      resolve_access_request: vi.fn(),
+      engine_call: vi.fn(async (engine: string, method: string, params: unknown) => {
+        engineCalls.push({ engine, method, params })
+        if (method === 'list_environments') return [{ ...REMOTE_ENV, status: 'draft' }]
+        if (method === 'list_access_requests') {
+          return [
+            {
+              id: 'req-1',
+              session: 'sess-remote',
+              env: 'linux-gpu',
+              items: [{ kind: 'host', name: 'api.example.com' }],
+              adds: [],
+              widens: ['linux-gpu'],
+              reason: 'Need API access',
+              status: 'pending',
+              created_ms: 1,
+            },
+          ]
+        }
+        return null
+      }),
+    }
+    useConnection.setState({
+      api: api as unknown as Api,
+      client: null,
+      discovery: { phase: 'legacy' } as never,
+    })
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    qc.setQueryData(['mesh'], { peers: [{ id: 'p50-1', name: 'P50' }] })
+    qc.setQueryData(queryKeys.sessions, [{ id: 'sess-remote', here: false, owner: 'p50-1' }])
+
+    const draftTool = {
+      kind: 'tool' as const,
+      id: 't1',
+      name: 'env_draft',
+      args: { name: 'linux-gpu' },
+      pending: false,
+      result: { output: JSON.stringify({ names: ['linux-gpu'] }), isError: false },
+    }
+    const loginTool = {
+      kind: 'tool' as const,
+      id: 't2',
+      name: 'env_login',
+      args: { env: 'linux-gpu', login: 'aws-sso' },
+      pending: false,
+      result: { output: JSON.stringify({ env: 'linux-gpu', login: 'aws-sso' }), isError: false },
+    }
+    const reqTool = {
+      kind: 'tool' as const,
+      id: 't3',
+      name: 'env_request',
+      args: { names: ['linux-gpu'] },
+      pending: false,
+      result: { output: JSON.stringify({ names: ['linux-gpu'], activated: ['linux-gpu'], denied: [] }), isError: false },
+    }
+    const accessTool = {
+      kind: 'tool' as const,
+      id: 't4',
+      name: 'env_request_access',
+      args: { env: 'linux-gpu' },
+      pending: false,
+      result: { output: JSON.stringify({ request_id: 'req-1', env: 'linux-gpu', status: 'pending' }), isError: false },
+    }
+
+    const { container, unmount } = await mount(
+      createElement(
+        'div',
+        null,
+        createElement(EnvDraftCard, { tool: draftTool, session: 'sess-remote' }),
+        createElement(EnvLoginCard, { tool: loginTool, session: 'sess-remote' }),
+        createElement(EnvRequestCard, { tool: reqTool, session: 'sess-remote' }),
+        createElement(AccessRequestCard, { tool: accessTool, session: 'sess-remote' }),
+      ),
+      qc,
+    )
+
+    try {
+      // All environment/access reads routed to remote owner engine p50-1, never local.
+      expect(engineCalls.some((c) => c.engine === 'p50-1' && c.method === 'list_environments')).toBe(true)
+      expect(engineCalls.some((c) => c.engine === 'p50-1' && c.method === 'list_access_requests')).toBe(true)
+      expect(api.list_environments).not.toHaveBeenCalled()
+      expect(api.list_access_requests).not.toHaveBeenCalled()
+
+      // Press-gated buttons (Approve, Sign in, Add to linux-gpu, This session only, Deny) are disabled with direct-connection tooltip.
+      const buttons = [...container.querySelectorAll('button')]
+      for (const label of ['Approve', 'Sign in', 'Add to linux-gpu', 'This session only', 'Deny']) {
+        const btn = buttons.find((b) => b.textContent?.includes(label))
+        expect(btn, `button "${label}"`).toBeDefined()
+        expect(btn!.disabled, `button "${label}" should be disabled on remote session`).toBe(true)
+        expect(btn!.title).toContain('direct connection to P50')
+      }
+    } finally {
+      await unmount()
+    }
   })
 })

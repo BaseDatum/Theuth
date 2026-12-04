@@ -4,9 +4,18 @@ import { useEffect, useMemo, useState } from 'react'
 import { ToolSpinner } from '@/components/chat/Indicators'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { usePickedMachine } from '@/components/settings/machine-target'
 import { notify as toast } from '@/lib/notify'
 import type { Entry } from '@/store/sessions'
-import { useEnvironmentsApi, useEnvironmentsList, useInvalidateEnvironments } from './api'
+import {
+  formatEnvError,
+  remotePressTooltip,
+  useEnvironmentsApi,
+  useEnvironmentsList,
+  useInvalidateEnvironments,
+  useRemoteMachineLabel,
+  useSessionOwnerEngine,
+} from './api'
 import { EnvChecksBadge, EnvColorDot, EnvFenceBadge, EnvRulesBadge, EnvStatusBadge } from './Badges'
 import { parseEnvDraftResult, summarizePrimitiveCounts } from './helpers'
 import type { EnvironmentSummary } from './types'
@@ -20,13 +29,18 @@ type Tool = Extract<Entry, { kind: 'tool' }>
  */
 export function EnvDraftCard({
   tool,
+  session,
   readOnly,
 }: {
   tool: Tool
   session: string
   readOnly?: boolean
 }) {
-  const api = useEnvironmentsApi()
+  const ownerEngine = useSessionOwnerEngine(session)
+  const ownerLabel = useRemoteMachineLabel(ownerEngine)
+  const isRemoteOwner = ownerEngine !== null
+  const remoteTip = isRemoteOwner ? remotePressTooltip(ownerLabel) : undefined
+  const api = useEnvironmentsApi(ownerEngine)
   const invalidate = useInvalidateEnvironments()
   const running = !tool.interrupted && (tool.pending || !tool.result)
   const failed = tool.result?.isError === true
@@ -36,7 +50,11 @@ export function EnvDraftCard({
     [tool.args, tool.result?.output],
   )
 
-  const liveList = useEnvironmentsList(!running && !failed)
+  const liveList = useEnvironmentsList(!running && !failed, ownerEngine)
+
+  const selectOwnerMachine = () => {
+    usePickedMachine.getState().pick(ownerEngine ?? null)
+  }
 
   // Merge live summaries (so status updates to `approved` right after pressing Approve) with receipt snapshots.
   const rows = useMemo(() => {
@@ -92,7 +110,7 @@ export function EnvDraftCard({
       )
     } catch (e) {
       if (approved.length > 0) invalidate()
-      toast.error(e instanceof Error ? e.message : String(e))
+      toast.error(formatEnvError(e, ownerLabel))
     } finally {
       setApproving(false)
     }
@@ -170,7 +188,7 @@ export function EnvDraftCard({
                             type="checkbox"
                             aria-label={`Select ${name}`}
                             checked={selected.has(name)}
-                            disabled={approving || dismissed}
+                            disabled={approving || dismissed || isRemoteOwner}
                             onChange={() => toggleRow(name)}
                             className="size-3.5 accent-foreground"
                           />
@@ -181,6 +199,7 @@ export function EnvDraftCard({
                       <Link
                         to="/settings/environments/$name"
                         params={{ name }}
+                        onClick={selectOwnerMachine}
                         className="inline-flex items-center gap-1.5 font-medium text-foreground hover:underline"
                       >
                         {summary && <EnvColorDot color={summary.color} />}
@@ -224,7 +243,8 @@ export function EnvDraftCard({
             <>
               <Button
                 size="sm"
-                disabled={approving || pendingToApprove.length === 0}
+                disabled={approving || pendingToApprove.length === 0 || isRemoteOwner}
+                title={remoteTip}
                 onClick={() => void approveSelected()}
               >
                 <Check className="size-3.5" />
@@ -249,13 +269,18 @@ export function EnvDraftCard({
           )}
           {firstName && (
             <Button size="sm" variant="outline" asChild>
-              <Link to="/settings/environments/$name" params={{ name: firstName }}>
+              <Link to="/settings/environments/$name" params={{ name: firstName }} onClick={selectOwnerMachine}>
                 <ExternalLink className="size-3" /> Inspect
               </Link>
             </Button>
           )}
           <span className="ml-auto text-[11px] text-fg-tertiary">
-            agent: env_draft{allApproved ? ' · ready to toggle from +' : ' · human approval required'}
+            agent: env_draft
+            {allApproved
+              ? ' · ready to toggle from +'
+              : isRemoteOwner
+                ? ` · open on ${ownerLabel} to approve`
+                : ' · human approval required'}
           </span>
         </div>
       )}
