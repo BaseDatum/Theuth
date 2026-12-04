@@ -740,11 +740,12 @@ impl Engine {
         };
         let mut conn = self.store.pool().acquire().await?;
         let clocks = store::col_clocks(&mut conn, table, pk).await?;
+        let stand_in = Hlc::stand_in();
         let mut out = Vec::with_capacity(attached.info.columns.len());
         for (i, col) in attached.info.columns.iter().enumerate() {
             let hlc = clocks
                 .get(col)
-                .filter(|h| h.wall_ms > 0 || unclocked.wall_ms == 0)
+                .filter(|h| **h != stand_in || unclocked.wall_ms == 0)
                 .unwrap_or(unclocked)
                 .clone();
             let value = Val::from_row(&row, i)?.encode();
@@ -1016,10 +1017,14 @@ async fn apply_table(
 /// lost to a newer column here (the caller re-announces the row).
 ///
 /// A change stamped at wall-clock zero (a stand-in, an unclocked column
-/// re-announced, a `mesh_meta` default) only fills: against a column with no
-/// shadow clock here it lands only where the local value is absent or NULL.
-/// An unclocked local value predates replication (written before the attach),
-/// and no peer's placeholder may replace it.
+/// re-announced, a `mesh_meta` default) only fills when the local column is
+/// unclocked (no shadow clock, or backfilled with [`Hlc::stand_in`]): it lands
+/// only where the local value is absent or NULL. An unclocked local value
+/// predates replication (written before the attach), and no peer's placeholder
+/// may replace it. When the local column already holds an explicit stamp
+/// (including a non-stand-in wall-zero default such as `mesh_meta`'s
+/// age-ranked default), normal HLC LWW comparison applies so the higher stamp
+/// wins in both orders.
 #[allow(clippy::too_many_arguments)]
 async fn apply_row(
     attached: &Attached,
@@ -1040,6 +1045,7 @@ async fn apply_row(
     let mut lost_delete = false;
     // Columns non-NULL here, read on the first wall-zero change that needs it.
     let mut held: Option<HashSet<String>> = None;
+    let stand_in = Hlc::stand_in();
 
     // A live write newer than the tombstone voids it for the whole group, so
     // the rest of a re-announced row lands too.
@@ -1084,25 +1090,25 @@ async fn apply_row(
         if tomb.as_ref().is_some_and(|t| *t >= c.hlc) {
             continue;
         }
-        if c.hlc.wall_ms == 0 {
-            if clocks.get(col).is_some_and(|k| k.wall_ms > 0) {
-                continue;
-            }
+        let local_clock = clocks.get(col);
+        let local_unclocked = local_clock.is_none_or(|k| *k == stand_in);
+        if c.hlc.wall_ms == 0 && local_unclocked {
             if held.is_none() {
                 held = Some(non_null_columns(attached, table, pk, tx).await?);
             }
             if held.as_ref().is_some_and(|h| h.contains(col)) {
                 continue;
             }
-            if c.value.is_none() && clocks.contains_key(col) {
+            if c.value.is_none() && local_clock.is_some_and(|k| *k >= c.hlc) {
                 continue;
             }
             if c.value.is_some()
+                && c.hlc == stand_in
                 && let Some(h) = held.as_mut()
             {
                 h.insert(col.to_owned());
             }
-        } else if clocks.get(col).is_some_and(|k| *k >= c.hlc) {
+        } else if local_clock.is_some_and(|k| *k >= c.hlc) {
             continue;
         }
         clocks.insert(col.to_owned(), c.hlc.clone());

@@ -1025,6 +1025,109 @@ async fn a_wall_zero_change_only_fills_an_unclocked_null_column() {
     );
 }
 
+/// Regression: two engines writing non-stand-in wall-zero defaults (e.g.
+/// `mesh_meta` defaults ranked by `counter = u32::MAX - first_seen_s`) must
+/// still compare by HLC so the higher counter (older engine's default) wins in
+/// both delivery orders and within a single batch, while a real write still
+/// beats both.
+#[tokio::test]
+async fn higher_wall_zero_default_hlc_wins_tie_in_both_orders() {
+    const SCHEMA: [&str; 1] =
+        ["CREATE TABLE mesh_meta (key TEXT PRIMARY KEY, value TEXT, hlc TEXT)"];
+    let older_hlc = crate::Hlc {
+        wall_ms: 0,
+        counter: u32::MAX - 1_700_000_000,
+        origin: crate::PeerId("a-host".into()),
+    };
+    let newer_hlc = crate::Hlc {
+        wall_ms: 0,
+        counter: u32::MAX - 1_700_000_100,
+        origin: crate::PeerId("z-vm".into()),
+    };
+    assert!(older_hlc > newer_hlc);
+
+    for older_first in [true, false] {
+        let host = side_of_schema(&SCHEMA, &["mesh_meta"]).await;
+        let vm = side_of_schema(&SCHEMA, &["mesh_meta"]).await;
+        let mut host_feed = host.handle.subscribe();
+        let mut vm_feed = vm.handle.subscribe();
+
+        sqlx::query("INSERT INTO mesh_meta (key, value, hlc) VALUES ('name', 'smoke-host', ?)")
+            .bind(older_hlc.to_text())
+            .execute(&host.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO mesh_meta (key, value, hlc) VALUES ('name', 'lab', ?)")
+            .bind(newer_hlc.to_text())
+            .execute(&vm.pool)
+            .await
+            .unwrap();
+
+        let host_to_vm = async {
+            host.handle.flush().await.unwrap();
+            while let Ok(batch) = host_feed.try_recv() {
+                vm.engine.apply(&batch).await.unwrap();
+            }
+        };
+        let vm_to_host = async {
+            vm.handle.flush().await.unwrap();
+            while let Ok(batch) = vm_feed.try_recv() {
+                host.engine.apply(&batch).await.unwrap();
+            }
+        };
+        if older_first {
+            host_to_vm.await;
+            vm_to_host.await;
+        } else {
+            vm_to_host.await;
+            host_to_vm.await;
+        }
+
+        for (label, s) in [("host", &host), ("vm", &vm)] {
+            let val: String =
+                sqlx::query_scalar("SELECT value FROM mesh_meta WHERE key = 'name'")
+                    .fetch_one(&s.pool)
+                    .await
+                    .unwrap();
+            assert_eq!(val, "smoke-host", "older_first={older_first} side={label}");
+        }
+    }
+
+    // Also when both defaults arrive in a single batch onto a fresh peer, in
+    // either change order.
+    let mk = |value: &str, hlc: &crate::Hlc| crate::Change {
+        table: "mesh_meta".into(),
+        pk: "name".into(),
+        column: Some("value".into()),
+        value: crate::value::Val::Text(value.into()).encode(),
+        hlc: hlc.clone(),
+        deleted: false,
+    };
+    for (seq, changes) in [
+        (
+            1,
+            vec![mk("lab", &newer_hlc), mk("smoke-host", &older_hlc)],
+        ),
+        (
+            2,
+            vec![mk("smoke-host", &older_hlc), mk("lab", &newer_hlc)],
+        ),
+    ] {
+        let fresh = side_of_schema(&SCHEMA, &["mesh_meta"]).await;
+        let batch = crate::ChangeBatch {
+            origin: crate::PeerId("relay".into()),
+            seq,
+            changes,
+        };
+        assert!(fresh.engine.apply(&batch).await.unwrap());
+        let val: String = sqlx::query_scalar("SELECT value FROM mesh_meta WHERE key = 'name'")
+            .fetch_one(&fresh.pool)
+            .await
+            .unwrap();
+        assert_eq!(val, "smoke-host", "single-batch seq={seq}");
+    }
+}
+
 async fn skewed_count(side: &Side) -> i64 {
     sqlx::query_scalar("SELECT COUNT(*) FROM skewed")
         .fetch_one(side.engine.store.pool())
