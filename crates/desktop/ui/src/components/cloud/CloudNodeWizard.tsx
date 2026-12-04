@@ -458,13 +458,13 @@ export function CloudNodeWizard({ entry, onDone, onClose, initial }: { entry: Wi
     } else if (!node) {
       progressView = unavailableProgress(`${created} is no longer here`, 'This node was removed or destroyed elsewhere.')
     } else if (node.state === 'volume_kept') {
-      progressView = unavailableProgress(`${created} was destroyed`, 'Its disk was kept; you can manage it in Settings › Mesh.')
+      progressView = unavailableProgress(`${created} was destroyed`, 'Its disk was kept; you can manage it in Settings › Compute › Cloud nodes.')
     } else if (node.state === 'destroying') {
       progressView = unavailableProgress(`Destroying ${created}…`, 'This node is being removed.')
     } else if (node.state === 'orphan') {
-      progressView = unavailableProgress(`${created} is not on this engine`, 'Manage or destroy it from Settings › Mesh.')
+      progressView = unavailableProgress(`${created} is not on this engine`, 'Manage or destroy it from Settings › Compute › Cloud nodes.')
     } else if (node.state === 'busy') {
-      progressView = unavailableProgress(`${created} is busy`, 'Check Settings › Mesh for its current status.')
+      progressView = unavailableProgress(`${created} is busy`, 'Check Settings › Compute › Cloud nodes for its current status.')
     } else {
       progressView = (
         <>
@@ -601,7 +601,7 @@ export function CloudNodeWizard({ entry, onDone, onClose, initial }: { entry: Wi
     pane = (
       <>
         {progressView}
-        <DesktopFooter left={node?.state === 'creating' ? 'Closing this keeps the node starting; Settings › Mesh shows it.' : null} action="Close" onAction={onClose} />
+        <DesktopFooter left={node?.state === 'creating' ? 'Closing this keeps the node starting; Settings › Compute › Cloud nodes shows it.' : null} action="Close" onAction={onClose} />
       </>
     )
   else pane = <div className="mx-auto flex w-full max-w-sm flex-1 flex-col gap-2.5">{doneView}</div>

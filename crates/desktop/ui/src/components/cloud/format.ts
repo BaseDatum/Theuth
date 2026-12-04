@@ -1,5 +1,5 @@
 // 224: the cloud-node UI's pure helpers — prices, names, statuses, the create job's stage rows, the destroy saving.
-// No React, no RPC: the wizard, Settings › Machines and the tests share them. No price lives here: every number comes
+// No React, no RPC: the wizard, Settings › Compute › Cloud nodes and the tests share them. No price lives here: every number comes
 // from the provider at runtime (`cloud_sizes`, `cloud_list`'s `monthly_usd`, `ProviderInfo.volume_usd_per_gb`).
 
 import { age } from '@/components/tasks/helpers'
@@ -238,9 +238,9 @@ const STAGE_WORD: Record<Stage, string> = { server: 'server', storage: 'storage'
 export type LivePeer = Pick<Peer, 'reachable' | 'path' | 'rtt_ms' | 'last_seen_ms'>
 
 /**
- * Settings › Machines status:
+ * Settings › Compute › Cloud nodes status:
  * - Lifecycle words (`creating`, `failed`, `sealed`, `destroying`, `working…`, `not on this engine`, `destroyed · disk kept`) stay on the cloud record.
- * - For a `ready` cloud node when `livePeer` comes from `mesh_status` (`Peer | null`), the connection chip matches the live Machines row (`LAN 12 ms`, `Relay 41 ms`, `offline 3h`, `online`); when `livePeer === null` (not present in `mesh_status`), it says `not in the mesh` rather than `offline`.
+ * - For a `ready` cloud node when `livePeer` comes from `mesh_status` (`Peer | null`), the connection chip matches the live Mesh row (`LAN 12 ms`, `Relay 41 ms`, `offline 3h`, `online`); when `livePeer === null` (not present in `mesh_status`), it says `not in the mesh` rather than `offline`.
  */
 export function statusOf(
   n: Pick<CloudNode, 'state' | 'stage' | 'reachable' | 'path' | 'sealed'>,
@@ -298,7 +298,7 @@ export function vaultError(password: string, confirm: string): string | null {
 }
 
 /**
- * Settings › Machines: the one line under a node about its vault, and whether it offers "Set master password". `null`
+ * Settings › Compute › Cloud nodes: the one line under a node about its vault, and whether it offers "Set master password". `null`
  * when there is nothing to say (protected, still being created, an engine that does not report it).
  */
 export function vaultRow(n: Pick<CloudNode, 'state' | 'peer_id'> & { vault?: CloudNode['vault'] }): { text: string; tone: 'warn' | 'muted'; action: boolean } | null {

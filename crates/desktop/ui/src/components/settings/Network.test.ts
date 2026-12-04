@@ -1192,4 +1192,12 @@ test('MeshTab gates new controls per-control on older engines lacking new RPC me
   expect(api.engine_call_all).not.toHaveBeenCalled()
 })
 
+test('MeshTab does not render the Cloud nodes section (moved to Settings › Compute › Cloud nodes)', async () => {
+  await mount(createElement(MeshTab))
+  await settle()
+  expect(document.body.textContent).toContain('Machines in this mesh')
+  expect(document.body.textContent).not.toContain('Cloud nodes')
+  expect(document.body.textContent).not.toContain('Add cloud node')
+})
+
 

@@ -149,6 +149,7 @@ test('resolveTabBinding: paired phone on LOCAL binds Network everywhere tabs to 
   const machinesTab = { id: 'mesh', scope: 'everywhere' as const, required: { methods: ['mesh_status'] as const } }
   const devicesTab = { id: 'devices', scope: 'everywhere' as const }
   const vmsTab = { id: 'vms', scope: 'machine' as const, required: { methods: ['sandbox_create'] as const } }
+  const cloudNodesTab = { id: 'cloud-nodes', scope: 'everywhere' as const, required: { methods: ['cloud_list'] as const } }
   const sharingTab = { id: 'shared', scope: 'everywhere' as const, required: { methods: ['mesh_status'] as const } }
 
   // Default (picked === null): Network machine tab aims directly at the hub's own machine (no forwarding).
@@ -335,6 +336,34 @@ test('resolveTabBinding: paired phone on LOCAL binds Network everywhere tabs to 
       hubDiscovery: hubWithoutVms,
     }),
   ).toEqual({ aimed: phone, scopeClient: null, loading: false })
+
+  // Compute › Cloud nodes (everywhere) re-scopes to the hub when active engine lacks cloud_*, and reports loading while connecting.
+  expect(
+    resolveTabBinding({
+      categoryId: 'compute',
+      tab: cloudNodesTab,
+      target: phone,
+      picked: null,
+      machines: [phone, hub],
+      active: LOCAL,
+      meshClient: 'hub-row',
+      discovery: iosDiscovery,
+      hubDiscovery: discoveryWith(['cloud_list']),
+    }),
+  ).toEqual({ aimed: null, scopeClient: 'hub-row', loading: false })
+  expect(
+    resolveTabBinding({
+      categoryId: 'compute',
+      tab: cloudNodesTab,
+      target: phone,
+      picked: null,
+      machines: [phone],
+      active: LOCAL,
+      meshClient: 'hub-row',
+      discovery: iosDiscovery,
+      hubDiscovery: hubConnecting,
+    }),
+  ).toEqual({ aimed: null, scopeClient: null, loading: true })
 
   // Unpaired phone (meshClient === active) or desktop whose active engine already serves the tab: no re-scoping.
   expect(

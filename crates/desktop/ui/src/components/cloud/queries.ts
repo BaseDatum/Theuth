@@ -15,7 +15,7 @@ import type { CloudEvent, CloudList, CloudNode, K8sInfo, NodeDesktop, NodeLogs, 
 
 export { applyCloudEvent, cloudKeys, removeNode, subscribeCloudEvents, upsertNode }
 
-/** What the cloud section needs of the engine; an engine without `cloudnodes` hides it (the Machines tab stays). */
+/** What the cloud section needs of the engine; an engine without `cloudnodes` hides the Cloud nodes tab. */
 export const CLOUD_REQUIRED = {
   methods: ['cloud_providers', 'cloud_list', 'cloud_create', 'cloud_sizes', 'cloud_destroy'],
   topics: ['cloudnodes.events@1'],

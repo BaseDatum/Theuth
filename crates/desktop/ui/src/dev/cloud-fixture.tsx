@@ -1,5 +1,5 @@
 // 224 visual check, dev only: `bunx vite` then open `/src/dev/cloud-fixture.html` (light; `?theme=dark` for dark).
-// The real cloud-node wizard, Settings › Machines › Cloud nodes and the engine-switcher entry, no engine: a Proxy Api
+// The real cloud-node wizard, Settings › Compute › Cloud nodes and the engine-switcher entry, no engine: a Proxy Api
 // answers every `cloud_*` call with the catalog's own prices and regions (`crates/cloudnodes/src/providers/catalog.rs`).
 // Each screen runs in its own iframe (`?state=<name>`); phone states are 390×844 in the iOS shell, desktop ~1100×720.
 // `scripts/cloud-fixture-shots.ts` saves one PNG per state into docs/design/224-assets/.
@@ -358,7 +358,7 @@ function Scenario({ name }: { name: string }) {
     return (
       <div className="h-dvh overflow-y-auto bg-background text-foreground">
         <div className="mx-auto flex max-w-[768px] flex-col px-6 py-6">
-          <h2 className="mb-4 text-lg font-semibold">Settings › Machines</h2>
+          <h2 className="mb-4 text-lg font-semibold">Settings › Compute › Cloud nodes</h2>
           <CloudNodesSettings initial={open ?? undefined} />
           {name === 'desktop-view' && <NodeDesktopPanel name="sky-cloud" access={null} mobile={false} onClose={() => undefined} placeholder={<FakeScreen />} />}
         </div>
@@ -392,7 +392,7 @@ const STATES: { name: string; label: string; kind: 'phone' | 'ipad' | 'desktop' 
   ['desktop-configure-vault', 'Desktop · configure, vault protection'],
   ['desktop-k8s', 'Desktop · Kubernetes'],
   ['desktop-progress', 'Desktop · creating'],
-  ['settings-machines', 'Settings › Machines'],
+  ['settings-machines', 'Settings › Compute › Cloud nodes'],
   ['destroy-confirm', 'Destroy confirmation'],
   ['resize', 'Resize'],
   ['logs', 'View logs'],

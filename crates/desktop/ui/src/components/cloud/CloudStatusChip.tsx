@@ -1,6 +1,6 @@
 // 224: compact status-bar chip while any cloud node is `creating`, so leaving Settings or closing the wizard
 // is never a dead end. One creating node opens its status dialog directly (`?progress=<name>` on desktop,
-// `/cloud/new?node=<name>` on phone); several open Settings › Machines (each row has "View status").
+// `/cloud/new?node=<name>` on phone); several open Settings › Compute › Cloud nodes (each row has "View status").
 
 import { useNavigate } from '@tanstack/react-router'
 import { LoaderCircle } from 'lucide-react'
@@ -45,15 +45,15 @@ export function CloudCreatingChipInner({ mobile = false, onOpen }: { mobile?: bo
   const label = single ? `Starting ${single.name}` : `${creating.length} cloud nodes starting`
   const title = single
     ? `View provisioning status for ${single.name}`
-    : `${creating.length} cloud nodes starting — open Settings › Mesh`
+    : `${creating.length} cloud nodes starting — open Settings › Compute › Cloud nodes`
 
   const open = () => {
     onOpen?.()
     if (single) {
       if (mobile) void navigate({ to: '/cloud/new', search: { entry: 'add-to-mesh', node: single.name } })
-      else void navigate({ to: '/settings/$tab', params: { tab: 'mesh' }, search: { progress: single.name } })
+      else void navigate({ to: '/settings/$tab', params: { tab: 'cloud-nodes' }, search: { progress: single.name } })
     } else {
-      void navigate({ to: '/settings/$tab', params: { tab: 'mesh' } })
+      void navigate({ to: '/settings/$tab', params: { tab: 'cloud-nodes' } })
     }
   }
 
