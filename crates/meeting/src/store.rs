@@ -321,6 +321,11 @@ impl Store {
         platform::startup::migrate::run("meeting", &sqlx::migrate!("./migrations"), &pool)
             .await
             .context("run migrations")?;
+        if let Err(e) =
+            platform::startup::ensure_incremental_auto_vacuum(&pool, &db, "meeting").await
+        {
+            tracing::warn!("meeting: auto_vacuum migration failed: {e:#}; continuing");
+        }
         let store = Self { dir, pool };
         if fresh {
             store.rebuild().await?;

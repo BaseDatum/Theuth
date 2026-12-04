@@ -120,6 +120,11 @@ const DDL: &[&str] = &[
 pub async fn open(path: &Path, root: &Path) -> anyhow::Result<SqlitePool> {
     match open_db(path).await {
         Ok(pool) if schema_version(&pool).await.as_deref() == Some(SCHEMA_VERSION) => {
+            if let Err(e) =
+                platform::startup::ensure_incremental_auto_vacuum(&pool, path, "codeindex").await
+            {
+                tracing::warn!("codeindex: auto_vacuum migration failed: {e:#}; continuing");
+            }
             OPEN_PATHS
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -151,6 +156,11 @@ pub async fn open(path: &Path, root: &Path) -> anyhow::Result<SqlitePool> {
         ("created_at", now.to_string()),
     ] {
         set_meta(&pool, k, &v).await?;
+    }
+    if let Err(e) =
+        platform::startup::ensure_incremental_auto_vacuum(&pool, path, "codeindex").await
+    {
+        tracing::warn!("codeindex: auto_vacuum migration failed: {e:#}; continuing");
     }
     OPEN_PATHS
         .lock()

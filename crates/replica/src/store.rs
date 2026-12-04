@@ -43,6 +43,11 @@ impl Store {
         platform::startup::migrate::run("replica", &sqlx::migrate!("./migrations"), &pool)
             .await
             .context("run migrations")?;
+        if let Err(e) =
+            platform::startup::ensure_incremental_auto_vacuum(&pool, path, "replica").await
+        {
+            tracing::warn!("replica: auto_vacuum migration failed: {e:#}; continuing");
+        }
         Ok(Self { pool })
     }
 

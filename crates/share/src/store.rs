@@ -59,6 +59,11 @@ impl Store {
         platform::startup::migrate::run("share", &sqlx::migrate!("./migrations"), &pool)
             .await
             .context("run share migrations")?;
+        if let Err(e) =
+            platform::startup::ensure_incremental_auto_vacuum(&pool, path, "share").await
+        {
+            tracing::warn!("share: auto_vacuum migration failed: {e:#}; continuing");
+        }
         Ok(Self { pool })
     }
 

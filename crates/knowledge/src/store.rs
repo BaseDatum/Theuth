@@ -869,6 +869,11 @@ async fn open_db(path: &Path) -> anyhow::Result<SqlitePool> {
         }
         tx.commit().await?;
     }
+    if let Err(e) =
+        platform::startup::ensure_incremental_auto_vacuum(&pool, path, "knowledge").await
+    {
+        tracing::warn!("knowledge: auto_vacuum migration failed: {e:#}; continuing");
+    }
     Ok(pool)
 }
 
