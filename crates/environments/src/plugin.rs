@@ -2886,8 +2886,7 @@ mod tests {
         )
         .await
         .expect("CreateSession with registered project_env_source must not self-ask deadlock")
-        .expect("CreateSession actor ask failed")
-        .expect("CreateSession returned error");
+        .expect("CreateSession failed");
         let saved_envs = store
             .session_environments(created.session)
             .await
@@ -3050,6 +3049,6 @@ mod tests {
         let states = svc.login_runner().cached_for_env("slow-login");
         assert_eq!(states.len(), 1);
         assert_eq!(states[0].name, "sso");
-        assert_eq!(states[0].state, LoginStatus::Valid);
+        assert_eq!(states[0].state, LoginStatus::Ok);
     }
 }

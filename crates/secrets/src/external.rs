@@ -1325,22 +1325,45 @@ pub(crate) mod tests {
             fn status(&self) -> ConnStatus {
                 ConnStatus::Locked
             }
-            async fn get(
-                &self,
-                _r: &ExternalRef,
-            ) -> Result<(zeroize::Zeroizing<String>, Option<String>), ExternalError> {
+            async fn probe(&self) -> Result<ConnStatus, ExtError> {
+                Ok(ConnStatus::Locked)
+            }
+            async fn list(&self, _: ListQuery) -> Result<ListPage, ExtError> {
+                Ok(ListPage::default())
+            }
+            async fn describe(&self, _: &ExtRef) -> Result<ExtEntry, ExtError> {
+                Err(ExtError::Unsupported("describe".into()))
+            }
+            async fn get(&self, _: &ExtRef) -> Result<(Zeroizing<String>, ExtVersion), ExtError> {
                 unreachable!("locked backend must fail before get()")
             }
-            async fn list(
+            async fn create(
                 &self,
-                _prefix: Option<&str>,
-                _limit: usize,
-            ) -> Result<Vec<ExternalEntry>, ExternalError> {
-                Ok(Vec::new())
+                _: &Location,
+                _: Value<'_>,
+            ) -> Result<(ExtRef, ExtVersion), ExtError> {
+                Err(ExtError::Unsupported("create".into()))
             }
-            async fn describe(&self, _r: &ExternalRef) -> Result<ExternalMeta, ExternalError> {
-                Err(ExternalError::Unsupported("describe"))
+            async fn update(
+                &self,
+                _: &ExtRef,
+                _: Value<'_>,
+                _: Option<&ExtVersion>,
+            ) -> Result<ExtVersion, ExtError> {
+                Err(ExtError::Unsupported("update".into()))
             }
+            async fn delete(
+                &self,
+                _: &ExtRef,
+                _: DeleteMode,
+                _: Option<&ExtVersion>,
+            ) -> Result<DeleteOutcome, ExtError> {
+                Err(ExtError::Unsupported("delete".into()))
+            }
+            async fn restore(&self, _: &ExtRef) -> Result<ExtVersion, ExtError> {
+                Err(ExtError::Unsupported("restore".into()))
+            }
+            async fn lock(&self) {}
         }
 
         let dir = tempfile::tempdir().unwrap();

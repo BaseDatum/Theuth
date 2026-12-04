@@ -4315,6 +4315,7 @@ mod tests {
                     height: None,
                     edits: None,
                     check: None,
+                    notebook: None,
                 },
             )
             .await
@@ -4344,6 +4345,7 @@ mod tests {
                     height: None,
                     edits: None,
                     check: None,
+                    notebook: None,
                 },
             )
             .await
@@ -4372,6 +4374,7 @@ mod tests {
                     height: None,
                     edits: None,
                     check: None,
+                    notebook: None,
                 },
             )
             .await
