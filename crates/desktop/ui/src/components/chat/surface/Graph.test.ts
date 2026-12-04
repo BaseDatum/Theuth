@@ -162,3 +162,28 @@ test('adjacencyText prints sub, tag, nested groups and ✗→ like crates/surfac
   const golden = readFileSync(new URL('../../../../../../surface/tests/golden/valid-graph-extended-w100.txt', import.meta.url), 'utf8')
   expect(`${adjacencyText(graphOf('valid-graph-extended', true))}\n`).toBe(golden)
 })
+
+test('over-long node sub (>40) and tag (>12) parse and render visually truncated with full <title>', () => {
+  const sub41 = 's'.repeat(41)
+  const tag15 = 'A VERY LONG TAG'
+  const parsed = parseSpec(
+    JSON.stringify({
+      root: 'g',
+      elements: {
+        g: {
+          type: 'Graph',
+          props: {
+            nodes: [{ id: 'api', label: 'API', sub: sub41, tag: tag15 }],
+            edges: [],
+          },
+        },
+      },
+    }),
+  )
+  expect('spec' in parsed).toBe(true)
+  if (!('spec' in parsed)) return
+  const g = parsed.spec.elements.g!.props as unknown as GraphData
+  const html = renderToStaticMarkup(createElement(GraphSvg, { graph: g, layout: elkFixed(toElk(g)), tokens: TOKENS, markerId: 'm' }))
+  expect(html).toContain(`<title>${sub41}</title>${truncate(sub41, 40)}</text>`)
+  expect(html).toContain(`<title>${tag15}</title>${truncate(tag15, 12)}</text>`)
+})

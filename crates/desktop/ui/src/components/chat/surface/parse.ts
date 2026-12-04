@@ -12,8 +12,8 @@ import { COMPONENT_NAMES, COMPONENTS, type excerptProps, isContainer, type seque
 export const MAX_ELEMENTS = 256
 /** `crates/surface::MAX_DEPTH`. */
 export const MAX_DEPTH = 32
-/** `crates/surface::MAX_GRAPH_*`. */
-export const MAX_GRAPH = { nodes: 120, edges: 240, groups: 12, label: 80 }
+/** `crates/surface::MAX_GRAPH_*` (structural caps; display-text lengths are soft). */
+export const MAX_GRAPH = { nodes: 120, edges: 240, groups: 12 }
 /** `crates/surface::SEQUENCE_ACTORS` / `SEQUENCE_STEPS`, inclusive. */
 export const SEQUENCE = { actors: [2, 12], steps: [1, 40] } as const
 /** `crates/surface::MAX_EXCERPT_LINES` / `MAX_EXCERPT_BYTES`. */
@@ -66,23 +66,17 @@ function element(id: string, raw: unknown): Element {
     })
   }
   if (type === 'Model3D') {
-    const { artifact, view, caption } = props as { artifact: string; view?: string; caption?: string }
+    const { artifact, view } = props as { artifact: string; view?: string }
     if (!artifact.trim()) throw new SpecError(`${at}/props/artifact`, 'artifact must not be empty')
     if ([...artifact].length > 512) throw new SpecError(`${at}/props/artifact`, `${[...artifact].length} characters, limit 512`)
     const views = ['iso', 'front', 'back', 'left', 'right', 'top', 'hero']
     if (view !== undefined && !views.includes(view)) {
       throw new SpecError(`${at}/props/view`, `expected one of ${views.join(', ')}`)
     }
-    if (caption !== undefined && [...caption].length > 400) {
-      throw new SpecError(`${at}/props/caption`, `${[...caption].length} characters, limit 400`)
-    }
   }
   if (type === 'Scene3D') {
-    const { spec, caption } = props as { spec: unknown; caption?: string }
+    const { spec } = props as { spec: unknown }
     if (!isObj(spec)) throw new SpecError(`${at}/props/spec`, 'expected object')
-    if (caption !== undefined && [...caption].length > 400) {
-      throw new SpecError(`${at}/props/caption`, `${[...caption].length} characters, limit 400`)
-    }
   }
   if (type === 'Image' && !/^(https?:\/\/|data:image\/)/.test(props.src as string)) {
     throw new SpecError(`${at}/props/src`, 'src must be http(s) or data:image')
@@ -113,12 +107,6 @@ function element(id: string, raw: unknown): Element {
   return { type, props, children: children as string[] }
 }
 
-/** A `Graph`/`Sequence` label: ≤ `MAX_GRAPH.label` characters (`crates/surface::validate::label`). */
-function label(path: string, text: string): void {
-  const n = [...text].length
-  if (n > MAX_GRAPH.label) throw new SpecError(path, `${n} characters, limit ${MAX_GRAPH.label}`)
-}
-
 /** A `ref` (71 §2.3): parses as an anchor or is a located error (`crates/surface::validate::anchor_ref`). */
 function anchorRef(path: string, r: string | undefined): void {
   if (r == null) return
@@ -126,7 +114,7 @@ function anchorRef(path: string, r: string | undefined): void {
   if (typeof a === 'string') throw new SpecError(path, a)
 }
 
-/** `crates/surface::validate::graph`, same paths: caps, unique ids, known endpoints and groups, label length, `ref` grammar. */
+/** `crates/surface::validate::graph`, same paths: caps, unique ids, known endpoints and groups, `ref` grammar. Display-text lengths are soft. */
 function graph(g: GraphData, at: string): void {
   if (g.nodes.length > MAX_GRAPH.nodes) throw new SpecError(`${at}/nodes`, `${g.nodes.length} nodes, limit ${MAX_GRAPH.nodes}`)
   if (g.edges.length > MAX_GRAPH.edges) throw new SpecError(`${at}/edges`, `${g.edges.length} edges, limit ${MAX_GRAPH.edges}`)
@@ -136,25 +124,22 @@ function graph(g: GraphData, at: string): void {
   groups.forEach((grp, i) => {
     if (gids[grp.id]) throw new SpecError(`${at}/groups/${i}/id`, `duplicate group id ${JSON.stringify(grp.id)}`)
     gids[grp.id] = true
-    label(`${at}/groups/${i}/label`, grp.label)
   })
   const nids: Record<string, true> = {}
   g.nodes.forEach((n, i) => {
     if (nids[n.id]) throw new SpecError(`${at}/nodes/${i}/id`, `duplicate node id ${JSON.stringify(n.id)}`)
     nids[n.id] = true
     if (n.group != null && !gids[n.group]) throw new SpecError(`${at}/nodes/${i}/group`, `unknown group ${JSON.stringify(n.group)}`)
-    label(`${at}/nodes/${i}/label`, n.label)
     anchorRef(`${at}/nodes/${i}/ref`, n.ref ?? undefined)
   })
   g.edges.forEach((e, i) => {
     for (const end of ['from', 'to'] as const) {
       if (!nids[e[end]]) throw new SpecError(`${at}/edges/${i}/${end}`, `unknown node ${JSON.stringify(e[end])}`)
     }
-    if (e.label != null) label(`${at}/edges/${i}/label`, e.label)
   })
 }
 
-/** `crates/surface::validate::sequence`, same paths: actor/step counts, unique actor ids, known endpoints, labels, `ref`s. */
+/** `crates/surface::validate::sequence`, same paths: actor/step counts, unique actor ids, known endpoints, `ref`s. Display-text lengths are soft. */
 function sequence(s: z.infer<typeof sequenceProps>, at: string): void {
   const [minA, maxA] = SEQUENCE.actors
   if (s.actors.length < minA || s.actors.length > maxA) throw new SpecError(`${at}/actors`, `${s.actors.length} actors, expected ${minA}..=${maxA}`)
@@ -164,13 +149,11 @@ function sequence(s: z.infer<typeof sequenceProps>, at: string): void {
   s.actors.forEach((a, i) => {
     if (ids[a.id]) throw new SpecError(`${at}/actors/${i}/id`, `duplicate actor id ${JSON.stringify(a.id)}`)
     ids[a.id] = true
-    label(`${at}/actors/${i}/label`, a.label)
   })
   s.steps.forEach((st, i) => {
     for (const end of ['from', 'to'] as const) {
       if (!ids[st[end]]) throw new SpecError(`${at}/steps/${i}/${end}`, `unknown actor ${JSON.stringify(st[end])}`)
     }
-    label(`${at}/steps/${i}/label`, st.label)
     anchorRef(`${at}/steps/${i}/ref`, st.ref)
   })
 }

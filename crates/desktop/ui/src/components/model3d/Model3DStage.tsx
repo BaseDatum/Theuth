@@ -394,7 +394,7 @@ export default function Model3DStage({
       {/* Bottom status / measure prompt / caption */}
       {(!bare || measure.active || caption) && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle bg-layer-1 px-3 py-1.5 text-[11px] text-fg-secondary">
-          <span className="truncate">
+          <span className="truncate" title={measure.active ? undefined : caption}>
             {measure.active
               ? activeMeasurement
                 ? `Distance: ${formatDistance(activeMeasurement.distance)} (click model to measure another pair)`

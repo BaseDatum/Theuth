@@ -87,6 +87,22 @@ describe('236 P4 surface catalog & registry (Model3D, Scene3D, model3d fence)', 
       }),
     )
     expect('error' in nonObjectSpec && nonObjectSpec.error).toContain('/elements/s/props/spec')
+
+    const longCaptionModel = parseSpec(
+      JSON.stringify({
+        root: 'm',
+        elements: { m: { type: 'Model3D', props: { artifact: 'a.glb', caption: 'x'.repeat(401) } } },
+      }),
+    )
+    expect('spec' in longCaptionModel).toBe(true)
+
+    const longCaptionScene = parseSpec(
+      JSON.stringify({
+        root: 's',
+        elements: { s: { type: 'Scene3D', props: { spec: VALID_SCENE, caption: 'x'.repeat(401) } } },
+      }),
+    )
+    expect('spec' in longCaptionScene).toBe(true)
   })
 
   test('registry routes Model3D and Scene3D cleanly (snapshot + error + live)', () => {

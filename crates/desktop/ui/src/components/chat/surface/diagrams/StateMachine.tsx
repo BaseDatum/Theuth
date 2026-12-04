@@ -7,6 +7,7 @@ import { type ReactNode, useEffect, useMemo, useRef } from 'react'
 import type { z } from 'zod'
 import { describe, svgA11y, unitLabel } from '@/lib/diagram/a11y'
 import { ELK_OPTIONS, fnv, labelSize, nodeSize, norm } from '@/lib/diagram/elk'
+import { truncate } from '@/lib/diagram/label'
 import type { DiagramHostProps, UnitState } from '@/lib/diagram/types'
 import type { Units } from '@/lib/diagram/units'
 import type { DiagramTokens } from '@/lib/diagram-theme'
@@ -175,11 +176,15 @@ export function StateMachineSvg({ props: p, layout: l, tokens: t, markerId, unit
               ) : (
                 <>
                   <Label text={s.label} cx={n.x + n.w / 2} cy={n.y + n.h / 2 - (s.sub ? LINE_PX / 2 : 0)} fill={t.foreground} t={t} weight={600} />
-                  {s.sub && (
-                    <text x={n.x + n.w / 2} y={n.y + n.h / 2 + LINE_PX / 2} textAnchor="middle" dominantBaseline="central" fontFamily={MONO} fontSize={11} fill={t.mutedForeground}>
-                      {s.sub}
-                    </text>
-                  )}
+                  {s.sub && (() => {
+                    const shownSub = truncate(s.sub, 40)
+                    return (
+                      <text x={n.x + n.w / 2} y={n.y + n.h / 2 + LINE_PX / 2} textAnchor="middle" dominantBaseline="central" fontFamily={MONO} fontSize={11} fill={t.mutedForeground}>
+                        {shownSub !== s.sub && <title>{s.sub}</title>}
+                        {shownSub}
+                      </text>
+                    )
+                  })()}
                 </>
               )}
             </g>
