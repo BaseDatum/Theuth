@@ -470,7 +470,16 @@ export function useInvalidateOn(): void {
       on("plugins.ui@1", 'PluginsChanged', () => void qc.invalidateQueries({ queryKey: queryKeys.plugins })),
       // 232 §9: environment CRUD/approval/test and per-session activation updates (`environments.changed@1`).
       onTopic('environments.changed@1', (e) => {
-        void qc.invalidateQueries({ queryKey: queryKeys.environments })
+        // A login check publishes `LoginState`; invalidating ['environments'] here refetched the check, which published
+        // again — the endless "Check status" spinner. Write the result in place and refetch nothing.
+        if (e.type === 'LoginState') {
+          qc.setQueryData(['environments', e.name, 'logins'], { logins: e.logins })
+          return
+        }
+        void qc.invalidateQueries({
+          queryKey: queryKeys.environments,
+          predicate: (q) => q.queryKey[2] !== 'logins',
+        })
         if (e.type === 'EnvironmentsChanged') {
           void qc.invalidateQueries({ queryKey: queryKeys.environment(e.name) })
         } else if (e.type === 'SessionEnvironmentsChanged') {
