@@ -10,8 +10,8 @@ import type { Entry } from '@/store/sessions'
 import {
   formatEnvError,
   remotePressTooltip,
-  useEnvironmentsApi,
   useInvalidateEnvironments,
+  useOptionalEnvironmentsApi,
   useRemoteMachineLabel,
   useSessionOwnerEngine,
 } from './api'
@@ -40,7 +40,7 @@ export function EnvLoginCard({
   const ownerLabel = useRemoteMachineLabel(ownerEngine)
   const isRemoteOwner = ownerEngine !== null
   const remoteTip = isRemoteOwner ? remotePressTooltip(ownerLabel) : undefined
-  const api = useEnvironmentsApi(ownerEngine)
+  const api = useOptionalEnvironmentsApi(ownerEngine)
   const invalidate = useInvalidateEnvironments()
   const pending = !tool.interrupted && (tool.pending || !tool.result)
   const failed = tool.result?.isError === true
@@ -73,7 +73,7 @@ export function EnvLoginCard({
       : null
 
   const triggerSignIn = async () => {
-    if (!receipt.env || !receipt.login || signingIn) return
+    if (!api || !receipt.env || !receipt.login || signingIn) return
     setSigningIn(true)
     setRunError(null)
     try {
@@ -226,7 +226,7 @@ export function EnvLoginCard({
           {!readOnly && receipt.env && receipt.login && outcome?.state !== 'ok' && (
             <Button
               size="sm"
-              disabled={signingIn || isRemoteOwner}
+              disabled={signingIn || isRemoteOwner || !api}
               title={remoteTip}
               onClick={() => void triggerSignIn()}
             >

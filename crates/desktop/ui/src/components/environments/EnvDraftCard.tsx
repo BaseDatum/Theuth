@@ -10,9 +10,9 @@ import type { Entry } from '@/store/sessions'
 import {
   formatEnvError,
   remotePressTooltip,
-  useEnvironmentsApi,
   useEnvironmentsList,
   useInvalidateEnvironments,
+  useOptionalEnvironmentsApi,
   useRemoteMachineLabel,
   useSessionOwnerEngine,
 } from './api'
@@ -40,7 +40,7 @@ export function EnvDraftCard({
   const ownerLabel = useRemoteMachineLabel(ownerEngine)
   const isRemoteOwner = ownerEngine !== null
   const remoteTip = isRemoteOwner ? remotePressTooltip(ownerLabel) : undefined
-  const api = useEnvironmentsApi(ownerEngine)
+  const api = useOptionalEnvironmentsApi(ownerEngine)
   const invalidate = useInvalidateEnvironments()
   const running = !tool.interrupted && (tool.pending || !tool.result)
   const failed = tool.result?.isError === true
@@ -94,7 +94,7 @@ export function EnvDraftCard({
   const pendingToApprove = unapprovedNames.filter((n) => selected.has(n))
 
   const approveSelected = async () => {
-    if (pendingToApprove.length === 0) return
+    if (!api || pendingToApprove.length === 0) return
     setApproving(true)
     const approved: string[] = []
     try {
@@ -243,7 +243,7 @@ export function EnvDraftCard({
             <>
               <Button
                 size="sm"
-                disabled={approving || pendingToApprove.length === 0 || isRemoteOwner}
+                disabled={approving || pendingToApprove.length === 0 || isRemoteOwner || !api}
                 title={remoteTip}
                 onClick={() => void approveSelected()}
               >

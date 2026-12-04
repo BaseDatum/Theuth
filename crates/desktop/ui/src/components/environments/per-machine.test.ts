@@ -482,4 +482,41 @@ describe('232 §25: per-machine environments UI', () => {
     const needsPressErr = new RpcError(ENGINE_CALL_ERROR.needsPress, 'approve_environment needs the owner press')
     expect(formatEnvError(needsPressErr, 'P50')).toContain('direct connection to P50')
   })
+
+  test('EnvDraftCard and EnvLoginCard render safely without an active connection and disable actions (joint review #9)', async () => {
+    useConnection.setState({ api: null, client: null })
+    const draftTool = {
+      kind: 'tool' as const,
+      id: 't-offline-1',
+      name: 'env_draft',
+      args: { name: 'offline-env' },
+      pending: false,
+      result: { output: JSON.stringify({ names: ['offline-env'] }), isError: false },
+    }
+    const loginTool = {
+      kind: 'tool' as const,
+      id: 't-offline-2',
+      name: 'env_login',
+      args: { env: 'offline-env', login: 'sso' },
+      pending: false,
+      result: { output: JSON.stringify({ env: 'offline-env', login: 'sso' }), isError: false },
+    }
+
+    const { container, unmount } = await mount(
+      createElement(
+        'div',
+        null,
+        createElement(EnvDraftCard, { tool: draftTool, session: 's-offline' }),
+        createElement(EnvLoginCard, { tool: loginTool, session: 's-offline' }),
+      ),
+    )
+    try {
+      const approveBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Approve'))
+      const signInBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Sign in'))
+      expect(approveBtn?.disabled).toBe(true)
+      expect(signInBtn?.disabled).toBe(true)
+    } finally {
+      await unmount()
+    }
+  })
 })
