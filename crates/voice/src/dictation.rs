@@ -410,6 +410,13 @@ struct Report {
     progress: Progress,
 }
 
+/// A takeover `StartDictation` waiting for the active dictation's task to finish.
+type PendingStart = (
+    AudioSource,
+    DictationOpts,
+    ReplySender<Result<DictationId, String>>,
+);
+
 /// The [`crate::DICTATION_ACTOR`] actor (54 §4.3).
 #[derive(kameo::Actor)]
 pub struct Dictation {
@@ -426,11 +433,7 @@ pub struct Dictation {
     waiters: Vec<Waiter>,
     active: Option<Running>,
     /// A takeover `StartDictation` waiting for the active dictation's task to finish.
-    pending_start: Option<(
-        AudioSource,
-        DictationOpts,
-        ReplySender<Result<DictationId, String>>,
-    )>,
+    pending_start: Option<PendingStart>,
     cfg: Settings,
     opener: Opener,
     /// The history store and the dictionary were opened (once, on first use).
