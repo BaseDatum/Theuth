@@ -171,10 +171,12 @@ pub(crate) fn watch(rt: Runtime, handle: &replica::ReplicaHandle) {
 ///
 /// Each returned tuple is `(env_name, mode)` where `mode` is `"on"` or `"available"`.
 pub type ProjectEnvFuture =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Vec<(String, String)>> + Send>>;
+    std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<Vec<(String, String)>>> + Send>>;
 
 /// Async lookup returning `(env, mode)` pairs configured on a project.
-pub type ProjectEnvSource = Arc<dyn Fn(String) -> ProjectEnvFuture + Send + Sync>;
+/// Gets the caller's [`Store`]: the source runs inside the `Agents` actor (CreateSession), so it
+/// must never `ask` that actor for the store itself — that self-ask deadlocks new chats.
+pub type ProjectEnvSource = Arc<dyn Fn(Store, String) -> ProjectEnvFuture + Send + Sync>;
 
 static PROJECT_ENV_SOURCE: RwLock<Option<ProjectEnvSource>> = RwLock::new(None);
 
@@ -192,7 +194,7 @@ pub fn clear_project_env_source() {
 async fn project_default_envs(store: &Store, project: &str) -> anyhow::Result<Vec<(String, String)>> {
     let source = PROJECT_ENV_SOURCE.read().clone();
     match source {
-        Some(f) => Ok(f(project.to_owned()).await),
+        Some(f) => f(store.clone(), project.to_owned()).await,
         None => Ok(store
             .project_environments(project)
             .await?
@@ -986,16 +988,16 @@ mod tests {
         assert_eq!(d.available, ["shared", "ws-avail"]);
 
         // Register project env source -> union with workspace defaults, on beats available.
-        register_project_env_source(Arc::new(|proj| {
+        register_project_env_source(Arc::new(|_store, proj| {
             Box::pin(async move {
-                match proj.as_str() {
+                Ok(match proj.as_str() {
                     "Alpha" => vec![
                         ("proj-on".into(), "on".into()),
                         ("shared".into(), "on".into()),
                         ("proj-avail".into(), "available".into()),
                     ],
                     _ => vec![],
-                }
+                })
             })
         }));
 
@@ -1005,6 +1007,29 @@ mod tests {
         assert_eq!(d.project.as_deref(), Some("Alpha"));
         assert_eq!(d.environments, ["proj-on", "shared", "ws-on"]);
         assert_eq!(d.available, ["proj-avail", "ws-avail"]);
+
+        // Store/source error must propagate (fail closed) rather than silently widening to Machine.
+        register_project_env_source(Arc::new(|_store, _proj| {
+            Box::pin(async move { Err(anyhow::anyhow!("project env store unavailable")) })
+        }));
+        let err = resolve_new_item_defaults(&store, None, Some("Alpha"), None, None)
+            .await
+            .expect_err("project env source errors must fail closed");
+        assert!(err.to_string().contains("project env store unavailable"));
+
+        // Restore working source for remaining assertions.
+        register_project_env_source(Arc::new(|_store, proj| {
+            Box::pin(async move {
+                Ok(match proj.as_str() {
+                    "Alpha" => vec![
+                        ("proj-on".into(), "on".into()),
+                        ("shared".into(), "on".into()),
+                        ("proj-avail".into(), "available".into()),
+                    ],
+                    _ => vec![],
+                })
+            })
+        }));
 
         // Main / None lens with no project -> Machine (empty).
         let d = resolve_new_item_defaults(&store, Some("main"), None, None, None)

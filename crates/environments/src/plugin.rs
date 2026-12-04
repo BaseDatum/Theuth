@@ -1751,14 +1751,25 @@ pub async fn project_environments_with_modes(project: &str) -> Vec<(String, Stri
     let Ok(store) = agents.ask(agent::DurableStore).await else {
         return Vec::new();
     };
-    store
-        .project_environments(project)
+    project_environments_with_modes_in(&store, project)
         .await
         .unwrap_or_default()
+}
+
+/// [`project_environments_with_modes`] on a store the caller already holds — the form the
+/// registered 233 source uses, since it runs inside the `Agents` actor and must not ask it.
+/// Propagates store errors so session creation fails closed rather than widening to Machine.
+pub async fn project_environments_with_modes_in(
+    store: &agent::store::Store,
+    project: &str,
+) -> anyhow::Result<Vec<(String, String)>> {
+    Ok(store
+        .project_environments(project)
+        .await?
         .into_iter()
         .filter(|m| !agent::env_hooks::is_env_archived(&m.env))
         .map(|m| (m.env, m.mode))
-        .collect()
+        .collect())
 }
 
 /// 232 §21.1, §25: project default environments with mode `"on"` (excludes archived environments
@@ -2051,8 +2062,8 @@ impl runtime::Plugin for EnvironmentsPlugin {
         // hooks (§15.2, §21–§23).
         install_env_overlay(Arc::new(ServiceOverlay(service.clone())));
         agent::env_hooks::install_env_runtime_hook(Arc::new(ServiceRuntimeHook(service.clone())));
-        agent::workspaces::register_project_env_source(Arc::new(|project: String| {
-            Box::pin(async move { project_environments_with_modes(&project).await })
+        agent::workspaces::register_project_env_source(Arc::new(|store: agent::store::Store, project: String| {
+            Box::pin(async move { project_environments_with_modes_in(&store, &project).await })
         }));
 
         let actor = EnvironmentsActor::spawn(EnvironmentsActor::new(service.clone()));
@@ -2767,8 +2778,8 @@ mod tests {
         let store = agents.ask(agent::DurableStore).await.unwrap();
 
         // Register 232's project_environments reader with 233's register_project_env_source.
-        agent::workspaces::register_project_env_source(Arc::new(|project: String| {
-            Box::pin(async move { project_environments_with_modes(&project).await })
+        agent::workspaces::register_project_env_source(Arc::new(|store: agent::store::Store, project: String| {
+            Box::pin(async move { project_environments_with_modes_in(&store, &project).await })
         }));
 
         store
@@ -2843,6 +2854,30 @@ mod tests {
         assert_eq!(defaults.project.as_deref(), Some("Acme"));
         assert_eq!(defaults.environments, vec!["proj-on", "ws-on"]);
         assert_eq!(defaults.available, vec!["proj-avail", "ws-avail"]);
+
+        // 4. Regression (Bug #2 / joint review #8): CreateSession on `Agents` with a registered
+        //    project_env_source must not self-ask `Agents` and deadlock.
+        let created = tokio::time::timeout(
+            Duration::from_secs(5),
+            agents.ask(agent::CreateSession {
+                options: agent::CreateSessionOptions {
+                    project: Some("Acme".into()),
+                    workspace: Some("ws-live".into()),
+                    ..Default::default()
+                },
+                peer: None,
+            }),
+        )
+        .await
+        .expect("CreateSession with registered project_env_source must not self-ask deadlock")
+        .expect("CreateSession actor ask failed")
+        .expect("CreateSession returned error");
+        let saved_envs = store
+            .session_environments(created.session)
+            .await
+            .unwrap();
+        assert_eq!(saved_envs, vec!["proj-on", "ws-on"]);
+        tools::registry::set_session_env_paused(created.session, None);
 
         agent::workspaces::clear_project_env_source();
         agents.kill();
