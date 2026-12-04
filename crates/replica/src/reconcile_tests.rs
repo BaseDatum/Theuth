@@ -1171,3 +1171,105 @@ async fn offline_records1_peer_prevents_aggressive_outbox_prune_across_restart()
     ta_c2.abort();
     tc_a2.abort();
 }
+
+/// Finding G: live rows that predate `attach` (on plugins that do not call
+/// `announce_unstamped`) get backfilled idempotently into `col_clock` with
+/// `Hlc::stand_in()` so they enter the `records/2` Negentropy set and replicate
+/// to peers without overwriting real shadow clocks on subsequent re-attaches.
+#[tokio::test]
+async fn attach_backfills_missing_col_clocks_for_pre_existing_rows_idempotently() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let replica_a = dir_a.path().join("replica.sqlite");
+    let data_a = dir_a.path().join("data.sqlite");
+    let pool_a = SqlitePoolOptions::new()
+        .max_connections(4)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&data_a)
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Wal)
+                .busy_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap();
+    sqlx::query(TASKS_SCHEMA).execute(&pool_a).await.unwrap();
+    // Insert rows BEFORE attach (no triggers, no announce_unstamped).
+    sqlx::query(
+        "INSERT INTO tasks (id, title, state) VALUES ('pre1', 'before attach', 'open'), ('pre2', 'also before', NULL)",
+    )
+    .execute(&pool_a)
+    .await
+    .unwrap();
+
+    let stand_in = crate::Hlc::stand_in().to_text();
+    let a1 = Engine::open(&replica_a).await.unwrap();
+    let h1 = a1.attach(&pool_a, &["tasks"]).await.unwrap();
+
+    let clocks_after_first: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT pk, column_name, hlc FROM col_clock WHERE table_name = 'tasks' ORDER BY pk, column_name",
+    )
+    .fetch_all(a1.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        clocks_after_first,
+        vec![
+            ("pre1".into(), "state".into(), stand_in.clone()),
+            ("pre1".into(), "title".into(), stand_in.clone()),
+            ("pre2".into(), "state".into(), stand_in.clone()),
+            ("pre2".into(), "title".into(), stand_in.clone()),
+        ]
+    );
+
+    // Update one column with a real write, then restart & re-attach:
+    // the real clock must survive and missing clocks stay idempotent.
+    sqlx::query("UPDATE tasks SET state = 'done' WHERE id = 'pre1'")
+        .execute(&pool_a)
+        .await
+        .unwrap();
+    h1.flush().await.unwrap();
+    let real_state_hlc: String = sqlx::query_scalar(
+        "SELECT hlc FROM col_clock WHERE table_name = 'tasks' AND pk = 'pre1' AND column_name = 'state'",
+    )
+    .fetch_one(a1.store.pool())
+    .await
+    .unwrap();
+    assert_ne!(real_state_hlc, stand_in);
+    drop(h1);
+    drop(a1);
+
+    let a2 = Engine::open(&replica_a).await.unwrap();
+    let _h2 = a2.attach(&pool_a, &["tasks"]).await.unwrap();
+    let state_hlc_after_reattach: String = sqlx::query_scalar(
+        "SELECT hlc FROM col_clock WHERE table_name = 'tasks' AND pk = 'pre1' AND column_name = 'state'",
+    )
+    .fetch_one(a2.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        state_hlc_after_reattach, real_state_hlc,
+        "idempotent backfill must not clobber real col_clock entries"
+    );
+
+    // Connect A to fresh B over `theuth/records/2` (without ever calling `announce_unstamped`):
+    // both pre-existing rows must replicate via Negentropy reconciliation.
+    let b = make_node(TASKS_SCHEMA, &["tasks"]).await;
+    let (ta, tb) = spawn_v2_pair(&a2, &b.engine, 1 << 20);
+    let want = vec![
+        ("pre1".into(), "before attach".into(), Some("done".into())),
+        ("pre2".into(), "also before".into(), None),
+    ];
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if task_rows(&b.pool).await == want {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("pre-existing rows did not replicate to B via records/2 reconciliation");
+
+    ta.abort();
+    tb.abort();
+}

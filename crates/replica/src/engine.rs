@@ -479,6 +479,9 @@ impl Engine {
             if let Err(e) = self.retry_skewed_locked().await {
                 tracing::warn!("replica: retry skewed: {e:#}");
             }
+            if let Err(e) = self.backfill_col_clocks_locked(&tables).await {
+                tracing::warn!("replica: backfill col_clock {tables:?}: {e:#}");
+            }
             crate::sync::attached(&tables);
         }
         drop(guard);

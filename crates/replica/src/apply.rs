@@ -742,7 +742,11 @@ impl Engine {
         let clocks = store::col_clocks(&mut conn, table, pk).await?;
         let mut out = Vec::with_capacity(attached.info.columns.len());
         for (i, col) in attached.info.columns.iter().enumerate() {
-            let hlc = clocks.get(col).unwrap_or(unclocked).clone();
+            let hlc = clocks
+                .get(col)
+                .filter(|h| h.wall_ms > 0 || unclocked.wall_ms == 0)
+                .unwrap_or(unclocked)
+                .clone();
             let value = Val::from_row(&row, i)?.encode();
             out.push(Change {
                 table: table.to_owned(),
@@ -868,6 +872,60 @@ impl Engine {
             return Ok(None);
         }
         Ok(Some(self.emit_locked(changes).await?))
+    }
+
+    /// Idempotently backfill missing `col_clock` rows with [`Hlc::stand_in`]
+    /// for every existing live row in `tables` (skipping tombstoned keys) so
+    /// rows that predate `attach` on plugins not calling `announce_unstamped`
+    /// participate in `theuth/records/2` Negentropy reconciliation.
+    /// Caller holds `write_lock`.
+    pub(crate) async fn backfill_col_clocks_locked(&self, tables: &[&str]) -> anyhow::Result<u64> {
+        let stand_in = Hlc::stand_in().to_text();
+        let mut book: Option<sqlx::Transaction<'_, sqlx::Sqlite>> = None;
+        let mut inserted = 0u64;
+        for &table in tables {
+            let attached = self.tables.lock().get(table).cloned();
+            let Some(attached) = attached else { continue };
+            if attached.info.columns.is_empty() {
+                continue;
+            }
+            let pk_col = quote(&attached.info.pk);
+            let tbl = quote(table);
+            let pks: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT CAST({pk_col} AS TEXT) FROM {tbl}"
+            )))
+            .fetch_all(&attached.pool)
+            .await?;
+            if pks.is_empty() {
+                continue;
+            }
+            if book.is_none() {
+                book = Some(self.store.pool().begin_with("BEGIN IMMEDIATE").await?);
+            }
+            let tx = book.as_mut().expect("opened above");
+            for (pk,) in &pks {
+                for col in &attached.info.columns {
+                    inserted += sqlx::query(
+                        "INSERT OR IGNORE INTO col_clock (table_name, pk, column_name, hlc) \
+                         SELECT ?1, ?2, ?3, ?4 \
+                         WHERE NOT EXISTS ( \
+                             SELECT 1 FROM tombstone WHERE table_name = ?1 AND pk = ?2 \
+                         )",
+                    )
+                    .bind(table)
+                    .bind(pk)
+                    .bind(col)
+                    .bind(&stand_in)
+                    .execute(&mut **tx)
+                    .await?
+                    .rows_affected();
+                }
+            }
+        }
+        if let Some(book) = book {
+            book.commit().await?;
+        }
+        Ok(inserted)
     }
 }
 
@@ -1026,16 +1084,26 @@ async fn apply_row(
         if tomb.as_ref().is_some_and(|t| *t >= c.hlc) {
             continue;
         }
-        if clocks.get(col).is_some_and(|k| *k >= c.hlc) {
-            continue;
-        }
-        if c.hlc.wall_ms == 0 && !clocks.contains_key(col) {
+        if c.hlc.wall_ms == 0 {
+            if clocks.get(col).is_some_and(|k| k.wall_ms > 0) {
+                continue;
+            }
             if held.is_none() {
                 held = Some(non_null_columns(attached, table, pk, tx).await?);
             }
             if held.as_ref().is_some_and(|h| h.contains(col)) {
                 continue;
             }
+            if c.value.is_none() && clocks.contains_key(col) {
+                continue;
+            }
+            if c.value.is_some()
+                && let Some(h) = held.as_mut()
+            {
+                h.insert(col.to_owned());
+            }
+        } else if clocks.get(col).is_some_and(|k| *k >= c.hlc) {
+            continue;
         }
         clocks.insert(col.to_owned(), c.hlc.clone());
         winners.insert(col, (*c, Val::decode(c.value.as_deref())?));
