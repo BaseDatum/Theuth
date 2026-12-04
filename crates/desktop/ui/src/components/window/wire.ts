@@ -74,6 +74,8 @@ export interface WindowOpenReq {
 
 export interface WindowOpenReply {
   stream_id: string
+  /** Server-resolved concrete window ID (e.g. `"wl-pw-42"` after opening `"wl-pick"`). */
+  window_id?: string | null
   ws_url: string | null
   codec: CodecKind
   width_px: number
@@ -183,6 +185,8 @@ export interface VideoConfigPayload {
 }
 
 export interface GeometryPayload {
+  /** Optional server-resolved concrete window ID when sent by the host. */
+  window_id?: string | null
   logical_w: number
   logical_h: number
   window_x: number

@@ -17,7 +17,7 @@ import type { Engine } from './engines'
 import { CLOSE_REFUSED, OP_CLOSE, OP_PRESENCE, Reassembler, decodeFrame, encodeData, splitRecords } from './frames'
 import { type Identity, b64url, generateIdentity } from './keys'
 import { type CipherState, SymmetricState, concat, dh, prologue } from './noise'
-import { LinkWindowChannel, MODE_WINDOW, UPDATE_ENGINE_WINDOW_REASON } from './window-channel'
+import { LinkWindowChannel, MODE_WINDOW, UPDATE_ENGINE_WINDOW_REASON, WINDOW_OPEN_MS } from './window-channel'
 
 const EMPTY = new Uint8Array(0)
 const utf8 = new TextEncoder()
@@ -177,6 +177,7 @@ async function setup(req: WindowOpenReq = SAMPLE_REQ) {
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   ScriptedSocket.instances = []
   ScriptedSocket.failFirstOpen = false
   vi.unstubAllGlobals()
@@ -353,4 +354,69 @@ test('refreshes same-origin relay cookie once when first upgrade is refused befo
   expect(fetchMock).toHaveBeenCalledWith('/', { cache: 'no-store' })
   expect(ch.readyState).toBe(0)
   ch.close()
+})
+
+test('re-arms handshake watchdog to 30 s after Noise IK completes while waiting for window open ack', async () => {
+  expect(WINDOW_OPEN_MS).toBe(30_000)
+  vi.useFakeTimers()
+  const { ch, ws, engine, serverId } = await setup()
+  let opened = false
+  let closed = false
+  ch.onopen = () => {
+    opened = true
+  }
+  ch.onclose = () => {
+    closed = true
+  }
+
+  ws.deliver(Uint8Array.of(OP_PRESENCE, 1))
+  await vi.waitFor(() => expect(ws.sent.length).toBe(1))
+  const msg1Frame = decodeFrame(ws.sent[0]!) as { op: 'data'; payload: Uint8Array<ArrayBuffer> }
+  const resp = await respondIK(msg1Frame.payload, serverId, engine.id)
+
+  // Advance close to the 10 s IK handshake timeout before msg2 arrives.
+  await vi.advanceTimersByTimeAsync(9_000)
+  expect(closed).toBe(false)
+
+  // Noise IK completes -> watchdog must re-arm to 30 s (WINDOW_OPEN_MS).
+  ws.deliver(encodeData(resp.msg2))
+  await readEncrypted(ws, 1, resp.recv)
+
+  // Advancing 20 s past IK completion (well beyond the 10 s HANDSHAKE_MS) must NOT time out.
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(closed).toBe(false)
+  expect(ch.failure).toBeNull()
+
+  // Delivering the open ack at 20 s succeeds cleanly.
+  await sendEncrypted(ws, resp.send, utf8.encode(JSON.stringify({ ok: true, reply: SAMPLE_REPLY })))
+  await vi.waitFor(() => expect(opened).toBe(true))
+  expect(ch.readyState).toBe(1)
+
+  // Once open, watchdog is disarmed even past 30 s.
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(closed).toBe(false)
+  ch.close()
+})
+
+test('times out after 30 s when window open ack never arrives post-IK', async () => {
+  vi.useFakeTimers()
+  const { ch, ws, engine, serverId } = await setup()
+  let closed = false
+  ch.onclose = () => {
+    closed = true
+  }
+
+  ws.deliver(Uint8Array.of(OP_PRESENCE, 1))
+  await vi.waitFor(() => expect(ws.sent.length).toBe(1))
+  const msg1Frame = decodeFrame(ws.sent[0]!) as { op: 'data'; payload: Uint8Array<ArrayBuffer> }
+  const resp = await respondIK(msg1Frame.payload, serverId, engine.id)
+  ws.deliver(encodeData(resp.msg2))
+  await readEncrypted(ws, 1, resp.recv)
+
+  // Still armed well past the 10 s IK handshake timeout (up to ~29 s post-IK).
+  await vi.advanceTimersByTimeAsync(WINDOW_OPEN_MS - 1_000)
+  expect(closed).toBe(false)
+  await vi.advanceTimersByTimeAsync(1_000)
+  expect(closed).toBe(true)
+  expect(ch.failure).toEqual({ reason: 'Timed out waiting for window open', permanent: false })
 })

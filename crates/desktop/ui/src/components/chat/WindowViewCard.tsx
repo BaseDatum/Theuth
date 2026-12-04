@@ -33,6 +33,26 @@ export type WindowCall = {
  */
 const WINDOW_RECEIPT = /^window view opened · (.*) · tile window:([^\s?]+)(?:\?(\S+))?$/m
 
+const WINDOW_ID_PREFIXES = ['w-', 'hwnd-', 'x11-', 'wl-'] as const
+
+/**
+ * Match Rust `winstream::split_engine_prefix` (240 §3.1):
+ * only splits `<engine>:<window_id>` when the engine prefix is non-empty and the
+ * remainder begins with a recognized window-ID prefix (`w-`, `hwnd-`, `x11-`, `wl-`),
+ * so Wayland IDs containing colons (e.g. `wl-app:123`) pass through unchanged.
+ */
+export function splitEnginePrefix(raw: string): { engine?: string; windowId: string } {
+  const colon = raw.indexOf(':')
+  if (colon > 0) {
+    const candidateEngine = raw.slice(0, colon)
+    const rest = raw.slice(colon + 1)
+    if (WINDOW_ID_PREFIXES.some((prefix) => rest.startsWith(prefix))) {
+      return { engine: candidateEngine, windowId: rest }
+    }
+  }
+  return { windowId: raw }
+}
+
 /** Parse a `show_window` receipt (falling back to tool args while pending or on error). */
 export function windowCall(tool: Pick<Tool, 'args' | 'result'>): WindowCall {
   const output = tool.result && !tool.result.isError ? tool.result.output : ''
@@ -54,12 +74,10 @@ export function windowCall(tool: Pick<Tool, 'args' | 'result'>): WindowCall {
       }
     }
 
-    if (!engine) {
-      const colon = windowId.indexOf(':')
-      if (colon > 0) {
-        engine = windowId.slice(0, colon)
-        windowId = windowId.slice(colon + 1)
-      }
+    const split = splitEnginePrefix(windowId)
+    windowId = split.windowId
+    if (!engine && split.engine) {
+      engine = split.engine
     }
 
     return {

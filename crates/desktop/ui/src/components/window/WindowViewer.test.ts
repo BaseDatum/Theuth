@@ -11,6 +11,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { isVisibleHost } from '@/components/chat/TerminalViewer'
 import {
+  DESKTOP_MULTI_CLICK_DIST_PX,
+  DESKTOP_MULTI_CLICK_MS,
   HID_REQUIRED_TOOLTIP,
   RESIZE_DEBOUNCE_MS,
   RESIZE_DISABLED_TOOLTIP,
@@ -18,6 +20,7 @@ import {
   type WindowToolbarProps,
   codecPillLabel,
   computeLetterboxRect,
+  createClickTracker,
   createResizeScheduler,
   mapClientPointToWindow,
   sendKeysForPlatform,
@@ -96,6 +99,50 @@ describe('letterbox object-contain pointer mapping (§4.2)', () => {
     expect(mapClientPointToWindow(400, 501, container, 1600, 800)).toBeNull()
     // Center (400, 300) → (800, 400)
     expect(mapClientPointToWindow(400, 300, container, 1600, 800)).toEqual({ x: 800, y: 400 })
+  })
+
+  test('scales up small windows to fit container (h-full w-full object-contain) and respects decoded aspect ratio', () => {
+    // Container 1200×600, logical window 400×300 → scale=2, drawW=800, drawH=600, drawX=200, drawY=0
+    const container = { left: 0, top: 0, width: 1200, height: 600 }
+    expect(mapClientPointToWindow(199, 300, container, 400, 300)).toBeNull()
+    expect(mapClientPointToWindow(1001, 300, container, 400, 300)).toBeNull()
+    expect(mapClientPointToWindow(200, 0, container, 400, 300)).toEqual({ x: 0, y: 0 })
+    expect(mapClientPointToWindow(600, 300, container, 400, 300)).toEqual({ x: 200, y: 150 })
+    expect(mapClientPointToWindow(1000, 600, container, 400, 300)).toEqual({ x: 400, y: 300 })
+
+    // Decoded bitmap aspect ratio (800×600 HiDPI) projects identically onto 400×300 logical coords.
+    expect(mapClientPointToWindow(600, 300, container, 400, 300, 800, 600)).toEqual({ x: 200, y: 150 })
+  })
+})
+
+describe('desktop multi-click tracker (PointerEvent.detail === 0)', () => {
+  test('counts consecutive single, double, and triple clicks and pairs pointerup with pointerdown', () => {
+    const tracker = createClickTracker()
+
+    expect(tracker.onPointerDown('left', 100, 100, 1000, 0)).toBe(1)
+    expect(tracker.onPointerUp('left', 0)).toBe(1)
+
+    // Second click within interval and distance threshold -> double click (2)
+    expect(tracker.onPointerDown('left', 103, 102, 1200, 0)).toBe(2)
+    expect(tracker.onPointerUp('left', 0)).toBe(2)
+
+    // Third click within interval and distance threshold -> triple click (3)
+    expect(tracker.onPointerDown('left', 101, 101, 1400, 0)).toBe(3)
+    expect(tracker.onPointerUp('left', 0)).toBe(3)
+
+    // Exceeding interval resets to 1
+    expect(tracker.onPointerDown('left', 101, 101, 1400 + DESKTOP_MULTI_CLICK_MS + 1, 0)).toBe(1)
+    expect(tracker.onPointerUp('left', 0)).toBe(1)
+
+    // Exceeding distance threshold resets to 1
+    expect(
+      tracker.onPointerDown('left', 101 + DESKTOP_MULTI_CLICK_DIST_PX + 2, 101, 1400 + DESKTOP_MULTI_CLICK_MS + 100, 0),
+    ).toBe(1)
+    expect(tracker.onPointerUp('left', 0)).toBe(1)
+
+    // Switching mouse button resets to 1
+    expect(tracker.onPointerDown('right', 101 + DESKTOP_MULTI_CLICK_DIST_PX + 2, 101, 1400 + DESKTOP_MULTI_CLICK_MS + 150, 0)).toBe(1)
+    expect(tracker.onPointerUp('right', 0)).toBe(1)
   })
 })
 

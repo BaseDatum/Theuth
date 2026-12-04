@@ -13,6 +13,8 @@ import { type LinkOptions, SUBPROTOCOL, wsUrl } from './pairing'
 import { CONNECT_MS, HANDSHAKE_MS } from './transport'
 
 export const MODE_WINDOW = 4
+/** Server `WINDOW_OPEN_TIMEOUT` (`crates/link/src/conn.rs`): opening a window (vdisplay, portal picker, mesh hop) allows 30 s. */
+export const WINDOW_OPEN_MS = 30_000
 const EMPTY = new Uint8Array(0)
 const utf8 = new TextEncoder()
 const text = new TextDecoder()
@@ -32,6 +34,7 @@ export type WindowChannelFailure = {
 export type LinkWindowOptions = LinkOptions & {
   connectMs?: number
   handshakeMs?: number
+  openMs?: number
   onFail?: (failure: WindowChannelFailure) => void
   onReply?: (reply: WindowOpenReply) => void
 }
@@ -351,6 +354,8 @@ export class LinkWindowChannel {
       const session = await hs.finish(f.payload)
       if (this.#ws !== ws || this.#closed) return
       this.#session = session
+      // Re-arm watchdog to match server `WINDOW_OPEN_TIMEOUT` (30 s) while the engine opens the window stream.
+      this.#arm(ws, this.#opts.openMs ?? WINDOW_OPEN_MS, 'Timed out waiting for window open')
       // Send the mode-4 open request (`WindowOpenReq`).
       this.#enqueueSend(utf8.encode(JSON.stringify(this.#openReq)))
     }

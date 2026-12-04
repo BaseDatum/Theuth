@@ -496,4 +496,72 @@ describe('WindowVideoDecoder', () => {
     expect(closedFlags).toEqual([true])
     dec.destroy()
   })
+
+  test('skips reset and configure when VideoConfig codec and extradata are unchanged, and reconfigures on change', () => {
+    stubWebCodecs()
+    const { canvas } = makeCanvas()
+    const requestIdr = vi.fn()
+    const fallback = vi.fn()
+    const dec = new WindowVideoDecoder({ canvas, onRequestIdr: requestIdr, onFallbackToJpeg: fallback })
+
+    const extra1 = new Uint8Array([0x01, 0x64, 0x00, 0x28])
+    const sendConfig = (codec: string, extradata: Uint8Array, seq: number) =>
+      dec.handleFrame(
+        decodeWindowFrame(
+          encodeWindowFrame(
+            { frameType: FrameType.VideoConfig, flags: 0, gopId: 1, seq, ptsUs: 0, widthPx: 1280, heightPx: 800, logicalW: 640, logicalH: 400 },
+            encodeVideoConfigPayload(codec, extradata),
+          ),
+        ),
+      )
+
+    sendConfig('avc1.640028', extra1, 1)
+    const fake = FakeVideoDecoder.instances[0]!
+    expect(fake.configs).toHaveLength(1)
+    expect(fake.resetCount).toBe(0)
+
+    // Unlock decoding with keyframe for gopId 1.
+    dec.handleFrame(
+      decodeWindowFrame(
+        encodeWindowFrame(
+          { frameType: FrameType.VideoKey, flags: 0, gopId: 1, seq: 2, ptsUs: 1000, widthPx: 1280, heightPx: 800, logicalW: 640, logicalH: 400 },
+          new Uint8Array([0x65]),
+        ),
+      ),
+    )
+    expect(dec.awaitingKey).toBe(false)
+    expect(dec.activeGopId).toBe(1)
+
+    // Identical VideoConfig (same codec + equal extradata bytes in a new buffer) skips reset/configure.
+    sendConfig('avc1.640028', new Uint8Array([0x01, 0x64, 0x00, 0x28]), 3)
+    expect(fake.resetCount).toBe(0)
+    expect(fake.configs).toHaveLength(1)
+    expect(dec.awaitingKey).toBe(false)
+    expect(dec.activeGopId).toBe(1)
+
+    // Subsequent delta for gopId 1 continues decoding without interruption.
+    dec.handleFrame(
+      decodeWindowFrame(
+        encodeWindowFrame(
+          { frameType: FrameType.VideoDelta, flags: 0, gopId: 1, seq: 4, ptsUs: 2000, widthPx: 1280, heightPx: 800, logicalW: 640, logicalH: 400 },
+          new Uint8Array([0x41]),
+        ),
+      ),
+    )
+    expect(fake.decoded).toHaveLength(2)
+
+    // Changed extradata triggers reset + reconfigure and awaits keyframe.
+    sendConfig('avc1.640028', new Uint8Array([0x01, 0x64, 0x00, 0x33]), 5)
+    expect(fake.resetCount).toBe(1)
+    expect(fake.configs).toHaveLength(2)
+    expect(dec.awaitingKey).toBe(true)
+
+    // Changed codec triggers reset + reconfigure.
+    sendConfig('hvc1.1.6.L123.B0', new Uint8Array([0x01, 0x64, 0x00, 0x33]), 6)
+    expect(fake.resetCount).toBe(2)
+    expect(fake.configs).toHaveLength(3)
+    expect(dec.awaitingKey).toBe(true)
+
+    dec.destroy()
+  })
 })

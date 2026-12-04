@@ -18,6 +18,17 @@ export const HEVC_PROBE_CODEC = 'hvc1.1.6.L123.B0' as const
 const MAX_DECODE_QUEUE_SIZE = 4
 const MAX_CONSECUTIVE_DECODER_ERRORS = 3
 
+function bytesEqual(a: Uint8Array | null | undefined, b: Uint8Array | null | undefined): boolean {
+  const aLen = a?.byteLength ?? 0
+  const bLen = b?.byteLength ?? 0
+  if (aLen !== bLen) return false
+  if (aLen === 0) return true
+  for (let i = 0; i < aLen; i += 1) {
+    if (a![i] !== b![i]) return false
+  }
+  return true
+}
+
 /** Minimal canvas surface contract accepted by `WindowVideoDecoder` (DOM canvas or test double). */
 export interface CanvasSurface {
   width: number
@@ -98,6 +109,7 @@ export class WindowVideoDecoder {
 
   #decoder: VideoDecoder | null = null
   #currentConfig: VideoDecoderConfig | null = null
+  #currentExtradata: Uint8Array<ArrayBuffer> | null = null
   #awaitingKey = true
   #activeGopId = -1
   #consecutiveErrors = 0
@@ -192,6 +204,21 @@ export class WindowVideoDecoder {
     const dec = this.#ensureDecoder()
     if (!dec) return
 
+    // Skip reset/configure when the decoder is already configured with the exact same
+    // codec and extradata (e.g. redundant VideoConfig emitted before forced IDRs).
+    if (
+      dec.state === 'configured' &&
+      this.#currentConfig !== null &&
+      this.#currentConfig.codec === parsed.codec &&
+      bytesEqual(this.#currentExtradata, parsed.extradata)
+    ) {
+      if (frame.header.widthPx > 0 && frame.header.heightPx > 0) {
+        this.#lastWidthPx = frame.header.widthPx
+        this.#lastHeightPx = frame.header.heightPx
+      }
+      return
+    }
+
     const config: VideoDecoderConfig = {
       codec: parsed.codec,
       ...(parsed.extradata.byteLength > 0 ? { description: parsed.extradata } : {}),
@@ -204,6 +231,7 @@ export class WindowVideoDecoder {
       }
       dec.configure(config)
       this.#currentConfig = config
+      this.#currentExtradata = parsed.extradata
       this.#awaitingKey = true
       this.#activeGopId = -1
       if (frame.header.widthPx > 0 && frame.header.heightPx > 0) {

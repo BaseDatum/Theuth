@@ -19,7 +19,6 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type TouchEvent as ReactTouchEvent,
-  type WheelEvent as ReactWheelEvent,
   useCallback,
   useEffect,
   useMemo,
@@ -95,6 +94,8 @@ export function computeLetterboxRect(
 
 /**
  * Project viewport client coordinates onto window-local logical points `[0..logicalW, 0..logicalH]`.
+ * Uses `contentW × contentH` (defaults to `logicalW × logicalH`) to match the canvas's CSS
+ * `object-contain` painted rectangle inside `containerRect`.
  * Returns `null` when the pointer lands in the letterbox gutter outside the painted rect.
  */
 export function mapClientPointToWindow(
@@ -103,12 +104,15 @@ export function mapClientPointToWindow(
   containerRect: ContainerRect,
   logicalW: number,
   logicalH: number,
+  contentW = logicalW,
+  contentH = logicalH,
 ): { x: number; y: number } | null {
+  if (logicalW <= 0 || logicalH <= 0) return null
   const { drawX, drawY, drawW, drawH } = computeLetterboxRect(
     containerRect.width,
     containerRect.height,
-    logicalW,
-    logicalH,
+    contentW > 0 ? contentW : logicalW,
+    contentH > 0 ? contentH : logicalH,
   )
   if (drawW <= 0 || drawH <= 0) return null
   const lx = clientX - containerRect.left
@@ -119,6 +123,68 @@ export function mapClientPointToWindow(
   return {
     x: ((lx - drawX) / drawW) * logicalW,
     y: ((ly - drawY) / drawH) * logicalH,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Desktop multi-click tracker (W3C PointerEvent.detail is always 0)
+// ---------------------------------------------------------------------------
+
+export const DESKTOP_MULTI_CLICK_MS = 500
+export const DESKTOP_MULTI_CLICK_DIST_PX = 6
+
+export interface ClickTracker {
+  onPointerDown(button: MouseButton, clientX: number, clientY: number, now?: number, eventDetail?: number): number
+  onPointerUp(button: MouseButton, eventDetail?: number): number
+  reset(): void
+}
+
+/**
+ * Tracks consecutive desktop mouse clicks (single / double / triple+) because W3C
+ * `PointerEvent.detail` is always `0` on `pointerdown`/`pointerup`. Pairs each
+ * `pointerup` with the exact `click_count` emitted by its matching `pointerdown`.
+ */
+export function createClickTracker(opts?: { maxIntervalMs?: number; maxDistPx?: number }): ClickTracker {
+  const maxIntervalMs = opts?.maxIntervalMs ?? DESKTOP_MULTI_CLICK_MS
+  const maxDistPx = opts?.maxDistPx ?? DESKTOP_MULTI_CLICK_DIST_PX
+  let lastDownAt = -Infinity
+  let lastButton: MouseButton | null = null
+  let lastX = 0
+  let lastY = 0
+  let count = 0
+  const downCounts = new Map<MouseButton, number>()
+
+  return {
+    onPointerDown(button, clientX, clientY, now = Date.now(), eventDetail = 0) {
+      const consecutive =
+        lastButton === button &&
+        now - lastDownAt >= 0 &&
+        now - lastDownAt <= maxIntervalMs &&
+        Math.hypot(clientX - lastX, clientY - lastY) <= maxDistPx
+      count = consecutive ? count + 1 : 1
+      if (eventDetail > count) {
+        count = eventDetail
+      }
+      lastDownAt = now
+      lastButton = button
+      lastX = clientX
+      lastY = clientY
+      downCounts.set(button, count)
+      return count
+    },
+    onPointerUp(button, eventDetail = 0) {
+      const active = downCounts.get(button)
+      downCounts.delete(button)
+      return active ?? Math.max(1, eventDetail || 1)
+    },
+    reset() {
+      lastDownAt = -Infinity
+      lastButton = null
+      lastX = 0
+      lastY = 0
+      count = 0
+      downCounts.clear()
+    },
   }
 }
 
@@ -565,8 +631,12 @@ export function WindowViewer({
   const needsTouchKeys = useNeedsTerminalKeys()
 
   const [activeWindowId, setActiveWindowId] = useState(initialWindowId)
+  const resolvedWindowIdRef = useRef(initialWindowId)
+  const clickTrackerRef = useRef<ClickTracker>(createClickTracker())
   useEffect(() => {
     setActiveWindowId(initialWindowId)
+    resolvedWindowIdRef.current = initialWindowId
+    clickTrackerRef.current.reset()
   }, [initialWindowId])
 
   const [conn, setConn] = useState<WindowConnState>('connecting')
@@ -599,6 +669,7 @@ export function WindowViewer({
 
   const logicalSizeRef = useRef({ w: 0, h: 0 })
   logicalSizeRef.current = { w: logicalW, h: logicalH }
+  const decodedSizeRef = useRef({ w: 0, h: 0 })
   const resizeCapRef = useRef(false)
   resizeCapRef.current = Boolean(capabilities?.resize && syncSize && conn === 'connected' && interactive)
 
@@ -620,15 +691,18 @@ export function WindowViewer({
     (event: WindowInputEvent) => {
       if (!interactive) return
       if (!sendControl({ op: 'input', event }) && rpc) {
-        void rpc.windowInput(activeWindowId, event, engine ?? null).catch(() => undefined)
+        void rpc.windowInput(resolvedWindowIdRef.current, event, engine ?? null).catch(() => undefined)
       }
     },
-    [interactive, sendControl, rpc, activeWindowId, engine],
+    [interactive, sendControl, rpc, engine],
   )
 
   const applyOpenReply = useCallback(
     (reply: WindowOpenReply) => {
       streamIdRef.current = reply.stream_id
+      if (typeof reply.window_id === 'string' && reply.window_id.trim() !== '') {
+        resolvedWindowIdRef.current = reply.window_id.trim()
+      }
       setCodec(reply.codec)
       setScale(reply.scale)
       setLogicalW(reply.logical_w)
@@ -647,6 +721,9 @@ export function WindowViewer({
 
   const applyGeometry = useCallback(
     (g: GeometryPayload) => {
+      if (typeof g.window_id === 'string' && g.window_id.trim() !== '') {
+        resolvedWindowIdRef.current = g.window_id.trim()
+      }
       setLogicalW(g.logical_w)
       setLogicalH(g.logical_h)
       setScale(g.scale)
@@ -712,6 +789,8 @@ export function WindowViewer({
     }
 
     const start = async () => {
+      resolvedWindowIdRef.current = activeWindowId
+      decodedSizeRef.current = { w: 0, h: 0 }
       const codecs: CodecKind[] = forceJpeg
         ? ['jpeg']
         : await probeCodecs({ preferHevc: preferHevc || isRemote })
@@ -731,9 +810,12 @@ export function WindowViewer({
       if (canvas) {
         decoder = new WindowVideoDecoder({
           canvas,
+          onDimensions: (w, h) => {
+            decodedSizeRef.current = { w, h }
+          },
           onRequestIdr: () => {
             if (!sendControl({ op: 'request_idr' }) && rpc) {
-              void rpc.windowRequestIdr(activeWindowId, engine ?? null).catch(() => undefined)
+              void rpc.windowRequestIdr(resolvedWindowIdRef.current, engine ?? null).catch(() => undefined)
             }
           },
           onFallbackToJpeg: () => {
@@ -899,7 +981,7 @@ export function WindowViewer({
       onResize: (width, height) => {
         if (!sendControl({ op: 'resize', width, height }) && rpc) {
           void rpc
-            .windowResize(activeWindowId, width, height, engine ?? null)
+            .windowResize(resolvedWindowIdRef.current, width, height, engine ?? null)
             .then((res) => {
               setLogicalW(res.actual_w)
               setLogicalH(res.actual_h)
@@ -942,11 +1024,12 @@ export function WindowViewer({
   }, [])
 
   const projectPointer = useCallback((clientX: number, clientY: number): { x: number; y: number } | null => {
-    const el = containerRef.current
+    const el = canvasRef.current ?? containerRef.current
     if (!el) return null
     const rect = el.getBoundingClientRect()
     const { w, h } = logicalSizeRef.current
-    return mapClientPointToWindow(clientX, clientY, rect, w, h)
+    const { w: cw, h: ch } = decodedSizeRef.current
+    return mapClientPointToWindow(clientX, clientY, rect, w, h, cw > 0 ? cw : w, ch > 0 ? ch : h)
   }, [])
 
   const handlePointerMove = useCallback(
@@ -973,12 +1056,14 @@ export function WindowViewer({
       const pt = projectPointer(e.clientX, e.clientY)
       if (!pt) return
       containerRef.current?.focus({ preventScroll: true })
+      const button = mouseButtonOf(e.button)
+      const clickCount = clickTrackerRef.current.onPointerDown(button, e.clientX, e.clientY, Date.now(), e.detail)
       sendInput({
         kind: 'mouse_down',
         x: pt.x,
         y: pt.y,
-        button: mouseButtonOf(e.button),
-        click_count: Math.max(1, e.detail || 1),
+        button,
+        click_count: clickCount,
         modifiers: modifiersOf(e),
       })
     },
@@ -988,22 +1073,27 @@ export function WindowViewer({
   const handlePointerUp = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
       if (!interactive || e.pointerType === 'touch') return
+      const button = mouseButtonOf(e.button)
+      const clickCount = clickTrackerRef.current.onPointerUp(button, e.detail)
       const pt = projectPointer(e.clientX, e.clientY)
       if (!pt) return
       sendInput({
         kind: 'mouse_up',
         x: pt.x,
         y: pt.y,
-        button: mouseButtonOf(e.button),
-        click_count: Math.max(1, e.detail || 1),
+        button,
+        click_count: clickCount,
         modifiers: modifiersOf(e),
       })
     },
     [interactive, projectPointer, sendInput],
   )
 
-  const handleWheel = useCallback(
-    (e: ReactWheelEvent<HTMLDivElement>) => {
+  // Non-passive native wheel listener so `preventDefault()` suppresses host/page scrolling (§4.2).
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
       if (!interactive) return
       const pt = projectPointer(e.clientX, e.clientY)
       if (!pt) return
@@ -1043,9 +1133,12 @@ export function WindowViewer({
           }
         })
       }
-    },
-    [interactive, projectPointer, sendInput],
-  )
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => {
+      el.removeEventListener('wheel', onWheel)
+    }
+  }, [interactive, projectPointer, sendInput])
 
   // Desktop keyboard input
   const handleKeyDown = useCallback(
@@ -1216,27 +1309,27 @@ export function WindowViewer({
     [interactive, projectPointer, sendInput],
   )
 
-  // Header actions
+  // Header actions: prefer the open binary control channel first (bound to the server's
+  // resolved window ID, including Wayland `wl-pick`), falling back to unary RPC with the
+  // server-resolved window ID when the binary channel is not open.
   const handleToggleControlMode = useCallback(() => {
     if (!capabilities?.background_input || !capabilities.take_control || !interactive) return
     const next: ControlMode = controlMode === 'hid' ? 'pid' : 'hid'
+    if (sendControl({ op: 'control_mode', mode: next })) {
+      setControlMode(next)
+      return
+    }
     if (rpc) {
       void rpc
-        .windowControlMode(activeWindowId, next, engine ?? null)
+        .windowControlMode(resolvedWindowIdRef.current, next, engine ?? null)
         .then((res) => {
           setControlMode(res.mode)
           setDegradedInplace(res.degraded_inplace)
           setCapabilities(res.capabilities)
         })
-        .catch(() => {
-          if (sendControl({ op: 'control_mode', mode: next })) {
-            setControlMode(next)
-          }
-        })
-    } else if (sendControl({ op: 'control_mode', mode: next })) {
-      setControlMode(next)
+        .catch(() => undefined)
     }
-  }, [capabilities, interactive, controlMode, rpc, activeWindowId, engine, sendControl])
+  }, [capabilities, interactive, controlMode, rpc, engine, sendControl])
 
   const handleSendChord = useCallback(
     (chord: string) => {
@@ -1247,17 +1340,16 @@ export function WindowViewer({
 
   const handlePopOutFocus = useCallback(() => {
     if (!interactive) return
+    if (sendControl({ op: 'focus', pop_out: true })) return
     if (rpc) {
-      void rpc.windowFocus(activeWindowId, true, engine ?? null).catch(() => {
-        sendControl({ op: 'focus', pop_out: true })
-      })
-    } else {
-      sendControl({ op: 'focus', pop_out: true })
+      void rpc.windowFocus(resolvedWindowIdRef.current, true, engine ?? null).catch(() => undefined)
     }
-  }, [interactive, rpc, activeWindowId, engine, sendControl])
+  }, [interactive, rpc, engine, sendControl])
 
   const handlePickWindow = useCallback(() => {
     setActiveWindowId('wl-pick')
+    resolvedWindowIdRef.current = 'wl-pick'
+    clickTrackerRef.current.reset()
     consecutiveFailuresRef.current = 0
     setClosedReason(null)
     setBannerError(null)
@@ -1355,7 +1447,6 @@ export function WindowViewer({
         onPointerMove={handlePointerMove}
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
-        onWheel={handleWheel}
         onKeyDown={handleKeyDown}
         onKeyUp={handleKeyUp}
         onTouchStart={handleTouchStart}
@@ -1364,7 +1455,7 @@ export function WindowViewer({
       >
         <canvas
           ref={canvasRef}
-          className="max-h-full max-w-full object-contain"
+          className="h-full w-full object-contain"
         />
 
         {/* Hidden input for iOS/mobile soft keyboard */}
