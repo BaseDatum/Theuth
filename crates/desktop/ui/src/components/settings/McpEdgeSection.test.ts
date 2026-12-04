@@ -370,3 +370,93 @@ test('237 live events: share.changed@1 (source="mcp") and share.status@1 refetch
   await vi.waitFor(() => expect(document.querySelector('[data-mcp-edge-status="offline"]')).not.toBeNull())
   expect(calls.filter(([m]) => m === 'mcp_edge_status').length).toBeGreaterThan(afterChanged)
 })
+
+test('237 security: enable and rotate mutations never retain plaintext tokens in TanStack MutationCache or QueryCache', async () => {
+  let current: McpEdgeStatus = offStatus()
+  setupClient({
+    mcp_edge_status: () => current,
+    mcp_edge_enable: (): McpEdgeEnabled => {
+      current = liveStatus()
+      return { status: current, token: FULL_TOKEN }
+    },
+    mcp_edge_rotate_token: (): McpEdgeToken => {
+      current = { ...current, token_preview: 'thmcp_c3d4…' }
+      return { token: ROTATED_TOKEN, token_preview: 'thmcp_c3d4…' }
+    },
+  })
+
+  const qc = await mount(McpEdgeSection)
+  await vi.waitFor(() => expect(buttonByText('Expose over the edge')).toBeDefined())
+  await act(async () => buttonByText('Expose over the edge')!.click())
+  await vi.waitFor(() => expect(document.querySelector('[data-mcp-edge-token]')?.textContent).toBe(FULL_TOKEN))
+
+  await act(async () => buttonByText('Rotate')!.click())
+  await vi.waitFor(() => expect(document.querySelector('[data-mcp-edge-token]')?.textContent).toBe('thmcp_c3d4••••'))
+
+  const mutations = qc.getMutationCache().getAll()
+  expect(mutations.length).toBe(2)
+  for (const m of mutations) {
+    const serialized = JSON.stringify(m.state.data ?? null)
+    expect(serialized).not.toContain(FULL_TOKEN)
+    expect(serialized).not.toContain(ROTATED_TOKEN)
+    expect(m.state.data).not.toHaveProperty('token')
+  }
+  for (const q of qc.getQueryCache().getAll()) {
+    const serialized = JSON.stringify(q.state.data ?? null)
+    expect(serialized).not.toContain(FULL_TOKEN)
+    expect(serialized).not.toContain(ROTATED_TOKEN)
+  }
+
+  // Also check PublicMcpRow enable mutation does not cache the plaintext token.
+  await act(async () => root?.unmount())
+  document.body.innerHTML = ''
+  current = offStatus()
+  const qcRow = await mount(PublicMcpRow)
+  await vi.waitFor(() => expect(buttonByText('Expose')).toBeDefined())
+  await act(async () => buttonByText('Expose')!.click())
+  await vi.waitFor(() => expect(document.querySelector('[data-public-mcp-state="live"]')).not.toBeNull())
+
+  const rowMutations = qcRow.getMutationCache().getAll()
+  expect(rowMutations.length).toBe(1)
+  expect(JSON.stringify(rowMutations[0]!.state.data ?? null)).not.toContain(FULL_TOKEN)
+  expect(rowMutations[0]!.state.data).not.toHaveProperty('token')
+})
+
+test('237 reveal race: stale in-flight reveal resolving after rotate is ignored', async () => {
+  let current: McpEdgeStatus = liveStatus()
+  let resolveReveal!: (tok: McpEdgeToken) => void
+  setupClient({
+    mcp_edge_status: () => current,
+    mcp_edge_reveal_token: () =>
+      new Promise<McpEdgeToken>((resolve) => {
+        resolveReveal = resolve
+      }),
+    mcp_edge_rotate_token: (): McpEdgeToken => {
+      current = { ...current, token_preview: 'thmcp_c3d4…' }
+      return { token: ROTATED_TOKEN, token_preview: 'thmcp_c3d4…' }
+    },
+  })
+
+  await mount(McpEdgeSection)
+  await vi.waitFor(() => expect(document.querySelector('[data-mcp-edge-token]')?.textContent).toBe('thmcp_a1b2••••'))
+
+  // Start reveal (stays pending).
+  await act(async () => {
+    buttonByText('Reveal')!.click()
+  })
+  expect(buttonByText('Revealing…')?.disabled).toBe(true)
+
+  // Rotate completes while reveal is still in flight.
+  await act(async () => buttonByText('Rotate')!.click())
+  await vi.waitFor(() => expect(document.querySelector('[data-mcp-edge-token]')?.textContent).toBe('thmcp_c3d4••••'))
+
+  // Now the stale reveal resolves with the old token; it must be ignored.
+  await act(async () => {
+    resolveReveal({ token: FULL_TOKEN, token_preview: 'thmcp_a1b2…' })
+    await Promise.resolve()
+  })
+  const tokenEl = document.querySelector('[data-mcp-edge-token]')
+  expect(tokenEl?.textContent).toBe('thmcp_c3d4••••')
+  expect(tokenEl?.getAttribute('data-revealed')).toBeNull()
+  expect(buttonByText('Reveal')?.disabled).toBe(false)
+})

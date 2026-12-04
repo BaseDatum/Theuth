@@ -865,14 +865,15 @@ export function PublicMcpRow() {
   const shareError = useShareError()
 
   const enable = useAction(
-    () => {
-      if (!api) return Promise.reject(new Error('not connected'))
-      return api.enable(null, null)
+    async (): Promise<McpEdgeStatus> => {
+      if (!api) throw new Error('not connected')
+      const res = await api.enable(null, null)
+      return res.status
     },
     {
       keys: [MCP_EDGE_QUERY_KEY],
-      onSuccess: (res) => {
-        qc.setQueryData<McpEdgeStatus>(MCP_EDGE_QUERY_KEY, res.status)
+      onSuccess: (status) => {
+        qc.setQueryData<McpEdgeStatus>(MCP_EDGE_QUERY_KEY, status)
         toast.success('Public MCP server exposed — open Serve over MCP to copy your security code')
       },
       onError: shareError,

@@ -88,10 +88,12 @@ export function McpEdgeSection() {
   const [copiedKey, setCopiedKey] = useState<'url' | 'code' | 'setup' | null>(null)
 
   const mountedRef = useRef(true)
+  const revealGenRef = useRef(0)
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   const clearReveal = useCallback(() => {
+    revealGenRef.current += 1
     clearTimeout(hideTimerRef.current)
     hideTimerRef.current = undefined
     setRevealedToken(null)
@@ -124,6 +126,7 @@ export function McpEdgeSection() {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      revealGenRef.current += 1
       clearTimeout(hideTimerRef.current)
       clearTimeout(copiedTimerRef.current)
       setRevealedToken(null)
@@ -139,15 +142,16 @@ export function McpEdgeSection() {
   const now = useTick(state !== undefined && state !== 'off')
 
   const enable = useAction(
-    (exp: McpEdgeExpiry) => {
-      if (!api) return Promise.reject(new Error('not connected'))
-      return api.enable(exp, null)
+    async (exp: McpEdgeExpiry): Promise<McpEdgeStatus> => {
+      if (!api) throw new Error('not connected')
+      const res = await api.enable(exp, null)
+      if (mountedRef.current) showTokenBriefly(res.token, true)
+      return res.status
     },
     {
       keys: [MCP_EDGE_QUERY_KEY],
-      onSuccess: (res) => {
-        qc.setQueryData<McpEdgeStatus>(MCP_EDGE_QUERY_KEY, res.status)
-        if (mountedRef.current) showTokenBriefly(res.token, true)
+      onSuccess: (status) => {
+        qc.setQueryData<McpEdgeStatus>(MCP_EDGE_QUERY_KEY, status)
       },
       onError: shareError,
     },
@@ -169,9 +173,10 @@ export function McpEdgeSection() {
   )
 
   const rotate = useAction(
-    () => {
-      if (!api) return Promise.reject(new Error('not connected'))
-      return api.rotate()
+    async (): Promise<{ token_preview: string }> => {
+      if (!api) throw new Error('not connected')
+      const res = await api.rotate()
+      return { token_preview: res.token_preview }
     },
     {
       keys: [MCP_EDGE_QUERY_KEY],
@@ -214,13 +219,14 @@ export function McpEdgeSection() {
       return
     }
     if (!api || busyReveal) return
+    const gen = revealGenRef.current
     setBusyReveal(true)
     try {
       const res = await api.reveal()
-      if (!mountedRef.current) return
+      if (!mountedRef.current || revealGenRef.current !== gen) return
       showTokenBriefly(res.token, false)
     } catch (e) {
-      if (mountedRef.current) toast.error(errorText(e))
+      if (mountedRef.current && revealGenRef.current === gen) toast.error(errorText(e))
     } finally {
       if (mountedRef.current) setBusyReveal(false)
     }
