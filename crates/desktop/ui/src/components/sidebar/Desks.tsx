@@ -6,8 +6,9 @@ import { notify as toast } from '@/lib/notify'
 import { useSessionDrag } from '@/components/chat/Panes'
 import { errorText } from '@/components/settings/shared'
 import { keys, useAgents } from '@/components/tasks/queries'
-import { SidebarGroupLabel, SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar'
+import { SidebarGroupLabel, SidebarMenuButton, SidebarMenuItem, useOptionalSidebar } from '@/components/ui/sidebar'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { usePanes } from '@/lib/panes'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { canPopout, openPopout } from '@/lib/popout'
 import { live, subtrees } from '@/lib/session-tree'
@@ -88,6 +89,7 @@ export function Desks({ active, tick }: { active: string | undefined; tick?: Tic
  * finished counts; clicking the name opens the desk. No line while the desk has no subagents.
  */
 function DeskTree({ id, name, active, tick }: { id: string; name: string; active: string | undefined; tick?: Ticks }) {
+  const sidebar = useOptionalSidebar()
   const drag = useSessionDrag(id, name)
   const rows = Object.values(useSessionField(id, 'children') ?? {})
   const n = rows.filter((r) => live(r.state.state)).length
@@ -114,6 +116,12 @@ function DeskTree({ id, name, active, tick }: { id: string; name: string; active
               {...drag}
               data-desk-header
               className="mx-1 flex h-7 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-sidebar-accent pointer-fine:pr-8"
+              onClick={() => {
+                if (sidebar?.isMobile) {
+                  usePanes.getState().show(id)
+                  sidebar.setOpenMobile(false)
+                }
+              }}
             >
               {header}
             </Link>
@@ -153,6 +161,7 @@ function DeskTile({
   const api = useApi()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const sidebar = useOptionalSidebar()
   const running = useSessionField(id ?? '', 'running')
   // Spread only on the session Link: a desk without a session opens via `desk_open` and has nothing to drag.
   const drag = useSessionDrag(id, name)
@@ -164,7 +173,13 @@ function DeskTile({
       void queryClient.invalidateQueries({ queryKey: keys.agents })
       void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
       if (popout) void openPopout({ kind: 'chat', session })
-      else void navigate({ to: '/c/$session', params: { session } })
+      else {
+        if (sidebar?.isMobile) {
+          usePanes.getState().show(session)
+          sidebar.setOpenMobile(false)
+        }
+        void navigate({ to: '/c/$session', params: { session } })
+      }
     },
     onError: (e) => toast.error(errorText(e)),
   })
@@ -218,7 +233,17 @@ function DeskTile({
                 {body}
               </button>
             ) : (
-              <Link to="/c/$session" params={{ session: id }} {...drag}>
+              <Link
+                to="/c/$session"
+                params={{ session: id }}
+                {...drag}
+                onClick={() => {
+                  if (sidebar?.isMobile) {
+                    usePanes.getState().show(id)
+                    sidebar.setOpenMobile(false)
+                  }
+                }}
+              >
                 {body}
               </Link>
             )}

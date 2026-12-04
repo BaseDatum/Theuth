@@ -6,7 +6,9 @@ import { Fragment, type ReactNode, memo, useEffect, useMemo, useRef, useState } 
 import { counts } from '@/components/chat/broadcast'
 import { EyeMark, SourceTag, WatchCostCell, WatchDot } from '@/components/chat/ObservedBar'
 import { useSessionDrag } from '@/components/chat/Panes'
+import { useOptionalSidebar } from '@/components/ui/sidebar'
 import { costShort, costTitle } from '@/lib/money'
+import { usePanes } from '@/lib/panes'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { modelLabel } from '@/components/agents/sessions'
 import { cappedTree, childrenOf, live, notAdvisor, observedLabel, withAncestors } from '@/lib/session-tree'
@@ -101,6 +103,7 @@ export const SubagentRow = memo(function SubagentRow({
   /** Sidebar-only: the session's engine for the machine badge (`MachineChip`); the Agents page passes none. */
   machine?: { owner: string; epoch: number; here: boolean }
 }) {
+  const sidebar = useOptionalSidebar()
   const drag = useSessionDrag(row.id, row.name)
   const observed = row.observed ?? undefined
   const resting = observed && (observed.state === 'idle' || observed.state === 'pending' || observed.state === 'unknown')
@@ -176,7 +179,18 @@ export const SubagentRow = memo(function SubagentRow({
       </label>
     )
   const content = (
-    <Link to="/c/$session" params={{ session: row.id }} {...drag} {...look}>
+    <Link
+      to="/c/$session"
+      params={{ session: row.id }}
+      {...drag}
+      {...look}
+      onClick={() => {
+        if (sidebar?.isMobile) {
+          usePanes.getState().show(row.id)
+          sidebar.setOpenMobile(false)
+        }
+      }}
+    >
       {body}
     </Link>
   )

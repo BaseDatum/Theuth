@@ -7,7 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, createElement, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { SidebarProvider } from '@/components/ui/sidebar'
+import { SidebarProvider, useSidebar } from '@/components/ui/sidebar'
 import { receiveComponent } from '@/rpc/bindings/receive'
 import type { SessionSummary } from '@/rpc/bindings/method.agent.output'
 import { useApprovals } from '@/store/approvals'
@@ -261,6 +261,77 @@ test('on phone (isMobile): hides session popout button while keeping the Chat op
     expect(document.querySelector('button[aria-label="Open in new pane"]')).toBeNull()
     expect(document.querySelector('button[aria-label="Chat options"]')).not.toBeNull()
   } finally {
+    window.matchMedia = prevMatchMedia
+  }
+})
+
+test('on phone (isMobile): tapping a chat row focuses it in panes and closes the mobile sheet even when another pane was focused', async () => {
+  const prevMatchMedia = window.matchMedia
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes('max-width: 767px') || query.includes('pointer: coarse'),
+    media: query,
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia
+  usePanes.setState({ ws: null, leaves: ['other', 'root'], focused: 'other', selected: 'other' })
+  let controls: ReturnType<typeof useSidebar> | null = null
+  function Capture() {
+    controls = useSidebar()
+    return null
+  }
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  client = new QueryClient()
+  try {
+    await act(async () =>
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(
+            SidebarProvider,
+            null,
+            createElement(Capture),
+            createElement(SessionItem, {
+              id: 'root',
+              title: 'Target chat',
+              created: '2026-11-16T12:00:00Z',
+              tags: [],
+              pinned: false,
+              archived: false,
+              project: null,
+              owner: '',
+              epoch: 1,
+              here: true,
+              running: false,
+              endless: false,
+              subagents: undefined,
+              active: true,
+              selected: false,
+              selecting: false,
+              select,
+            }),
+          ),
+        ),
+      ),
+    )
+    await act(async () => controls!.setOpenMobile(true))
+    expect(controls!.openMobile).toBe(true)
+    const link = host.querySelector<HTMLAnchorElement>('a[href="/c/root"]')!
+    await act(async () => {
+      link.addEventListener('click', (e) => e.preventDefault(), { once: true })
+      link.click()
+    })
+    expect(controls!.openMobile).toBe(false)
+    expect(usePanes.getState().focused).toBe('root')
+    expect(usePanes.getState().selected).toBe('root')
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
     window.matchMedia = prevMatchMedia
   }
 })
