@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { usePickedMachine } from '@/components/settings/machine-target'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -20,7 +21,12 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { notify as toast } from '@/lib/notify'
 import { cn } from '@/lib/utils'
-import { useEnvironmentsApi, useInvalidateEnvironments, useSessionEnvironments } from './api'
+import {
+  useEnvironmentsApi,
+  useInvalidateEnvironments,
+  useSessionEnvironments,
+  useSessionOwnerEngine,
+} from './api'
 import {
   ASK_ALL_CHIP_CLASS,
   EnvColorDot,
@@ -50,7 +56,9 @@ export function EnvChipsBar({
   inherited?: readonly string[]
 }) {
   const navigate = useNavigate()
-  const api = useEnvironmentsApi()
+  const ownerEngine = useSessionOwnerEngine(session)
+  const sessionApi = useEnvironmentsApi()
+  const ownerApi = useEnvironmentsApi(ownerEngine)
   const invalidate = useInvalidateEnvironments()
   const sessionState = useSessionEnvironments(session)
 
@@ -77,10 +85,14 @@ export function EnvChipsBar({
   const pendingOffSet = new Set(sessionState.data?.pending_off ?? [])
   const runningJobs = sessionState.data?.running_jobs ?? {}
 
+  const selectOwnerMachine = () => {
+    if (ownerEngine) usePickedMachine.getState().pick(ownerEngine)
+  }
+
   const performDeactivate = async (name: string, when?: ToggleOffWhen) => {
     setTurningOff(name)
     try {
-      await api.set_session_environments(session, name, false, when)
+      await sessionApi.set_session_environments(session, name, false, when)
       invalidate(name, session)
       setToggleOffPrompt(null)
       if (when === 'after_jobs') {
@@ -109,7 +121,7 @@ export function EnvChipsBar({
   const reactivate = async (env: ActiveEnvSummary) => {
     setReactivating(env.name)
     try {
-      await api.unarchive_environment(env.name)
+      await ownerApi.unarchive_environment(env.name)
       invalidate(env.name, session)
       toast.success(`Re-activated ${env.title || env.name}`)
     } catch (e) {
@@ -122,7 +134,7 @@ export function EnvChipsBar({
   const extendAutoOff = async (env: ActiveEnvSummary, minutes?: number) => {
     setExtending(env.name)
     try {
-      await api.extend_session_environment(session, env.name, minutes ?? null)
+      await ownerApi.extend_session_environment(session, env.name, minutes ?? null)
       invalidate(env.name, session)
       toast.success(`Extended auto-off for ${env.title || env.name}`)
     } catch (e) {
@@ -135,7 +147,7 @@ export function EnvChipsBar({
   const signIn = async (env: ActiveEnvSummary) => {
     setSigningIn(env.name)
     try {
-      const def = await api.get_environment(env.name)
+      const def = await ownerApi.get_environment(env.name)
       const logins = def.primitives.filter((p) => p.kind === 'login')
       if (logins.length === 0) {
         toast.error(`No sign-in flow configured for ${env.title || env.name}`)
@@ -143,13 +155,13 @@ export function EnvChipsBar({
       }
       let targetLogin = logins[0]!.name
       try {
-        const checked = await api.check_environment_logins(env.name)
+        const checked = await ownerApi.check_environment_logins(env.name)
         const expired = checked.logins.find((l) => l.state === 'expired')
         if (expired) targetLogin = expired.name
       } catch {
         // Fall back to first declared login
       }
-      const outcome = await api.run_environment_login(env.name, targetLogin, session)
+      const outcome = await ownerApi.run_environment_login(env.name, targetLogin, session)
       invalidate(env.name, session)
       if (outcome.state === 'ok') {
         toast.success(`Signed in to ${env.title || env.name}`)
@@ -217,6 +229,7 @@ export function EnvChipsBar({
               <Link
                 to="/settings/environments/$name"
                 params={{ name: env.name }}
+                onClick={selectOwnerMachine}
                 className="max-w-[160px] truncate hover:underline"
               >
                 {env.title || env.name}
@@ -332,6 +345,7 @@ export function EnvChipsBar({
                     )}
                     <DropdownMenuItem
                       onSelect={() => {
+                        selectOwnerMachine()
                         void navigate({
                           to: '/settings/environments/$name',
                           params: { name: env.name },

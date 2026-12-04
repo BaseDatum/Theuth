@@ -194,10 +194,10 @@ test('ratchet: every tab declares a scope, copyable, and only a machine tab copi
 test('the scope of every tab, as the settings recon placed it', () => {
   const by = (scope: string, copyable?: boolean) => tabs.filter((t) => t.scope === scope && (copyable === undefined || t.copyable === copyable)).map((t) => t.id)
   expect(by('device')).toEqual(['appearance', 'shortcuts', 'notifications'])
-  expect(by('everywhere')).toEqual(['prompts', 'mesh', 'devices', 'cloud-nodes', 'shared', 'contacts', 'shared-chats', 'shared-notes', 'sharing', 'domains', 'environments', 'tools', 'browser'])
+  expect(by('everywhere')).toEqual(['prompts', 'mesh', 'devices', 'cloud-nodes', 'shared', 'contacts', 'shared-chats', 'shared-notes', 'sharing', 'domains', 'tools', 'browser'])
   expect(by('hub')).toEqual(['dreaming', 'double', 'signal', 'slack', 'telegram'])
   expect(by('machine', true)).toEqual(['models', 'helpers', 'providers', 'loop', 'memory', 'approvals', 'advisor', 'autoresearch', 'system', 'voice-dictionary', 'templates', 'briefs', 'categories', 'builtins', 'search', 'plugins'])
-  expect(by('machine', false)).toEqual(['app', 'harnesses', 'decision', 'voice', 'dictation', 'voice-key', 'voice-history', 'meetings', 'detection', 'live', 'speakers', 'calendar', 'upcoming', 'machine', 'messaging', 'vms', 'events', 'vault', 'external-secrets', 'mcp', 'computer'])
+  expect(by('machine', false)).toEqual(['app', 'harnesses', 'decision', 'voice', 'dictation', 'voice-key', 'voice-history', 'meetings', 'detection', 'live', 'speakers', 'calendar', 'upcoming', 'machine', 'messaging', 'vms', 'events', 'vault', 'external-secrets', 'environments', 'mcp', 'computer'])
 })
 
 test('notApplicable: a headless engine dims the mic, display and user tabs only; the desktop daemon dims none', () => {

@@ -1,10 +1,14 @@
 /**
- * 232 §13.4, §16.3 & §23.2: Environments RPC client over the connected engine's raw `RpcClient`,
- * matching the `components/vault/api.ts` pattern until OpenRPC TS bindings are regenerated.
+ * 232 §13.4, §16.3, §23.2 & §25: Environments RPC client.
+ * Prefers the enclosing connection's `api` (which inside `MachineScope` is the `forEngine(...)`
+ * forwarding proxy for the picked machine), falling back to raw `client` for tests.
  */
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo } from 'react'
+import { useDraftTarget } from '@/lib/drafts'
+import { forEngine, namedParams } from '@/lib/engine-call'
 import { queryKeys } from '@/lib/rpc'
+import type { Api } from '@/rpc/bindings/client'
 import { RpcError, type RpcClient } from '@/rpc/client'
 import { supports, UnsupportedCapability, type Requirements } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
@@ -193,15 +197,121 @@ export function environmentsApi(client: Pick<RpcClient, 'call'>): EnvironmentsAp
   }
 }
 
-export function useOptionalEnvironmentsApi(): EnvironmentsApi | null {
-  const client = useConnection((s) => s.client)
-  return useMemo(() => (client ? environmentsApi(client) : null), [client])
+export function environmentsApiFromRpcApi(rpcApi: Api): EnvironmentsApi {
+  const invoke = <T>(method: keyof Api, args: unknown[]) =>
+    (rpcApi[method] as (...a: unknown[]) => Promise<T>)(...args)
+  return {
+    list_environments: () => invoke<EnvironmentSummary[]>('list_environments', []),
+    get_environment: (name: string) => invoke<Environment>('get_environment', [name]),
+    put_environment: (env: Environment) => invoke<Environment>('put_environment', [env]),
+    approve_environment: (name: string) => invoke<Environment>('approve_environment', [name]),
+    delete_environment: (name: string) => invoke<DeleteEnvironmentResult>('delete_environment', [name]),
+    archive_environment: (name: string) => invoke<Environment>('archive_environment', [name]),
+    unarchive_environment: (name: string) => invoke<Environment>('unarchive_environment', [name]),
+    test_environment: (name: string, opts?: TestEnvironmentOptions) =>
+      invoke<CheckReport>('test_environment', [
+        name,
+        opts?.commands ?? null,
+        opts?.deny_paths ?? null,
+        opts?.deny_hosts ?? null,
+      ]),
+    explain_environment: (name: string, target: ExplainTarget) =>
+      invoke<ExplainResult>('explain_environment', [name, target]),
+    run_environment_login: (name: string, login: string, session?: string | null) =>
+      invoke<LoginOutcome>('run_environment_login', [name, login, session ?? null]),
+    check_environment_logins: (name: string) =>
+      invoke<CheckEnvironmentLoginsResult>('check_environment_logins', [name]),
+    get_machine_inventory: () => invoke<MachineInventory>('get_machine_inventory', []),
+    put_machine_inventory: (inventory: MachineInventory) =>
+      invoke<MachineInventory>('put_machine_inventory', [inventory]),
+    get_project_environments: (project: string) =>
+      invoke<ProjectEnvironmentsResult>('get_project_environments', [project]),
+    set_project_environments: (project: string, env: string, on: boolean, mode?: ProjectEnvMode) =>
+      invoke<ProjectEnvironmentsResult>('set_project_environments', [project, env, on, mode ?? null]),
+    add_env_allow_pattern: (session: string, env: string, prefix: string, ttl_secs: number) =>
+      invoke<AddEnvAllowPatternResult>('add_env_allow_pattern', [session, env, prefix, ttl_secs]),
+    list_env_allow_patterns: (session: string) =>
+      invoke<EnvAllowPattern[]>('list_env_allow_patterns', [session]),
+    revoke_env_allow_pattern: (session: string, id: string) =>
+      invoke<RevokeEnvAllowPatternResult>('revoke_env_allow_pattern', [session, id]),
+    get_session_environments: (session: string) =>
+      invoke<SessionEnvironmentsState>('get_session_environments', [session]),
+    set_session_environments: (session: string, name: string, on: boolean, when?: ToggleOffWhen) =>
+      invoke<SessionEnvironmentsState>(
+        'set_session_environments',
+        when === undefined ? [session, name, on] : [session, name, on, when],
+      ),
+    list_access_requests: (session?: string | null, status?: 'pending' | 'all') =>
+      invoke<AccessRequest[]>('list_access_requests', [session ?? null, status ?? null]),
+    resolve_access_request: (id: string, decision: AccessRequestDecision, note?: string | null) =>
+      invoke<AccessRequest>('resolve_access_request', [id, decision, note ?? null]),
+    extend_session_environment: (session: string, env: string, minutes?: number | null) =>
+      invoke<ActiveEnvSummary[]>('extend_session_environment', [session, env, minutes ?? null]),
+  }
 }
 
-export function useEnvironmentsApi(): EnvironmentsApi {
-  const api = useOptionalEnvironmentsApi()
+/** Raw `RpcClient` adapter forwarding every call to `engine` via `engine_call` (227 + 232 §25). */
+function environmentsApiForEngineClient(client: Pick<RpcClient, 'call'>, engine: string): EnvironmentsApi {
+  return environmentsApi({
+    call: <T>(method: string, params: unknown[] = []) =>
+      client.call<T>('engine_call', [engine, method, namedParams(method, params)]),
+  })
+}
+
+export function useOptionalEnvironmentsApi(engine?: string | null): EnvironmentsApi | null {
+  const rpcApi = useConnection((s) => s.api)
+  const client = useConnection((s) => s.client)
+  return useMemo(() => {
+    if (rpcApi && typeof (rpcApi as unknown as Record<string, unknown>).list_environments === 'function') {
+      const targetApi = engine ? forEngine(rpcApi, engine, '') : rpcApi
+      return environmentsApiFromRpcApi(targetApi)
+    }
+    if (!client) return null
+    return engine ? environmentsApiForEngineClient(client, engine) : environmentsApi(client)
+  }, [rpcApi, client, engine])
+}
+
+export function useEnvironmentsApi(engine?: string | null): EnvironmentsApi {
+  const api = useOptionalEnvironmentsApi(engine)
   if (!api) throw new Error('useEnvironmentsApi before the connection opened')
   return api
+}
+
+/**
+ * 232 §25: resolve the remote owner engine id for a session (or draft `targetEngine`), or `null`
+ * when the session runs on the connected engine (`row.here` or no remote target).
+ * Mirrors `useModels` in `components/chat/ModelMenu.tsx`.
+ */
+export function useSessionOwnerEngine(
+  session: string | null | undefined,
+  targetEngine?: string | null,
+): string | null {
+  const rpcApi = useConnection((s) => s.api)
+  const client = useConnection((s) => s.client)
+  const canListSessions = useConnection(
+    (s) =>
+      !!session &&
+      (s.discovery.phase === 'legacy' || supports(s.discovery, { methods: ['list_sessions'], topics: [] })) &&
+      ((!!s.api && typeof (s.api as unknown as Record<string, unknown>).list_sessions === 'function') ||
+        s.client !== null),
+  )
+  const { data: rows } = useQuery({
+    queryKey: queryKeys.sessions,
+    queryFn: () => {
+      if (rpcApi && typeof (rpcApi as unknown as Record<string, unknown>).list_sessions === 'function') {
+        return rpcApi.list_sessions()
+      }
+      return client!.call<Array<{ id: string; here?: boolean; owner?: string }>>('list_sessions', [])
+    },
+    enabled: canListSessions,
+  })
+  const draft = useDraftTarget((s) => (session ? null : s.engine))
+  if (session) {
+    const row = Array.isArray(rows) ? rows.find((r) => r.id === session) : undefined
+    return row && row.here === false && row.owner ? row.owner : null
+  }
+  const picked = targetEngine !== undefined ? targetEngine : draft
+  return picked || null
 }
 
 export function useEnvironmentsSupport(): boolean {
@@ -236,34 +346,34 @@ export const projectEnvironmentsQueryKey = (project: string) => ['environments',
 export const envAllowPatternsQueryKey = (session: string) => ['environments', 'allow-patterns', session] as const
 export const accessRequestsQueryKey = ['environments', 'access-requests'] as const
 
-export function useEnvironmentsList(enabled = true) {
-  const api = useOptionalEnvironmentsApi()
+export function useEnvironmentsList(enabled = true, engine?: string | null) {
+  const api = useOptionalEnvironmentsApi(engine)
   const supported = useEnvironmentsSupport()
   return useQuery({
     enabled: enabled && supported && api !== null,
-    queryKey: queryKeys.environments,
+    queryKey: engine ? ([...queryKeys.environments, engine] as const) : queryKeys.environments,
     queryFn: () => api!.list_environments(),
     retry: false,
   })
 }
 
-export function useEnvironment(name: string, enabled = true) {
-  const api = useOptionalEnvironmentsApi()
+export function useEnvironment(name: string, enabled = true, engine?: string | null) {
+  const api = useOptionalEnvironmentsApi(engine)
   const supported = useEnvironmentsSupport()
   return useQuery({
     enabled: enabled && supported && api !== null && name.length > 0 && name !== 'machine',
-    queryKey: queryKeys.environment(name),
+    queryKey: engine ? ([...queryKeys.environment(name), engine] as const) : queryKeys.environment(name),
     queryFn: () => api!.get_environment(name),
     retry: false,
   })
 }
 
-export function useMachineInventory(enabled = true) {
-  const api = useOptionalEnvironmentsApi()
+export function useMachineInventory(enabled = true, engine?: string | null) {
+  const api = useOptionalEnvironmentsApi(engine)
   const supported = useMachineInventorySupport()
   return useQuery({
     enabled: enabled && supported && api !== null,
-    queryKey: machineInventoryQueryKey,
+    queryKey: engine ? ([...machineInventoryQueryKey, engine] as const) : machineInventoryQueryKey,
     queryFn: () => api!.get_machine_inventory(),
     retry: false,
   })
@@ -302,12 +412,14 @@ export function useSessionEnvironments(session: string | null | undefined, enabl
   })
 }
 
-export function useEnvironmentLogins(name: string, enabled = true) {
-  const api = useOptionalEnvironmentsApi()
+export function useEnvironmentLogins(name: string, enabled = true, engine?: string | null) {
+  const api = useOptionalEnvironmentsApi(engine)
   const supported = useEnvironmentsSupport()
   return useQuery({
     enabled: enabled && supported && api !== null && name.length > 0 && name !== 'machine',
-    queryKey: ['environments', name, 'logins'] as const,
+    queryKey: engine
+      ? (['environments', name, 'logins', engine] as const)
+      : (['environments', name, 'logins'] as const),
     queryFn: () => api!.check_environment_logins(name),
     retry: false,
   })

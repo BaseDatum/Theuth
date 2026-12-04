@@ -253,7 +253,7 @@ export function EnvironmentsSettings(_props: TabProps) {
           <AlertDialogHeader>
             <AlertDialogTitle>Delete environment “{deleting?.title}”?</AlertDialogTitle>
             <AlertDialogDescription>
-              This removes <span className="font-mono">{deleting?.name}.yaml</span> from your mesh.
+              This removes <span className="font-mono">{deleting?.name}.yaml</span> from this machine.
               {deleting && deleting.active_sessions.length > 0
                 ? ` It is currently active in ${deleting.active_sessions.length} session${deleting.active_sessions.length === 1 ? '' : 's'} — those sessions will pause fail-closed until another environment is chosen.`
                 : ''}

@@ -3243,7 +3243,10 @@ impl ToolRegistry {
         args: &serde_json::Value,
     ) -> String {
         if let Some(reason_or_env) = session_env_paused(session) {
-            if reason_or_env.starts_with("session paused:") || reason_or_env.contains(" — ") {
+            if reason_or_env.starts_with("session paused:")
+                || reason_or_env.starts_with("environment ")
+                || reason_or_env.contains(" — ")
+            {
                 return reason_or_env;
             }
             return format!(

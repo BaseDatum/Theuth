@@ -2085,7 +2085,12 @@ export function Composer({
               </>
             )}
           </ResponsivePopover>
-          <EnvironmentsSheet session={session} open={envSheetOpen} onOpenChange={setEnvSheetOpen} />
+          <EnvironmentsSheet
+            session={session}
+            targetEngine={targetEngine}
+            open={envSheetOpen}
+            onOpenChange={setEnvSheetOpen}
+          />
           {/* #4: this chat's MCP servers, beside `+`; a HUD or broadcast composer has no single chat, so it has none. */}
           {!readOnly && !resolveSession && !broadcast && <McpMenu session={session ?? ''} className={cn(stage !== 'idle' && 'hidden')} />}
           {/* How full this chat's context is, and compact / shake / clear: between tools and the shield. */}

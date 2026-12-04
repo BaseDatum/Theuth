@@ -1,6 +1,7 @@
 import { Link, useNavigate } from '@tanstack/react-router'
 import { Check, ChevronDown, ChevronRight, Clock, Layers, Plus, Settings2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
+import { usePickedMachine } from '@/components/settings/machine-target'
 import { Button } from '@/components/ui/button'
 import {
   Sheet,
@@ -19,6 +20,7 @@ import {
   useOptionalEnvironmentsApi,
   useSessionEnvironments,
   useSessionEnvironmentsSupport,
+  useSessionOwnerEngine,
 } from './api'
 import { EnvColorDot, EnvFenceBadge, EnvRulesBadge, LoginStatusBadge } from './Badges'
 import { formatAutoOffCountdown, summarizePrimitiveCounts } from './helpers'
@@ -65,18 +67,25 @@ export function EnvironmentsMenuEntry({
  */
 export function EnvironmentsSheet({
   session,
+  targetEngine,
   open,
   onOpenChange,
 }: {
   session: string | null
+  targetEngine?: string | null
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
   const navigate = useNavigate()
-  const api = useOptionalEnvironmentsApi()
+  const ownerEngine = useSessionOwnerEngine(session, targetEngine)
+  // Session-scoped RPCs (`get/set_session_environments`) forward to the session's owner on the
+  // connected engine; machine-scoped RPCs (`list_environments`, `extend_session_environment`)
+  // target the session's owner engine explicitly (§25).
+  const sessionApi = useOptionalEnvironmentsApi()
+  const ownerApi = useOptionalEnvironmentsApi(ownerEngine)
   const invalidate = useInvalidateEnvironments()
   const canToggle = useSessionEnvironmentsSupport()
-  const list = useEnvironmentsList(open)
+  const list = useEnvironmentsList(open, ownerEngine)
   const sessionEnvs = useSessionEnvironments(session, open && !!session)
 
   const [pendingName, setPendingName] = useState<string | null>(null)
@@ -116,10 +125,10 @@ export function EnvironmentsSheet({
   }, [availableNames, approved])
 
   const performToggle = async (name: string, nextOn: boolean, when?: ToggleOffWhen) => {
-    if (!session || !api) return
+    if (!session || !sessionApi) return
     setPendingName(name)
     try {
-      await api.set_session_environments(session, name, nextOn, when)
+      await sessionApi.set_session_environments(session, name, nextOn, when)
       invalidate(name, session)
       setToggleOffPrompt(null)
       if (!nextOn && when === 'after_jobs') {
@@ -145,10 +154,10 @@ export function EnvironmentsSheet({
   }
 
   const extendAutoOff = async (name: string, title: string, minutes?: number) => {
-    if (!session || !api) return
+    if (!session || !ownerApi) return
     setExtendingName(name)
     try {
-      await api.extend_session_environment(session, name, minutes ?? null)
+      await ownerApi.extend_session_environment(session, name, minutes ?? null)
       invalidate(name, session)
       toast.success(`Extended auto-off for ${title || name}`)
     } catch (e) {
@@ -156,6 +165,10 @@ export function EnvironmentsSheet({
     } finally {
       setExtendingName(null)
     }
+  }
+
+  const selectOwnerMachine = () => {
+    if (ownerEngine) usePickedMachine.getState().pick(ownerEngine)
   }
 
   return (
@@ -235,7 +248,10 @@ export function EnvironmentsSheet({
                           <Link
                             to="/settings/environments/$name"
                             params={{ name: env.name }}
-                            onClick={() => onOpenChange(false)}
+                            onClick={() => {
+                              selectOwnerMachine()
+                              onOpenChange(false)
+                            }}
                             className="truncate text-sm font-medium text-foreground hover:underline"
                           >
                             {env.title}
@@ -309,7 +325,10 @@ export function EnvironmentsSheet({
                         <Link
                           to="/settings/environments/$name"
                           params={{ name: d.name }}
-                          onClick={() => onOpenChange(false)}
+                          onClick={() => {
+                            selectOwnerMachine()
+                            onOpenChange(false)
+                          }}
                           className="flex items-center gap-2.5 px-3 py-2 text-xs hover:bg-layer-2/60"
                         >
                           <EnvColorDot color={d.color} />
@@ -340,6 +359,7 @@ export function EnvironmentsSheet({
                 size="sm"
                 variant="ghost"
                 onClick={() => {
+                  selectOwnerMachine()
                   onOpenChange(false)
                   void navigate({ to: '/settings/$tab', params: { tab: 'environments' } })
                 }}
@@ -356,10 +376,12 @@ export function EnvironmentsSheet({
 
       <NewFromParentDialog
         open={creatingNew}
+        engine={ownerEngine}
         onOpenChange={setCreatingNew}
         onCreated={(name) => {
           setCreatingNew(false)
           invalidate(name, session ?? undefined)
+          selectOwnerMachine()
           onOpenChange(false)
           void navigate({ to: '/settings/environments/$name', params: { name } })
         }}

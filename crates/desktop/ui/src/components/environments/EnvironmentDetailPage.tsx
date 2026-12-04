@@ -28,7 +28,14 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
+import { MachinePicker } from '@/components/settings/MachinePicker'
+import {
+  MachineScope,
+  SettingsMachinesProvider,
+  useSettingsMachines,
+  useSettingsMachinesValue,
+} from '@/components/settings/machine-target'
 import { Empty, errorText, useAction } from '@/components/settings/shared'
 import { useInsideTile } from '@/components/tiles/tile-context'
 import {
@@ -107,13 +114,40 @@ const KIND_ICON: Record<PrimitiveKind, typeof Terminal> = {
 }
 
 /**
- * 232 §10, §20, §21.3, §23: Detail view for `/settings/environments/$name`.
+ * 232 §10, §20, §21.3, §23, §25: Detail view for `/settings/environments/$name`.
  * Dispatches `/settings/environments/machine` to `MachineEnvironmentPage`.
- * Works both inside Settings and beside a chat via `show_view`.
+ * Wraps the page in `MachineScope` aimed at the machine picker's selected engine so both
+ * `/settings/environments/$name` and `/settings/environments/machine` follow the picker.
  */
 export function EnvironmentDetailPage({ name }: { name: string }) {
-  if (name === MACHINE_ENV_NAME) return <MachineEnvironmentPage />
-  return <ChildEnvironmentDetailPage name={name} />
+  return (
+    <PickedMachineScope>
+      {name === MACHINE_ENV_NAME ? <MachineEnvironmentPage /> : <ChildEnvironmentDetailPage name={name} />}
+    </PickedMachineScope>
+  )
+}
+
+function PickedMachineScope({ children }: { children: ReactNode }) {
+  const existing = useSettingsMachines()
+  if (existing) {
+    return (
+      <MachineScope key={existing.target?.id ?? ''} machine={existing.target}>
+        {children}
+      </MachineScope>
+    )
+  }
+  return <StandaloneMachineScope>{children}</StandaloneMachineScope>
+}
+
+function StandaloneMachineScope({ children }: { children: ReactNode }) {
+  const machines = useSettingsMachinesValue(null, () => {})
+  return (
+    <SettingsMachinesProvider value={machines}>
+      <MachineScope key={machines.target?.id ?? ''} machine={machines.target}>
+        {children}
+      </MachineScope>
+    </SettingsMachinesProvider>
+  )
 }
 
 function ChildEnvironmentDetailPage({ name }: { name: string }) {
@@ -252,7 +286,7 @@ function ChildEnvironmentDetailPage({ name }: { name: string }) {
       {/* Header matching mock §7 */}
       <header className="shrink-0 border-b border-border-subtle px-4 py-3 md:px-6">
         {!insideTile && (
-          <div className="mb-2">
+          <div className="mb-2 flex items-center justify-between gap-2">
             <Link
               to="/settings/$tab"
               params={{ tab: 'environments' }}
@@ -260,6 +294,7 @@ function ChildEnvironmentDetailPage({ name }: { name: string }) {
             >
               <ArrowLeft className="size-3.5" /> Settings › Security › Environments
             </Link>
+            <MachinePicker className="h-7 w-auto max-w-[220px] text-xs" />
           </div>
         )}
 
@@ -1255,17 +1290,20 @@ function HistoryTab({ env }: { env: Environment }) {
 }
 
 function UsedByTab({ envName, activeSessions }: { envName: string; activeSessions: readonly string[] }) {
-  const api = useApi()
-  const envApi = useEnvironmentsApi()
+  const machines = useSettingsMachines()
+  const scopedApi = useApi()
+  // 232 §25: `list_sessions` is mesh-wide (not forwardable via `engine_call`) and
+  // `set_session_environments` already routes to the session's owner engine on the connected engine.
+  const hubApi = machines?.api ?? scopedApi
   const invalidate = useInvalidateEnvironments()
   const canListSessions = useQuerySupport(['list_sessions'])
   const sessions = useQuery({
     enabled: canListSessions,
     queryKey: queryKeys.sessions,
-    queryFn: () => api.list_sessions(),
+    queryFn: () => hubApi.list_sessions(),
   })
 
-  const turnOff = useAction((sessionId: string) => envApi.set_session_environments(sessionId, envName, false), {
+  const turnOff = useAction((sessionId: string) => hubApi.set_session_environments(sessionId, envName, false), {
     onSuccess: (_state, sessionId) => {
       invalidate(envName, sessionId)
       notify.success(`Turned off ${envName} in session`)

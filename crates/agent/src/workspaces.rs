@@ -113,6 +113,9 @@ pub struct NewItemDefaults {
     pub environments: Vec<String>,
     /// Environments pinned as one-tap available chips (`mode = "available"`, disjoint from `environments`), sorted.
     pub available: Vec<String>,
+    /// Default environment names skipped because they are not defined on this machine (232 §25).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_environments: Vec<String>,
 }
 
 /// Event: a workspace, project membership, or workspace environment default changed, here or on
@@ -199,19 +202,23 @@ async fn project_default_envs(store: &Store, project: &str) -> anyhow::Result<Ve
     }
 }
 
-/// Single shared environment resolver (design 232 §21.1, §22 & 233 §4.1):
-/// resolves `(active_environments, available)` against an already-finalized `project` and
-/// optional `lens` (workspace id) + optional `explicit_environments`.
+/// Single shared environment resolver (design 232 §21.1, §22, §25 & 233 §4.1):
+/// resolves `(active_environments, available, skipped_defaults)` against an already-finalized
+/// `project` and optional `lens` (workspace id) + optional `explicit_environments`.
 ///
 /// - Archived environments are excluded from `explicit`, project defaults, and workspace defaults.
+/// - Per-machine rule (232 §25): project/workspace defaults naming an environment not defined on
+///   THIS machine are skipped and reported in `skipped_defaults` (not an error). Explicit session
+///   toggles are NOT skipped here — an explicit toggle of a missing environment fails closed and
+///   pauses the session.
 /// - Archived, missing, soft-deleted, or `"main"` workspaces contribute no workspace defaults.
 /// - Precedence: `explicit` > `project ∪ workspace` (`on` beats `available`) > Machine (empty).
-pub async fn resolve_environment_defaults(
+pub async fn resolve_environment_defaults_with_skipped(
     store: &Store,
     lens: Option<&str>,
     project: Option<&str>,
     explicit_environments: Option<&[String]>,
-) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+) -> anyhow::Result<(Vec<String>, Vec<String>, Vec<String>)> {
     let active_lens = match lens.map(str::trim).filter(|s| !s.is_empty()) {
         Some(id) if !is_reserved_workspace_id(id) => store
             .workspace_get(id)
@@ -237,6 +244,39 @@ pub async fn resolve_environment_defaults(
     // 232 §21.3: archived environments are never activated or resolved as defaults.
     proj_envs.retain(|(env, _)| !crate::env_hooks::is_env_archived(env));
     ws_envs.retain(|(env, _)| !crate::env_hooks::is_env_archived(env));
+
+    // 232 §25: environments are per-machine; a project/workspace default naming an environment
+    // that does not exist on THIS machine is skipped and reported (never widened for explicit
+    // session toggles).
+    let mut skipped_set = BTreeSet::new();
+    proj_envs.retain(|(env, _)| {
+        let trimmed = env.trim();
+        if trimmed.is_empty() || crate::env_hooks::is_env_defined_here(trimmed) {
+            true
+        } else {
+            skipped_set.insert(trimmed.to_owned());
+            false
+        }
+    });
+    ws_envs.retain(|(env, _)| {
+        let trimmed = env.trim();
+        if trimmed.is_empty() || crate::env_hooks::is_env_defined_here(trimmed) {
+            true
+        } else {
+            skipped_set.insert(trimmed.to_owned());
+            false
+        }
+    });
+    let skipped: Vec<String> = skipped_set.into_iter().collect();
+    if !skipped.is_empty() {
+        tracing::info!(
+            skipped = ?skipped,
+            ?project,
+            ?lens,
+            "environments: skipped default environment(s) not defined on this machine"
+        );
+    }
+
     let filtered_explicit: Option<Vec<String>> = explicit_environments.map(|exp| {
         exp.iter()
             .map(|e| e.trim().to_owned())
@@ -244,11 +284,26 @@ pub async fn resolve_environment_defaults(
             .collect()
     });
 
-    Ok(merge_environment_defaults(
+    let (active, available) = merge_environment_defaults(
         filtered_explicit.as_deref(),
         &proj_envs,
         &ws_envs,
-    ))
+    );
+    Ok((active, available, skipped))
+}
+
+/// Convenience wrapper over [`resolve_environment_defaults_with_skipped`] returning
+/// `(active_environments, available)`.
+pub async fn resolve_environment_defaults(
+    store: &Store,
+    lens: Option<&str>,
+    project: Option<&str>,
+    explicit_environments: Option<&[String]>,
+) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+    let (active, available, _skipped) =
+        resolve_environment_defaults_with_skipped(store, lens, project, explicit_environments)
+            .await?;
+    Ok((active, available))
 }
 
 /// Combine explicit, project-default, and workspace-default environments according to design
@@ -352,7 +407,7 @@ pub async fn resolve_new_item_defaults(
         None
     };
 
-    let (environments, available) = resolve_environment_defaults(
+    let (environments, available, skipped_environments) = resolve_environment_defaults_with_skipped(
         store,
         active_lens.as_ref().map(|ws| ws.id.as_str()),
         resolved_project.as_deref(),
@@ -364,6 +419,7 @@ pub async fn resolve_new_item_defaults(
         project: resolved_project,
         environments,
         available,
+        skipped_environments,
     })
 }
 

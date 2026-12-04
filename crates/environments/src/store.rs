@@ -2,7 +2,6 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use runtime::SessionId;
 
@@ -13,10 +12,10 @@ use crate::model::{
 };
 use crate::wildcard::{validate_host_rule, validate_path_glob};
 
-/// Subdirectory under `<data_dir>` storing `<name>.yaml` environment files.
+/// Subdirectory under `<data_dir>` storing `<name>.yaml` environment files (per-machine, §25).
 pub const ENVIRONMENTS_DIR: &str = "environments";
 
-/// Replicated non-dot subdirectory under `<data_dir>/environments/` pinning approved snapshots (§17.4 L1).
+/// Non-dot subdirectory under `<data_dir>/environments/` pinning approved snapshots (§17.4 L1, per-machine §25).
 pub const APPROVED_SNAPSHOTS_DIR: &str = "approved";
 
 /// Legacy dot-directory checked read-only as a fallback for pre-migration local snapshots.
@@ -25,33 +24,34 @@ const LEGACY_APPROVED_SNAPSHOTS_DIR: &str = ".approved";
 /// Hidden subdirectory under `<data_dir>/environments/` persisting per-session L6 allow patterns.
 pub const ALLOW_PATTERNS_DIR: &str = ".allow-patterns";
 
-/// Subdirectory under `<data_dir>/environments/` storing replicated access requests (one file = one row, §24.3).
+/// Subdirectory under `<data_dir>/environments/` storing per-machine access requests (§24.3, §25).
 pub const ACCESS_REQUESTS_DIR: &str = "access-requests";
 
-/// SQLite file under `<data_dir>` used by [`replica::files::mirror_at`].
+/// Legacy SQLite filename formerly used for mesh mirroring (removed in §25; kept only for reference).
 pub const ENVIRONMENTS_DB: &str = "environments.sqlite";
 
-/// SQLite file under `<data_dir>` used by [`replica::files::mirror_at`] for approved snapshots.
+/// Legacy SQLite filename formerly used for approved snapshot mirroring (removed in §25).
 pub const APPROVED_SNAPSHOTS_DB: &str = "environments-approved.sqlite";
 
-/// SQLite file under `<data_dir>` used by [`replica::files::mirror_at`] for access requests (§24.3).
+/// Legacy SQLite filename formerly used for access request mirroring (removed in §25).
 pub const ACCESS_REQUESTS_DB: &str = "environments-access.sqlite";
 
-/// Replicated table name passed to [`replica::files::mirror_at`].
+/// Legacy replicated table name (removed in §25).
 pub const ENVIRONMENTS_TABLE: &str = "environment_files";
 
-/// Replicated table name passed to [`replica::files::mirror_at`] for approved snapshots.
+/// Legacy replicated table name for approved snapshots (removed in §25).
 pub const APPROVED_SNAPSHOTS_TABLE: &str = "environment_approved_snapshots";
 
-/// Replicated table name for access requests (one row per request, §24.3).
+/// Legacy replicated table name for access requests (removed in §25).
 pub const ACCESS_REQUESTS_TABLE: &str = "environment_access_requests";
 
-/// Specification of one directory mirrored by [`replica::files::mirror_at`].
+/// Specification of one directory mirrored by `replica::files::mirror_at` (unused since §25:
+/// environments are per-machine, so [`EnvStore::mirror_specs`] always returns empty).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MirrorSpec {
     /// SQLite database path under `<data_dir>`.
     pub db: PathBuf,
-    /// Directory mirrored into `table` (must not be a dot-dir; top-level non-dot files replicate).
+    /// Directory mirrored into `table`.
     pub dir: PathBuf,
     /// Replicated SQLite table name.
     pub table: &'static str,
@@ -339,44 +339,12 @@ impl EnvStore {
         Ok(self.dir.join(format!("{name}.yaml")))
     }
 
-    /// Return all [`MirrorSpec`] directories replicated for environments (definitions,
-    /// pinned approved snapshots, and access requests).
+    /// Environments, approved snapshots, and access requests are strictly per-machine (§25)
+    /// and are never mirrored across the mesh. Always returns an empty list; the on-disk layout
+    /// under `<data_dir>/environments` is unchanged.
     #[must_use]
-    pub fn mirror_specs(data_dir: &Path) -> Vec<MirrorSpec> {
-        let env_dir = data_dir.join(ENVIRONMENTS_DIR);
-        vec![
-            MirrorSpec {
-                db: data_dir.join(ENVIRONMENTS_DB),
-                dir: env_dir.clone(),
-                table: ENVIRONMENTS_TABLE,
-            },
-            MirrorSpec {
-                db: data_dir.join(APPROVED_SNAPSHOTS_DB),
-                dir: env_dir.join(APPROVED_SNAPSHOTS_DIR),
-                table: APPROVED_SNAPSHOTS_TABLE,
-            },
-            MirrorSpec {
-                db: data_dir.join(ACCESS_REQUESTS_DB),
-                dir: env_dir.join(ACCESS_REQUESTS_DIR),
-                table: ACCESS_REQUESTS_TABLE,
-            },
-        ]
-    }
-
-    /// Spawn `replica::files::mirror_at` for `<data_dir>/environments` (§3),
-    /// `<data_dir>/environments/approved` (§17.4 L1), and
-    /// `<data_dir>/environments/access-requests` (one replicated row per request, §24.3).
-    pub fn spawn_mirror(data_dir: &Path) {
-        for spec in Self::mirror_specs(data_dir) {
-            let _ = std::fs::create_dir_all(&spec.dir);
-            tokio::spawn(replica::files::mirror_at(
-                spec.db,
-                spec.dir,
-                spec.table,
-                Duration::from_secs(30),
-                None,
-            ));
-        }
+    pub fn mirror_specs(_data_dir: &Path) -> Vec<MirrorSpec> {
+        Vec::new()
     }
 
     /// Load one environment by name (`"machine"` returns the synthesized Machine root, §20.1).
@@ -1698,34 +1666,33 @@ mod tests {
     }
 
     #[test]
-    fn m3_approved_snapshots_live_in_mirrored_non_dot_dir() {
+    fn m3_environments_have_no_mirror_and_keep_on_disk_layout() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path();
         let specs = EnvStore::mirror_specs(data_dir);
-
-        let approved_spec = specs
-            .iter()
-            .find(|s| s.table == APPROVED_SNAPSHOTS_TABLE)
-            .expect("approved snapshots must have a mirror_at spec");
-        let dir_name = approved_spec
-            .dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .expect("dir basename");
         assert!(
-            !dir_name.starts_with('.'),
-            "mirrored approved snapshot dir must not be a dot-dir: {dir_name}"
+            specs.is_empty(),
+            "environments are per-machine (§25) and must not have any mesh mirror specs: {specs:?}"
         );
 
         let store = EnvStore::open(data_dir.join(ENVIRONMENTS_DIR)).unwrap();
-        store.put(sample_env("replicated-env")).unwrap();
-        let approved = store.approve("replicated-env").unwrap();
+        store.put(sample_env("local-only-env")).unwrap();
+        let approved = store.approve("local-only-env").unwrap();
         let snap_path = store
-            .approved_snapshot_path("replicated-env", approved.revision)
+            .approved_snapshot_path("local-only-env", approved.revision)
             .unwrap();
         assert!(snap_path.exists());
-        assert_eq!(snap_path.parent(), Some(approved_spec.dir.as_path()));
-        let fname = snap_path.file_name().and_then(|n| n.to_str()).unwrap();
-        assert!(!fname.starts_with('.'));
+        assert_eq!(
+            snap_path.parent(),
+            Some(
+                data_dir
+                    .join(ENVIRONMENTS_DIR)
+                    .join(APPROVED_SNAPSHOTS_DIR)
+                    .as_path()
+            )
+        );
+        assert!(!data_dir.join(ENVIRONMENTS_DB).exists());
+        assert!(!data_dir.join(APPROVED_SNAPSHOTS_DB).exists());
+        assert!(!data_dir.join(ACCESS_REQUESTS_DB).exists());
     }
 }

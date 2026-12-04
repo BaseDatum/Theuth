@@ -2,8 +2,8 @@
 //!
 //! Provides:
 //! - [`model`]: §13.2 data types, wire events (`environments.changed`), and summaries.
-//! - [`store`]: YAML load/save/validate at `<data_dir>/environments/<name>.yaml` replicated via
-//!   `replica::files::mirror_at`.
+//! - [`store`]: per-machine YAML load/save/validate at `<data_dir>/environments/<name>.yaml`
+//!   (not mesh-replicated, §25).
 //! - [`wildcard`]: deterministic host/path wildcard matcher and [`explain()`].
 //! - [`materialize`]: per-session file materialization (mode `0600`), multi-environment merging,
 //!   secret expansion, and scrubber registration.

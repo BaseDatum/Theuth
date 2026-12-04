@@ -54,14 +54,16 @@ export function NewFromParentDialog({
   onOpenChange,
   onCreated,
   initialParent = MACHINE_ENV_NAME,
+  engine,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   onCreated: (name: string) => void
   initialParent?: string
+  engine?: string | null
 }) {
-  const api = useOptionalEnvironmentsApi()
-  const list = useEnvironmentsList(open)
+  const api = useOptionalEnvironmentsApi(engine)
+  const list = useEnvironmentsList(open, engine)
 
   const [parent, setParent] = useState(initialParent)
   const [name, setName] = useState('')
@@ -81,8 +83,8 @@ export function NewFromParentDialog({
   }, [open, initialParent])
 
   const isMachineParent = parent === MACHINE_ENV_NAME
-  const machineInventory = useMachineInventory(open && isMachineParent)
-  const parentEnvQuery = useEnvironment(parent, open && !isMachineParent)
+  const machineInventory = useMachineInventory(open && isMachineParent, engine)
+  const parentEnvQuery = useEnvironment(parent, open && !isMachineParent, engine)
 
   const parentCandidates = useMemo(
     () => (list.data ?? []).filter((e) => e.status !== 'archived' && !e.archived && e.name !== MACHINE_ENV_NAME),

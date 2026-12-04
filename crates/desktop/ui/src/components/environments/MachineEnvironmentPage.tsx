@@ -1,6 +1,7 @@
 import { Link, useNavigate } from '@tanstack/react-router'
 import { ArrowLeft, Check, Clock, Copy, Laptop, MessageSquarePlus, Plus, RefreshCw } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { MachinePicker } from '@/components/settings/MachinePicker'
 import { Empty, errorText } from '@/components/settings/shared'
 import { useInsideTile } from '@/components/tiles/tile-context'
 import { Badge } from '@/components/ui/badge'
@@ -53,7 +54,7 @@ export function MachineEnvironmentPage() {
     <article className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <header className="shrink-0 border-b border-border-subtle px-4 py-3 md:px-6">
         {!insideTile && (
-          <div className="mb-2">
+          <div className="mb-2 flex items-center justify-between gap-2">
             <Link
               to="/settings/$tab"
               params={{ tab: 'environments' }}
@@ -61,6 +62,7 @@ export function MachineEnvironmentPage() {
             >
               <ArrowLeft className="size-3.5" /> Settings › Security › Environments
             </Link>
+            <MachinePicker className="h-7 w-auto max-w-[220px] text-xs" />
           </div>
         )}
 

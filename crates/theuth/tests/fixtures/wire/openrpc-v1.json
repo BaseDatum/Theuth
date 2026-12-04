@@ -57020,6 +57020,13 @@
               "string",
               "null"
             ]
+          },
+          "skipped_environments": {
+            "description": "Default environment names skipped because they are not defined on this machine (232 §25).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -70238,6 +70245,13 @@
               "string",
               "null"
             ]
+          },
+          "skipped_environments": {
+            "description": "Default environment names skipped because they are not defined on this machine (232 §25).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [

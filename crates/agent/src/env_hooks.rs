@@ -90,6 +90,12 @@ pub trait EnvRuntimeHook: Send + Sync {
     /// Fast sync check: true when `name` is currently `EnvStatus::Archived`.
     fn is_archived(&self, name: &str) -> bool;
 
+    /// Fast sync check: true when `name` exists on this machine (or is `"machine"`, 232 §25).
+    /// Defaults to `true` when no local store is queried (e.g. test doubles).
+    fn exists(&self, _name: &str) -> bool {
+        true
+    }
+
     /// 232 §17.4 L3: validate `env_names` for an unattended schedule run (rejects missing,
     /// draft, archived, `ask_all`, or failing `login.check` probes with a user-facing reason).
     async fn check_schedule_environments(&self, env_names: &[String]) -> Result<(), String>;
@@ -117,6 +123,13 @@ pub fn install_env_runtime_hook(hook: Arc<dyn EnvRuntimeHook>) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hook);
 }
 
+/// Clear the process-wide [`EnvRuntimeHook`] (for tests).
+pub fn clear_env_runtime_hook() {
+    *HOOK
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
+
 /// Read the installed [`EnvRuntimeHook`], if any.
 #[must_use]
 pub fn env_runtime_hook() -> Option<Arc<dyn EnvRuntimeHook>> {
@@ -129,6 +142,12 @@ pub fn env_runtime_hook() -> Option<Arc<dyn EnvRuntimeHook>> {
 #[must_use]
 pub fn is_env_archived(name: &str) -> bool {
     env_runtime_hook().is_some_and(|h| h.is_archived(name))
+}
+
+/// True when `name` is defined on this machine (or no environments runtime is installed, 232 §25).
+#[must_use]
+pub fn is_env_defined_here(name: &str) -> bool {
+    env_runtime_hook().is_none_or(|h| h.exists(name))
 }
 
 /// Record the workspace lens name in which `session` was created (§21.4 provenance).

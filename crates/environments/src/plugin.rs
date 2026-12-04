@@ -631,7 +631,10 @@ impl EnvironmentsService {
             .map(|n| {
                 let needs_login = self.login_runner.needs_login(n);
                 let login_exp = self.login_runner.earliest_expiry_ms(n);
-                let is_paused = paused_env.as_deref() == Some(n.as_str());
+                let is_paused = paused_env.as_deref() == Some(n.as_str())
+                    || paused_env
+                        .as_deref()
+                        .is_some_and(|p| p.starts_with(&format!("environment {n} ")));
                 match self.store.get(n) {
                     Ok(env) => env.active_summary_full(
                         expires.get(n).copied(),
@@ -958,15 +961,17 @@ impl EnvironmentsService {
             return Ok(());
         }
 
-        // L1 (§17.4) & §21.3: load pinned approved snapshots; fail closed if any active env
-        // is archived or deleted (pausing the session rather than silently widening to Machine).
+        // L1 (§17.4), §21.3, §25: load pinned approved snapshots; fail closed if any active env
+        // is missing on this machine or archived (pausing rather than silently widening to Machine).
         let mut envs = Vec::with_capacity(active.len());
         for name in &active {
             match self.store.get_approved_snapshot(name) {
                 Ok(env) => envs.push(env),
                 Err(StoreError::NotFound(_)) => {
-                    tools::registry::set_session_env_paused(session, Some(name.clone()));
-                    bail!("environment {name} is archived — re-activate it or pick another");
+                    let machine = self.engine_id();
+                    let reason = format!("environment {name} is not defined on {machine}");
+                    tools::registry::set_session_env_paused(session, Some(reason.clone()));
+                    bail!("{reason}");
                 }
                 Err(e) => {
                     if self
@@ -1537,7 +1542,10 @@ impl agent::env_hooks::EnvRuntimeHook for ServiceRuntimeHook {
         for name in active {
             let needs_login = self.0.login_runner.needs_login(name);
             let login_expires_at_ms = self.0.login_runner.earliest_expiry_ms(name);
-            let is_paused = paused_env.as_deref() == Some(name.as_str());
+            let is_paused = paused_env.as_deref() == Some(name.as_str())
+                || paused_env
+                    .as_deref()
+                    .is_some_and(|p| p.starts_with(&format!("environment {name} ")));
             if let Ok(env) = self.0.store.get(name) {
                 let archived = env.status == EnvStatus::Archived;
                 out.push(agent::env_hooks::SessionActiveEnv {
@@ -1579,6 +1587,10 @@ impl agent::env_hooks::EnvRuntimeHook for ServiceRuntimeHook {
             .store
             .get(name)
             .is_ok_and(|e| e.status == EnvStatus::Archived)
+    }
+
+    fn exists(&self, name: &str) -> bool {
+        self.0.store.get(name).is_ok()
     }
 
     async fn check_schedule_environments(&self, env_names: &[String]) -> Result<(), String> {
@@ -1625,6 +1637,12 @@ impl agent::env_hooks::EnvRuntimeHook for ServiceRuntimeHook {
         for name in active {
             let env = match self.0.store.get_approved_snapshot(name) {
                 Ok(e) => e,
+                Err(StoreError::NotFound(_)) => {
+                    let machine = self.0.engine_id();
+                    let reason = format!("environment {name} is not defined on {machine}");
+                    tools::registry::set_session_env_paused(session, Some(reason.clone()));
+                    return Err(anyhow::anyhow!("{reason}"));
+                }
                 Err(e) => {
                     tools::registry::set_session_env_paused(session, Some(name.clone()));
                     return Err(anyhow::anyhow!("{e}"));
@@ -1743,19 +1761,20 @@ pub async fn project_environments_with_modes(project: &str) -> Vec<(String, Stri
         .collect()
 }
 
-/// 232 §21.1: project default environments with mode `"on"` (excludes archived environments).
+/// 232 §21.1, §25: project default environments with mode `"on"` (excludes archived environments
+/// and environments not defined on this machine).
 pub async fn project_environments(project: &str) -> Vec<String> {
     project_environments_with_modes(project)
         .await
         .into_iter()
-        .filter(|(_, mode)| mode == "on")
+        .filter(|(env, mode)| mode == "on" && agent::env_hooks::is_env_defined_here(env))
         .map(|(env, _)| env)
         .collect()
 }
 
-/// 232 §21.1: workspace default environments with mode `"on"` (reads 233's `workspace_environments`
+/// 232 §21.1, §25: workspace default environments with mode `"on"` (reads 233's `workspace_environments`
 /// table via `agent::Store::workspace_environments`, treating NULL mode as `"on"` and excluding
-/// soft-deleted workspaces and archived environments).
+/// soft-deleted workspaces, archived environments, and environments not defined on this machine).
 pub async fn workspace_environments(workspace_id: &str) -> Vec<String> {
     let Ok(Some(agents)) = kameo::actor::ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
     else {
@@ -1769,7 +1788,11 @@ pub async fn workspace_environments(workspace_id: &str) -> Vec<String> {
         .await
         .unwrap_or_default()
         .into_iter()
-        .filter(|m| m.mode == "on" && !agent::env_hooks::is_env_archived(&m.env))
+        .filter(|m| {
+            m.mode == "on"
+                && !agent::env_hooks::is_env_archived(&m.env)
+                && agent::env_hooks::is_env_defined_here(&m.env)
+        })
         .map(|m| m.env)
         .collect()
 }
@@ -2018,7 +2041,6 @@ impl runtime::Plugin for EnvironmentsPlugin {
 
         let env_dir = rt.data_dir.join(ENVIRONMENTS_DIR);
         let store = EnvStore::open(env_dir).map_err(|e| anyhow::anyhow!("{e}"))?;
-        EnvStore::spawn_mirror(&rt.data_dir);
 
         let runtime_root = default_runtime_root();
         sweep_runtime_dir(&runtime_root);
@@ -2731,8 +2753,12 @@ mod tests {
         );
     }
 
+    static ENV_HOOK_TEST_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
     #[tokio::test]
     async fn joint_workspace_and_project_environments_readers_and_new_item_defaults() {
+        let _lock = ENV_HOOK_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
         let agents = agent::spawn_test_agents(rt.clone(), |_| false)
@@ -2826,5 +2852,115 @@ mod tests {
             .unwrap_or_else(|p| p.into_inner())
             .remove(agent::AGENT_ACTOR);
         rt.shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn s25_session_moved_missing_env_pauses_fail_closed_with_machine_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_service(tmp.path());
+        let hook = ServiceRuntimeHook(svc.clone());
+        let moved_session = SessionId::new();
+        let machine = svc.engine_id();
+
+        let err = agent::env_hooks::EnvRuntimeHook::session_moved(
+            &hook,
+            moved_session,
+            &["only-on-source-box".to_owned()],
+        )
+        .await
+        .expect_err("moving a session with an env undefined on destination must fail closed");
+
+        let expected = format!("environment only-on-source-box is not defined on {machine}");
+        assert_eq!(err.to_string(), expected);
+        assert_eq!(
+            tools::registry::session_env_paused(moved_session).as_deref(),
+            Some(expected.as_str())
+        );
+
+        // reconcile_session (e.g. lazy restore or explicit toggle of a missing env) also pauses
+        // fail closed with the exact same reason instead of widening to Machine.
+        let explicit_session = SessionId::new();
+        let err2 = svc
+            .reconcile_session(explicit_session, vec!["only-on-source-box".to_owned()])
+            .await
+            .expect_err("missing active env must fail closed");
+        assert_eq!(err2.to_string(), expected);
+        assert_eq!(
+            tools::registry::session_env_paused(explicit_session).as_deref(),
+            Some(expected.as_str())
+        );
+
+        agent::env_hooks::EnvRuntimeHook::session_ended(&hook, moved_session).await;
+        agent::env_hooks::EnvRuntimeHook::session_ended(&hook, explicit_session).await;
+    }
+
+    #[tokio::test]
+    async fn s25_defaults_skip_and_report_missing_env_but_explicit_toggle_does_not_skip() {
+        let _lock = ENV_HOOK_TEST_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_service(tmp.path());
+        let hook = Arc::new(ServiceRuntimeHook(svc.clone()));
+
+        // Only `local-ok` is defined on this machine; `remote-only` and `remote-avail` are not.
+        svc.put(simple_env("local-ok", None, false)).await.unwrap();
+        svc.approve("local-ok").await.unwrap();
+
+        let prev_hook = agent::env_hooks::env_runtime_hook();
+        agent::env_hooks::install_env_runtime_hook(hook);
+
+        let store = agent::store::Store::open_memory().await.unwrap();
+        store
+            .create_project("Acme", &agent::store::projects::ProjectPatch::default())
+            .await
+            .unwrap();
+        store
+            .set_project_environment("Acme", "local-ok", true, Some("on"))
+            .await
+            .unwrap();
+        store
+            .set_project_environment("Acme", "remote-only", true, Some("on"))
+            .await
+            .unwrap();
+        store
+            .set_project_environment("Acme", "remote-avail", true, Some("available"))
+            .await
+            .unwrap();
+
+        // Project/workspace defaults naming envs missing on THIS machine are skipped & reported
+        // (not an error).
+        let defaults = agent::workspaces::resolve_new_item_defaults(
+            &store,
+            None,
+            Some("Acme"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(defaults.environments, vec!["local-ok"]);
+        assert!(defaults.available.is_empty());
+        assert_eq!(
+            defaults.skipped_environments,
+            vec!["remote-avail", "remote-only"]
+        );
+
+        // Explicit session toggle naming a missing env is NOT skipped (so activation fails closed
+        // and pauses the session rather than widening to Machine).
+        let explicit = agent::workspaces::resolve_new_item_defaults(
+            &store,
+            None,
+            Some("Acme"),
+            None,
+            Some(&["remote-only".to_owned()]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(explicit.environments, vec!["remote-only"]);
+
+        // Restore previous global hook (or clear it so sibling tests are unaffected).
+        match prev_hook {
+            Some(prev) => agent::env_hooks::install_env_runtime_hook(prev),
+            None => agent::env_hooks::clear_env_runtime_hook(),
+        }
     }
 }

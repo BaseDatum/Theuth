@@ -17136,6 +17136,13 @@ async fn restore_session_environments_with(
         return;
     };
     if let Err(e) = overlay.session_changed(id, active.clone()).await {
+        if let Some(existing) = tools::registry::session_env_paused(id)
+            && existing.starts_with("environment ")
+        {
+            tracing::error!(session = %id, "{existing}");
+            tools::spawn_wrap::sync_overlay_cache(id, None);
+            return;
+        }
         pause(format!(
             "failed to activate environments [{}]: {e:#}",
             active.join(", ")
@@ -17176,18 +17183,26 @@ async fn apply_initial_session_environments(
     project: Option<&str>,
     workspace: Option<&str>,
 ) -> Result<(), String> {
-    let (active, _available) = match crate::workspaces::resolve_environment_defaults(
-        store, workspace, project, explicit,
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            let msg = format!("resolve session environments: {e:#}");
-            tools::registry::set_session_env_paused(id, Some(format!("session paused: {msg}")));
-            return Err(msg);
-        }
-    };
+    let (active, _available, skipped) =
+        match crate::workspaces::resolve_environment_defaults_with_skipped(
+            store, workspace, project, explicit,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = format!("resolve session environments: {e:#}");
+                tools::registry::set_session_env_paused(id, Some(format!("session paused: {msg}")));
+                return Err(msg);
+            }
+        };
+    if !skipped.is_empty() {
+        tracing::info!(
+            session = %id,
+            skipped = ?skipped,
+            "initial session creation skipped default environment(s) not defined on this machine"
+        );
+    }
     if active.is_empty() {
         return Ok(());
     }

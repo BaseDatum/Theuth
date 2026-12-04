@@ -950,3 +950,13 @@ Card/inbox buttons: **Add to <env>** (primary — writes a new revision of the e
 When a command fails for lack of access, the agent calls env_search_access, then env_request_access with a one-line reason; it never asks the user to paste a secret and never tries to read credential files directly.
 
 ### 24.5 Lane J (after H-core lands): environments tools/rpc/store for requests + ephemeral session grants; UI `AccessRequestCard` in chat + attention inbox item (reuse the app's existing approval/attention item pattern); skill section.
+
+
+## 25. Per-machine environments (owner ruling 2026-12-04) — supersedes §3 / D4 mesh replication
+
+Owner ruling: *"environments will by definition be only on one machine"* — the `machine` root is that computer, so definitions, credentials, paths, and inventories belong to one machine.
+
+- **No mesh replication of definitions, approved snapshots, or access requests:** `EnvStore` keeps the exact same on-disk layout under `<data_dir>/environments/` (`<name>.yaml`, `approved/<name>.<rev>.yaml`, `access-requests/`, `.allow-patterns/`), but `EnvStore::mirror_specs` returns empty and `replica::files::mirror_at` is no longer spawned for environments.
+- **Replicated default names resolved per machine:** `project_environments` and `workspace_environments` remain replicated SQLite tables (they store only names + modes). At resolution time (`resolve_environment_defaults_with_skipped` / `NewItemDefaults.skipped_environments`), any default naming an environment not defined on THIS machine is skipped and reported (not an error). Explicit session toggles are never skipped — activating a missing environment pauses the session fail-closed.
+- **Session moves fail closed (§17.4 L4):** Moving a session whose active environment does not exist on the destination engine pauses the session fail-closed with reason `environment <name> is not defined on <machine>` (never widens to `machine`).
+- **Remote control & UI:** Environments RPCs (`list`/`get`/`put`/`approve`/`archive`/`unarchive`/`delete`/`test`/`explain`/`get_machine_inventory`/`put_machine_inventory`/`check_environment_logins`/`run_environment_login`/`list_access_requests`/`resolve_access_request`/`extend_session_environment`) are allowlisted in `SETTINGS_FORWARDABLE` with `needs_press` on press-gated mutations. Settings › Security › Environments has `scope: 'machine'`, `copyable: false`, `copyNote: "Environments belong to one machine."`; the Settings tab, detail page, and Machine page target the machine picker's selected engine via `MachineScope`, while the composer `+` sheet and active chips are session-scoped and list environments of the session's owner engine.

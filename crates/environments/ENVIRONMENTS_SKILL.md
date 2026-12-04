@@ -5,7 +5,7 @@ description: Discover workstation credentials safely, compose minimal toggleable
 
 # Environments — Discovery & Composition Guide
 
-Installed at `<data_dir>/skills/environments.md` by engine startup (`first_run`). An **Environment** is a named, mesh-replicated YAML bundle (`<data_dir>/environments/<name>.yaml`) of scoped access that a human toggles on or off per chat session. Bare sessions (no active environments) behave identically to default; confinement and extra approvals are opt-in.
+Installed at `<data_dir>/skills/environments.md` by engine startup (`first_run`). An **Environment** is a named, per-machine YAML bundle (`<data_dir>/environments/<name>.yaml`) of scoped access — environments live on one machine (not mesh-replicated) because the `machine` root is that computer — that a human toggles on or off per chat session. Bare sessions (no active environments) behave identically to default; confinement and extra approvals are opt-in.
 
 **Hard security invariants:**
 - **Never read, echo, or paste secret values** into chat or YAML (no `cat ~/.aws/credentials`, no raw `env`, no `kubectl config view --raw`).
