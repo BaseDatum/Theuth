@@ -117397,6 +117397,23 @@
             "description": "Creator attribution (`\"human\"` or `\"agent:<session_id>\"`).",
             "type": "string"
           },
+          "guard": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.environments.input.GuardMode"
+              }
+            ],
+            "default": "off",
+            "description": "Effective derived guard mode on this machine (`off` | `sandboxed`), computed on read (never stored in YAML)."
+          },
+          "hidden_paths": {
+            "default": [],
+            "description": "Computed credential/data locations hidden from chats using this environment (`~/…` display form, `\"theuth data\"` for the data dir).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "name": {
             "description": "Stable slug matching `^[a-z0-9][a-z0-9-]{0,47}$` and filename stem.",
             "type": "string"
@@ -118561,6 +118578,23 @@
             "description": "Creator attribution (`\"human\"` or `\"agent:<session_id>\"`).",
             "type": "string"
           },
+          "guard": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.environments.output.GuardMode"
+              }
+            ],
+            "default": "off",
+            "description": "Effective derived guard mode on this machine (`off` | `sandboxed`), computed on read (never stored in YAML)."
+          },
+          "hidden_paths": {
+            "default": [],
+            "description": "Computed credential/data locations hidden from chats using this environment (`~/…` display form, `\"theuth data\"` for the data dir).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "name": {
             "description": "Stable slug matching `^[a-z0-9][a-z0-9-]{0,47}$` and filename stem.",
             "type": "string"
@@ -118632,7 +118666,9 @@
           "policy",
           "checks",
           "revision",
-          "approved_revision"
+          "approved_revision",
+          "guard",
+          "hidden_paths"
         ],
         "type": "object"
       },
@@ -118689,6 +118725,14 @@
               }
             ],
             "description": "Derived guard mode."
+          },
+          "hidden_paths": {
+            "default": [],
+            "description": "Computed credential/data locations hidden from chats using this environment (`~/…` display form, `\"theuth data\"` for the data dir).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "name": {
             "description": "Environment slug.",
@@ -118747,6 +118791,7 @@
           "rules",
           "fence",
           "guard",
+          "hidden_paths",
           "auto_off",
           "primitive_counts",
           "checks_passed",
@@ -120036,6 +120081,23 @@
             "description": "Creator attribution (`\"human\"` or `\"agent:<session_id>\"`).",
             "type": "string"
           },
+          "guard": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.environments.receiver.GuardMode"
+              }
+            ],
+            "default": "off",
+            "description": "Effective derived guard mode on this machine (`off` | `sandboxed`), computed on read (never stored in YAML)."
+          },
+          "hidden_paths": {
+            "default": [],
+            "description": "Computed credential/data locations hidden from chats using this environment (`~/…` display form, `\"theuth data\"` for the data dir).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "name": {
             "description": "Stable slug matching `^[a-z0-9][a-z0-9-]{0,47}$` and filename stem.",
             "type": "string"
@@ -120155,6 +120217,14 @@
               }
             ],
             "description": "Derived guard mode."
+          },
+          "hidden_paths": {
+            "default": [],
+            "description": "Computed credential/data locations hidden from chats using this environment (`~/…` display form, `\"theuth data\"` for the data dir).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "name": {
             "description": "Environment slug.",
