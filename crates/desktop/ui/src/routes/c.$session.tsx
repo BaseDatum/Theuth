@@ -79,15 +79,20 @@ function SessionRoute() {
   const navigate = useNavigate()
   const api = useApi()
   const canLoadSession = useQuerySupport(['load_session'])
+  const canListSessions = useQuerySupport(['list_sessions'])
   const activeLens = useActiveLens()
   const leaves = usePanes((s) => s.leaves)
   const focused = usePanes((s) => s.focused)
-  const { data: sessions } = useQuery<SessionSummary[]>({ queryKey: queryKeys.sessions, enabled: false })
+  const needSpaceCheck = activeLens.id !== MAIN_ID && !isDraft(session) && !leaves.includes(session)
+  const sessionsQuery = useQuery<SessionSummary[]>({
+    queryKey: queryKeys.sessions,
+    queryFn: () => api.list_sessions(),
+    enabled: needSpaceCheck && canListSessions,
+  })
+  const sessions = !canListSessions || sessionsQuery.isError ? [] : sessionsQuery.data
   const cachedProject = sessions ? resolveSessionRootProject(session, sessions) : undefined
   const missingFromCache =
-    activeLens.id !== MAIN_ID &&
-    !isDraft(session) &&
-    !leaves.includes(session) &&
+    needSpaceCheck &&
     sessions !== undefined &&
     cachedProject === undefined
   const lookup = useQuery({
