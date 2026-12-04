@@ -48,6 +48,7 @@ use crate::{
     ToolSource, ToolSpec, git, images, secrets,
 };
 
+mod client;
 mod oauth;
 mod tools;
 
@@ -137,6 +138,10 @@ impl OauthClient {
 #[derive(Clone, Debug, PartialEq)]
 struct ServerSpec {
     transport: Transport,
+    /// Optional per-server base `tools/call` timeout from MCP JSON
+    /// (`timeout_secs` or `timeout`). When unset, calls without progress time
+    /// out after 2 min and calls that report progress reset a 10 min timer.
+    timeout: Option<Duration>,
 }
 
 impl ServerSpec {
@@ -278,6 +283,17 @@ fn string_map(v: Option<&Value>) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
+fn parse_timeout(v: &Value) -> Option<Duration> {
+    let raw = v.get("timeout_secs").or_else(|| v.get("timeout"))?;
+    let secs = raw.as_f64()?;
+    if !secs.is_finite() || secs <= 0.0 {
+        tracing::warn!(timeout = %raw, "mcp entry: timeout must be a positive number of seconds");
+        return None;
+    }
+    // Cap at 24h so a typo cannot overflow Duration::from_secs_f64.
+    Some(Duration::from_secs_f64(secs.min(86_400.0)))
+}
+
 /// Normalise one entry; `None` for disabled or malformed. `dir` anchors a
 /// relative `cwd` (`Path::join` keeps an absolute one as is).
 fn entry(v: &Value, dir: &Path) -> Option<ServerSpec> {
@@ -286,6 +302,7 @@ fn entry(v: &Value, dir: &Path) -> Option<ServerSpec> {
     {
         return None;
     }
+    let timeout = parse_timeout(v);
     if let Some(url) = v.get("url").and_then(Value::as_str) {
         // `type` (http/sse/remote/streamable-http) is not consulted: everything is streamable HTTP.
         let str_of = |o: &Value, k: &str| o.get(k).and_then(Value::as_str).map(str::to_owned);
@@ -304,6 +321,7 @@ fn entry(v: &Value, dir: &Path) -> Option<ServerSpec> {
                 headers: string_map(v.get("headers")),
                 oauth,
             },
+            timeout,
         });
     }
     let env = string_map(v.get("env").or_else(|| v.get("environment")));
@@ -329,6 +347,7 @@ fn entry(v: &Value, dir: &Path) -> Option<ServerSpec> {
             env,
             cwd,
         },
+        timeout,
     })
 }
 
@@ -716,14 +735,16 @@ pub fn risk_from_hints(read_only: Option<bool>, destructive: Option<bool>) -> Ri
     }
 }
 
-type Service = Arc<RunningService<RoleClient, ()>>;
+type Service = Arc<RunningService<RoleClient, client::McpClientHandler>>;
 
 /// A remote tool. Holds the connection alive through `service`. Its
 /// `spec.risk` is the only thing the registry gates on (12 §5).
 struct McpTool {
     spec: ToolSpec,
+    server: String,
     remote_name: String,
     service: Service,
+    timeouts: client::CallTimeouts,
     source: ToolSource,
     /// [`ServerSpec::origin`] of the owning server; private to the identity hash.
     origin: String,
@@ -753,7 +774,8 @@ impl ErasedTool for McpTool {
             };
             let params =
                 CallToolRequestParams::new(self.remote_name.clone()).with_arguments(arguments);
-            let result = self.service.call_tool(params).await?;
+            let result =
+                client::call_tool(&self.service, &self.server, params, self.timeouts, &cx).await?;
             Ok(output(result, &self.images.join(cx.session.to_string())))
         })
     }
@@ -2647,6 +2669,7 @@ fn http_lifecycle() -> ClientLifecycleMode {
 /// Strings from the file go through [`expand`] here, at connect, so a
 /// `$(gh auth token)` runs once per connection and not on every reconcile.
 async fn connect(name: &str, spec: &ServerSpec, auth_dir: &Path) -> anyhow::Result<Service> {
+    let handler = client::McpClientHandler::new(name.to_owned());
     let service = match &spec.transport {
         #[cfg(not(target_os = "ios"))]
         Transport::Stdio {
@@ -2679,7 +2702,7 @@ async fn connect(name: &str, spec: &ServerSpec, auth_dir: &Path) -> anyhow::Resu
                     }
                 });
             }
-            ().serve(transport).await?
+            handler.serve(transport).await?
         }
         #[cfg(target_os = "ios")]
         Transport::Stdio { .. } => {
@@ -2701,11 +2724,12 @@ async fn connect(name: &str, spec: &ServerSpec, auth_dir: &Path) -> anyhow::Resu
                 .any(|k| k.eq_ignore_ascii_case("authorization"))
             {
                 // The user does auth by hand; leave them alone.
-                ().serve_with_lifecycle(
-                    StreamableHttpClientTransport::from_config(cfg),
-                    http_lifecycle(),
-                )
-                .await?
+                handler
+                    .serve_with_lifecycle(
+                        StreamableHttpClientTransport::from_config(cfg),
+                        http_lifecycle(),
+                    )
+                    .await?
             } else {
                 let http = reqwest::Client::new();
                 let mut manager = AuthorizationManager::new(url.as_str()).await?;
@@ -2716,11 +2740,15 @@ async fn connect(name: &str, spec: &ServerSpec, auth_dir: &Path) -> anyhow::Resu
                 // Discovery only when tokens exist; without them the request
                 // goes out plain and a 401 lands in `settle` as `login required`.
                 manager.initialize_from_store().await?;
-                ().serve_with_lifecycle(
-                    StreamableHttpClientTransport::with_client(AuthClient::new(http, manager), cfg),
-                    http_lifecycle(),
-                )
-                .await?
+                handler
+                    .serve_with_lifecycle(
+                        StreamableHttpClientTransport::with_client(
+                            AuthClient::new(http, manager),
+                            cfg,
+                        ),
+                        http_lifecycle(),
+                    )
+                    .await?
             }
         }
     };
@@ -2926,8 +2954,10 @@ async fn register(
                         direct: false,
                         returns: "Any".to_owned(),
                     },
+                    server: server.clone(),
                     remote_name: remote,
                     service: Arc::clone(&r.service),
+                    timeouts: client::CallTimeouts::for_server(r.spec.timeout),
                     source: ToolSource::Mcp {
                         server: server.clone(),
                         entry: r.spec.entry(dir),
@@ -3066,6 +3096,7 @@ mod tests {
                     .collect(),
                 cwd: None,
             },
+            timeout: None,
         }
     }
 
@@ -3214,6 +3245,7 @@ mod tests {
                 headers: BTreeMap::new(),
                 oauth: None,
             },
+            timeout: None,
         };
         let (a, b) = (
             http("https://api.example/mcp?region=eu&token=s3cret"),
@@ -3489,6 +3521,7 @@ mod tests {
                     .collect(),
                 oauth,
             },
+            timeout: None,
         };
         // Key order depends on whether `serde_json/preserve_order` is unified in.
         let mut got = parse_file("r", &json);
@@ -3796,6 +3829,7 @@ mod tests {
                 headers: BTreeMap::new(),
                 oauth: None,
             },
+            timeout: None,
         }
     }
 
@@ -3914,6 +3948,7 @@ mod tests {
                 )]),
                 oauth: None,
             },
+            timeout: None,
         };
         // `{e:#}`, never `{e:?}`: no chance of a header in the panic.
         let service = connect("github", &spec, dir.path())
@@ -3956,6 +3991,7 @@ mod tests {
                 headers: BTreeMap::new(),
                 oauth: None,
             },
+            timeout: None,
         };
         let started = std::time::Instant::now();
         let service = connect("gitmcp", &spec, dir.path())
@@ -5591,5 +5627,22 @@ mod tests {
             err.contains("mcp_config_refs"),
             "expected mcp_config_refs error, got: {err}"
         );
+    }
+
+    #[test]
+    fn entry_parses_per_server_timeout_secs() {
+        let json = serde_json::json!({
+            "mcpServers": {
+                "a": { "url": "https://a.example/mcp", "timeout_secs": 300 },
+                "b": { "command": "foo", "timeout": 90 },
+                "c": { "url": "https://c.example/mcp", "timeout_secs": 0 },
+                "d": { "url": "https://d.example/mcp" }
+            }
+        });
+        let map: BTreeMap<String, ServerSpec> = parse_file("t", &json).into_iter().collect();
+        assert_eq!(map["a"].timeout, Some(Duration::from_secs(300)));
+        assert_eq!(map["b"].timeout, Some(Duration::from_secs(90)));
+        assert_eq!(map["c"].timeout, None);
+        assert_eq!(map["d"].timeout, None);
     }
 }
