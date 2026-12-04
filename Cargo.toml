@@ -477,6 +477,11 @@ roxmltree = "0.21"
 svgtypes = "0.16"
 linesweeper = "0.5"
 image-compare = "0.5"
+ico = "0.6"
+icns = { version = "0.5", default-features = false, features = ["pngio"] }
+krilla = "0.8"
+krilla-svg = "0.8"
+vtracer = "1.0"
 
 [workspace.lints.rust]
 missing_docs = "warn"

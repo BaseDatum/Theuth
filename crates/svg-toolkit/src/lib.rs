@@ -4,8 +4,11 @@
 //! multi-format export, raster-to-SVG tracing, animation/frame rendering, and raster editing.
 
 pub mod build;
+pub mod export;
+pub mod image_edit;
 pub mod io;
 pub mod palette_util;
+pub mod trace;
 pub mod verify;
 
 use std::sync::Arc;
@@ -28,6 +31,11 @@ pub async fn register(rt: &Runtime) {
 pub async fn register_on(reg: &ActorRef<ToolRegistry>) {
     let _ = reg.ask(RegisterTool(Arc::new(build::SvgBuildTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(verify::SvgVerifyTool))).await;
+    let _ = reg.ask(RegisterTool(Arc::new(export::SvgExportTool))).await;
+    let _ = reg.ask(RegisterTool(Arc::new(trace::SvgTraceTool))).await;
+    let _ = reg
+        .ask(RegisterTool(Arc::new(image_edit::ImageEditTool)))
+        .await;
 }
 
 /// Engine plugin registering the SVG & image toolkit tools.

@@ -15,7 +15,11 @@ async-trait = { workspace = true }
 hex = { workspace = true }
 image = { workspace = true, features = ["png", "jpeg", "webp", "ico", "gif"] }
 image-compare = { workspace = true }
+icns = { workspace = true }
+ico = { workspace = true }
 kameo = { workspace = true }
+krilla = { workspace = true }
+krilla-svg = { workspace = true }
 kurbo = { workspace = true }
 linesweeper = { workspace = true }
 palette = { workspace = true }
@@ -29,6 +33,7 @@ sha2 = { workspace = true }
 svgtypes = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+vtracer = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
