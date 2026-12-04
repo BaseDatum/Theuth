@@ -1031,7 +1031,7 @@ async fn apply_row(
     skipped: &mut Vec<String>,
     now: u64,
     stashed: &mut bool,
-    mut won: Option<&mut Vec<Change>>,
+    won: Option<&mut Vec<Change>>,
 ) -> anyhow::Result<bool> {
     let mut tomb = store::tombstone(book, table, pk).await?;
     let mut clocks = store::col_clocks(book, table, pk).await?;
@@ -1125,7 +1125,7 @@ async fn apply_row(
     if winners.is_empty() {
         if deleted
             && let Some(t) = &tomb
-            && let Some(out) = won.as_deref_mut()
+            && let Some(out) = won
         {
             out.push(Change {
                 table: table.to_owned(),
@@ -1188,7 +1188,7 @@ async fn apply_row(
             // that on the next connect). Skipped; the col clocks stay unset so it lands then.
             if deleted
                 && let Some(t) = &tomb
-                && let Some(out) = won.as_deref_mut()
+                && let Some(out) = won
             {
                 out.push(Change {
                     table: table.to_owned(),
@@ -1209,7 +1209,7 @@ async fn apply_row(
     if !deleted {
         store::unbury(book, table, pk).await?;
     }
-    if let Some(out) = won.as_deref_mut() {
+    if let Some(out) = won {
         for &col in &cols {
             out.push(winners[col].0.clone());
         }
