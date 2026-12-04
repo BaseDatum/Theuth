@@ -184,8 +184,10 @@ Nice=5
 CPUWeight=50
 EOF
 vcpus=$(nproc 2>/dev/null || echo 0)
+engine_cpu_quota=''
 if [ "$vcpus" -gt 0 ] && [ "$vcpus" -le 2 ]; then
-	printf 'CPUQuota=150%%\n' >>"$tmpdir/10-priority.conf"
+	engine_cpu_quota="$((vcpus * 75))%"
+	printf 'CPUQuota=%s\n' "$engine_cpu_quota" >>"$tmpdir/10-priority.conf"
 fi
 
 xvnc_changed=0
@@ -214,6 +216,15 @@ if ! cmp -s "$tmpdir/10-priority.conf" /etc/systemd/system/theuth-engine.service
 fi
 
 systemctl daemon-reload
+engine_priority_applied=0
+if [ "$priority_changed" -eq 1 ] && systemctl is-active --quiet theuth-engine.service; then
+	systemctl set-property --runtime theuth-engine.service CPUWeight=50 "CPUQuota=${engine_cpu_quota}"
+	engine_pid=$(systemctl show -p MainPID --value theuth-engine.service 2>/dev/null || echo 0)
+	if [ -n "$engine_pid" ] && [ "$engine_pid" -gt 0 ] 2>/dev/null; then
+		renice -n 5 -p "$engine_pid" >/dev/null
+	fi
+	engine_priority_applied=1
+fi
 if [ "$xvnc_changed" -eq 1 ]; then
 	systemctl restart theuth-xvnc.service
 fi
@@ -222,4 +233,4 @@ if [ "$websockify_changed" -eq 1 ]; then
 fi
 systemctl restart theuth-wm.service
 
-echo "repair-desktop: done (configs_written=${written}, xvnc_restarted=${xvnc_changed}, wm_unit_updated=${wm_changed}, websockify_restarted=${websockify_changed}, engine_priority_updated=${priority_changed}, wm_restarted=1)"
+echo "repair-desktop: done (configs_written=${written}, xvnc_restarted=${xvnc_changed}, wm_unit_updated=${wm_changed}, websockify_restarted=${websockify_changed}, engine_priority_updated=${priority_changed}, engine_priority_applied=${engine_priority_applied}, wm_restarted=1)"

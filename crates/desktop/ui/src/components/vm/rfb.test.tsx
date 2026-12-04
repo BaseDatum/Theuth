@@ -267,4 +267,38 @@ describe('useRfb and NodeDesktopView', () => {
     expect(resizeFalseIdx).toBeGreaterThan(viewFalseIdx)
     expect(resizeTrueIdx).toBeGreaterThan(resizeFalseIdx)
   })
+
+  test('switching fitMode dynamically from scale to resize resets compressionLevel to noVNC default (2)', async () => {
+    await act(async () => {
+      root.render(h(ResizeHarness, { viewOnly: false, fit: true, fitMode: 'scale' }))
+    })
+    await flushMicrotasks()
+
+    expect(instances).toHaveLength(1)
+    const rfb = instances[0]!
+    expect(rfb.scaleViewport).toBe(true)
+    expect(rfb.resizeSession).toBe(false)
+    expect(rfb.compressionLevel).toBe(1)
+    expect(rfb.qualityLevel).toBe(6)
+
+    rfb.log.length = 0
+
+    await act(async () => {
+      root.render(h(ResizeHarness, { viewOnly: false, fit: true, fitMode: 'resize' }))
+    })
+
+    expect(rfb.scaleViewport).toBe(false)
+    expect(rfb.resizeSession).toBe(true)
+    expect(rfb.compressionLevel).toBe(2)
+    expect(rfb.qualityLevel).toBe(6)
+    expect(rfb.log).toContainEqual(['compressionLevel', 2])
+
+    await act(async () => {
+      root.render(h(ResizeHarness, { viewOnly: false, fit: true, fitMode: 'scale' }))
+    })
+
+    expect(rfb.scaleViewport).toBe(true)
+    expect(rfb.resizeSession).toBe(false)
+    expect(rfb.compressionLevel).toBe(1)
+  })
 })

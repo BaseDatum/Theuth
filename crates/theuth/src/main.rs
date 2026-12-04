@@ -1759,14 +1759,28 @@ fn resolve_worker_threads(override_raw: Option<&str>, available: usize) -> usize
     available.max(MIN_WORKER_THREADS)
 }
 
+fn resolve_worker_threads_from(
+    theuth_override: Option<&str>,
+    tokio_override: Option<&str>,
+    available: usize,
+) -> usize {
+    let env_override = theuth_override
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| tokio_override.filter(|s| !s.trim().is_empty()));
+    resolve_worker_threads(env_override, available)
+}
+
 fn runtime_worker_threads() -> usize {
-    let env_override = std::env::var("THEUTH_WORKER_THREADS")
-        .ok()
-        .or_else(|| std::env::var("TOKIO_WORKER_THREADS").ok());
+    let theuth_override = std::env::var("THEUTH_WORKER_THREADS").ok();
+    let tokio_override = std::env::var("TOKIO_WORKER_THREADS").ok();
     let available = std::thread::available_parallelism()
         .map(usize::from)
         .unwrap_or(MIN_WORKER_THREADS);
-    resolve_worker_threads(env_override.as_deref(), available)
+    resolve_worker_threads_from(
+        theuth_override.as_deref(),
+        tokio_override.as_deref(),
+        available,
+    )
 }
 
 fn main() -> anyhow::Result<()> {
@@ -3216,5 +3230,14 @@ mod tests {
         assert_eq!(resolve_worker_threads(Some(" 2 "), 8), 2);
         assert_eq!(resolve_worker_threads(Some("0"), 2), 4);
         assert_eq!(resolve_worker_threads(Some("bogus"), 8), 8);
+    }
+
+    #[test]
+    fn worker_threads_empty_theuth_override_falls_back_to_tokio() {
+        assert_eq!(resolve_worker_threads_from(Some(""), Some("6"), 2), 6);
+        assert_eq!(resolve_worker_threads_from(Some("  \t "), Some("6"), 2), 6);
+        assert_eq!(resolve_worker_threads_from(Some("8"), Some("6"), 2), 8);
+        assert_eq!(resolve_worker_threads_from(Some(""), Some("  "), 2), 4);
+        assert_eq!(resolve_worker_threads_from(None, Some("6"), 2), 6);
     }
 }

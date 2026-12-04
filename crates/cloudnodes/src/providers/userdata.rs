@@ -113,7 +113,8 @@ mod tests {
                 && s.contains("tint2")
                 && s.contains("-AlwaysShared")
                 && s.contains("10-priority.conf")
-                && s.contains("CPUQuota=150%%")
+                && s.contains("CPUQuota=%d%%")
+                && s.contains("$((vcpus * 75))")
         );
 
         let empty = render("lab", DEV, "", MANIFEST, false).unwrap();
@@ -170,6 +171,12 @@ mod tests {
         );
         assert_eq!(prio_init, heredoc(REPAIR_SH, "\"$tmpdir/10-priority.conf\""));
         assert!(prio_init.contains("Nice=5") && prio_init.contains("CPUWeight=50"));
+        assert!(
+            REPAIR_SH.contains("$((vcpus * 75))%")
+                && REPAIR_SH.contains("systemctl set-property --runtime theuth-engine.service CPUWeight=50 \"CPUQuota=${engine_cpu_quota}\"")
+                && REPAIR_SH.contains("renice -n 5 -p \"$engine_pid\"")
+                && REPAIR_SH.contains("engine_priority_applied=${engine_priority_applied}")
+        );
     }
 
     #[test]

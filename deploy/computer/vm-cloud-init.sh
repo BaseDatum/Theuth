@@ -113,7 +113,7 @@ CPUWeight=50
 EOF
 vcpus=$(nproc 2>/dev/null || echo 0)
 if [ "$vcpus" -gt 0 ] && [ "$vcpus" -le 2 ]; then
-	printf 'CPUQuota=150%%\n' >>/etc/systemd/system/theuth-engine.service.d/10-priority.conf
+	printf 'CPUQuota=%d%%\n' "$((vcpus * 75))" >>/etc/systemd/system/theuth-engine.service.d/10-priority.conf
 fi
 
 cat >/etc/systemd/system/theuth-join.service <<'EOF'

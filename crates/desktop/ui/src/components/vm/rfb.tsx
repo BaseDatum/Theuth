@@ -28,6 +28,8 @@ function chord(r: RFB, mods: [number, string][], key: [number, string]) {
 export type Conn = 'connecting' | 'connected' | 'reconnecting' | 'failed'
 const RETRY_MS = [1000, 2000, 4000, 8000, 15000]
 const MAX_CONSECUTIVE_FAILURES = 5
+const NOVNC_DEFAULT_COMPRESSION_LEVEL = 2
+const SCALE_COMPRESSION_LEVEL = 1
 
 export type RfbAccess = { ws_url: string; password: string; engine?: string | null }
 export type FitMode = 'scale' | 'resize'
@@ -117,7 +119,7 @@ export function useRfb(
       if (cur.fitMode === 'scale') {
         s.resizeSession = false
         s.scaleViewport = cur.fit
-        s.compressionLevel = 1
+        s.compressionLevel = SCALE_COMPRESSION_LEVEL
       } else {
         s.scaleViewport = false
         s.resizeSession = cur.fit
@@ -198,9 +200,12 @@ export function useRfb(
     if (fitMode === 'scale') {
       s.resizeSession = false
       s.scaleViewport = fit
-      s.compressionLevel = 1
+      s.compressionLevel = SCALE_COMPRESSION_LEVEL
     } else {
       s.scaleViewport = false
+      if (s.compressionLevel !== NOVNC_DEFAULT_COMPRESSION_LEVEL) {
+        s.compressionLevel = NOVNC_DEFAULT_COMPRESSION_LEVEL
+      }
       if (wasViewOnly && !viewOnly && fit) {
         // Re-trigger remote resize now that input is enabled.
         s.resizeSession = false

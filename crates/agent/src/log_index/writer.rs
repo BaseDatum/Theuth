@@ -76,8 +76,10 @@ fn backfill_pace_sleep(work: Duration, duty_pct: u32, max_sleep: Duration) -> Du
     sleep.min(max_sleep)
 }
 
-/// Best-effort lower the writer thread's priority on Linux and macOS so background
+/// Best-effort lower the writer thread's priority on Linux so background
 /// backfill never starves foreground Tokio workers or desktop tunnels.
+/// On macOS, the duty-cycle pacing already covers backfill without risking
+/// `PRIO_DARWIN_BG` I/O throttling on live indexing or lock priority inversion.
 fn lower_writer_thread_priority() {
     #[cfg(target_os = "linux")]
     {
@@ -89,15 +91,6 @@ fn lower_writer_thread_priority() {
             let current = libc::getpriority(libc::PRIO_PROCESS, 0);
             let target = current.saturating_add(10).clamp(10, 19);
             let _ = libc::setpriority(libc::PRIO_PROCESS, 0, target);
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        // On macOS, `PRIO_PROCESS` would lower the whole process; `PRIO_DARWIN_THREAD`
-        // with `who = 0` lowers only this thread to the background CPU/I/O tier.
-        // SAFETY: `setpriority` is a thread-safe libc syscall with scalar arguments.
-        unsafe {
-            let _ = libc::setpriority(libc::PRIO_DARWIN_THREAD, 0, libc::PRIO_DARWIN_BG);
         }
     }
 }
