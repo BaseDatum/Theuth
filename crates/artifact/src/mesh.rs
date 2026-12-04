@@ -361,6 +361,9 @@ pub async fn serve_on_with_blobs(
                 if let Some(task) = prune_task {
                     let _ = task.await;
                 }
+                if let Some(svc) = blobs {
+                    svc.shutdown().await;
+                }
                 return;
             }
             a = transport.accept(ALPN_ARTIFACTS) => a,
@@ -2853,6 +2856,41 @@ mod tests {
 
             svc.shutdown().await;
             owner.shutdown().await;
+        }
+
+        /// Cancelling `rt.shutdown` causes `serve_on_with_blobs` to call `blobs.shutdown().await`
+        /// before returning, releasing the `redb` database lock immediately even if another `Arc`
+        /// clone of `BlobService` is still held.
+        #[tokio::test]
+        async fn serve_on_with_blobs_shuts_down_store_on_cancel() {
+            let owner = LoopbackEngine::new("owner", true, false).await;
+            let blobs_dir = owner.dir.path().join(BLOBS_DIR);
+            let kept_arc = owner.blobs.as_ref().unwrap().clone();
+
+            let rt = owner.rt.clone();
+            let transport: Arc<dyn Transport> = owner.net.clone();
+            let stores = owner.stores.clone();
+            let blobs = owner.blobs.clone();
+            let handle = tokio::spawn(async move {
+                serve_on_with_blobs(rt, transport, stores, blobs).await;
+            });
+
+            // Let the accept loop and startup prune spin up, then cancel shutdown.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            owner.rt.shutdown.cancel();
+            tokio::time::timeout(Duration::from_secs(5), handle)
+                .await
+                .expect("serve_on_with_blobs exits promptly on cancel")
+                .expect("serve task did not panic");
+
+            // Because `serve_on_with_blobs` called `blobs.shutdown().await`, reopening the
+            // underlying store succeeds right away even while `kept_arc` is still in scope.
+            let reopened = iroh_blobs::store::fs::FsStore::load(&blobs_dir)
+                .await
+                .expect("store lock released by serve_on_with_blobs shutdown");
+            reopened.shutdown().await.unwrap();
+            drop(kept_arc);
+            owner.net.shutdown().await;
         }
     }
 }
