@@ -1578,23 +1578,23 @@ fn run_wlr_input(
         }
     };
 
-    let drain_output_updates =
-        |queue: &mut wayland_client::EventQueue<InputBindState>, st: &mut InputBindState| {
-            let _ = queue.dispatch_pending(st);
-            if let Some(guard) = queue.prepare_read() {
-                let mut pfd = libc::pollfd {
-                    fd: guard.connection_fd().as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                // SAFETY: valid single-element non-blocking `pollfd`.
-                let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
-                if rc > 0 && (pfd.revents & libc::POLLIN) != 0 {
-                    let _ = guard.read();
-                    let _ = queue.dispatch_pending(st);
-                }
+    let drain_output_updates = |queue: &mut wayland_client::EventQueue<InputBindState>,
+                                st: &mut InputBindState| {
+        let _ = queue.dispatch_pending(st);
+        if let Some(guard) = queue.prepare_read() {
+            let mut pfd = libc::pollfd {
+                fd: guard.connection_fd().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: valid single-element non-blocking `pollfd`.
+            let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+            if rc > 0 && (pfd.revents & libc::POLLIN) != 0 {
+                let _ = guard.read();
+                let _ = queue.dispatch_pending(st);
             }
-        };
+        }
+    };
 
     while let Ok(cmd) = cmd_rx.recv() {
         match cmd {
@@ -1837,7 +1837,10 @@ mod tests {
 
         // Empty or zero-sized outputs yield None.
         assert_eq!(compute_output_layout_bounds(&[]), None);
-        assert_eq!(compute_output_layout_bounds(&[(0, 0, 0, 0, 1.0, false)]), None);
+        assert_eq!(
+            compute_output_layout_bounds(&[(0, 0, 0, 0, 1.0, false)]),
+            None
+        );
     }
 
     #[test]
@@ -1853,7 +1856,8 @@ mod tests {
         assert_eq!(layout.width, 5760.0);
 
         // Window on headless output at origin (1920, 40), click at local (100, 60).
-        let (gx, gy, ext_w, ext_h) = translate_wlr_pointer_coords((1920.0, 40.0), 100.0, 60.0, layout);
+        let (gx, gy, ext_w, ext_h) =
+            translate_wlr_pointer_coords((1920.0, 40.0), 100.0, 60.0, layout);
         assert_eq!((ext_w, ext_h), (5760, 1080));
         assert_eq!((gx, gy), (3940, 100));
 

@@ -378,12 +378,12 @@ fn run_pipewire_loop(
                 let end = chunk_offset.saturating_add(chunk_size).min(slice.len());
                 if chunk_offset < end {
                     if is_dmabuf {
-                        if !dma_buf_sync(fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ) {
-                            None
-                        } else {
+                        if dma_buf_sync(fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ) {
                             let copied = slice[chunk_offset..end].to_vec();
                             let _ = dma_buf_sync(fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
                             Some(copied)
+                        } else {
+                            None
                         }
                     } else {
                         Some(slice[chunk_offset..end].to_vec())
@@ -430,7 +430,7 @@ fn run_pipewire_loop(
     };
     let Some(linear_dmabuf_pod_bytes) = build_format_param_pod(target_fps, true) else {
         let _ = init_tx.send(Err(
-            "failed to serialize SPA linear DMA-BUF EnumFormat pod".to_owned(),
+            "failed to serialize SPA linear DMA-BUF EnumFormat pod".to_owned()
         ));
         return;
     };
@@ -541,7 +541,10 @@ mod tests {
         // Valid offset + size succeeds.
         assert_eq!(mmap_read_fd(fd, 2, 4, false), Some(vec![30, 40, 50, 60]));
         // Exact EOF boundary succeeds.
-        assert_eq!(mmap_read_fd(fd, 0, 8, false), Some(vec![10, 20, 30, 40, 50, 60, 70, 80]));
+        assert_eq!(
+            mmap_read_fd(fd, 0, 8, false),
+            Some(vec![10, 20, 30, 40, 50, 60, 70, 80])
+        );
         // Undersized file (offset + size > st_size) is rejected instead of SIGBUSing.
         assert_eq!(mmap_read_fd(fd, 4, 5, false), None);
         assert_eq!(mmap_read_fd(fd, 0, 9, false), None);

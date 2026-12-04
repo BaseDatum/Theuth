@@ -55,10 +55,13 @@ pub struct X11Host {
     saved_frames: Arc<Mutex<HashMap<u32, SavedWindowFrame>>>,
 }
 
-fn build_saved_x11_frame(xid: u32, initial_info: &WindowInfo) -> Result<SavedWindowFrame, HostError> {
-    let bounds = initial_info.bounds.ok_or_else(|| {
-        HostError::WindowNotFound(format!("window x11-{xid} has no geometry"))
-    })?;
+fn build_saved_x11_frame(
+    xid: u32,
+    initial_info: &WindowInfo,
+) -> Result<SavedWindowFrame, HostError> {
+    let bounds = initial_info
+        .bounds
+        .ok_or_else(|| HostError::WindowNotFound(format!("window x11-{xid} has no geometry")))?;
     Ok(SavedWindowFrame {
         native_wid: u64::from(xid),
         pid: initial_info.pid,
@@ -457,8 +460,7 @@ impl Host for X11Host {
                         thread::sleep(frame_interval - elapsed);
                     }
                 }
-            })
-        {
+            }) {
             Ok(h) => h,
             Err(e) => {
                 self.rollback_failed_open(xid, claimed_saved).await;

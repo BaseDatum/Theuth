@@ -236,11 +236,7 @@ pub async fn sway_get_window_bounds(wl_id: &str) -> Result<Option<WindowBounds>,
 }
 
 /// Move a Sway window back to the primary non-headless output (if one exists) and restore its size.
-pub async fn sway_restore_window(
-    con_id: i64,
-    width: f64,
-    height: f64,
-) -> Result<(), HostError> {
+pub async fn sway_restore_window(con_id: i64, width: f64, height: f64) -> Result<(), HostError> {
     let mut conn = SwayConnection::new()
         .await
         .map_err(|e| HostError::Unavailable(format!("swayipc connect: {e}")))?;
@@ -631,20 +627,16 @@ async fn run_kwin_ephemeral_script_on(conn: &DbusConnection, js: &str) -> Result
     let tmp_path = std::env::temp_dir().join(format!("{plugin_name}.js"));
     platform::files::write_private(&tmp_path, js.as_bytes()).map_err(HostError::Io)?;
 
-    let scripting = match Proxy::new(
-        conn,
-        "org.kde.KWin",
-        "/Scripting",
-        "org.kde.kwin.Scripting",
-    )
-    .await
-    {
-        Ok(p) => p,
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(HostError::Unavailable(format!("KWin /Scripting proxy: {e}")));
-        }
-    };
+    let scripting =
+        match Proxy::new(conn, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting").await {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(HostError::Unavailable(format!(
+                    "KWin /Scripting proxy: {e}"
+                )));
+            }
+        };
 
     let path_str = tmp_path.to_string_lossy().into_owned();
     let script_id: i32 = match scripting
@@ -662,8 +654,13 @@ async fn run_kwin_ephemeral_script_on(conn: &DbusConnection, js: &str) -> Result
     // `Proxy::new` only validates the object path locally, so branch to Plasma 5 on `run()` error.
     let p6_path = format!("/Scripting/Script{script_id}");
     let p5_path = format!("/{script_id}");
-    let run_res = match Proxy::new(conn, "org.kde.KWin", p6_path.as_str(), "org.kde.kwin.Script")
-        .await
+    let run_res = match Proxy::new(
+        conn,
+        "org.kde.KWin",
+        p6_path.as_str(),
+        "org.kde.kwin.Script",
+    )
+    .await
     {
         Ok(proxy) => match proxy.call::<_, _, ()>("run", &()).await {
             Ok(()) => Ok(()),
@@ -877,21 +874,15 @@ mod tests {
         assert_eq!(exact.actual_w, 1024.0);
         assert_eq!(exact.actual_h, 768.0);
 
-        let clamped = parse_kwin_geometry_report(
-            r#"{"found":true,"width":800,"height":600}"#,
-            1024.0,
-            768.0,
-        )
-        .expect("clamped report");
+        let clamped =
+            parse_kwin_geometry_report(r#"{"found":true,"width":800,"height":600}"#, 1024.0, 768.0)
+                .expect("clamped report");
         assert!(clamped.clamped);
         assert_eq!(clamped.actual_w, 800.0);
         assert_eq!(clamped.actual_h, 600.0);
 
-        let missing = parse_kwin_geometry_report(
-            r#"{"found":false,"width":0,"height":0}"#,
-            1024.0,
-            768.0,
-        );
+        let missing =
+            parse_kwin_geometry_report(r#"{"found":false,"width":0,"height":0}"#, 1024.0, 768.0);
         assert!(matches!(missing, Err(HostError::WindowNotFound(_))));
     }
 

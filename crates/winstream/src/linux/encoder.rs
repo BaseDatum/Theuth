@@ -846,6 +846,7 @@ impl LinuxEncoder {
         let (dst_w, dst_h) = scaled_even_dimensions(frame.width, frame.height, max_edge);
         convert_to_packed_bgra(frame, dst_w, dst_h, &mut self.bgra_scratch);
 
+        #[cfg_attr(not(feature = "linux-gst"), allow(unused_mut))]
         let mut params = EncodeFrameParams {
             width: dst_w,
             height: dst_h,
@@ -1290,9 +1291,7 @@ pub mod gst_hw {
         let pipeline = match elem.dynamic_cast::<gst::Pipeline>() {
             Ok(p) => p,
             Err(_) => {
-                return fail_startup(HostError::Other(
-                    "gst element is not a Pipeline".to_owned(),
-                ));
+                return fail_startup(HostError::Other("gst element is not a Pipeline".to_owned()));
             }
         };
         let Some(appsink) = pipeline
@@ -1719,7 +1718,10 @@ mod tests {
         // Only VideoConfig should be emitted; the 0-byte VideoKey must be skipped.
         let first = rx.try_recv().expect("VideoConfig emitted");
         assert_eq!(first.header.frame_type, FrameType::VideoConfig);
-        assert!(rx.try_recv().is_err(), "0-byte VideoKey must not be emitted");
+        assert!(
+            rx.try_recv().is_err(),
+            "0-byte VideoKey must not be emitted"
+        );
     }
 
     #[test]

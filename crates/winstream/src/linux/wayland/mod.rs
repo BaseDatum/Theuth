@@ -263,7 +263,8 @@ impl WaylandHost {
         let (cap, cap_w, cap_h) = match cap_res {
             Ok(v) => v,
             Err(e) => {
-                self.cleanup_sway_parking(headless_output, saved_frame).await;
+                self.cleanup_sway_parking(headless_output, saved_frame)
+                    .await;
                 return Err(e);
             }
         };
@@ -290,7 +291,8 @@ impl WaylandHost {
             Ok(enc) => enc,
             Err(e) => {
                 drop(cap);
-                self.cleanup_sway_parking(headless_output, saved_frame).await;
+                self.cleanup_sway_parking(headless_output, saved_frame)
+                    .await;
                 return Err(e);
             }
         };
@@ -380,11 +382,11 @@ impl WaylandHost {
                     }
                 }
                 cap.stop();
-            })
-        {
+            }) {
             Ok(h) => h,
             Err(e) => {
-                self.cleanup_sway_parking(headless_output, saved_frame).await;
+                self.cleanup_sway_parking(headless_output, saved_frame)
+                    .await;
                 return Err(HostError::Other(format!("spawn wlr encoder thread: {e}")));
             }
         };
@@ -551,14 +553,17 @@ impl WaylandHost {
             .size
             .map(|(w, h)| (f64::from(w.max(2)), f64::from(h.max(2))));
         let (init_logical_w, init_logical_h) = portal_logical_size.unwrap_or((1280.0, 720.0));
-        let init_scale = eis_scale.filter(|&s| s.is_finite() && s >= 1.0).unwrap_or(1.0);
+        let init_scale = eis_scale
+            .filter(|&s| s.is_finite() && s >= 1.0)
+            .unwrap_or(1.0);
         let init_phys_w = (init_logical_w * f64::from(init_scale)).round().max(2.0) as u32;
         let init_phys_h = (init_logical_h * f64::from(init_scale)).round().max(2.0) as u32;
         let origin = stream_info
             .position
             .map_or((0.0, 0.0), |(x, y)| (f64::from(x), f64::from(y)));
         let (negotiated_codec, negotiated_backend) = negotiate_linux_encoder(&config);
-        let (width_px, height_px) = scaled_even_dimensions(init_phys_w, init_phys_h, config.max_edge);
+        let (width_px, height_px) =
+            scaled_even_dimensions(init_phys_w, init_phys_h, config.max_edge);
         let stream_id = format!(
             "wl-pw-{}-{}",
             stream_info.node_id,
@@ -593,8 +598,7 @@ impl WaylandHost {
                 let worker_ctrl = Arc::clone(&hw_control);
                 let worker_title = title.clone();
                 let node_id = stream_info.node_id;
-                let (startup_tx, startup_rx) =
-                    std::sync::mpsc::channel::<Result<(), HostError>>();
+                let (startup_tx, startup_rx) = std::sync::mpsc::channel::<Result<(), HostError>>();
 
                 if let Ok(worker) = thread::Builder::new()
                     .name(format!("winstream-gst-pw-{node_id}"))
@@ -1002,10 +1006,10 @@ impl Host for WaylandHost {
         let stream_id = self.find_stream_for_window(window_id);
 
         let stream_snapshot = stream_id.as_deref().and_then(|sid| {
-            self.streams
-                .lock()
-                .ok()
-                .and_then(|m| m.get(sid).map(|s| (s.logical_w, s.logical_h, s.capabilities.resize)))
+            self.streams.lock().ok().and_then(|m| {
+                m.get(sid)
+                    .map(|s| (s.logical_w, s.logical_h, s.capabilities.resize))
+            })
         });
 
         let wl_id = match window_id {
@@ -1187,9 +1191,8 @@ impl Host for WaylandHost {
     async fn restore_orphaned(&self, entries: &[SavedWindowFrame]) -> Result<(), HostError> {
         if self.compositor == CompositorKind::Sway && !entries.is_empty() {
             for entry in entries {
-                let _ =
-                    wm::sway_restore_window(entry.native_wid as i64, entry.width, entry.height)
-                        .await;
+                let _ = wm::sway_restore_window(entry.native_wid as i64, entry.width, entry.height)
+                    .await;
             }
             wm::sway_unplug_empty_headless_outputs().await;
         }
