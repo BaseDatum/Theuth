@@ -5,7 +5,7 @@ import { Explorer } from '@/components/artifacts/Explorer'
 import { POPOUT, artifactsRail } from '@/lib/popout'
 import type { Kind } from "@/rpc/bindings/method.artifact.output"
 
-const KINDS: Record<Kind, true> = { markdown: true, text: true, csv: true, image: true, svg: true, pdf: true, html: true, file: true, app: true, archive: true, mermaid: true, model: true, scene: true }
+const KINDS: Record<Kind, true> = { markdown: true, text: true, csv: true, image: true, video: true, audio: true, svg: true, pdf: true, html: true, file: true, app: true, archive: true, mermaid: true, model: true, scene: true }
 
 /**
  * `?q=`, `?kind=`, `?session=` prefill the rail's filters. An artifact window shows the viewer alone, no rail; every

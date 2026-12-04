@@ -121,6 +121,9 @@ pub(crate) async fn delete_endless_in(
         // conversation's substance; they go with the session.
         "DELETE FROM endless_generations WHERE session_id = ?",
         "DELETE FROM endless_ledger WHERE session_id = ?",
+        // 238 D3: node-local desk-level ledger rows owned by this session.
+        "DELETE FROM desk_ledger_items WHERE desk_id = ?",
+        "DELETE FROM desk_ledger_meta WHERE desk_id = ?",
     ] {
         sqlx::query(sql).bind(sid).execute(&mut *conn).await?;
     }
@@ -141,6 +144,7 @@ pub(crate) async fn fork_endless_in(
     new: &str,
     eff_end: i64,
     stripped_seq: Option<i64>,
+    copy_ledger: bool,
 ) -> anyhow::Result<()> {
     let mode_str: String = sqlx::query_scalar("SELECT memory FROM sessions WHERE id = ?")
         .bind(old)
@@ -155,13 +159,12 @@ pub(crate) async fn fork_endless_in(
 
     // Only keep units strictly before `unit_end` (and before the first excluded
     // unit index so the copied prefix stays contiguous from 0).
-    let first_excluded_i: Option<i64> = sqlx::query_scalar(
-        "SELECT MIN(i) FROM endless_units WHERE session_id = ?1 AND seq >= ?2",
-    )
-    .bind(old)
-    .bind(unit_end)
-    .fetch_one(&mut *tx)
-    .await?;
+    let first_excluded_i: Option<i64> =
+        sqlx::query_scalar("SELECT MIN(i) FROM endless_units WHERE session_id = ?1 AND seq >= ?2")
+            .bind(old)
+            .bind(unit_end)
+            .fetch_one(&mut *tx)
+            .await?;
 
     if let Some(limit_i) = first_excluded_i {
         sqlx::query(
@@ -242,41 +245,45 @@ pub(crate) async fn fork_endless_in(
     .execute(&mut *tx)
     .await?;
 
-    // Copy the state ledger. On a mid-history cut that dropped units >= t_kept,
-    // clamp `scanned` and drop unit-keyed suggestions/entries past `t_kept` so
-    // the fork does not skip scanning new units or hold dangling references.
-    let ledger_row: Option<(String, String)> =
-        sqlx::query_as("SELECT body, updated_at FROM endless_ledger WHERE session_id = ?1")
-            .bind(old)
-            .fetch_optional(&mut *tx)
-            .await?;
-    if let Some((body, updated_at)) = ledger_row {
-        let body = if first_excluded_i.is_some() {
-            let limit = u64::try_from(t_kept).unwrap_or(0);
-            match serde_json::from_str::<crate::endless::ledger::Ledger>(&body) {
-                Ok(mut l)
-                    if l.scanned > limit
-                        || l.suggested.iter().any(|s| s.unit >= limit)
-                        || l.entries.iter().any(|e| e.unit.is_some_and(|u| u >= limit)) =>
-                {
-                    l.scanned = l.scanned.min(limit);
-                    l.suggested.retain(|s| s.unit < limit);
-                    l.entries.retain(|e| e.unit.is_none_or(|u| u < limit));
-                    l.to_json()
+    // Copy the state ledger when requested (`Store::fork` copies; `Store::fork_stream`
+    // omits because streams share the desk-level ledger, 238 D2/D3). On a mid-history
+    // cut that dropped units >= t_kept, clamp `scanned` and drop unit-keyed
+    // suggestions/entries past `t_kept` so the fork does not skip scanning new units
+    // or hold dangling references.
+    if copy_ledger {
+        let ledger_row: Option<(String, String)> =
+            sqlx::query_as("SELECT body, updated_at FROM endless_ledger WHERE session_id = ?1")
+                .bind(old)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if let Some((body, updated_at)) = ledger_row {
+            let body = if first_excluded_i.is_some() {
+                let limit = u64::try_from(t_kept).unwrap_or(0);
+                match serde_json::from_str::<crate::endless::ledger::Ledger>(&body) {
+                    Ok(mut l)
+                        if l.scanned > limit
+                            || l.suggested.iter().any(|s| s.unit >= limit)
+                            || l.entries.iter().any(|e| e.unit.is_some_and(|u| u >= limit)) =>
+                    {
+                        l.scanned = l.scanned.min(limit);
+                        l.suggested.retain(|s| s.unit < limit);
+                        l.entries.retain(|e| e.unit.is_none_or(|u| u < limit));
+                        l.to_json()
+                    }
+                    _ => body,
                 }
-                _ => body,
-            }
-        } else {
-            body
-        };
-        sqlx::query(
-            "INSERT INTO endless_ledger (session_id, body, updated_at) VALUES (?1, ?2, ?3)",
-        )
-        .bind(new)
-        .bind(body)
-        .bind(updated_at)
-        .execute(&mut *tx)
-        .await?;
+            } else {
+                body
+            };
+            sqlx::query(
+                "INSERT INTO endless_ledger (session_id, body, updated_at) VALUES (?1, ?2, ?3)",
+            )
+            .bind(new)
+            .bind(body)
+            .bind(updated_at)
+            .execute(&mut *tx)
+            .await?;
+        }
     }
 
     Ok(())
@@ -1094,6 +1101,739 @@ impl Store {
         .await?;
         tx.commit().await
     }
+
+    /// 238 D3: load the desk-level ledger for `desk_id` (falling back read-only to legacy `endless_ledger`).
+    pub async fn ledger_load(
+        &self,
+        desk_id: SessionId,
+    ) -> anyhow::Result<crate::endless::ledger::Ledger> {
+        use crate::endless::ledger::{Artefact, Entry, Ledger, Section, State, Suggestion};
+
+        let desk = desk_id.to_string();
+        let meta: Option<(i64, String, String, i64)> = sqlx::query_as(
+            "SELECT next_id, artefacts_json, suggested_json, scanned \
+             FROM desk_ledger_meta WHERE desk_id = ?1",
+        )
+        .bind(&desk)
+        .fetch_optional(&self.read)
+        .await?;
+
+        let Some((next_id, artefacts_json, suggested_json, scanned)) = meta else {
+            let legacy: Option<String> =
+                sqlx::query_scalar("SELECT body FROM endless_ledger WHERE session_id = ?1")
+                    .bind(&desk)
+                    .fetch_optional(&self.read)
+                    .await?;
+            return Ok(legacy.map(|b| Ledger::from_json(&b)).unwrap_or_default());
+        };
+
+        type ItemRow = (
+            String,
+            String,
+            String,
+            String,
+            Option<i64>,
+            i64,
+            Option<i64>,
+            i64,
+            Option<String>,
+        );
+        let rows: Vec<ItemRow> = sqlx::query_as(
+            "SELECT item_id, section, text, state, unit, created, closed, todo, stream \
+             FROM desk_ledger_items WHERE desk_id = ?1 \
+             ORDER BY CAST(SUBSTR(item_id, 2) AS INTEGER) ASC, item_id ASC",
+        )
+        .bind(&desk)
+        .fetch_all(&self.read)
+        .await?;
+
+        let entries = rows
+            .into_iter()
+            .map(
+                |(id, section, text, state, unit, created, closed, todo, stream)| Entry {
+                    id,
+                    section: Section::from_db_str(&section),
+                    text,
+                    state: State::from_db_str(&state),
+                    unit: unit.and_then(|u| u64::try_from(u).ok()),
+                    created: u32::try_from(created).unwrap_or(0),
+                    closed: closed.and_then(|c| u32::try_from(c).ok()),
+                    todo: todo != 0,
+                    stream,
+                },
+            )
+            .collect();
+
+        let artefacts: Vec<Artefact> = serde_json::from_str(&artefacts_json).unwrap_or_default();
+        let suggested: Vec<Suggestion> = serde_json::from_str(&suggested_json).unwrap_or_default();
+
+        Ok(Ledger {
+            next: u32::try_from(next_id).unwrap_or(0),
+            entries,
+            suggested,
+            artefacts,
+            notes: Vec::new(),
+            scanned: u64::try_from(scanned).unwrap_or(0),
+        })
+    }
+
+    /// 238 D3: atomically add one item to `desk_id`'s ledger (lazily migrating legacy blob first).
+    pub async fn ledger_add(
+        &self,
+        desk_id: SessionId,
+        section: crate::endless::ledger::Section,
+        text: &str,
+        generation: u32,
+        stream: Option<&str>,
+        closed: bool,
+    ) -> anyhow::Result<crate::endless::ledger::Entry> {
+        let desk = desk_id.to_string();
+        let mut tx = self.begin_write().await?;
+        let entry =
+            ledger_add_in(&mut tx, &desk, section, text, None, generation, false, stream, closed)
+                .await?;
+        tx.commit().await?;
+        Ok(entry)
+    }
+
+    /// 238 D3: atomically close or replace one item by `item_id` (`L<n>`) without touching other rows.
+    pub async fn ledger_update(
+        &self,
+        desk_id: SessionId,
+        item_id: &str,
+        update: LedgerItemUpdate,
+        generation: u32,
+        stream: Option<&str>,
+    ) -> anyhow::Result<LedgerUpdateOutcome> {
+        let desk = desk_id.to_string();
+        let mut tx = self.begin_write().await?;
+        let outcome = ledger_update_in(&mut tx, &desk, item_id, update, generation, stream).await?;
+        tx.commit().await?;
+        Ok(outcome)
+    }
+
+    /// 238 D3: merge newly scanned artefacts into `desk_ledger_meta.artefacts_json`
+    /// (dedup by path, cap `MAX_ARTEFACTS`).
+    pub async fn ledger_merge_artefacts(
+        &self,
+        desk_id: SessionId,
+        artefacts: &[crate::endless::ledger::Artefact],
+    ) -> anyhow::Result<()> {
+        use crate::endless::ledger::{Artefact, MAX_ARTEFACTS};
+
+        if artefacts.is_empty() {
+            return Ok(());
+        }
+        let desk = desk_id.to_string();
+        let mut tx = self.begin_write().await?;
+        ensure_ledger_migrated_in(&mut tx, &desk).await?;
+        let raw: String =
+            sqlx::query_scalar("SELECT artefacts_json FROM desk_ledger_meta WHERE desk_id = ?1")
+                .bind(&desk)
+                .fetch_one(&mut *tx)
+                .await?;
+        let mut list: Vec<Artefact> = serde_json::from_str(&raw).unwrap_or_default();
+        for a in artefacts {
+            list.retain(|existing| existing.path != a.path);
+            list.push(a.clone());
+        }
+        if list.len() > MAX_ARTEFACTS {
+            let over = list.len() - MAX_ARTEFACTS;
+            list.drain(..over);
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        sqlx::query(
+            "UPDATE desk_ledger_meta SET artefacts_json = ?1, updated_at = ?2 WHERE desk_id = ?3",
+        )
+        .bind(serde_json::to_string(&list)?)
+        .bind(&now)
+        .bind(&desk)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await
+    }
+
+    /// 238 D3: replace only `todo = 1` items scoped to `(desk_id, stream)`.
+    pub async fn ledger_mirror_todos(
+        &self,
+        desk_id: SessionId,
+        stream: Option<&str>,
+        todos: &[(String, bool)],
+        generation: u32,
+    ) -> anyhow::Result<()> {
+        use crate::endless::ledger::{Section, cap_entry};
+
+        let desk = desk_id.to_string();
+        let normalized: Vec<(String, bool)> = todos
+            .iter()
+            .map(|(t, done)| (cap_entry(t), *done))
+            .collect();
+        let mut tx = self.begin_write().await?;
+        ensure_ledger_migrated_in(&mut tx, &desk).await?;
+        let resolved_stream = resolve_desk_stream_in(&mut tx, &desk, stream).await?;
+        let stream_key = resolved_stream.as_deref().unwrap_or("");
+
+        let existing: Vec<(String, String)> = sqlx::query_as(
+            "SELECT item_id, text FROM desk_ledger_items \
+             WHERE desk_id = ?1 AND todo = 1 AND state = 'open' \
+               AND COALESCE(stream, '') = ?2",
+        )
+        .bind(&desk)
+        .bind(stream_key)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut still_open: Vec<String> = Vec::new();
+        for (item_id, text) in existing {
+            let listed_open = normalized.iter().any(|(t, done)| !done && *t == text);
+            if !listed_open {
+                sqlx::query(
+                    "UPDATE desk_ledger_items SET state = 'closed', closed = ?1, updated_at = ?2 \
+                     WHERE desk_id = ?3 AND item_id = ?4",
+                )
+                .bind(i64::from(generation))
+                .bind(&now)
+                .bind(&desk)
+                .bind(&item_id)
+                .execute(&mut *tx)
+                .await?;
+            } else {
+                still_open.push(text);
+            }
+        }
+
+        for (text, done) in &normalized {
+            if *done || still_open.iter().any(|t| t == text) {
+                continue;
+            }
+            ledger_add_in(
+                &mut tx,
+                &desk,
+                Section::OpenTasks,
+                text,
+                None,
+                generation,
+                true,
+                resolved_stream.as_deref(),
+                false,
+            )
+            .await?;
+            still_open.push(text.clone());
+        }
+
+        tx.commit().await
+    }
+
+    /// 238 D3: execute one `ledger` tool op atomically against `desk_id`'s item-level ledger.
+    pub async fn ledger_apply_op(
+        &self,
+        desk_id: SessionId,
+        op: &crate::endless::ledger::Op,
+        generation: u32,
+        stream: Option<&str>,
+    ) -> Result<LedgerOpResult, String> {
+        use crate::endless::ledger::{Section, Suggestion, WRITTEN_ONLY, cap_entry};
+
+        let verb = op.op.trim();
+        if verb == "list" {
+            let ledger = self
+                .ledger_load(desk_id)
+                .await
+                .map_err(|e| format!("ledger: {e:#}"))?;
+            return Ok(LedgerOpResult {
+                tool_output: ledger.list(),
+                section: None,
+                summary: None,
+            });
+        }
+
+        let section = Section::parse(&op.section);
+        let text = op
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(cap_entry);
+        let id = op.id.as_deref().map(str::trim).filter(|t| !t.is_empty());
+        let need_id = || id.ok_or_else(|| format!("ledger {}: `id` is required", op.op));
+        let desk = desk_id.to_string();
+
+        match verb {
+            "add" => {
+                let section =
+                    section.ok_or_else(|| format!("ledger: unknown section {:?}", op.section))?;
+                if !section.written() {
+                    return Err(WRITTEN_ONLY.replace("{op}", "add"));
+                }
+                let text = text.as_deref().ok_or("ledger add: `text` is required")?;
+                let entry = self
+                    .ledger_add(desk_id, section, text, generation, stream, false)
+                    .await
+                    .map_err(|e| format!("ledger: {e:#}"))?;
+                let note = format!("{} added to {}: {}", entry.id, section.title(), entry.text);
+                Ok(LedgerOpResult {
+                    tool_output: note,
+                    section: Some(section),
+                    summary: Some(entry.text),
+                })
+            }
+            "close" => {
+                let id = need_id()?;
+                let outcome = self
+                    .ledger_update(desk_id, id, LedgerItemUpdate::Close, generation, stream)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(LedgerOpResult {
+                    tool_output: outcome.note,
+                    section: Some(outcome.entry.section),
+                    summary: Some(outcome.entry.text),
+                })
+            }
+            "replace" => {
+                let id = need_id()?;
+                let text = text.ok_or("ledger replace: `text` is required")?;
+                let outcome = self
+                    .ledger_update(
+                        desk_id,
+                        id,
+                        LedgerItemUpdate::Replace { text },
+                        generation,
+                        stream,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(LedgerOpResult {
+                    tool_output: outcome.note,
+                    section: Some(outcome.entry.section),
+                    summary: Some(outcome.entry.text),
+                })
+            }
+            "accept" => {
+                let id = need_id()?;
+                let mut tx = self
+                    .begin_write()
+                    .await
+                    .map_err(|e| format!("ledger: {e:#}"))?;
+                ensure_ledger_migrated_in(&mut tx, &desk)
+                    .await
+                    .map_err(|e| format!("ledger: {e:#}"))?;
+                let raw: String = sqlx::query_scalar(
+                    "SELECT suggested_json FROM desk_ledger_meta WHERE desk_id = ?1",
+                )
+                .bind(&desk)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|e| format!("ledger: {e:#}"))?;
+                let mut suggested: Vec<Suggestion> =
+                    serde_json::from_str(&raw).unwrap_or_default();
+                let pos = suggested
+                    .iter()
+                    .position(|s| s.id == id || s.unit.to_string() == id)
+                    .ok_or_else(|| format!("ledger accept: no suggestion {id}"))?;
+                let s = suggested.remove(pos);
+                let target_section = section
+                    .filter(|s| s.written())
+                    .unwrap_or(s.section);
+                let entry_text = text.unwrap_or_else(|| s.text.clone());
+                let now = chrono::Utc::now().to_rfc3339();
+                sqlx::query(
+                    "UPDATE desk_ledger_meta SET suggested_json = ?1, updated_at = ?2 WHERE desk_id = ?3",
+                )
+                .bind(serde_json::to_string(&suggested).unwrap_or_else(|_| "[]".to_owned()))
+                .bind(&now)
+                .bind(&desk)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| format!("ledger: {e:#}"))?;
+                let entry = ledger_add_in(
+                    &mut tx,
+                    &desk,
+                    target_section,
+                    &entry_text,
+                    Some(s.unit),
+                    generation,
+                    false,
+                    stream,
+                    false,
+                )
+                .await
+                .map_err(|e| format!("ledger: {e:#}"))?;
+                tx.commit().await.map_err(|e| format!("ledger: {e:#}"))?;
+                let note = format!(
+                    "{} accepted from {} into {}: {}",
+                    entry.id,
+                    s.id,
+                    target_section.title(),
+                    entry.text
+                );
+                Ok(LedgerOpResult {
+                    tool_output: note,
+                    section: Some(target_section),
+                    summary: Some(entry.text),
+                })
+            }
+            "drop" => {
+                let id = need_id()?;
+                let mut tx = self
+                    .begin_write()
+                    .await
+                    .map_err(|e| format!("ledger: {e:#}"))?;
+                ensure_ledger_migrated_in(&mut tx, &desk)
+                    .await
+                    .map_err(|e| format!("ledger: {e:#}"))?;
+                let raw: String = sqlx::query_scalar(
+                    "SELECT suggested_json FROM desk_ledger_meta WHERE desk_id = ?1",
+                )
+                .bind(&desk)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|e| format!("ledger: {e:#}"))?;
+                let mut suggested: Vec<Suggestion> =
+                    serde_json::from_str(&raw).unwrap_or_default();
+                let pos = suggested
+                    .iter()
+                    .position(|s| s.id == id || s.unit.to_string() == id)
+                    .ok_or_else(|| {
+                        format!(
+                            "ledger drop: no suggestion {id} (close or replace an entry instead)"
+                        )
+                    })?;
+                let s = suggested.remove(pos);
+                let now = chrono::Utc::now().to_rfc3339();
+                sqlx::query(
+                    "UPDATE desk_ledger_meta SET suggested_json = ?1, updated_at = ?2 WHERE desk_id = ?3",
+                )
+                .bind(serde_json::to_string(&suggested).unwrap_or_else(|_| "[]".to_owned()))
+                .bind(&now)
+                .bind(&desk)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| format!("ledger: {e:#}"))?;
+                tx.commit().await.map_err(|e| format!("ledger: {e:#}"))?;
+                Ok(LedgerOpResult {
+                    tool_output: format!("suggestion {} dropped", s.id),
+                    section: None,
+                    summary: None,
+                })
+            }
+            other => Err(format!(
+                "ledger: unknown op {other:?} (add, close, replace, accept, drop, list)"
+            )),
+        }
+    }
+}
+
+/// 238 D3: item-level mutation kind for [`Store::ledger_update`].
+#[derive(Clone, Debug)]
+pub enum LedgerItemUpdate {
+    /// Mark an open entry as `Closed`.
+    Close,
+    /// Mark an open entry as `Superseded` and insert a replacement `Open` entry.
+    Replace {
+        /// Replacement text (capped to `ENTRY_CHARS`).
+        text: String,
+    },
+}
+
+/// 238 D3: outcome of [`Store::ledger_update`].
+#[derive(Clone, Debug)]
+pub struct LedgerUpdateOutcome {
+    /// Human-readable change note for the tool output / `<ledger>` note.
+    pub note: String,
+    /// The updated (for `Close`) or newly inserted (for `Replace`) entry.
+    pub entry: crate::endless::ledger::Entry,
+}
+
+/// 238 D3: outcome of [`Store::ledger_apply_op`].
+#[derive(Clone, Debug)]
+pub struct LedgerOpResult {
+    /// Formatted output for the `ledger` tool.
+    pub tool_output: String,
+    /// Section affected, when applicable.
+    pub section: Option<crate::endless::ledger::Section>,
+    /// Short summary of the written/updated entry text, when applicable.
+    pub summary: Option<String>,
+}
+
+/// Lazily migrate a legacy `endless_ledger` JSON blob for `desk_id` into
+/// `desk_ledger_items` + `desk_ledger_meta` inside the caller's write tx.
+async fn ensure_ledger_migrated_in(
+    tx: &mut SqliteConnection,
+    desk_id: &str,
+) -> anyhow::Result<()> {
+    let exists: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM desk_ledger_meta WHERE desk_id = ?1")
+            .bind(desk_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if exists.is_some() {
+        return Ok(());
+    }
+    let now = chrono::Utc::now().to_rfc3339();
+    let legacy: Option<String> =
+        sqlx::query_scalar("SELECT body FROM endless_ledger WHERE session_id = ?1")
+            .bind(desk_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if let Some(body) = legacy {
+        let ledger = crate::endless::ledger::Ledger::from_json(&body);
+        let mut next_id = u64::from(ledger.next);
+        for e in &ledger.entries {
+            if let Some(n) = e
+                .id
+                .strip_prefix('L')
+                .or_else(|| e.id.strip_prefix('l'))
+                .and_then(|s| s.parse::<u64>().ok())
+            {
+                next_id = next_id.max(n);
+            }
+            sqlx::query(
+                "INSERT OR REPLACE INTO desk_ledger_items \
+                 (desk_id, item_id, section, text, state, unit, created, closed, todo, stream, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            )
+            .bind(desk_id)
+            .bind(&e.id)
+            .bind(e.section.as_db_str())
+            .bind(&e.text)
+            .bind(e.state.as_db_str())
+            .bind(e.unit.map(|u| u as i64))
+            .bind(i64::from(e.created))
+            .bind(e.closed.map(i64::from))
+            .bind(if e.todo { 1i64 } else { 0i64 })
+            .bind(e.stream.as_deref())
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
+        }
+        let artefacts_json =
+            serde_json::to_string(&ledger.artefacts).unwrap_or_else(|_| "[]".to_owned());
+        let suggested_json =
+            serde_json::to_string(&ledger.suggested).unwrap_or_else(|_| "[]".to_owned());
+        sqlx::query(
+            "INSERT INTO desk_ledger_meta \
+             (desk_id, next_id, artefacts_json, suggested_json, scanned, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )
+        .bind(desk_id)
+        .bind(next_id as i64)
+        .bind(&artefacts_json)
+        .bind(&suggested_json)
+        .bind(ledger.scanned as i64)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM endless_ledger WHERE session_id = ?1")
+            .bind(desk_id)
+            .execute(&mut *tx)
+            .await?;
+    } else {
+        sqlx::query(
+            "INSERT INTO desk_ledger_meta \
+             (desk_id, next_id, artefacts_json, suggested_json, scanned, updated_at) \
+             VALUES (?1, 0, '[]', '[]', 0, ?2)",
+        )
+        .bind(desk_id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+    }
+    Ok(())
+}
+
+/// 238 fix 4: normalize `stream` for a desk ledger write. If `stream` is
+/// absent/empty and `desk_id` is a desk session (`sessions.desk IS NOT NULL`),
+/// attribute the item to `"s0"` so desk-authored items never land with `NULL`.
+async fn resolve_desk_stream_in(
+    tx: &mut SqliteConnection,
+    desk_id: &str,
+    stream: Option<&str>,
+) -> anyhow::Result<Option<String>> {
+    if let Some(s) = stream.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(Some(s.to_owned()));
+    }
+    let is_desk: Option<(Option<String>,)> =
+        sqlx::query_as("SELECT desk FROM sessions WHERE id = ?1")
+            .bind(desk_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if is_desk.and_then(|(d,)| d).is_some() {
+        return Ok(Some("s0".to_owned()));
+    }
+    Ok(None)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn ledger_add_in(
+    tx: &mut SqliteConnection,
+    desk_id: &str,
+    section: crate::endless::ledger::Section,
+    text: &str,
+    unit: Option<u64>,
+    generation: u32,
+    todo: bool,
+    stream: Option<&str>,
+    closed: bool,
+) -> anyhow::Result<crate::endless::ledger::Entry> {
+    use crate::endless::ledger::{Entry, State, cap_entry};
+
+    ensure_ledger_migrated_in(tx, desk_id).await?;
+    let cur_next: i64 =
+        sqlx::query_scalar("SELECT next_id FROM desk_ledger_meta WHERE desk_id = ?1")
+            .bind(desk_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    let next = cur_next.saturating_add(1);
+    let now = chrono::Utc::now().to_rfc3339();
+    sqlx::query("UPDATE desk_ledger_meta SET next_id = ?1, updated_at = ?2 WHERE desk_id = ?3")
+        .bind(next)
+        .bind(&now)
+        .bind(desk_id)
+        .execute(&mut *tx)
+        .await?;
+
+    let item_id = format!("L{next}");
+    let capped = cap_entry(text);
+    let state = if closed { State::Closed } else { State::Open };
+    let closed_gen = closed.then_some(generation);
+    let stream_owned = resolve_desk_stream_in(tx, desk_id, stream).await?;
+
+    sqlx::query(
+        "INSERT INTO desk_ledger_items \
+         (desk_id, item_id, section, text, state, unit, created, closed, todo, stream, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+    )
+    .bind(desk_id)
+    .bind(&item_id)
+    .bind(section.as_db_str())
+    .bind(&capped)
+    .bind(state.as_db_str())
+    .bind(unit.map(|u| u as i64))
+    .bind(i64::from(generation))
+    .bind(closed_gen.map(i64::from))
+    .bind(if todo { 1i64 } else { 0i64 })
+    .bind(stream_owned.as_deref())
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    Ok(Entry {
+        id: item_id,
+        section,
+        text: capped,
+        state,
+        unit,
+        created: generation,
+        closed: closed_gen,
+        todo,
+        stream: stream_owned,
+    })
+}
+
+async fn ledger_update_in(
+    tx: &mut SqliteConnection,
+    desk_id: &str,
+    item_id: &str,
+    update: LedgerItemUpdate,
+    generation: u32,
+    stream: Option<&str>,
+) -> anyhow::Result<LedgerUpdateOutcome> {
+    use crate::endless::ledger::{Entry, Section, State, WRITTEN_ONLY};
+
+    ensure_ledger_migrated_in(tx, desk_id).await?;
+    type Row = (
+        String,
+        String,
+        String,
+        Option<i64>,
+        i64,
+        i64,
+        Option<String>,
+    );
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT item_id, section, text, unit, created, todo, stream \
+         FROM desk_ledger_items \
+         WHERE desk_id = ?1 AND LOWER(item_id) = LOWER(?2) AND state = 'open'",
+    )
+    .bind(desk_id)
+    .bind(item_id.trim())
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let op_name = match &update {
+        LedgerItemUpdate::Close => "close",
+        LedgerItemUpdate::Replace { .. } => "replace",
+    };
+    let Some((real_id, section_raw, text, unit, created, todo, orig_stream)) = row else {
+        anyhow::bail!("ledger {op_name}: no open entry {}", item_id.trim());
+    };
+    let section = Section::from_db_str(&section_raw);
+    let now = chrono::Utc::now().to_rfc3339();
+
+    match update {
+        LedgerItemUpdate::Close => {
+            sqlx::query(
+                "UPDATE desk_ledger_items SET state = 'closed', closed = ?1, updated_at = ?2 \
+                 WHERE desk_id = ?3 AND item_id = ?4",
+            )
+            .bind(i64::from(generation))
+            .bind(&now)
+            .bind(desk_id)
+            .bind(&real_id)
+            .execute(&mut *tx)
+            .await?;
+            let note = format!("{real_id} closed in {}: {text}", section.title());
+            Ok(LedgerUpdateOutcome {
+                note,
+                entry: Entry {
+                    id: real_id,
+                    section,
+                    text,
+                    state: State::Closed,
+                    unit: unit.and_then(|u| u64::try_from(u).ok()),
+                    created: u32::try_from(created).unwrap_or(0),
+                    closed: Some(generation),
+                    todo: todo != 0,
+                    stream: orig_stream,
+                },
+            })
+        }
+        LedgerItemUpdate::Replace { text: new_text } => {
+            if !section.written() {
+                anyhow::bail!("{}", WRITTEN_ONLY.replace("{op}", "replace"));
+            }
+            sqlx::query(
+                "UPDATE desk_ledger_items SET state = 'superseded', closed = ?1, updated_at = ?2 \
+                 WHERE desk_id = ?3 AND item_id = ?4",
+            )
+            .bind(i64::from(generation))
+            .bind(&now)
+            .bind(desk_id)
+            .bind(&real_id)
+            .execute(&mut *tx)
+            .await?;
+            let entry = ledger_add_in(
+                tx,
+                desk_id,
+                section,
+                &new_text,
+                None,
+                generation,
+                false,
+                stream,
+                false,
+            )
+            .await?;
+            let note = format!(
+                "{} replaces {real_id} in {}: {}",
+                entry.id,
+                section.title(),
+                entry.text
+            );
+            Ok(LedgerUpdateOutcome { note, entry })
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1434,5 +2174,261 @@ mod tests {
         ] {
             assert_eq!(rows(&store, table, id).await, 0, "{table}");
         }
+    }
+
+    #[tokio::test]
+    async fn desk_ledger_migrates_legacy_blob_lazily() {
+        use crate::endless::ledger::{Artefact, Ledger, Op, Section};
+
+        let (store, _dir) = fresh().await;
+        let desk = SessionId::new();
+        store
+            .create_session(desk, "m", None, None, None)
+            .await
+            .unwrap();
+
+        let mut legacy = Ledger::default();
+        legacy
+            .apply(
+                &Op {
+                    section: "goals".into(),
+                    op: "add".into(),
+                    text: Some("Ship 238 cleanly".into()),
+                    id: None,
+                },
+                1,
+            )
+            .unwrap();
+        legacy
+            .apply(
+                &Op {
+                    section: "decisions".into(),
+                    op: "add".into(),
+                    text: Some("Use item-level desk ledger".into()),
+                    id: None,
+                },
+                1,
+            )
+            .unwrap();
+        legacy.artefacts.push(Artefact {
+            path: "deploy/certs.yaml".into(),
+            action: "edit".into(),
+            generation: 1,
+        });
+        legacy.scanned = 7;
+        store
+            .endless_ledger_put(desk, &legacy.to_json())
+            .await
+            .unwrap();
+
+        // Read before any item-level write falls back read-only to endless_ledger.
+        let before = store.ledger_load(desk).await.unwrap();
+        assert_eq!(before.entries.len(), 2);
+        assert_eq!(before.next, 2);
+        assert_eq!(before.artefacts.len(), 1);
+        assert_eq!(rows(&store, "endless_ledger", desk).await, 1);
+
+        // First item-level write lazily migrates legacy blob and deletes legacy row.
+        let added = store
+            .ledger_add(desk, Section::Constraints, "No file locks", 2, Some("s1"), false)
+            .await
+            .unwrap();
+        assert_eq!(added.id, "L3");
+        assert_eq!(added.stream.as_deref(), Some("s1"));
+        assert_eq!(rows(&store, "endless_ledger", desk).await, 0);
+
+        let after = store.ledger_load(desk).await.unwrap();
+        assert_eq!(after.next, 3);
+        assert_eq!(after.entries.len(), 3);
+        assert_eq!(after.entries[0].id, "L1");
+        assert_eq!(after.entries[1].id, "L2");
+        assert_eq!(after.entries[2].id, "L3");
+        assert_eq!(after.entries[2].stream.as_deref(), Some("s1"));
+        assert_eq!(after.artefacts.len(), 1);
+        assert_eq!(after.artefacts[0].path, "deploy/certs.yaml");
+        assert_eq!(after.scanned, 7);
+        let rendered = after.render(4096);
+        assert!(rendered.contains("- [L3] [s1] No file locks"), "{rendered}");
+    }
+
+    #[tokio::test]
+    async fn desk_ledger_concurrent_item_writes_do_not_clobber() {
+        use crate::endless::ledger::{Section, State};
+
+        let (store, _dir) = fresh().await;
+        let desk = SessionId::new();
+        store
+            .create_session(desk, "m", None, None, None)
+            .await
+            .unwrap();
+
+        let seed = store
+            .ledger_add(desk, Section::Decisions, "Initial pick", 1, Some("s0"), false)
+            .await
+            .unwrap();
+
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let st = store.clone();
+            let stream = if i % 2 == 0 { "s0" } else { "s1" };
+            handles.push(tokio::spawn(async move {
+                st.ledger_add(
+                    desk,
+                    Section::Goals,
+                    &format!("Goal {i} from {stream}"),
+                    1,
+                    Some(stream),
+                    false,
+                )
+                .await
+                .unwrap()
+                .id
+            }));
+        }
+        let st_upd = store.clone();
+        let seed_id = seed.id.clone();
+        let upd = tokio::spawn(async move {
+            st_upd
+                .ledger_update(
+                    desk,
+                    &seed_id,
+                    LedgerItemUpdate::Replace {
+                        text: "Updated pick".into(),
+                    },
+                    2,
+                    Some("s1"),
+                )
+                .await
+                .unwrap()
+        });
+
+        let mut ids = std::collections::HashSet::new();
+        ids.insert(seed.id);
+        for h in handles {
+            let id = h.await.unwrap();
+            assert!(ids.insert(id.clone()), "duplicate id {id}");
+        }
+        let outcome = upd.await.unwrap();
+        assert!(ids.insert(outcome.entry.id.clone()), "duplicate replacement id");
+
+        let ledger = store.ledger_load(desk).await.unwrap();
+        // 1 seed (superseded) + 8 concurrent adds + 1 replacement = 10 entries total.
+        assert_eq!(ledger.entries.len(), 10);
+        assert_eq!(ledger.next, 10);
+        assert!(
+            ledger
+                .entries
+                .iter()
+                .any(|e| e.id == "L1" && e.state == State::Superseded)
+        );
+        assert!(
+            ledger
+                .entries
+                .iter()
+                .any(|e| e.text == "Updated pick" && e.state == State::Open)
+        );
+    }
+
+    #[tokio::test]
+    async fn desk_ledger_todos_scoped_by_stream() {
+        use crate::endless::ledger::State;
+
+        let (store, _dir) = fresh().await;
+        let desk = SessionId::new();
+        store
+            .create_session(desk, "m", None, None, None)
+            .await
+            .unwrap();
+
+        store
+            .ledger_mirror_todos(desk, Some("s0"), &[("Task A".into(), false)], 1)
+            .await
+            .unwrap();
+        store
+            .ledger_mirror_todos(desk, Some("s1"), &[("Task B".into(), false)], 1)
+            .await
+            .unwrap();
+        // Updating s1's todos must not close or overwrite s0's mirrored todos.
+        store
+            .ledger_mirror_todos(
+                desk,
+                Some("s1"),
+                &[("Task B".into(), true), ("Task C".into(), false)],
+                2,
+            )
+            .await
+            .unwrap();
+
+        let ledger = store.ledger_load(desk).await.unwrap();
+        let a = ledger.entries.iter().find(|e| e.text == "Task A").unwrap();
+        assert_eq!(a.state, State::Open);
+        assert_eq!(a.stream.as_deref(), Some("s0"));
+        let b = ledger.entries.iter().find(|e| e.text == "Task B").unwrap();
+        assert_eq!(b.state, State::Closed);
+        assert_eq!(b.stream.as_deref(), Some("s1"));
+        let c = ledger.entries.iter().find(|e| e.text == "Task C").unwrap();
+        assert_eq!(c.state, State::Open);
+        assert_eq!(c.stream.as_deref(), Some("s1"));
+    }
+
+    #[tokio::test]
+    async fn desk_ledger_defaults_desk_stream_to_s0() {
+        use crate::endless::ledger::{Op, Section};
+
+        let (store, _dir) = fresh().await;
+        let desk = SessionId::new();
+        store
+            .create_session(desk, "m", None, None, None)
+            .await
+            .unwrap();
+        store.set_desk(desk, Some("ops")).await.unwrap();
+
+        let e1 = store
+            .ledger_add(desk, Section::Decisions, "Alpha decision", 1, None, false)
+            .await
+            .unwrap();
+        assert_eq!(e1.stream.as_deref(), Some("s0"));
+
+        store
+            .ledger_apply_op(
+                desk,
+                &Op {
+                    section: "constraints".into(),
+                    op: "add".into(),
+                    text: Some("No locks".into()),
+                    id: None,
+                },
+                1,
+                None,
+            )
+            .await
+            .unwrap();
+        store
+            .ledger_mirror_todos(desk, None, &[("Desk todo".into(), false)], 1)
+            .await
+            .unwrap();
+
+        let ledger = store.ledger_load(desk).await.unwrap();
+        assert_eq!(ledger.entries.len(), 3);
+        for e in &ledger.entries {
+            assert_eq!(
+                e.stream.as_deref(),
+                Some("s0"),
+                "desk ledger item {} should be attributed to s0",
+                e.id
+            );
+        }
+
+        // Plain non-desk chat keeps stream = None.
+        let chat = SessionId::new();
+        store
+            .create_session(chat, "m", None, None, None)
+            .await
+            .unwrap();
+        let plain = store
+            .ledger_add(chat, Section::Decisions, "Chat decision", 1, None, false)
+            .await
+            .unwrap();
+        assert_eq!(plain.stream, None);
     }
 }

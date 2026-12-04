@@ -3690,6 +3690,7 @@ mod tests {
                 profile: None,
                 memory_model: None,
                 memory_effort: None,
+                streams: 1,
                 body: "x".into(),
             },
             status,
@@ -4906,6 +4907,7 @@ mod tests {
                 preview: None,
                 pages: None,
                 origin: None,
+                media: None,
                 created_at: 0,
             },
         };

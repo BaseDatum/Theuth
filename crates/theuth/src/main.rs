@@ -136,7 +136,7 @@ struct Cli {
     /// against it. Before config, logging or any plugin.
     #[arg(long, conflicts_with_all = ["headless", "serve", "acp", "prompt", "resume", "link_signal", "slack_manifest", "slack_setup", "telegram_setup", "link", "install_service", "uninstall_service", "secret_set", "secret_rm", "secret_list", "update"])]
     app_parser_hash: bool,
-    /// 221 B10: print NOTICE, LICENSE (GPL-3.0) and THIRD-PARTY-NOTICES, embedded at build time,
+    /// 221 B10: print NOTICE, LICENSE (AGPL-3.0) and THIRD-PARTY-NOTICES, embedded at build time,
     /// and exit. The CLI archives carry only `t` and its helper (the updater refuses other entries).
     #[arg(long)]
     licenses: bool,
@@ -1692,6 +1692,7 @@ fn first_run(data_dir: &Path, config_path: &Path) -> std::io::Result<()> {
         ("native-apps.md", computer::NATIVE_APPS_SKILL.to_owned()),
         ("cells.md", cells::prompt::SKILL.to_owned()), // 171:A1
         ("forma.md", theuth_3d::FORMA_SKILL.to_owned()), // 236
+        ("svg-craft.md", svg_toolkit::SVG_CRAFT_SKILL.to_owned()),
     ] {
         let path = skills.join(name);
         if std::fs::read_to_string(&path).ok().as_deref() != Some(body.as_str()) {
@@ -1745,6 +1746,44 @@ fn upgrade_communication_line(config_path: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
+/// Floor on Tokio runtime worker threads so small 1-2 vCPU cloud nodes do not
+/// starve QUIC polling and desktop tunnels behind CPU-heavy tasks.
+const MIN_WORKER_THREADS: usize = 4;
+
+fn resolve_worker_threads(override_raw: Option<&str>, available: usize) -> usize {
+    if let Some(n) = override_raw
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+    {
+        return n;
+    }
+    available.max(MIN_WORKER_THREADS)
+}
+
+fn resolve_worker_threads_from(
+    theuth_override: Option<&str>,
+    tokio_override: Option<&str>,
+    available: usize,
+) -> usize {
+    let env_override = theuth_override
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| tokio_override.filter(|s| !s.trim().is_empty()));
+    resolve_worker_threads(env_override, available)
+}
+
+fn runtime_worker_threads() -> usize {
+    let theuth_override = std::env::var("THEUTH_WORKER_THREADS").ok();
+    let tokio_override = std::env::var("TOKIO_WORKER_THREADS").ok();
+    let available = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(MIN_WORKER_THREADS);
+    resolve_worker_threads_from(
+        theuth_override.as_deref(),
+        tokio_override.as_deref(),
+        available,
+    )
+}
+
 fn main() -> anyhow::Result<()> {
     platform::version::set(env!("CARGO_PKG_VERSION"));
     // Before clap, tokio, logging or anything that could touch stdout: the
@@ -1759,6 +1798,7 @@ fn main() -> anyhow::Result<()> {
     // until used.
     let result = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        .worker_threads(runtime_worker_threads())
         .thread_stack_size(8 << 20)
         .build()?
         .block_on(run());
@@ -2274,6 +2314,7 @@ async fn run() -> anyhow::Result<()> {
             Box::new(routes::RoutesPlugin),
             Box::new(computer::ComputerPlugin),
             Box::new(artifact::ArtifactPlugin),
+            Box::new(svg_toolkit::SvgToolkitPlugin),
             Box::new(theuth_3d::ThreeDPlugin),
             Box::new(app::AppPlugin),
             Box::new(search_providers::SearchProvidersPlugin),
@@ -2639,6 +2680,7 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
         Box::new(routes::RoutesPlugin),
         Box::new(computer::ComputerPlugin),
         Box::new(artifact::ArtifactPlugin),
+        Box::new(svg_toolkit::SvgToolkitPlugin),
         Box::new(theuth_3d::ThreeDPlugin),
         Box::new(app::AppPlugin),
         Box::new(search_providers::SearchProvidersPlugin),
@@ -3179,5 +3221,26 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worker_threads_enforces_floor_and_honors_override() {
+        assert_eq!(resolve_worker_threads(None, 1), 4);
+        assert_eq!(resolve_worker_threads(None, 2), 4);
+        assert_eq!(resolve_worker_threads(None, 4), 4);
+        assert_eq!(resolve_worker_threads(None, 16), 16);
+        assert_eq!(resolve_worker_threads(Some("6"), 2), 6);
+        assert_eq!(resolve_worker_threads(Some(" 2 "), 8), 2);
+        assert_eq!(resolve_worker_threads(Some("0"), 2), 4);
+        assert_eq!(resolve_worker_threads(Some("bogus"), 8), 8);
+    }
+
+    #[test]
+    fn worker_threads_empty_theuth_override_falls_back_to_tokio() {
+        assert_eq!(resolve_worker_threads_from(Some(""), Some("6"), 2), 6);
+        assert_eq!(resolve_worker_threads_from(Some("  \t "), Some("6"), 2), 6);
+        assert_eq!(resolve_worker_threads_from(Some("8"), Some("6"), 2), 8);
+        assert_eq!(resolve_worker_threads_from(Some(""), Some("  "), 2), 4);
+        assert_eq!(resolve_worker_threads_from(None, Some("6"), 2), 6);
     }
 }

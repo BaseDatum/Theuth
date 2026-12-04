@@ -1,10 +1,17 @@
 // 208 §8.6: what the canvas draws, as plain data — positions (tidy tree, sticky root slots), folds (D17), highlight
 // dimming, tree edges and message edges with their handles. Pure, so the React Flow wrapper stays thin.
 import type { GraphNode } from '@/rpc/bindings/method.agent.output'
+import type { TreeEdgeVariant } from './encoding'
 import { BOX, type LayoutCache, layoutForest, type Pos } from './layout'
 import type { GraphState } from './reducer'
 import { pathToRoot } from './selectors'
-import type { NodeView, VisibleGraph } from './ttl'
+import { isLiveNode, type NodeView, type VisibleGraph } from './ttl'
+
+/** 238: tree-edge style for a child node — live stream forks are solid (`fork`), finished ones dashed (`forkDone`), others plain (`spawn`). */
+export function treeEdgeVariant(node: GraphNode): TreeEdgeVariant {
+  if (node.kind !== 'stream') return 'spawn'
+  return node.outcome !== null && !isLiveNode(node) ? 'forkDone' : 'fork'
+}
 
 /** A parent folds its children into one chip when its visible subtree (itself excluded) has this many nodes, none pinned. */
 export const FOLD_MIN = 8
@@ -41,7 +48,7 @@ export type CanvasNode =
   | { type: 'session'; id: string; pos: Pos; view: NodeView; highlighted: boolean; dim: boolean }
   | { type: 'fold'; id: string; pos: Pos; parent: string; count: number; dim: boolean }
 export type CanvasEdge =
-  | { type: 'tree'; id: string; source: string; target: string; onPath: boolean; dim: boolean }
+  | { type: 'tree'; id: string; source: string; target: string; variant: TreeEdgeVariant; onPath: boolean; dim: boolean }
   | { type: 'message'; id: string; source: string; target: string; sourceHandle: 'r' | 'ts'; targetHandle: 'l' | 't' | 'rt'; fwd: number; back: number; count: number; active: boolean; animated: boolean; dim: boolean }
 
 /** The flow-space box the canvas draws in: every node, plus the room message arcs take above their row. */
@@ -96,7 +103,8 @@ export function canvasElements(state: GraphState, view: VisibleGraph, highlight:
   for (const n of laid) {
     if (n.parent === null || !pos.has(n.parent)) continue
     const onPath = path.has(n.id) && path.has(n.parent)
-    edges.push({ type: 'tree', id: `t:${n.id}`, source: n.parent, target: n.id, onPath, dim: lit && !onPath })
+    const variant: TreeEdgeVariant = n.id.startsWith('fold:') ? 'spawn' : treeEdgeVariant(n)
+    edges.push({ type: 'tree', id: `t:${n.id}`, source: n.parent, target: n.id, variant, onPath, dim: lit && !onPath })
   }
   let x0 = Number.POSITIVE_INFINITY
   let y0 = Number.POSITIVE_INFINITY

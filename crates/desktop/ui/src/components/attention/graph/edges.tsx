@@ -3,15 +3,16 @@
 // written to — between two cards on the same row they arc over the row instead of cutting through the cards between;
 // recent ones in the message tone, in-flight ones flow (not under reduced motion). The label is the exchange count.
 // Imported only by Canvas.tsx.
-import { BaseEdge, EdgeLabelRenderer, type Edge, type EdgeProps, getBezierPath, getSmoothStepPath, Position } from '@xyflow/react'
+import { BaseEdge, EdgeLabelRenderer, type Edge, type EdgeProps, getBezierPath, getSmoothStepPath, Position, useNodesData } from '@xyflow/react'
 import { MessageSquare } from 'lucide-react'
 import { memo, useContext } from 'react'
-import { arcRise } from './elements'
-import { EDGE, MARKERS, messageKey, pulseTone } from './encoding'
+import type { GraphNode } from '@/rpc/bindings/method.agent.output'
+import { arcRise, treeEdgeVariant } from './elements'
+import { EDGE, MARKERS, messageKey, pulseTone, treeEdgeKey, type TreeEdgeVariant } from './encoding'
 import { LodContext } from './NodeBody'
 
 export type Pulse = { key: string; reverse: boolean; kind: string }
-export type TreeEdgeData = { onPath: boolean; dim: boolean; pulse: Pulse | null }
+export type TreeEdgeData = { onPath: boolean; dim: boolean; variant?: TreeEdgeVariant; pulse: Pulse | null }
 export type MessageEdgeData = { fwd: number; back: number; active: boolean; animated: boolean; dim: boolean; reduced: boolean; pulse: Pulse | null }
 export type TreeEdgeType = Edge<TreeEdgeData, 'tree'>
 export type MessageEdgeType = Edge<MessageEdgeData, 'message'>
@@ -51,7 +52,10 @@ function PulseDot({ path, pulse, color }: { path: string; pulse: Pulse; color: s
 export const TreeEdge = memo(function TreeEdge(props: EdgeProps<TreeEdgeType>) {
   const [path] = getSmoothStepPath({ ...props, borderRadius: 14, offset: 18 })
   const d = props.data
-  const s = d?.onPath ? EDGE.path : EDGE.spawn
+  // Fallback when the canvas wrapper omits `data.variant`: read the target session node directly from React Flow's store.
+  const targetData = useNodesData(props.target)?.data as { view?: { node?: GraphNode } } | undefined
+  const inferred: TreeEdgeVariant = targetData?.view?.node ? treeEdgeVariant(targetData.view.node) : 'spawn'
+  const s = EDGE[treeEdgeKey(d?.onPath ?? false, d?.variant ?? inferred)]
   return (
     <>
       <BaseEdge
@@ -59,7 +63,14 @@ export const TreeEdge = memo(function TreeEdge(props: EdgeProps<TreeEdgeType>) {
         path={path}
         interactionWidth={0}
         markerEnd={`url(#${s.marker})`}
-        style={{ stroke: s.stroke, strokeWidth: s.width, strokeLinecap: 'round', strokeLinejoin: 'round', opacity: d?.dim ? EDGE_DIM : s.opacity }}
+        style={{
+          stroke: s.stroke,
+          strokeWidth: s.width,
+          strokeDasharray: s.dash ?? undefined,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          opacity: d?.dim ? EDGE_DIM : s.opacity,
+        }}
       />
       {d?.pulse && <PulseDot path={path} pulse={d.pulse} color={pulseTone(d.pulse.kind, true)} />}
     </>

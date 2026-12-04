@@ -25,7 +25,8 @@ import {
 } from '@/store/sessions'
 import { ApprovalGroupCard } from './ApprovalGroupCard'
 import { BatchApprovalCard } from './BatchApprovalCard'
-import { FormPromptCard, Message, PromptCard } from './Message'
+import { FormPromptCard, Message, PromptCard, ReadOnlyContext } from './Message'
+import { entrySeq } from '@/lib/streams'
 import { ActivityIndicator } from './Indicators'
 import { window as reach } from './lookahead'
 import { type Row, buildRows } from './rows'
@@ -259,8 +260,24 @@ function Ruler({ ticks, at, onJump }: { ticks: Tick[]; at: number; onJump(index:
 
 /** The session's transcript: virtualized, pinned to the bottom until the user scrolls up, paged backwards from the top.
  * `compact` (59 §7.3, the panel under a note): no ruler, no centred column, tighter padding. `next`: the chat view's
- * "Next:" suggestions, the scrolling content's last item (they scroll away with the chat; a pick is sent by the composer). */
-export function Transcript({ session, compact = false, next: suggest = false }: { session: string; compact?: boolean; next?: boolean }) {
+ * "Next:" suggestions, the scrolling content's last item (they scroll away with the chat; a pick is sent by the composer).
+ * `readOnly` (238 P4): drops turn/context-edit controls (used by `StreamDrawer`). `forkSeq`: renders a compact
+ * `"Forked from s0 · seq N"` divider before the first row with `seq > forkSeq`. */
+export function Transcript({
+  session,
+  compact = false,
+  next: suggest = false,
+  readOnly = false,
+  forkSeq = null,
+  onRowOffsets,
+}: {
+  session: string
+  compact?: boolean
+  next?: boolean
+  readOnly?: boolean
+  forkSeq?: number | null
+  onRowOffsets?: (offsets: Map<string, number>) => void
+}) {
   const api = useApi()
   const all = useEntries(session)
   const showNudges = useNudges((s) => s.show)
@@ -856,10 +873,43 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   const ahead = next.length === aheadRef.current.length && next.every((k, i) => k === aheadRef.current[i]) ? aheadRef.current : (aheadRef.current = next)
   const deferred = useDeferredValue(ahead)
   const indexOf = useMemo(() => new Map(rows.map((r, i) => [r.key, i])), [rows])
+  const forkRowIndex = useMemo(() => {
+    if (forkSeq == null) return -1
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i]!
+      const e = 'entry' in r ? r.entry : 'run' in r ? r.run[0] : undefined
+      if (!e) continue
+      const seq = entrySeq(e)
+      if (seq !== undefined && seq > forkSeq) return i
+    }
+    return -1
+  }, [rows, forkSeq])
+
+  // Report visible entry Y offsets relative to the transcript viewport when `StreamRail` requests alignment.
+  const offsetsCallbackRef = useRef(onRowOffsets)
+  offsetsCallbackRef.current = onRowOffsets
+  useLayoutEffect(() => {
+    const cb = offsetsCallbackRef.current
+    if (!cb) return
+    const scrollTop = ref.current?.scrollTop ?? 0
+    const nextOffsets = new Map<string, number>()
+    for (const item of items) {
+      const row = rows[item.index]
+      if (!row) continue
+      const y = Math.round(item.start - scrollTop + item.size / 2)
+      if ('entry' in row) {
+        nextOffsets.set(row.entry.id, y)
+      } else if ('run' in row) {
+        for (const e of row.run) nextOffsets.set(e.id, y)
+      }
+    }
+    cb(nextOffsets)
+  }, [items, rows, totalSize, at])
+
   const cell = (item: VirtualItem, row: Row) => {
     const entering = motionAllowed() && (entrance.current?.isEntering(row.key) ?? false)
     const inner = 'entry' in row ? (
-      <Message entry={row.entry} prompts={row.prompts} session={session} />
+      <Message entry={row.entry} prompts={row.prompts} session={session} readOnly={readOnly} />
     ) : 'run' in row ? (
       <ToolRunCard run={row.run} prompts={row.prompts} session={session} />
     ) : 'activity' in row ? (
@@ -890,13 +940,29 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     ) : (
       <PromptCard prompt={row.prompt} from={row.from} />
     )
+    const content =
+      forkSeq != null && item.index === forkRowIndex ? (
+        <>
+          <div
+            data-fork-divider=""
+            className="my-2 flex items-center gap-2 font-mono text-[10.5px] text-fg-tertiary"
+          >
+            <span className="h-px flex-1 bg-border-default" />
+            <span>Forked from s0 · seq {forkSeq}</span>
+            <span className="h-px flex-1 bg-border-default" />
+          </div>
+          {inner}
+        </>
+      ) : (
+        inner
+      )
     return (
       <div key={item.key} data-index={item.index} ref={v.measureElement} className="absolute top-0 left-0 w-full" style={{ transform: `translateY(${item.start}px)` }}>
         {entering ? (
           <div className="paper-enter" onAnimationEnd={(e) => { if (e.target === e.currentTarget) entrance.current?.finish(row.key) }}>
-            {inner}
+            {content}
           </div>
-        ) : inner}
+        ) : content}
       </div>
     )
   }
@@ -912,19 +978,21 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
             className={cn('relative w-full', compact ? 'px-2' : 'mx-auto px-4', !compact && widthCap)}
             style={{ height: totalSize }}
           >
-            <MeasuredContext value={measured}>
-              <div className="relative h-full w-full">
-                {mergeVisibleAndDeferred(items, lo, hi, deferred, indexOf, v.measurementsCache).map((item) => {
-                  const row = rows[item.index]
-                  return row ? cell(item, row) : null
-                })}
-              </div>
-            </MeasuredContext>
+            <ReadOnlyContext value={readOnly}>
+              <MeasuredContext value={measured}>
+                <div className="relative h-full w-full">
+                  {mergeVisibleAndDeferred(items, lo, hi, deferred, indexOf, v.measurementsCache).map((item) => {
+                    const row = rows[item.index]
+                    return row ? cell(item, row) : null
+                  })}
+                </div>
+              </MeasuredContext>
+            </ReadOnlyContext>
           </div>
-          {notes.map(([key, n]) => (
+          {!readOnly && notes.map(([key, n]) => (
             <PendingNoteBubble key={n.id} noteKey={key} note={n} className={cn('w-full', compact ? 'px-2' : 'mx-auto px-4', !compact && widthCap)} />
           ))}
-          {suggestions && (
+          {!readOnly && suggestions && (
             <div data-next-slot="" className={cn('w-full pt-1 pb-3', compact ? 'px-2' : 'mx-auto px-4', !compact && widthCap)}>
               <NextSteps items={suggestions} onPick={(text) => useNextPick.getState().pick(session, text)} />
             </div>

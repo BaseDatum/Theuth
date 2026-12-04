@@ -3,7 +3,7 @@ name = "codeindex"
 version = "2.22.2"  # frozen: only the binaries carry the product version (platform::version)
 edition.workspace = true
 publish.workspace = true
-license = "MIT OR Apache-2.0"
+license.workspace = true
 description = "Tree-sitter tags → sqlite symbol/reference index per repository root; code_* runtime tools (design doc 60)"
 
 [dependencies]

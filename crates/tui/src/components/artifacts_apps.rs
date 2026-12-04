@@ -508,7 +508,7 @@ pub(crate) fn artifact_read_path(a: &artifact::Artifact) -> Option<std::path::Pa
         | Kind::Scene => Some(a.path.clone()),
         Kind::Archive => Some(artifact::archive::sidecar(&a.path)),
         Kind::Model => a.preview.clone(),
-        Kind::Image | Kind::Svg | Kind::Pdf | Kind::File => None,
+        Kind::Image | Kind::Video | Kind::Audio | Kind::Svg | Kind::Pdf | Kind::File => None,
     }
 }
 
@@ -651,6 +651,8 @@ pub(crate) fn artifact_text(
             }
         },
         Kind::Image => format!("[image] {path}"),
+        Kind::Video => format!("[video] {path}"),
+        Kind::Audio => format!("[audio] {path}"),
         Kind::Svg => format!("[svg] {path}"),
         Kind::Pdf => format!("{} · {path}", artifact_size(a)),
         Kind::File => path.clone(),
@@ -696,6 +698,7 @@ mod tests {
             preview,
             pages: None,
             origin: None,
+            media: None,
             created_at: 0,
         }
     }

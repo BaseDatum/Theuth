@@ -116,3 +116,27 @@ test('235 §D: Context mode select keeps "Use default" unset in the saved file a
   const cleared: Draft = { ...logDraft, memory: undefined }
   expect(JSON.parse(JSON.stringify(toFile(cleared, false)))).not.toHaveProperty('memory')
 })
+
+test('238: Parallel streams (1–8) is disabled with a Log-mode hint unless memory is log, and persists 1..=8 in AgentFile', () => {
+  const base: Draft = { ...emptyDraft(), name: 'ops', title: 'Ops', body: 'x' }
+  const paint = (d: Draft) => renderToStaticMarkup(createElement(RuntimeFields, { d, set: () => {} }))
+
+  const defaultHtml = paint(base)
+  expect(defaultHtml).toContain('Parallel streams (1–8)')
+  expect(defaultHtml).toMatch(/aria-label="Parallel streams \(1–8\)"[^>]*disabled=""|disabled=""[^>]*aria-label="Parallel streams \(1–8\)"/)
+  expect(defaultHtml).toContain('Requires Log context mode.')
+  expect(toFile(base, false).streams).toBe(1)
+
+  const epochsHtml = paint({ ...base, memory: 'epochs', streams: 3 })
+  expect(epochsHtml).toMatch(/aria-label="Parallel streams \(1–8\)"[^>]*disabled=""|disabled=""[^>]*aria-label="Parallel streams \(1–8\)"/)
+  expect(epochsHtml).toContain('Inactive unless Context mode is Log.')
+
+  const logHtml = paint({ ...base, memory: 'log', streams: 4 })
+  expect(logHtml).toContain('aria-label="Parallel streams (1–8)"')
+  expect(logHtml).not.toMatch(/aria-label="Parallel streams \(1–8\)"[^>]*disabled=""|disabled=""[^>]*aria-label="Parallel streams \(1–8\)"/)
+  expect(logHtml).toContain('Maximum concurrent streams this desk may fork when busy')
+  expect(toFile({ ...base, memory: 'log', streams: 4 }, false).streams).toBe(4)
+
+  const badHtml = paint({ ...base, memory: 'log', streams: 9 })
+  expect(badHtml).toContain('Parallel streams must be a whole number from 1 to 8.')
+})

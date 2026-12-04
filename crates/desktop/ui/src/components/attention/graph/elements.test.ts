@@ -1,8 +1,9 @@
 // 208 §8.6: what the canvas draws — LOD buckets, folds, highlight dimming, edge handles.
 import { expect, test } from 'vitest'
 import type { GraphNode } from '@/rpc/bindings/method.agent.output'
-import { canvasElements, FOLD_MIN, folds, initialViewport, lodOf } from './elements'
-import { GRAPH_FIXTURE, GRAPH_FIXTURE_ATTENTION as ATT, GRAPH_FIXTURE_NOW as T0 } from './fixture'
+import { canvasElements, FOLD_MIN, folds, initialViewport, lodOf, treeEdgeVariant } from './elements'
+import { EDGE, treeEdgeKey } from './encoding'
+import { GRAPH_FIXTURE, GRAPH_FIXTURE_ATTENTION as ATT, GRAPH_FIXTURE_NOW as T0, GRAPH_STREAM_FIXTURE } from './fixture'
 import { fromSnapshot, type GraphState } from './reducer'
 import { TTL_DEFAULTS, visibleGraph } from './ttl'
 
@@ -66,4 +67,21 @@ test('opening viewport: a wide forest fits its rows at full detail, left-aligned
   expect(4000 * initialViewport(wide, 1400, 400, 0.1).zoom).toBeLessThanOrEqual(1400)
   // A short region never opens at dot level.
   expect(initialViewport({ x: 0, y: 0, w: 4000, h: 2000 }, 1400, 300).zoom).toBe(0.4)
+})
+
+test('238: desk → stream edges use solid fork while live and dashed forkDone once finished; children of streams stay spawn', () => {
+  const state = fromSnapshot(GRAPH_STREAM_FIXTURE)
+  const view = visibleGraph(state, new Map(), TTL_DEFAULTS, T0)
+  const els = canvasElements(state, view, null, new Set(), null)
+  const s1Edge = els.edges.find((e) => e.id === 't:d1.s1')
+  const s2Edge = els.edges.find((e) => e.id === 't:d1.s2')
+  const childEdge = els.edges.find((e) => e.id === 't:d1.s1.check')
+  expect(s1Edge).toMatchObject({ type: 'tree', source: 'd1', target: 'd1.s1', variant: 'fork' })
+  expect(s2Edge).toMatchObject({ type: 'tree', source: 'd1', target: 'd1.s2', variant: 'forkDone' })
+  expect(childEdge).toMatchObject({ type: 'tree', source: 'd1.s1', target: 'd1.s1.check', variant: 'spawn' })
+  expect(treeEdgeVariant(state.nodes.get('d1.s1') as GraphNode)).toBe('fork')
+  expect(treeEdgeVariant(state.nodes.get('d1.s2') as GraphNode)).toBe('forkDone')
+  expect(EDGE[treeEdgeKey(false, 'fork')].dash).toBeNull()
+  expect(EDGE[treeEdgeKey(false, 'forkDone')].dash).toBe('5 4')
+  expect(treeEdgeKey(true, 'fork')).toBe('path')
 })

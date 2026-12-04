@@ -1278,7 +1278,7 @@ mod tests {
             name: "note.md".into(), title: "Note".into(), kind: artifact::Kind::Markdown,
             mime: "text/markdown".into(), bytes: 5, version: 1,
             path: PathBuf::from("/missing-theuth-wire-artifact.md"),
-            source: None, preview: None, pages: None, origin: None, created_at: 0,
+            source: None, preview: None, pages: None, origin: None, media: None, created_at: 0,
         };
         let hydrate = |model: &mut Model, generation| {
             model.apply(UiEvent::Component(LocalReply {

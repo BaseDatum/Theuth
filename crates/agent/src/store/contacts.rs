@@ -1202,6 +1202,6 @@ mod tests {
                 .any(|(t, _)| *t == "contacts")
         );
         // 0068 left it at 67; 0069, 0070, 0078 and 0080 bumped it since.
-        assert_eq!(crate::store::SESSIONS_WIRE_SCHEMA, 80);
+        assert_eq!(crate::store::SESSIONS_WIRE_SCHEMA, 91);
     }
 }

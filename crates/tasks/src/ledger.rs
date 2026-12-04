@@ -192,6 +192,16 @@ pub struct Delivery {
     pub task: Option<Task>,
 }
 
+/// 238 D8: tracking for a delivered wake, keyed by `wake.id` so closing one
+/// stream never clears a sibling stream's delivery state.
+#[derive(Clone, Debug)]
+struct DeliveredWake {
+    agent: String,
+    task: TaskId,
+    session: Option<String>,
+    updated_ms: u64,
+}
+
 /// The rules over the store.
 pub struct Ledger {
     /// Rows.
@@ -223,10 +233,10 @@ pub struct Ledger {
     pub taker: Arc<dyn SessionTaker>,
     /// Whether a checkout's session still works (WAKE-LIVE-CHILD D4).
     pub probe: Arc<dyn LivenessProbe>,
-    /// `(agent, task)` → `updated_ms` of the task when the agent's wake on it
-    /// was claimed: the no-progress comparison point (67 §7.3). Local: a hub
-    /// move restarts the count.
-    delivered: HashMap<(String, TaskId), u64>,
+    /// 238 D8: `wake.id` → delivered wake tracking (the no-progress comparison
+    /// point, 67 §7.3, scoped per wake/session so one stream closing never
+    /// clears a sibling's deliveries). Local: a hub move restarts the count.
+    delivered: HashMap<String, DeliveredWake>,
     /// Delivery failures per wake id: `(attempts, not before ms)`.
     retry: HashMap<String, (u32, u64)>,
     /// Engine → first sweep that saw it unreachable (ms).
@@ -691,9 +701,10 @@ impl Ledger {
         }
         let cap = self.cfg.cross_task_write_cap;
         let window_secs = self.cfg.cross_task_write_window_secs;
+        let budget_session = self.budget_key(session);
         let c = self
             .store
-            .budget_write(session, &t.id, cap, self.now(), window_secs * 1000)
+            .budget_write(&budget_session, &t.id, cap, self.now(), window_secs * 1000)
             .await
             .map_err(db)?;
         if c.allowed {
@@ -740,15 +751,51 @@ impl Ledger {
         false
     }
 
+    /// 238 D8: canonical session key for cross-task `write_budget` — maps a
+    /// desk stream back to its desk session so all streams share the desk cap.
+    fn budget_key<'a>(&self, session: &'a str) -> std::borrow::Cow<'a, str> {
+        match self.router.as_ref().and_then(|r| r.desk_of_session(session)) {
+            Some(desk) => std::borrow::Cow::Owned(desk),
+            None => std::borrow::Cow::Borrowed(session),
+        }
+    }
+
+    /// 238 D8: pop the tracked delivery for `(agent, task)`, preferring an
+    /// exact `session` match when available.
+    fn take_delivered(
+        &mut self,
+        agent: &str,
+        task: &TaskId,
+        session: Option<&str>,
+    ) -> Option<DeliveredWake> {
+        let key = session
+            .and_then(|s| {
+                self.delivered
+                    .iter()
+                    .find(|(_, d)| {
+                        d.agent == agent && d.task == *task && d.session.as_deref() == Some(s)
+                    })
+                    .map(|(k, _)| k.clone())
+            })
+            .or_else(|| {
+                self.delivered
+                    .iter()
+                    .find(|(_, d)| d.agent == agent && d.task == *task)
+                    .map(|(k, _)| k.clone())
+            });
+        key.and_then(|k| self.delivered.remove(&k))
+    }
+
     /// Where `session` stands against the cap (D6); `None` = uncapped.
     pub async fn write_budget(&self, session: &str) -> R<Option<crate::WriteBudget>> {
         if self.capped_agent(session).is_none() {
             return Ok(None);
         }
         let window_secs = self.cfg.cross_task_write_window_secs;
+        let budget_session = self.budget_key(session);
         let used = self
             .store
-            .budget_used(session, self.now(), window_secs * 1000)
+            .budget_used(&budget_session, self.now(), window_secs * 1000)
             .await
             .map_err(db)?;
         Ok(Some(crate::WriteBudget {
@@ -1571,13 +1618,13 @@ impl Ledger {
         // owner's unmoved write counts as no progress.
         let mut completed = false;
         if let Some(agent) = actor.strip_prefix("agent:")
-            && let Some(at) = self.delivered.remove(&(agent.to_owned(), id.clone()))
+            && let Some(dw) = self.take_delivered(agent, id, session)
         {
             let owner = actor == before.owner.to_string();
             self.complete_wake(
                 &mut t,
                 agent,
-                owner && at == before.updated_ms && changes.is_empty(),
+                owner && dw.updated_ms == before.updated_ms && changes.is_empty(),
             )
             .await;
             completed = true;
@@ -1800,10 +1847,7 @@ impl Ledger {
         }
         t.updated_ms = self.now();
         if let Some(agent) = actor.strip_prefix("agent:")
-            && self
-                .delivered
-                .remove(&(agent.to_owned(), id.clone()))
-                .is_some()
+            && self.take_delivered(agent, id, session).is_some()
         {
             self.complete_wake(&mut t, agent, false).await;
         }
@@ -2705,17 +2749,32 @@ impl Ledger {
             .into_iter()
             .filter(|(w, _)| !self.paused(&w.agent))
             .collect();
-        let busy: HashSet<&str> = wakes
-            .iter()
-            .filter(|(w, _)| w.claimed_by.is_some())
-            .map(|(w, _)| w.agent.as_str())
-            .collect();
+        let mut active_claims: HashMap<&str, usize> = HashMap::new();
+        let mut active_tasks: HashSet<(&str, &TaskId)> = HashSet::new();
+        for (w, _) in &wakes {
+            if w.claimed_by.is_some() {
+                *active_claims.entry(w.agent.as_str()).or_default() += 1;
+                if let Some(tid) = &w.task {
+                    active_tasks.insert((w.agent.as_str(), tid));
+                }
+            }
+        }
+        let cap_of = |agent: &str| {
+            self.router
+                .as_ref()
+                .map_or(1, |r| r.streams_cap(agent))
+                .max(1)
+        };
         // WAKE-LIVE-CHILD D3: say once, per blocking wake, that an agent's
         // newer wakes wait behind a claim its desk still holds.
         // ponytail: O(claimed × wakes) scan; the table holds a handful of rows.
-        self.reported_busy
-            .retain(|agent, _| busy.contains(agent.as_str()));
+        self.reported_busy.retain(|agent, _| {
+            active_claims.get(agent.as_str()).copied().unwrap_or(0) >= cap_of(agent)
+        });
         for (w, _) in wakes.iter().filter(|(w, _)| w.claimed_by.is_some()) {
+            if active_claims.get(w.agent.as_str()).copied().unwrap_or(0) < cap_of(&w.agent) {
+                continue;
+            }
             let waiting = wakes
                 .iter()
                 .filter(|(x, _)| x.agent == w.agent && x.claimed_by.is_none())
@@ -2734,11 +2793,40 @@ impl Ledger {
             );
             self.reported_busy.insert(w.agent.clone(), w.id.clone());
         }
-        // agent → ((rank, answer-class), delivery); wakes come oldest first, so a
-        // later wake replaces the pick only when its key is strictly higher.
-        let mut picked: HashMap<String, ((u32, bool), Delivery)> = HashMap::new();
+        struct Candidate {
+            key: (u32, bool),
+            created_ms: u64,
+            to_holder: bool,
+            delivery: Delivery,
+        }
+        let mut candidates: HashMap<String, Vec<Candidate>> = HashMap::new();
         for (w, task) in &wakes {
-            if w.claimed_by.is_some() || busy.contains(w.agent.as_str()) {
+            if w.claimed_by.is_some() {
+                continue;
+            }
+            // 238 S4: a task with a claimed wake in flight never runs on a second stream.
+            if let Some(tid) = &w.task
+                && active_tasks.contains(&(w.agent.as_str(), tid))
+            {
+                continue;
+            }
+            // 238 S4: a wake for a task already checked out by a live session of
+            // `w.agent` on this engine routes straight to that holder without
+            // forking a new stream, so it bypasses the stream concurrency cap.
+            let to_holder = task.as_ref().is_some_and(|t| {
+                t.state == TaskState::Doing
+                    && t.checkout.as_ref().is_some_and(|c| {
+                        c.engine == self.engine
+                            && self
+                                .router
+                                .as_ref()
+                                .and_then(|r| r.agent_for(&c.session))
+                                .as_deref()
+                                == Some(w.agent.as_str())
+                    })
+            });
+            let in_flight = active_claims.get(w.agent.as_str()).copied().unwrap_or(0);
+            if !to_holder && in_flight >= cap_of(&w.agent) {
                 continue;
             }
             if self
@@ -2814,37 +2902,75 @@ impl Ledger {
                 }),
                 matches!(w.reason, WakeReason::Answer | WakeReason::BlockersResolved),
             );
-            if picked.get(&w.agent).is_some_and(|(k, _)| *k >= key) {
-                continue;
-            }
-            picked.insert(
-                w.agent.clone(),
-                (
+            candidates
+                .entry(w.agent.clone())
+                .or_default()
+                .push(Candidate {
                     key,
-                    Delivery {
+                    created_ms: w.created_ms,
+                    to_holder,
+                    delivery: Delivery {
                         wake: w.clone(),
                         task: task.clone(),
                     },
-                ),
-            );
+                });
         }
-        let mut out = Vec::with_capacity(picked.len());
-        for (_, (_, mut d)) in picked {
-            let desk = self
-                .router
-                .as_ref()
-                .and_then(|r| r.desk_for(&d.wake.agent))
-                .unwrap_or_else(|| DISPATCHING.to_owned());
-            self.store
-                .claim(&d.wake.id, Some(&desk), now)
-                .await
-                .map_err(db)?;
-            d.wake.claimed_by = Some(desk);
-            if let Some(t) = &d.task {
-                self.delivered
-                    .insert((d.wake.agent.clone(), t.id.clone()), t.updated_ms);
+        let mut out = Vec::new();
+        for (agent, mut list) in candidates {
+            list.sort_by(|a, b| {
+                b.key
+                    .cmp(&a.key)
+                    .then_with(|| a.created_ms.cmp(&b.created_ms))
+            });
+            let cap = cap_of(&agent);
+            let in_flight = active_claims.get(agent.as_str()).copied().unwrap_or(0);
+            let mut picked_slots = 0usize;
+            let mut picked_for_agent = 0usize;
+            let mut picked_tasks: HashSet<TaskId> = HashSet::new();
+            for cand in list {
+                if let Some(tid) = &cand.delivery.wake.task
+                    && picked_tasks.contains(tid)
+                {
+                    continue;
+                }
+                if !cand.to_holder {
+                    if in_flight + picked_slots >= cap {
+                        continue;
+                    }
+                    picked_slots += 1;
+                }
+                if let Some(tid) = &cand.delivery.wake.task {
+                    picked_tasks.insert(tid.clone());
+                }
+                let mut d = cand.delivery;
+                let use_desk = in_flight == 0 && picked_for_agent == 0 && !cand.to_holder;
+                picked_for_agent += 1;
+                let claim = if use_desk {
+                    self.router
+                        .as_ref()
+                        .and_then(|r| r.desk_for(&d.wake.agent))
+                        .unwrap_or_else(|| DISPATCHING.to_owned())
+                } else {
+                    DISPATCHING.to_owned()
+                };
+                self.store
+                    .claim(&d.wake.id, Some(&claim), now)
+                    .await
+                    .map_err(db)?;
+                d.wake.claimed_by = Some(claim.clone());
+                if let Some(t) = &d.task {
+                    self.delivered.insert(
+                        d.wake.id.clone(),
+                        DeliveredWake {
+                            agent: d.wake.agent.clone(),
+                            task: t.id.clone(),
+                            session: (claim != DISPATCHING).then_some(claim),
+                            updated_ms: t.updated_ms,
+                        },
+                    );
+                }
+                out.push(d);
             }
-            out.push(d);
         }
         Ok(out)
     }
@@ -2885,17 +3011,26 @@ impl Ledger {
         Ok(out)
     }
 
-    /// Delivery returned: fix the placeholder claim to the desk now open.
+    /// Delivery returned: fix the placeholder claim to the concrete session
+    /// (forked stream, checked-out holder, or newly opened desk).
     /// 178 W7: the wake's retry counter stays until [`Self::finish_wake`], so
     /// a desk whose turns keep failing backs off doubling across deliveries.
-    pub async fn delivered(&mut self, wake: &Wake) -> R<()> {
-        if wake.claimed_by.as_deref() == Some(DISPATCHING)
-            && let Some(desk) = self.router.as_ref().and_then(|r| r.desk_for(&wake.agent))
-        {
-            self.store
-                .claim(&wake.id, Some(&desk), self.now())
-                .await
-                .map_err(db)?;
+    pub async fn delivered(&mut self, wake: &Wake, session: Option<&str>) -> R<()> {
+        let target = session.map(str::to_owned).or_else(|| {
+            (wake.claimed_by.as_deref() == Some(DISPATCHING))
+                .then(|| self.router.as_ref().and_then(|r| r.desk_for(&wake.agent)))
+                .flatten()
+        });
+        if let Some(s) = target {
+            if wake.claimed_by.as_deref() != Some(s.as_str()) {
+                self.store
+                    .claim(&wake.id, Some(&s), self.now())
+                    .await
+                    .map_err(db)?;
+            }
+            if let Some(entry) = self.delivered.get_mut(&wake.id) {
+                entry.session = Some(s);
+            }
         }
         Ok(())
     }
@@ -2948,9 +3083,7 @@ impl Ledger {
     /// The desk turn that took `wake` is over (the roster judged it handled or
     /// blocked it): the row goes, whether or not the agent wrote the task.
     pub async fn finish_wake(&mut self, wake: &Wake) -> R<()> {
-        if let Some(t) = &wake.task {
-            self.delivered.remove(&(wake.agent.clone(), t.clone()));
-        }
+        self.delivered.remove(&wake.id);
         self.retry.remove(&wake.id);
         self.store.finish_wake(&wake.id).await.map_err(db)
     }
@@ -2962,6 +3095,73 @@ impl Ledger {
             .release_claimed_by(session, self.now())
             .await
             .map_err(db)
+    }
+
+    /// 238: a parallel stream `session` closed (or was found orphaned on boot)
+    /// and will never run again. Release any wakes still claimed by it, drop
+    /// its delivery tracking, and fence (`orphaned = true`, `epoch + 1`) any
+    /// `Doing` task checkout it still holds so another session can check the
+    /// task out immediately. Ensures a `Resume` wake exists if no unclaimed
+    /// wake for that task is already queued.
+    pub async fn release_stream(&mut self, session: &str) -> R<Vec<TaskId>> {
+        let now = self.now();
+        self.store
+            .release_claimed_by(session, now)
+            .await
+            .map_err(db)?;
+        self.delivered
+            .retain(|_, d| d.session.as_deref() != Some(session));
+        let doing = self
+            .store
+            .list(&TaskFilter {
+                state: Some(vec![TaskState::Doing]),
+                ..Default::default()
+            })
+            .await
+            .map_err(db)?;
+        let wakes = self.store.wakes().await.map_err(db)?;
+        let mut orphaned = Vec::new();
+        for mut t in doing {
+            let Some(c) = t.checkout.clone() else {
+                continue;
+            };
+            if c.session != session || fenced(&t, &c) || !self.works(&t) {
+                continue;
+            }
+            let mut n = c.clone();
+            n.orphaned = true;
+            n.epoch += 1;
+            t.checkout = Some(n.clone());
+            t.updated_ms = now;
+            self.save(&t).await?;
+            self.event(
+                &t,
+                "system",
+                None,
+                "checkout",
+                Some(checkout_text(&c)),
+                Some(checkout_text(&n)),
+            )
+            .await;
+            self.say(
+                &t,
+                "system",
+                &format!(
+                    "stream session {session} closed without finishing; resume from the last progress note"
+                ),
+            )
+            .await;
+            let has_wake = wakes.iter().any(|w| {
+                w.task.as_ref() == Some(&t.id)
+                    && w.claimed_by.is_none()
+                    && w.reason.applies_to(TaskState::Doing)
+            });
+            if !has_wake {
+                self.wake(&t, &t.owner, WakeReason::Resume, "system").await;
+            }
+            orphaned.push(t.id);
+        }
+        Ok(orphaned)
     }
 
     /// 179 D3: `agent` was un-paused — the delivery back-off of its wakes
@@ -2983,6 +3183,25 @@ impl Ledger {
             .iter()
             .filter(|(w, _)| w.agent == agent && w.claimed_by.is_none())
             .count() as u32)
+    }
+
+    /// 238 D11: whether any unclaimed wake exists for a task currently checked
+    /// out by `session`.
+    pub async fn has_held_wakes(&self, agent: &str, session: &str) -> R<bool> {
+        let wakes = self.store.wakes().await.map_err(db)?;
+        for (w, task) in self.ours(wakes).await? {
+            if w.agent != agent || w.claimed_by.is_some() {
+                continue;
+            }
+            if let Some(t) = task
+                && t.state == TaskState::Doing
+                && w.reason.applies_to(t.state)
+                && t.checkout.as_ref().is_some_and(|c| c.session == session)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// 179 D2: the wake `session` (a desk) holds claimed, if any — the one
@@ -3150,7 +3369,11 @@ impl Ledger {
                 if by == DISPATCHING || router.is_paused(&w.agent) {
                     continue;
                 }
-                if router.desk_for(&w.agent).is_none_or(|d| d != *by) {
+                let owned = router.desk_for(&w.agent).as_deref() == Some(by.as_str())
+                    || router
+                        .desk_of_session(by)
+                        .is_some_and(|d| router.desk_for(&w.agent).as_deref() == Some(d.as_str()));
+                if !owned {
                     self.store.claim(&w.id, None, now).await.map_err(db)?;
                 }
             }
@@ -3169,7 +3392,12 @@ impl Ledger {
         for s in sessions {
             self.store.release_claimed_by(s, now).await.map_err(db)?;
         }
-        self.delivered.retain(|(a, _), _| a != agent);
+        self.delivered.retain(|_, d| {
+            d.agent != agent
+                || d.session
+                    .as_deref()
+                    .is_none_or(|s| !sessions.iter().any(|x| x == s))
+        });
         let doing = self
             .store
             .list(&TaskFilter {
@@ -3249,7 +3477,8 @@ impl Ledger {
         self.say(t, "system", why).await;
         self.wake(t, &self.manager_of(agent), WakeReason::Review, "system")
             .await;
-        self.delivered.remove(&(agent.to_owned(), t.id.clone()));
+        self.delivered
+            .retain(|_, d| !(d.agent == agent && d.task == t.id));
         Ok(())
     }
 
@@ -3375,6 +3604,10 @@ pub(crate) mod tests {
         pub paused: Mutex<HashSet<String>>,
         /// 182 D8: agent → the engines whose roster has it.
         pub engines: Mutex<HashMap<String, Vec<String>>>,
+        /// 238 D8: agent → concurrent streams cap (defaults to 1).
+        pub streams: Mutex<HashMap<String, usize>>,
+        /// 238 D8: stream session → canonical desk session id.
+        pub stream_desks: Mutex<HashMap<String, String>>,
     }
 
     #[async_trait::async_trait]
@@ -3422,6 +3655,17 @@ pub(crate) mod tests {
                 !self.engines.lock().unwrap().contains_key(agent)
                     || self.agents().iter().any(|a| a == agent),
             )
+        }
+        fn streams_cap(&self, agent: &str) -> usize {
+            self.streams
+                .lock()
+                .unwrap()
+                .get(agent)
+                .copied()
+                .unwrap_or(1)
+        }
+        fn desk_of_session(&self, session: &str) -> Option<String> {
+            self.stream_desks.lock().unwrap().get(session).cloned()
         }
     }
 
@@ -4891,7 +5135,7 @@ pub(crate) mod tests {
             .lock()
             .unwrap()
             .insert("lead".into(), "d-lead".into());
-        r.ledger.delivered(&d[0].wake).await.unwrap();
+        r.ledger.delivered(&d[0].wake, None).await.unwrap();
         let w = r.ledger.wakes().await.unwrap();
         assert_eq!(
             w.iter()
@@ -5536,7 +5780,7 @@ pub(crate) mod tests {
         r.tick(2_000);
         let again = r.ledger.dispatch().await.unwrap();
         assert_eq!(again[0].wake.id, w.id, "delivered again after the floor");
-        r.ledger.delivered(&again[0].wake).await.unwrap();
+        r.ledger.delivered(&again[0].wake, None).await.unwrap();
         r.ledger.release_wake(&again[0].wake, 0).await.unwrap();
         r.tick(9_000);
         assert!(
@@ -5555,7 +5799,7 @@ pub(crate) mod tests {
         r.task("agent:ops").await;
         let mut wake = r.ledger.dispatch().await.unwrap().remove(0).wake;
         for secs in [5_000, 10_000, 20_000, 40_000] {
-            r.ledger.delivered(&wake).await.unwrap();
+            r.ledger.delivered(&wake, None).await.unwrap();
             r.ledger.release_wake(&wake, 0).await.unwrap();
             r.tick(secs - 1_000);
             assert!(
@@ -8618,5 +8862,349 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(all.len(), 2, "refused create must not persist a task");
+    }
+
+    #[tokio::test]
+    async fn dispatch_cap_two_delivers_two_distinct_tasks() {
+        let mut r = rig().await;
+        r.router.desks.lock().unwrap().insert("ops".into(), "d-ops".into());
+        r.router.streams.lock().unwrap().insert("ops".into(), 2);
+        let t1 = r.task("agent:ops").await;
+        r.tick(10);
+        let t2 = r.task("agent:ops").await;
+        r.tick(10);
+        let t3 = r.task("agent:ops").await;
+
+        let batch = r.ledger.dispatch().await.unwrap();
+        assert_eq!(batch.len(), 2, "streams_cap == 2 dispatches two wakes");
+        let dispatched_ids: Vec<TaskId> = batch
+            .iter()
+            .filter_map(|d| d.wake.task.clone())
+            .collect();
+        assert_eq!(dispatched_ids, vec![t1.id.clone(), t2.id.clone()]);
+        assert_eq!(batch[0].wake.claimed_by.as_deref(), Some("d-ops"));
+        assert_eq!(
+            batch[1].wake.claimed_by.as_deref(),
+            Some(DISPATCHING),
+            "second concurrent wake uses DISPATCHING until delivered records the stream id"
+        );
+        r.ledger
+            .delivered(&batch[1].wake, Some("s1-ops"))
+            .await
+            .unwrap();
+        let wakes = r.ledger.wakes().await.unwrap();
+        assert_eq!(
+            wakes
+                .iter()
+                .find(|w| w.id == batch[1].wake.id)
+                .unwrap()
+                .claimed_by
+                .as_deref(),
+            Some("s1-ops")
+        );
+
+        // Third wake waits while both slots are occupied.
+        assert!(r.ledger.dispatch().await.unwrap().is_empty());
+
+        // Finishing one wake frees a slot for t3.
+        r.ledger.finish_wake(&batch[1].wake).await.unwrap();
+        let next = r.ledger.dispatch().await.unwrap();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].wake.task.as_ref(), Some(&t3.id));
+    }
+
+    #[tokio::test]
+    async fn dispatch_cap_one_unchanged() {
+        let mut r = rig().await;
+        r.router.desks.lock().unwrap().insert("ops".into(), "d-ops".into());
+        assert_eq!(r.router.streams_cap("ops"), 1);
+        let t1 = r.task("agent:ops").await;
+        r.tick(10);
+        let t2 = r.task("agent:ops").await;
+
+        let first = r.ledger.dispatch().await.unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].wake.task.as_ref(), Some(&t1.id));
+        assert_eq!(first[0].wake.claimed_by.as_deref(), Some("d-ops"));
+        assert!(
+            r.ledger.dispatch().await.unwrap().is_empty(),
+            "cap 1 holds second wake while first is claimed"
+        );
+
+        r.ledger.finish_wake(&first[0].wake).await.unwrap();
+        let second = r.ledger.dispatch().await.unwrap();
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].wake.task.as_ref(), Some(&t2.id));
+    }
+
+    #[tokio::test]
+    async fn dispatch_same_task_never_runs_on_two_streams() {
+        let mut r = rig().await;
+        r.router.streams.lock().unwrap().insert("ops".into(), 3);
+        let t1 = r.task("agent:ops").await;
+        // Raise a second wake on the same task (distinct reason so it does not coalesce).
+        r.ledger
+            .comment(&t1.id, "also check staging", false, "user", None)
+            .await
+            .unwrap();
+
+        let batch = r.ledger.dispatch().await.unwrap();
+        assert_eq!(
+            batch.len(),
+            1,
+            "S4: two wakes for the same task must not dispatch in the same pass"
+        );
+        assert!(
+            r.ledger.dispatch().await.unwrap().is_empty(),
+            "S4: second wake for the same task waits while the first is claimed"
+        );
+    }
+
+    #[tokio::test]
+    async fn dispatch_routes_checked_out_task_to_holder() {
+        let mut r = rig().await;
+        r.router.streams.lock().unwrap().insert("ops".into(), 2);
+        let mut sessions = r.router.sessions.clone();
+        sessions.insert("s1-ops".into(), "ops".into());
+        // Rebuild router with `s1-ops` registered as a live session of `ops`.
+        let router = Arc::new(MemRouter {
+            managers: r.router.managers.clone(),
+            desks: Mutex::new(r.router.desks.lock().unwrap().clone()),
+            sessions,
+            streams: Mutex::new(HashMap::from([("ops".into(), 2)])),
+            ..Default::default()
+        });
+        r.ledger.router = Some(router.clone());
+        r.router = router;
+
+        let _t1 = r.task("agent:ops").await;
+        r.tick(10);
+        let t2 = r.task("agent:ops").await;
+        let first = r.ledger.dispatch().await.unwrap();
+        assert_eq!(first.len(), 2);
+        // Suppose s1-ops checks out t2 and finishes its initial wake while keeping checkout.
+        r.ledger
+            .checkout(&t2.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger.finish_wake(&first[1].wake).await.unwrap();
+
+        // Fill the second stream slot with t3 so active_claims["ops"] == 2 == cap.
+        r.tick(10);
+        let t3 = r.task("agent:ops").await;
+        let fill = r.ledger.dispatch().await.unwrap();
+        assert_eq!(fill.len(), 1);
+        assert_eq!(fill[0].wake.task.as_ref(), Some(&t3.id));
+
+        // Now a user comment arrives on t2 (checked out by s1-ops) while cap is full.
+        r.ledger
+            .comment(&t2.id, "please include metrics", false, "user", None)
+            .await
+            .unwrap();
+        assert!(
+            r.ledger.has_held_wakes("ops", "s1-ops").await.unwrap(),
+            "unclaimed wake exists for task checked out by s1-ops"
+        );
+
+        let routed = r.ledger.dispatch().await.unwrap();
+        assert_eq!(
+            routed.len(),
+            1,
+            "S4: wake for checked-out task dispatches even when stream cap is full"
+        );
+        assert_eq!(routed[0].wake.task.as_ref(), Some(&t2.id));
+        assert_eq!(routed[0].wake.reason, WakeReason::Comment);
+        assert_eq!(routed[0].wake.claimed_by.as_deref(), Some(DISPATCHING));
+        r.ledger
+            .delivered(&routed[0].wake, Some("s1-ops"))
+            .await
+            .unwrap();
+        assert!(
+            !r.ledger.has_held_wakes("ops", "s1-ops").await.unwrap(),
+            "claimed wake is no longer held"
+        );
+    }
+
+    #[tokio::test]
+    async fn delivered_keyed_by_wake_id_survives_sibling_close() {
+        let mut r = rig().await;
+        r.router.streams.lock().unwrap().insert("ops".into(), 2);
+        let t1 = r.task("agent:ops").await;
+        r.tick(10);
+        let t2 = r.task("agent:ops").await;
+
+        let batch = r.ledger.dispatch().await.unwrap();
+        assert_eq!(batch.len(), 2);
+        // batch[0] went to d-ops (s0), batch[1] went to s1-ops.
+        r.ledger
+            .delivered(&batch[1].wake, Some("s1-ops"))
+            .await
+            .unwrap();
+        assert!(r.ledger.delivered.contains_key(&batch[0].wake.id));
+        assert!(r.ledger.delivered.contains_key(&batch[1].wake.id));
+
+        // Closing stream s1-ops removes only s1-ops's delivery tracking, leaving s0's intact.
+        r.ledger
+            .episode_closing("ops", &["s1-ops".to_owned()])
+            .await
+            .unwrap();
+        assert!(
+            r.ledger.delivered.contains_key(&batch[0].wake.id),
+            "s0's delivered wake must survive sibling s1 closing"
+        );
+        assert!(
+            !r.ledger.delivered.contains_key(&batch[1].wake.id),
+            "s1's delivered wake is cleared when s1 closes"
+        );
+
+        // Verify s0's no-progress tracking still works on t1.
+        r.ledger
+            .update(&t1.id, TaskPatch::default(), "agent:ops", Some("d-ops"))
+            .await
+            .unwrap();
+        assert_eq!(r.ledger.load(&t1.id).await.unwrap().no_progress_count, 1);
+        assert!(!r.ledger.delivered.contains_key(&batch[0].wake.id));
+        let _ = t2;
+    }
+
+    #[tokio::test]
+    async fn write_budget_shared_across_desk_streams() {
+        let mut r = rig().await;
+        let mut sessions = r.router.sessions.clone();
+        sessions.insert("s0-ops".into(), "ops".into());
+        sessions.insert("s1-ops".into(), "ops".into());
+        let router = Arc::new(MemRouter {
+            managers: r.router.managers.clone(),
+            desks: Mutex::new(r.router.desks.lock().unwrap().clone()),
+            sessions,
+            stream_desks: Mutex::new(HashMap::from([("s1-ops".into(), "s0-ops".into())])),
+            ..Default::default()
+        });
+        r.ledger.router = Some(router.clone());
+        r.router = router;
+        r.ledger.cfg.cross_task_write_cap = 2;
+
+        // Three tasks outside ops's reporting line (owned by mkt).
+        let a = r.task("agent:mkt").await;
+        let b = r.task("agent:mkt").await;
+        let c = r.task("agent:mkt").await;
+
+        // s0 writes task a (1/2).
+        r.ledger
+            .update(
+                &a.id,
+                TaskPatch {
+                    title: Some("a updated".into()),
+                    ..Default::default()
+                },
+                "agent:ops",
+                Some("s0-ops"),
+            )
+            .await
+            .unwrap();
+        // s1 writes task b (2/2) — charged against s0-ops's shared desk budget.
+        r.ledger
+            .update(
+                &b.id,
+                TaskPatch {
+                    title: Some("b updated".into()),
+                    ..Default::default()
+                },
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            r.ledger.write_budget("s0-ops").await.unwrap().unwrap().used,
+            2
+        );
+        assert_eq!(
+            r.ledger.write_budget("s1-ops").await.unwrap().unwrap().used,
+            2
+        );
+
+        // Third cross-task write from either stream hits the shared cap of 2.
+        let err = r
+            .ledger
+            .update(
+                &c.id,
+                TaskPatch {
+                    title: Some("c updated".into()),
+                    ..Default::default()
+                },
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("cross_task_write_cap"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn release_stream_fences_checkout_and_releases_claims() {
+        let mut r = rig().await;
+        r.router.streams.lock().unwrap().insert("ops".into(), 2);
+        let t1 = r.task("agent:ops").await;
+        let t2 = r.task("agent:ops").await;
+        let batch = r.ledger.dispatch().await.unwrap();
+        assert_eq!(batch.len(), 2);
+        r.ledger
+            .delivered(&batch[0].wake, Some("d-ops"))
+            .await
+            .unwrap();
+        r.ledger
+            .delivered(&batch[1].wake, Some("s1-ops"))
+            .await
+            .unwrap();
+        // s1 checks out t2; s0 checks out t1.
+        r.ledger
+            .checkout(&t1.id, "d-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .checkout(&t2.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+
+        // While s1 holds t2, s0 cannot check it out.
+        let conflict = r
+            .ledger
+            .checkout(&t2.id, "d-ops", "agent:ops")
+            .await
+            .unwrap_err();
+        assert!(conflict.contains("conflict"), "{conflict}");
+
+        // Orphan/close s1: its wake claim is released, t2's checkout is fenced,
+        // and t1 (owned by d-ops) is untouched.
+        let orphaned = r.ledger.release_stream("s1-ops").await.unwrap();
+        assert_eq!(orphaned, vec![t2.id.clone()]);
+
+        let t2_after = r.ledger.load(&t2.id).await.unwrap();
+        let co = t2_after.checkout.expect("checkout kept as fenced");
+        assert!(co.orphaned, "t2 checkout must be fenced");
+        assert_eq!(co.epoch, 2);
+
+        let t1_after = r.ledger.load(&t1.id).await.unwrap();
+        assert!(!t1_after.checkout.unwrap().orphaned, "t1 untouched");
+
+        // d-ops can now immediately check out t2 with no conflict.
+        let rechecked = r
+            .ledger
+            .checkout(&t2.id, "d-ops", "agent:ops")
+            .await
+            .unwrap();
+        assert_eq!(rechecked.checkout.as_ref().unwrap().session, "d-ops");
+        assert!(!rechecked.checkout.as_ref().unwrap().orphaned);
+
+        // And the wake for t2 was unclaimed (ready for dispatch) without duplicating it.
+        let wakes = r.ledger.wakes().await.unwrap();
+        let t2_wakes: Vec<_> = wakes
+            .iter()
+            .filter(|w| w.task.as_ref() == Some(&t2.id))
+            .collect();
+        assert_eq!(t2_wakes.len(), 1, "no duplicate wake: {t2_wakes:?}");
+        assert!(t2_wakes[0].claimed_by.is_none());
     }
 }

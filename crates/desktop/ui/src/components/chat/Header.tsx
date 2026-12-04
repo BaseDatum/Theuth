@@ -53,6 +53,7 @@ import { MessagingSheet } from './MessagingSheet'
 import { ToolsSheet } from './ToolsSheet'
 import { TerminalViewer } from './TerminalViewer'
 import { EyeMark } from './ObservedBar'
+import { StreamHeaderPills, type StreamHeaderPillsProps } from './StreamHeaderPills'
 import { surfaceOf } from './slash'
 // 215 C3: no `model` item — the picker lives in the chat input (`ComposerModel`).
 // The panels (terminals, browser, artifacts, CodeMap, a sandbox's desktop) live on the bar above the composer (`TrayItems`).
@@ -171,6 +172,7 @@ export function Header({
   first = true,
   onClose,
   popout,
+  streams,
 }: {
   session: string | null
   first?: boolean
@@ -178,6 +180,8 @@ export function Header({
   /** What "Open in new window" opens; the session's chat unless the host is another view of it (76: `talk`) or there is
    * no session yet (a draft: a New chat window). */
   popout?: PopoutTarget
+  /** 238 P4: live desk streams for `StreamHeaderPills` (omitted or empty when 0 live streams). */
+  streams?: Omit<StreamHeaderPillsProps, 'mode'> | null
 }) {
   const discovery = useConnection(s => s.discovery)
   const canQuery2 = useQuerySupport(["list_sessions"])
@@ -232,7 +236,8 @@ export function Header({
   const nav = first && headerToggle(sidebar) && !popped
   /** The talk view (B3): the header carries the way back to the same session's chat; the talk keeps running. */
   const chat = popout?.kind === 'talk'
-  const { bar, menu } = layout(headerOrder(canPopout() && !popped, chat, !!observed).filter(item => !HEADER_REQUIREMENTS[item.id] || supports(discovery, HEADER_REQUIREMENTS[item.id]!)), tier)
+  const hasStreams = Boolean(streams && streams.streams.length > 0)
+  const { bar, menu } = layout(headerOrder(canPopout() && !popped, chat, !!observed, hasStreams).filter(item => !HEADER_REQUIREMENTS[item.id] || supports(discovery, HEADER_REQUIREMENTS[item.id]!)), tier)
 
   const render: Record<HeaderId, (mode: Mode) => ReactNode> = {
     search: (mode) =>
@@ -269,6 +274,7 @@ export function Header({
       </span>
     ),
     memory: (mode) => (session && caps.can('sessionMemory') ? <MemoryBadge session={session} summary={row} row={mode === 'row'} open={host === null ? memory : memoryTile} onToggle={toggleMemory} /> : null),
+    streams: (mode) => (streams && streams.streams.length > 0 ? <StreamHeaderPills mode={mode} {...streams} /> : null),
     parent: (mode) => <ParentItem parent={parent} mode={mode} observed={observed} />,
     owner: (mode) =>
       row && !row.here ? (

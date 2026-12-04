@@ -83,9 +83,9 @@ export function stripText(c: StripCounts): string {
   return c.working === null || c.finished === null ? need : `${need} · ${c.working} working · ${c.finished} finished`
 }
 
-/** root/desk/peer: title; child/observed: name ?? title. */
+/** root/desk/peer: title; child/observed/stream: name ?? title. */
 export function nodeLabel(node: GraphNode): string {
-  return node.kind === 'child' || node.kind === 'observed' ? (node.name ?? node.title) : node.title
+  return node.kind === 'child' || node.kind === 'observed' || node.kind === 'stream' ? (node.name ?? node.title) : node.title
 }
 
 const OUTCOME_WORD = { finished: 'finished', failed: 'failed', cancelled: 'cancelled', timed_out: 'timed out' } as const

@@ -211,6 +211,55 @@ pub fn identity(f: &AgentFile, journal: Option<&str>, max_rounds: u32) -> String
     s
 }
 
+/// 238 D9: volatile `<stream>` notice injected into a parallel stream's first
+/// input (never into the system prompt, so the stream's system/tools prefix stays
+/// byte-identical to stream 0 for prompt-cache hits).
+pub fn stream_notice(
+    agent_name: &str,
+    label: &str,
+    desk_session: SessionId,
+    live_siblings: &[(String, SessionId)],
+) -> String {
+    let siblings = if live_siblings.is_empty() {
+        format!("s0 (session:{desk_session})")
+    } else {
+        live_siblings
+            .iter()
+            .map(|(lbl, id)| format!("{lbl} (session:{id})"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!(
+        "<stream>\nYou are parallel stream `{label}` of agent `{agent_name}`'s desk (stream 0 is `s0`, \
+         `session:{desk_session}`). Live sibling streams: {siblings}. You share this desk's log \
+         (`log_search(scope=\"desk\")`), desk-level ledger, and knowledge bundle; reach siblings directly \
+         with `send_message` / `discover_peers` when coordinating. Never write the desk journal (only `s0` \
+         writes the journal) — finish your assigned request and stop.\n</stream>"
+    )
+}
+
+/// 238 D9: helper combining the desk identity with [`stream_notice`]. Live streams
+/// use [`identity`] for the system prompt and prepend [`stream_notice`] to their
+/// first input so the cached prefix matches stream 0 byte-for-byte.
+pub fn stream_identity(
+    file: &AgentFile,
+    journal: Option<&str>,
+    max_rounds: u32,
+    label: &str,
+    desk_session: SessionId,
+    live_siblings: &[(String, SessionId)],
+) -> String {
+    let mut s = identity(file, journal, max_rounds);
+    s.push_str("\n\n");
+    s.push_str(&stream_notice(
+        file.name.as_str(),
+        label,
+        desk_session,
+        live_siblings,
+    ));
+    s
+}
+
 /// 183 §7.6, W-25: the identity block of a contact's inbox for an exported agent: who it
 /// is and its charter, never its journal or the desk manual (a contact is outside the mesh,
 /// as this block says).
@@ -374,6 +423,48 @@ fn journal_path(data_dir: &Path, name: &str) -> PathBuf {
     data_dir.join(JOURNAL_DIR).join(format!("{name}.md"))
 }
 
+/// 238 D5: one qualifying event buffered during a stream's turn for sibling-note fan-out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoteClause {
+    /// Sent to every other live stream of the desk.
+    Broadcast(String),
+    /// Sent only to live streams that have also touched this normalized path.
+    FileTouch(PathBuf),
+}
+
+/// 238 D11: one parallel stream running alongside a desk (stream 0).
+#[derive(Clone, Debug)]
+pub struct StreamServing {
+    /// Episode label (`"s1"`, `"s2"`, …).
+    pub label: String,
+    /// The wake this stream is serving.
+    pub serving: Serving,
+    /// A turn is running on this stream.
+    pub working: bool,
+    /// Completed turns in this stream.
+    pub turns: u32,
+    /// Session cost USD snapshot when the stream started (for stream-end cost delta).
+    pub start_cost_usd: f64,
+    /// Qualifying clauses buffered during the current turn, flushed at `TurnFinished`.
+    pub pending_notes: Vec<NoteClause>,
+    /// Set if the stream finished a wake while another held wake for its task is pending.
+    pub waiting_next_ms: Option<u64>,
+    /// 238 Round-3 fix B: one-line outcome captured from the stream's `task_move`
+    /// `summary` or `note` argument for the close ledger entry and `<stream sN done>` note.
+    pub last_outcome: Option<String>,
+}
+
+/// 238 D9: live stream identity metadata stored in [`Shared`].
+#[derive(Clone, Debug)]
+pub struct StreamMeta {
+    /// Desk session id (stream 0).
+    pub desk: SessionId,
+    /// Episode stream label (`"s1"`, `"s2"`, …).
+    pub label: String,
+    /// Bare agent name.
+    pub agent: String,
+}
+
 /// One live desk as the actor tracks it (67 §6.2).
 #[derive(Clone, Debug)]
 pub struct Desk {
@@ -399,6 +490,16 @@ pub struct Desk {
     /// 137 R1-D7 / D14: the mode the agents file (or the default) wants and
     /// the session does not have yet — applied at the next idle moment.
     pub pending_memory: Option<agent::MemoryMode>,
+    /// 238: active parallel streams (`s1`, `s2`, …) forked from this desk.
+    pub streams: HashMap<SessionId, StreamServing>,
+    /// 238: next episode stream number (starts at `1` per episode).
+    pub next_stream_n: u32,
+    /// 238 D5: stream 0's qualifying clauses buffered during its current turn.
+    pub pending_notes: Vec<NoteClause>,
+    /// 238 D5: normalized file path → live streams (including `s0`) that touched it.
+    pub file_touches: HashMap<PathBuf, HashSet<SessionId>>,
+    /// 238 D5: in-flight tool calls `call_id → (session, tool_name, args)`.
+    pub active_calls: HashMap<String, (SessionId, String, serde_json::Value)>,
 }
 
 /// What a desk was woken for, as it stood at delivery (70 DESK-PROTOCOL 3).
@@ -667,11 +768,12 @@ orphaned is re-placed by task_place.",
 
 impl Desk {
     /// Idle > `idle_secs` since the last activity, with something in the
-    /// transcript, no turn running and no child or job at work
-    /// (`live_work`, WAKE-LIVE-CHILD D5) (67 §6.2 "idle 6 h").
+    /// transcript, no turn running, no live parallel streams (238 D11), and
+    /// no child or job at work (`live_work`, WAKE-LIVE-CHILD D5) (67 §6.2 "idle 6 h").
     pub fn idle_due(&self, now_ms: u64, idle_secs: u64, live_work: bool) -> bool {
         self.primed
             && !self.working
+            && self.streams.is_empty()
             && !live_work
             && now_ms.saturating_sub(self.last_active_ms) > idle_secs * 1000
     }
@@ -698,6 +800,10 @@ struct State {
     /// 179 D2: un-paused agents whose desk resumed its suspended turn; their
     /// held wakes wait for that turn's end.
     resuming: HashSet<String>,
+    /// 238 D9: live parallel stream session → its desk/label/agent metadata.
+    streams: HashMap<SessionId, StreamMeta>,
+    /// 238 D7/S7: agent → its open desk's active/resolved `MemoryMode`.
+    desk_memories: HashMap<String, agent::MemoryMode>,
 }
 
 /// The roster's shared read model.
@@ -812,7 +918,9 @@ impl Shared {
 
     /// The session's rows are gone.
     pub fn forget(&self, session: SessionId) {
-        self.write().sessions.remove(&session);
+        let mut s = self.write();
+        s.sessions.remove(&session);
+        s.streams.remove(&session);
     }
 
     /// Rehydrate the read model from durable session provenance.
@@ -823,6 +931,55 @@ impl Shared {
     /// Which agent the session works for; absent for an ordinary owner chat.
     pub fn agent_of(&self, session: SessionId) -> Option<String> {
         self.read().sessions.get(&session).cloned()
+    }
+
+    /// 238 D9: register a newly forked live parallel stream and associate it
+    /// with `agent` so MCP access, charging, and `agent_for` treat it as the desk.
+    pub fn register_stream(&self, stream: SessionId, desk: SessionId, label: &str, agent: &str) {
+        let mut s = self.write();
+        s.sessions.insert(stream, agent.to_owned());
+        s.streams.insert(
+            stream,
+            StreamMeta {
+                desk,
+                label: label.to_owned(),
+                agent: agent.to_owned(),
+            },
+        );
+    }
+
+    /// 238 D11: remove `stream` from the live stream registry while keeping its
+    /// `sessions` association so cost and reads stay attributed to the agent.
+    pub fn unregister_stream(&self, stream: SessionId) {
+        self.write().streams.remove(&stream);
+    }
+
+    /// 238 D9: live stream metadata for `session`, if it is currently an active stream.
+    pub fn stream_meta(&self, session: SessionId) -> Option<StreamMeta> {
+        self.read().streams.get(&session).cloned()
+    }
+
+    /// 238 D9: all live parallel streams belonging to `desk`, sorted by label.
+    pub fn live_streams_of(&self, desk: SessionId) -> Vec<(String, SessionId)> {
+        let mut v: Vec<(String, SessionId)> = self
+            .read()
+            .streams
+            .iter()
+            .filter(|(_, m)| m.desk == desk)
+            .map(|(id, m)| (m.label.clone(), *id))
+            .collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.0.cmp(&b.1.0)));
+        v
+    }
+
+    /// 238 D7/S7: the open desk's active/resolved memory mode for `agent`.
+    pub fn desk_memory(&self, agent: &str) -> Option<agent::MemoryMode> {
+        self.read().desk_memories.get(agent).copied()
+    }
+
+    /// 238 D7/S7: record `agent`'s active/resolved desk memory mode.
+    pub fn set_desk_memory(&self, agent: &str, mode: agent::MemoryMode) {
+        self.write().desk_memories.insert(agent.to_owned(), mode);
     }
 
     /// The agent's reporting line, up and down (67 §9): its managers to the
@@ -1347,6 +1504,7 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
             cap: None,
             kind: Default::default(),
             observed: None,
+            stream_fork_seq: None,
         };
         let mine = SessionId::new();
         let other = SessionId::new();
@@ -1534,6 +1692,11 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
             serving: None,
             memory: agent::MemoryMode::Epochs,
             pending_memory: None,
+            streams: HashMap::new(),
+            next_stream_n: 1,
+            pending_notes: Vec::new(),
+            file_touches: HashMap::new(),
+            active_calls: HashMap::new(),
         };
         let idle = 21_600;
         assert!(
@@ -1573,6 +1736,11 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
             serving: None,
             memory: agent::MemoryMode::Epochs,
             pending_memory: None,
+            streams: HashMap::new(),
+            next_stream_n: 1,
+            pending_notes: Vec::new(),
+            file_touches: HashMap::new(),
+            active_calls: HashMap::new(),
         };
         assert!(d.idle_due(u64::MAX / 2, 1, false));
         assert!(!d.idle_due(u64::MAX / 2, 1, true));
@@ -1596,5 +1764,41 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
         write_journal(&dir, "ops", "éé", 3).unwrap();
         assert_eq!(read_journal(&dir, "ops").unwrap(), "é\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stream_identity_includes_desk_charter_and_siblings() {
+        let f = parse(
+            "ops",
+            "---\ntitle: Operations\nmemory: log\nstreams: 3\n---\nYou keep production healthy.",
+        )
+        .unwrap();
+        let s0 = SessionId::new();
+        let s2 = SessionId::new();
+        let siblings = vec![("s0".to_owned(), s0), ("s2".to_owned(), s2)];
+        let text = stream_identity(&f, Some("## Done\n- checked certs\n"), 3, "s1", s0, &siblings);
+
+        // Contains full desk identity (charter, journal, manual).
+        assert!(text.contains("You are Operations (`ops`)"), "{text}");
+        assert!(text.contains("You keep production healthy."), "{text}");
+        assert!(text.contains("## Done\n- checked certs"), "{text}");
+        assert!(text.contains("You are the desk of agent `ops`"), "{text}");
+
+        // Contains `<stream>` notice naming s1, s0, live siblings, shared log, and journal rule.
+        assert!(text.contains("<stream>") && text.contains("</stream>"), "{text}");
+        assert!(text.contains("`s1`"), "{text}");
+        assert!(text.contains(&format!("session:{s0}")), "{text}");
+        assert!(text.contains(&format!("s2 (session:{s2})")), "{text}");
+        assert!(text.contains("log_search(scope=\"desk\")"), "{text}");
+        assert!(text.contains("send_message") && text.contains("discover_peers"), "{text}");
+        assert!(
+            text.to_ascii_lowercase().contains("never write the desk journal"),
+            "{text}"
+        );
+        assert!(
+            text.to_ascii_lowercase()
+                .contains("finish your assigned request and stop"),
+            "{text}"
+        );
     }
 }

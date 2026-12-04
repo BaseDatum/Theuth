@@ -6,7 +6,7 @@ members = ["crates/*"]
 version = "2.38.0"
 edition = "2024"
 publish = false
-license = "GPL-3.0-or-later"  # 221 D26
+license = "AGPL-3.0-or-later"  # 221 D26 (amended 2026-12-04: AGPL)
 
 [workspace.dependencies]
 # Knowledge bundle (design doc 10): OKF v0.2 format (okf-core only: no validator/studio), and local-only git history via gitoxide
@@ -471,6 +471,23 @@ forma-core = { git = "https://github.com/BaseDatum/forma", rev = "cad5b459703e0e
 forma-lang = { git = "https://github.com/BaseDatum/forma", rev = "cad5b459703e0ec1f4cabefa11ee1439cffc0a85" }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "metal", "vulkan", "wgsl"] }
 bytemuck = { version = "1.25", features = ["derive"] }
+# SVG & image toolkit (in-process vector/raster creation, verification, export, tracing, animation).
+svg-toolkit = { path = "crates/svg-toolkit" }
+kurbo = "0.13"
+palette = "0.7"
+roxmltree = "0.21"
+svgtypes = "0.16"
+linesweeper = "0.5"
+image-compare = "0.5"
+ico = "0.6"
+icns = { version = "0.5", default-features = false, features = ["pngio"] }
+krilla = "0.8"
+krilla-svg = "0.8"
+vtracer = "1.0"
+gif = "0.14"
+peniko = "0.6"
+velato = { version = "0.12", default-features = false }
+vello_cpu = { version = "0.0.8", default-features = false, features = ["std", "png", "u8_pipeline"] }
 
 [workspace.lints.rust]
 missing_docs = "warn"

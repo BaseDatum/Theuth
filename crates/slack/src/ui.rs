@@ -797,6 +797,8 @@ mod tests {
             memory: Default::default(),
             observed: None,
             mesh_id: None,
+            stream_of: None,
+            stream_fork_seq: None,
         }
     }
 
@@ -846,6 +848,7 @@ mod tests {
             cap: None,
             kind: Default::default(),
             observed: None,
+            stream_fork_seq: None,
         }];
         let models_rows = vec![
             ModelInfo {

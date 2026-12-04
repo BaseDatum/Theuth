@@ -69,7 +69,7 @@ use crate::log_index::{LogConfig, LogIndex, LogIndexStatus};
 use crate::loop_::{
     CancelPeerScope, CancelTurn, CatalogChanged, CompactNow, CompactionOverride,
     ContextBreakdownNow, ContextHistoryNow, ContextItemsNow, GetToolset, HarvestNow, IsRunning,
-    PEER_INTAKE, PeerInput, PromoteFence, QueuedInputs, QuietInput, RedoTurn, RemoveContextNow,
+    PEER_INTAKE, PassiveNote, PeerInput, PromoteFence, QueuedInputs, QuietInput, RedoTurn, RemoveContextNow,
     ResetRuntimeNow, RestartTurn, ResumedTurn, Session, SessionState, SetBudgetNow,
     SetCompactionOverride, SetMemoryNow, SetPendingEffort, SetTalking, SetTitlePin,
     SetToolsetOverride, SuppressPeerInputs, SwitchModel, TrimTurn, UndoTurn, UserInput,
@@ -88,23 +88,24 @@ use crate::store::{self, Epoch, Store};
 use crate::user::{MessageUserTool, USER_ACTOR, UserChannels};
 use crate::{
     AGENT_ACTOR, AddProvider, AddSkill, AgentConfig, AgentEvent, AgentInfo, AgentState,
-    AncestorInfo, Ancestors, ArchiveSession, BroadcastOutcome, BroadcastReceipt, BroadcastRequest,
-    BroadcastRow, BroadcastTargets, Cancel, CancelLogin, CancelScope, CellPromote, Compact,
-    CompactStyle, ContextItems, DeleteSession, Delivery, DeskSession, EditTurn, EscalateModel,
-    ForkSession, GetCompactStyle, GetDefaultEffort, GetDefaultModel, GetEscalateModel,
-    GetMaxSalvages, GetMaxToolRounds, GetStreamIdle, GetSubagentModel, GetSubagentTimeout,
-    GetTitleModel, GetTodos, GetVisionModel, Harvest, HistoryEntry, ListAgents, ListLogins,
-    ListModels, ListProviders, ListQueued, ListSessions, ListSkills, LoadSession, LoadSkill,
-    Loaded, Login, LoginFinished, LoginInfo, Logout, MarkDesk, ModelInfo, NewRootSession,
-    NewSession, PinSession, PinTitle, ProviderInfo, QueuedInput, ReadSession, Redo,
-    RefreshProviderModels, RefreshedModels, Regenerate, RemoveContext, RemoveProvider, RemoveSkill,
-    RenameSession, ResetRuntime, ResolveModel, SearchRefresh, SearchSessionPage, SendInput,
-    SessionActivity, SessionContextBreakdown, SessionModel, SessionRead, SessionSummary,
-    SetCompactStyle, SetCompaction, SetDeskModel, SetEffort, SetEscalateModel, SetMaxSalvages,
-    SetMaxToolRounds, SetModel, SetStreamIdle, SetSubagentModel, SetSubagentTimeout, SetTalk,
-    SetTitleModel, SetToolset, SetVisionModel, ShowPrompt, SideCall, SideCallable, SideReply,
-    SkillBody, SkillMeta, Steer, TALK_COALESCE_MS, TALK_PARK_CAP_MS, TalkLive, TrimAssistant, Undo,
-    UseSkill, UserRenameSession, Withdraw, effort_of,
+    AncestorInfo, Ancestors, AppendDeskLedger, ArchiveSession, BroadcastOutcome, BroadcastReceipt,
+    BroadcastRequest, BroadcastRow, BroadcastTargets, Cancel, CancelLogin, CancelScope,
+    CellPromote, Compact, CompactStyle, ContextItems, DeleteSession, DeliverNote, Delivery,
+    DeskSession, EditTurn, EscalateModel, ForkSession, ForkStream, GetCompactStyle,
+    GetDefaultEffort, GetDefaultModel, GetEscalateModel, GetMaxSalvages, GetMaxToolRounds,
+    GetStreamIdle, GetSubagentModel, GetSubagentTimeout, GetTitleModel, GetTodos, GetVisionModel,
+    Harvest, HistoryEntry, ListAgents, ListLogins, ListModels, ListProviders, ListQueued,
+    ListSessions, ListSkills, LoadSession, LoadSkill, Loaded, Login, LoginFinished, LoginInfo,
+    Logout, MarkDesk, ModelInfo, NewRootSession, NewSession, PinSession, PinTitle, ProviderInfo,
+    QueuedInput, ReadSession, Redo, RefreshProviderModels, RefreshedModels, Regenerate,
+    RemoveContext, RemoveProvider, RemoveSkill, RenameSession, ResetRuntime, ResolveModel,
+    SearchRefresh, SearchSessionPage, SendInput, SessionActivity, SessionContextBreakdown,
+    SessionModel, SessionRead, SessionSummary, SetCompactStyle, SetCompaction, SetDeskModel,
+    SetEffort, SetEscalateModel, SetMaxSalvages, SetMaxToolRounds, SetModel, SetStreamIdle,
+    SetSubagentModel, SetSubagentTimeout, SetTalk, SetTitleModel, SetToolset, SetVisionModel,
+    ShowPrompt, SideCall, SideCallable, SideReply, SkillBody, SkillMeta, Steer, TALK_COALESCE_MS,
+    TALK_PARK_CAP_MS, TalkLive, TrimAssistant, Undo, UseSkill, UserRenameSession, Withdraw,
+    effort_of,
 };
 #[cfg(not(target_os = "ios"))]
 use crate::{
@@ -252,6 +253,9 @@ pub struct Agents {
     attached_terminals: HashMap<SessionId, Vec<TrackedTerminal>>,
     /// Sessions with a turn in flight (from `TurnStarted`/`TurnFinished`).
     running: HashSet<SessionId>,
+    /// 238 D2: opening `messages.seq` of each session's active in-flight turn
+    /// (from `TurnStarted.turn_seq`), cleared when the turn finishes or exits.
+    running_turn_seq: HashMap<SessionId, i64>,
     /// 146: the boot pass's ACP respawn queue and counts, until settled.
     #[cfg(not(target_os = "ios"))]
     boot: Option<acp_resume::Boot>,
@@ -449,8 +453,10 @@ struct Wait {
 /// A live session actor plus its peer identity.
 struct Live {
     actor: LiveActor,
-    /// `(parent, name)` for subagents.
+    /// `(parent, name)` for subagents and desk streams.
     parent: Option<(SessionId, String)>,
+    /// 238 D9: session kind (cached so `child_finished` and `SpawnChild` can distinguish streams).
+    kind: SessionKind,
 }
 
 /// What runs a session's turns: theuth's own loop, or an external ACP harness
@@ -1050,7 +1056,7 @@ impl Agents {
         if kind == SessionKind::Observed || row.as_ref().is_some_and(|r| r.observed.is_some()) {
             anyhow::bail!("{OBSERVED}");
         }
-        let advised = kind == SessionKind::Chat && store.advisor_link(id).await?.is_some();
+        let advised = kind.is_conversational() && store.advisor_link(id).await?.is_some();
         if kind == SessionKind::Advisor {
             self.advisors.insert(id);
             self.communication.0.write().record_hidden(id);
@@ -1077,6 +1083,14 @@ impl Agents {
         // 136 R-22: the cap set before a restart still meters the resumed turn.
         let budget = store.budget(id).await?;
         let desk = row.as_ref().and_then(|r| r.desk.clone());
+        let stream_of = row.as_ref().and_then(|r| r.stream_of);
+        let stream_label = if stream_of.is_some() {
+            row.as_ref().and_then(|r| r.name.clone())
+        } else if desk.is_some() {
+            Some("s0".to_owned())
+        } else {
+            None
+        };
         let (model, effort, state, parent, resumed) = match row {
             Some(row) => {
                 let (epoch, head, history) = store.frame(id).await?;
@@ -1212,9 +1226,24 @@ impl Agents {
         // `sessions.memory` is `endless`; a private tree hands over its own
         // store. A native child of a parent running the endless frame gets
         // the R1-D1 note (its opener carries the view, `start_child_turn`).
-        let parent_view = parent
-            .as_ref()
-            .is_some_and(|(p, _)| self.endless.active(*p));
+        // 238: a desk stream shares its desk's exact system prompt (never CHILD_VIEW_NOTE).
+        let parent_view = kind != SessionKind::Stream
+            && parent
+                .as_ref()
+                .is_some_and(|(p, _)| self.endless.active(*p));
+        let forked_log_frame = match stream_of {
+            Some(desk_id) => match self.live(desk_id) {
+                Some(LiveActor::Native(desk_actor)) => desk_actor
+                    .ask(crate::loop_::LogMemoryNow)
+                    .await
+                    .ok()
+                    .flatten()
+                    .filter(|snap| snap.initialized)
+                    .map(|snap| (snap.marker_count, snap.marker_blocks, snap.ledger)),
+                _ => None,
+            },
+            None => None,
+        };
         let attached = Attached {
             model: model.0.clone(),
             effort: effort.as_deref().and_then(effort_of),
@@ -1232,7 +1261,7 @@ impl Agents {
             .map_err(|e| anyhow::anyhow!(e))?;
         // Unbounded (R2.6): `route` awaits `tell_input` inside a supervisor
         // handler; a full bounded mailbox here would stall the engine.
-        let session = Session::new(
+        let mut session = Session::new(
             id,
             depth,
             model,
@@ -1254,6 +1283,7 @@ impl Agents {
             resources,
         )
         .with_kind(kind)
+        .with_stream(stream_of, stream_label)
         .with_advisor(advised)
         .with_budget(budget)
         .with_polish_model(self.polish_model.clone())
@@ -1265,6 +1295,9 @@ impl Agents {
         .with_endless(self.endless.clone())
         .with_log(self.log_index.clone())
         .with_parent_view(parent_view);
+        if let Some((marker_count, marker_blocks, ledger)) = forked_log_frame {
+            session = session.with_forked_log_frame(marker_count, marker_blocks, ledger);
+        }
         let actor = Session::spawn_with_mailbox(session, runtime::subscriber_mailbox());
         let actor = LiveActor::Native(actor);
         self.ledger
@@ -1274,6 +1307,7 @@ impl Agents {
             Live {
                 actor: actor.clone(),
                 parent,
+                kind,
             },
         );
         // A new child of a private tree joins it: the registry learns the
@@ -1732,6 +1766,7 @@ impl Agents {
             Live {
                 actor: actor.clone(),
                 parent,
+                kind: SessionKind::Chat,
             },
         );
         Ok(actor)
@@ -2014,6 +2049,7 @@ impl Agents {
             }
         }
         let is_owner_input = channel.is_none();
+        let text = crate::attach::expand_media_feedback(&text).await;
         let (text, announced_terminals) = if is_owner_input {
             self.prepare_attached_terminals(sid, &text)
         } else {
@@ -2241,7 +2277,21 @@ impl Agents {
         wrapped: String,
         scope: Option<Uuid>,
     ) {
-        self.inject_as(to, from, text, wrapped, scope, true).await;
+        self.inject_as(to, from, text, wrapped, Vec::new(), scope, true)
+            .await;
+    }
+
+    async fn inject_with_files(
+        &mut self,
+        to: SessionId,
+        from: &str,
+        text: String,
+        wrapped: String,
+        files: Vec<PathBuf>,
+        scope: Option<Uuid>,
+    ) {
+        self.inject_as(to, from, text, wrapped, files, scope, true)
+            .await;
     }
 
     /// [`Self::inject`] with 171 §9.3's wake rule: `wake: false` parks the result in the
@@ -2249,12 +2299,14 @@ impl Agents {
     /// ledger ticket meanwhile; a session owned elsewhere gets the [`QUIET_KIND`] marker on
     /// its `harness_outbox` row so the owner parks it too. An ACP runner has no quiet
     /// input: the result wakes it as before.
+    #[allow(clippy::too_many_arguments)]
     async fn inject_as(
         &mut self,
         to: SessionId,
         from: &str,
         text: String,
         mut wrapped: String,
+        files: Vec<PathBuf>,
         scope: Option<Uuid>,
         wake: bool,
     ) {
@@ -2323,11 +2375,11 @@ impl Agents {
         }
         // 145 §0.3: an idle talk session hears results when its window opens.
         if self.parks(to) {
-            self.park(to, wrapped, Vec::new(), ticket, scope).await;
+            self.park(to, wrapped, files, ticket, scope).await;
         } else {
             // A failure is already an `AgentEvent::Error` on `to`.
             let _ = self
-                .route(to, None, wrapped, Vec::new(), None, ticket, scope, false)
+                .route(to, None, wrapped, files, None, ticket, scope, false)
                 .await;
         }
         self.rt
@@ -2360,6 +2412,28 @@ impl Agents {
             .tell(QuietInput(wrapped))
             .await
             .map_err(|e| e.msg().map_or_else(String::new, |QuietInput(w)| w))
+    }
+
+    /// 238 D4 / Round-3 fix A: deliver a passive sibling or stream-end note to `sid`.
+    /// Uses `ask(PassiveNote)` so an idle target commits the row to `messages` before
+    /// `DeliverNote` returns, while a running target queues it onto `shared.steer`
+    /// without blocking on the active turn.
+    async fn deliver_note(&mut self, sid: SessionId, text: String) -> Result<(), String> {
+        if self.queued.contains_key(&sid)
+            || self.draining_sessions.contains_key(&sid)
+            || self.paused_root(sid).await.is_some()
+        {
+            return Err(text);
+        }
+        let Ok((_, LiveActor::Native(actor))) =
+            self.session(Some(sid), None, None, (None, None)).await
+        else {
+            return Err(text);
+        };
+        actor
+            .ask(PassiveNote(text))
+            .await
+            .map_err(|_| String::new())
     }
 
     /// 145 §0.3: an `Automatic` input for `sid` waits for the spoken window —
@@ -3001,6 +3075,17 @@ impl Agents {
             return;
         }
         let owned = self.owned_children.remove(&child);
+        // 238 D9: desk streams do not hand off a `<message from="session:…">`
+        // to stream 0 on every turn; Roster owns sibling and stream-end notes.
+        if self
+            .sessions
+            .get(&child)
+            .is_some_and(|l| l.kind == SessionKind::Stream)
+        {
+            self.turn_text.remove(&(child, turn));
+            self.ledger.handed_off(child, turn);
+            return;
+        }
         match self.sessions.get(&child).and_then(|l| l.parent.clone()) {
             Some((parent, _)) => {
                 self.hand_off(child, turn, parent, stop_reason, owned.as_ref())
@@ -3261,6 +3346,7 @@ impl Agents {
     /// session refused earlier (R2.7).
     async fn turn_finished(&mut self, session: SessionId, turn: TurnId, stop_reason: &str) {
         self.running.remove(&session);
+        self.running_turn_seq.remove(&session);
         if let Some(timer) = self.child_turns.remove(&session).and_then(|ct| ct.timer) {
             timer.abort();
         }
@@ -3491,6 +3577,7 @@ impl Message<AgentEvent> for Agents {
         {
             tracing::info!(%session, "179: turn cut by the pause; resumes on un-pause");
             self.running.remove(session);
+            self.running_turn_seq.remove(session);
             return;
         }
         // The re-prompted child's start: any cancel of the stopped actor came
@@ -3511,11 +3598,17 @@ impl Message<AgentEvent> for Agents {
             // 109 LIVE: a turn resumed after a restart (`Turn::resume`)
             // publishes `TurnResumed`, never `TurnStarted`; for liveness it is
             // the start of a turn all the same.
-            AgentEvent::TurnStarted { session, text, .. } => {
+            AgentEvent::TurnStarted {
+                session,
+                text,
+                turn_seq,
+                ..
+            } => {
                 let cleaned = crate::approval_explain::scrub_last_user_message(&text);
                 if !cleaned.is_empty() {
                     self.last_user_messages.insert(session, cleaned);
                 }
+                self.running_turn_seq.insert(session, turn_seq);
                 self.turn_began(session, None, ctx.actor_ref().clone())
                     .await;
             }
@@ -4110,7 +4203,7 @@ impl Message<HarnessDeliver> for Agents {
             Some(kind) => (kind, false),
             None => (m.kind.as_str(), m.wake),
         };
-        self.inject_as(m.session, kind, m.text, m.wrapped, None, wake)
+        self.inject_as(m.session, kind, m.text, m.wrapped, Vec::new(), None, wake)
             .await;
     }
 }
@@ -4294,14 +4387,29 @@ impl Agents {
                         output,
                         inline: false,
                         kind,
+                        files,
+                        structured,
                         ..
                     } = result
                 {
+                    let combined = match structured {
+                        Some(val) => {
+                            let json = val.to_string();
+                            if output.trim().is_empty() {
+                                json
+                            } else if output.contains(&json) {
+                                output
+                            } else {
+                                format!("{output}\n{json}")
+                            }
+                        }
+                        None => output,
+                    };
                     // Same cap and dir as tool results in the loop (07 §6).
                     let text = spill::cap(
                         session,
                         &format!("job-{id}"),
-                        &output,
+                        &combined,
                         self.cfg.max_tool_output_chars,
                         &self.rt.data_dir.join("spill"),
                     );
@@ -4317,7 +4425,7 @@ impl Agents {
                     // A job an exported task's turn started reports to that
                     // task's scope, never to a private turn (50 §6.3).
                     let scope = self.network_operation_scope(op);
-                    self.inject(session, &format!("job {id}"), text, wrapped, scope)
+                    self.inject_with_files(session, &format!("job {id}"), text, wrapped, files, scope)
                         .await;
                 }
                 // An inline result was the `shell` tool's own reply (14 §3);
@@ -5279,6 +5387,98 @@ impl Message<ForkSession> for Agents {
         }
         self.search.invalidate();
         Ok(id)
+    }
+}
+
+impl Message<ForkStream> for Agents {
+    type Reply = Result<SessionId, String>;
+
+    async fn handle(
+        &mut self,
+        m: ForkStream,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if self.private_member.contains_key(&m.desk) {
+            return Err("cannot fork stream from private session".into());
+        }
+        let before_seq = self.running_turn_seq.get(&m.desk).copied();
+        let (id, last_seq) = self
+            .store
+            .fork_stream_before(m.desk, &m.label, before_seq)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(max_seq) = last_seq
+            && let Err(e) = self.log_index.copy_for_fork(m.desk, id, max_seq).await
+        {
+            tracing::warn!(
+                desk = %m.desk,
+                stream = %id,
+                "fork_stream log_index copy_for_fork: {e:#}"
+            );
+        }
+        // 238 D2/D6: register the stream as a communication child of `desk`
+        // (NOT `record_fork`) so stream 0 and all streams share one communication
+        // root and discover/message each other via `discover_peers` / `send_message`.
+        self.mirror(m.desk).await;
+        if let Err(e) = self.communication.0.write().record_child(id, m.desk) {
+            tracing::error!(session = %id, desk = %m.desk, "fork_stream record_child: {e}");
+        }
+        self.search.invalidate();
+        let model = match self.store.session(m.desk).await {
+            Ok(Some(row)) => view::effective_model(&row, self.requested_models.get(&m.desk)),
+            _ => String::new(),
+        };
+        self.rt
+            .publish(AgentEvent::StreamForked {
+                desk: m.desk,
+                stream: id,
+                label: m.label,
+                fork_seq: last_seq,
+                model,
+            })
+            .await;
+        Ok(id)
+    }
+}
+
+impl Message<DeliverNote> for Agents {
+    type Reply = Result<(), String>;
+
+    async fn handle(&mut self, m: DeliverNote, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.deliver_note(m.session, m.text)
+            .await
+            .map_err(|_| "session unavailable for passive note".to_owned())
+    }
+}
+
+impl Message<AppendDeskLedger> for Agents {
+    type Reply = Result<String, String>;
+
+    async fn handle(
+        &mut self,
+        m: AppendDeskLedger,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let gen_ = self
+            .store
+            .endless_generation(m.desk)
+            .await
+            .ok()
+            .flatten()
+            .map_or(1, |g| g.n);
+        let entry = self
+            .store
+            .ledger_add(
+                m.desk,
+                m.section,
+                &m.text,
+                gen_,
+                m.stream.as_deref(),
+                m.closed,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(entry.id)
     }
 }
 
@@ -7082,7 +7282,25 @@ impl Message<SpawnChild> for Agents {
             .depth(m.parent)
             .await
             .map_err(|e| e.to_string())?;
-        if depth >= sub.max_depth {
+        // 238 D9: a desk stream (`kind == Stream`) has the same subagent depth
+        // budget as stream 0 (`effective_depth = depth.saturating_sub(1)`).
+        let parent_kind = match self.sessions.get(&m.parent).map(|l| l.kind) {
+            Some(k) => k,
+            None => self
+                .store_for(m.parent)
+                .session(m.parent)
+                .await
+                .ok()
+                .flatten()
+                .map(|r| r.kind)
+                .unwrap_or_default(),
+        };
+        let effective_depth = if parent_kind == SessionKind::Stream {
+            depth.saturating_sub(1)
+        } else {
+            depth
+        };
+        if effective_depth >= sub.max_depth {
             return Err(format!("subagents are not available at depth {depth}"));
         }
         // 67 §8: `agent` is `[<harness>@]<engine>`; a mesh engine may be
@@ -7386,6 +7604,7 @@ impl Agents {
         if let Some(Live {
             actor: LiveActor::Native(actor),
             parent: Some((parent, _)),
+            ..
         }) = self.sessions.get(&child)
             && self.endless.active(*parent)
         {
@@ -9817,6 +10036,15 @@ impl Agents {
                 p.session
             );
         }
+        // 238: a desk stream shares its desk's byte-identical system prompt (no subagent
+        // `## Peers` block; stream identity and siblings arrive in the volatile input suffix).
+        if self
+            .sessions
+            .get(&session)
+            .is_some_and(|l| l.kind == SessionKind::Stream)
+        {
+            return String::new();
+        }
         match self.sessions.get(&session).and_then(|l| l.parent.as_ref()) {
             Some((parent, name)) => format!(
                 "## Peers\nYou are `{name}`, a subagent of session {parent} (address it as `parent`).\nYour final message is delivered to the parent when your turn ends."
@@ -10364,6 +10592,7 @@ impl Agents {
         };
         live.actor.stop().await;
         self.running.remove(&session);
+        self.running_turn_seq.remove(&session);
         // 178 F5: its turn is gone with the actor; a kept entry would leave
         // the next turn (here or after a move back) without a timer.
         if let Some(timer) = self.child_turns.remove(&session).and_then(|ct| ct.timer) {
@@ -12008,7 +12237,14 @@ impl Message<MarkDesk> for Agents {
         self.store_for(m.session)
             .set_desk(m.session, m.agent.as_deref())
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        // 238 fix 4: update the live session actor's stream label immediately so
+        // stream 0 writes `"s0"` (not `None`) to `desk_ledger_items` before any restart.
+        if let Some(LiveActor::Native(actor)) = self.live(m.session) {
+            let label = m.agent.as_ref().map(|_| "s0".to_owned());
+            let _ = actor.tell(crate::loop_::SetStreamLabel(label)).await;
+        }
+        Ok(())
     }
 }
 
@@ -12141,7 +12377,21 @@ impl Message<ArchiveSession> for Agents {
         m: ArchiveSession,
         _: &mut Context<Self, Self::Reply>,
     ) -> Result<(), String> {
-        self.archive_session(m.session, m.archived).await
+        self.archive_session(m.session, m.archived).await?;
+        let project = self
+            .store_for(m.session)
+            .session(m.session)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|row| row.project);
+        self.rt
+            .publish(AgentEvent::SessionMetadataChanged {
+                session: m.session,
+                project,
+            })
+            .await;
+        Ok(())
     }
 }
 
@@ -15501,6 +15751,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             sessions: HashMap::new(),
             attached_terminals: HashMap::new(),
             running: HashSet::new(),
+            running_turn_seq: HashMap::new(),
             #[cfg(not(target_os = "ios"))]
             boot: None,
             last_boot: None,
@@ -16150,6 +16401,7 @@ impl Agents {
             self.drop_queued(id).await;
             self.ledger.forget(id);
             self.running.remove(&id);
+            self.running_turn_seq.remove(&id);
             self.approvals.remove(&id);
             self.last_stop.remove(&id);
             self.last_input.remove(&id);
@@ -16769,6 +17021,7 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         desk_models: HashMap::new(),
         desk_efforts: HashMap::new(),
         running: HashSet::new(),
+        running_turn_seq: HashMap::new(),
         #[cfg(not(target_os = "ios"))]
         boot: None,
         last_boot: None,
@@ -21506,6 +21759,8 @@ pub(crate) mod tests {
                 inline,
                 pty: false,
                 kind: JobKind::Shell,
+                files: Vec::new(),
+                structured: None,
             },
         };
         let op = |owner: SessionId| tools::Operation {
@@ -21679,6 +21934,8 @@ pub(crate) mod tests {
                 inline: false,
                 pty: true,
                 kind: JobKind::Pty,
+                files: Vec::new(),
+                structured: None,
             },
         })
         .await;
@@ -21767,6 +22024,8 @@ pub(crate) mod tests {
                 inline: false,
                 pty: true,
                 kind: JobKind::Pty,
+                files: Vec::new(),
+                structured: None,
             },
         })
         .await;
@@ -21840,6 +22099,8 @@ pub(crate) mod tests {
                 inline: false,
                 pty: true,
                 kind: JobKind::Pty,
+                files: Vec::new(),
+                structured: None,
             },
         })
         .await;
@@ -22158,6 +22419,8 @@ pub(crate) mod tests {
             inline: false,
             pty: true,
             kind: JobKind::Pty,
+            files: Vec::new(),
+            structured: None,
         };
         a.settle(Settle::FinishedWithResult {
             op: op.id,
@@ -22195,6 +22458,57 @@ pub(crate) mod tests {
         );
         assert!(att_texts[0].contains("<job_idle "), "{}", att_texts[0]);
         assert!(att_texts[1].contains("<job_result "), "{}", att_texts[1]);
+    }
+
+    /// Promoted MCP tool calls carry `files` and `structured` through
+    /// `Settle::FinishedWithResult` into the routed `<job_result>` input.
+    #[tokio::test]
+    async fn promoted_job_result_delivers_files_and_structured() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let (s, _) = in_turn(&mut a).await;
+        a.parking.insert(s, Vec::new());
+
+        let op = tools::Operation {
+            id: tools::Activity::untracked(s, tools::Kind::Command("genmedia")).id(),
+            owner: s,
+            kind: tools::Kind::Command("genmedia"),
+        };
+        a.ledger.admit_op(&op);
+
+        let img = PathBuf::from("/tmp/mcp/images/frame.png");
+        let structured = serde_json::json!({
+            "media": [{"kind": "video", "path": "/tmp/mcp/media/clip.mp4"}]
+        });
+        a.settle(Settle::FinishedWithResult {
+            op: op.id,
+            result: JobEvent::Finished {
+                session: s,
+                id: JobId("j1".into()),
+                command: "genmedia_video".into(),
+                exit: JobExit::Exited(0),
+                secs: 12,
+                output: "generated".into(),
+                inline: false,
+                pty: false,
+                kind: JobKind::Promoted,
+                files: vec![img.clone()],
+                structured: Some(structured.clone()),
+            },
+        })
+        .await;
+
+        let held = a.parking.get(&s).unwrap();
+        assert_eq!(held.len(), 1);
+        match &held[0] {
+            Held::Routed { text, files, .. } => {
+                assert!(text.contains("<job_result "), "{text}");
+                assert!(text.contains("tool=\"genmedia_video\""), "{text}");
+                assert!(text.contains("generated"), "{text}");
+                assert!(text.contains(&structured.to_string()), "{text}");
+                assert_eq!(files, &vec![img]);
+            }
+            _ => panic!("expected Held::Routed"),
+        }
     }
 
     /// 62 §3.2: a root whose model is idle but that owns a running PTY is
@@ -23753,7 +24067,10 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(store.session_memory(whole).await.unwrap(), MemoryMode::Log);
-        assert_eq!(log_index.markers(whole).await.unwrap(), vec![m1.clone(), m2]);
+        assert_eq!(
+            log_index.markers(whole).await.unwrap(),
+            vec![m1.clone(), m2]
+        );
         assert_eq!(
             log_index.previous_mode(whole).await.as_deref(),
             Some("endless")
@@ -25677,6 +25994,7 @@ pub(crate) mod tests {
             Live {
                 actor: LiveActor::Acp(old.clone()),
                 parent: None,
+                kind: SessionKind::Chat,
             },
         );
         let agents = Agents::spawn(a);
@@ -26407,6 +26725,8 @@ pub(crate) mod tests {
                     inline: false,
                     pty: false,
                     kind: JobKind::Shell,
+                    files: Vec::new(),
+                    structured: None,
                 },
             })
             .await
@@ -26795,6 +27115,8 @@ pub(crate) mod tests {
                 inline: false,
                 pty: true,
                 kind: JobKind::Pty,
+                files: Vec::new(),
+                structured: None,
             },
         };
         a.cell_jobs.observe(&JobEvent::Started {
@@ -29985,6 +30307,7 @@ done
                     Live {
                         actor: LiveActor::Acp(local_ref),
                         parent: Some((p, "local-acp".into())),
+                        kind: SessionKind::Chat,
                     },
                 );
             }))
@@ -30458,5 +30781,301 @@ for line in sys.stdin:
                 .is_err(),
             "withdrawn input must not be prompted"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fork_stream_registers_sibling_communication_and_skips_handoff() {
+        let (_scratch, mut a) = agents_with(true).await;
+        Arc::make_mut(&mut a.cfg).subagents.max_depth = 1;
+        let store = a.store.clone();
+        let (desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        store.set_desk(desk, Some("ops")).await.unwrap();
+        store
+            .set_session_memory(desk, MemoryMode::Log)
+            .await
+            .unwrap();
+        store
+            .append(desk, &ChatMessage::user("desk opener"))
+            .await
+            .unwrap();
+        let agents = Agents::spawn(a);
+
+        let s1 = agents
+            .ask(ForkStream {
+                desk,
+                label: "s1".into(),
+            })
+            .await
+            .expect("fork s1");
+        let s2 = agents
+            .ask(ForkStream {
+                desk,
+                label: "s2".into(),
+            })
+            .await
+            .expect("fork s2");
+
+        // 1. Peer discovery (`discover_peers` / `ListPeers`) and routing between s0, s1, s2.
+        let s1_peers = agents
+            .ask(ListPeers {
+                session: s1,
+                query: None,
+                kind: None,
+                limit: Some(20),
+                cursor: None,
+                active_only: false,
+            })
+            .await
+            .expect("list peers from s1");
+        let p_desk = s1_peers
+            .peers
+            .iter()
+            .find(|p| p.address == format!("session:{desk}"))
+            .expect("s1 sees desk s0");
+        assert_eq!(
+            p_desk.relationship,
+            crate::communication::PeerRelationship::Parent
+        );
+        assert!(p_desk.send && p_desk.reply);
+        let p_s2 = s1_peers
+            .peers
+            .iter()
+            .find(|p| p.address == format!("session:{s2}"))
+            .expect("s1 sees sibling s2");
+        assert_eq!(
+            p_s2.relationship,
+            crate::communication::PeerRelationship::Sibling
+        );
+        assert_eq!(p_s2.name, "s2");
+        assert!(p_s2.send && p_s2.reply);
+
+        let s0_peers = agents
+            .ask(ListPeers {
+                session: desk,
+                query: None,
+                kind: None,
+                limit: Some(20),
+                cursor: None,
+                active_only: false,
+            })
+            .await
+            .expect("list peers from s0");
+        for (sid, label) in [(s1, "s1"), (s2, "s2")] {
+            let p = s0_peers
+                .peers
+                .iter()
+                .find(|p| p.address == format!("session:{sid}"))
+                .expect("s0 sees stream child");
+            assert_eq!(
+                p.relationship,
+                crate::communication::PeerRelationship::Child
+            );
+            assert_eq!(p.name, label);
+            assert!(p.send && p.reply);
+        }
+
+        // `send_message` policy routing permits s1 <-> s2 and s1 -> s0.
+        agents
+            .ask(With(move |a: &mut Agents| {
+                assert!(a.communication.0.write().route(s1, s2).is_ok());
+                assert!(a.communication.0.write().route(s2, s1).is_ok());
+                assert!(a.communication.0.write().route(s1, desk).is_ok());
+                assert!(a.communication.0.write().route(desk, s1).is_ok());
+            }))
+            .await
+            .unwrap();
+
+        // 2. `child_finished` for a `SessionKind::Stream` clears turn_text + ledger without
+        //    handing off a `<message from="session:s1">` to stream 0.
+        let turn = TurnId::new();
+        let before_msgs = store.frame(desk).await.unwrap().2.len();
+        // Materialize s1's live actor via `DeliverNote` (idle park, no turn started).
+        agents
+            .ask(DeliverNote {
+                session: s1,
+                text: "<sibling s0> heads up".into(),
+            })
+            .await
+            .unwrap();
+
+        let (turn_text_left, exchanges_after) = agents
+            .ask(With(move |a: &mut Agents| {
+                assert_eq!(
+                    a.sessions.get(&s1).map(|l| l.kind),
+                    Some(SessionKind::Stream)
+                );
+                a.turn_text.insert((s1, turn), "stream result".into());
+                let rt = tokio::runtime::Handle::current();
+                tokio::task::block_in_place(|| {
+                    rt.block_on(async {
+                        a.child_finished(s1, turn, "end_turn").await;
+                        let left = a.turn_text.contains_key(&(s1, turn));
+                        let ex: i64 = sqlx::query_scalar(
+                            "SELECT COUNT(*) FROM peer_exchanges WHERE recipient_session = ?",
+                        )
+                        .bind(desk.to_string())
+                        .fetch_one(a.store.pool())
+                        .await
+                        .unwrap();
+                        (left, ex)
+                    })
+                })
+            }))
+            .await
+            .unwrap();
+        assert!(!turn_text_left, "child_finished must clear stream turn_text");
+        assert_eq!(
+            exchanges_after, 0,
+            "stream must NOT hand off a peer message to s0"
+        );
+        assert_eq!(
+            store.frame(desk).await.unwrap().2.len(),
+            before_msgs,
+            "s0 transcript untouched by stream finish"
+        );
+
+        // 3. `SpawnChild` from `s1` (raw depth 1, max_depth = 1) is exempt from parent-depth
+        //    penalty, whereas an ordinary depth-1 child of `desk` IS refused at depth 1.
+        let ordinary_child = SessionId::new();
+        store
+            .create_session(ordinary_child, "fake/m", Some(desk), Some("helper"), None)
+            .await
+            .unwrap();
+        let refused_helper = agents
+            .ask(SpawnChild {
+                parent: ordinary_child,
+                name: Some("grandchild".into()),
+                task: "work".into(),
+                agent: None,
+                model: None,
+                effort: None,
+                cwd: None,
+                cap: None,
+                skills: Vec::new(),
+                call_id: String::new(),
+            })
+            .await;
+        assert_eq!(
+            refused(refused_helper),
+            "subagents are not available at depth 1"
+        );
+
+        let stream_child = agents
+            .ask(SpawnChild {
+                parent: s1,
+                name: Some("s1-helper".into()),
+                task: "work".into(),
+                agent: None,
+                model: None,
+                effort: None,
+                cwd: None,
+                cap: None,
+                skills: Vec::new(),
+                call_id: String::new(),
+            })
+            .await;
+        assert!(
+            stream_child.is_ok(),
+            "stream at raw depth 1 must be allowed to spawn a subagent when max_depth == 1: {stream_child:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn stream_forked_event_emitted() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let (rt, store) = (a.rt.clone(), a.store.clone());
+        let (desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        store.set_desk(desk, Some("ops")).await.unwrap();
+        store
+            .set_session_memory(desk, MemoryMode::Log)
+            .await
+            .unwrap();
+        store
+            .append(desk, &ChatMessage::user("desk opener"))
+            .await
+            .unwrap();
+        let reply_seq = store
+            .append(desk, &ChatMessage::assistant("desk reply"))
+            .await
+            .unwrap();
+        let desk_row = store.session(desk).await.unwrap().unwrap();
+        let expected_model = view::effective_model(&desk_row, None);
+
+        let mut rx = tap(&rt).await;
+        let agents = Agents::spawn(a);
+        let s1 = agents
+            .ask(ForkStream {
+                desk,
+                label: "s1".into(),
+            })
+            .await
+            .expect("fork s1");
+
+        let ev = next_event(&mut rx, |e| {
+            matches!(e, AgentEvent::StreamForked { stream, .. } if *stream == s1)
+        })
+        .await;
+        let AgentEvent::StreamForked {
+            desk: ev_desk,
+            stream: ev_stream,
+            label,
+            fork_seq,
+            model,
+        } = ev
+        else {
+            unreachable!()
+        };
+        assert_eq!(ev_desk, desk);
+        assert_eq!(ev_stream, s1);
+        assert_eq!(label, "s1");
+        assert_eq!(fork_seq, Some(reply_seq));
+        assert_eq!(model, expected_model);
+
+        // Also verify `list_agents` surfaces `AgentInfo.stream_fork_seq`.
+        let list = agents.ask(ListAgents { session: desk }).await.unwrap();
+        let info = list.iter().find(|r| r.id == s1).expect("s1 in list_agents");
+        assert_eq!(info.kind, SessionKind::Stream);
+        assert_eq!(info.stream_fork_seq, Some(reply_seq));
+    }
+
+    #[tokio::test]
+    async fn archive_session_emits_metadata_changed() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let (rt, store) = (a.rt.clone(), a.store.clone());
+        let (desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        store.set_desk(desk, Some("ops")).await.unwrap();
+        store
+            .set_session_memory(desk, MemoryMode::Log)
+            .await
+            .unwrap();
+        store.set_project(desk, Some("alpha")).await.unwrap();
+        let mut rx = tap(&rt).await;
+        let agents = Agents::spawn(a);
+        let s1 = agents
+            .ask(ForkStream {
+                desk,
+                label: "s1".into(),
+            })
+            .await
+            .expect("fork s1");
+
+        agents
+            .ask(ArchiveSession {
+                session: s1,
+                archived: true,
+            })
+            .await
+            .unwrap();
+
+        let ev = next_event(&mut rx, |e| {
+            matches!(e, AgentEvent::SessionMetadataChanged { session, .. } if *session == s1)
+        })
+        .await;
+        let AgentEvent::SessionMetadataChanged { session, project } = ev else {
+            unreachable!()
+        };
+        assert_eq!(session, s1);
+        assert_eq!(project.as_deref(), Some("alpha"));
+        assert!(store.session(s1).await.unwrap().unwrap().archived);
     }
 }

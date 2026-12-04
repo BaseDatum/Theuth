@@ -65,10 +65,33 @@ impl Section {
             Section::Goals | Section::Decisions | Section::Constraints
         )
     }
+
+    /// Canonical snake_case column value stored in `desk_ledger_items.section`.
+    pub(crate) fn as_db_str(self) -> &'static str {
+        match self {
+            Section::Goals => "goals",
+            Section::Decisions => "decisions",
+            Section::Constraints => "constraints",
+            Section::OpenTasks => "open_tasks",
+            Section::Artefacts => "artefacts",
+        }
+    }
+
+    /// Parse `desk_ledger_items.section`.
+    pub(crate) fn from_db_str(s: &str) -> Self {
+        match s {
+            "goals" => Section::Goals,
+            "decisions" => Section::Decisions,
+            "constraints" => Section::Constraints,
+            "open_tasks" => Section::OpenTasks,
+            "artefacts" => Section::Artefacts,
+            _ => Section::parse(s).unwrap_or(Section::Goals),
+        }
+    }
 }
 
 /// R3-11: the refusal of an `add`/`replace` outside the written sections.
-const WRITTEN_ONLY: &str = "ledger {op}: only goals, decisions and constraints are written with this tool (open tasks mirror the todo list; artefacts are collected from tool calls)";
+pub(crate) const WRITTEN_ONLY: &str = "ledger {op}: only goals, decisions and constraints are written with this tool (open tasks mirror the todo list; artefacts are collected from tool calls)";
 
 /// An entry's state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +103,24 @@ pub enum State {
     Closed,
     /// Replaced by a newer entry.
     Superseded,
+}
+
+impl State {
+    pub(crate) fn as_db_str(self) -> &'static str {
+        match self {
+            State::Open => "open",
+            State::Closed => "closed",
+            State::Superseded => "superseded",
+        }
+    }
+
+    pub(crate) fn from_db_str(s: &str) -> Self {
+        match s {
+            "closed" => State::Closed,
+            "superseded" => State::Superseded,
+            _ => State::Open,
+        }
+    }
 }
 
 /// One entry of Goals, Decisions, Constraints or Open tasks.
@@ -104,6 +145,9 @@ pub struct Entry {
     /// Mirrored from the `todo` list (rewritten at each trim).
     #[serde(default)]
     pub todo: bool,
+    /// 238: stream label (`"s0"`, `"s1"`, …) that created/updated this entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<String>,
 }
 
 /// A `user` line flagged as a decision or a constraint, not yet confirmed.
@@ -225,6 +269,7 @@ impl Ledger {
             created: gen_,
             closed: None,
             todo,
+            stream: None,
         });
         id
     }
@@ -534,13 +579,17 @@ impl Ledger {
             out.push_str(section.title());
             out.push('\n');
             for e in rows {
+                let stream_tag = match e.stream.as_deref() {
+                    Some(s) if !s.is_empty() => format!(" [{}]", crate::endless_ext::quoted(s)),
+                    _ => String::new(),
+                };
                 let state = match e.state {
                     State::Open => "",
                     State::Closed => " (closed)",
                     State::Superseded => " (superseded)",
                 };
                 out.push_str(&format!(
-                    "- [{}]{state} {}\n",
+                    "- [{}]{stream_tag}{state} {}\n",
                     e.id,
                     crate::endless_ext::quoted(&e.text)
                 ));
@@ -680,7 +729,7 @@ pub fn marker_of(line: &str) -> (Option<Section>, &str) {
 
 /// R3-6: an entry's text cut to [`ENTRY_CHARS`] at a word boundary, with an
 /// ellipsis (a single over-long word is cut where it stands).
-fn cap_entry(s: &str) -> String {
+pub(crate) fn cap_entry(s: &str) -> String {
     let s = s.trim();
     let Some((at, _)) = s.char_indices().nth(ENTRY_CHARS) else {
         return s.to_owned();

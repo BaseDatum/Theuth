@@ -49,15 +49,19 @@ export const KIND: Record<GraphNode['kind'], { label: string; tag: string | null
   root: { label: 'Chat', tag: 'chat', detail: 'a chat you started, top of its tree' },
   child: { label: 'Subagent', tag: null, detail: 'spawned by the node above it' },
   observed: { label: 'Watch-only subagent', tag: null, detail: 'run inside another harness; marked with an eye' },
+  stream: { label: 'Stream', tag: 'stream', detail: 'parallel stream forked from its desk' },
   peer: { label: 'Peer', tag: 'peer', detail: 'another agent outside your trees; dashed frame' },
 }
 
-export type EdgeKey = 'spawn' | 'path' | 'message' | 'recent' | 'flight'
+export type TreeEdgeVariant = 'spawn' | 'fork' | 'forkDone'
+export type EdgeKey = 'spawn' | 'fork' | 'forkDone' | 'path' | 'message' | 'recent' | 'flight'
 export type EdgeStyle = { label: string; detail: string; stroke: string; width: number; dash: string | null; opacity: number; flow: boolean; marker: string }
 
 /** Edge styles, in legend order. `marker` is the id of the arrowhead the canvas defines. */
 export const EDGE: Record<EdgeKey, EdgeStyle> = {
   spawn: { label: 'Spawned', detail: 'parent → subagent', stroke: 'var(--color-border-strong)', width: 1.5, dash: null, opacity: 1, flow: false, marker: 'ag-arrow-spawn' },
+  fork: { label: 'Forked (live)', detail: 'desk → active parallel stream', stroke: 'var(--chart-1)', width: 1.9, dash: null, opacity: 1, flow: false, marker: 'ag-arrow-fork' },
+  forkDone: { label: 'Forked (done)', detail: 'desk → finished parallel stream', stroke: 'var(--color-border-strong)', width: 1.5, dash: '5 4', opacity: 1, flow: false, marker: 'ag-arrow-spawn' },
   path: { label: 'Selected path', detail: 'the open item’s session up to its root', stroke: 'var(--color-fg-accent)', width: 2.25, dash: null, opacity: 1, flow: false, marker: 'ag-arrow-path' },
   message: { label: 'Messages', detail: 'agents talked; arrows show who wrote to whom', stroke: 'var(--color-fg-tertiary)', width: 1, dash: '4 4', opacity: 0.55, flow: false, marker: 'ag-arrow-message' },
   recent: { label: 'Recent messages', detail: 'within the message TTL', stroke: 'var(--chart-5)', width: 1.75, dash: '6 4', opacity: 1, flow: false, marker: 'ag-arrow-recent' },
@@ -88,6 +92,11 @@ export const MARK = {
 export function pulseTone(kind: string, tree: boolean): string {
   if (kind === 'failed') return PULSE.failed.tone
   return tree || kind === 'result' ? PULSE.result.tone : PULSE.message.tone
+}
+
+/** Tree edge style key from selection and variant (`fork` solid live, `forkDone` dashed finished). */
+export function treeEdgeKey(onPath: boolean, variant: TreeEdgeVariant = 'spawn'): EdgeKey {
+  return onPath ? 'path' : variant
 }
 
 /** Message edge style key from its state. */

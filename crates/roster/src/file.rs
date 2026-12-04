@@ -38,6 +38,9 @@ struct FrontMatter {
     profile: Option<String>,
     memory_model: Option<String>,
     memory_effort: Option<String>,
+    /// 238 S8: maximum concurrent streams (`1..=8`, default `1`); read as f64
+    /// so fractional values return a clear validation error.
+    streams: Option<f64>,
 }
 
 /// Parse one file's text as the agent `name`. `Err` is the user-facing reason
@@ -136,6 +139,11 @@ pub fn parse(name: &str, text: &str) -> Result<AgentFile, String> {
             "tail_high_share: {hi} must be above tail_low_share {lo}"
         ));
     }
+    let streams = match fm.streams {
+        None => 1,
+        Some(v) if v.is_finite() && v.fract() == 0.0 && (1.0..=8.0).contains(&v) => v as u8,
+        Some(v) => return Err(format!("streams: expected 1..=8, got {v}")),
+    };
     Ok(AgentFile {
         title: trimmed(fm.title).unwrap_or_else(|| name.as_str().to_owned()),
         name,
@@ -165,6 +173,7 @@ pub fn parse(name: &str, text: &str) -> Result<AgentFile, String> {
         profile,
         memory_model: trimmed(fm.memory_model),
         memory_effort: trimmed(fm.memory_effort),
+        streams,
         body: body.to_owned(),
     })
 }
@@ -244,6 +253,9 @@ pub fn render(f: &AgentFile) -> String {
     }
     if let Some(e) = &f.memory_effort {
         s.push_str(&format!("memory_effort: {}\n", yaml_str(e.trim())));
+    }
+    if f.streams > 1 {
+        s.push_str(&format!("streams: {}\n", f.streams));
     }
     if !s.is_empty() {
         s.insert_str(0, "---\n");
@@ -345,6 +357,7 @@ pub fn default_agent(data_dir: &Path, model: Option<String>) -> AgentFile {
         profile: None,
         memory_model: None,
         memory_effort: None,
+        streams: 1,
         body: body.to_owned(),
     }
 }
@@ -611,6 +624,7 @@ mod tests {
             profile: Some(agent::Profile::Standard),
             memory_model: Some("anthropic/claude-haiku-5-5".into()),
             memory_effort: Some("8000".into()),
+            streams: 3,
             body: "You are Ops.\n\nYour charter is production.".into(),
         };
         assert_eq!(parse("ops", &render(&f)).unwrap(), f);
@@ -673,5 +687,39 @@ mod tests {
             "148 E3: the live roster.theuth_model"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn streams_frontmatter_parse_validate_and_render() {
+        // Default is 1 and omitted on render.
+        let def = parse("ops", "Ops.").unwrap();
+        assert_eq!(def.streams, 1);
+        assert!(!render(&def).contains("streams:"));
+
+        // Explicit 1..=8 are accepted; 1 is omitted on render, >1 round-trips.
+        for n in 1..=8u8 {
+            let f = parse("ops", &format!("---\nstreams: {n}\n---\nOps.")).unwrap();
+            assert_eq!(f.streams, n);
+            let rendered = render(&f);
+            if n == 1 {
+                assert!(!rendered.contains("streams:"), "{rendered}");
+            } else {
+                assert!(rendered.contains(&format!("streams: {n}\n")), "{rendered}");
+            }
+            assert_eq!(parse("ops", &rendered).unwrap(), f);
+        }
+
+        let three = parse("ops", "---\nstreams: 3\n---\nOps.").unwrap();
+        assert_eq!(render(&three), "---\nstreams: 3\n---\n\nOps.\n");
+        assert_eq!(parse("ops", &render(&three)).unwrap(), three);
+
+        // Out-of-range and fractional values are rejected.
+        for bad in ["0", "9", "-1", "1.5"] {
+            let e = parse("ops", &format!("---\nstreams: {bad}\n---\nOps.")).unwrap_err();
+            assert!(
+                e.starts_with("streams: expected 1..=8, got "),
+                "{bad} -> {e}"
+            );
+        }
     }
 }

@@ -47,6 +47,7 @@ async-trait = { workspace = true }
 a2a = { workspace = true }
 update = { workspace = true }
 artifact = { workspace = true }
+svg-toolkit = { workspace = true }
 theuth-3d = { workspace = true }
 app = { workspace = true }
 js-runtime = { workspace = true }  # V8 platform init on the main thread for the in-process JS bundles
@@ -94,7 +95,7 @@ serde = { workspace = true }
 [dev-dependencies]
 tempfile = "3"
 
-# 221 D22: release binaries ship with Bitwarden (and are GPL-3.0 works), so it is a default;
+# 221 D22: release binaries ship with Bitwarden (and are AGPL-3.0 works, with the Bitwarden SDK under its GPL-3.0 option), so it is a default;
 # `--no-default-features` builds without the SDK.
 [features]
 default = ["bitwarden"]

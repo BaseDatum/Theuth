@@ -33,6 +33,8 @@ pub enum GraphNodeKind {
     Child,
     /// A watch-only child a harness runs inside itself (141 D2).
     Observed,
+    /// A parallel desk stream forked from a desk session (238).
+    Stream,
     /// A boundary endpoint outside this engine's sessions: a mesh peer or a contact (`peer:<name>`).
     Peer,
 }
@@ -366,6 +368,7 @@ pub(crate) fn node_kind(s: &SessionSummary) -> Option<GraphNodeKind> {
     match s.kind {
         SessionKind::Advisor | SessionKind::Ask => None,
         SessionKind::Observed => Some(GraphNodeKind::Observed),
+        SessionKind::Stream => Some(GraphNodeKind::Stream),
         SessionKind::Chat if s.desk.is_some() => Some(GraphNodeKind::Desk),
         SessionKind::Chat if s.parent.is_some() => Some(GraphNodeKind::Child),
         SessionKind::Chat => Some(GraphNodeKind::Root),
@@ -416,8 +419,10 @@ fn short_id(id: SessionId) -> String {
 /// 208 §2.1: root/desk → the title (empty → `<desk> desk`, else the short id); child → the peer name.
 pub(crate) fn title_of(s: &SessionSummary) -> String {
     let kind = node_kind(s);
-    if matches!(kind, Some(GraphNodeKind::Child | GraphNodeKind::Observed))
-        && let Some(n) = s.name.as_deref().filter(|n| !n.is_empty())
+    if matches!(
+        kind,
+        Some(GraphNodeKind::Child | GraphNodeKind::Observed | GraphNodeKind::Stream)
+    ) && let Some(n) = s.name.as_deref().filter(|n| !n.is_empty())
     {
         return n.to_owned();
     }
@@ -704,9 +709,12 @@ fn node_of(
         parent: s.parent.map(|p| p.to_string()),
         root: root.to_string(),
         title: title_of(s),
-        name: matches!(kind, GraphNodeKind::Child | GraphNodeKind::Observed)
-            .then(|| s.name.clone())
-            .flatten(),
+        name: matches!(
+            kind,
+            GraphNodeKind::Child | GraphNodeKind::Observed | GraphNodeKind::Stream
+        )
+        .then(|| s.name.clone())
+        .flatten(),
         agent: s.agent.clone(),
         model: if s.agent.is_some() {
             s.harness_model.clone().unwrap_or_default()
@@ -1021,6 +1029,56 @@ impl Model {
             n.activity.state = observed_state(o, &n.activity.state);
             n.outcome = observed_outcome(o);
             n.observed = Some(o.clone());
+        }
+        n.last_event_ms = n.last_event_ms.max(now);
+        self.mark(&id, now);
+        self.mark(&p.id, now);
+        true
+    }
+
+    /// Insert or patch a parallel desk stream announced by `StreamForked` (238); `false` when the
+    /// desk is not in the model.
+    pub(crate) fn stream(
+        &mut self,
+        desk: SessionId,
+        stream: SessionId,
+        label: &str,
+        model: &str,
+        now: u64,
+    ) -> bool {
+        let Some(p) = self.nodes.get(&desk.to_string()).cloned() else {
+            return false;
+        };
+        let id = stream.to_string();
+        if !self.nodes.contains_key(&id) && self.nodes.len() >= self.max_nodes {
+            self.fold(&id, false, now);
+            return true;
+        }
+        let n = self.nodes.entry(id.clone()).or_insert_with(|| GraphNode {
+            id: id.clone(),
+            kind: GraphNodeKind::Stream,
+            parent: Some(p.id.clone()),
+            root: p.root.clone(),
+            title: label.to_owned(),
+            name: Some(label.to_owned()),
+            agent: None,
+            model: model.to_owned(),
+            project: p.project.clone(),
+            desk: None,
+            activity: SessionActivity::default(),
+            waits: Vec::new(),
+            outcome: None,
+            observed: None,
+            owner: p.owner.clone(),
+            remote: p.remote,
+            started_ms: now,
+            last_event_ms: now,
+        });
+        n.kind = GraphNodeKind::Stream;
+        n.title = label.to_owned();
+        n.name = Some(label.to_owned());
+        if !model.is_empty() {
+            n.model = model.to_owned();
         }
         n.last_event_ms = n.last_event_ms.max(now);
         self.mark(&id, now);
@@ -1438,6 +1496,7 @@ fn event_sessions(ev: &AgentEvent) -> Vec<SessionId> {
     match ev {
         AgentEvent::SubagentSpawned { parent, child, .. }
         | AgentEvent::ObservedChildChanged { parent, child, .. } => vec![*child, *parent],
+        AgentEvent::StreamForked { desk, stream, .. } => vec![*stream, *desk],
         other => other.session().into_iter().collect(),
     }
 }
@@ -1464,6 +1523,7 @@ fn activity_sessions(ev: &AgentEvent) -> Vec<SessionId> {
         | AgentEvent::InputInjected { .. }
         | AgentEvent::SubagentSpawned { .. }
         | AgentEvent::ObservedChildChanged { .. }
+        | AgentEvent::StreamForked { .. }
         | AgentEvent::MessageDelivered { .. }
         | AgentEvent::Compacting { .. }
         | AgentEvent::Compacted { .. }
@@ -1838,6 +1898,17 @@ impl Graph {
                     now,
                 ) {
                     adopt.push(*child);
+                }
+            }
+            AgentEvent::StreamForked {
+                desk,
+                stream,
+                label,
+                model,
+                ..
+            } => {
+                if !m.stream(*desk, *stream, label, model, now) {
+                    adopt.push(*stream);
                 }
             }
             AgentEvent::TurnStarted { session, .. } => {

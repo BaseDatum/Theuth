@@ -52,6 +52,9 @@ pub struct SearchFilter {
 pub struct Hit {
     /// Session UUID string.
     pub session: String,
+    /// 238 §3.3: stream label (`"s0"`, `"s1"`, …) when the hit belongs to a desk or stream.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream: Option<String>,
     /// `messages.seq` address for `log_read`.
     pub seq: i64,
     /// Content part index within the message.
@@ -371,7 +374,7 @@ fn search_fts_with_timeout(
 ) -> Result<Vec<Hit>, FtsError> {
     let mut sql = String::from(
         "SELECT s.uuid, e.seq, e.part, e.at, e.role, e.kind, e.tool, \
-                snippet(events_fts, 0, '[', ']', '…', 32) \
+                snippet(events_fts, 0, '[', ']', '…', 32), s.stream_label \
          FROM events_fts \
          JOIN events e ON e.id = events_fts.rowid \
          JOIN sessions s ON s.sid = e.sid \
@@ -401,6 +404,7 @@ fn search_fts_with_timeout(
             let raw_snip: String = row.get(7)?;
             Ok(Hit {
                 session: row.get(0)?,
+                stream: row.get(8)?,
                 seq: row.get(1)?,
                 part: row.get(2)?,
                 at: format_at_ms(row.get(3)?),
@@ -442,7 +446,7 @@ fn search_substring_with_timeout(
 
     if let Some(expr) = tri_expr {
         sql.push_str(
-            "SELECT s.uuid, e.seq, e.part, e.at, e.role, e.kind, e.tool, e.text \
+            "SELECT s.uuid, e.seq, e.part, e.at, e.role, e.kind, e.tool, e.text, s.stream_label \
              FROM events_tri \
              JOIN events e ON e.id = events_tri.rowid \
              JOIN sessions s ON s.sid = e.sid \
@@ -452,7 +456,7 @@ fn search_substring_with_timeout(
         params.push(Value::Text(like_pat));
     } else {
         sql.push_str(
-            "SELECT s.uuid, e.seq, e.part, e.at, e.role, e.kind, e.tool, e.text \
+            "SELECT s.uuid, e.seq, e.part, e.at, e.role, e.kind, e.tool, e.text, s.stream_label \
              FROM events e \
              JOIN sessions s ON s.sid = e.sid \
              WHERE e.text LIKE ? ESCAPE '\\'",
@@ -481,6 +485,7 @@ fn search_substring_with_timeout(
         let text: String = row.get(7)?;
         Ok(Hit {
             session: row.get(0)?,
+            stream: row.get(8)?,
             seq: row.get(1)?,
             part: row.get(2)?,
             at: format_at_ms(row.get(3)?),
@@ -575,11 +580,11 @@ pub fn render_hits(hits: &[Hit], max_bytes: usize) -> String {
     let total = hits.len();
     for (idx, h) in hits.iter().enumerate() {
         let mut entry = String::new();
-        let _ = write!(
-            entry,
-            "seq={}.{} session={} role={} kind={}",
-            h.seq, h.part, h.session, h.role, h.kind
-        );
+        let _ = write!(entry, "seq={}.{} session={}", h.seq, h.part, h.session);
+        if let Some(ref st) = h.stream {
+            let _ = write!(entry, " stream={st}");
+        }
+        let _ = write!(entry, " role={} kind={}", h.role, h.kind);
         if let Some(ref tool) = h.tool {
             let _ = write!(entry, " tool={tool}");
         }
@@ -882,7 +887,7 @@ pub(crate) mod test_support {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             CREATE TABLE sessions(sid INTEGER PRIMARY KEY, uuid TEXT UNIQUE NOT NULL, title TEXT, kind TEXT, created INTEGER);
+             CREATE TABLE sessions(sid INTEGER PRIMARY KEY, uuid TEXT UNIQUE NOT NULL, title TEXT, kind TEXT, created INTEGER, stream_of TEXT, stream_label TEXT);
              CREATE TABLE events(
                id INTEGER PRIMARY KEY, sid INTEGER NOT NULL, seq INTEGER NOT NULL, part INTEGER NOT NULL,
                at INTEGER, role INTEGER NOT NULL, kind TEXT NOT NULL, tool TEXT, call_id TEXT, is_error INTEGER,
@@ -1398,6 +1403,83 @@ mod tests {
                 .as_ref()
                 .is_err_and(|e| format!("{e:#}").contains("timed out")),
             "LIKE path must enforce progress timeout, got: {like_res:?}"
+        );
+    }
+
+    #[test]
+    fn render_hits_includes_stream_label() {
+        let conn = open_test_log(true);
+        let desk = SessionId::new();
+        let s1 = SessionId::new();
+        let plain = SessionId::new();
+        insert_session(&conn, 1, desk, "Desk");
+        insert_session(&conn, 2, s1, "Desk · s1");
+        insert_session(&conn, 3, plain, "Plain");
+        conn.execute(
+            "UPDATE sessions SET stream_label = 's0' WHERE sid = 1",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE sessions SET stream_of = ?1, stream_label = 's1' WHERE sid = 2",
+            [desk.to_string()],
+        )
+        .unwrap();
+        insert_event(
+            &conn,
+            1,
+            10,
+            0,
+            1_733_200_000_000,
+            1,
+            "text",
+            None,
+            None,
+            "renewed staging cert from s0",
+            true,
+        );
+        insert_event(
+            &conn,
+            2,
+            14,
+            0,
+            1_733_200_005_000,
+            1,
+            "text",
+            None,
+            None,
+            "renewed staging cert from s1",
+            true,
+        );
+        insert_event(
+            &conn,
+            3,
+            5,
+            0,
+            1_733_200_001_000,
+            1,
+            "text",
+            None,
+            None,
+            "renewed staging cert from plain",
+            true,
+        );
+
+        let hits = search(&conn, "staging cert", &Scope::All, &SearchFilter::default(), 10)
+            .unwrap();
+        assert_eq!(hits.len(), 3);
+        let rendered = render_hits(&hits, 4096);
+        assert!(
+            rendered.contains(&format!("seq=10.0 session={desk} stream=s0 role=assistant kind=text")),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!("seq=14.0 session={s1} stream=s1 role=assistant kind=text")),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!("seq=5.0 session={plain} role=assistant kind=text")),
+            "plain session omits stream= label: {rendered}"
         );
     }
 }

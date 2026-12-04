@@ -1323,6 +1323,8 @@ pub(crate) mod testing {
             memory: Default::default(),
             observed: None,
             mesh_id: None,
+            stream_of: None,
+            stream_fork_seq: None,
         }
     }
 
@@ -1569,6 +1571,7 @@ mod tests {
             cap: None,
             kind: Default::default(),
             observed: None,
+            stream_fork_seq: None,
         };
         info.activity.state = agent::AgentState::Running;
         let port = FakePort {
@@ -1638,6 +1641,7 @@ mod tests {
             cap: None,
             kind: agent::SessionKind::Observed,
             observed: Some(observed(can_cancel)),
+            stream_fork_seq: None,
         };
         let port = FakePort {
             sessions: vec![summary(s, "root")],

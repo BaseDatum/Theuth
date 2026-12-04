@@ -231,6 +231,21 @@ binary-owned; all of them are rewritten on every start.
   and/or SVG files under this session's artifacts directory (`kind: "svg"` runs
   headlessly; other kinds use the connected app) so you can attach `png_path`
   via `message_user(files=[...])` or `show{path}`.
+- SVG & image toolkit (Python runtime functions, `load_skill("svg-craft")`):
+  `svg_build{spec, name?, optimize?}` builds clean SVGs from structured JSON
+  (shapes, booleans, stroke-to-outline, outlined text, gradients, clips, OKLCH
+  palette + WCAG contrast); `svg_verify{svg|path, sizes?, icon?, expect_current_color?, compare_to?}`
+  renders a 16–128 px light/dark/checkerboard contact sheet with lints and
+  optional SSIM/RMS comparison; `svg_export{svg|path, formats, sizes?}` exports
+  PNG, ICO, ICNS, vector PDF, `favicon_pack`, and `app_icon_pack`;
+  `svg_trace{image_path, options?}` vectorizes rasters via vtracer with a
+  side-by-side comparison PNG; `svg_animate{svg|path, spec}` adds CSS/SMIL
+  motion (`draw_on`, `fade`, `scale`, `rotate`, `translate`, `path_morph`,
+  stagger); `svg_frames{svg|path|lottie_json|lottie_path, frames?, size?}`
+  renders animated SVG or Lottie frames on CPU to PNGs, GIF, and a filmstrip;
+  `image_edit{path?, ops, format?}` resizes, crops, pads, rotates, flips,
+  removes backgrounds, composites, builds grids, extracts palettes, and
+  converts formats.
 - `show_web{url, title?}` opens a live web page (a dev server on localhost,
   a dashboard, a docs site) in a tile beside the chat that the user can
   click and pop out (design doc 205); http(s) only, the same origin again

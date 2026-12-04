@@ -26,10 +26,11 @@ let rows: AgentInfo[]
 const api = { list_agents: async () => rows }
 let unmount = async () => {}
 let client: QueryClient
-async function mount(sidebar = true) {
+async function mount(sidebar = true, seed?: (qc: QueryClient) => void) {
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  seed?.(client)
   await act(async () => root.render(createElement(QueryClientProvider, { client, children: createElement(SidebarProvider, null,
     sidebar ? createElement(AgentTree, { session: 'root', active: undefined }) : createElement(SubagentRow, { row, active: false, now: 0, cost: undefined }),
   ) })))
@@ -128,4 +129,31 @@ test('theuth subagents show animated ThetaGlyph while running and frozen when id
   expect(extRun.querySelector('.theta-glyph-eclipse')).toBeNull()
   expect(extRun.querySelector('.theta-glyph-rest')).toBeNull()
   expect(extRun.querySelector('.text-success')?.className).toContain('animate-pulse')
+})
+
+test('238: kind="stream" rows render a mineral fork glyph, stream micro-tag, checked-out task title, and dim when finished', async () => {
+  const { keys, EMPTY_FILTER } = await import('@/components/tasks/queries')
+  rows = [
+    { ...row, id: 'stream-1', name: 's1', kind: 'stream', state: { state: 'running' } as AgentInfo['state'] },
+    { ...row, id: 'stream-2', name: 's2', kind: 'stream', state: { state: 'idle' } as AgentInfo['state'] },
+  ]
+  await mount(true, (qc) => {
+    qc.setQueryData(keys.tasksList(EMPTY_FILTER), [
+      { id: 't-412', title: 'T-412 cert expiry', checkout: { session: 'stream-1', engine: 'local', epoch: 1, orphaned: false } },
+    ])
+  })
+  const s1 = document.querySelector<HTMLAnchorElement>('a[href="/c/stream-1"]')!
+  expect(s1.querySelector('.lucide-git-fork')).not.toBeNull()
+  expect(s1.querySelector('.lucide-git-fork')?.getAttribute('style')).toContain('var(--chart-1)')
+  expect(s1.querySelector('[data-stream-tag]')?.textContent).toBe('stream')
+  expect(s1.textContent).toContain('s1')
+  expect(s1.textContent).toContain('T-412 cert expiry')
+  expect(s1.title).toContain('s1 · stream · T-412 cert expiry · running')
+  expect(s1.className).not.toContain('opacity-65')
+
+  const s2 = document.querySelector<HTMLAnchorElement>('a[href="/c/stream-2"]')!
+  expect(s2.querySelector('.lucide-git-fork')).not.toBeNull()
+  expect(s2.querySelector('.lucide-git-fork')?.getAttribute('style')).toContain('var(--chart-2)')
+  expect(s2.querySelector('[data-stream-tag]')?.textContent).toBe('stream')
+  expect(s2.className).toContain('opacity-65')
 })

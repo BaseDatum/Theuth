@@ -37,6 +37,8 @@ fn row(parent: Option<SessionId>, updated: u64) -> SessionSummary {
         memory: Default::default(),
         observed: None,
         mesh_id: None,
+        stream_of: None,
+        stream_fork_seq: None,
     }
 }
 
@@ -63,6 +65,10 @@ fn node_kind_covers_every_row() {
     let mut obs = row(Some(acp.id), NOW);
     obs.kind = SessionKind::Observed;
     assert_eq!(node_kind(&obs), Some(GraphNodeKind::Observed));
+    let mut stream = row(Some(desk.id), NOW);
+    stream.kind = SessionKind::Stream;
+    stream.stream_of = Some(desk.id);
+    assert_eq!(node_kind(&stream), Some(GraphNodeKind::Stream));
     let mut adv = row(Some(root.id), NOW);
     adv.kind = SessionKind::Advisor;
     assert_eq!(node_kind(&adv), None);
@@ -1227,4 +1233,110 @@ async fn exchanges_since_bound_matches_the_writer_format() {
         got.iter().map(|r| ids[&r.id]).collect::<Vec<_>>(),
         ["later", "after"]
     );
+}
+
+#[test]
+fn stream_kind_maps_to_stream_node() {
+    let mut desk = row(None, NOW);
+    desk.desk = Some("ops".into());
+    desk.title = "Ops Desk".into();
+
+    let mut stream = row(Some(desk.id), NOW);
+    stream.kind = SessionKind::Stream;
+    stream.name = Some("s1".into());
+    stream.title = "Ops Desk · s1".into();
+    stream.stream_of = Some(desk.id);
+    stream.stream_fork_seq = Some(42);
+
+    assert_eq!(node_kind(&stream), Some(GraphNodeKind::Stream));
+    assert_eq!(
+        serde_json::to_value(GraphNodeKind::Stream).unwrap(),
+        serde_json::json!("stream")
+    );
+    assert_eq!(title_of(&stream), "s1");
+
+    let node = node_of(&stream, desk.id, NOW, None, None, None).unwrap();
+    assert_eq!(node.kind, GraphNodeKind::Stream);
+    assert_eq!(node.parent.as_deref(), Some(desk.id.to_string().as_str()));
+    assert_eq!(node.name.as_deref(), Some("s1"));
+    assert_eq!(node.title, "s1");
+
+    // Live `StreamForked` inserts a `GraphNodeKind::Stream` node under `desk`.
+    let mut model = model_with(&[node_of(&desk, desk.id, NOW, None, None, None).unwrap()]);
+    let s2 = SessionId::new();
+    assert!(model.stream(desk.id, s2, "s2", "anthropic/claude", NOW + 10));
+    let inserted = model.nodes.get(&s2.to_string()).expect("s2 inserted");
+    assert_eq!(inserted.kind, GraphNodeKind::Stream);
+    assert_eq!(inserted.parent.as_deref(), Some(desk.id.to_string().as_str()));
+    assert_eq!(inserted.name.as_deref(), Some("s2"));
+    assert_eq!(inserted.title, "s2");
+    assert_eq!(inserted.model, "anthropic/claude");
+}
+
+#[tokio::test]
+async fn stream_forked_event_inserts_stream_node_in_graph() {
+    use std::sync::{Arc, Mutex};
+    #[derive(kameo::Actor)]
+    struct Seen(Arc<Mutex<Vec<AgentGraphChanged>>>);
+    impl Message<AgentGraphChanged> for Seen {
+        type Reply = ();
+        async fn handle(&mut self, ev: AgentGraphChanged, _: &mut Context<Self, ()>) {
+            self.0.lock().unwrap().push(ev);
+        }
+    }
+    let dir = crate::test_dir("graph-stream-forked");
+    let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+    let a = crate::supervisor::bare_agents(rt.clone(), None, false).await;
+    let store = a.store.clone();
+    let agents = Agents::spawn(a);
+    let desk = SessionId::new();
+    store
+        .create_session(desk, "m", None, None, None)
+        .await
+        .unwrap();
+    store.set_desk(desk, Some("ops")).await.unwrap();
+
+    let graph = Graph::spawn_with_mailbox(
+        Graph::new(rt.clone(), store.clone(), agents),
+        runtime::subscriber_mailbox(),
+    );
+    Graph::subscribe(&rt, &graph).await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sub = Seen::spawn(Seen(seen.clone()));
+    rt.subscribe::<Seen, AgentGraphChanged>(&sub).await;
+
+    let g = graph
+        .ask(Snapshot {
+            window_ms: None,
+            include: vec![],
+            cursor: None,
+        })
+        .await
+        .unwrap();
+    assert!(
+        g.nodes
+            .iter()
+            .any(|n| n.id == desk.to_string() && n.kind == GraphNodeKind::Desk)
+    );
+
+    let stream = SessionId::new();
+    rt.publish(AgentEvent::StreamForked {
+        desk,
+        stream,
+        label: "s1".into(),
+        fork_seq: Some(7),
+        model: "m".into(),
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    let got = seen.lock().unwrap().clone();
+    let inserted = got
+        .iter()
+        .flat_map(|d| d.nodes.iter())
+        .find(|n| n.id == stream.to_string())
+        .expect("stream node emitted in delta");
+    assert_eq!(inserted.kind, GraphNodeKind::Stream);
+    assert_eq!(inserted.parent.as_deref(), Some(desk.to_string().as_str()));
+    assert_eq!(inserted.name.as_deref(), Some("s1"));
+    assert_eq!(inserted.title, "s1");
 }

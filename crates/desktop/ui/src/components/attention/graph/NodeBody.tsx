@@ -1,11 +1,12 @@
 // 208 §7.2: one graph node's card at three levels of detail. Tone, glyph and kind come from encoding.ts (shared with the
 // minimap, the edges and the legend). No `@xyflow/react` import: the canvas wraps it, the tests render it statically.
-import { Check, Hourglass, Square, TriangleAlert, X } from 'lucide-react'
+import { Check, GitFork, Hourglass, Square, TriangleAlert, X } from 'lucide-react'
 import { createContext, type CSSProperties, memo } from 'react'
 import { EyeMark } from '@/components/chat/ObservedBar'
 import { counts } from '@/components/chat/broadcast'
 import { ago } from '@/components/sidebar/AgentTree'
 import { HarnessGlyph, shortModel } from '@/components/sidebar/harnessGlyph'
+import { streamColor } from '@/lib/session-tree'
 import { cn } from '@/lib/utils'
 import type { GraphNode } from '@/rpc/bindings/method.agent.output'
 import { type GlyphKey, KIND, MARK, STATUS, statusOf } from './encoding'
@@ -110,11 +111,15 @@ export const NodeBody = memo(function NodeBody({ node, lod, attention, highlight
     )
   const row2 = nodeDetail(node, now)
   const failed = st === STATUS.failed
+  const stream = node.kind === 'stream'
+  const streamAccent = stream ? streamColor(node.name ?? node.title) : undefined
+  const streamLive = stream && node.outcome === null
   return (
     <div {...common} style={tone} className={cn(frame, 'flex-col justify-center gap-[3px] pr-2 pl-3')}>
       {strip}
       <div className="flex min-w-0 items-center gap-1.5">
         <StatusChip glyph={st.glyph} tone={st.tone} className="size-4" />
+        {stream && <GitFork aria-hidden className="size-3.5 shrink-0" style={{ color: streamAccent }} />}
         {node.agent && <HarnessGlyph agent={node.agent} animate={statusOf(node) === 'working'} className="size-3.5 shrink-0 text-fg-secondary" />}
         {node.observed && <EyeMark />}
         <span className={cn('min-w-0 flex-1 truncate text-[13px] leading-[18px] tracking-[-0.005em]', top ? 'font-semibold' : 'font-medium')}>{label}</span>
@@ -125,7 +130,14 @@ export const NodeBody = memo(function NodeBody({ node, lod, attention, highlight
         {node.remote && node.kind !== 'peer' ? (
           <span className="shrink-0 rounded-sm bg-layer-2 px-1 text-[10px] text-fg-secondary">remote · {node.owner}</span>
         ) : (
-          kind.tag && <span className="shrink-0 rounded-sm border border-border-subtle px-1 text-[9px] leading-[14px] font-medium tracking-wide text-fg-tertiary uppercase">{kind.tag}</span>
+          kind.tag && (
+            <span
+              className="shrink-0 rounded-sm border border-border-subtle px-1 text-[9px] leading-[14px] font-medium tracking-wide text-fg-tertiary uppercase"
+              style={streamLive && streamAccent ? { color: streamAccent, borderColor: `color-mix(in oklab, ${streamAccent} 40%, transparent)` } : undefined}
+            >
+              {kind.tag}
+            </span>
+          )
         )}
       </div>
     </div>

@@ -25,6 +25,8 @@ pub fn of(name: &str) -> Kind {
         Some("md" | "markdown") => Kind::Markdown,
         Some("csv" | "tsv") => Kind::Csv,
         Some("png" | "jpg" | "jpeg" | "gif" | "webp") => Kind::Image,
+        Some("mp4" | "webm" | "mov" | "m4v") => Kind::Video,
+        Some("mp3" | "wav" | "ogg" | "m4a" | "flac" | "aac") => Kind::Audio,
         Some("svg") => Kind::Svg,
         Some("pdf") => Kind::Pdf,
         Some("html" | "htm") => Kind::Html,
@@ -79,6 +81,27 @@ pub fn mime(kind: Kind, name: &str) -> String {
             _ => "application/octet-stream",
         },
         Kind::Image => "application/octet-stream",
+        Kind::Video => {
+            return match ext(name).as_deref() {
+                Some("mp4" | "m4v") => "video/mp4",
+                Some("webm") => "video/webm",
+                Some("mov") => "video/quicktime",
+                _ => "video/mp4",
+            }
+            .to_owned();
+        }
+        Kind::Audio => {
+            return match ext(name).as_deref() {
+                Some("mp3") => "audio/mpeg",
+                Some("wav") => "audio/wav",
+                Some("ogg") => "audio/ogg",
+                Some("m4a") => "audio/mp4",
+                Some("flac") => "audio/flac",
+                Some("aac") => "audio/aac",
+                _ => "audio/mpeg",
+            }
+            .to_owned();
+        }
     };
     mime_guess::from_path(name)
         .first_raw()
@@ -121,8 +144,10 @@ pub struct Receipt {
     pub lines: Option<usize>,
     /// `(rows, cols)` for CSV.
     pub table: Option<(usize, usize)>,
-    /// `(width, height)` for pictures.
+    /// `(width, height)` for pictures and videos.
     pub dims: Option<(u32, u32)>,
+    /// Duration in milliseconds for video/audio media.
+    pub duration_ms: Option<u64>,
     /// Entry count of an archive listing.
     pub files: Option<u64>,
     /// Typst compile warnings.
@@ -180,8 +205,16 @@ pub fn receipt(a: &Artifact, x: &Receipt) -> String {
     if let Some((r, c)) = x.table {
         parts.push(format!("{r} rows × {c} cols"));
     }
+    if let Some(ms) = x.duration_ms {
+        parts.push(format!("{:.1} s", (ms as f64) / 1_000.0));
+    }
     match x.dims {
-        Some((w, h)) => parts.push(format!("{w}×{h}")),
+        Some((w, h)) => {
+            parts.push(format!("{w}×{h}"));
+            if matches!(a.kind, Kind::Video | Kind::Image) {
+                parts.push(platform::fmt::bytes(a.bytes));
+            }
+        }
         None => parts.push(platform::fmt::bytes(a.bytes)),
     }
     if let Some(n) = x.images.filter(|n| *n > 0) {
@@ -255,6 +288,22 @@ mod tests {
         assert_eq!(of("x.mmd"), Kind::Mermaid);
         assert_eq!(of("x.mermaid"), Kind::Mermaid);
         assert_eq!(of("part.glb"), Kind::Model);
+        assert_eq!(of("clip.mp4"), Kind::Video);
+        assert_eq!(of("clip.webm"), Kind::Video);
+        assert_eq!(of("clip.mov"), Kind::Video);
+        assert_eq!(of("clip.m4v"), Kind::Video);
+        assert_eq!(of("song.mp3"), Kind::Audio);
+        assert_eq!(of("voice.wav"), Kind::Audio);
+        assert_eq!(of("note.ogg"), Kind::Audio);
+        assert_eq!(of("track.m4a"), Kind::Audio);
+        assert_eq!(of("master.flac"), Kind::Audio);
+        assert_eq!(of("stream.aac"), Kind::Audio);
+        assert_eq!(mime(Kind::Video, "clip.mp4"), "video/mp4");
+        assert_eq!(mime(Kind::Video, "clip.webm"), "video/webm");
+        assert_eq!(mime(Kind::Video, "clip.mov"), "video/quicktime");
+        assert_eq!(mime(Kind::Audio, "voice.wav"), "audio/wav");
+        assert_eq!(mime(Kind::Audio, "song.mp3"), "audio/mpeg");
+        assert_eq!(mime(Kind::Audio, "master.flac"), "audio/flac");
         assert_eq!(of("part.gltf"), Kind::Model);
         assert_eq!(of("part.stl"), Kind::Model);
         assert_eq!(of("part.3mf"), Kind::Model);
@@ -300,6 +349,8 @@ mod tests {
             Kind::Text,
             Kind::Csv,
             Kind::Image,
+            Kind::Video,
+            Kind::Audio,
             Kind::Svg,
             Kind::Pdf,
             Kind::Html,
@@ -335,6 +386,7 @@ mod tests {
             preview: None,
             pages: None,
             origin: None,
+            media: None,
             created_at: 0,
         }
     }

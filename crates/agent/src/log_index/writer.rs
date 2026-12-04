@@ -32,6 +32,68 @@ const RECONCILE_INTERVAL: Duration = Duration::from_secs(5);
 const OPTIMIZE_EVERY_ROWS: u64 = 50_000;
 /// Cap on in-memory `(session_id, call_id) -> tool_name` cache entries.
 const CALL_CACHE_CAP: usize = 50_000;
+/// Default backfill wall-time duty cycle percentage (`1..=100`). At `20`, backfill
+/// works at most ~20% of wall time (`sleep = 4 * work`) between full batches.
+const DEFAULT_BACKFILL_DUTY_PCT: u32 = 20;
+const MIN_BACKFILL_DUTY_PCT: u32 = 1;
+const MAX_BACKFILL_DUTY_PCT: u32 = 100;
+/// Cap on a single inter-batch backfill sleep so transient stalls do not pause backfill
+/// for an unexpectedly long interval.
+const MAX_BACKFILL_SLEEP: Duration = Duration::from_secs(5);
+
+/// Parse the backfill duty cycle override (`1..=100`); defaults to [`DEFAULT_BACKFILL_DUTY_PCT`].
+fn parse_backfill_duty_pct(raw: Option<&str>) -> u32 {
+    raw.and_then(|s| s.trim().parse::<u32>().ok())
+        .map(|v| v.clamp(MIN_BACKFILL_DUTY_PCT, MAX_BACKFILL_DUTY_PCT))
+        .unwrap_or(DEFAULT_BACKFILL_DUTY_PCT)
+}
+
+/// Read the backfill duty cycle from `THEUTH_LOG_BACKFILL_DUTY_PCT`
+/// (or `THEUTH_AGENT__LOG__BACKFILL_DUTY_PCT` following the `THEUTH_<SECTION>__<KEY>` convention).
+fn backfill_duty_pct() -> u32 {
+    let raw = std::env::var("THEUTH_LOG_BACKFILL_DUTY_PCT")
+        .ok()
+        .or_else(|| std::env::var("THEUTH_AGENT__LOG__BACKFILL_DUTY_PCT").ok());
+    parse_backfill_duty_pct(raw.as_deref())
+}
+
+/// Compute the sleep duration after a backfill batch of length `work` to stay within
+/// `duty_pct`% wall-time duty cycle: `work / (work + sleep) = duty / 100`,
+/// i.e. `sleep = work * (100 - duty) / duty`, clamped to `max_sleep`.
+fn backfill_pace_sleep(work: Duration, duty_pct: u32, max_sleep: Duration) -> Duration {
+    if work.is_zero() {
+        return Duration::ZERO;
+    }
+    let duty = duty_pct.clamp(MIN_BACKFILL_DUTY_PCT, MAX_BACKFILL_DUTY_PCT);
+    if duty >= MAX_BACKFILL_DUTY_PCT {
+        return Duration::ZERO;
+    }
+    let sleep_ns = work
+        .as_nanos()
+        .saturating_mul(u128::from(MAX_BACKFILL_DUTY_PCT - duty))
+        / u128::from(duty);
+    let sleep = Duration::from_nanos(sleep_ns.min(u128::from(u64::MAX)) as u64);
+    sleep.min(max_sleep)
+}
+
+/// Best-effort lower the writer thread's priority on Linux so background
+/// backfill never starves foreground Tokio workers or desktop tunnels.
+/// On macOS, the duty-cycle pacing already covers backfill without risking
+/// `PRIO_DARWIN_BG` I/O throttling on live indexing or lock priority inversion.
+fn lower_writer_thread_priority() {
+    #[cfg(target_os = "linux")]
+    {
+        // On Linux, `PRIO_PROCESS` with `who = 0` adjusts only the calling kernel thread.
+        // Bump niceness by +10 (at least nice 10, capped at 19) so even under a service
+        // unit with `Nice=5` the log-index thread yields to Tokio workers.
+        // SAFETY: `getpriority`/`setpriority` are thread-safe libc syscalls with scalar arguments.
+        unsafe {
+            let current = libc::getpriority(libc::PRIO_PROCESS, 0);
+            let target = current.saturating_add(10).clamp(10, 19);
+            let _ = libc::setpriority(libc::PRIO_PROCESS, 0, target);
+        }
+    }
+}
 
 /// Writer-preferring readers-writer gate protecting `log.sqlite` file swaps/deletes.
 ///
@@ -247,6 +309,42 @@ impl Signal {
         Self::drain_locked(&mut q)
     }
 
+    /// Sleep up to `timeout` between backfill batches, waking early only on
+    /// shutdown or an explicit command so live `Wake` notices do not defeat pacing.
+    fn wait_backfill_pace(&self, timeout: Duration) -> BatchDrain {
+        let mut q = self.state.lock();
+        if !timeout.is_zero() && !q.shutdown && q.cmds.is_empty() {
+            let deadline = Instant::now() + timeout;
+            while !q.shutdown && q.cmds.is_empty() {
+                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                if rem.is_zero() || self.cv.wait_for(&mut q, rem).timed_out() {
+                    break;
+                }
+            }
+        }
+        Self::drain_locked(&mut q)
+    }
+
+    /// Sleep up to `timeout` during a rebuild batch loop, waking early only on shutdown
+    /// (without draining queued commands).
+    fn wait_shutdown_for(&self, timeout: Duration) {
+        if timeout.is_zero() {
+            return;
+        }
+        let mut q = self.state.lock();
+        let deadline = Instant::now() + timeout;
+        while !q.shutdown {
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if rem.is_zero() || self.cv.wait_for(&mut q, rem).timed_out() {
+                break;
+            }
+        }
+    }
+
     /// Wait indefinitely while the index is disabled or deleted: only explicit
     /// commands (`ConfigUpdated`, `Rebuild`, etc.) or shutdown wake the thread.
     fn wait_until_cmd_or_shutdown(&self) -> BatchDrain {
@@ -278,6 +376,7 @@ pub(crate) fn spawn_writer(init: WriterInit) -> Result<JoinHandle<()>> {
     thread::Builder::new()
         .name("theuth-log-index".to_owned())
         .spawn(move || {
+            lower_writer_thread_priority();
             let mut worker = WriterWorker::new(init);
             worker.run();
         })
@@ -288,6 +387,8 @@ struct SessionMeta {
     title: Option<String>,
     kind: Option<String>,
     created: Option<i64>,
+    stream_of: Option<String>,
+    stream_label: Option<String>,
 }
 
 struct PreparedMessage {
@@ -319,6 +420,8 @@ struct LocalSessionStats {
     sid: i64,
     uuid: String,
     title: Option<String>,
+    stream_of: Option<String>,
+    stream_label: Option<String>,
     max_seq: Option<i64>,
     distinct_seqs: i64,
 }
@@ -388,6 +491,7 @@ struct WriterWorker {
     reconciled_stats: HashMap<String, (i64, i64)>,
     last_reconcile: Instant,
     reconcile_needed: bool,
+    backfill_duty_pct: u32,
 }
 
 impl WriterWorker {
@@ -429,6 +533,7 @@ impl WriterWorker {
             reconciled_stats: HashMap::new(),
             last_reconcile: Instant::now() - RECONCILE_INTERVAL,
             reconcile_needed: true,
+            backfill_duty_pct: backfill_duty_pct(),
         }
     }
 
@@ -455,6 +560,7 @@ impl WriterWorker {
 
         let mut caught_up = false;
         let mut transient_retry = false;
+        let mut last_backfill_work = Duration::ZERO;
         loop {
             if self.signal.is_shutdown() {
                 break;
@@ -462,17 +568,29 @@ impl WriterWorker {
 
             let batch = if !self.cfg.index || self.log_conn.is_none() {
                 transient_retry = false;
+                last_backfill_work = Duration::ZERO;
                 self.signal.wait_until_cmd_or_shutdown()
             } else if transient_retry {
                 transient_retry = false;
+                last_backfill_work = Duration::ZERO;
                 self.signal.wait_or_poll(BUSY_RETRY_INTERVAL)
             } else if caught_up {
+                last_backfill_work = Duration::ZERO;
                 self.signal.wait_or_poll(POLL_INTERVAL)
             } else {
-                // Backfill in progress: yield briefly between batches so foreground
-                // readers and turns are not starved.
-                thread::yield_now();
-                self.signal.drain_now()
+                // Backfill in progress: pace batches with a duty-cycle sleep so
+                // foreground readers, turns, and desktop tunnels are not starved.
+                let sleep = backfill_pace_sleep(
+                    last_backfill_work,
+                    self.backfill_duty_pct,
+                    MAX_BACKFILL_SLEEP,
+                );
+                if sleep.is_zero() {
+                    thread::yield_now();
+                    self.signal.drain_now()
+                } else {
+                    self.signal.wait_backfill_pace(sleep)
+                }
             };
 
             if batch.shutdown || self.signal.is_shutdown() {
@@ -521,14 +639,21 @@ impl WriterWorker {
                 self.reconcile_needed = true;
             }
 
+            let step_start = Instant::now();
             match self.step_follower() {
                 Ok(more) => {
                     caught_up = !more;
+                    last_backfill_work = if more {
+                        step_start.elapsed()
+                    } else {
+                        Duration::ZERO
+                    };
                 }
                 Err(e) if is_anyhow_busy_or_locked(&e) => {
                     tracing::debug!("log index follower transient busy/locked; will retry: {e:#}");
                     transient_retry = true;
                     caught_up = true;
+                    last_backfill_work = Duration::ZERO;
                     continue;
                 }
                 Err(e) => {
@@ -537,6 +662,7 @@ impl WriterWorker {
                         self.set_error(format!("{e:#}"));
                     }
                     caught_up = true;
+                    last_backfill_work = Duration::ZERO;
                     continue;
                 }
             }
@@ -972,18 +1098,44 @@ impl WriterWorker {
             return Ok(());
         }
 
+        type LiveSessionMeta = (Option<String>, Option<String>, Option<String>);
+        type SessionMetaUpdate = (i64, Option<String>, Option<String>, Option<String>);
+
         // 1. Read live sessions and per-session message summaries from sessions.sqlite.
         let (live_sessions, src_stats) = {
             let sconn = self.sessions_conn.as_ref().expect("sessions_conn");
-            let mut live: HashMap<String, Option<String>> = HashMap::new();
-            match sconn.prepare_cached("SELECT id, title FROM sessions") {
+            let mut live: HashMap<String, LiveSessionMeta> = HashMap::new();
+            match sconn.prepare_cached("SELECT id, title, stream_of, name, desk FROM sessions") {
                 Ok(mut stmt) => {
                     let rows = stmt.query_map([], |r| {
-                        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+                        let id: String = r.get(0)?;
+                        let title: Option<String> = r.get(1)?;
+                        let stream_of: Option<String> = r.get(2)?;
+                        let name: Option<String> = r.get(3)?;
+                        let desk: Option<String> = r.get(4)?;
+                        let stream_label = compute_stream_label(
+                            stream_of.as_deref(),
+                            name.as_deref(),
+                            desk.as_deref(),
+                        );
+                        Ok((id, title, stream_of, stream_label))
                     })?;
                     for row in rows {
-                        let (id, title) = row?;
-                        live.insert(id, title);
+                        let (id, title, stream_of, stream_label) = row?;
+                        live.insert(id, (title, stream_of, stream_label));
+                    }
+                }
+                Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
+                    if msg.contains("no such column") =>
+                {
+                    if let Ok(mut stmt) = sconn.prepare_cached("SELECT id, title FROM sessions") {
+                        let rows = stmt.query_map([], |r| {
+                            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+                        })?;
+                        for row in rows {
+                            let (id, title) = row?;
+                            live.insert(id, (title, None, None));
+                        }
                     }
                 }
                 Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
@@ -1022,7 +1174,7 @@ impl WriterWorker {
         let local_by_uuid: HashMap<String, LocalSessionStats> = {
             let conn = self.log_conn.as_ref().expect("log_conn");
             let mut stmt = conn.prepare_cached(
-                "SELECT s.sid, s.uuid, s.title, MAX(e.seq), COUNT(DISTINCT e.seq) \
+                "SELECT s.sid, s.uuid, s.title, s.stream_of, s.stream_label, MAX(e.seq), COUNT(DISTINCT e.seq) \
                  FROM sessions s \
                  LEFT JOIN events e ON e.sid = s.sid \
                  GROUP BY s.sid",
@@ -1032,8 +1184,10 @@ impl WriterWorker {
                     sid: r.get(0)?,
                     uuid: r.get(1)?,
                     title: r.get(2)?,
-                    max_seq: r.get(3)?,
-                    distinct_seqs: r.get(4)?,
+                    stream_of: r.get(3)?,
+                    stream_label: r.get(4)?,
+                    max_seq: r.get(5)?,
+                    distinct_seqs: r.get(6)?,
                 })
             })?;
             let mut map = HashMap::new();
@@ -1056,26 +1210,39 @@ impl WriterWorker {
             changed_anything = true;
         }
 
-        // 4. Sync updated non-empty session titles.
-        let title_updates: Vec<(i64, String)> = local_by_uuid
+        // 4. Sync updated non-empty session titles and stream labels.
+        let meta_updates: Vec<SessionMetaUpdate> = local_by_uuid
             .values()
             .filter_map(|local| {
-                let src_title = live_sessions.get(&local.uuid)?.as_deref()?;
-                if src_title.is_empty() || local.title.as_deref() == Some(src_title) {
+                let (src_title, src_stream_of, src_stream_label) = live_sessions.get(&local.uuid)?;
+                let next_title = match src_title.as_deref() {
+                    Some(t) if !t.is_empty() => Some(t.to_owned()),
+                    _ => local.title.clone(),
+                };
+                if next_title == local.title
+                    && *src_stream_of == local.stream_of
+                    && *src_stream_label == local.stream_label
+                {
                     return None;
                 }
-                Some((local.sid, src_title.to_owned()))
+                Some((
+                    local.sid,
+                    next_title,
+                    src_stream_of.clone(),
+                    src_stream_label.clone(),
+                ))
             })
             .collect();
-        if !title_updates.is_empty()
+        if !meta_updates.is_empty()
             && let Some(ref mut conn) = self.log_conn
         {
             let tx = conn.transaction()?;
             {
-                let mut stmt =
-                    tx.prepare_cached("UPDATE sessions SET title = ?1 WHERE sid = ?2")?;
-                for (sid, title) in title_updates {
-                    stmt.execute(params![title, sid])?;
+                let mut stmt = tx.prepare_cached(
+                    "UPDATE sessions SET title = ?1, stream_of = ?2, stream_label = ?3 WHERE sid = ?4",
+                )?;
+                for (sid, title, stream_of, stream_label) in meta_updates {
+                    stmt.execute(params![title, stream_of, stream_label, sid])?;
                 }
             }
             tx.commit()?;
@@ -1560,6 +1727,7 @@ impl WriterWorker {
                 if self.signal.is_shutdown() {
                     return Err(anyhow!("log index rebuild aborted by shutdown"));
                 }
+                let batch_start = Instant::now();
 
                 let raw_rows: Vec<RawMessage> = {
                     let mut stmt = sconn.prepare_cached(
@@ -1660,10 +1828,19 @@ impl WriterWorker {
 
                 new_cursor = last_rowid;
                 self.update_progress(LogIndexState::Rebuilding, new_cursor, max_rowid);
-                thread::yield_now();
 
                 if (raw_rows.len() as i64) < BATCH_SIZE {
                     break;
+                }
+                let sleep = backfill_pace_sleep(
+                    batch_start.elapsed(),
+                    self.backfill_duty_pct,
+                    MAX_BACKFILL_SLEEP,
+                );
+                if sleep.is_zero() {
+                    thread::yield_now();
+                } else {
+                    self.signal.wait_shutdown_for(sleep);
                 }
             }
         }
@@ -1912,20 +2089,87 @@ fn calc_percent(cursor: i64, max_rowid: i64, in_progress: bool) -> u8 {
     ((c * 99) / m).min(99) as u8
 }
 
+fn compute_stream_label(
+    stream_of: Option<&str>,
+    name: Option<&str>,
+    desk: Option<&str>,
+) -> Option<String> {
+    if stream_of.is_some() {
+        name.filter(|s| !s.is_empty()).map(str::to_owned)
+    } else if desk.is_some() {
+        Some("s0".to_owned())
+    } else {
+        None
+    }
+}
+
 fn lookup_session_meta(sconn: &Connection, uuid: &str) -> Result<SessionMeta> {
-    let mut stmt = match sconn
-        .prepare_cached("SELECT title, kind, created_at FROM sessions WHERE id = ?1")
-    {
-        Ok(stmt) => stmt,
+    match sconn.prepare_cached(
+        "SELECT title, kind, created_at, stream_of, name, desk FROM sessions WHERE id = ?1",
+    ) {
+        Ok(mut stmt) => {
+            type MetaRow = (
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            );
+            let row: Option<MetaRow> = stmt
+                .query_row([uuid], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                })
+                .optional()
+                .context("query sessions metadata")?;
+            return Ok(match row {
+                Some((title, kind, created_at, stream_of, name, desk)) => {
+                    let stream_label = compute_stream_label(
+                        stream_of.as_deref(),
+                        name.as_deref(),
+                        desk.as_deref(),
+                    );
+                    SessionMeta {
+                        title,
+                        kind,
+                        created: parse_timestamp_ms(created_at.as_deref()),
+                        stream_of,
+                        stream_label,
+                    }
+                }
+                None => SessionMeta {
+                    title: None,
+                    kind: None,
+                    created: None,
+                    stream_of: None,
+                    stream_label: None,
+                },
+            });
+        }
         Err(rusqlite::Error::SqliteFailure(_, Some(ref msg))) if msg.contains("no such table") => {
             return Ok(SessionMeta {
                 title: None,
                 kind: None,
                 created: None,
+                stream_of: None,
+                stream_label: None,
             });
         }
+        Err(rusqlite::Error::SqliteFailure(_, Some(ref msg))) if msg.contains("no such column") => {
+            // Fall back for synthetic test databases without 238 columns.
+        }
         Err(e) => return Err(e).context("prepare sessions metadata lookup"),
-    };
+    }
+    let mut stmt = sconn
+        .prepare_cached("SELECT title, kind, created_at FROM sessions WHERE id = ?1")
+        .context("prepare sessions metadata lookup (fallback)")?;
     let row: Option<(Option<String>, Option<String>, Option<String>)> = stmt
         .query_row([uuid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()
@@ -1935,11 +2179,15 @@ fn lookup_session_meta(sconn: &Connection, uuid: &str) -> Result<SessionMeta> {
             title,
             kind,
             created: parse_timestamp_ms(created_at.as_deref()),
+            stream_of: None,
+            stream_label: None,
         },
         None => SessionMeta {
             title: None,
             kind: None,
             created: None,
+            stream_of: None,
+            stream_label: None,
         },
     })
 }
@@ -1962,12 +2210,21 @@ fn ensure_sid_in_tx(
         sid_cache.insert(uuid.to_owned(), sid);
         return Ok(sid);
     }
-    let (title, kind, created) = meta
-        .map(|m| (m.title.as_deref(), m.kind.as_deref(), m.created))
-        .unwrap_or((None, None, None));
+    let (title, kind, created, stream_of, stream_label) = meta
+        .map(|m| {
+            (
+                m.title.as_deref(),
+                m.kind.as_deref(),
+                m.created,
+                m.stream_of.as_deref(),
+                m.stream_label.as_deref(),
+            )
+        })
+        .unwrap_or((None, None, None, None, None));
     tx.execute(
-        "INSERT INTO sessions(uuid, title, kind, created) VALUES (?1, ?2, ?3, ?4)",
-        params![uuid, title, kind, created],
+        "INSERT INTO sessions(uuid, title, kind, created, stream_of, stream_label) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![uuid, title, kind, created, stream_of, stream_label],
     )?;
     let sid = tx.last_insert_rowid();
     sid_cache.insert(uuid.to_owned(), sid);
@@ -2101,4 +2358,111 @@ fn remove_sidecars(path: &Path) {
 fn remove_db_files(path: &Path) {
     let _ = fs::remove_file(path);
     remove_sidecars(path);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backfill_pace_sleep_respects_duty_cycle_and_bounds() {
+        let cap = Duration::from_secs(5);
+        // Zero work needs no sleep.
+        assert_eq!(backfill_pace_sleep(Duration::ZERO, 20, cap), Duration::ZERO);
+        // 20% duty cycle => work / (work + sleep) = 1/5 => sleep = 4 * work.
+        assert_eq!(
+            backfill_pace_sleep(Duration::from_millis(100), 20, cap),
+            Duration::from_millis(400)
+        );
+        // 50% duty cycle => sleep = work.
+        assert_eq!(
+            backfill_pace_sleep(Duration::from_millis(250), 50, cap),
+            Duration::from_millis(250)
+        );
+        // 100% (or >100%) duty cycle => unpaced (zero sleep).
+        assert_eq!(
+            backfill_pace_sleep(Duration::from_millis(100), 100, cap),
+            Duration::ZERO
+        );
+        assert_eq!(
+            backfill_pace_sleep(Duration::from_millis(100), 150, cap),
+            Duration::ZERO
+        );
+        // 0% is clamped to 1% (sleep = 99 * work), then capped at max_sleep.
+        assert_eq!(
+            backfill_pace_sleep(Duration::from_millis(10), 0, cap),
+            Duration::from_millis(990)
+        );
+        assert_eq!(backfill_pace_sleep(Duration::from_secs(2), 20, cap), cap);
+    }
+
+    #[test]
+    fn parse_backfill_duty_pct_defaults_and_clamps() {
+        assert_eq!(parse_backfill_duty_pct(None), DEFAULT_BACKFILL_DUTY_PCT);
+        assert_eq!(parse_backfill_duty_pct(Some("")), DEFAULT_BACKFILL_DUTY_PCT);
+        assert_eq!(
+            parse_backfill_duty_pct(Some("not-a-number")),
+            DEFAULT_BACKFILL_DUTY_PCT
+        );
+        assert_eq!(parse_backfill_duty_pct(Some(" 35 ")), 35);
+        assert_eq!(parse_backfill_duty_pct(Some("0")), MIN_BACKFILL_DUTY_PCT);
+        assert_eq!(parse_backfill_duty_pct(Some("250")), MAX_BACKFILL_DUTY_PCT);
+    }
+
+    #[test]
+    fn wait_backfill_pace_ignores_wake_but_wakes_on_cmd_and_shutdown() {
+        // Wake notices must not bypass the pacing sleep.
+        let sig = Signal::new();
+        let _ = sig.drain_now(); // clear initial woke=true
+        let sig_wake = Arc::clone(&sig);
+        let t = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(15));
+            sig_wake.send_notice(LogNotice::Wake);
+        });
+        let start = Instant::now();
+        let drained = sig.wait_backfill_pace(Duration::from_millis(80));
+        t.join().unwrap();
+        assert!(
+            start.elapsed() >= Duration::from_millis(60),
+            "Wake should not cut backfill pacing short (elapsed={:?})",
+            start.elapsed()
+        );
+        assert!(drained.woke);
+
+        // Explicit commands wake immediately.
+        let sig = Signal::new();
+        let _ = sig.drain_now();
+        let sig_cmd = Arc::clone(&sig);
+        let t = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(15));
+            let _ = sig_cmd.send_cmd(WriterCmd::ConfigUpdated(LogConfig::default()));
+        });
+        let start = Instant::now();
+        let drained = sig.wait_backfill_pace(Duration::from_secs(2));
+        t.join().unwrap();
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "Command should wake backfill pacing promptly (elapsed={:?})",
+            start.elapsed()
+        );
+        assert_eq!(drained.cmds.len(), 1);
+
+        // Shutdown wakes immediately.
+        let sig = Signal::new();
+        let _ = sig.drain_now();
+        let sig_sd = Arc::clone(&sig);
+        let t = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(15));
+            sig_sd.shutdown();
+        });
+        let start = Instant::now();
+        let drained = sig.wait_backfill_pace(Duration::from_secs(2));
+        t.join().unwrap();
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "Shutdown should wake backfill pacing promptly (elapsed={:?})",
+            start.elapsed()
+        );
+        assert!(drained.shutdown);
+    }
 }

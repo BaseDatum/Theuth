@@ -122,6 +122,7 @@ fn file_of(
         profile: None,
         memory_model: a.memory_model,
         memory_effort: a.memory_effort,
+        streams: 1,
         body: a.charter,
     })
 }

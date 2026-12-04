@@ -946,6 +946,13 @@ mod tests {
             "show_pty",
             "show_view",
             "render_visual",
+            "svg_build",
+            "svg_verify",
+            "svg_export",
+            "svg_trace",
+            "svg_animate",
+            "svg_frames",
+            "image_edit",
             "message_user",
             "ask_user",
             // Secrets (safe)

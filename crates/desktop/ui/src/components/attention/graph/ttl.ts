@@ -12,9 +12,9 @@ const MIN = 60_000
 const WEEK_MS = 7 * 1440 * MIN
 const GHOST = 0.25
 
-/** child, observed → child_min; root, peer → root_min; desk → desk_min; in ms. */
+/** child, observed, stream → child_min; root, peer → root_min; desk → desk_min; in ms. */
 export function nodeTtlMs(node: GraphNode, ttl: TtlPrefs): number {
-  const min = node.kind === 'child' || node.kind === 'observed' ? ttl.child_min : node.kind === 'desk' ? ttl.desk_min : ttl.root_min
+  const min = node.kind === 'child' || node.kind === 'observed' || node.kind === 'stream' ? ttl.child_min : node.kind === 'desk' ? ttl.desk_min : ttl.root_min
   return min * MIN
 }
 

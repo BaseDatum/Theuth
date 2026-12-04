@@ -1997,3 +1997,85 @@ test('ModelChanged and EffortChanged are idempotent when the session already hol
   expect(sameEffort).toBe(s)
   expect(sameEffort.entries.filter((e) => e.kind === 'info').map((e) => e.text)).toEqual(['model → openai/gpt-5.4', 'effort → high'])
 })
+
+test('238 P4: StreamForked registers kind=stream on desk children without a spawned info line and routes subsequent turns', () => {
+  const desk = 'desk-ops'
+  const s1 = 'stream-1'
+  const draft: Record<string, SessionSlice> = { [desk]: empty(desk) }
+
+  const changed = route(
+    draft,
+    { type: 'StreamForked', desk, stream: s1, label: 's1', fork_seq: 184, model: 'claude-sonnet-4' },
+    ctx(100),
+  )
+  expect(changed).toBe(true)
+  expect(draft[desk]?.children[s1]).toMatchObject({
+    id: s1,
+    name: 's1',
+    parent: desk,
+    kind: 'stream',
+    stream_fork_seq: 184,
+    model: 'claude-sonnet-4',
+    state: { state: 'running' },
+  })
+  expect(draft[s1]).toMatchObject({ parent: desk, name: 's1', kind: 'stream', model: 'claude-sonnet-4' })
+  // No `↳ spawned` info line in the desk transcript.
+  expect(draft[desk]?.entries.filter((e) => e.kind === 'info')).toEqual([])
+
+  // Subsequent TurnStarted / TurnFinished on s1 updates draft[desk].children[s1].
+  route(draft, { type: 'TurnFinished', session: s1, turn: 't1', stop_reason: 'completed', usage, context: 200 }, ctx(200))
+  expect(draft[desk]?.children[s1]?.state).toEqual({ state: 'idle' })
+
+  route(draft, { type: 'TurnStarted', session: s1, turn: 't2', text: 'next wake', model: 'claude-sonnet-4', turn_seq: 185 }, ctx(300))
+  expect(draft[desk]?.children[s1]?.state).toEqual({ state: 'running' })
+
+  // Cancelled stream does not emit a `↳ s1 cancelled` info line.
+  route(draft, { type: 'TurnFinished', session: s1, turn: 't2', stop_reason: 'cancelled', usage, context: 200 }, ctx(400))
+  expect(draft[desk]?.children[s1]?.state).toEqual({ state: 'cancelled' })
+  expect(draft[desk]?.entries.filter((e) => e.kind === 'info')).toEqual([])
+})
+
+test('238 P4: StreamNote interjects sibling_note/stream_done above streaming tail and deduplicates by seq against reload', () => {
+  let s = empty(S)
+  s = apply(s, { type: 'TurnStarted', session: S, turn: T, text: 'review deploy', model: 'm', turn_seq: 10 }, ctx(100))
+  s = apply(s, { type: 'TextDelta', session: S, turn: T, text: 'Checking manifests...' }, ctx(110))
+
+  // Arrives mid-stream: interjects above the open assistant entry without splitting it.
+  s = apply(s, { type: 'StreamNote', session: S, seq: 11, text: '<sibling s1> checked out T-412; touched deploy/certs.yaml' }, ctx(120))
+  expect(s.entries.map((e) => e.kind)).toEqual(['user', 'sibling_note', 'assistant'])
+  expect(s.entries[1]).toMatchObject({
+    kind: 'sibling_note',
+    stream: 's1',
+    text: 'checked out T-412; touched deploy/certs.yaml',
+    seq: 11,
+  })
+  expect(s.entries[2]).toMatchObject({ kind: 'assistant', open: true, text: 'Checking manifests...' })
+
+  // Duplicate StreamNote with same seq is a no-op.
+  const dup = apply(s, { type: 'StreamNote', session: S, seq: 11, text: '<sibling s1> checked out T-412; touched deploy/certs.yaml' }, ctx(125))
+  expect(dup).toBe(s)
+
+  // Done note also interjects with parsed summary/turns/cost.
+  s = apply(s, { type: 'StreamNote', session: S, seq: 12, text: '<stream s2 done> T-398 → review, 9 turns, $0.06' }, ctx(130))
+  expect(s.entries.map((e) => e.kind)).toEqual(['user', 'sibling_note', 'stream_done', 'assistant'])
+  expect(s.entries[2]).toMatchObject({
+    kind: 'stream_done',
+    stream: 's2',
+    summary: 'T-398 → review',
+    turns: 9,
+    cost: '$0.06',
+    seq: 12,
+  })
+
+  // Settled reload adopts the same entry IDs by signature (no duplicates).
+  const reloaded = [
+    ...fromHistory({ role: 'user', text: 'review deploy', turn: 10, context: msg(10) }),
+    ...fromHistory({ role: 'user', text: '<sibling s1> checked out T-412; touched deploy/certs.yaml', turn: null, context: msg(11) }),
+    ...fromHistory({ role: 'user', text: '<stream s2 done> T-398 → review, 9 turns, $0.06', turn: null, context: msg(12) }),
+    ...fromHistory({ role: 'assistant', text: 'Checking manifests...', turn: 10, context: msg(13) }),
+  ]
+  const adopted = adopt(s.entries, reloaded)
+  expect(adopted.map((e) => e.kind)).toEqual(['user', 'sibling_note', 'stream_done', 'assistant'])
+  expect(adopted[1]?.id).toBe(s.entries[1]?.id)
+  expect(adopted[2]?.id).toBe(s.entries[2]?.id)
+})

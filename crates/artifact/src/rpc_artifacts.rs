@@ -17,6 +17,10 @@ use rpc_core::{ASK_FAILED, Server, failed, owner, send};
 use runtime::SessionId;
 use std::path::PathBuf;
 
+/// Maximum raw bytes returned by a single `get_attachment_range` RPC call (4 MiB raw ≈ 5.3 MiB
+/// base64, safely below the 64 MiB JSON-RPC frame cap).
+pub const MAX_RANGE_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Binary artifact payload returned by `artifact_bytes` (design 236 §6.3, contract §10).
 #[derive(
     Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
@@ -27,6 +31,27 @@ pub struct ArtifactBytes {
     pub bytes: String,
     /// MIME type derived from the file extension (e.g. `model/gltf-binary`).
     pub mime: String,
+}
+
+/// Ranged chunk payload returned by `get_attachment_range` so remote/web/private clients can
+/// stream and seek large media files without hitting the 64 MiB JSON-RPC frame cap.
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct AttachmentRange {
+    /// Standard base64-encoded bytes for `[offset .. offset + len)`.
+    pub bytes: String,
+    /// MIME type derived from the file extension.
+    pub mime: String,
+    /// Byte offset where this chunk starts.
+    pub offset: u64,
+    /// Unencoded byte length of this chunk.
+    pub len: u64,
+    /// Total file size in bytes.
+    pub total_bytes: u64,
+    /// `true` when `offset + len >= total_bytes`.
+    pub eof: bool,
 }
 
 /// Artifacts RPC methods owned by this plugin.
@@ -118,6 +143,41 @@ pub trait ArtifactArtifactsApi {
         answer: artifact::layout::LayoutCommandAnswer,
         session: Option<SessionId>,
     ) -> RpcResult<bool>;
+    /// A UI media card's reply (`media:reply`) to a `media:control` request (`MediaControlRequested`).
+    /// Returns `true` if the request was still pending. Forwarded to the session's owner when
+    /// another engine issued the request.
+    #[method(name = "media_control_reply", with_extensions)]
+    async fn media_control_reply(
+        &self,
+        reply: artifact::media_control::MediaControlReply,
+        session: Option<SessionId>,
+    ) -> RpcResult<bool>;
+    /// Read persisted W3C Web Annotation notes (`<artifact>.notes.json`) for a media card
+    /// (`card` = artifact `call_id` or `id`).
+    #[method(name = "media_notes_get", with_extensions)]
+    async fn media_notes_get(
+        &self,
+        card: String,
+        session: Option<SessionId>,
+    ) -> RpcResult<Vec<artifact::media_notes::MediaNote>>;
+    /// Replace all persisted W3C Web Annotation notes (`<artifact>.notes.json`) for a media card
+    /// and broadcast `media:notes`.
+    #[method(name = "media_notes_put", with_extensions)]
+    async fn media_notes_put(
+        &self,
+        card: String,
+        notes: Vec<artifact::media_notes::MediaNote>,
+        session: Option<SessionId>,
+    ) -> RpcResult<Vec<artifact::media_notes::MediaNote>>;
+    /// Append (or update by id) W3C Web Annotation notes on a media card (`<artifact>.notes.json`)
+    /// and broadcast `media:notes`.
+    #[method(name = "media_notes_add", with_extensions)]
+    async fn media_notes_add(
+        &self,
+        card: String,
+        notes: Vec<artifact::media_notes::NewMediaNote>,
+        session: Option<SessionId>,
+    ) -> RpcResult<Vec<artifact::media_notes::MediaNote>>;
     /// 192: draw one fence through the 164 renderer (a connected desktop/web client) and
     /// return the PNG — the native companions' pictures. `width` is clamped to 240..=1200
     /// CSS px, `scale` to 1..=3. Read-only; guest peers are refused.
@@ -187,6 +247,21 @@ pub trait ArtifactArtifactsApi {
     /// its owner only, and never without naming the session (51 §4.2).
     #[method(name = "get_attachment", with_extensions)]
     async fn get_attachment(&self, path: PathBuf, session: Option<SessionId>) -> RpcResult<String>;
+    /// Read a byte range `[offset .. offset + len)` of a stored artifact or attachment as base64
+    /// (clamped to [`MAX_RANGE_CHUNK_BYTES`] = 4 MiB per call) so remote/web/private clients can
+    /// stream and seek large video/audio files without hitting the 64 MiB JSON-RPC frame cap.
+    /// Enforces the exact same allowlist and private-session rules as `get_attachment`.
+    #[method(name = "get_attachment_range", with_extensions)]
+    async fn get_attachment_range(
+        &self,
+        path: PathBuf,
+        offset: u64,
+        len: u64,
+        session: Option<SessionId>,
+    ) -> RpcResult<AttachmentRange>;
+    /// Aggregate stored artifact disk usage grouped by kind (`{kinds: [{kind, bytes, count}], total_bytes}`).
+    #[method(name = "artifacts.storage_stats")]
+    async fn artifacts_storage_stats(&self) -> RpcResult<artifact::ArtifactStorageStats>;
     /// Read a stored artifact (or sidecar) as base64 bytes plus MIME type
     /// (design 236 §6.3, contract §10). Accepts the same allowlisted paths as
     /// `get_attachment` (`<root>/{attachments,browser,computer,artifacts}`, or
@@ -432,6 +507,96 @@ impl ArtifactArtifactsApiServer for Server {
         Ok(artifact::layout::answer(id, answer))
     }
 
+    async fn media_control_reply(
+        &self,
+        ext: &Extensions,
+        reply: artifact::media_control::MediaControlReply,
+        session: Option<SessionId>,
+    ) -> RpcResult<bool> {
+        owner(ext)?;
+        if !artifact::media_control::pending_here(&reply.request_id)
+            && let Some(session) = session
+            && let Some(r) = forward::route(
+                ext,
+                session,
+                "media_control_reply",
+                (&reply, Some(session)),
+            )
+            .await?
+        {
+            return Ok(r);
+        }
+        Ok(artifact::media_control::reply(reply))
+    }
+
+    async fn media_notes_get(
+        &self,
+        ext: &Extensions,
+        card: String,
+        session: Option<SessionId>,
+    ) -> RpcResult<Vec<artifact::media_notes::MediaNote>> {
+        self.authorize_opt(ext, session).await?;
+        if let Some(s) = session
+            && let Some(r) = forward::route(ext, s, "media_notes_get", (&card, Some(s))).await?
+        {
+            return Ok(r);
+        }
+        send(&artifact()?, artifact::GetMediaNotes { card, session }).await
+    }
+
+    async fn media_notes_put(
+        &self,
+        ext: &Extensions,
+        card: String,
+        notes: Vec<artifact::media_notes::MediaNote>,
+        session: Option<SessionId>,
+    ) -> RpcResult<Vec<artifact::media_notes::MediaNote>> {
+        owner(ext)?;
+        self.authorize_opt(ext, session).await?;
+        if let Some(s) = session
+            && let Some(r) =
+                forward::route(ext, s, "media_notes_put", (&card, &notes, Some(s))).await?
+        {
+            return Ok(r);
+        }
+        send(
+            &artifact()?,
+            artifact::PutMediaNotes {
+                card,
+                notes,
+                session,
+            },
+        )
+        .await
+    }
+
+    async fn media_notes_add(
+        &self,
+        ext: &Extensions,
+        card: String,
+        notes: Vec<artifact::media_notes::NewMediaNote>,
+        session: Option<SessionId>,
+    ) -> RpcResult<Vec<artifact::media_notes::MediaNote>> {
+        owner(ext)?;
+        self.authorize_opt(ext, session).await?;
+        if let Some(s) = session
+            && let Some(r) =
+                forward::route(ext, s, "media_notes_add", (&card, &notes, Some(s))).await?
+        {
+            return Ok(r);
+        }
+        send(
+            &artifact()?,
+            artifact::AddMediaNotes {
+                card,
+                notes,
+                default_author: artifact::MediaNoteAuthor::User,
+                session,
+            },
+        )
+        .await
+    }
+
     async fn fence_snapshot(
         &self,
         ext: &Extensions,
@@ -564,6 +729,38 @@ impl ArtifactArtifactsApiServer for Server {
             .await
             .map_err(|e| failed(format!("{}: {e}", path.display())))?;
         Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+    }
+
+    async fn get_attachment_range(
+        &self,
+        ext: &Extensions,
+        path: PathBuf,
+        offset: u64,
+        len: u64,
+        session: Option<SessionId>,
+    ) -> RpcResult<AttachmentRange> {
+        let root = match session {
+            Some(s) => self.authorize(ext, s).await?.resources.root.clone(),
+            None => self.rt.data_dir.clone(),
+        };
+        let real = artifact::mesh::resolve_attachment_file_with(
+            &root,
+            &self.rt.data_dir,
+            &path,
+            || async move {
+                match session {
+                    Some(s) => forward::owner_peer(s).await,
+                    None => None,
+                }
+            },
+        )
+        .await
+        .map_err(failed)?;
+        read_attachment_range_file(&real, &path, offset, len, MAX_RANGE_CHUNK_BYTES).await
+    }
+
+    async fn artifacts_storage_stats(&self) -> RpcResult<artifact::ArtifactStorageStats> {
+        send(&artifact()?, artifact::StorageStats).await
     }
 
     async fn artifact_bytes(
@@ -717,6 +914,15 @@ pub(crate) fn mime_for_artifact_bytes(path: &std::path::Path) -> String {
         Some("scene3d") => "application/x-theuth-scene3d".to_string(),
         Some("png") => "image/png".to_string(),
         Some("svg") => "image/svg+xml".to_string(),
+        Some("mp4" | "m4v") => "video/mp4".to_string(),
+        Some("webm") => "video/webm".to_string(),
+        Some("mov") => "video/quicktime".to_string(),
+        Some("mp3") => "audio/mpeg".to_string(),
+        Some("wav") => "audio/wav".to_string(),
+        Some("ogg") => "audio/ogg".to_string(),
+        Some("m4a") => "audio/mp4".to_string(),
+        Some("flac") => "audio/flac".to_string(),
+        Some("aac") => "audio/aac".to_string(),
         _ => mime_guess::from_path(path)
             .first_or_octet_stream()
             .essence_str()
@@ -732,6 +938,59 @@ pub(crate) fn max_bytes_for_artifact(path: &std::path::Path) -> u64 {
     } else {
         artifact::MAX_BYTES
     }
+}
+
+/// Read `[offset .. offset + min(len, max_chunk))` from `real`, base64-encoded, with total file
+/// length and EOF indicator for chunked media streaming and seeking.
+pub(crate) async fn read_attachment_range_file(
+    real: &std::path::Path,
+    display_path: &std::path::Path,
+    offset: u64,
+    len: u64,
+    max_chunk: u64,
+) -> RpcResult<AttachmentRange> {
+    use std::io::SeekFrom;
+    use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+
+    let mut file = tokio::fs::File::open(real)
+        .await
+        .map_err(|e| failed(format!("{}: {e}", display_path.display())))?;
+    let total_bytes = file
+        .metadata()
+        .await
+        .map_err(|e| failed(format!("{}: {e}", display_path.display())))?
+        .len();
+    let mime = mime_for_artifact_bytes(real);
+
+    if offset >= total_bytes || len == 0 {
+        return Ok(AttachmentRange {
+            bytes: String::new(),
+            mime,
+            offset: offset.min(total_bytes),
+            len: 0,
+            total_bytes,
+            eof: offset >= total_bytes,
+        });
+    }
+
+    let want = len.min(max_chunk).min(total_bytes - offset);
+    file.seek(SeekFrom::Start(offset))
+        .await
+        .map_err(|e| failed(format!("{}: {e}", display_path.display())))?;
+    let mut buf = Vec::with_capacity(usize::try_from(want).unwrap_or(0));
+    file.take(want)
+        .read_to_end(&mut buf)
+        .await
+        .map_err(|e| failed(format!("{}: {e}", display_path.display())))?;
+    let got = buf.len() as u64;
+    Ok(AttachmentRange {
+        bytes: base64::engine::general_purpose::STANDARD.encode(&buf),
+        mime,
+        offset,
+        len: got,
+        total_bytes,
+        eof: offset.saturating_add(got) >= total_bytes,
+    })
 }
 
 /// Read `real` bounded by `max_bytes`, returning base64 bytes + MIME type.
@@ -1200,5 +1459,60 @@ mod tests {
             max_bytes_for_artifact(Path::new("artifacts/plot.scene3d")),
             artifact::MAX_BYTES
         );
+    }
+
+    #[tokio::test]
+    async fn read_attachment_range_file_streams_chunks_and_reports_eof() {
+        let dir = tempfile::tempdir().unwrap();
+        let mp4 = dir.path().join("demo.mp4");
+        let payload: Vec<u8> = (0u8..26).map(|i| b'a' + i).collect();
+        std::fs::write(&mp4, &payload).unwrap();
+
+        // First chunk clamped by max_chunk (10 bytes).
+        let c1 = read_attachment_range_file(&mp4, Path::new("artifacts/demo.mp4"), 0, 20, 10)
+            .await
+            .unwrap();
+        assert_eq!(c1.mime, "video/mp4");
+        assert_eq!(c1.offset, 0);
+        assert_eq!(c1.len, 10);
+        assert_eq!(c1.total_bytes, 26);
+        assert!(!c1.eof);
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD.decode(&c1.bytes).unwrap(),
+            b"abcdefghij"
+        );
+
+        // Middle seek chunk.
+        let c2 = read_attachment_range_file(&mp4, Path::new("artifacts/demo.mp4"), 10, 10, 10)
+            .await
+            .unwrap();
+        assert_eq!(c2.offset, 10);
+        assert_eq!(c2.len, 10);
+        assert!(!c2.eof);
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD.decode(&c2.bytes).unwrap(),
+            b"klmnopqrst"
+        );
+
+        // Final tail chunk sets eof = true.
+        let c3 = read_attachment_range_file(&mp4, Path::new("artifacts/demo.mp4"), 20, 10, 10)
+            .await
+            .unwrap();
+        assert_eq!(c3.offset, 20);
+        assert_eq!(c3.len, 6);
+        assert!(c3.eof);
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD.decode(&c3.bytes).unwrap(),
+            b"uvwxyz"
+        );
+
+        // Past-EOF offset returns empty chunk with eof = true.
+        let c4 = read_attachment_range_file(&mp4, Path::new("artifacts/demo.mp4"), 100, 10, 10)
+            .await
+            .unwrap();
+        assert_eq!(c4.offset, 26);
+        assert_eq!(c4.len, 0);
+        assert!(c4.eof);
+        assert!(c4.bytes.is_empty());
     }
 }

@@ -162,6 +162,8 @@ export type Entry = { id: string; context?: ContextEntry; at?: number } & (
       files?: FileNote[];
     }
   | Extract<Injected, { kind: 'engine' | 'desk' | 'wake' | 'resume' | 'lost' | 'child' | 'autoresearch' | 'moved' | 'engine_restart' | 'contact_inbox' | 'contact_message' | 'file' }>
+  /** 238 P4: passive `<sibling sN>` and `<stream sN done>` rows (`seq` is the stored row, the idempotence key). */
+  | (Extract<Injected, { kind: 'sibling_note' | 'stream_done' }> & { seq?: number })
   /** 171 §9.1: a cell result the agent read; `turn` when its stored row opened the turn (`foldCells` hands it on). */
   | (CellResultInput & { turn?: number })
   /** 152 D3: the view an endless parent handed a native child before its brief (137 R1-D1); folded, the lines render

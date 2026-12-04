@@ -9,6 +9,7 @@ import { chatName } from '@/lib/attach'
 import { cn } from '@/lib/utils'
 import { notify as toast } from '@/lib/notify'
 import { liveRows, modelLabel } from '@/components/agents/sessions'
+import { nonStreamChildren } from '@/lib/streams'
 import { backgroundColors } from '@/lib/background-colors'
 import { usePanes } from '@/lib/panes'
 import { fmtThought } from '@/lib/time'
@@ -72,7 +73,7 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
   const todos = useSessionField(session, 'todos')
   const stale = useSessionField(session, 'todosStale')
   const children = useSessionField(session, 'children')
-  const agents = useMemo(() => liveRows(children ?? {}), [children])
+  const agents = useMemo(() => liveRows(nonStreamChildren(children)), [children])
   const jobs = useSessionField(session, 'jobs')
   const terminals = useSessionField(session, 'terminals')
   const ptys = useSessionField(session, 'ptys')

@@ -1,8 +1,11 @@
 theuth
 Copyright (C) the theuth contributors
 
-theuth's own source code is licensed under the GNU General Public License, version 3 or (at your
-option) any later version (GPL-3.0-or-later). The full text is in LICENSE.
+theuth's own source code is licensed under the GNU Affero General Public License, version 3 or
+(at your option) any later version (AGPL-3.0-or-later). The full text is in LICENSE.
+
+Under AGPL-3.0 §13, anyone who modifies theuth and lets users interact with it over a network
+must offer those users the corresponding source.
 
 The released binaries (the `t` command-line engine and the desktop app that bundles it) are built
 with the `bitwarden` cargo feature, which links the Bitwarden SDK:
@@ -14,9 +17,12 @@ with the `bitwarden` cargo feature, which links the Bitwarden SDK:
 
 Its crates (bitwarden-core, bitwarden-vault, bitwarden-send and the others listed in
 THIRD-PARTY-NOTICES) are dual-licensed "GPL-3.0-only OR LicenseRef-Bitwarden-SDK". theuth uses
-them under their GPL-3.0 option only, never under the Bitwarden SDK License. Because they are
-linked into them, the released binaries are works covered by the GNU General Public License,
-version 3, as a whole.
+them under their GPL-3.0-only option only, never under the Bitwarden SDK License. GPL-3.0 §13
+and AGPL-3.0 §13 permit combining GPLv3 and AGPLv3 code, and the released binaries are
+distributed as a whole under AGPL-3.0, with the Bitwarden parts remaining under GPL-3.0.
+
+The binaries also link other AGPL-3.0-only third-party crates, including the Signal client
+(libsignal-*, presage, zkgroup, etc.), attest, and the vendored firecrawl-native crate.
 
 Corresponding source:
   - theuth: https://github.com/basedatum/theuth at the release's tag (Cargo.lock pins every

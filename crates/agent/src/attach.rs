@@ -26,7 +26,11 @@ is a python runtime function: `r = await doc_read(...)`), and read big things in
 `knowledge <id>@<commit>` is a past revision: `knowledge_get(\"<id>@<commit>\")`, read-only. |\n\
 | artifact | `artifact_read(<id>)` (header: name, kind, version, size; first 2000 lines or the rendered PDF/document) | \
 `offset`/`limit`/`ranges`/`tail` like `read_file()`; images come back as pictures; archives as a listing; a markdown \
-artifact names its document id for `doc_read()`. |\n\
+artifact names its document id for `doc_read()`; video/audio/image cards can be driven with `media_control(<id>, ...)` \
+and inspected/annotated with `media_notes(<id>)` / `media_notes_add(<id>, notes)`. |\n\
+| media feedback | `[media feedback <card> · N notes]` arrives with the user's W3C Web Annotation notes inline | \
+act directly on the regions/timestamps in the notes, call `media_control(<card>, ...)` to seek/compare/snapshot, and \
+optionally reply with `media_notes_add(<card>, notes)` to place agent-authored pins. |\n\
 | session | `session_read(<id>)` outline: numbered turns, one line each | `session_read(<id>, turns=[a,b])` for the \
 full text of those turns. |\n\
 | meeting | `meeting_read(meeting=<id>)` transcript (400 lines per call, `from_ms`/`to_ms`); `doc_read(\"meeting:<id>\")` \
@@ -507,6 +511,130 @@ pub fn session_title(
     }
 }
 
+/// Parsed `[media feedback <card> · <N> note(s)]` marker line (media-kit contract §3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaFeedbackHeader {
+    /// Target artifact `call_id` or `id`.
+    pub card: String,
+    /// Number of notes announced in the marker.
+    pub count: usize,
+    /// Byte offset of the end of the marker line inside the original message.
+    pub line_end: usize,
+}
+
+/// Async hook installed by `artifact` to resolve a card's persisted `<artifact>.notes.json`
+/// into an inline text block when a `[media feedback <card> · N notes]` message arrives without
+/// notes already inlined.
+pub type MediaFeedbackResolver = std::sync::Arc<
+    dyn Fn(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+static MEDIA_FEEDBACK_RESOLVER: std::sync::OnceLock<MediaFeedbackResolver> =
+    std::sync::OnceLock::new();
+
+/// Install the process-wide media feedback note resolver (idempotent; first wins).
+pub fn install_media_feedback_resolver(f: MediaFeedbackResolver) {
+    let _ = MEDIA_FEEDBACK_RESOLVER.set(f);
+}
+
+/// Parse a `[media feedback <card> · <N> note(s)]` marker line.
+pub fn parse_media_feedback_line(line: &str) -> Option<(String, usize)> {
+    let inner = line.trim().strip_prefix("[media feedback ")?.strip_suffix(']')?;
+    let (card_part, rest) = inner
+        .split_once(" · ")
+        .or_else(|| inner.split_once(" - "))?;
+    let card = card_part.trim();
+    if card.is_empty() || card.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let count_str = rest
+        .trim()
+        .strip_suffix(" notes")
+        .or_else(|| rest.trim().strip_suffix(" note"))?
+        .trim();
+    let count = count_str.parse::<usize>().ok()?;
+    Some((card.to_owned(), count))
+}
+
+/// Find a leading `[media feedback <card> · N notes]` line in `text` (skipping any leading
+/// `<time .../>` stamp or `[attached ...]` lines).
+pub fn parse_media_feedback(text: &str) -> Option<MediaFeedbackHeader> {
+    let mut offset = 0usize;
+    let mut rest = text;
+    loop {
+        let (line, next_offset) = match rest.find('\n') {
+            Some(i) => (&rest[..i], offset + i + 1),
+            None => (rest, text.len()),
+        };
+        let trimmed = line.trim();
+        if trimmed.starts_with("<time ") && trimmed.ends_with("/>") {
+            offset = next_offset;
+            rest = &text[offset..];
+            if rest.is_empty() {
+                return None;
+            }
+            continue;
+        }
+        if parse_line(line).is_some() {
+            offset = next_offset;
+            rest = &text[offset..];
+            if rest.is_empty() {
+                return None;
+            }
+            continue;
+        }
+        let (card, count) = parse_media_feedback_line(line)?;
+        let line_end = offset + line.len();
+        return Some(MediaFeedbackHeader {
+            card,
+            count,
+            line_end,
+        });
+    }
+}
+
+/// Whether the text after a `[media feedback ...]` marker already carries inline notes.
+fn feedback_already_inlined(tail: &str) -> bool {
+    let t = tail.trim();
+    t.contains("<media_notes")
+        || t.contains("\"selector\"")
+        || (t.contains("\"target\"") && t.contains("\"body\""))
+}
+
+/// Expand a `[media feedback <card> · N notes]` chat message so the card's persisted
+/// annotations are inlined for the agent when the client did not already include them.
+pub async fn expand_media_feedback(text: &str) -> String {
+    let Some(header) = parse_media_feedback(text) else {
+        return text.to_owned();
+    };
+    let tail = &text[header.line_end..];
+    if feedback_already_inlined(tail) {
+        return text.to_owned();
+    }
+    let Some(resolver) = MEDIA_FEEDBACK_RESOLVER.get() else {
+        return text.to_owned();
+    };
+    let Some(inlined) = resolver(header.card.clone()).await else {
+        return text.to_owned();
+    };
+    if inlined.trim().is_empty() {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len() + inlined.len() + 48);
+    out.push_str(&text[..header.line_end]);
+    out.push('\n');
+    out.push_str(&inlined);
+    if !tail.is_empty() {
+        if !tail.starts_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(tail);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -836,5 +964,28 @@ mod tests {
             Some("mac-1"),
         );
         assert_eq!(terminal_ids(&both), vec!["xeus:main", "mac-1:term-1"]);
+    }
+
+    #[test]
+    fn parses_media_feedback_marker() {
+        let h = parse_media_feedback("[media feedback toolu_abc123 · 3 notes]\nPlease fix these.")
+            .expect("header parsed");
+        assert_eq!(h.card, "toolu_abc123");
+        assert_eq!(h.count, 3);
+        assert_eq!(&"[media feedback toolu_abc123 · 3 notes]\nPlease fix these."[h.line_end..], "\nPlease fix these.");
+
+        let singular = parse_media_feedback("[media feedback card_1 · 1 note]")
+            .expect("singular note parsed");
+        assert_eq!(singular.card, "card_1");
+        assert_eq!(singular.count, 1);
+
+        let with_time =
+            "<time now=\"2026-12-04 12:00 +00:00 (Fri)\"/>\n[media feedback c9 · 2 notes]";
+        let h2 = parse_media_feedback(with_time).expect("after time tag");
+        assert_eq!(h2.card, "c9");
+        assert_eq!(h2.count, 2);
+
+        assert!(parse_media_feedback("not a media feedback message").is_none());
+        assert!(parse_media_feedback("[media feedback bad id · 2 notes]").is_none());
     }
 }

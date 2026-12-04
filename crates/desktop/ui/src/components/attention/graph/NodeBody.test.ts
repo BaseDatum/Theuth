@@ -3,7 +3,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test } from 'vitest'
 import type { GraphNode } from '@/rpc/bindings/method.agent.output'
-import { GRAPH_FIXTURE, GRAPH_FIXTURE_ATTENTION as ATT, GRAPH_FIXTURE_NOW as NOW } from './fixture'
+import { GRAPH_FIXTURE, GRAPH_FIXTURE_ATTENTION as ATT, GRAPH_FIXTURE_NOW as NOW, GRAPH_STREAM_FIXTURE } from './fixture'
 import { STATUS, statusOf } from './encoding'
 import { type Lod, NodeBody } from './NodeBody'
 
@@ -80,4 +80,24 @@ test('no emoji in any node at any level of detail', () => {
       const t = text(render(n.id, lod)).replace(/[\u2190-\u21FF\u2713\u2717\u25A0\u25CB\u25CF]/g, '')
       expect([n.id, lod, emoji.test(t)]).toEqual([n.id, lod, false])
     }
+})
+
+test('238: stream cards render fork icon in mineral accent, stream tag, and sN label', () => {
+  const renderStream = (id: string, lod: Lod = 'full') => {
+    const n = GRAPH_STREAM_FIXTURE.nodes.find((x) => x.id === id) as GraphNode
+    return renderToStaticMarkup(createElement(NodeBody, { node: n, lod, attention: 0, highlighted: false, selected: false, opacity: 1, now: NOW }))
+  }
+  const s1 = renderStream('d1.s1')
+  expect(s1).toContain('lucide-git-fork')
+  expect(s1).toContain('var(--chart-1)')
+  expect(text(s1)).toContain('s1')
+  expect(text(s1)).toMatch(/stream$/)
+  expect(s1).toContain('data-status="working"')
+
+  const s2 = renderStream('d1.s2')
+  expect(s2).toContain('lucide-git-fork')
+  expect(s2).toContain('var(--chart-2)')
+  expect(text(s2)).toContain('s2')
+  expect(text(s2)).toMatch(/stream$/)
+  expect(s2).toContain('data-status="finished"')
 })

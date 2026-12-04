@@ -4,7 +4,7 @@ import { ModelCombobox } from '@/components/chat/ModelCombobox'
 import { SAME_AS_NEW } from '@/components/settings/ModelDefaults'
 import { useAction } from '@/components/settings/shared'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { ExternalLink, Trash2 } from 'lucide-react'
+import { ExternalLink, GitFork, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { SectionBand } from '@/components/nav/SectionBand'
 import { SectionRow } from '@/components/nav/SectionRow'
@@ -27,7 +27,7 @@ import { Input } from '@/components/ui/input'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { type AgentFile, type AgentSummary, isIsolated, memoryRefusal } from '@/lib/agent-memory'
 import { queryKeys, useApi } from '@/lib/rpc'
-import { byRank, rankSummary, rootOf } from '@/lib/session-tree'
+import { byRank, isStream, rankSummary, rootOf, streamColor, streamTaskLabel } from '@/lib/session-tree'
 import { cn } from '@/lib/utils'
 import { AgentMemory } from './AgentMemory'
 import { CharterDoc } from './CharterDoc'
@@ -36,7 +36,7 @@ import { AccessFields, Field, RuntimeFields } from './RuntimeAccessFields'
 import { ActiveSwitch, ActivityChip, AgentAvatar, BudgetBar, PausedChip } from './identity'
 import { MemoryBadge } from './MemoryBadge'
 import { useAgentActions, useAgentFile } from './queries'
-import type { Draft } from './wizard'
+import { type Draft, STREAMS_DEFAULT, streamsError } from './wizard'
 import { TABS, type Tab } from './tabs'
 import { budgetUsed } from './tree'
 
@@ -234,6 +234,7 @@ function Overview({ file: f, summary: s, agents }: { file: AgentFile; summary: A
           rows={[
             ['Model', f.model ?? dim(SAME_AS_NEW.label)],
             ['Effort', f.effort ?? dim('default')],
+            ['Parallel streams', (f.streams ?? STREAMS_DEFAULT) > 1 ? String(f.streams) : dim('1 (off)')],
             ['Tools ceiling', f.tools ?? dim('inherited')],
             ['MCP', f.mcp === null ? dim('every server') : f.mcp.length === 0 ? dim('none') : f.mcp.join(', ')],
             ['Desk', s?.desk ? <Link to="/c/$session" params={{ session: s.desk }} className="text-primary hover:underline">open session</Link> : dim('no desk open')],
@@ -412,6 +413,7 @@ function Runtime({ file: f }: { file: AgentFile }) {
   const [d, setD] = useState<Draft & Pick<AgentFile, 'paused' | 'proposed_by'>>(f)
   const [memoryError, setMemoryError] = useState<string>()
   const dirty = JSON.stringify(d) !== JSON.stringify(f)
+  const invalid = streamsError(d.streams) !== null
   if (f.name === THEUTH) return <TheuthRuntime />
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -433,7 +435,7 @@ function Runtime({ file: f }: { file: AgentFile }) {
         <Button variant="ghost" size="sm" disabled={!dirty || put.isPending} onClick={() => { setD(f); setMemoryError(undefined) }}>
           Discard
         </Button>
-        <Button size="sm" disabled={!dirty || put.isPending} onClick={() => put.mutate(d, {
+        <Button size="sm" disabled={!dirty || invalid || put.isPending} onClick={() => put.mutate(d, {
           onError: (error) => {
             const message = memoryRefusal(error)
             if (!message) return
@@ -453,6 +455,7 @@ function Runs({ name, desk }: { name: string; desk: string | null }) {
   const canQuery2 = useQuerySupport(["list_sessions"])
   const api = useApi()
   const sessions = useQuery({ enabled: canQuery2, queryKey: queryKeys.sessions, queryFn: () => api.list_sessions() })
+  const tasks = useTasks()
   const all = sessions.data ?? []
   const desks = all.filter((s) => s.desk === name || s.id === desk).map((s) => s.id)
   const runs = all.filter((s) => desks.includes(rootOf(all, s.id) ?? s.id)).sort((a, b) => byRank(rankSummary(a), rankSummary(b)))
@@ -460,18 +463,37 @@ function Runs({ name, desk }: { name: string; desk: string | null }) {
   if (runs.length === 0) return <p className="p-4 text-sm text-fg-tertiary">No runs yet. A desk opens on the first wake addressed to this agent.</p>
   return (
     <ul className="divide-y divide-border-subtle">
-      {runs.map((s) => (
-        <li key={s.id}>
-          <Link to="/c/$session" params={{ session: s.id }} className="flex items-center gap-3 px-4 py-2 text-sm hover:bg-layer-2">
-            <span className={cn('size-2 shrink-0 rounded-full', s.running ? 'bg-success' : 'bg-fg-tertiary/40')} aria-hidden />
-            <span className="min-w-0 flex-1 truncate">
-              {s.title || 'untitled'} {desks.includes(s.id) && <Badge variant="outline">desk</Badge>}
-            </span>
-            <span className="hidden truncate text-xs text-fg-tertiary sm:inline">{s.model}</span>
-            <span className="text-xs text-fg-tertiary tabular-nums">{age(Date.parse(s.updated_at))}</span>
-          </Link>
-        </li>
-      ))}
+      {runs.map((s) => {
+        const stream = isStream(s)
+        const accent = stream ? streamColor(s.name) : undefined
+        const taskTitle = stream ? streamTaskLabel(s.id, tasks.data) : undefined
+        return (
+          <li key={s.id}>
+            <Link to="/c/$session" params={{ session: s.id }} className="flex items-center gap-3 px-4 py-2 text-sm hover:bg-layer-2">
+              {stream ? (
+                <GitFork aria-hidden className={cn('size-3.5 shrink-0', s.running && 'animate-pulse')} style={{ color: accent }} />
+              ) : (
+                <span className={cn('size-2 shrink-0 rounded-full', s.running ? 'bg-success' : 'bg-fg-tertiary/40')} aria-hidden />
+              )}
+              <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate">
+                <span className="truncate">{taskTitle || s.title || 'untitled'}</span>
+                {desks.includes(s.id) && <Badge variant="outline">desk</Badge>}
+                {stream && (
+                  <Badge
+                    variant="outline"
+                    data-stream-badge
+                    style={accent ? { color: accent, borderColor: `color-mix(in oklab, ${accent} 40%, transparent)` } : undefined}
+                  >
+                    {s.name ? `stream · ${s.name}` : 'stream'}
+                  </Badge>
+                )}
+              </span>
+              <span className="hidden truncate text-xs text-fg-tertiary sm:inline">{s.model}</span>
+              <span className="text-xs text-fg-tertiary tabular-nums">{age(Date.parse(s.updated_at))}</span>
+            </Link>
+          </li>
+        )
+      })}
     </ul>
   )
 }

@@ -191,3 +191,28 @@ test('an unopened desk pops out through its own desk_open, then opens the desk c
   expect(openPopout).toHaveBeenCalledTimes(1)
   await act(async () => root.unmount())
 })
+
+test('238: DeskTile counts live streams and DeskTree summarizes live streams and subagents', async () => {
+  const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
+  const streamSessions = [
+    ...SESSIONS,
+    { id: 'st-1', parent: 'd-stas', running: true, kind: 'stream', name: 's1' } as unknown as SessionSummary,
+    { id: 'st-sub', parent: 'st-1', running: true, kind: 'chat', name: 'cert-check' } as unknown as SessionSummary,
+  ]
+  qc.setQueryData(keys.agents, AGENTS)
+  qc.setQueryData(queryKeys.sessions, streamSessions)
+  useSessions.getState().setChildren('d-stas', [
+    { ...info('st-1', 'd-stas', 'running'), kind: 'stream', name: 's1' } as unknown as AgentInfo,
+    { ...info('st-sub', 'st-1', 'running'), kind: 'chat', name: 'cert-check' } as unknown as AgentInfo,
+    { ...info('st-2', 'd-stas', 'idle'), kind: 'stream', name: 's2' } as unknown as AgentInfo,
+  ])
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  await act(async () => root.render(h(QueryClientProvider, { client: qc }, h(SidebarProvider, null, h(SidebarMenu, null, h(Desks, { active: 'd-stas' }))))))
+  const stas = host.querySelector<HTMLElement>('[aria-label^="stas desk"]')!
+  expect(stas.querySelector('[data-live-count]')?.textContent).toBe('2')
+  expect(stas.getAttribute('aria-label')).toBe('stas desk, idle, 1 stream live, 1 subagent running')
+  const header = host.querySelector<HTMLElement>('[data-desk-header]')!
+  expect(header.textContent).toBe('stas1 stream · 1 subagent · 1 done')
+  await act(async () => root.unmount())
+})

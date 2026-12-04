@@ -33,3 +33,11 @@ test('colours are theme tokens, never literals', () => {
   const tones = [...Object.values(STATUS).map((s) => s.tone), ...Object.values(EDGE).map((e) => e.stroke), ...Object.values(PULSE).map((p) => p.tone), MARK.ring.tone, MARK.selected.tone]
   for (const t of tones) expect(t).toMatch(/^var\(--[a-z0-9-]+\)$/)
 })
+
+test('238: legend exposes Stream card and live/done fork edges matching encoding', () => {
+  expect(byId.get('kind:stream')?.swatch).toEqual({ kind: 'card', heavy: false, dashed: false, tag: KIND.stream.tag })
+  expect(byId.get('edge:fork')?.swatch).toEqual({ kind: 'edge', edge: 'fork' })
+  expect(byId.get('edge:forkDone')?.swatch).toEqual({ kind: 'edge', edge: 'forkDone' })
+  expect(EDGE.fork.dash).toBeNull()
+  expect(EDGE.forkDone.dash).not.toBeNull()
+})

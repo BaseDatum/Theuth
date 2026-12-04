@@ -381,6 +381,14 @@ pub enum JobEvent {
         /// 145 §0.4: `Promoted` → the agent wraps it as `<job_result tool="…">`.
         #[serde(default)]
         kind: JobKind,
+        /// Files produced by a promoted tool call (e.g. MCP-materialized media/images).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        files: Vec<PathBuf>,
+        /// Structured JSON payload returned by a promoted tool call, when any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        structured: Option<serde_json::Value>,
     },
 }
 
@@ -2098,17 +2106,38 @@ async fn run_adopted(j: Adopted) {
         kind: JobKind::Promoted,
     })
     .await;
-    let (exit, output, origin) = tokio::select! {
+    let (exit, output, files, structured, origin) = tokio::select! {
         biased;
         origin = j.cancel.notified() => {
             // The token tells a body that listens; dropping `work` aborts
             // the body's task either way (`registry::invoke`).
             j.token.cancel();
-            (JobExit::Killed, origin.notice().to_owned(), Some(origin))
+            (
+                JobExit::Killed,
+                origin.notice().to_owned(),
+                Vec::new(),
+                None,
+                Some(origin),
+            )
         }
         r = j.work => match r {
-            Ok(out) => (JobExit::Exited(u8::from(out.is_error)), out.content, None),
-            Err(e) => (JobExit::Exited(1), format!("{}: {e:#}", j.tool), None),
+            Ok(mut out) => {
+                crate::secrets::redact_output(&mut out);
+                (
+                    JobExit::Exited(u8::from(out.is_error)),
+                    out.content,
+                    out.files,
+                    out.structured,
+                    None,
+                )
+            }
+            Err(e) => (
+                JobExit::Exited(1),
+                format!("{}: {e:#}", j.tool),
+                Vec::new(),
+                None,
+                None,
+            ),
         }
     };
     let output = truncate(crate::secrets::redact(&output).into_owned());
@@ -2125,6 +2154,8 @@ async fn run_adopted(j: Adopted) {
         inline,
         pty: false,
         kind: JobKind::Promoted,
+        files,
+        structured,
     };
     row.state = JobState::Settled;
     row.exit = Some(exit.clone());
@@ -2695,6 +2726,8 @@ impl Message<Reaped> for Jobs {
                 inline: deliver.is_none(),
                 pty,
                 kind: row.kind,
+                files: Vec::new(),
+                structured: None,
             };
             self.push(
                 session,
@@ -3239,6 +3272,8 @@ async fn run(mut j: Run) {
         inline,
         pty: false,
         kind: JobKind::Shell,
+        files: Vec::new(),
+        structured: None,
     });
     if !j.quiet {
         flush(&j.rt, j.session, &j.id, &j.log).await;
@@ -3716,6 +3751,68 @@ pub(crate) mod tests {
         );
     }
 
+    /// Promoted tool calls (e.g. MCP media generation in live voice sessions)
+    /// must preserve `ToolOutput.files` and `ToolOutput.structured` on the
+    /// settled `JobEvent::Finished` so generated media is not lost.
+    #[tokio::test]
+    async fn adopted_tool_call_preserves_files_and_structured() {
+        let fx = fixture(Duration::from_secs(1), Duration::from_secs(5)).await;
+        let expected_files = vec![
+            PathBuf::from("/tmp/mcp/images/frame.png"),
+            PathBuf::from("/tmp/mcp/media/clip.mp4"),
+        ];
+        let expected_structured = serde_json::json!({
+            "media": [
+                { "kind": "video", "path": "/tmp/mcp/media/clip.mp4", "mime": "video/mp4" }
+            ],
+            "files": ["/tmp/mcp/images/frame.png"],
+        });
+        let files_for_work = expected_files.clone();
+        let structured_for_work = expected_structured.clone();
+        let id = fx
+            .jobs
+            .ask(Adopt {
+                session: fx.session,
+                call_id: "c_media".into(),
+                tool: "genmedia_video".into(),
+                cancel: CancellationToken::new(),
+                work: Box::pin(async move {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    Ok(ToolOutput {
+                        content: "media saved to /tmp/mcp/media/clip.mp4".into(),
+                        is_error: false,
+                        structured: Some(structured_for_work),
+                        files: files_for_work,
+                    })
+                }),
+            })
+            .await
+            .unwrap();
+        assert_eq!(id.0, "j1");
+        let (exit, output, inline) = finished(&fx).await;
+        assert_eq!(
+            (exit, output.as_str(), inline),
+            (
+                JobExit::Exited(0),
+                "media saved to /tmp/mcp/media/clip.mp4",
+                false
+            )
+        );
+        let events = lock(&fx.events).clone();
+        match &events[1] {
+            JobEvent::Finished {
+                kind: JobKind::Promoted,
+                files,
+                structured,
+                ..
+            } => {
+                assert_eq!(files, &expected_files);
+                assert_eq!(structured.as_ref(), Some(&expected_structured));
+            }
+            other => panic!("expected promoted JobEvent::Finished, got {other:?}"),
+        }
+    }
+
     /// 145 T3: `cancel_job` on a promoted job cancels its token, drops the
     /// body — it never completes — and finishes `killed` with the origin's
     /// notice; a UI kill is injected, like any job's.
@@ -4016,6 +4113,8 @@ pub(crate) mod tests {
             inline: false,
             pty: false,
             kind: JobKind::Shell,
+            files: Vec::new(),
+            structured: None,
         });
         let root = job.id();
         drop(job);

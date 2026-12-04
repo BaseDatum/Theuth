@@ -70,3 +70,16 @@ test('suggestName slugs a title; starter charter names the role and the manager'
   expect(c).toContain('reporting to cto')
   expect(c).toContain('## When to hand off to you\n\nincidents')
 })
+
+test('238: parallel streams defaults to 1, validates 1..=8 on runtime, and persists to AgentFile', () => {
+  expect(emptyDraft().streams).toBe(1)
+  expect(toFile(draft(), false).streams).toBe(1)
+  for (const n of [1, 2, 4, 8]) {
+    expect(validate('runtime', draft({ memory: 'log', streams: n }), roster)).toEqual({})
+    expect(toFile(draft({ memory: 'log', streams: n }), false).streams).toBe(n)
+  }
+  expect(validate('runtime', draft({ memory: 'log', streams: 0 }), roster).streams).toMatch(/1 to 8/)
+  expect(validate('runtime', draft({ memory: 'log', streams: 9 }), roster).streams).toMatch(/1 to 8/)
+  expect(validate('runtime', draft({ memory: 'log', streams: 2.5 }), roster).streams).toMatch(/1 to 8/)
+  expect(firstInvalid(draft({ memory: 'log', streams: 9 }), roster)).toBe('runtime')
+})

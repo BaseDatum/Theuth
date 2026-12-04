@@ -10,7 +10,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { cn } from '@/lib/utils'
 import type { CompactorProfile, MemoryMode, TailMode } from '@/rpc/bindings/method.roster.input'
 import { useEndlessSettings, useHarnesses, useMcpServers, useModels } from './queries'
-import { type Draft, EFFORTS, TOOLS, tailError } from './wizard'
+import { type Draft, EFFORTS, STREAMS_DEFAULT, STREAMS_OPTIONS, TOOLS, streamsError, tailError } from './wizard'
 
 // Radix Select refuses '' as a value.
 const NONE = '__none'
@@ -63,6 +63,35 @@ export function RuntimeFields({ d, set, memoryError }: { d: Draft; set: Setter; 
             <SelectItem value="epochs">Epochs</SelectItem>
             <SelectItem value="endless">Fractal context</SelectItem>
             <SelectItem value="log">Log</SelectItem>
+          </SelectContent>
+        </Select>
+      </Field>
+      <Field
+        label="Parallel streams (1–8)"
+        id="rt-streams"
+        hint={
+          d.memory === 'log'
+            ? 'Maximum concurrent streams this desk may fork when busy (1 = off, up to 8).'
+            : (d.streams ?? STREAMS_DEFAULT) > 1
+              ? 'Inactive unless Context mode is Log. Switch Context mode to Log to fork parallel streams.'
+              : 'Requires Log context mode. Switch Context mode to Log to enable parallel streams.'
+        }
+        error={streamsError(d.streams) ?? undefined}
+      >
+        <Select
+          disabled={d.memory !== 'log'}
+          value={String(d.streams ?? STREAMS_DEFAULT)}
+          onValueChange={(v) => set('streams', Number(v))}
+        >
+          <SelectTrigger id="rt-streams" size="sm" className="w-full" aria-label="Parallel streams (1–8)">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {STREAMS_OPTIONS.map((n) => (
+              <SelectItem key={n} value={String(n)}>
+                {n === 1 ? '1 (off)' : String(n)}
+              </SelectItem>
+            ))}
           </SelectContent>
         </Select>
       </Field>

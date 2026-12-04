@@ -12,6 +12,7 @@ import { targetAction } from './BrowserTargets'
 import type { Tray } from './TrayItems'
 import { artifactDrag, browserDrag, jobsDrag, type TrayDrag, terminalDrag, vmDrag } from './tray-drag'
 import { STRIP_CAP, stripRows } from '@/lib/session-tree'
+import { nonStreamChildren } from '@/lib/streams'
 import { cn } from '@/lib/utils'
 import type { AgentInfo } from '@/store/ui-events'
 import { useScope } from '@/store/engine-scope'
@@ -25,7 +26,7 @@ export const DASH_HIT = 'group/dash relative -my-1 flex h-6 shrink-0 touch-manip
 /** The subagent dashes, right-aligned against the grabber's left end; the "+N" sits at the outer (left) end. */
 export function SubagentDashes({ session }: { session: string }) {
   const children = useSessionField(session, 'children')
-  const { shown, more } = useMemo(() => stripRows(children ?? {}), [children])
+  const { shown, more } = useMemo(() => stripRows(nonStreamChildren(children)), [children])
   if (!shown.length) return null
   return (
     // `wrap-reverse`: the dashes that fit stay on the bottom row (nearest the composer), the rest stack above in order.

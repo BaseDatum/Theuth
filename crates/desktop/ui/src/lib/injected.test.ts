@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { classify, type Injected, isClassified, movedFromRecord, parseBroadcast, parseSpoken, splitLeading, splitParentView, tagAttrs, withoutFileNotes } from './injected'
+import { classify, type Injected, isClassified, movedFromRecord, parseBroadcast, parseSpoken, parseStreamNote, splitLeading, splitParentView, tagAttrs, withoutFileNotes } from './injected'
 
 test('human text is plain', () => {
   expect(classify('hello <b>there</b>')).toBeNull()
@@ -462,4 +462,59 @@ test('235 §6.6: bare <log_hits> prefetch notes classify as harness notes; attri
     { kind: 'note', note: 'log_hits', text: 'seq 4: matched snippet' },
   ])
   expect(classify('<log_hits scope="user">keep this</log_hits>')).toBeNull()
+})
+
+test('238 P4: <sibling sN> and <stream sN done> notes classify cleanly; malformed or user-quoted text stays null', () => {
+  expect(isClassified('sibling')).toBe(true)
+  expect(isClassified('stream')).toBe(true)
+
+  expect(parseStreamNote('<sibling s1> checked out T-412; touched deploy/certs.yaml')).toEqual({
+    kind: 'sibling_note',
+    stream: 's1',
+    text: 'checked out T-412; touched deploy/certs.yaml',
+  })
+
+  expect(parseStreamNote('<stream s2 done> T-412 → review, 9 turns, $0.06')).toEqual({
+    kind: 'stream_done',
+    stream: 's2',
+    text: 'T-412 → review, 9 turns, $0.06',
+    summary: 'T-412 → review',
+    turns: 9,
+    cost: '$0.06',
+  })
+
+  // Singular `turn` and cancelled/released summary without turns/cost.
+  expect(parseStreamNote('<stream s1 done> Write beta note → review, 1 turn, $0.04')).toEqual({
+    kind: 'stream_done',
+    stream: 's1',
+    text: 'Write beta note → review, 1 turn, $0.04',
+    summary: 'Write beta note → review',
+    turns: 1,
+    cost: '$0.04',
+  })
+  expect(parseStreamNote('<stream s3 done> T-412 released (cancelled)')).toEqual({
+    kind: 'stream_done',
+    stream: 's3',
+    text: 'T-412 released (cancelled)',
+    summary: 'T-412 released (cancelled)',
+  })
+
+  // Multi-line batches classify every note in order.
+  expect(
+    classify(
+      '<sibling s1> checked out T-412; touched deploy/certs.yaml\n<stream s2 done> T-398 → review, 9 turns, $0.06',
+    ),
+  ).toEqual([
+    { kind: 'sibling_note', stream: 's1', text: 'checked out T-412; touched deploy/certs.yaml' },
+    { kind: 'stream_done', stream: 's2', text: 'T-398 → review, 9 turns, $0.06', summary: 'T-398 → review', turns: 9, cost: '$0.06' },
+  ])
+
+  // Malformed or user-quoted forms stay plain text (`null`).
+  expect(classify('<sibling> missing label')).toBeNull()
+  expect(classify('<sibling foo> invalid label')).toBeNull()
+  expect(classify('<sibling s1>   ')).toBeNull()
+  expect(classify('<sibling s1>no-space')).toBeNull()
+  expect(classify('<stream s1> missing done')).toBeNull()
+  expect(classify('User quoted <sibling s1> checked out T-412')).toBeNull()
+  expect(classify('<sibling s1> ok\nthen human prose')).toBeNull()
 })

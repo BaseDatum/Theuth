@@ -4781,6 +4781,8 @@ async fn run_owner(mut o: OwnerRun) {
             inline: false,
             pty: true,
             kind: JobKind::Pty,
+            files: Vec::new(),
+            structured: None,
         },
     )
     .await;
@@ -5117,6 +5119,8 @@ async fn run(mut j: Run) {
         inline,
         pty: true,
         kind: JobKind::Pty,
+        files: Vec::new(),
+        structured: None,
     };
     // The result rides the guard unless the tool call already returned it
     // (14 / 47 §4.1); the bus event stays observation for UIs.
@@ -5157,6 +5161,8 @@ async fn run(mut j: Run) {
                 inline: false,
                 pty: true,
                 kind: JobKind::Pty,
+                files: Vec::new(),
+                structured: None,
             },
         )
         .await;

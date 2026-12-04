@@ -1,0 +1,1817 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>theuth 238 — Desk Streams UI Mock (P4)</title>
+<style>
+/* Exact theme tokens from crates/desktop/ui/src/styles.css */
+:root {
+  color-scheme: light;
+  --bg-page: #e8dcc8;
+  --bg-layer-1: #f3eadf;
+  --bg-layer-2: #d4c4a8;
+  --bg-layer-3: #c9b48a;
+  --bg-elevated: #f3eadf;
+  --fg-primary: #1a1612;
+  --fg-secondary: #6b5e4f;
+  --fg-tertiary: #8f7f6a;
+  --fg-inverse: #e8dcc8;
+  --fg-accent: #1d5f82;
+  --fg-accent-hover: #154863;
+  --border-subtle: #d4c4a880;
+  --border-default: #d4c4a8;
+  --border-strong: #c9b48a;
+  --status-danger-bg: #8f2f1f1f;
+  --status-danger-border: #8f2f1f;
+  --status-danger-fg: #8f2f1f;
+  --status-info-bg: #3d6b661f;
+  --status-info-border: #3d6b66;
+  --status-info-fg: #3d6b66;
+  --status-success-bg: #265c471f;
+  --status-success-border: #265c47;
+  --status-success-fg: #265c47;
+  --status-warning-bg: #1d5f821f;
+  --status-warning-border: #1d5f82;
+  --status-warning-fg: #1d5f82;
+  --sidebar: #f3eadf;
+  --sidebar-accent: #c9b48a;
+  --sidebar-border: #d4c4a880;
+  --sidebar-ring: #1d5f82;
+  --chart-1: #3d6b66; /* faience */
+  --chart-2: #8a6f42; /* sand */
+  --chart-3: #3c5a86; /* lapis */
+  --chart-4: #265c47; /* malachite */
+  --chart-5: #7d3f5c; /* plum */
+  --chart-6: #566472; /* slate */
+  --chart-7: #6b7a24; /* nile */
+  --chart-8: #7a4a2a; /* umber */
+  --radius: 12px;
+  --font-sans: -apple-system, BlinkMacSystemFont, ui-sans-serif, system-ui, "Segoe UI", Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.dark {
+  color-scheme: dark;
+  --bg-page: #12100e;
+  --bg-layer-1: #1c1915;
+  --bg-layer-2: #2a241c;
+  --bg-layer-3: #3a3228;
+  --bg-elevated: #1c1915;
+  --fg-primary: #e8dcc8;
+  --fg-secondary: #c9b89a;
+  --fg-tertiary: #9a8b72;
+  --fg-inverse: #12100e;
+  --fg-accent: #52a2cc;
+  --fg-accent-hover: #408cb5;
+  --border-subtle: #2a241c99;
+  --border-default: #2a241c;
+  --border-strong: #3a3228;
+  --status-danger-bg: #d9503826;
+  --status-danger-border: #d95038;
+  --status-danger-fg: #d95038;
+  --status-info-bg: #5b8f8a26;
+  --status-info-border: #5b8f8a;
+  --status-info-fg: #5b8f8a;
+  --status-success-bg: #4f9c7c26;
+  --status-success-border: #4f9c7c;
+  --status-success-fg: #4f9c7c;
+  --status-warning-bg: #52a2cc26;
+  --status-warning-border: #52a2cc;
+  --status-warning-fg: #52a2cc;
+  --sidebar: #1c1915;
+  --sidebar-accent: #3a3228;
+  --sidebar-border: #2a241c99;
+  --sidebar-ring: #52a2cc;
+  --chart-1: #5b8f8a;
+  --chart-2: #b89a63;
+  --chart-3: #6f8fc0;
+  --chart-4: #4f9c7c;
+  --chart-5: #b0708f;
+  --chart-6: #8a9aaa;
+  --chart-7: #98a145;
+  --chart-8: #b07a55;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 24px 20px 48px;
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--fg-primary);
+  background: color-mix(in srgb, var(--bg-page) 86%, var(--fg-primary) 4%);
+  -webkit-font-smoothing: antialiased;
+}
+
+.page {
+  max-width: 1280px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+/* Spec topbar */
+.spec-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-default);
+}
+.spec-bar h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+.spec-bar .sub {
+  color: var(--fg-secondary);
+  font-size: 12.5px;
+}
+.theme-toggle {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-layer-1);
+  color: var(--fg-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.theme-toggle:hover { background: var(--bg-layer-2); }
+
+.sec-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 14px;
+  margin-bottom: 10px;
+}
+.sec-head h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+.sec-head p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--fg-secondary);
+}
+
+/* App window chrome */
+.window {
+  display: flex;
+  min-width: 0;
+  border-radius: 14px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-page);
+  box-shadow: 0 12px 32px -12px rgba(26, 22, 18, 0.22), 0 1px 2px rgba(26, 22, 18, 0.08);
+  overflow: hidden;
+}
+
+/* Sidebar (AppSidebar + Desks + AgentTree) */
+.sidebar {
+  width: 228px;
+  flex: none;
+  background: var(--sidebar);
+  border-right: 1px solid var(--sidebar-border);
+  display: flex;
+  flex-direction: column;
+  padding: 10px 8px 12px;
+  gap: 6px;
+}
+.sb-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 6px;
+}
+.traffic {
+  display: flex;
+  gap: 6px;
+  margin-right: auto;
+  padding-left: 2px;
+}
+.traffic i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--border-strong);
+  display: block;
+}
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+.icon-btn:hover { background: var(--bg-layer-2); color: var(--fg-primary); }
+
+.sb-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg-tertiary);
+  padding: 4px 8px 2px;
+  letter-spacing: 0.01em;
+}
+.desk-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 0 4px 4px;
+}
+.desk-tile {
+  position: relative;
+  height: 36px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--sidebar-accent) 45%, transparent);
+  box-shadow: inset 0 0 0 1px var(--sidebar-border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg-primary);
+}
+.desk-tile.active {
+  box-shadow: inset 0 0 0 1.5px var(--sidebar-ring);
+  background: color-mix(in srgb, var(--sidebar-accent) 65%, transparent);
+}
+.desk-tile .tile-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--fg-tertiary) 40%, transparent);
+}
+.desk-tile .tile-dot.working { background: var(--status-success-fg); }
+.desk-tile .tile-count {
+  position: absolute;
+  right: 5px;
+  bottom: 3px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--status-info-fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.desk-tree-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  margin: 0 2px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.desk-tree-head .name { font-weight: 600; }
+.desk-tree-head .meta { color: var(--fg-tertiary); font-variant-numeric: tabular-nums; }
+
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px 0 18px;
+  margin: 0 2px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--fg-secondary);
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  width: calc(100% - 4px);
+  text-align: left;
+  font-family: inherit;
+}
+.tree-row:hover { background: color-mix(in srgb, var(--sidebar-accent) 55%, transparent); color: var(--fg-primary); }
+.tree-row.selected { background: color-mix(in srgb, var(--sidebar-accent) 75%, transparent); color: var(--fg-primary); font-weight: 500; }
+.tree-row.dim { opacity: 0.68; }
+.tree-row .trunc { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tree-row .age { color: var(--fg-tertiary); font-size: 11px; font-variant-numeric: tabular-nums; flex: none; }
+.micro-tag {
+  font-size: 9.5px;
+  line-height: 14px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  color: var(--fg-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  flex: none;
+}
+
+.sb-sep { height: 1px; background: var(--sidebar-border); margin: 4px 6px; }
+.chat-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--fg-secondary);
+}
+.chat-row .trunc { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-row .age { font-size: 11px; color: var(--fg-tertiary); }
+
+/* Chat pane */
+.pane {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-page);
+}
+
+/* 52px Header (Header.tsx) */
+.pane-header {
+  height: 52px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 0 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.pane-title {
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--fg-primary);
+  white-space: nowrap;
+}
+.mem-badge {
+  flex: none;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  padding: 1px 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--fg-secondary);
+  background: transparent;
+}
+.header-spacer { flex: 1; min-width: 8px; }
+
+/* Stream header pills (StreamHeaderPills.tsx) */
+.stream-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.stream-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-layer-1);
+  color: var(--fg-primary);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 215px;
+  transition: border-color 120ms, background-color 120ms;
+}
+.stream-pill:hover { background: var(--bg-layer-2); }
+.stream-pill.active {
+  border-color: var(--fg-accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--fg-accent) 35%, transparent);
+}
+.stream-pill .lbl {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+.stream-pill .task {
+  color: var(--fg-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sdot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+.sdot.pulse { animation: breathe 1.6s ease-in-out infinite; }
+.sdot.hollow {
+  background: transparent !important;
+  border: 1.5px solid currentColor;
+}
+@keyframes breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+.spin { animation: spin 1.1s linear infinite; }
+
+/* Pane body: optional StreamRail + center column + optional StreamDrawer */
+.pane-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+.chat-stage {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.transcript-wrap {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+/* Slim Stream Rail (StreamRail.tsx) */
+.stream-rail {
+  width: 58px;
+  flex: none;
+  border-right: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-layer-1) 42%, transparent);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 8px;
+}
+.rail-labels {
+  display: flex;
+  width: 100%;
+  justify-content: space-around;
+  padding: 0 4px 4px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--fg-tertiary);
+}
+.rail-svg {
+  width: 58px;
+  height: 500px;
+  display: block;
+}
+.rail-hit {
+  cursor: pointer;
+}
+.rail-hit:hover path.lane-stroke {
+  stroke-width: 3.4;
+}
+
+/* Transcript column (max-w-768px) */
+.transcript {
+  flex: 1;
+  min-width: 0;
+  padding: 14px 20px 10px;
+}
+.transcript-inner {
+  max-width: 720px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* User bubble (MessageUser.tsx: rounded-[22px] bg-layer-3 px-4 py-2.5) */
+.msg-user-row {
+  display: flex;
+  justify-content: flex-end;
+  padding: 2px 0;
+}
+.msg-user {
+  max-width: 78%;
+  border-radius: 22px;
+  background: var(--bg-layer-3);
+  color: var(--fg-primary);
+  padding: 9px 15px;
+  font-size: 13.5px;
+  line-height: 1.48;
+}
+
+/* Assistant prose (MessageAssistant.tsx: direct on page, no card) */
+.msg-asst {
+  color: var(--fg-primary);
+  font-size: 13.5px;
+  line-height: 1.56;
+}
+.msg-asst p { margin: 0 0 6px; }
+.msg-asst p:last-child { margin-bottom: 0; }
+.msg-asst code, .mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  background: color-mix(in srgb, var(--bg-layer-2) 65%, transparent);
+  padding: 1px 5px;
+  border-radius: 5px;
+}
+
+/* Tool card (MessageTool.tsx) */
+.tool-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-layer-1);
+  font-size: 12px;
+  color: var(--fg-secondary);
+}
+.tool-card .tname { font-weight: 550; color: var(--fg-primary); }
+.tool-card .targ {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--fg-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+.tool-card .tres {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--fg-tertiary);
+  flex: none;
+}
+
+/* Compact sibling note & stream done rows (StreamNoteRow.tsx) */
+.note-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-layer-1) 78%, transparent);
+  font-size: 12px;
+  color: var(--fg-secondary);
+  flex-wrap: wrap;
+}
+.note-row.done-row {
+  background: var(--bg-layer-1);
+  border-color: var(--border-default);
+  border-left: 3px solid var(--chart-4);
+  padding: 7px 12px;
+}
+.stream-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  cursor: pointer;
+  flex: none;
+}
+.stream-chip.s1 {
+  color: var(--chart-1);
+  background: color-mix(in srgb, var(--chart-1) 14%, transparent);
+  border-color: color-mix(in srgb, var(--chart-1) 32%, transparent);
+}
+.stream-chip.s2 {
+  color: var(--chart-4);
+  background: color-mix(in srgb, var(--chart-4) 14%, transparent);
+  border-color: color-mix(in srgb, var(--chart-4) 32%, transparent);
+}
+.note-body {
+  flex: 1;
+  min-width: 160px;
+  color: var(--fg-primary);
+}
+.note-body .sep { color: var(--fg-tertiary); margin: 0 5px; }
+.note-meta {
+  font-size: 11px;
+  color: var(--fg-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.inspect-btn {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-page);
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.inspect-btn:hover { background: var(--bg-layer-2); color: var(--fg-primary); }
+
+/* Activity indicator */
+.activity-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px;
+  font-size: 12.5px;
+  color: var(--fg-secondary);
+}
+
+/* BackgroundArea grabber + Composer */
+.bg-grabber-row {
+  max-width: 720px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 4px 20px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.grabber-pill {
+  width: 48px;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg-tertiary) 38%, transparent);
+}
+.composer-wrap {
+  max-width: 760px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 0 20px 14px;
+}
+.composer {
+  border-radius: 22px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-layer-1);
+  padding: 10px 12px 8px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.composer-input {
+  color: var(--fg-tertiary);
+  font-size: 13.5px;
+}
+.composer-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--fg-secondary);
+}
+.composer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: var(--fg-secondary);
+}
+.composer-send {
+  margin-left: 4px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--fg-primary);
+  color: var(--fg-inverse);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+}
+
+/* Side Drawer (StreamDrawer.tsx) */
+.drawer {
+  width: 360px;
+  flex: none;
+  border-left: 1px solid var(--border-default);
+  background: var(--bg-layer-1);
+  display: flex;
+  flex-direction: column;
+}
+.drawer.hidden { display: none; }
+.drawer-head {
+  padding: 11px 12px 10px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.drawer-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.drawer-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg-primary);
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.state-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+.state-badge.live {
+  color: var(--status-success-fg);
+  background: var(--status-success-bg);
+}
+.state-badge.done {
+  color: var(--status-info-fg);
+  background: var(--status-info-bg);
+}
+.drawer-meta {
+  font-size: 11.5px;
+  color: var(--fg-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.drawer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-page);
+  color: var(--fg-primary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.btn:hover { background: var(--bg-layer-2); }
+.btn.danger {
+  color: var(--status-danger-fg);
+  border-color: color-mix(in srgb, var(--status-danger-border) 50%, transparent);
+  background: var(--status-danger-bg);
+}
+.btn.danger:hover {
+  border-color: var(--status-danger-border);
+}
+
+.drawer-body {
+  flex: 1;
+  padding: 12px 13px;
+  background: var(--bg-page);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.fork-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--fg-tertiary);
+  font-family: var(--font-mono);
+}
+.fork-divider::before, .fork-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border-default);
+}
+.wake-card {
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-layer-1);
+  padding: 8px 10px;
+  font-size: 11.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.wake-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  color: var(--fg-secondary);
+}
+.badge-outline {
+  border: 1px solid var(--border-default);
+  border-radius: 999px;
+  padding: 0 6px;
+  font-size: 10.5px;
+  line-height: 17px;
+  color: var(--fg-secondary);
+}
+.badge-sec {
+  background: var(--bg-layer-2);
+  border-radius: 999px;
+  padding: 0 7px;
+  font-size: 10.5px;
+  line-height: 18px;
+  color: var(--fg-primary);
+  font-weight: 500;
+}
+.drawer-foot {
+  padding: 8px 13px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-layer-1);
+  font-size: 11px;
+  color: var(--fg-tertiary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* Section 3: Agents view + Attention Graph */
+.split-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.15fr);
+  gap: 16px;
+}
+.panel-card {
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-page);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.panel-bar {
+  height: 40px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-layer-1);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.panel-bar .muted { font-weight: 400; color: var(--fg-tertiary); font-size: 11.5px; }
+
+/* Agents table */
+.agents-tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.agents-tbl th {
+  text-align: left;
+  padding: 8px 12px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--fg-tertiary);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.agents-tbl td {
+  padding: 9px 12px;
+  vertical-align: middle;
+}
+.agent-av {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--bg-layer-3);
+  color: var(--fg-primary);
+  font-weight: 700;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.agent-cell { display: flex; align-items: center; gap: 9px; }
+.switch-on {
+  width: 28px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--status-success-fg);
+  position: relative;
+  display: inline-block;
+}
+.switch-on::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--bg-layer-1);
+}
+.activity-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--status-success-fg);
+}
+.budget-track {
+  width: 84px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg-layer-2);
+  overflow: hidden;
+  margin-top: 3px;
+}
+.budget-fill { height: 100%; width: 28%; background: var(--fg-accent); }
+
+.session-rows-cell {
+  padding: 0 12px 12px 46px !important;
+}
+.session-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 390px;
+}
+.sess-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--fg-secondary);
+}
+.sess-line:hover { background: var(--bg-layer-1); }
+.sess-line.child { padding-left: 22px; }
+
+.org-strip-preview {
+  margin: 0 12px 12px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-layer-1);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--fg-secondary);
+}
+
+/* Attention Graph (208 NodeBody.tsx exact 200x64 cards) */
+.graph-canvas {
+  position: relative;
+  padding: 18px 16px 14px;
+  background-color: color-mix(in srgb, var(--bg-layer-1) 45%, var(--bg-page));
+  background-image: radial-gradient(var(--border-default) 1px, transparent 1px);
+  background-size: 16px 16px;
+  overflow-x: auto;
+}
+.graph-stage {
+  position: relative;
+  width: 470px;
+  height: 248px;
+  margin: 0 auto;
+}
+.graph-edges {
+  position: absolute;
+  inset: 0;
+  width: 470px;
+  height: 248px;
+  pointer-events: none;
+}
+.ag-node {
+  position: absolute;
+  width: 200px;
+  height: 64px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-layer-1);
+  color: var(--fg-primary);
+  box-shadow: 0 1px 2px rgba(0,0,0,0.06), 0 2px 6px -2px rgba(0,0,0,0.08);
+  padding: 0 8px 0 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  overflow: hidden;
+}
+.ag-node.top {
+  border-color: var(--border-strong);
+  background: var(--bg-elevated);
+}
+.ag-node.faded { opacity: 0.72; }
+.ag-strip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+}
+.ag-row1 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ag-chip {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.ag-label {
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+}
+.ag-node.top .ag-label { font-weight: 650; }
+.ag-row2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--fg-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.ag-row2 .detail {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ag-edge-pill {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1px solid var(--chart-5);
+  background: var(--bg-elevated);
+  color: var(--fg-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+}
+.graph-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-layer-1);
+  font-size: 11px;
+  color: var(--fg-secondary);
+}
+.leg-item { display: inline-flex; align-items: center; gap: 6px; }
+.leg-line { width: 22px; height: 2px; display: inline-block; border-radius: 2px; }
+
+@media (max-width: 1020px) {
+  .sidebar { display: none; }
+  .drawer { width: 320px; }
+  .split-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 720px) {
+  .pane-body { flex-direction: column; }
+  .drawer { width: 100%; border-left: 0; border-top: 1px solid var(--border-default); }
+}
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="spec-bar">
+    <div>
+      <h1>238 · Desk Streams — P4 Desktop UI Mock</h1>
+      <div class="sub">Real theuth tokens (bone / soot / mineral palette), rail + header pills + read-only drawer + compact note rows + collapse + Agents/Graph</div>
+    </div>
+    <button type="button" class="theme-toggle" id="themeBtn" aria-pressed="false">Switch to Dark (soot)</button>
+  </div>
+
+  <!-- SECTION 1: LIVE DESK WITH RAIL + PILLS + OPEN DRAWER -->
+  <section>
+    <div class="sec-head">
+      <h2>1 · Desk chat with live streams (drawer open on s1)</h2>
+      <p>Click <span class="mono">s0</span>, <span class="mono">s1</span>, or <span class="mono">s2</span> (rail lanes, header pills, or Inspect) to switch or close the read-only drawer.</p>
+    </div>
+
+    <div class="window">
+      <!-- Sidebar -->
+      <aside class="sidebar" aria-label="Sidebar">
+        <div class="sb-top">
+          <div class="traffic"><i></i><i></i><i></i></div>
+          <button type="button" class="icon-btn" title="Search" aria-label="Search">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          </button>
+          <button type="button" class="icon-btn" title="New chat" aria-label="New chat">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          </button>
+        </div>
+
+        <div class="sb-label">Desks</div>
+        <div class="desk-grid">
+          <div class="desk-tile" title="theuth · idle"><span class="tile-dot"></span>T</div>
+          <div class="desk-tile active" title="ops · working, 1 stream live">
+            <span class="tile-dot working"></span>
+            <span class="tile-count">1</span>
+            O
+          </div>
+          <div class="desk-tile" title="research · idle"><span class="tile-dot"></span>R</div>
+          <div class="desk-tile" title="inbox · idle"><span class="tile-dot"></span>I</div>
+        </div>
+
+        <div class="desk-tree-head">
+          <span class="name">ops</span>
+          <span class="meta">1 live · 1 done</span>
+        </div>
+        <button type="button" class="tree-row selected" data-pick="s1">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--chart-1)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg>
+          <span class="trunc">s1 · T-412 cert expiry</span>
+          <span class="micro-tag">stream</span>
+          <span class="age">2m</span>
+        </button>
+        <button type="button" class="tree-row dim" data-pick="s2">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--chart-4)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg>
+          <span class="trunc">s2 · T-398 grafana</span>
+          <span class="age">4m</span>
+        </button>
+
+        <div class="sb-sep"></div>
+        <div class="sb-label">Active</div>
+        <div class="chat-row"><span class="sdot" style="background:var(--fg-tertiary);opacity:.45"></span><span class="trunc">ingest v4 rollout notes</span><span class="age">18m</span></div>
+        <div class="chat-row"><span class="sdot" style="background:var(--fg-tertiary);opacity:.45"></span><span class="trunc">Q4 infra cost audit</span><span class="age">2h</span></div>
+      </aside>
+
+      <!-- Desk Chat Pane -->
+      <main class="pane">
+        <!-- 52px Header -->
+        <header class="pane-header">
+          <span class="pane-title">ops · desk</span>
+          <span class="mem-badge" title="Log context · 4 markers · ready">log</span>
+          <span class="header-spacer"></span>
+          <div class="stream-pills" role="group" aria-label="Desk streams">
+            <button type="button" class="stream-pill" data-pick="s0" title="s0 · desk trunk (working)">
+              <span class="sdot pulse" style="background:var(--fg-accent)"></span>
+              <span class="lbl">s0</span>
+              <span class="task">deploy review</span>
+            </button>
+            <button type="button" class="stream-pill active" data-pick="s1" title="s1 · live stream (click to toggle drawer)">
+              <span class="sdot pulse" style="background:var(--chart-1)"></span>
+              <span class="lbl">s1</span>
+              <span class="task">T-412 cert expiry</span>
+            </button>
+          </div>
+          <button type="button" class="icon-btn" title="Open in new window" aria-label="Open in new window">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>
+          </button>
+          <button type="button" class="icon-btn" title="Session menu" aria-label="Session menu">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg>
+          </button>
+        </header>
+
+        <div class="pane-body">
+          <!-- Left Stream Rail + Center Chat Column -->
+          <div class="chat-stage">
+            <div class="transcript-wrap">
+              <!-- StreamRail.tsx -->
+              <div class="stream-rail" aria-label="Stream lane rail">
+                <div class="rail-labels">
+                  <span style="color:var(--fg-accent)">s0</span>
+                  <span style="color:var(--chart-1)">s1</span>
+                  <span style="color:var(--chart-4)">s2</span>
+                </div>
+                <svg class="rail-svg" viewBox="0 0 58 500" aria-hidden="false">
+                  <!-- s0 trunk -->
+                  <g class="rail-hit" data-pick="s0">
+                    <title>s0 · desk trunk (click to close drawer)</title>
+                    <path d="M14 6 V484" fill="none" stroke="transparent" stroke-width="14"/>
+                    <path class="lane-stroke" d="M14 6 V484" fill="none" stroke="var(--fg-accent)" stroke-width="2.2" stroke-linecap="round"/>
+                    <circle cx="14" cy="24" r="3.8" fill="var(--fg-accent)"/>
+                    <circle cx="14" cy="482" r="4" fill="var(--fg-accent)">
+                      <animate attributeName="opacity" values="1;0.35;1" dur="1.6s" repeatCount="indefinite"/>
+                    </circle>
+                  </g>
+
+                  <!-- s2 forked earlier, finished and joined back into s0 at the done row -->
+                  <g class="rail-hit" data-pick="s2">
+                    <title>s2 · T-398 rotate grafana token (done — click to inspect)</title>
+                    <path d="M14 58 C14 78 46 74 46 96 V282 C46 306 14 300 14 320" fill="none" stroke="transparent" stroke-width="14"/>
+                    <path class="lane-stroke" d="M14 58 C14 78 46 74 46 96 V282 C46 306 14 300 14 320" fill="none" stroke="var(--chart-4)" stroke-width="2" stroke-linecap="round" opacity="0.88"/>
+                    <circle cx="14" cy="58" r="3.5" fill="var(--chart-4)"/>
+                    <circle cx="14" cy="320" r="4.8" fill="var(--bg-page)" stroke="var(--chart-4)" stroke-width="2.2"/>
+                  </g>
+
+                  <!-- s1 forked at seq 184, live -->
+                  <g class="rail-hit" data-pick="s1">
+                    <title>s1 · T-412 cert expiry (live — click to inspect)</title>
+                    <path d="M14 148 C14 168 31 164 31 186 V482" fill="none" stroke="transparent" stroke-width="14"/>
+                    <path class="lane-stroke" d="M14 148 C14 168 31 164 31 186 V482" fill="none" stroke="var(--chart-1)" stroke-width="2.4" stroke-linecap="round"/>
+                    <circle cx="14" cy="148" r="3.8" fill="var(--chart-1)"/>
+                    <!-- active selection halo on s1 live tip -->
+                    <circle cx="31" cy="482" r="7.5" fill="var(--chart-1)" opacity="0.22"/>
+                    <circle cx="31" cy="482" r="4.2" fill="var(--chart-1)">
+                      <animate attributeName="opacity" values="1;0.35;1" dur="1.6s" repeatCount="indefinite"/>
+                    </circle>
+                  </g>
+                </svg>
+              </div>
+
+              <!-- Center Desk Transcript -->
+              <div class="transcript">
+                <div class="transcript-inner">
+                  <div class="msg-user-row">
+                    <div class="msg-user">Review the deploy plan for ingest v4 and flag anything risky before Monday.</div>
+                  </div>
+
+                  <div class="tool-card">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--status-success-fg)" stroke-width="2.4" stroke-linecap="round"><path d="M20 6 9 17l-5-5"/></svg>
+                    <span class="tname">read_file</span>
+                    <span class="targ">deploy/ingest-v4.md</span>
+                    <span class="tres">142 lines</span>
+                  </div>
+
+                  <div class="msg-asst">
+                    <p>Reading the three-stage rollout plan. Two immediate findings before I check the staging manifests:</p>
+                    <p><strong>Risk 1 — Destructive column drop during rolling deploy:</strong> stage 2 runs migration <code>0042_drop_legacy_tag.sql</code> before the v3 ingest pods finish draining. Split the drop into a follow-up deploy after v4 reaches 100%.</p>
+                  </div>
+
+                  <!-- Compact sibling note row (<sibling s1> …) -->
+                  <div class="note-row" role="note" aria-label="Sibling stream note from s1">
+                    <button type="button" class="stream-chip s1" data-pick="s1">
+                      <span class="sdot pulse" style="background:var(--chart-1)"></span>
+                      s1
+                    </button>
+                    <div class="note-body">
+                      checked out <code>T-412</code>
+                      <span class="sep">·</span>
+                      touched <code>deploy/certs.yaml</code>
+                    </div>
+                    <span class="note-meta">sibling note</span>
+                  </div>
+
+                  <!-- Compact stream done row (<stream s2 done> …) -->
+                  <div class="note-row done-row" role="status" aria-label="Stream s2 completed">
+                    <button type="button" class="stream-chip s2" data-pick="s2">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M20 6 9 17l-5-5"/></svg>
+                      s2 done
+                    </button>
+                    <div class="note-body">
+                      <strong>T-398</strong> rotate grafana token → <code>review</code>
+                    </div>
+                    <span class="note-meta">9 turns · $0.06</span>
+                    <button type="button" class="inspect-btn" data-pick="s2">Inspect</button>
+                  </div>
+
+                  <div class="msg-asst">
+                    <p><strong>Risk 2 — Cert rotation overlap:</strong> staging TLS expires in 6 days and touches <code>deploy/certs.yaml</code>. Stream <code>s1</code> just checked out <code>T-412</code> and is renewing it now — I will verify its diff against stage 1's ingress reload hook before finalizing the checklist.</p>
+                  </div>
+
+                  <div class="activity-line">
+                    <span class="sdot pulse" style="background:var(--fg-accent)"></span>
+                    <span>checking ingress reload order…</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- BackgroundArea grabber (no duplicate subagent dash for s1) -->
+            <div class="bg-grabber-row" aria-label="Background activity">
+              <span class="grabber-pill"></span>
+            </div>
+
+            <!-- Composer -->
+            <div class="composer-wrap">
+              <div class="composer">
+                <div class="composer-input">Steer ops…</div>
+                <div class="composer-bar">
+                  <span class="composer-pill">+</span>
+                  <span class="composer-pill">MCP · 3</span>
+                  <span class="composer-pill">38%</span>
+                  <span class="composer-pill">auto</span>
+                  <span style="flex:1"></span>
+                  <span class="composer-pill">claude-sonnet-4 · med</span>
+                  <span class="composer-send" aria-hidden="true">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Side Drawer (StreamDrawer.tsx — open on s1 by default, switchable to s2) -->
+          <aside class="drawer" id="streamDrawer" aria-label="Live stream transcript">
+            <div class="drawer-head">
+              <div class="drawer-top">
+                <span class="sdot pulse" id="drawerDot" style="background:var(--chart-1)"></span>
+                <span class="mono" id="drawerLabel" style="font-weight:650">s1</span>
+                <span class="state-badge live" id="drawerBadge">live</span>
+                <span class="drawer-title" id="drawerTask">T-412 · cert expiry</span>
+                <button type="button" class="icon-btn" id="drawerClose" title="Close drawer" aria-label="Close drawer" style="width:24px;height:24px">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                </button>
+              </div>
+              <div class="drawer-meta" id="drawerMeta">forked at seq 184 · log mode · $0.04 · 2m 10s</div>
+              <div class="drawer-actions">
+                <button type="button" class="btn danger" id="drawerStop">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
+                  Stop
+                </button>
+                <button type="button" class="btn">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+                  Open as chat
+                </button>
+              </div>
+            </div>
+
+            <!-- Drawer Body: s1 live transcript -->
+            <div class="drawer-body" id="drawerBodyS1">
+              <div class="fork-divider">Forked from s0 · seq 184</div>
+
+              <div class="wake-card">
+                <div class="wake-chips">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                  <strong>wake</strong>
+                  <span class="badge-outline">assigned</span>
+                  <span class="badge-sec">T-412 · cert expiry</span>
+                  <span class="badge-outline">doing</span>
+                </div>
+                <div style="color:var(--fg-secondary)">Staging ingest TLS cert expires in 6 days. Renew via ACME and update <code>deploy/certs.yaml</code>.</div>
+              </div>
+
+              <div class="msg-asst" style="font-size:12.5px">
+                <p>Checked out <code>T-412</code>. Verifying the live staging cert chain before issuing the renewal.</p>
+              </div>
+
+              <div class="tool-card">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--status-success-fg)" stroke-width="2.4" stroke-linecap="round"><path d="M20 6 9 17l-5-5"/></svg>
+                <span class="tname">shell</span>
+                <span class="targ">openssl s_client -connect staging:443</span>
+                <span class="tres">6d left</span>
+              </div>
+
+              <div class="tool-card">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--status-success-fg)" stroke-width="2.4" stroke-linecap="round"><path d="M20 6 9 17l-5-5"/></svg>
+                <span class="tname">read_file</span>
+                <span class="targ">deploy/certs.yaml</span>
+                <span class="tres">58 lines</span>
+              </div>
+
+              <div class="tool-card" style="border-color:color-mix(in srgb, var(--chart-1) 45%, transparent)">
+                <svg class="spin" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--chart-1)" stroke-width="2.4" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.2-8.6"/></svg>
+                <span class="tname">edit</span>
+                <span class="targ">deploy/certs.yaml</span>
+                <span class="tres" style="color:var(--chart-1)">running</span>
+              </div>
+
+              <div class="activity-line" style="font-size:12px">
+                <span class="sdot pulse" style="background:var(--chart-1)"></span>
+                <span>running tool…</span>
+              </div>
+            </div>
+
+            <!-- Drawer Body: s2 archived/done transcript (shown when inspecting s2) -->
+            <div class="drawer-body" id="drawerBodyS2" style="display:none">
+              <div class="fork-divider">Forked from s0 · seq 179</div>
+
+              <div class="wake-card">
+                <div class="wake-chips">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                  <strong>wake</strong>
+                  <span class="badge-outline">assigned</span>
+                  <span class="badge-sec">T-398 · rotate grafana token</span>
+                  <span class="badge-outline">review</span>
+                </div>
+              </div>
+
+              <div class="tool-card">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--status-success-fg)" stroke-width="2.4" stroke-linecap="round"><path d="M20 6 9 17l-5-5"/></svg>
+                <span class="tname">secret_put</span>
+                <span class="targ">grafana.ops (v3 → v4)</span>
+                <span class="tres">ok</span>
+              </div>
+
+              <div class="tool-card">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--status-success-fg)" stroke-width="2.4" stroke-linecap="round"><path d="M20 6 9 17l-5-5"/></svg>
+                <span class="tname">task_move</span>
+                <span class="targ">T-398 → review</span>
+                <span class="tres">ok</span>
+              </div>
+
+              <div class="msg-asst" style="font-size:12.5px">
+                <p>Rotated <code>grafana.ops</code> to v4, restarted the metrics exporter, verified dashboards are green, and moved <code>T-398</code> to review.</p>
+              </div>
+            </div>
+
+            <div class="drawer-foot">
+              <span id="drawerFootText">Read-only live transcript · Open as chat to reply</span>
+            </div>
+          </aside>
+        </div>
+      </main>
+    </div>
+  </section>
+
+  <!-- SECTION 2: COLLAPSED DESK (NO LIVE STREAMS -> NO RAIL, NO HEADER PILLS) -->
+  <section>
+    <div class="sec-head">
+      <h2>2 · Same desk collapsed — zero live streams, no rail, no header pills</h2>
+      <p>Once <span class="mono">s1</span> finishes, the rail and stream pills disappear completely. History keeps the compact <span class="mono">&lt;stream s1 done&gt;</span> row with Inspect.</p>
+    </div>
+
+    <div class="window">
+      <aside class="sidebar" aria-label="Sidebar collapsed state">
+        <div class="sb-top">
+          <div class="traffic"><i></i><i></i><i></i></div>
+          <button type="button" class="icon-btn" aria-label="Search">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          </button>
+          <button type="button" class="icon-btn" aria-label="New chat">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          </button>
+        </div>
+        <div class="sb-label">Desks</div>
+        <div class="desk-grid">
+          <div class="desk-tile"><span class="tile-dot"></span>T</div>
+          <div class="desk-tile active"><span class="tile-dot"></span>O</div>
+          <div class="desk-tile"><span class="tile-dot"></span>R</div>
+          <div class="desk-tile"><span class="tile-dot"></span>I</div>
+        </div>
+        <div class="desk-tree-head">
+          <span class="name">ops</span>
+          <span class="meta">0 live · 2 done</span>
+        </div>
+        <div class="tree-row dim">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--chart-1)" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg>
+          <span class="trunc">s1 · T-412 cert expiry</span>
+          <span class="age">1m</span>
+        </div>
+        <div class="tree-row dim">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--chart-4)" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg>
+          <span class="trunc">s2 · T-398 grafana</span>
+          <span class="age">6m</span>
+        </div>
+      </aside>
+
+      <main class="pane">
+        <header class="pane-header">
+          <span class="pane-title">ops · desk</span>
+          <span class="mem-badge">log</span>
+          <span class="header-spacer"></span>
+          <button type="button" class="icon-btn" aria-label="Open in new window">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>
+          </button>
+          <button type="button" class="icon-btn" aria-label="Session menu">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg>
+          </button>
+        </header>
+
+        <!-- Full-width centered transcript: NO rail -->
+        <div class="transcript">
+          <div class="transcript-inner">
+            <div class="note-row done-row" style="border-left-color:var(--chart-1)">
+              <span class="stream-chip s1">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M20 6 9 17l-5-5"/></svg>
+                s1 done
+              </span>
+              <div class="note-body">
+                <strong>T-412</strong> cert expiry → <code>review</code>
+              </div>
+              <span class="note-meta">6 turns · $0.04</span>
+              <span class="inspect-btn">Inspect</span>
+            </div>
+
+            <div class="msg-asst">
+              <p>All three items are clean. Here is the Monday deploy checklist for ingest v4:</p>
+              <p>1. Split <code>0042_drop_legacy_tag.sql</code> into a post-rollout deploy.<br>2. Staging cert (<code>T-412</code>) is renewed and waiting for review — ingress reload order is unaffected.<br>3. Want me to draft the split rollout PR?</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="composer-wrap">
+          <div class="composer">
+            <div class="composer-input">Message ops…</div>
+            <div class="composer-bar">
+              <span class="composer-pill">+</span>
+              <span class="composer-pill">MCP · 3</span>
+              <span class="composer-pill">41%</span>
+              <span class="composer-pill">auto</span>
+              <span style="flex:1"></span>
+              <span class="composer-pill">claude-sonnet-4 · med</span>
+              <span class="composer-send" aria-hidden="true">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+              </span>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </section>
+
+  <!-- SECTION 3: AGENTS VIEW + ATTENTION GRAPH -->
+  <section>
+    <div class="sec-head">
+      <h2>3 · Agents view &amp; Attention graph — streams under their desk</h2>
+      <p><span class="mono">AgentSessionRows</span> + <span class="mono">OrgChart CardStrip</span> on the left; <span class="mono">GraphNodeKind::Stream</span> with fork/done edges and sibling message arcs on the right.</p>
+    </div>
+
+    <div class="split-grid">
+      <!-- 3a: Agents View -->
+      <div class="panel-card">
+        <div class="panel-bar">
+          <span>Agents</span>
+          <span class="muted">· List &amp; Org CardStrip</span>
+        </div>
+        <table class="agents-tbl" aria-label="Agents list">
+          <thead>
+            <tr>
+              <th>Agent</th>
+              <th>Active</th>
+              <th>Activity</th>
+              <th style="text-align:right">Open</th>
+              <th>Budget</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>
+                <div class="agent-cell">
+                  <span class="agent-av">O</span>
+                  <div>
+                    <div style="font-weight:600;display:flex;align-items:center;gap:6px">
+                      Ops Engineer
+                      <span class="mem-badge" style="font-size:10px;padding:0 6px">log</span>
+                    </div>
+                    <div style="font-family:var(--font-mono);font-size:11px;color:var(--fg-tertiary)">ops · streams: 3</div>
+                  </div>
+                </div>
+              </td>
+              <td><span class="switch-on" aria-label="Active"></span></td>
+              <td>
+                <span class="activity-chip">
+                  <span class="sdot pulse" style="background:var(--status-success-fg)"></span>
+                  working
+                </span>
+              </td>
+              <td style="text-align:right;font-variant-numeric:tabular-nums">3</td>
+              <td>
+                <div style="font-size:11px;color:var(--fg-secondary);font-variant-numeric:tabular-nums">$14.20 / $50</div>
+                <div class="budget-track"><div class="budget-fill"></div></div>
+              </td>
+            </tr>
+            <tr>
+              <td colspan="5" class="session-rows-cell">
+                <div class="session-sublist">
+                  <div class="sess-line">
+                    <span class="sdot pulse" style="background:var(--status-success-fg)"></span>
+                    <span style="font-weight:550;color:var(--fg-primary)">desk</span>
+                    <span class="micro-tag">s0</span>
+                    <span style="flex:1;color:var(--fg-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">deploy review</span>
+                    <span style="font-size:11px;color:var(--fg-tertiary);font-variant-numeric:tabular-nums">12s</span>
+                  </div>
+                  <div class="sess-line child">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--chart-1)" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg>
+                    <span style="font-family:var(--font-mono);font-weight:600;color:var(--fg-primary)">s1</span>
+                    <span class="micro-tag">stream</span>
+                    <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">T-412 cert expiry</span>
+                    <span style="font-size:11px;color:var(--status-success-fg)">running</span>
+                    <span style="font-size:11px;color:var(--fg-tertiary);font-variant-numeric:tabular-nums">4s</span>
+                  </div>
+                  <div class="sess-line child" style="padding-left:38px">
+                    <span class="sdot pulse" style="background:var(--status-success-fg)"></span>
+                    <span style="flex:1;color:var(--fg-secondary)">cert-check</span>
+                    <span style="font-size:11px;color:var(--fg-tertiary)">sonnet-4</span>
+                    <span style="font-size:11px;color:var(--fg-tertiary);font-variant-numeric:tabular-nums">9s</span>
+                  </div>
+                  <div class="sess-line child" style="opacity:.62">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--chart-4)" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg>
+                    <span style="font-family:var(--font-mono);font-weight:600">s2</span>
+                    <span class="micro-tag">stream</span>
+                    <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">T-398 → review</span>
+                    <span style="font-size:11px;color:var(--fg-tertiary)">done · 2m</span>
+                  </div>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+
+        <!-- OrgChart CardStrip preview -->
+        <div class="org-strip-preview">
+          <span style="font-weight:600;color:var(--fg-primary)">Org card strip:</span>
+          <span class="sdot pulse" style="background:var(--status-success-fg)" title="desk · running"></span>
+          <span style="display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border-radius:999px;background:color-mix(in srgb,var(--chart-1) 16%,transparent);color:var(--chart-1);font-family:var(--font-mono);font-size:10.5px;font-weight:600" title="stream s1 · T-412 cert expiry · running">
+            <span class="sdot pulse" style="background:var(--chart-1);width:6px;height:6px"></span>s1
+          </span>
+          <span class="sdot pulse" style="background:var(--status-success-fg);opacity:.85" title="cert-check · running"></span>
+          <span style="margin-left:auto;color:var(--fg-tertiary);font-variant-numeric:tabular-nums">1 stream · 1 subagent</span>
+        </div>
+      </div>
+
+      <!-- 3b: Attention Graph -->
+      <div class="panel-card">
+        <div class="panel-bar">
+          <span>Attention Graph</span>
+          <span class="muted">· GraphNodeKind::Stream under Desk</span>
+        </div>
+        <div class="graph-canvas">
+          <div class="graph-stage">
+            <svg class="graph-edges" viewBox="0 0 470 248">
+              <defs>
+                <marker id="arr-fork" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+                  <path d="M1.5 1.5 L8.5 5 L1.5 8.5 Q3.2 5 1.5 1.5 Z" fill="var(--chart-1)"/>
+                </marker>
+                <marker id="arr-done" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+                  <path d="M1.5 1.5 L8.5 5 L1.5 8.5 Q3.2 5 1.5 1.5 Z" fill="var(--border-strong)"/>
+                </marker>
+                <marker id="arr-msg" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+                  <path d="M1.5 1.5 L8.5 5 L1.5 8.5 Q3.2 5 1.5 1.5 Z" fill="var(--chart-5)"/>
+                </marker>
+              </defs>
+              <!-- Desk -> s1 (live fork edge) -->
+              <path d="M235 68 V84 Q235 90 229 90 H116 Q110 90 110 96 V100" fill="none" stroke="var(--chart-1)" stroke-width="1.9" stroke-linecap="round" marker-end="url(#arr-fork)"/>
+              <!-- Desk -> s2 (finished fork edge, dashed) -->
+              <path d="M235 68 V84 Q235 90 241 90 H354 Q360 90 360 96 V100" fill="none" stroke="var(--border-strong)" stroke-width="1.5" stroke-dasharray="5 4" stroke-linecap="round" marker-end="url(#arr-done)"/>
+              <!-- s1 -> cert-check (normal subagent spawn edge) -->
+              <path d="M110 166 V182" fill="none" stroke="var(--border-strong)" stroke-width="1.5" stroke-linecap="round" marker-end="url(#arr-done)"/>
+              <!-- Peer message arc between Desk (s0) and s1 -->
+              <path d="M135 36 C78 36 58 76 58 100" fill="none" stroke="var(--chart-5)" stroke-width="1.75" stroke-dasharray="6 4" stroke-linecap="round" marker-start="url(#arr-msg)" marker-end="url(#arr-msg)"/>
+            </svg>
+
+            <!-- Message count pill on arc -->
+            <div class="ag-edge-pill" style="left:40px;top:52px">⇄ 2</div>
+
+            <!-- Node: ops desk -->
+            <div class="ag-node top" style="left:135px;top:4px">
+              <span class="ag-strip" style="background:var(--status-success-fg)"></span>
+              <div class="ag-row1">
+                <span class="ag-chip" style="color:var(--status-success-fg);background:var(--status-success-bg)">
+                  <span class="sdot pulse" style="background:currentColor;width:7px;height:7px"></span>
+                </span>
+                <span class="ag-label">ops desk</span>
+              </div>
+              <div class="ag-row2">
+                <span class="detail">running · sonnet-4 · 12s</span>
+                <span class="micro-tag">desk</span>
+              </div>
+            </div>
+
+            <!-- Node: s1 (live Stream) -->
+            <div class="ag-node" style="left:10px;top:102px;border-color:var(--fg-accent)">
+              <span class="ag-strip" style="background:var(--status-success-fg)"></span>
+              <div class="ag-row1">
+                <span class="ag-chip" style="color:var(--status-success-fg);background:var(--status-success-bg)">
+                  <span class="sdot pulse" style="background:currentColor;width:7px;height:7px"></span>
+                </span>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--chart-1)" stroke-width="2.2" stroke-linecap="round" style="flex:none"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg>
+                <span class="ag-label">s1 · T-412</span>
+              </div>
+              <div class="ag-row2">
+                <span class="detail">running · sonnet-4 · 4s</span>
+                <span class="micro-tag" style="color:var(--chart-1);border-color:color-mix(in srgb,var(--chart-1) 40%,transparent)">stream</span>
+              </div>
+            </div>
+
+            <!-- Node: s2 (finished Stream) -->
+            <div class="ag-node faded" style="left:260px;top:102px">
+              <span class="ag-strip" style="background:var(--chart-1)"></span>
+              <div class="ag-row1">
+                <span class="ag-chip" style="color:var(--chart-1);background:color-mix(in srgb,var(--chart-1) 16%,transparent)">
+                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M20 6 9 17l-5-5"/></svg>
+                </span>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--chart-4)" stroke-width="2.2" stroke-linecap="round" style="flex:none"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg>
+                <span class="ag-label">s2 · T-398</span>
+              </div>
+              <div class="ag-row2">
+                <span class="detail">finished · sonnet-4 · 2m</span>
+                <span class="micro-tag">stream</span>
+              </div>
+            </div>
+
+            <!-- Node: cert-check (subagent of s1) -->
+            <div class="ag-node" style="left:10px;top:184px;height:56px">
+              <span class="ag-strip" style="background:var(--status-success-fg)"></span>
+              <div class="ag-row1">
+                <span class="ag-chip" style="color:var(--status-success-fg);background:var(--status-success-bg)">
+                  <span class="sdot pulse" style="background:currentColor;width:7px;height:7px"></span>
+                </span>
+                <span class="ag-label">cert-check</span>
+              </div>
+              <div class="ag-row2">
+                <span class="detail">running · sonnet-4 · 9s</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="graph-legend">
+          <span class="leg-item"><span class="micro-tag">desk</span> Desk (s0)</span>
+          <span class="leg-item"><span class="micro-tag" style="color:var(--chart-1);border-color:color-mix(in srgb,var(--chart-1) 40%,transparent)">stream</span> Parallel stream</span>
+          <span class="leg-item"><span class="leg-line" style="background:var(--chart-1)"></span> Forked (live)</span>
+          <span class="leg-item"><span class="leg-line" style="border-top:2px dashed var(--border-strong);background:none"></span> Forked (done)</span>
+          <span class="leg-item"><span class="leg-line" style="border-top:2px dashed var(--chart-5);background:none"></span> Sibling messages</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<script>
+(() => {
+  const root = document.documentElement;
+  const themeBtn = document.getElementById('themeBtn');
+  themeBtn.addEventListener('click', () => {
+    const dark = root.classList.toggle('dark');
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.textContent = dark ? 'Switch to Light (bone)' : 'Switch to Dark (soot)';
+  });
+
+  const drawer = document.getElementById('streamDrawer');
+  const dot = document.getElementById('drawerDot');
+  const label = document.getElementById('drawerLabel');
+  const badge = document.getElementById('drawerBadge');
+  const task = document.getElementById('drawerTask');
+  const meta = document.getElementById('drawerMeta');
+  const stopBtn = document.getElementById('drawerStop');
+  const bodyS1 = document.getElementById('drawerBodyS1');
+  const bodyS2 = document.getElementById('drawerBodyS2');
+  const foot = document.getElementById('drawerFootText');
+  let active = 's1';
+
+  const DATA = {
+    s1: {
+      color: 'var(--chart-1)', live: true, label: 's1', task: 'T-412 · cert expiry',
+      meta: 'forked at seq 184 · log mode · $0.04 · 2m 10s',
+      foot: 'Read-only live transcript · Open as chat to reply',
+    },
+    s2: {
+      color: 'var(--chart-4)', live: false, label: 's2', task: 'T-398 · rotate grafana token',
+      meta: 'forked at seq 179 · done · 9 turns · $0.06',
+      foot: 'Read-only archived stream · Open as chat to inspect full log',
+    },
+  };
+
+  function select(id) {
+    if (id === 's0' || id === active) {
+      active = null;
+      drawer.classList.add('hidden');
+    } else {
+      active = id;
+      const d = DATA[id];
+      dot.style.background = d.color;
+      dot.classList.toggle('pulse', d.live);
+      label.textContent = d.label;
+      badge.textContent = d.live ? 'live' : 'done';
+      badge.className = 'state-badge ' + (d.live ? 'live' : 'done');
+      task.textContent = d.task;
+      meta.textContent = d.meta;
+      stopBtn.style.display = d.live ? '' : 'none';
+      bodyS1.style.display = id === 's1' ? '' : 'none';
+      bodyS2.style.display = id === 's2' ? '' : 'none';
+      foot.textContent = d.foot;
+      drawer.classList.remove('hidden');
+    }
+    document.querySelectorAll('.stream-pill').forEach((el) => {
+      el.classList.toggle('active', el.dataset.pick === (active ?? 's0'));
+    });
+    document.querySelectorAll('.tree-row[data-pick]').forEach((el) => {
+      el.classList.toggle('selected', el.dataset.pick === active);
+    });
+  }
+
+  document.querySelectorAll('[data-pick]').forEach((el) => {
+    el.addEventListener('click', () => select(el.dataset.pick));
+  });
+  document.getElementById('drawerClose').addEventListener('click', () => select('s0'));
+})();
+</script>
+</body>
+</html>

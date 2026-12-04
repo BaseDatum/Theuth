@@ -1,17 +1,18 @@
 import { useQuerySupport } from '@/rpc/capabilities'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { Hourglass, TriangleAlert } from 'lucide-react'
+import { GitFork, Hourglass, TriangleAlert } from 'lucide-react'
 import { Fragment, type ReactNode, memo, useEffect, useMemo, useRef, useState } from 'react'
 import { counts } from '@/components/chat/broadcast'
 import { EyeMark, SourceTag, WatchCostCell, WatchDot } from '@/components/chat/ObservedBar'
 import { useSessionDrag } from '@/components/chat/Panes'
 import { useOptionalSidebar } from '@/components/ui/sidebar'
+import { useTasks } from '@/components/tasks/queries'
 import { costShort, costTitle } from '@/lib/money'
 import { usePanes } from '@/lib/panes'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { modelLabel } from '@/components/agents/sessions'
-import { cappedTree, childrenOf, live, notAdvisor, observedLabel, withAncestors } from '@/lib/session-tree'
+import { cappedTree, childrenOf, isStream, live, notAdvisor, observedLabel, streamColor, streamTaskLabel, withAncestors } from '@/lib/session-tree'
 import { backgroundColors } from '@/lib/background-colors'
 import { cn } from '@/lib/utils'
 import type { CostBucket } from "@/rpc/bindings/method.agent.output"
@@ -89,6 +90,7 @@ export const SubagentRow = memo(function SubagentRow({
   ticked = false,
   tick,
   machine,
+  taskLabel,
 }: {
   row: AgentInfo
   active: boolean
@@ -102,27 +104,38 @@ export const SubagentRow = memo(function SubagentRow({
   tick?(id: string): void
   /** Sidebar-only: the session's engine for the machine badge (`MachineChip`); the Agents page passes none. */
   machine?: { owner: string; epoch: number; here: boolean }
+  /** 238: checked-out task title for a stream row, when known. */
+  taskLabel?: string
 }) {
   const sidebar = useOptionalSidebar()
   const drag = useSessionDrag(row.id, row.name)
   const observed = row.observed ?? undefined
   const resting = observed && (observed.state === 'idle' || observed.state === 'pending' || observed.state === 'unknown')
+  const stream = isStream(row)
+  const streamAccent = stream ? streamColor(row.name) : undefined
+  const streamRunning = stream && live(row.state.state)
+  const streamDone = stream && !streamRunning
+  const stateWord =
+    row.state.state === 'awaiting'
+      ? `awaiting ${row.state.from}`
+      : row.state.state === 'approval'
+        ? `approval: ${row.state.tool}`
+        : row.state.state
   const look = {
     className: cn(
       'flex h-7 items-center gap-1.5 rounded-md pr-2 text-xs text-fg-secondary hover:bg-sidebar-accent',
       active && 'bg-sidebar-accent font-medium text-foreground',
       resting && 'opacity-60',
+      streamDone && 'opacity-65',
       popout && 'pointer-fine:pr-8',
       tick && 'cursor-pointer',
     ),
     style: { paddingLeft: 8 + row.depth * 12 },
     title: observed
       ? `${row.name} · watching · ${observedLabel[observed.state]} · ${modelLabel(row)}`
-      : row.state.state === 'awaiting'
-        ? `awaiting ${row.state.from}`
-        : row.state.state === 'approval'
-          ? `approval: ${row.state.tool}`
-          : row.state.state,
+      : stream
+        ? [row.name, 'stream', taskLabel, stateWord].filter(Boolean).join(' · ')
+        : stateWord,
   }
   const body = (
     <>
@@ -131,6 +144,17 @@ export const SubagentRow = memo(function SubagentRow({
           <WatchDot state={observed.state} beat={row.beat} className="w-4" />
           <EyeMark />
         </>
+      ) : stream ? (
+        <span
+          className="flex w-4 shrink-0 justify-center"
+          title={`${row.name} · stream · ${row.model || 'model unknown'}`}
+        >
+          <GitFork
+            aria-hidden
+            className={cn('size-3.5', row.state.state === 'running' && 'animate-pulse')}
+            style={{ color: streamAccent }}
+          />
+        </span>
       ) : (
         <span
           className={cn('flex w-4 shrink-0 justify-center', stateTone(row.state, harnessKey(row.agent) === 'theuth'))}
@@ -139,7 +163,25 @@ export const SubagentRow = memo(function SubagentRow({
           <HarnessGlyph agent={row.agent} animate={row.state.state === 'running'} className="size-3.5" />
         </span>
       )}
-      <span className="min-w-0 flex-1 truncate">{row.name}</span>
+      <span className="min-w-0 flex-1 truncate">
+        {stream ? (
+          <>
+            <span className={cn('font-mono font-semibold', streamRunning && 'text-foreground')}>{row.name}</span>
+            {taskLabel && <span className="text-fg-secondary"> · {taskLabel}</span>}
+          </>
+        ) : (
+          row.name
+        )}
+      </span>
+      {stream && (
+        <span
+          data-stream-tag
+          className="shrink-0 rounded-sm border border-border-subtle px-1 text-[9.5px] leading-[14px] font-medium tracking-wide text-fg-tertiary uppercase"
+          style={streamRunning && streamAccent ? { color: streamAccent, borderColor: `color-mix(in oklab, ${streamAccent} 40%, transparent)` } : undefined}
+        >
+          stream
+        </span>
+      )}
       {observed && <SourceTag observed={observed} />}
       {row.cap && (
         <span className="rounded-sm bg-sidebar-accent px-1 text-[10px] text-fg-tertiary" title={`tools capped at ${row.cap}`}>
@@ -265,7 +307,7 @@ export function descendantKey(sessions: readonly SessionSummary[], root: string)
       if (seen.has(s.id)) continue
       seen.add(s.id)
       queue.push(s.id)
-      out.push(`${s.id}:${s.running ? 1 : 0}:${s.observed?.state ?? ''}:${s.finished_at ?? ''}`)
+      out.push(`${s.id}:${s.running ? 1 : 0}:${s.observed?.state ?? ''}:${s.finished_at ?? ''}:${s.archived ? 1 : 0}`)
     }
   }
   return out.sort().join('\n')
@@ -291,6 +333,7 @@ export function AgentTree({ session, active, liveOnly = false, tick }: { session
   const children = useSessionField(session, 'children')
   // The sidebar keeps `list_sessions` warm; it lends `updated_at`/`created_at` to the ranking.
   const { data: sessions = [] } = useQuery({ enabled: canQuery1, queryKey: queryKeys.sessions, queryFn: () => api.list_sessions() })
+  const { data: tasks } = useTasks()
   const tree = useMemo(() => descendantKey(sessions, session), [sessions, session])
   // Each row's engine for its machine badge: its own `list_sessions` row, else the root's (a child runs where it was spawned).
   const byId = useMemo(() => new Map(sessions.map((s) => [s.id, s])), [sessions])
@@ -356,6 +399,7 @@ export function AgentTree({ session, active, liveOnly = false, tick }: { session
               ticked={tick?.ids.has(r.id)}
               tick={tick?.toggle}
               machine={byId.get(r.id) ?? byId.get(session)}
+              taskLabel={isStream(r) ? streamTaskLabel(r.id, tasks) : undefined}
             />
             {sub}
           </>

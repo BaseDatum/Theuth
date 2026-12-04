@@ -131,6 +131,8 @@ User=engine
 Group=engine
 Environment=HOME=/home/engine
 ExecStart=/usr/bin/Xtigervnc :0 -rfbauth /home/engine/.vnc/passwd -geometry 1440x900 -depth 24 -localhost -AcceptSetDesktopSize -AlwaysShared -ac
+Nice=-5
+CPUWeight=200
 Restart=always
 RestartSec=1
 
@@ -158,22 +160,77 @@ RestartSec=2
 WantedBy=multi-user.target
 EOF
 
+cat >"$tmpdir/theuth-websockify.service" <<'EOF'
+[Unit]
+Description=theuth desktop: websockify 127.0.0.1:6080 -> localhost:5900 (reached over the mesh only)
+After=theuth-xvnc.service
+
+[Service]
+User=engine
+Group=engine
+ExecStart=/usr/bin/websockify 127.0.0.1:6080 localhost:5900
+Nice=-5
+CPUWeight=200
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat >"$tmpdir/10-priority.conf" <<'EOF'
+[Service]
+Nice=5
+CPUWeight=50
+EOF
+vcpus=$(nproc 2>/dev/null || echo 0)
+engine_cpu_quota=''
+if [ "$vcpus" -gt 0 ] && [ "$vcpus" -le 2 ]; then
+	engine_cpu_quota="$((vcpus * 75))%"
+	printf 'CPUQuota=%s\n' "$engine_cpu_quota" >>"$tmpdir/10-priority.conf"
+fi
+
 xvnc_changed=0
-if ! cmp -s "$tmpdir/theuth-xvnc.service" /etc/systemd/system/theuth-xvnc.service; then
+if ! cmp -s "$tmpdir/theuth-xvnc.service" /etc/systemd/system/theuth-xvnc.service 2>/dev/null; then
 	install -m 0644 "$tmpdir/theuth-xvnc.service" /etc/systemd/system/theuth-xvnc.service
 	xvnc_changed=1
 fi
 
 wm_changed=0
-if ! cmp -s "$tmpdir/theuth-wm.service" /etc/systemd/system/theuth-wm.service; then
+if ! cmp -s "$tmpdir/theuth-wm.service" /etc/systemd/system/theuth-wm.service 2>/dev/null; then
 	install -m 0644 "$tmpdir/theuth-wm.service" /etc/systemd/system/theuth-wm.service
 	wm_changed=1
 fi
 
+websockify_changed=0
+if ! cmp -s "$tmpdir/theuth-websockify.service" /etc/systemd/system/theuth-websockify.service 2>/dev/null; then
+	install -m 0644 "$tmpdir/theuth-websockify.service" /etc/systemd/system/theuth-websockify.service
+	websockify_changed=1
+fi
+
+priority_changed=0
+if ! cmp -s "$tmpdir/10-priority.conf" /etc/systemd/system/theuth-engine.service.d/10-priority.conf 2>/dev/null; then
+	install -d -m 0755 /etc/systemd/system/theuth-engine.service.d
+	install -m 0644 "$tmpdir/10-priority.conf" /etc/systemd/system/theuth-engine.service.d/10-priority.conf
+	priority_changed=1
+fi
+
 systemctl daemon-reload
+engine_priority_applied=0
+if [ "$priority_changed" -eq 1 ] && systemctl is-active --quiet theuth-engine.service; then
+	systemctl set-property --runtime theuth-engine.service CPUWeight=50 "CPUQuota=${engine_cpu_quota}"
+	engine_pid=$(systemctl show -p MainPID --value theuth-engine.service 2>/dev/null || echo 0)
+	if [ -n "$engine_pid" ] && [ "$engine_pid" -gt 0 ] 2>/dev/null; then
+		renice -n 5 -p "$engine_pid" >/dev/null
+	fi
+	engine_priority_applied=1
+fi
 if [ "$xvnc_changed" -eq 1 ]; then
 	systemctl restart theuth-xvnc.service
 fi
+if [ "$websockify_changed" -eq 1 ]; then
+	systemctl restart theuth-websockify.service
+fi
 systemctl restart theuth-wm.service
 
-echo "repair-desktop: done (configs_written=${written}, xvnc_restarted=${xvnc_changed}, wm_unit_updated=${wm_changed}, wm_restarted=1)"
+echo "repair-desktop: done (configs_written=${written}, xvnc_restarted=${xvnc_changed}, wm_unit_updated=${wm_changed}, websockify_restarted=${websockify_changed}, engine_priority_updated=${priority_changed}, engine_priority_applied=${engine_priority_applied}, wm_restarted=1)"

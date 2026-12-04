@@ -541,6 +541,7 @@ mod tests {
             preview,
             pages: None,
             origin: None,
+            media: None,
             created_at: 0,
         }
     }
