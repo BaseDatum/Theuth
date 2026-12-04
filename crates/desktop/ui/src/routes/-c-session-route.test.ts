@@ -18,7 +18,7 @@ const state = vi.hoisted(() => ({
   loadSession: vi.fn(),
   navigate: vi.fn(),
   routed: vi.fn(),
-  openAcrossLenses: vi.fn(() => 'peek' as 'mount' | 'switch' | 'peek'),
+  openAcrossLenses: vi.fn(() => ({ action: 'peek' }) as { action: 'open' | 'switch' | 'peek' }),
 }))
 
 vi.mock('@tanstack/react-router', async (original) => ({
@@ -113,7 +113,7 @@ describe('SessionRoute resolution (joint review #1)', () => {
     state.navigate.mockReset()
     state.routed.mockReset()
     state.openAcrossLenses.mockReset()
-    state.openAcrossLenses.mockReturnValue('peek')
+    state.openAcrossLenses.mockReturnValue({ action: 'peek' })
   })
 
   it('fetches list_sessions and exits the wait state on mobile/narrow inside a non-Main Space', async () => {
@@ -174,5 +174,60 @@ describe('SessionRoute resolution (joint review #1)', () => {
     expect(state.listSessions).not.toHaveBeenCalled()
     expect(state.loadSession).toHaveBeenCalledWith('s-new', null, 1)
     expect(host.querySelector('[data-panes-session="s-new"]')).not.toBeNull()
+  })
+
+  it('replaces stuck /c/$session URL with /workspace when cross-space open falls back to Peek and Space has no focused chat (joint review #4)', async () => {
+    state.session = 's-unfiled'
+    state.leaves = []
+    state.focused = null
+    state.listSessions.mockResolvedValue([{ id: 's-unfiled', parent: null, project: null }])
+    state.openAcrossLenses.mockReturnValue({ action: 'peek' })
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+
+    await mountRoute(qc, host, root)
+
+    expect(state.openAcrossLenses).toHaveBeenCalledTimes(1)
+    expect(state.navigate).toHaveBeenCalledWith({ to: '/workspace', replace: true })
+  })
+
+  it('replaces stuck /c/$session URL with active Space focused chat when Peek opens (joint review #4)', async () => {
+    state.session = 's-unfiled'
+    state.leaves = ['s-work-1']
+    state.focused = 's-work-1'
+    state.listSessions.mockResolvedValue([{ id: 's-unfiled', parent: null, project: null }])
+    state.openAcrossLenses.mockReturnValue({ action: 'peek' })
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+
+    await mountRoute(qc, host, root)
+
+    expect(state.openAcrossLenses).toHaveBeenCalledTimes(1)
+    expect(state.navigate).toHaveBeenCalledWith({
+      to: '/c/$session',
+      params: { session: 's-work-1' },
+      replace: true,
+    })
+  })
+
+  it('does not replace URL back when cross-space decision is switch (joint review #4)', async () => {
+    state.session = 's-other'
+    state.leaves = ['s-work-1']
+    state.focused = 's-work-1'
+    state.listSessions.mockResolvedValue([{ id: 's-other', parent: null, project: 'Beta' }])
+    state.openAcrossLenses.mockReturnValue({ action: 'switch' })
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+
+    await mountRoute(qc, host, root)
+
+    expect(state.openAcrossLenses).toHaveBeenCalledTimes(1)
+    expect(state.navigate).not.toHaveBeenCalled()
   })
 })

@@ -114,7 +114,7 @@ function SessionRoute() {
 
   useEffect(() => {
     if (resolution.kind !== 'cross-space') return
-    openAcrossLenses(
+    const decision = openAcrossLenses(
       {
         kind: 'session',
         id: session,
@@ -123,7 +123,14 @@ function SessionRoute() {
       },
       { navigate: (href) => void navigate({ href }) },
     )
-  }, [resolution.kind, crossSpaceProject, session, navigate])
+    if (decision.action === 'peek') {
+      const back =
+        focused && !isDraft(focused) && focused !== session
+          ? { to: '/c/$session' as const, params: { session: focused } }
+          : { to: '/workspace' as const }
+      void navigate({ ...back, replace: true })
+    }
+  }, [resolution.kind, crossSpaceProject, session, navigate, focused])
 
   useEffect(() => (cell === undefined ? undefined : scrollToCell(cell)), [session, cell])
   // 188: open the chat's Messaging… sheet once, then drop the params so a reload does not reopen it.
