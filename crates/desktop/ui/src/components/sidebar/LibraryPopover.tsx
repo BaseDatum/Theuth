@@ -272,6 +272,8 @@ function RowHoverButtons({
   onMenuOpenChange(open: boolean): void
   extra?: ReactNode
 }) {
+  const { isMobile } = useSidebar()
+  if (isMobile) return extra ? <div className="flex shrink-0 items-center">{extra}</div> : null
   return (
     <SidebarRowActions
       disabled={disabled}
@@ -1030,12 +1032,14 @@ export function LibraryPopoverBody({
             }}
           />
         </div>
-        <div
-          className="px-2 pt-1 pb-0.5 text-[10px] text-fg-tertiary"
-          data-library-hint
-        >
-          ↵ pane · ⌘↵ replace · ⌥↵ tab · ⇧↵ window
-        </div>
+        {!isMobile && (
+          <div
+            className="px-2 pt-1 pb-0.5 text-[10px] text-fg-tertiary"
+            data-library-hint
+          >
+            ↵ pane · ⌘↵ replace · ⌥↵ tab · ⇧↵ window
+          </div>
+        )}
       </div>
     </div>
   )
@@ -1098,7 +1102,7 @@ export function LibraryRow({ className }: { className?: string }) {
           <SidebarMenuButton
             type="button"
             isActive={active}
-            className={cn(className, canPopout() ? 'pr-14' : 'pr-8')}
+            className={cn(className, !isMobile && (canPopout() ? 'pr-14' : 'pr-8'))}
             aria-label="Library"
             {...drag}
             onClick={(e: ReactMouseEvent<HTMLButtonElement>) => {

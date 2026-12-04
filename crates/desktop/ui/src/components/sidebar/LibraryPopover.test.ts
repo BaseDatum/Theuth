@@ -4,7 +4,7 @@ import { act, createElement as h } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { DeckSummary } from '@/components/decks/types'
-import { SidebarMenu, SidebarProvider } from '@/components/ui/sidebar'
+import { SidebarMenu, SidebarProvider, useSidebar } from '@/components/ui/sidebar'
 import { tileLeaf, usePanes } from '@/lib/panes'
 import { tiling, untile } from '@/lib/panes.testing'
 import { tileId } from '@/lib/tiles'
@@ -511,6 +511,77 @@ describe('LibraryPopover', () => {
       expect(document.body.querySelector('[data-library-popover]')).toBeNull()
     } finally {
       vi.useRealTimers()
+    }
+  })
+
+  test('on phone (isMobile): hides SidebarRowActions, OpenModeMenu, and shortcut hint while keeping full-page routing, sheet close, and terminal node picker', async () => {
+    const prevMatchMedia = window.matchMedia
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('max-width: 767px'),
+      media: query,
+      onchange: null,
+      addEventListener() {},
+      removeEventListener() {},
+      addListener() {},
+      removeListener() {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia
+
+    mocks.mesh = {
+      self_id: 'self-1',
+      self_name: 'mac-studio',
+      peers: [{ id: 'peer-1', name: 'build-box', reachable: true, path: 'lan', last_seen_ms: Date.now() }],
+    }
+
+    let sidebar: ReturnType<typeof useSidebar> | null = null
+    function Capture() {
+      sidebar = useSidebar()
+      return null
+    }
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    try {
+      await act(async () => {
+        root.render(
+          h(
+            QueryClientProvider,
+            { client: qc },
+            h(SidebarProvider, { defaultOpen: true }, h(Capture), h(SidebarMenu, null, h(LibraryRow, { className: 'h-9' }))),
+          ),
+        )
+      })
+      expect(sidebar!.isMobile).toBe(true)
+      await act(async () => sidebar!.setOpenMobile(true))
+
+      // No SidebarRowActions on the Library row itself.
+      expect(host.querySelector('[data-sidebar-row-action]')).toBeNull()
+
+      await openExpandedPopover(host)
+      // No pane/window action buttons or shortcut hint inside the popover.
+      expect(document.body.querySelector('[data-library-action]')).toBeNull()
+      expect(document.body.querySelector('[data-sidebar-row-action]')).toBeNull()
+      expect(document.body.querySelector('[data-library-hint]')).toBeNull()
+      // Multi-node terminal picker button stays available on phone.
+      expect(document.body.querySelector('[data-library-terminal-nodes]')).not.toBeNull()
+
+      // Right-click / ArrowRight does not mount OpenModeMenu on phone.
+      const recentBoard = document.body.querySelector<HTMLElement>('[data-library-item="board:board-1"]')!
+      await act(async () => {
+        recentBoard.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      })
+      expect(document.body.querySelector('[data-library-row-menu]')).toBeNull()
+
+      // Tapping a recent item routes full-page and closes the mobile sidebar sheet.
+      await act(async () => {
+        recentBoard.click()
+      })
+      expect(mocks.navigate).toHaveBeenCalledWith({ to: '/whiteboards/$id', params: { id: 'board-1' } })
+      expect(sidebar!.openMobile).toBe(false)
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+      window.matchMedia = prevMatchMedia
     }
   })
 })
