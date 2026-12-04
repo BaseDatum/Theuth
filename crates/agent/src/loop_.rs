@@ -1056,6 +1056,9 @@ struct Shared {
     /// Tier-2 model of the decision oracle (57 §0.9); `None` = the title model,
     /// then the session's model. Shared with the supervisor.
     escalate_model: Arc<RwLock<Option<Resolved>>>,
+    /// Approval explainer model (design doc 239); `None` = the title model,
+    /// then the session's model. Shared with the supervisor ([`Session::with_approval_model`]).
+    approval_model: Arc<RwLock<Option<Resolved>>>,
     /// 153 §9.2 `voice.polish_model`; `None` = the title model, then the session's
     /// model. Shared with the supervisor ([`Session::with_polish_model`]).
     polish_model: Arc<RwLock<Option<Resolved>>>,
@@ -1285,6 +1288,7 @@ impl Session {
                 images_off: Arc::default(),
                 image_notice: Arc::default(),
                 escalate_model,
+                approval_model: Arc::default(),
                 polish_model: Arc::default(),
                 knowledge_harvester_model: Arc::default(),
                 role_efforts: Arc::default(),
@@ -1371,6 +1375,12 @@ impl Session {
     /// 153 §9.2: the supervisor's shared `voice.polish_model` slot.
     pub(crate) fn with_polish_model(mut self, slot: Arc<RwLock<Option<Resolved>>>) -> Self {
         self.shared.polish_model = slot;
+        self
+    }
+
+    /// 239: the supervisor's shared `agent.approval_model` slot.
+    pub(crate) fn with_approval_model(mut self, slot: Arc<RwLock<Option<Resolved>>>) -> Self {
+        self.shared.approval_model = slot;
         self
     }
 
@@ -2854,7 +2864,8 @@ impl Message<crate::SideCall> for Session {
     }
 }
 
-/// 239 §2.2: cancellable short title-model side call for approval explanations.
+/// 239 §2.2: cancellable short approval-explainer side call (`ModelRole::Approval`,
+/// `CallKind::ApprovalExplain`).
 impl Message<crate::approval_explain::ExplainSideCall> for Session {
     type Reply = kameo::reply::DelegatedReply<Result<crate::SideReply, String>>;
 
@@ -2864,7 +2875,7 @@ impl Message<crate::approval_explain::ExplainSideCall> for Session {
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
-        let model = self.shared.role_model(&crate::ModelRole::Title);
+        let model = self.shared.role_model(&crate::ModelRole::Approval);
         let side = self.shared.side(self.entered.flatten());
         tokio::spawn(async move {
             let out = match model {
@@ -2877,7 +2888,7 @@ impl Message<crate::approval_explain::ExplainSideCall> for Session {
                             &m.system,
                             m.user,
                             m.budget,
-                            CallKind::Title,
+                            CallKind::ApprovalExplain,
                             m.cancel,
                         )
                         .await
@@ -16739,28 +16750,93 @@ mod tests {
             title: Some("low".into()),
             vision: Some("medium".into()),
             escalate: Some("high".into()),
+            approval: Some("low".into()),
             polish: Some("max".into()),
             knowledge_harvester: None,
         };
         // Nothing set: every chain ends on the session's model, with no effort.
-        for role in [ModelRole::Title, ModelRole::Escalate, ModelRole::Polish] {
+        for role in [
+            ModelRole::Title,
+            ModelRole::Escalate,
+            ModelRole::Approval,
+            ModelRole::Polish,
+        ] {
             assert_eq!(pick(role), at("fake/m", None));
         }
-        // The title model answers its own chain and the two that fall back to it.
+        // The title model answers its own chain and the ones that fall back to it.
         *shared.title_model.write().unwrap() = Some(resolved("cheap/t"));
         assert_eq!(pick(ModelRole::Title), at("cheap/t", Some("low")));
         assert_eq!(pick(ModelRole::Escalate), at("cheap/t", Some("low")));
+        assert_eq!(pick(ModelRole::Approval), at("cheap/t", Some("low")));
         assert_eq!(pick(ModelRole::Polish), at("cheap/t", Some("low")));
         *shared.escalate_model.write().unwrap() = Some(resolved("cheap/e"));
+        *shared.approval_model.write().unwrap() = Some(resolved("cheap/a"));
         *shared.polish_model.write().unwrap() = Some(resolved("small/p"));
         *shared.vision_model.write().unwrap() = Some(resolved("eyes/v"));
         assert_eq!(pick(ModelRole::Escalate), at("cheap/e", Some("high")));
+        assert_eq!(pick(ModelRole::Approval), at("cheap/a", Some("low")));
         assert_eq!(pick(ModelRole::Polish), at("small/p", Some("max")));
         assert_eq!(pick(ModelRole::Vision), at("eyes/v", Some("medium")));
         assert_eq!(pick(ModelRole::Session), at("fake/m", None));
         // Live: a new pick is the next call's effort.
         shared.role_efforts.write().escalate = None;
         assert_eq!(pick(ModelRole::Escalate), at("cheap/e", None));
+        shared.role_efforts.write().approval = Some("high".into());
+        assert_eq!(pick(ModelRole::Approval), at("cheap/a", Some("high")));
+    }
+
+    /// 239: `Approval` = `agent.approval_model` → `agent.title_model` → session,
+    /// independent of `escalate_model` and `polish_model`, and `ExplainSideCall`
+    /// settles under `CallKind::ApprovalExplain` ("approval_explain").
+    #[tokio::test]
+    async fn approval_role_chain_and_explain_side_call_kind() {
+        let scratch = crate::test_dir("approval-role");
+        let dir = scratch.path().to_path_buf();
+        let store = Store::open_memory().await.unwrap();
+        let id = SessionId::new();
+        store
+            .create_session(id, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        let usage = r#"{"prompt_tokens":12,"completion_tokens":6,"total_tokens":18}"#;
+        let (base_url, _, bodies) = fake_openai(vec![sse(usage)]).await;
+        let (session, _events) = gateway_session(&dir, store.clone(), id, base_url).await;
+        let shared = session.shared.clone();
+        let id_of = |role: ModelRole| shared.role_model(&role).map(|(r, _)| r.id);
+
+        assert_eq!(id_of(ModelRole::Approval).unwrap(), "fake/m");
+        *shared.escalate_model.write().unwrap() = Some(resolved("cheap/e"));
+        assert_eq!(id_of(ModelRole::Approval).unwrap(), "fake/m");
+        *shared.title_model.write().unwrap() = Some(resolved("cheap/t"));
+        assert_eq!(id_of(ModelRole::Approval).unwrap(), "cheap/t");
+        *shared.approval_model.write().unwrap() = Some(resolved("cheap/a"));
+        assert_eq!(id_of(ModelRole::Approval).unwrap(), "cheap/a");
+        assert_eq!(id_of(ModelRole::Title).unwrap(), "cheap/t");
+
+        // Point approval_model at the live fake OpenAI gateway with `low` effort and run ExplainSideCall.
+        let gw_model = shared.model.lock().unwrap().model.clone();
+        *shared.approval_model.write().unwrap() = Some(gw_model);
+        shared.role_efforts.write().approval = Some("low".into());
+        let actor = <Session as kameo::actor::Spawn>::spawn(session);
+        let reply = actor
+            .ask(crate::approval_explain::ExplainSideCall {
+                system: "explain".into(),
+                user: "shell: ls".into(),
+                budget: Duration::from_secs(5),
+                max_tokens: 180,
+                cancel: tokio_util::sync::CancellationToken::new(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(reply.text, "hi");
+        let body: serde_json::Value = serde_json::from_str(&bodies.lock()[0]).unwrap();
+        assert_eq!(body["reasoning_effort"], "low", "{body}");
+        let rows = calls(&store, id).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (rows[0].2.as_str(), rows[0].3.as_str()),
+            ("approval_explain", "settled")
+        );
     }
 
     /// A `SideCall` of `role` for session `id`, as another plugin sends it.
@@ -16801,6 +16877,7 @@ mod tests {
             title: Some("high".into()),
             polish: Some("low".into()),
             escalate: Some("medium".into()),
+            approval: None,
             vision: None,
             knowledge_harvester: None,
         };

@@ -48898,6 +48898,38 @@
         ],
         "type": "object"
       },
+      "method.agent.output.ApprovalModel": {
+        "description": "The approval explainer slot as the UI shows it: what is set and what would answer (239).",
+        "properties": {
+          "effective": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.ModelInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model an approval explanation uses today: `model`, else the title model;\n`None` = each session's own model."
+          },
+          "model": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.ModelInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`agent.approval_model`, if set."
+          }
+        },
+        "required": [
+          "model",
+          "effective"
+        ],
+        "type": "object"
+      },
       "method.agent.output.ApprovalsState": {
         "description": "Whether prompts are on, globally and for the session asked about.",
         "properties": {
@@ -61913,6 +61945,34 @@
           "session",
           "inherited"
         ],
+        "type": "object"
+      },
+      "method.agent.receiver.ApprovalModel": {
+        "description": "The approval explainer slot as the UI shows it: what is set and what would answer (239).",
+        "properties": {
+          "effective": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.ModelInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model an approval explanation uses today: `model`, else the title model;\n`None` = each session's own model."
+          },
+          "model": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.ModelInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`agent.approval_model`, if set."
+          }
+        },
         "type": "object"
       },
       "method.agent.receiver.ApprovalsState": {
@@ -162074,6 +162134,46 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "approval_effort",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "x-theuth-receiverSchema": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "approval_model",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.ApprovalModel"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.ApprovalModel"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
       "name": "archive_session",
       "paramStructure": "by-position",
       "params": [
@@ -183117,6 +183217,84 @@
         },
         "x-theuth-receiverSchema": {
           "$ref": "#/components/schemas/method.agent.receiver.AlwaysAskState"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "set_approval_effort",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "effort",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "x-theuth-receiverSchema": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "set_approval_model",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "model",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/method.agent.output.ModelInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "x-theuth-receiverSchema": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/method.agent.receiver.ModelInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "x-theuth-audience": "owner",

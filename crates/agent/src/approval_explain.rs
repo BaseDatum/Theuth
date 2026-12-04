@@ -1,5 +1,5 @@
-//! Plain-language approval explanations (single and grouped) using the cheap title model
-//! (design doc 239 §A–§B).
+//! Plain-language approval explanations (single and grouped) using the approval helper model
+//! (`ModelRole::Approval`, `CallKind::ApprovalExplain`; design doc 239 §A–§B).
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -29,9 +29,9 @@ const MAX_GROUP_MEMBER_LINES: usize = 4;
 const MAX_GROUP_PROMPT_MEMBERS: usize = 40;
 
 /// Source label shown muted on single approval cards.
-pub const SINGLE_SOURCE: &str = "title model";
+pub const SINGLE_SOURCE: &str = "approval model";
 /// Source label shown muted on group approval cards.
-pub const GROUP_SOURCE: &str = "title model · 1 call";
+pub const GROUP_SOURCE: &str = "approval model · 1 call";
 
 /// How `explain_approvals` should explain the requested approvals.
 #[derive(

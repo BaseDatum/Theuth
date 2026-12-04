@@ -210,11 +210,15 @@ pub struct Agents {
     /// Live tier-2 model of the decision oracle (57 §0.9); `None` = the title
     /// model, then each session's own model. Shared with every session.
     escalate_model: Arc<RwLock<Option<Resolved>>>,
+    /// Live approval explainer model (239, `agent.approval_model`); `None` = the
+    /// title model, then each session's own model. Shared with every session.
+    approval_model: Arc<RwLock<Option<Resolved>>>,
     /// Live `agent.knowledge_harvester_model`: the knowledge harvest's default when a
     /// session has no own pick; `None` = each session's own model. Shared with every session.
     knowledge_harvester_model: Arc<RwLock<Option<Resolved>>>,
-    /// 194: the live title/vision/escalate/polish efforts (`agent.title_effort`,
-    /// `agent.vision_effort`, `agent.escalate_effort`, `voice.polish_effort`). Shared with every session.
+    /// 194: the live helper efforts (`agent.title_effort`, `agent.vision_effort`,
+    /// `agent.escalate_effort`, `agent.approval_effort`, `voice.polish_effort`,
+    /// `agent.knowledge_harvester_effort`). Shared with every session.
     role_efforts: Arc<parking_lot::RwLock<crate::loop_::RoleEfforts>>,
     /// Why `agent.vision_model` from the config file was not selected at
     /// startup (invalid id or capability; 52 §3.1). The file is left as is
@@ -1253,6 +1257,7 @@ impl Agents {
         .with_advisor(advised)
         .with_budget(budget)
         .with_polish_model(self.polish_model.clone())
+        .with_approval_model(self.approval_model.clone())
         .with_knowledge_harvester_model(self.knowledge_harvester_model.clone())
         .with_role_efforts(self.role_efforts.clone())
         .with_subagent_effort(self.subagent_effort.clone())
@@ -6022,6 +6027,8 @@ const POLISH_EFFORT: RoleEffortKey = ("voice", "polish_effort", |r| &mut r.polis
 const VISION_EFFORT: RoleEffortKey = ("agent", "vision_effort", |r| &mut r.vision);
 /// 194: `agent.escalate_effort`.
 const ESCALATE_EFFORT: RoleEffortKey = ("agent", "escalate_effort", |r| &mut r.escalate);
+/// 239: `agent.approval_effort`.
+const APPROVAL_EFFORT: RoleEffortKey = ("agent", "approval_effort", |r| &mut r.approval);
 /// `agent.knowledge_harvester_effort`.
 const KNOWLEDGE_HARVESTER_EFFORT: RoleEffortKey = ("agent", "knowledge_harvester_effort", |r| {
     &mut r.knowledge_harvester
@@ -6472,6 +6479,96 @@ impl Message<crate::GetEscalateEffort> for Agents {
         _: &mut Context<Self, Self::Reply>,
     ) -> Option<String> {
         self.role_effort(ESCALATE_EFFORT)
+    }
+}
+
+impl Agents {
+    /// 239: validate → write `config.yaml` → swap the live approval explainer model,
+    /// mirroring [`Agents::set_escalate_model`].
+    fn set_approval_model(&mut self, model: Option<&str>) -> Result<Option<ModelInfo>, String> {
+        let resolved = match model {
+            Some(id) => Some(escalate_candidate(&self.catalog, &*self.configured, id)?),
+            None => None,
+        };
+        let info = resolved.as_ref().map(ModelInfo::from);
+        let path = self.rt.data_dir.join("config.yaml");
+        let value = info.as_ref().map(|i| i.id.as_str()).unwrap_or_default();
+        runtime::write_config_value(&path, "agent", "approval_model", value)
+            .map_err(|e| format!("config.yaml: {e}"))?;
+        let cleared = self.follow_role_model(resolved.as_ref(), APPROVAL_EFFORT)?;
+        *self
+            .approval_model
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = resolved;
+        if cleared {
+            self.clear_role_effort(APPROVAL_EFFORT);
+        }
+        Ok(info)
+    }
+
+    /// The approval explainer slot and what it resolves to today (239: unset →
+    /// title model → each session's own model, which is `None` here).
+    fn approval_model(&self) -> crate::ApprovalModel {
+        let slot = |s: &RwLock<Option<Resolved>>| {
+            s.read()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .map(ModelInfo::from)
+        };
+        let model = slot(&self.approval_model);
+        let effective = model.clone().or_else(|| slot(&self.title_model));
+        crate::ApprovalModel { model, effective }
+    }
+}
+
+impl Message<crate::SetApprovalModel> for Agents {
+    type Reply = Result<Option<ModelInfo>, String>;
+
+    async fn handle(
+        &mut self,
+        m: crate::SetApprovalModel,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Result<Option<ModelInfo>, String> {
+        self.set_approval_model(m.model.as_deref())
+    }
+}
+
+impl Message<crate::GetApprovalModel> for Agents {
+    type Reply = crate::ApprovalModel;
+
+    async fn handle(
+        &mut self,
+        _: crate::GetApprovalModel,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> crate::ApprovalModel {
+        self.approval_model()
+    }
+}
+
+impl Message<crate::SetApprovalEffort> for Agents {
+    type Reply = Result<Option<String>, String>;
+
+    async fn handle(
+        &mut self,
+        m: crate::SetApprovalEffort,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Result<Option<String>, String> {
+        // Its effective model: approval → title (the session's own when neither).
+        let model = resolved_effort_model(&self.approval_model)
+            .or_else(|| resolved_effort_model(&self.title_model));
+        self.set_role_effort(model, APPROVAL_EFFORT, m.effort)
+    }
+}
+
+impl Message<crate::GetApprovalEffort> for Agents {
+    type Reply = Option<String>;
+
+    async fn handle(
+        &mut self,
+        _: crate::GetApprovalEffort,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Option<String> {
+        self.role_effort(APPROVAL_EFFORT)
     }
 }
 
@@ -13267,6 +13364,7 @@ impl Agents {
             &self.subagent_model,
             &self.vision_model,
             &self.escalate_model,
+            &self.approval_model,
             &self.knowledge_harvester_model,
         ] {
             let mut slot = slot.write().unwrap_or_else(|e| e.into_inner());
@@ -15187,6 +15285,16 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             })
             .ok()
     });
+    // 239: same leniency as escalate_model / title_model.
+    let approval_model = cfg.approval_model.as_deref().and_then(|id| {
+        escalate_candidate(&catalog, &*configured, id)
+            .map_err(|e| {
+                tracing::warn!(
+                    "agent.approval_model: {e}; approval explainer inherits the title model"
+                )
+            })
+            .ok()
+    });
     // Same leniency as the title model: an unresolvable id harvests with the session's model.
     let knowledge_harvester_model = cfg.knowledge_harvester_model.as_deref().and_then(|id| {
         catalog
@@ -15203,6 +15311,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         title: cfg.title_effort.clone(),
         vision: cfg.vision_effort.clone(),
         escalate: cfg.escalate_effort.clone(),
+        approval: cfg.approval_effort.clone(),
         polish: voice_polish_effort,
         knowledge_harvester: cfg.knowledge_harvester_effort.clone(),
     };
@@ -15376,6 +15485,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             desk_efforts: HashMap::new(),
             vision_model: Arc::new(RwLock::new(vision_model)),
             escalate_model: Arc::new(RwLock::new(escalate_model)),
+            approval_model: Arc::new(RwLock::new(approval_model)),
             knowledge_harvester_model: Arc::new(RwLock::new(knowledge_harvester_model)),
             role_efforts: Arc::new(parking_lot::RwLock::new(role_efforts)),
             vision_error,
@@ -16641,6 +16751,7 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         subagent_effort: Arc::default(),
         vision_model: Arc::default(),
         escalate_model: Arc::default(),
+        approval_model: Arc::default(),
         knowledge_harvester_model: Arc::default(),
         role_efforts: Arc::default(),
         vision_error: None,
@@ -18381,6 +18492,63 @@ pub(crate) mod tests {
         assert_eq!(back.escalate_model, cfg.escalate_model);
         let cfg: AgentConfig = serde_yaml::from_str("model: x/y\n").unwrap();
         assert_eq!(cfg.escalate_model, None);
+    }
+
+    /// 239: `set_approval_model` mirrors `set_escalate_model` — catalog validation,
+    /// canonical bare id, config write before live swap, effective fallback to title model,
+    /// and `None` clears the slot.
+    #[tokio::test]
+    async fn set_approval_model_validates_and_reports_effective() {
+        let (_scratch, mut a) = agents().await;
+        let dir = a.rt.data_dir.clone();
+        a.catalog = Arc::new(vision_catalog(&dir));
+        a.configured = Arc::new(|ns: &str| ns == "testvis" || ns == "othervis");
+
+        let e = a.set_approval_model(Some("testvis/nothing")).unwrap_err();
+        assert!(e.contains("not a catalog entry"), "{e}");
+        let e = a.set_approval_model(Some("eyes")).unwrap_err();
+        assert!(e.contains("ambiguous"), "{e}");
+        assert!(a.approval_model().model.is_none());
+        assert!(!dir.join("config.yaml").exists());
+
+        // Unset: inherits the title model when there is one.
+        assert!(a.approval_model().effective.is_none());
+        *a.title_model.write().unwrap() =
+            Some(a.catalog.resolve("testvis/eyes", &|_| true).unwrap());
+        let g = a.approval_model();
+        assert!(g.model.is_none());
+        assert_eq!(g.effective.map(|m| m.id).as_deref(), Some("testvis/eyes"));
+
+        // Text-only is enough; bare unique id canonicalises.
+        let info = a.set_approval_model(Some("blind")).unwrap().unwrap();
+        assert_eq!(info.id, "testvis/blind");
+        let g = a.approval_model();
+        assert_eq!(g.model.map(|m| m.id).as_deref(), Some("testvis/blind"));
+        assert_eq!(g.effective.map(|m| m.id).as_deref(), Some("testvis/blind"));
+        let yaml = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+        assert!(yaml.contains("  approval_model: testvis/blind\n"), "{yaml}");
+
+        assert!(a.set_approval_model(None).unwrap().is_none());
+        let g = a.approval_model();
+        assert!(g.model.is_none());
+        assert_eq!(g.effective.map(|m| m.id).as_deref(), Some("testvis/eyes"));
+    }
+
+    /// 239: `agent.approval_model` defaults unset and `agent.approval_effort` defaults to `"low"`;
+    /// explicit `~`/`null` clears `approval_effort` to `None`.
+    #[test]
+    fn approval_model_config_defaults_and_round_trip() {
+        let cfg: AgentConfig = serde_yaml::from_str("model: x/y\n").unwrap();
+        assert_eq!(cfg.approval_model, None);
+        assert_eq!(cfg.approval_effort.as_deref(), Some("low"));
+
+        let cfg: AgentConfig =
+            serde_yaml::from_str("approval_model: cheap/a\napproval_effort: high\n").unwrap();
+        assert_eq!(cfg.approval_model.as_deref(), Some("cheap/a"));
+        assert_eq!(cfg.approval_effort.as_deref(), Some("high"));
+
+        let cleared: AgentConfig = serde_yaml::from_str("approval_effort: ~\n").unwrap();
+        assert_eq!(cleared.approval_effort, None);
     }
 
     /// 153 §9.2: `set_polish_model` validates against the catalog, writes

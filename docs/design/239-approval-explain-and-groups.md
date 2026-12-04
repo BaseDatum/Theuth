@@ -90,3 +90,27 @@ Configured in `config.yaml` under `tools.approval_ux` (sibling of `tools.approva
 - **Per-chat override menu (`⋯` on card):** persisting per-chat overrides for grouping/explanation mode in `sessions` SQLite rows is deferred to a follow-up so the initial schema stays minimal.
 - **Chat channels (Slack / Telegram / Signal):** single-card explanations and grouped approval cards are desktop/web UI only for now; chat channels continue rendering individual approvals as before.
 - **Double group training & L1–L3 promotion:** v1 puts all wire, class-key, exclusion, and `act()` framing in place and emits L0 `none`; training group-level heads and prequential scoring on group decisions are deferred to a follow-up.
+
+---
+
+## Follow-up: Dedicated Approval Explainer Helper Model (2026-12-04)
+
+Per owner request, approval explanations use their own helper model slot in **Settings → Models → Helpers** instead of reusing the title model role and cost bucket:
+
+- **Role & cost attribution (`crates/runtime/src/side_call.rs`):**
+  - `ModelRole::Approval` resolves `agent.approval_model` → `agent.title_model` → the session's model (mirroring `ModelRole::Escalate`).
+  - `CallKind::ApprovalExplain` (`"approval_explain"`) attributes single and grouped explanation calls separately from `title` on the Costs page.
+  - `Session::handle(ExplainSideCall)` uses `ModelRole::Approval` and `CallKind::ApprovalExplain`.
+- **Config keys (`agent.*` in `config.yaml`):**
+  - `agent.approval_model`: unset default (inherits `agent.title_model`, then the session's model).
+  - `agent.approval_effort`: default `"low"` (sent when `agent.approval_model` answers; `~` / `null` clears it to the model's default). Disabling explanations entirely continues to be controlled via `tools.approval_ux.explain_mode: off` (Settings → Agent → Approvals).
+- **RPCs (`AgentSettingsApi` in `crates/agent/src/rpc_settings.rs`, forwardable in `rpc_machines::SETTINGS_FORWARDABLE`):**
+  - `approval_model() -> ApprovalModel { model, effective }`
+  - `set_approval_model(model: Option<String>) -> Option<ModelInfo>`
+  - `approval_effort() -> Option<String>`
+  - `set_approval_effort(effort: Option<String>) -> Option<String>`
+- **Settings UI (`crates/desktop/ui/src/components/settings/Helpers.tsx`):**
+  - Adds the **Approval explainer** row with `ModelCombobox`, effort chips, fallback label `"Same as titles"`, capability gating (`useQuerySupport`), and 227 copy-to-other-machines support.
+- **UI wire bindings (`crates/desktop/ui/src/lib/approval-ux-wire.ts`, `sessions.ts`):**
+  - `approval-ux-wire.ts` re-exports all 239 wire types from generated `src/rpc/bindings/**` and calls `get_approval_ux_settings`, `set_approval_ux_settings`, `explain_approvals`, and `double_evaluate_group` through the generated `Api` client.
+  - `sessions.ts` handles `tools.approval-explained@1` directly in the typed `switch (item.key)` receive path.

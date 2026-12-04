@@ -1066,6 +1066,33 @@ pub struct SetEscalateEffort {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct GetEscalateEffort;
 
+/// `ask` → `Result<Option<ModelInfo>, String>`: persist `agent.approval_model`
+/// (design doc 239: plain-language approval explainer); `None` clears it (inherits
+/// the title model, then the session's model). Same validation as the title model:
+/// the id must resolve in the catalog; text capability is enough.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetApprovalModel {
+    /// `provider/model`, bare id, or `None`.
+    pub model: Option<String>,
+}
+
+/// `ask` → [`ApprovalModel`]: the approval explainer model and what it resolves to.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct GetApprovalModel;
+
+/// `ask` → `Result<Option<String>, String>`: persist `agent.approval_effort`,
+/// used when `agent.approval_model` answers an approval explanation; refused when
+/// the effective approval model does not take it. `None` clears it. Replies the stored value.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetApprovalEffort {
+    /// An effort keyword or token budget, or `None`.
+    pub effort: Option<String>,
+}
+
+/// `ask` → `Option<String>`: the live `agent.approval_effort`.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct GetApprovalEffort;
+
 /// `ask` → `Result<Option<ModelInfo>, String>`: persist `agent.knowledge_harvester_model`,
 /// the default model of the knowledge harvest (10 §5.2); `None` clears it
 /// (each session harvests with its own model). The id must resolve.
@@ -1135,6 +1162,17 @@ pub struct EscalateModel {
     /// `agent.escalate_model`, if set.
     pub model: Option<ModelInfo>,
     /// The model a tier-2 call uses today: `model`, else the title model;
+    /// `None` = each session's own model.
+    pub effective: Option<ModelInfo>,
+}
+
+/// The approval explainer slot as the UI shows it: what is set and what would answer (239).
+#[derive(Clone, Debug, Serialize, Deserialize, kameo::Reply, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ApprovalModel {
+    /// `agent.approval_model`, if set.
+    pub model: Option<ModelInfo>,
+    /// The model an approval explanation uses today: `model`, else the title model;
     /// `None` = each session's own model.
     pub effective: Option<ModelInfo>,
 }
@@ -4760,6 +4798,11 @@ pub struct AgentConfig {
     pub escalate_model: Option<String>,
     /// 194: a tier-2 call's reasoning effort when `escalate_model` answers; unset = no setting.
     pub escalate_effort: Option<String>,
+    /// Approval explainer model (design doc 239): explains pending tool approvals in plain
+    /// language. Unset = `title_model`; both unset = the session's model.
+    pub approval_model: Option<String>,
+    /// 239: reasoning effort when `approval_model` answers an approval explanation; default `"low"`.
+    pub approval_effort: Option<String>,
     /// Knowledge harvester: the default model of the knowledge harvest (10 §5.2)
     /// when the session has no own pick; unset = the session's model.
     pub knowledge_harvester_model: Option<String>,
@@ -4832,6 +4875,8 @@ impl Default for AgentConfig {
             vision_effort: None,
             escalate_model: None,
             escalate_effort: None,
+            approval_model: None,
+            approval_effort: Some("low".into()),
             knowledge_harvester_model: None,
             knowledge_harvester_effort: None,
             knowledge: KnowledgeUse::default(),

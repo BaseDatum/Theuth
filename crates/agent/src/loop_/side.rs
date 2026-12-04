@@ -37,14 +37,15 @@ pub(crate) struct Side {
 }
 
 /// 194: the side-call roles' own efforts — `agent.title_effort`,
-/// `agent.vision_effort`, `agent.escalate_effort`, `voice.polish_effort`,
-/// `agent.knowledge_harvester_effort` —
+/// `agent.vision_effort`, `agent.escalate_effort`, `agent.approval_effort`,
+/// `voice.polish_effort`, `agent.knowledge_harvester_effort` —
 /// live, one slot shared by the supervisor with every session; `None` = no setting.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RoleEfforts {
     pub title: Option<String>,
     pub vision: Option<String>,
     pub escalate: Option<String>,
+    pub approval: Option<String>,
     pub polish: Option<String>,
     pub knowledge_harvester: Option<String>,
 }
@@ -102,6 +103,10 @@ impl Shared {
         match role {
             ModelRole::Escalate => or_session(
                 own(&self.escalate_model, &efforts.escalate)
+                    .or_else(|| own(&self.title_model, &efforts.title)),
+            ),
+            ModelRole::Approval => or_session(
+                own(&self.approval_model, &efforts.approval)
                     .or_else(|| own(&self.title_model, &efforts.title)),
             ),
             ModelRole::Title => or_session(own(&self.title_model, &efforts.title)),

@@ -117,6 +117,23 @@ pub trait AgentSettingsApi {
     /// take it; `None` clears it. Returns the stored value. Escalation Off clears it too.
     #[method(name = "set_escalate_effort")]
     async fn set_escalate_effort(&self, effort: Option<String>) -> RpcResult<Option<String>>;
+    /// The approval explainer model (`agent.approval_model`, design doc 239)
+    /// and what an approval explanation resolves to today.
+    #[method(name = "approval_model")]
+    async fn approval_model(&self) -> RpcResult<agent::ApprovalModel>;
+    /// Persist `agent.approval_model`; `None` clears it (inherits the title
+    /// model, then the session's model). Rejects an id that is not a catalog
+    /// entry; a failed config write is an error and changes nothing.
+    #[method(name = "set_approval_model")]
+    async fn set_approval_model(&self, model: Option<String>) -> RpcResult<Option<ModelInfo>>;
+    /// 239: the live approval explainer effort (`agent.approval_effort`), sent when
+    /// `agent.approval_model` answers an approval explanation.
+    #[method(name = "approval_effort")]
+    async fn approval_effort(&self) -> RpcResult<Option<String>>;
+    /// Persist `agent.approval_effort`; refused when the effective approval model does not
+    /// take it; `None` clears it. Returns the stored value. Clearing the model clears it too.
+    #[method(name = "set_approval_effort")]
+    async fn set_approval_effort(&self, effort: Option<String>) -> RpcResult<Option<String>>;
     /// The knowledge harvester's default model (`agent.knowledge_harvester_model`), if
     /// set; unset = each session harvests with its own model.
     #[method(name = "knowledge_harvester_model")]
@@ -570,6 +587,22 @@ impl AgentSettingsApiServer for Server {
 
     async fn set_escalate_effort(&self, effort: Option<String>) -> RpcResult<Option<String>> {
         ask::<Agents, _>(agent::AGENT_ACTOR, agent::SetEscalateEffort { effort }).await
+    }
+
+    async fn approval_model(&self) -> RpcResult<agent::ApprovalModel> {
+        ask::<Agents, _>(agent::AGENT_ACTOR, agent::GetApprovalModel).await
+    }
+
+    async fn set_approval_model(&self, model: Option<String>) -> RpcResult<Option<ModelInfo>> {
+        ask::<Agents, _>(agent::AGENT_ACTOR, agent::SetApprovalModel { model }).await
+    }
+
+    async fn approval_effort(&self) -> RpcResult<Option<String>> {
+        ask::<Agents, _>(agent::AGENT_ACTOR, agent::GetApprovalEffort).await
+    }
+
+    async fn set_approval_effort(&self, effort: Option<String>) -> RpcResult<Option<String>> {
+        ask::<Agents, _>(agent::AGENT_ACTOR, agent::SetApprovalEffort { effort }).await
     }
 
     async fn knowledge_harvester_model(&self) -> RpcResult<Option<ModelInfo>> {

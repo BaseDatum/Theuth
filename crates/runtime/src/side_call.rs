@@ -43,6 +43,8 @@ pub enum CallKind {
     Polish,
     /// 219: the cell-nudge repair call (a plain run-me fence rewritten as a user cell).
     CellNudge,
+    /// 239: plain-language explanation of a pending single or grouped tool approval.
+    ApprovalExplain,
 }
 
 impl CallKind {
@@ -62,6 +64,7 @@ impl CallKind {
             Self::Consult => "consult",
             Self::Polish => "polish",
             Self::CellNudge => "cell_nudge",
+            Self::ApprovalExplain => "approval_explain",
         }
     }
 }
@@ -89,6 +92,7 @@ impl FromStr for CallKind {
             "consult" => Ok(Self::Consult),
             "polish" => Ok(Self::Polish),
             "cell_nudge" => Ok(Self::CellNudge),
+            "approval_explain" => Ok(Self::ApprovalExplain),
             _ => Err(format!("unknown CallKind: {s:?}")),
         }
     }
@@ -118,6 +122,8 @@ pub enum ModelRole {
     },
     /// `voice.polish_model` → `agent.title_model` → the session's model (153 §9.3).
     Polish,
+    /// `agent.approval_model` → `agent.title_model` → the session's model (239).
+    Approval,
 }
 
 /// `ask` on the `agent` actor → `Result<SideReply, String>`: one non-streaming,
@@ -194,6 +200,7 @@ mod tests {
             CallKind::Consult,
             CallKind::Polish,
             CallKind::CellNudge,
+            CallKind::ApprovalExplain,
         ] {
             assert_eq!(k.as_str().parse::<CallKind>().unwrap(), k);
         }

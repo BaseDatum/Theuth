@@ -1169,6 +1169,9 @@ agent:
                              # images then go to that provider, with extra calls. /vision or Settings → Agent loop
   # escalate_model: anthropic/claude-haiku-4-5  # tier 2 of the local decision oracle (57 §0.9): one cheap no-tools call answers a typed question the oracle abstained on;
                              # unset: inherits title_model, then the session's model. Must be a catalog `provider/model`. /escalate or Settings → Agent loop
+  # approval_model: anthropic/claude-haiku-4-5  # explains pending tool approvals in plain language (design doc 239);
+                             # unset: inherits title_model, then the session's model. Must be a catalog `provider/model`. Settings → Models → Helpers
+  # approval_effort: low       # reasoning effort when approval_model answers (default: low; ~ clears to the model's default); turn explanations off via tools.approval_ux.explain_mode: off
   # stream_idle_secs: 120     # seconds without a stream event before a model call is abandoned (36 §2.3); Settings → Agent loop
   # max_salvages: 2           # interrupted-reply recoveries per turn (stalled stream or output cap) before the turn errors (36 §2.4); 0 = off
   # status_every: 8           # tool calls between harness nudges asking the model to call set_status (212 §10); the first comes after 2; 0 = off; Settings → Agent loop
@@ -1592,7 +1595,7 @@ tools:
   #   min_group_size: 3       # fewer calls than this stay separate cards (2..20)
   #   collect_window_ms: 1500 # collect window in ms (shared with secret-read batching; 0..30000)
   #   collapse_after: 5       # collapse groups larger than this; flagged calls stay visible (2..50)
-  #   explain_mode: group     # group | each | off — title-model plain-language explanations
+  #   explain_mode: group     # group | each | off — approval-explainer plain-language explanations (model: agent.approval_model)
   #   explain_flagged: true   # include per-call explanations for outliers picked out by the group explanation
   #   skip_obvious: true      # skip model calls for obvious calls (single-path reads/writes, ls, git status)
   # pty_shell: ~        # program for `start` PTY jobs; default $SHELL, on Windows pwsh.exe else powershell.exe (58 §0.3)
@@ -2579,6 +2582,8 @@ mod wire_contract_tests {
             ("set_vision_effort", "agent"),
             ("escalate_effort", "agent"),
             ("set_escalate_effort", "agent"),
+            ("approval_effort", "agent"),
+            ("set_approval_effort", "agent"),
             ("subagent_effort", "agent"),
             ("set_subagent_effort", "agent"),
             ("advisor_on", "agent"),
