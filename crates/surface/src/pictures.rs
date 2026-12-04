@@ -1,6 +1,6 @@
 //! Picture fences on chat channels (design doc 164 D2, D6–D8).
 //!
-//! Signal, Telegram and Slack send a closed `json-render` (alias `jsonrender`), `mermaid` or
+//! Signal, Telegram, WhatsApp and Slack send a closed `json-render` (alias `jsonrender`), `mermaid` or
 //! `openui` fence as a PNG a connected client draws, or as the text [`picture_fallback`] when
 //! nobody can. [`picture_parts`] splits a reply at those fences; [`picture_preview`] is the
 //! live text of a draft that is still streaming; [`flatten`] is the text-only rendering for

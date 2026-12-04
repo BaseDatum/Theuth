@@ -372,6 +372,8 @@ pub const CATEGORIES: &[CategoryDef] = &[
             "slack_status",
             "telegram_link",
             "telegram_status",
+            "whatsapp_link",
+            "whatsapp_status",
         ],
         prefixes: &[],
     },
@@ -612,6 +614,8 @@ mod tests {
                     "slack_status",
                     "telegram_link",
                     "telegram_status",
+                    "whatsapp_link",
+                    "whatsapp_status",
                 ],
             ),
         ];

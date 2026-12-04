@@ -1,4 +1,4 @@
-//! 3D artifact picture preparation shared by Slack, Telegram, and Signal
+//! 3D artifact picture preparation shared by Slack, Telegram, Signal, and WhatsApp
 //! (design doc 236 §7.3, §8, §13 P5; contract §12 row P5).
 //!
 //! Turns a `Kind::Model` or `Kind::Scene` artifact into an upload-ready PNG image
@@ -22,7 +22,7 @@ use theuth_3d::{Appearance, RenderOpts};
 pub const MAX_PNG_BYTES: usize = artifact::MAX_PNG_BYTES as usize;
 /// Logical frame width for Slack in CSS px (design §7.3, `artifact::snapshot::SLACK_WIDTH`).
 pub const SLACK_WIDTH: u32 = artifact::snapshot::SLACK_WIDTH;
-/// Logical frame width for phone channels (Telegram, Signal) in CSS px (design §7.3).
+/// Logical frame width for phone channels (Telegram, Signal, WhatsApp) in CSS px (design §7.3).
 pub const PHONE_WIDTH: u32 = artifact::snapshot::PHONE_WIDTH;
 /// Device-pixel ratio channels target (design §7.3, `artifact::snapshot::SCALE`).
 pub const SCALE: u32 = artifact::snapshot::SCALE;
@@ -32,7 +32,7 @@ const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 /// Per-channel sizing and byte ceiling for 3D artifact preview PNGs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PictureTarget {
-    /// Target logical width in CSS px (`720` Slack, `560` Telegram/Signal).
+    /// Target logical width in CSS px (`720` Slack, `560` Telegram/Signal/WhatsApp).
     pub width_px: u32,
     /// Device-pixel ratio (`2` per design §7.3).
     pub scale: u32,
@@ -57,6 +57,13 @@ impl PictureTarget {
 
     /// Signal chat upload target: 560 px wide, scale 2, ≤ 4 MiB.
     pub const SIGNAL: Self = Self {
+        width_px: PHONE_WIDTH,
+        scale: SCALE,
+        max_bytes: MAX_PNG_BYTES,
+    };
+
+    /// WhatsApp chat upload target: 560 px wide, scale 2, ≤ 4 MiB.
+    pub const WHATSAPP: Self = Self {
         width_px: PHONE_WIDTH,
         scale: SCALE,
         max_bytes: MAX_PNG_BYTES,
@@ -559,6 +566,7 @@ mod tests {
         assert_eq!(PictureTarget::TELEGRAM.max_bytes, 4 * 1024 * 1024);
 
         assert_eq!(PictureTarget::SIGNAL, PictureTarget::TELEGRAM);
+        assert_eq!(PictureTarget::WHATSAPP, PictureTarget::TELEGRAM);
     }
 
     #[test]

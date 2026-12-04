@@ -113,7 +113,7 @@ impl Tool for RenderVisualTool {
     fn description(&self) -> String {
         "Render a visual (`json-render`, `mermaid`, `openui`, `html`, or raw `svg`) into PNG \
          and/or SVG files on disk, using the same renderer the desktop app draws. Use this to \
-         produce image files you can attach to Slack/Telegram/Signal via \
+         produce image files you can attach to Slack/Telegram/Signal/WhatsApp via \
          `message_user(files=[...])`, pass to external tools, or inspect visually. `kind: \"svg\"` \
          renders headlessly with no app connected; the other kinds require a connected desktop or \
          web app. Files are written under this session's artifacts renders directory; the result \

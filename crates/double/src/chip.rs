@@ -1,5 +1,5 @@
 //! The chip and the answer line as text (126 §10), shared by the TUI and the
-//! Slack / Signal / Telegram cards so every surface says the same thing.
+//! Slack / Signal / Telegram / WhatsApp cards so every surface says the same thing.
 
 use crate::events::{DoubleAnswered, DoublePredicted};
 

@@ -1,4 +1,4 @@
-//! Slash-command helpers shared by the Signal, Slack and Telegram adapters: the
+//! Slash-command helpers shared by the Signal, Slack, Telegram and WhatsApp adapters: the
 //! actor handles, reply formatters and argument parsers whose bodies were
 //! byte-identical in each (design docs 09 §9, 21, 98).
 

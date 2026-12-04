@@ -829,15 +829,15 @@ pub struct PeerOrigin {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ChannelOrigin {
-    /// slack | signal | telegram | plugin
+    /// slack | signal | telegram | whatsapp | plugin
     pub via: ChannelVia,
-    /// dm | group — a Slack channel and a Telegram group, supergroup or forum topic are `group`; Signal is DM-only today.
+    /// dm | group — a Slack channel, a Telegram group/supergroup/forum topic, or a WhatsApp group (`@g.us`) are `group`; Signal is DM-only today.
     pub chat: ChannelChat,
     /// The sender's label when it is not the owner (an allowed user), as the channel already names them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub from: Option<String>,
-    /// The channel or group title when the channel knows it (Slack channel name without `#`, Telegram group title).
+    /// The channel or group title when the channel knows it (Slack channel name without `#`, Telegram/WhatsApp group title).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub title: Option<String>,
@@ -854,6 +854,8 @@ pub enum ChannelVia {
     Signal,
     /// Telegram (private chat, group, supergroup or forum topic).
     Telegram,
+    /// WhatsApp (DM or group).
+    WhatsApp,
     /// 216 §10.3: a plugin's `input` request; `ChannelOrigin.from` is the plugin name, `chat` is `dm`.
     Plugin,
 }
@@ -865,7 +867,7 @@ pub enum ChannelVia {
 pub enum ChannelChat {
     /// A direct message / private chat.
     Dm,
-    /// A Slack channel; a Telegram group, supergroup or forum topic.
+    /// A Slack channel; a Telegram group, supergroup or forum topic; a WhatsApp group.
     Group,
 }
 

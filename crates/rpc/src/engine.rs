@@ -35,6 +35,8 @@ pub enum Host {
     Prompt,
     /// `t --link-signal`: the one-shot Signal pairing run.
     Signal,
+    /// `t --link-whatsapp`: the one-shot WhatsApp pairing run.
+    WhatsApp,
 }
 
 impl fmt::Display for Host {
@@ -46,6 +48,7 @@ impl fmt::Display for Host {
             Host::Acp => "acp",
             Host::Prompt => "prompt",
             Host::Signal => "signal",
+            Host::WhatsApp => "whatsapp",
         })
     }
 }

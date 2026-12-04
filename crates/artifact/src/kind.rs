@@ -266,7 +266,7 @@ pub fn receipt(a: &Artifact, x: &Receipt) -> String {
     }
     if a.kind == Kind::Html {
         out.push_str(
-            "\nlive page in the theuth app (desktop, web, phone); Slack/Telegram/Signal get the \
+            "\nlive page in the theuth app (desktop, web, phone); Slack/Telegram/Signal/WhatsApp get the \
              file; TUI the source. To change it: show{name, edits} or edit() the file above and \
              show{path} — never resend the page.",
         );
@@ -431,7 +431,7 @@ mod tests {
             "shown chart.html (v1 · 212 lines · 49.2 kB · 2 images inlined · height 600 · 2 edits \
              applied) · checked on desktop: height 612 · 1 warning(s) · file \
              /d/drafts/s/chart.html\n\
-             live page in the theuth app (desktop, web, phone); Slack/Telegram/Signal get the \
+             live page in the theuth app (desktop, web, phone); Slack/Telegram/Signal/WhatsApp get the \
              file; TUI the source. To change it: show{name, edits} or edit() the file above and \
              show{path} — never resend the page."
         );
