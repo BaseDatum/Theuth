@@ -741,6 +741,12 @@ async fn a_column_a_peer_attached_late_arrives_on_reannounce() {
     )
     .await;
     exchange(&a, &b).await;
+    // Simulate a peer from an older build (before stash) or expired stash so
+    // `reannounce` is exercised as the fallback path.
+    sqlx::query("DELETE FROM stash")
+        .execute(b.engine.store.pool())
+        .await
+        .unwrap();
     // B upgrades and restarts: the column appears, the fresh attach picks it up.
     exec(&b.pool, "ALTER TABLE tasks ADD COLUMN home TEXT").await;
     let Side { pool, dir, .. } = b;
@@ -820,6 +826,12 @@ async fn a_restamped_row_reaches_a_peer_that_dropped_its_columns() {
     )
     .await;
     exchange(&a, &b).await;
+    // Simulate a peer from an older build (before stash) or expired stash so
+    // `restamp_own_stats` is exercised as the fallback path.
+    sqlx::query("DELETE FROM stash")
+        .execute(b.engine.store.pool())
+        .await
+        .unwrap();
     exec(&b.pool, "ALTER TABLE engine_stats ADD COLUMN os_name TEXT").await;
     let Side { pool, dir, .. } = b;
     let engine = Engine::open(&dir.path().join("replica.sqlite"))
@@ -1011,4 +1023,452 @@ async fn a_wall_zero_change_only_fills_an_unclocked_null_column() {
         Some("renamed"),
         "a real write wins"
     );
+}
+
+async fn skewed_count(side: &Side) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM skewed")
+        .fetch_one(side.engine.store.pool())
+        .await
+        .unwrap()
+}
+
+async fn stash_count(side: &Side) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM stash")
+        .fetch_one(side.engine.store.pool())
+        .await
+        .unwrap()
+}
+
+/// Lane E (a): a batch carrying an HLC 1 hour in the future is parked in
+/// `skewed`, not applied, not recorded as applied (`has_batch`), and does not
+/// advance the receiver's clock; once local time catches up it applies cleanly.
+#[tokio::test]
+async fn future_skewed_batch_is_parked_and_applied_when_clock_catches_up() {
+    let (a, b) = (side().await, side().await);
+    let clock_before = b.engine.clock.snapshot();
+
+    // A's wall clock is 1 hour ahead of B's.
+    let future_wall = now_ms() + 3_600_000;
+    let future_hlc = crate::Hlc {
+        wall_ms: future_wall,
+        counter: 0,
+        origin: a.engine.origin().clone(),
+    };
+    let batch = crate::ChangeBatch {
+        origin: a.engine.origin().clone(),
+        seq: 1,
+        changes: vec![
+            crate::Change {
+                table: "tasks".into(),
+                pk: "t1".into(),
+                column: Some("title".into()),
+                value: crate::value::Val::Text("from-future".into()).encode(),
+                hlc: future_hlc.clone(),
+                deleted: false,
+            },
+            crate::Change {
+                table: "tasks".into(),
+                pk: "t1".into(),
+                column: Some("state".into()),
+                value: crate::value::Val::Text("todo".into()).encode(),
+                hlc: future_hlc.clone(),
+                deleted: false,
+            },
+        ],
+    };
+
+    // Defence in depth: direct `Clock::observe` refuses to move past `now + MAX_SKEW`.
+    b.engine.clock.observe(&future_hlc);
+    assert_eq!(
+        b.engine.clock.snapshot(),
+        clock_before,
+        "Clock::observe must refuse a stamp beyond now + MAX_SKEW"
+    );
+
+    // `apply` parks the batch without applying, observing, or recording in outbox.
+    assert!(
+        !b.engine.apply(&batch).await.unwrap(),
+        "skewed batch must not apply"
+    );
+    assert!(rows(&b.pool).await.is_empty(), "no rows written");
+    assert!(
+        !b.engine
+            .store
+            .has_batch(&batch.origin, batch.seq)
+            .await
+            .unwrap(),
+        "must not be recorded as applied while parked"
+    );
+    assert_eq!(
+        b.engine.clock.snapshot(),
+        clock_before,
+        "local clock must not move"
+    );
+    assert_eq!(skewed_count(&b).await, 1, "parked in skewed");
+    assert_eq!(
+        b.engine.stats().await.unwrap().skewed,
+        1,
+        "counted in Stats"
+    );
+    assert_eq!(
+        b.engine.retry_skewed().await.unwrap(),
+        0,
+        "still too far ahead before time advances"
+    );
+
+    // Advance B's clock by 1 hour: retry_skewed applies the parked batch.
+    b.engine.advance_now(Duration::from_secs(3600));
+    assert_eq!(
+        b.engine.retry_skewed().await.unwrap(),
+        1,
+        "parked batch applies once local time catches up"
+    );
+    assert_eq!(
+        rows(&b.pool).await,
+        vec![(
+            "t1".into(),
+            Some("from-future".into()),
+            Some("todo".into()),
+            None
+        )]
+    );
+    assert!(
+        b.engine
+            .store
+            .has_batch(&batch.origin, batch.seq)
+            .await
+            .unwrap(),
+        "recorded in outbox once applied"
+    );
+    assert_eq!(skewed_count(&b).await, 0, "cleared from skewed");
+    assert!(
+        b.engine.clock.snapshot().0 >= future_wall,
+        "clock observed once within MAX_SKEW"
+    );
+}
+
+/// Lane E (a2): `max_skew` is overridable in tests, skewed batches retry on
+/// the `apply` path (not only `retry_skewed`), expire after 7 days, and
+/// `Stats.skewed` defaults to 0 for older JSON payloads.
+#[tokio::test]
+async fn skewed_batch_retries_on_apply_path_and_stats_serde_default() {
+    let (a, b) = (side().await, side().await);
+    b.engine.set_max_skew(Duration::from_secs(10));
+
+    let future_hlc = crate::Hlc {
+        wall_ms: now_ms() + 30_000,
+        counter: 0,
+        origin: a.engine.origin().clone(),
+    };
+    let skewed_batch = crate::ChangeBatch {
+        origin: a.engine.origin().clone(),
+        seq: 1,
+        changes: vec![crate::Change {
+            table: "tasks".into(),
+            pk: "t1".into(),
+            column: Some("title".into()),
+            value: crate::value::Val::Text("first".into()).encode(),
+            hlc: future_hlc,
+            deleted: false,
+        }],
+    };
+    assert!(!b.engine.apply(&skewed_batch).await.unwrap());
+    assert_eq!(skewed_count(&b).await, 1);
+
+    // Advance B's clock by 25s (now within 10s skew) and deliver a second batch
+    // on the normal `apply` path: both batches land, with the parked one first.
+    b.engine.advance_now(Duration::from_secs(25));
+    let normal_batch = crate::ChangeBatch {
+        origin: a.engine.origin().clone(),
+        seq: 2,
+        changes: vec![crate::Change {
+            table: "tasks".into(),
+            pk: "t1".into(),
+            column: Some("state".into()),
+            value: crate::value::Val::Text("doing".into()).encode(),
+            hlc: crate::Hlc {
+                wall_ms: b.engine.now_ms(),
+                counter: 0,
+                origin: a.engine.origin().clone(),
+            },
+            deleted: false,
+        }],
+    };
+    assert!(b.engine.apply(&normal_batch).await.unwrap());
+    assert_eq!(skewed_count(&b).await, 0);
+    assert_eq!(
+        rows(&b.pool).await,
+        vec![(
+            "t1".into(),
+            Some("first".into()),
+            Some("doing".into()),
+            None
+        )]
+    );
+
+    // Expired skewed rows (> 7 days old) are dropped on retry.
+    sqlx::query(
+        "INSERT INTO skewed (origin, seq, max_wall_ms, batch, parked_at) VALUES ('old', 1, 9999999999999, x'00', 0)",
+    )
+    .execute(b.engine.store.pool())
+    .await
+    .unwrap();
+    b.engine
+        .has_skewed
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(b.engine.retry_skewed().await.unwrap(), 0);
+    assert_eq!(skewed_count(&b).await, 0, "expired skewed entry dropped");
+
+    // Backward-compatible Stats deserialization without `skewed`.
+    let old_json = r#"{"captured":1,"applied":2,"relayed":3,"echo":4,"outbox_rows":5}"#;
+    let parsed: crate::Stats = serde_json::from_str(old_json).unwrap();
+    assert_eq!(parsed.skewed, 0);
+}
+
+/// Lane E (b): column skew — B lacks columns `c` and `d`, A writes them, B
+/// stashes them without recording a `col_clock`; when B's table gains `c`
+/// (ALTER + re-attach), `c` appears while `d` stays stashed; a later local
+/// write on B to `c` is not overwritten by an older stash entry.
+#[tokio::test]
+async fn unknown_column_stashed_replayed_on_attach_and_newer_local_write_wins() {
+    let a = side_with(
+        "CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT, c TEXT, d TEXT, hlc TEXT)",
+        &["tasks"],
+    )
+    .await;
+    let b = side_with(
+        "CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT, hlc TEXT)",
+        &["tasks"],
+    )
+    .await;
+
+    exec(
+        &a.pool,
+        "INSERT INTO tasks (id, title, c, d) VALUES ('t1', 'one', 'from-a', 'extra-d'), ('t2', 'two', 'from-a-2', NULL)",
+    )
+    .await;
+    pump(&a, &b).await;
+
+    // Known columns landed; unknown columns `c` and `d` were stashed with no col_clock.
+    let title: String = sqlx::query_scalar("SELECT title FROM tasks WHERE id = 't1'")
+        .fetch_one(&b.pool)
+        .await
+        .unwrap();
+    assert_eq!(title, "one");
+    assert_eq!(stash_count(&b).await, 4, "t1.(c,d) and t2.(c,d) stashed");
+    {
+        let mut conn = b.engine.store.pool().acquire().await.unwrap();
+        let clocks = crate::store::col_clocks(&mut conn, "tasks", "t1")
+            .await
+            .unwrap();
+        assert!(clocks.contains_key("title"));
+        assert!(
+            !clocks.contains_key("c"),
+            "no col_clock recorded for skipped column c"
+        );
+        assert!(
+            !clocks.contains_key("d"),
+            "no col_clock recorded for skipped column d"
+        );
+    }
+
+    // Grab the stashed HLC for t1.c before replay so we can verify LWW later.
+    let stashed_c_hlc: String = sqlx::query_scalar(
+        "SELECT hlc FROM stash WHERE table_name = 'tasks' AND pk = 't1' AND column_name = 'c'",
+    )
+    .fetch_one(b.engine.store.pool())
+    .await
+    .unwrap();
+
+    // B's schema gains `c` (but not `d` yet), then re-opens and re-attaches.
+    exec(&b.pool, "ALTER TABLE tasks ADD COLUMN c TEXT").await;
+    let Side { pool, dir, .. } = b;
+    let engine = Engine::open(&dir.path().join("replica.sqlite"))
+        .await
+        .unwrap();
+    let handle = engine.attach(&pool, &["tasks"]).await.unwrap();
+    let b = Side {
+        engine,
+        pool,
+        handle,
+        dir,
+    };
+
+    let c_val = |pool: SqlitePool, id: &'static str| async move {
+        sqlx::query_scalar::<_, Option<String>>("SELECT c FROM tasks WHERE id = ?")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        c_val(b.pool.clone(), "t1").await.as_deref(),
+        Some("from-a"),
+        "stashed column c appeared on attach"
+    );
+    assert_eq!(
+        c_val(b.pool.clone(), "t2").await.as_deref(),
+        Some("from-a-2")
+    );
+    // `c` entries deleted from stash; `d` entries remain until `d` exists.
+    assert_eq!(stash_count(&b).await, 2, "only column d remains stashed");
+
+    // A later local write on B to `c` must NOT be overwritten by an older stash entry.
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    exec(
+        &b.pool,
+        "UPDATE tasks SET c = 'local-b', hlc = NULL WHERE id = 't1'",
+    )
+    .await;
+    b.handle.flush().await.unwrap();
+    // Also test an unflushed local write sitting in `_replica_log` for t2.
+    exec(
+        &b.pool,
+        "UPDATE tasks SET c = 'local-b-2', hlc = NULL WHERE id = 't2'",
+    )
+    .await;
+
+    // Re-insert the older stashed values for t1.c and t2.c and re-attach.
+    let old_hlc = crate::Hlc::parse(&stashed_c_hlc).unwrap();
+    {
+        let mut conn = b.engine.store.pool().acquire().await.unwrap();
+        crate::store::stash_put(
+            &mut conn,
+            "tasks",
+            "t1",
+            "c",
+            &old_hlc,
+            crate::value::Val::Text("stale-a".into())
+                .encode()
+                .as_deref(),
+            now_ms(),
+        )
+        .await
+        .unwrap();
+        crate::store::stash_put(
+            &mut conn,
+            "tasks",
+            "t2",
+            "c",
+            &old_hlc,
+            crate::value::Val::Text("stale-a-2".into())
+                .encode()
+                .as_deref(),
+            now_ms(),
+        )
+        .await
+        .unwrap();
+    }
+    exec(&b.pool, "ALTER TABLE tasks ADD COLUMN d TEXT").await;
+    let Side { pool, dir, .. } = b;
+    let engine = Engine::open(&dir.path().join("replica.sqlite"))
+        .await
+        .unwrap();
+    let handle = engine.attach(&pool, &["tasks"]).await.unwrap();
+    let b = Side {
+        engine,
+        pool,
+        handle,
+        dir,
+    };
+
+    assert_eq!(
+        c_val(b.pool.clone(), "t1").await.as_deref(),
+        Some("local-b"),
+        "later flushed local write on B is not overwritten by older stash"
+    );
+    assert_eq!(
+        c_val(b.pool.clone(), "t2").await.as_deref(),
+        Some("local-b-2"),
+        "later unflushed local write on B is not overwritten by older stash"
+    );
+    let d_val: Option<String> = sqlx::query_scalar("SELECT d FROM tasks WHERE id = 't1'")
+        .fetch_one(&b.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        d_val.as_deref(),
+        Some("extra-d"),
+        "column d landed on second upgrade"
+    );
+    assert_eq!(stash_count(&b).await, 0, "all stashed entries cleared");
+}
+
+/// Lane E (b2): stash keeps the highest HLC per `(table, pk, column)` and
+/// bounds both age (TTL) and row count (dropping oldest).
+#[tokio::test]
+async fn stash_keeps_highest_hlc_and_enforces_bounds() {
+    let b = side().await;
+    let mut conn = b.engine.store.pool().acquire().await.unwrap();
+    let h1 = crate::Hlc {
+        wall_ms: 1_000,
+        counter: 0,
+        origin: crate::PeerId("a".into()),
+    };
+    let h2 = crate::Hlc {
+        wall_ms: 2_000,
+        counter: 0,
+        origin: crate::PeerId("a".into()),
+    };
+    // Newer replaces older; older does not replace newer.
+    crate::store::stash_put(
+        &mut conn,
+        "tasks",
+        "k1",
+        "extra",
+        &h2,
+        crate::value::Val::Text("newer".into()).encode().as_deref(),
+        5_000,
+    )
+    .await
+    .unwrap();
+    crate::store::stash_put(
+        &mut conn,
+        "tasks",
+        "k1",
+        "extra",
+        &h1,
+        crate::value::Val::Text("older".into()).encode().as_deref(),
+        6_000,
+    )
+    .await
+    .unwrap();
+    drop(conn);
+    let rows = crate::store::stash_for_table(b.engine.store.pool(), "tasks")
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].hlc, h2.to_text());
+
+    // Insert 4 more rows with increasing stashed_at, then bound to max_rows = 3.
+    let mut conn = b.engine.store.pool().acquire().await.unwrap();
+    for i in 2..=5u64 {
+        let h = crate::Hlc {
+            wall_ms: i * 1_000,
+            counter: 0,
+            origin: crate::PeerId("a".into()),
+        };
+        crate::store::stash_put(
+            &mut conn,
+            "tasks",
+            &format!("k{i}"),
+            "extra",
+            &h,
+            None,
+            i * 10_000,
+        )
+        .await
+        .unwrap();
+    }
+    let (expired, over) = crate::store::bound_stash(&mut conn, 60_000, 1_000_000, 3)
+        .await
+        .unwrap();
+    assert_eq!((expired, over), (0, 2));
+    // Now expire entries older than 25_000 ms at now = 60_000 (cutoff = 35_000).
+    let (expired, over) = crate::store::bound_stash(&mut conn, 60_000, 25_000, 100)
+        .await
+        .unwrap();
+    assert_eq!((expired, over), (1, 0), "k3 (30_000) expired; k4, k5 stay");
+    drop(conn);
+    assert_eq!(stash_count(&b).await, 2);
 }

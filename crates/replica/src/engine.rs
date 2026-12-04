@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -39,6 +39,10 @@ const ECHO_WINDOW: Duration = Duration::from_millis(500);
 const RECENT_CAP: usize = 1024;
 /// Echo warnings are logged at most this often.
 const WARN_EVERY: Duration = Duration::from_secs(60);
+/// Maximum future wall-clock skew accepted from a peer's HLC (5 minutes).
+pub const MAX_SKEW: Duration = Duration::from_secs(5 * 60);
+/// Clock-skew warnings are logged at most this often per origin (10 minutes).
+pub(crate) const SKEW_WARN_EVERY: Duration = Duration::from_secs(10 * 60);
 /// Peers unseen longer than this do not pin outbox pruning; they recover via
 /// [`Engine::snapshot_batch`] when they return.
 pub(crate) const PEER_RETENTION: Duration = Duration::from_secs(7 * 86_400);
@@ -79,6 +83,10 @@ pub struct Stats {
     /// Batches held (own and relayed) after pruning.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub outbox_rows: u64,
+    /// Batches parked for excessive future HLC clock skew since start.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub skewed: u64,
 }
 
 #[derive(Default)]
@@ -88,6 +96,7 @@ pub(crate) struct Counters {
     relayed: AtomicU64,
     echo: AtomicU64,
     last_echo_warn_ms: AtomicU64,
+    pub(crate) skewed: AtomicU64,
 }
 
 /// One applied column write, for echo detection.
@@ -115,6 +124,8 @@ pub async fn stats() -> Option<Stats> {
 pub struct Clock {
     origin: PeerId,
     state: Mutex<(u64, u32)>,
+    max_skew_ms: AtomicU64,
+    now_offset_ms: AtomicI64,
 }
 
 impl Clock {
@@ -123,6 +134,8 @@ impl Clock {
         Self {
             origin,
             state: Mutex::new(last),
+            max_skew_ms: AtomicU64::new(MAX_SKEW.as_millis() as u64),
+            now_offset_ms: AtomicI64::new(0),
         }
     }
 
@@ -142,11 +155,49 @@ impl Clock {
     }
 
     /// Learn a stamp seen elsewhere so later ticks stay above it.
+    /// Refuses to move the clock beyond `now + MAX_SKEW` (defence in depth).
     pub fn observe(&self, seen: &Hlc) {
+        self.observe_at(seen, self.now_ms());
+    }
+
+    /// Like [`Self::observe`] against an explicit physical time `now_ms`.
+    /// Returns `false` and leaves the clock unchanged when `seen.wall_ms > now_ms + max_skew`.
+    pub fn observe_at(&self, seen: &Hlc, now_ms: u64) -> bool {
+        let limit = now_ms.saturating_add(self.max_skew_ms.load(Relaxed));
+        if seen.wall_ms > limit {
+            return false;
+        }
         let mut s = self.state.lock();
         if (seen.wall_ms, seen.counter) > *s {
             *s = (seen.wall_ms, seen.counter);
         }
+        true
+    }
+
+    /// Current physical time in ms (with any test clock offset applied).
+    pub(crate) fn now_ms(&self) -> u64 {
+        let base = now_ms();
+        let off = self.now_offset_ms.load(Relaxed);
+        if off >= 0 {
+            base.saturating_add(off as u64)
+        } else {
+            base.saturating_sub(off.unsigned_abs())
+        }
+    }
+
+    pub(crate) fn max_skew_ms(&self) -> u64 {
+        self.max_skew_ms.load(Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_max_skew(&self, max_skew: Duration) {
+        self.max_skew_ms.store(max_skew.as_millis() as u64, Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn advance_now(&self, delta: Duration) {
+        self.now_offset_ms
+            .fetch_add(delta.as_millis() as i64, Relaxed);
     }
 
     pub(crate) fn snapshot(&self) -> (u64, u32) {
@@ -210,6 +261,10 @@ pub struct Engine {
     /// 180: `(origin, table)` pairs an apply problem was already warned
     /// about; repeats log at debug (a mixed fleet replays ~10⁵ batches).
     warned: Mutex<HashSet<(String, String)>>,
+    /// Last `now_ms` a clock-skew warning was logged per origin (rate-limited to [`SKEW_WARN_EVERY`]).
+    pub(crate) skew_warned: Mutex<HashMap<PeerId, u64>>,
+    /// Fast-path flag: `true` while `skewed` may hold rows (starts `true` on open).
+    pub(crate) has_skewed: AtomicBool,
 }
 
 impl Engine {
@@ -252,7 +307,27 @@ impl Engine {
             counters: Counters::default(),
             recent: Mutex::new(VecDeque::new()),
             warned: Mutex::new(HashSet::new()),
+            skew_warned: Mutex::new(HashMap::new()),
+            has_skewed: AtomicBool::new(true),
         }))
+    }
+
+    pub(crate) fn now_ms(&self) -> u64 {
+        self.clock.now_ms()
+    }
+
+    pub(crate) fn max_skew_ms(&self) -> u64 {
+        self.clock.max_skew_ms()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_max_skew(&self, max_skew: Duration) {
+        self.clock.set_max_skew(max_skew);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn advance_now(&self, delta: Duration) {
+        self.clock.advance_now(delta);
     }
 
     /// Log an apply problem of `origin`'s rows in `table`: a warning the
@@ -344,6 +419,12 @@ impl Engine {
                 }
                 Err(e) => tracing::warn!("replica: retry parked {tables:?}: {e:#}"),
             }
+            if let Err(e) = self.replay_stash_locked(&tables).await {
+                tracing::warn!("replica: replay stash {tables:?}: {e:#}");
+            }
+            if let Err(e) = self.retry_skewed_locked().await {
+                tracing::warn!("replica: retry skewed: {e:#}");
+            }
             crate::sync::attached(&tables);
         }
         drop(guard);
@@ -408,7 +489,7 @@ impl Engine {
                     self.clock.observe(&h);
                     h
                 }
-                None => self.clock.tick(now_ms()),
+                None => self.clock.tick(self.now_ms()),
             };
             let value = if deleted {
                 None
@@ -450,6 +531,7 @@ impl Engine {
             relayed: self.counters.relayed.load(Relaxed),
             echo: self.counters.echo.load(Relaxed),
             outbox_rows: outbox_rows as u64,
+            skewed: self.counters.skewed.load(Relaxed),
         })
     }
 
@@ -583,9 +665,13 @@ impl Engine {
         Ok(batch)
     }
 
-    /// Periodic background maintenance: prune outbox, checkpoint WAL,
-    /// incrementally vacuum freed pages, and refresh query planner stats.
+    /// Periodic background maintenance: prune outbox, retry ready skewed
+    /// batches, checkpoint WAL, incrementally vacuum freed pages, and refresh
+    /// query planner stats.
     pub async fn maintain(&self) -> anyhow::Result<()> {
+        if let Err(e) = self.retry_skewed().await {
+            tracing::warn!("replica: retry skewed: {e:#}");
+        }
         let pruned = self.prune_outbox().await?;
         if pruned > 0 {
             tracing::debug!("replica: pruned {pruned} outbox row(s)");
@@ -1161,4 +1247,3 @@ mod tests {
         assert_eq!(outbox_seqs(&engine, &me).await, vec![6]);
     }
 }
-
