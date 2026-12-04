@@ -989,6 +989,18 @@ const NOUNS: [&str; 8] = [
 /// child on an external harness (06 §3.2, 75 §4).
 type AcpSpawn = (String, Option<PathBuf>, Option<Risk>, Vec<String>);
 
+/// Root metadata and initial environment inputs applied inside `acp_session` BEFORE
+/// `inherit_approvals`, overlay materialization, and `AcpChild` spawn (joint review #4).
+#[cfg(not(target_os = "ios"))]
+struct AcpInitialRoot {
+    project: Option<String>,
+    notebook: Option<String>,
+    mesh_id: Option<String>,
+    system: bool,
+    workspace: Option<String>,
+    environments: Option<Vec<String>>,
+}
+
 impl Agents {
     /// Resolve a config/row id; on failure keep it raw and carry the message
     /// for the session's next round to surface.
@@ -1066,7 +1078,7 @@ impl Agents {
                 }
                 let (cwd, cap, skills) = acp.map_or((None, None, Vec::new()), |a| (a.1, a.2, a.3));
                 let actor = self
-                    .acp_session(id, row, parent, _name, cwd, pick, cap, skills)
+                    .acp_session(id, row, parent, _name, cwd, pick, cap, skills, None)
                     .await?;
                 return Ok((id, actor));
             }
@@ -1404,6 +1416,7 @@ impl Agents {
         pick: (Option<&str>, Option<&str>),
         cap: Option<Risk>,
         skills: Vec<String>,
+        initial_root: Option<AcpInitialRoot>,
     ) -> anyhow::Result<LiveActor> {
         let entries = acp::load(&self.rt.data_dir)?;
         let (harness, engine) = crate::peers::parse_agent(&name).map_err(anyhow::Error::msg)?;
@@ -1684,88 +1697,141 @@ impl Agents {
                     .await?;
                 // 06 §8.4: the resolved cwd is stored, so a resume passes
                 // the session's own directory (opencode 2 requires it).
-                self.store
+                if let Err(e) = self
+                    .store
                     .set_acp(id, &name, Some(&cwd_path), &skills)
-                    .await?;
+                    .await
+                {
+                    let _ = self.store.delete_session(id).await;
+                    return Err(e);
+                }
                 (parent.map(|(p, n)| (p, n.to_string())), None)
             }
         };
-        self.inherit_approvals(id, parent.as_ref().map(|p| p.0))
-            .await;
-        // 193 B1: the child's tools (its MCP shim's `session_call_tool`) resolve relative paths
-        // where the harness runs, keeping the parent's write_root. The registry's `SetParent` is
-        // a `tell` and `inherit_approvals` may already have seated the child from its row (an
-        // entry `seat::inherit` would not touch), so copy the write_root here, then the cwd.
-        if let Some((p, _)) = &parent
-            && tools::seat::seat_of(id).write_root.is_none()
-        {
-            tools::seat::set_write_root(id, tools::seat::seat_of(*p).write_root);
-        }
-        tools::seat::set_cwd(id, Some(cwd_path.clone()));
-        self.mirror(id).await;
-        // 232 §6–7 / R6 #3: refuse to spawn any ACP/external harness child if environment
-        // restoration or guard setup paused the session (fail closed: never spawn unguarded).
-        refuse_if_session_env_paused(id)?;
-        // Apply session environment overlay (and SpawnWrap when guarded) after `inherit_approvals`
-        // has materialized any inherited environments.
-        let mut disable_inner_sandbox = false;
-        let transport = match pending_transport {
-            PendingTransport::Dial(dialer) => acp::Transport::Dial(dialer),
-            PendingTransport::Process(mut entry_cfg) => {
-                if let Some(ov) = tools::spawn_wrap::fetch_session_overlay(id).await? {
-                    let overlay_env = tools::spawn_wrap::resolved_overlay_env(&ov);
-                    for (k, v) in overlay_env {
-                        entry_cfg.env.insert(k, v);
-                    }
-                    if ov.guarded {
-                        let Some(wrap) = tools::spawn_wrap::spawn_wrap() else {
-                            anyhow::bail!(
-                                "environment requires guard: sandboxed, but no guard runtime (SpawnWrap) is installed"
-                            );
-                        };
-                        // 232 §8: disable inner harness sandboxes so theuth's outer OS guard is
-                        // the single kernel boundary (avoids macOS nested Seatbelt exit 71).
-                        // - Claude Code (`claude-agent-acp`): handled via `_meta.claudeCode.options`
-                        //   (`settings: {"sandbox":{"enabled":false}}` + `sandbox: {"enabled":false}`)
-                        //   inside `acp::Harness::connect_with_disable_inner_sandbox`.
-                        // - Codex (`codex-acp`): handled via ACP mode `agent-full-access` inside
-                        //   `connect_with_disable_inner_sandbox`; direct `codex` CLI gets `--sandbox`.
-                        disable_inner_sandbox = true;
-                        let kind = acp::HarnessKind::detect(
-                            Some(engine),
-                            Some(&entry_cfg.command),
-                            &entry_cfg.args,
-                            None,
-                        );
-                        if kind == Some(acp::HarnessKind::Codex) {
-                            let is_codex_acp = entry_cfg.command.contains("codex-acp")
-                                || entry_cfg.args.iter().any(|a| a.contains("codex-acp"));
-                            if !is_codex_acp
-                                && !entry_cfg
-                                    .args
-                                    .iter()
-                                    .any(|a| a == "--sandbox" || a.contains("sandbox_mode"))
-                            {
-                                entry_cfg.args.push("--sandbox".to_owned());
-                                entry_cfg.args.push("danger-full-access".to_owned());
-                            }
-                        }
-                        let wrapped = wrap
-                            .wrap_command(tools::spawn_wrap::SpawnSpec {
-                                session: id,
-                                program: PathBuf::from(&entry_cfg.command),
-                                args: entry_cfg.args.clone(),
-                                cwd: cwd_path.clone(),
-                                env: entry_cfg.env.clone(),
-                                is_pty: false,
-                            })
-                            .await?;
-                        entry_cfg.command = wrapped.program.to_string_lossy().into_owned();
-                        entry_cfg.args = wrapped.args;
-                        entry_cfg.env = wrapped.env;
-                    }
+        // Apply root metadata + initial environments, restore overlay/guard, and build the wrapped
+        // transport BEFORE spawning `AcpChild`; on any failure on a fresh session, tear down env
+        // state and delete the DB row so nothing leaks unguarded (joint review #4).
+        let setup_res: anyhow::Result<(acp::Transport, bool)> = async {
+            if let Some(init) = initial_root {
+                tools::seat::set_cwd(id, Some(cwd_path.clone()));
+                if init.project.is_some() {
+                    self.store.set_project(id, init.project.as_deref()).await?;
+                    self.search.invalidate();
                 }
-                acp::Transport::Process(entry_cfg.config())
+                if let Some(nb) = init.notebook.as_deref().filter(|n| !n.is_empty()) {
+                    self.store.set_notebook(id, Some(nb)).await?;
+                }
+                if let Some(mesh_id) = init.mesh_id.as_deref().filter(|s| !s.is_empty()) {
+                    self.store.set_mesh_id(id, Some(mesh_id)).await?;
+                }
+                if init.system {
+                    self.store.set_kind(id, SessionKind::System).await?;
+                }
+                let env_workspace = if init.system {
+                    None
+                } else {
+                    crate::env_hooks::set_session_created_lens(id, init.workspace.clone());
+                    init.workspace.as_deref()
+                };
+                resolve_and_persist_initial_session_environments(
+                    &self.store,
+                    id,
+                    init.environments.as_deref(),
+                    init.project.as_deref(),
+                    env_workspace,
+                )
+                .await
+                .map_err(anyhow::Error::msg)?;
+            }
+            self.inherit_approvals(id, parent.as_ref().map(|p| p.0))
+                .await;
+            // 193 B1: the child's tools (its MCP shim's `session_call_tool`) resolve relative paths
+            // where the harness runs, keeping the parent's write_root. The registry's `SetParent` is
+            // a `tell` and `inherit_approvals` may already have seated the child from its row (an
+            // entry `seat::inherit` would not touch), so copy the write_root here, then the cwd.
+            if let Some((p, _)) = &parent
+                && tools::seat::seat_of(id).write_root.is_none()
+            {
+                tools::seat::set_write_root(id, tools::seat::seat_of(*p).write_root);
+            }
+            tools::seat::set_cwd(id, Some(cwd_path.clone()));
+            self.mirror(id).await;
+            // 232 §6–7 / R6 #3: refuse to spawn any ACP/external harness child if environment
+            // restoration or guard setup paused the session (fail closed: never spawn unguarded).
+            refuse_if_session_env_paused(id)?;
+            // Apply session environment overlay (and SpawnWrap when guarded) after `inherit_approvals`
+            // has materialized any inherited or initial environments.
+            let mut disable_inner_sandbox = false;
+            let transport = match pending_transport {
+                PendingTransport::Dial(dialer) => acp::Transport::Dial(dialer),
+                PendingTransport::Process(mut entry_cfg) => {
+                    if let Some(ov) = tools::spawn_wrap::fetch_session_overlay(id).await? {
+                        let overlay_env = tools::spawn_wrap::resolved_overlay_env(&ov);
+                        for (k, v) in overlay_env {
+                            entry_cfg.env.insert(k, v);
+                        }
+                        if ov.guarded {
+                            let Some(wrap) = tools::spawn_wrap::spawn_wrap() else {
+                                anyhow::bail!(
+                                    "environment requires guard: sandboxed, but no guard runtime (SpawnWrap) is installed"
+                                );
+                            };
+                            // 232 §8: disable inner harness sandboxes so theuth's outer OS guard is
+                            // the single kernel boundary (avoids macOS nested Seatbelt exit 71).
+                            // - Claude Code (`claude-agent-acp`): handled via `_meta.claudeCode.options`
+                            //   (`settings: {"sandbox":{"enabled":false}}` + `sandbox: {"enabled":false}`)
+                            //   inside `acp::Harness::connect_with_disable_inner_sandbox`.
+                            // - Codex (`codex-acp`): handled via ACP mode `agent-full-access` inside
+                            //   `connect_with_disable_inner_sandbox`; direct `codex` CLI gets `--sandbox`.
+                            disable_inner_sandbox = true;
+                            let kind = acp::HarnessKind::detect(
+                                Some(engine),
+                                Some(&entry_cfg.command),
+                                &entry_cfg.args,
+                                None,
+                            );
+                            if kind == Some(acp::HarnessKind::Codex) {
+                                let is_codex_acp = entry_cfg.command.contains("codex-acp")
+                                    || entry_cfg.args.iter().any(|a| a.contains("codex-acp"));
+                                if !is_codex_acp
+                                    && !entry_cfg
+                                        .args
+                                        .iter()
+                                        .any(|a| a == "--sandbox" || a.contains("sandbox_mode"))
+                                {
+                                    entry_cfg.args.push("--sandbox".to_owned());
+                                    entry_cfg.args.push("danger-full-access".to_owned());
+                                }
+                            }
+                            let wrapped = wrap
+                                .wrap_command(tools::spawn_wrap::SpawnSpec {
+                                    session: id,
+                                    program: PathBuf::from(&entry_cfg.command),
+                                    args: entry_cfg.args.clone(),
+                                    cwd: cwd_path.clone(),
+                                    env: entry_cfg.env.clone(),
+                                    is_pty: false,
+                                })
+                                .await?;
+                            entry_cfg.command = wrapped.program.to_string_lossy().into_owned();
+                            entry_cfg.args = wrapped.args;
+                            entry_cfg.env = wrapped.env;
+                        }
+                    }
+                    acp::Transport::Process(entry_cfg.config())
+                }
+            };
+            Ok((transport, disable_inner_sandbox))
+        }
+        .await;
+        let (transport, disable_inner_sandbox) = match setup_res {
+            Ok(v) => v,
+            Err(e) => {
+                if !resumed {
+                    crate::env_hooks::notify_session_ended(id).await;
+                    let _ = self.store.delete_session(id).await;
+                }
+                return Err(e);
             }
         };
         // 176 A2: a child parked idle is back. Like `relaunch_acp_child`,
@@ -16386,15 +16452,27 @@ impl Message<CreateSession> for Agents {
                     .effort
                     .as_deref()
                     .filter(|e| *e != "default" && !e.is_empty());
-                let (id, _) = self
-                    .session(
-                        None,
-                        None,
-                        Some((harness.clone(), cwd, None, m.options.skills.clone())),
-                        (m.options.model.as_deref(), effort),
-                    )
-                    .await
-                    .map_err(|e| format!("{e:#}"))?;
+                let id = SessionId::new();
+                self.acp_session(
+                    id,
+                    None,
+                    None,
+                    harness.clone(),
+                    cwd,
+                    (m.options.model.as_deref(), effort),
+                    None,
+                    m.options.skills.clone(),
+                    Some(AcpInitialRoot {
+                        project,
+                        notebook: m.options.notebook.clone(),
+                        mesh_id: m.options.mesh_id.clone(),
+                        system: m.options.system,
+                        workspace: m.options.workspace.clone(),
+                        environments: m.options.environments.clone(),
+                    }),
+                )
+                .await
+                .map_err(|e| format!("{e:#}"))?;
                 self.store
                     .set_root_scope(id, PeerScope::Owner, None)
                     .await
@@ -16405,48 +16483,6 @@ impl Message<CreateSession> for Agents {
                     .set_scope(id, PeerScope::Owner, None)
                     .map_err(|e| e.to_string())?;
                 self.communication_changed(Some(id)).await;
-                if project.is_some() {
-                    self.store
-                        .set_project(id, project.as_deref())
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    self.search.invalidate();
-                }
-                if let Some(nb) = m.options.notebook.as_deref().filter(|n| !n.is_empty()) {
-                    self.store
-                        .set_notebook(id, Some(nb))
-                        .await
-                        .map_err(|e| e.to_string())?;
-                }
-                if let Some(mesh_id) = m.options.mesh_id.as_deref().filter(|s| !s.is_empty()) {
-                    self.store
-                        .set_mesh_id(id, Some(mesh_id))
-                        .await
-                        .map_err(|e| e.to_string())?;
-                }
-                if m.options.system {
-                    self.store
-                        .set_kind(id, SessionKind::System)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                }
-                // 232 §21.1 / §21.4 / B9 & 233 §7.2: record lens provenance (non-system only)
-                // and resolve initial environments (system sessions resolve by project only;
-                // fail closed on resolve or persist errors).
-                let env_workspace = if m.options.system {
-                    None
-                } else {
-                    crate::env_hooks::set_session_created_lens(id, m.options.workspace.clone());
-                    m.options.workspace.as_deref()
-                };
-                apply_initial_session_environments(
-                    &self.store,
-                    id,
-                    m.options.environments.as_deref(),
-                    project.as_deref(),
-                    env_workspace,
-                )
-                .await?;
                 return Ok(SessionOpen {
                     session: id,
                     root: id,
@@ -17173,16 +17209,15 @@ async fn restore_session_environments_with(
     }
 }
 
-/// 232 §21.1 / B9: resolve, persist, and activate initial environments for a newly created
-/// durable session, failing CLOSED (pausing the session and returning `Err`) on any resolve
-/// or persistence error.
-async fn apply_initial_session_environments(
+/// 232 §21.1 / B9: resolve and persist initial environments for a newly created session,
+/// failing CLOSED (pausing the session and returning `Err`) on any resolve or persistence error.
+async fn resolve_and_persist_initial_session_environments(
     store: &Store,
     id: SessionId,
     explicit: Option<&[String]>,
     project: Option<&str>,
     workspace: Option<&str>,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let (active, _available, skipped) =
         match crate::workspaces::resolve_environment_defaults_with_skipped(
             store, workspace, project, explicit,
@@ -17204,12 +17239,32 @@ async fn apply_initial_session_environments(
         );
     }
     if active.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     if let Err(e) = store.set_session_environments(id, &active).await {
         let msg = format!("persist session environments: {e:#}");
         tools::registry::set_session_env_paused(id, Some(format!("session paused: {msg}")));
         return Err(msg);
+    }
+    Ok(active)
+}
+
+/// 232 §21.1 / B9: resolve, persist, and activate initial environments for a newly created
+/// session, failing CLOSED (pausing the session and returning `Err`) on any resolve
+/// or persistence error.
+async fn apply_initial_session_environments(
+    store: &Store,
+    id: SessionId,
+    explicit: Option<&[String]>,
+    project: Option<&str>,
+    workspace: Option<&str>,
+) -> Result<(), String> {
+    let active = resolve_and_persist_initial_session_environments(
+        store, id, explicit, project, workspace,
+    )
+    .await?;
+    if active.is_empty() {
+        return Ok(());
     }
     let reg = ActorRef::<ToolRegistry>::lookup(REGISTRY_ACTOR)
         .ok()
@@ -31183,5 +31238,52 @@ for line in sys.stdin:
         let titles = store.search_titles().await.unwrap();
         assert!(!titles.iter().any(|t| t.0 == sys_proj.session));
         assert!(!titles.iter().any(|t| t.0 == sys_bare.session));
+    }
+
+    /// Regression (joint review #4): external-harness `CreateSession` must apply project and
+    /// initial environments BEFORE spawning `AcpChild`, failing closed and cleaning up the DB row
+    /// when environment activation pauses the session rather than leaking an unguarded child.
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn external_harness_create_session_applies_envs_before_spawn_and_cleans_up_on_error() {
+        let _g = crate::workspace_focus::ARCHIVE_TEST_LOCK.lock().await;
+        let (scratch, a) = agents().await;
+        let store = a.store.clone();
+        let acp_dir = scratch.path().join("acp");
+        std::fs::create_dir_all(&acp_dir).unwrap();
+        std::fs::write(
+            acp_dir.join("agents.yaml"),
+            "dummy-harness:\n  command: /usr/bin/true\n  plugin: false\n  mcp: false\n  skills: false\n",
+        )
+        .unwrap();
+
+        let agents = Agents::spawn(a);
+        // No `EnvOverlay` is installed in this unit test, so activating explicit environment
+        // `"prod"` pauses the session during `inherit_approvals` -> `refuse_if_session_env_paused`
+        // MUST reject before spawning `AcpChild` and clean up the created row.
+        let err = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    harness: Some("dummy-harness".into()),
+                    environments: Some(vec!["prod".into()]),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .expect_err("external-harness CreateSession must fail closed when env pauses session");
+        assert!(
+            err.to_string().contains("session environment is paused"),
+            "unexpected error: {err}"
+        );
+        let listed = agents.ask(ListSessions).await.unwrap();
+        assert!(
+            listed.is_empty(),
+            "failed external-harness CreateSession must not leak a DB row or live child: {listed:?}"
+        );
+        assert!(
+            store.list_sessions().await.unwrap().is_empty(),
+            "store must have no leaked session row after failed external-harness CreateSession"
+        );
     }
 }
