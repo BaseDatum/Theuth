@@ -12,6 +12,8 @@ import { CLOSE_DELAY } from './Rail'
 const POP_ROW =
   'flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm outline-hidden hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent pointer-coarse:h-10'
 
+const SPACES_POPOVER_CLASS = 'w-60 rounded-xl p-1'
+
 function shortcutHint(index: number): string | null {
   if (index < 0 || index >= 9) return null
   return `${isApple() ? '⌘' : 'Ctrl+'}${index + 1}`
@@ -25,6 +27,12 @@ function openNewWorkspaceDialog(): void {
   window.dispatchEvent(new CustomEvent('theuth:new-workspace'))
 }
 
+function selectWorkspace(navigate: ReturnType<typeof useNavigate>, ws: WorkspaceRecord): void {
+  const wasActive = ws.id === usePanes.getState().activeWorkspaceId
+  const switched = usePanes.getState().switchWorkspace(ws.id)
+  if (switched) navigateToWorkspace(navigate, switched, wasActive ? { ignoreRoute: true } : undefined)
+}
+
 function useInWorkspaceView(): boolean {
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   return pathname === '/workspace' || pathname.startsWith('/c/')
@@ -32,67 +40,137 @@ function useInWorkspaceView(): boolean {
 
 /**
  * Expanded sidebar's single "Spaces" row, placed directly below Inbox.
- * Clicking it opens the active workspace; hover chevron or right-click opens the switcher palette.
+ * On desktop, clicking it opens the anchored Spaces popover (same body as the collapsed rail);
+ * on phone (`isMobile`), tapping it opens the active workspace and the chevron opens the centered switcher dialog.
  */
 export function WorkspaceRow({ className }: { className?: string }) {
   const navigate = useNavigate()
-  const { isMobile, setOpenMobile } = useSidebar()
+  const { isMobile, setOpenMobile, state } = useSidebar()
   const workspaces = usePanes((s) => s.workspaces)
   const activeWorkspaceId = usePanes((s) => s.activeWorkspaceId)
   const active = workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0]
   const activeColor = workspaceColorClass(active?.color)
   const isActiveView = useInWorkspaceView()
+  const [open, setOpen] = useState(false)
+
+  useEffect(() => {
+    if (isMobile || state === 'collapsed') setOpen(false)
+  }, [isMobile, state])
+
+  const rowContent = (
+    <>
+      <Eye />
+      <span>Spaces</span>
+      {active && (
+        <span
+          data-active-workspace-name=""
+          className="ml-auto flex min-w-0 max-w-[5.5rem] items-center gap-1 text-xs text-fg-tertiary"
+        >
+          {activeColor && (
+            <span
+              className={cn('size-1.5 shrink-0 rounded-full', activeColor)}
+              aria-hidden
+            />
+          )}
+          <span className="truncate">{active.name}</span>
+        </span>
+      )}
+    </>
+  )
+
+  if (isMobile) {
+    return (
+      <SidebarMenuItem className="group/ws-row" data-tour="nav-workspace">
+        <SidebarMenuButton
+          isActive={isActiveView}
+          className={cn(className, 'pointer-fine:pr-8')}
+          aria-label="Spaces"
+          onClick={() => {
+            setOpenMobile(false)
+            navigateToWorkspace(navigate, active, { ignoreRoute: true })
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault()
+            openWorkspaceSwitcher()
+          }}
+        >
+          {rowContent}
+        </SidebarMenuButton>
+        <SidebarMenuAction
+          showOnHover
+          aria-label="Switch workspace"
+          title={`Switch workspace (${isApple() ? '⌘`' : 'Ctrl+`'})`}
+          className="top-2 right-2"
+          onClick={(e) => {
+            e.stopPropagation()
+            openWorkspaceSwitcher()
+          }}
+        >
+          <ChevronDown />
+        </SidebarMenuAction>
+      </SidebarMenuItem>
+    )
+  }
 
   return (
     <SidebarMenuItem className="group/ws-row" data-tour="nav-workspace">
-      <SidebarMenuButton
-        isActive={isActiveView}
-        className={cn(className, 'pointer-fine:pr-8')}
-        aria-label="Spaces"
-        onClick={() => {
-          if (isMobile) setOpenMobile(false)
-          navigateToWorkspace(navigate, active, { ignoreRoute: true })
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault()
-          openWorkspaceSwitcher()
+      <Popover
+        open={open}
+        onOpenChange={(next) => {
+          if (next && usePanes.getState().drag !== null) return
+          setOpen(next)
         }}
       >
-        <Eye />
-        <span>Spaces</span>
-        {active && (
-          <span
-            data-active-workspace-name=""
-            className="ml-auto flex min-w-0 max-w-[5.5rem] items-center gap-1 text-xs text-fg-tertiary"
+        <PopoverTrigger
+          asChild
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowRight' && !open && usePanes.getState().drag === null) {
+              e.preventDefault()
+              setOpen(true)
+            }
+          }}
+        >
+          <SidebarMenuButton
+            type="button"
+            isActive={isActiveView}
+            className={className}
+            aria-label="Spaces"
+            onContextMenu={(e) => {
+              e.preventDefault()
+              setOpen(true)
+            }}
           >
-            {activeColor && (
-              <span
-                className={cn('size-1.5 shrink-0 rounded-full', activeColor)}
-                aria-hidden
-              />
-            )}
-            <span className="truncate">{active.name}</span>
-          </span>
-        )}
-      </SidebarMenuButton>
-      <SidebarMenuAction
-        showOnHover
-        aria-label="Switch workspace"
-        title={`Switch workspace (${isApple() ? '⌘`' : 'Ctrl+`'})`}
-        className="top-2 right-2"
-        onClick={(e) => {
-          e.stopPropagation()
-          openWorkspaceSwitcher()
-        }}
-      >
-        <ChevronDown />
-      </SidebarMenuAction>
+            {rowContent}
+          </SidebarMenuButton>
+        </PopoverTrigger>
+        <PopoverContent
+          side="right"
+          align="start"
+          sideOffset={8}
+          collisionPadding={8}
+          aria-label="Spaces"
+          className={SPACES_POPOVER_CLASS}
+        >
+          <SpacesPopoverBody
+            workspaces={workspaces}
+            activeWorkspaceId={activeWorkspaceId}
+            onSelect={(ws) => {
+              setOpen(false)
+              selectWorkspace(navigate, ws)
+            }}
+            onNew={() => {
+              setOpen(false)
+              openNewWorkspaceDialog()
+            }}
+          />
+        </PopoverContent>
+      </Popover>
     </SidebarMenuItem>
   )
 }
 
-/** Popover menu body for the collapsed rail's Workspace icon (exported for unit tests). */
-export function WorkspacesRailMenu({
+/** Shared popover body for both the expanded desktop Spaces row and the collapsed icon rail. */
+export function SpacesPopoverBody({
   workspaces,
   activeWorkspaceId,
   onSelect,
@@ -105,9 +183,10 @@ export function WorkspacesRailMenu({
 }) {
   const liveWs = usePanes((s) => s.ws)
   return (
-    <div className="flex flex-col gap-0.5" data-workspaces-rail-menu="">
+    <div className="flex flex-col gap-0.5" data-spaces-popover="" data-workspaces-rail-menu="">
       <div className="px-2 py-1 text-[11px] font-medium text-fg-tertiary">Spaces</div>
-      <ul>
+      {/* Liquid Glass: keep overflow-y-auto on the inner list, never on PopoverContent. */}
+      <ul className="max-h-72 overflow-y-auto overscroll-contain">
         {workspaces.map((ws, i) => {
           const isCurrent = ws.id === activeWorkspaceId
           const count = workspacePaneCount(ws, liveWs, activeWorkspaceId)
@@ -143,13 +222,16 @@ export function WorkspacesRailMenu({
         })}
       </ul>
       <div className="my-1 h-px bg-border" />
-      <button type="button" className={POP_ROW} onClick={onNew}>
+      <button type="button" data-spaces-new="" className={POP_ROW} onClick={onNew}>
         <Plus className="size-4 shrink-0" />
         <span className="truncate">New workspace…</span>
       </button>
     </div>
   )
 }
+
+/** Backwards-compatible alias for unit tests. */
+export const WorkspacesRailMenu = SpacesPopoverBody
 
 /**
  * Collapsed icon rail's Workspace entry: hover opens popover listing workspaces to switch to;
@@ -225,17 +307,18 @@ export function WorkspaceRail({ itemClass, wrap }: { itemClass: string; wrap(tri
       <PopoverContent
         side="right"
         align="start"
-        className="w-60 p-1"
+        collisionPadding={8}
+        aria-label="Spaces"
+        className={SPACES_POPOVER_CLASS}
         onPointerEnter={onEnter}
         onPointerLeave={onLeave}
       >
-        <WorkspacesRailMenu
+        <SpacesPopoverBody
           workspaces={workspaces}
           activeWorkspaceId={activeWorkspaceId}
           onSelect={(ws) => {
             setOpen(false)
-            const switched = usePanes.getState().switchWorkspace(ws.id)
-            if (switched) navigateToWorkspace(navigate, switched)
+            selectWorkspace(navigate, ws)
           }}
           onNew={() => {
             setOpen(false)

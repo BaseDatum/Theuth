@@ -2,12 +2,12 @@ import '../settings/test-dom'
 import { act, createElement as h } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { SidebarProvider } from '@/components/ui/sidebar'
+import { SidebarMenu, SidebarProvider, useSidebar } from '@/components/ui/sidebar'
 import { hydrateWorkspaces, STORAGE_KEY, usePanes, WORKSPACES_STORAGE_KEY } from '@/lib/panes'
 import { PROJECT_COLOR_KEYS } from '@/lib/project-style'
 import { tiling, untile } from '@/lib/panes.testing'
 import { WorkspaceHost } from './WorkspaceSwitcher'
-import { WorkspacesRailMenu } from './Workspaces'
+import { WorkspaceRail, WorkspaceRow, WorkspacesRailMenu } from './Workspaces'
 
 const navigate = vi.hoisted(() => vi.fn())
 const routerEnv = vi.hoisted(() => ({ present: false, pathname: '/', searchStr: '' }))
@@ -296,4 +296,225 @@ test('context menu and NewWorkspaceDialog colour pickers render bg-project-* rad
   await act(async () => plumRadio.click())
   expect(usePanes.getState().workspaces.find((w) => w.id === created.id)?.color).toBe('plum')
   expect(document.querySelector('[data-workspace-context-menu]')).toBeNull()
+})
+
+function stubMatchMedia(matcher: (query: string) => boolean) {
+  const prev = window.matchMedia
+  window.matchMedia = ((query: string) => ({
+    matches: matcher(query),
+    media: query,
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia
+  return () => {
+    window.matchMedia = prev
+  }
+}
+
+test('expanded desktop Spaces row renders anchored popover (not centered dialog), closes on Escape/outside/selection, and keeps sidebar open', async () => {
+  tiling(['a'])
+  const review = usePanes.getState().createWorkspace('Review', { color: 'lapis' })
+  usePanes.getState().switchWorkspaceByIndex(0)
+
+  let sidebarState: ReturnType<typeof useSidebar> | null = null
+  function Capture() {
+    sidebarState = useSidebar()
+    return null
+  }
+
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  await act(async () => {
+    root.render(
+      h(
+        SidebarProvider,
+        { rail: true, defaultOpen: true },
+        h(Capture),
+        h(SidebarMenu, null, h(WorkspaceRow, { className: 'h-9' })),
+        h(WorkspaceHost),
+      ),
+    )
+  })
+  unmount = async () => {
+    await act(async () => root.unmount())
+  }
+
+  expect(sidebarState!.isMobile).toBe(false)
+  expect(sidebarState!.open).toBe(true)
+  expect(host.querySelector('button[aria-label="Switch workspace"]')).toBeNull()
+
+  const spacesBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Spaces"]')!
+  await act(async () => spacesBtn.click())
+
+  // Renders anchored popover with unified SpacesPopoverBody, never the centered switcher dialog.
+  const popoverContent = document.body.querySelector<HTMLElement>('[data-slot="popover-content"][aria-label="Spaces"]')
+  expect(popoverContent).not.toBeNull()
+  expect(popoverContent!.querySelector('[data-spaces-popover]')).not.toBeNull()
+  expect(popoverContent!.querySelector('[data-workspaces-rail-menu]')).not.toBeNull()
+  expect(document.body.querySelector('input[aria-label="Filter workspaces"]')).toBeNull()
+  expect(document.body.querySelector('[data-slot="dialog-content"]')).toBeNull()
+
+  // Escape closes the popover.
+  await act(async () => {
+    popoverContent!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  })
+  expect(document.body.querySelector('[data-spaces-popover]')).toBeNull()
+
+  // ArrowRight opens the popover.
+  await act(async () => {
+    spacesBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+  })
+  expect(document.body.querySelector('[data-spaces-popover]')).not.toBeNull()
+
+  // Outside click closes the popover (flush a tick so Radix's DismissableLayer attaches its document listener).
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0))
+  })
+  await act(async () => {
+    document.body.dispatchEvent(
+      Object.assign(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }), {
+        pointerId: 1,
+        pointerType: 'mouse',
+      }),
+    )
+    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))
+  })
+  expect(document.body.querySelector('[data-spaces-popover]')).toBeNull()
+
+  // Reopen and select Review: switches workspace, navigates, closes popover, keeps sidebar expanded.
+  navigate.mockClear()
+  await act(async () => spacesBtn.click())
+  const reviewBtn = document.body.querySelector<HTMLButtonElement>(`[data-rail-workspace="${review.id}"]`)!
+  expect(reviewBtn).not.toBeNull()
+  await act(async () => reviewBtn.click())
+  expect(document.body.querySelector('[data-spaces-popover]')).toBeNull()
+  expect(usePanes.getState().activeWorkspaceId).toBe(review.id)
+  expect(navigate).toHaveBeenCalledWith({ to: '/workspace' })
+  expect(sidebarState!.open).toBe(true)
+
+  // Clicking "New workspace…" closes the popover and opens NewWorkspaceDialog.
+  await act(async () => spacesBtn.click())
+  const newBtn = document.body.querySelector<HTMLButtonElement>('[data-spaces-new]')!
+  await act(async () => newBtn.click())
+  expect(document.body.querySelector('[data-spaces-popover]')).toBeNull()
+  expect(document.body.querySelector('#new-workspace-name')).not.toBeNull()
+})
+
+test('collapsed desktop Spaces rail popover uses the same popover component and keeps sidebar collapsed on switch', async () => {
+  tiling(['a'])
+  const review = usePanes.getState().createWorkspace('Review', { color: 'lapis' })
+  usePanes.getState().switchWorkspaceByIndex(0)
+
+  let sidebarState: ReturnType<typeof useSidebar> | null = null
+  function Capture() {
+    sidebarState = useSidebar()
+    return null
+  }
+
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  await act(async () => {
+    root.render(
+      h(
+        SidebarProvider,
+        { rail: true, defaultOpen: false },
+        h(Capture),
+        h(WorkspaceRail, { itemClass: 'size-9', wrap: (trigger) => trigger }),
+        h(WorkspaceHost),
+      ),
+    )
+  })
+  unmount = async () => {
+    await act(async () => root.unmount())
+  }
+
+  expect(sidebarState!.open).toBe(false)
+  const railBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Spaces"]')!
+  const ptr = (type: string) =>
+    Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true }), { pointerId: 1, pointerType: 'mouse' })
+
+  await act(async () => {
+    railBtn.dispatchEvent(ptr('pointerover'))
+    railBtn.dispatchEvent(ptr('pointerenter'))
+  })
+
+  const popoverContent = document.body.querySelector<HTMLElement>('[data-slot="popover-content"][aria-label="Spaces"]')
+  expect(popoverContent).not.toBeNull()
+  expect(popoverContent!.querySelector('[data-spaces-popover]')).not.toBeNull()
+  expect(document.body.querySelector('[data-slot="dialog-content"]')).toBeNull()
+  expect(document.body.querySelector('input[aria-label="Filter workspaces"]')).toBeNull()
+
+  navigate.mockClear()
+  await act(async () => {
+    popoverContent!.querySelector<HTMLButtonElement>(`[data-rail-workspace="${review.id}"]`)!.click()
+  })
+  expect(document.body.querySelector('[data-spaces-popover]')).toBeNull()
+  expect(usePanes.getState().activeWorkspaceId).toBe(review.id)
+  expect(navigate).toHaveBeenCalledWith({ to: '/workspace' })
+  expect(sidebarState!.open).toBe(false)
+})
+
+test('phone (isMobile) Spaces row still uses the centered WorkspaceSwitcherDialog and not the desktop popover', async () => {
+  const restoreMedia = stubMatchMedia((q) => q.includes('max-width: 767px'))
+  tiling(['a'])
+  usePanes.getState().createWorkspace('Review', { color: 'lapis' })
+  usePanes.getState().switchWorkspaceByIndex(0)
+
+  let sidebarState: ReturnType<typeof useSidebar> | null = null
+  function Capture() {
+    sidebarState = useSidebar()
+    return null
+  }
+
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(
+        h(
+          SidebarProvider,
+          { rail: true, defaultOpen: true },
+          h(Capture),
+          h(SidebarMenu, null, h(WorkspaceRow, { className: 'h-9' })),
+          h(WorkspaceHost),
+        ),
+      )
+    })
+    unmount = async () => {
+      await act(async () => root.unmount())
+      restoreMedia()
+    }
+
+    expect(sidebarState!.isMobile).toBe(true)
+    await act(async () => sidebarState!.setOpenMobile(true))
+
+    // Tapping the Switch workspace chevron opens the centered WorkspaceSwitcherDialog, not a popover.
+    const switchBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Switch workspace"]')!
+    expect(switchBtn).not.toBeNull()
+    await act(async () => switchBtn.click())
+    expect(document.body.querySelector('[data-slot="dialog-content"][aria-label="Switch workspace"]')).not.toBeNull()
+    expect(document.body.querySelector('input[aria-label="Filter workspaces"]')).not.toBeNull()
+    expect(document.body.querySelector('[data-slot="popover-content"]')).toBeNull()
+    expect(document.body.querySelector('[data-spaces-popover]')).toBeNull()
+    expect(sidebarState!.openMobile).toBe(false)
+
+    // Dismiss dialog, reopen sheet, tap Spaces button: navigates directly and never opens popover.
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('theuth:workspace-switcher'))
+    })
+    await act(async () => sidebarState!.setOpenMobile(true))
+    navigate.mockClear()
+    const spacesBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Spaces"]')!
+    await act(async () => spacesBtn.click())
+    expect(document.body.querySelector('[data-spaces-popover]')).toBeNull()
+    expect(sidebarState!.openMobile).toBe(false)
+    expect(navigate).toHaveBeenCalledWith({ to: '/c/$session', params: { session: 'a' } })
+  } catch (err) {
+    restoreMedia()
+    throw err
+  }
 })

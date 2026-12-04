@@ -458,24 +458,34 @@ test('Inbox is the first row, Spaces sits directly below Inbox with Eye icon, an
   expect(wsItem.querySelector('.lucide-eye')).not.toBeNull()
   expect(wsItem.querySelector('.lucide-layout-dashboard')).toBeNull()
   expect(wsItem.querySelector('[data-active-workspace-name]')?.textContent).toBe('Main')
-  // Clicking the Spaces row opens the active workspace view.
-  navigate.mockClear()
-  await click(wsItem.querySelector<HTMLButtonElement>('button[aria-label="Spaces"]')!)
-  expect(navigate).toHaveBeenCalledTimes(1)
-  // Single row — workspaces are never listed as sub-rows in the sidebar.
+  // Single row — workspaces are never listed as sub-rows in the sidebar, and no dialog chevron on desktop.
   expect(wsItem.querySelectorAll('li').length).toBe(0)
-  // Hover chevron and right-click open the switcher palette.
+  expect(wsItem.querySelector('button[aria-label="Switch workspace"]')).toBeNull()
+
+  // On expanded desktop, clicking Spaces opens the anchored Spaces popover (not the centered switcher dialog).
   const switcherSpy = vi.fn()
   window.addEventListener('theuth:workspace-switcher', switcherSpy)
   try {
-    await click(wsItem.querySelector<HTMLButtonElement>('button[aria-label="Switch workspace"]')!)
-    expect(switcherSpy).toHaveBeenCalledTimes(1)
+    navigate.mockClear()
+    const spacesBtn = wsItem.querySelector<HTMLButtonElement>('button[aria-label="Spaces"]')!
+    await click(spacesBtn)
+    expect(switcherSpy).not.toHaveBeenCalled()
+    expect(navigate).not.toHaveBeenCalled()
+    const popover = document.body.querySelector('[data-slot="popover-content"] [data-spaces-popover]')
+    expect(popover).not.toBeNull()
+    expect(popover!.querySelector('[data-rail-workspace="main"]')).not.toBeNull()
+
+    // Selecting the workspace closes the popover and navigates.
+    await click(popover!.querySelector<HTMLButtonElement>('[data-rail-workspace="main"]')!)
+    expect(document.body.querySelector('[data-spaces-popover]')).toBeNull()
+    expect(navigate).toHaveBeenCalledTimes(1)
+
+    // Right-click on expanded desktop also opens the popover instead of the centered dialog.
     await act(async () => {
-      wsItem.querySelector<HTMLButtonElement>('button[aria-label="Spaces"]')!.dispatchEvent(
-        new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
-      )
+      spacesBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
     })
-    expect(switcherSpy).toHaveBeenCalledTimes(2)
+    expect(switcherSpy).not.toHaveBeenCalled()
+    expect(document.body.querySelector('[data-slot="popover-content"] [data-spaces-popover]')).not.toBeNull()
   } finally {
     window.removeEventListener('theuth:workspace-switcher', switcherSpy)
   }
@@ -825,6 +835,24 @@ test('on phone (isMobile): SidebarRowActions and Chat shortcut hint are hidden, 
     await openSheet()
     await click(row('Settings').item.querySelector<HTMLButtonElement>('button')!)
     expect(navigate).toHaveBeenCalledWith({ to: '/settings' })
+    expect(controls!.openMobile).toBe(false)
+
+    // Spaces row on phone keeps the Switch workspace chevron (dialog) instead of the desktop popover.
+    await openSheet()
+    const spacesItem = row('Spaces').item
+    const switchBtn = spacesItem.querySelector<HTMLButtonElement>('button[aria-label="Switch workspace"]')
+    expect(switchBtn).not.toBeNull()
+    const switcherSpy = vi.fn()
+    window.addEventListener('theuth:workspace-switcher', switcherSpy)
+    try {
+      await click(switchBtn!)
+      expect(switcherSpy).toHaveBeenCalledTimes(1)
+      expect(document.body.querySelector('[data-spaces-popover]')).toBeNull()
+    } finally {
+      window.removeEventListener('theuth:workspace-switcher', switcherSpy)
+    }
+    await click(spacesItem.querySelector<HTMLButtonElement>('button[aria-label="Spaces"]')!)
+    expect(document.body.querySelector('[data-spaces-popover]')).toBeNull()
     expect(controls!.openMobile).toBe(false)
   } finally {
     await act(async () => root.unmount())
