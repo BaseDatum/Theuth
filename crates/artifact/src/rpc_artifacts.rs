@@ -191,7 +191,7 @@ pub trait ArtifactArtifactsApi {
     /// (design 236 §6.3, contract §10). Accepts the same allowlisted paths as
     /// `get_attachment` (`<root>/{attachments,browser,computer,artifacts}`, or
     /// a private tree's root when `session` names its owner); refuses payloads
-    /// larger than `artifact::MAX_BYTES`.
+    /// larger than `artifact::MAX_BYTES` (`artifact::MAX_MODEL_BYTES` for 3D models).
     #[method(name = "artifact_bytes", with_extensions)]
     async fn artifact_bytes(
         &self,
@@ -589,7 +589,7 @@ impl ArtifactArtifactsApiServer for Server {
         )
         .await
         .map_err(failed)?;
-        read_artifact_bytes_file(&real, &path, artifact::MAX_BYTES).await
+        read_artifact_bytes_file(&real, &path, max_bytes_for_artifact(&real)).await
     }
 
     async fn doc_get_attachment(
@@ -721,6 +721,16 @@ pub(crate) fn mime_for_artifact_bytes(path: &std::path::Path) -> String {
             .first_or_octet_stream()
             .essence_str()
             .to_string(),
+    }
+}
+
+/// Byte ceiling for `artifact_bytes`: 3D models use [`artifact::MAX_MODEL_BYTES`],
+/// everything else uses [`artifact::MAX_BYTES`].
+pub(crate) fn max_bytes_for_artifact(path: &std::path::Path) -> u64 {
+    if artifact::kind::of(&path.to_string_lossy()) == artifact::Kind::Model {
+        artifact::MAX_MODEL_BYTES
+    } else {
+        artifact::MAX_BYTES
     }
 }
 
@@ -1166,5 +1176,29 @@ mod tests {
             .await
             .expect_err("oversize payload must be refused");
         assert!(err.message().contains("exceeds limit"));
+    }
+
+    #[test]
+    fn max_bytes_for_artifact_uses_model_ceiling_for_3d_models() {
+        assert_eq!(
+            max_bytes_for_artifact(Path::new("artifacts/flange.glb")),
+            artifact::MAX_MODEL_BYTES
+        );
+        assert_eq!(
+            max_bytes_for_artifact(Path::new("artifacts/part.stl")),
+            artifact::MAX_MODEL_BYTES
+        );
+        assert_eq!(
+            max_bytes_for_artifact(Path::new("artifacts/part.3mf")),
+            artifact::MAX_MODEL_BYTES
+        );
+        assert_eq!(
+            max_bytes_for_artifact(Path::new("artifacts/flange.preview.png")),
+            artifact::MAX_BYTES
+        );
+        assert_eq!(
+            max_bytes_for_artifact(Path::new("artifacts/plot.scene3d")),
+            artifact::MAX_BYTES
+        );
     }
 }

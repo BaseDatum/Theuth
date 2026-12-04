@@ -195,7 +195,7 @@ pub async fn connect(running: &Running) -> anyhow::Result<WsClient> {
     let client = WsClientBuilder::default()
         .set_headers(headers)
         .max_request_size(64 << 20)
-        .max_response_size(64 << 20)
+        .max_response_size(160 << 20)
         .build(format!("ws://{listen}"))
         .await?;
     // Take the cache out while awaiting the peer: unrelated endpoints never

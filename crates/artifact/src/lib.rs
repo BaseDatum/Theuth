@@ -88,7 +88,7 @@ pub const ARTIFACT_ACTOR: &str = "artifact";
 /// Largest artifact, any kind (35 §9).
 pub const MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// Largest 3D model artifact (236 contract §6).
-pub const MAX_MODEL_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_MODEL_BYTES: u64 = 100 * 1024 * 1024;
 /// Largest preview PNG sidecar (236 contract §6).
 pub const MAX_PNG_BYTES: u64 = 4 * 1024 * 1024;
 

@@ -85,11 +85,11 @@ pub async fn accept(
     let (stop_handle, server) = stop_channel();
     // One WebSocket per ACP child's MCP shim plus every UI and `t` CLI call:
     // jsonrpsee's default 100 refuses the ~95th child with 429, silently.
-    // Raise response body ceiling to 64 MiB so `artifact_bytes` (design 236) can
-    // return base64-encoded 3D models up to MAX_MODEL_BYTES (16 MiB raw -> ~21.3 MiB base64).
+    // Raise response body ceiling to 160 MiB so `artifact_bytes` (design 236) can
+    // return base64-encoded 3D models up to MAX_MODEL_BYTES (100 MiB raw -> ~133.3 MiB base64).
     let config = ServerConfig::builder()
         .max_connections(4096)
-        .max_response_body_size(64 << 20)
+        .max_response_body_size(160 << 20)
         .enable_ws_ping(PingConfig::new().ping_interval(std::time::Duration::from_secs(20)))
         .build();
     let services = ServerBuilder::new().set_config(config).to_service_builder();

@@ -14,16 +14,16 @@ pub const HARD_MAX_STATEMENTS: usize = 4_096;
 /// Minimum allowed `max_faces_per_part` per eval.
 pub const MIN_MAX_FACES_PER_PART: usize = 1_000;
 /// Default `max_faces_per_part` per eval.
-pub const DEFAULT_MAX_FACES_PER_PART: usize = 50_000;
+pub const DEFAULT_MAX_FACES_PER_PART: usize = 500_000;
 /// Hard ceiling for `max_faces_per_part` per eval.
-pub const HARD_MAX_FACES_PER_PART: usize = 200_000;
+pub const HARD_MAX_FACES_PER_PART: usize = 500_000;
 
 /// Minimum allowed wall-clock eval timeout (ms).
 pub const MIN_EVAL_MS: u64 = 200;
 /// Default wall-clock eval timeout (ms).
-pub const DEFAULT_EVAL_MS: u64 = 2_000;
+pub const DEFAULT_EVAL_MS: u64 = 10_000;
 /// Hard ceiling for wall-clock eval timeout (ms).
-pub const HARD_MAX_EVAL_MS: u64 = 10_000;
+pub const HARD_MAX_EVAL_MS: u64 = 60_000;
 
 /// Default abandoned eval (zombie) budget before refusing new evals.
 pub const DEFAULT_MAX_ZOMBIES: usize = 2;
@@ -50,10 +50,10 @@ pub const EVAL_BURST: u32 = 5;
 
 /// Minimum GLB artifact ceiling (1 MiB).
 pub const MIN_GLB_MAX_BYTES: u64 = 1024 * 1024;
-/// Default GLB artifact ceiling (16 MiB).
-pub const DEFAULT_GLB_MAX_BYTES: u64 = 16 * 1024 * 1024;
-/// Hard ceiling for GLB artifact size (32 MiB).
-pub const HARD_MAX_GLB_MAX_BYTES: u64 = 32 * 1024 * 1024;
+/// Default GLB artifact ceiling (100 MiB).
+pub const DEFAULT_GLB_MAX_BYTES: u64 = 100 * 1024 * 1024;
+/// Hard ceiling for GLB artifact size (100 MiB).
+pub const HARD_MAX_GLB_MAX_BYTES: u64 = 100 * 1024 * 1024;
 
 /// Minimum PNG byte ceiling (256 KiB).
 pub const MIN_PNG_MAX_BYTES: u64 = 256 * 1024;
@@ -110,9 +110,9 @@ pub struct ThreeDConfig {
     pub enabled: bool,
     /// Maximum forma script statements per evaluation (`16..=4096`).
     pub max_statements: usize,
-    /// Maximum faces per generated part (`1000..=200000`).
+    /// Maximum faces per generated part (`1000..=500000`).
     pub max_faces_per_part: usize,
-    /// Wall-clock timeout per evaluation in milliseconds (`200..=10000`).
+    /// Wall-clock timeout per evaluation in milliseconds (`200..=60000`).
     pub eval_ms: u64,
     /// Abandoned evaluations tolerated before refusing new ones (`0..=4`).
     pub max_zombies: usize,
@@ -120,7 +120,7 @@ pub struct ThreeDConfig {
     pub concurrent: usize,
     /// Maximum evaluations per session per minute (`1..=120`).
     pub evals_per_min: u32,
-    /// Maximum GLB artifact size in bytes (`1 MiB..=32 MiB`).
+    /// Maximum GLB artifact size in bytes (`1 MiB..=100 MiB`).
     pub glb_max_bytes: u64,
     /// Maximum rendered PNG size in bytes (`256 KiB..=4 MiB`).
     pub png_max_bytes: u64,
