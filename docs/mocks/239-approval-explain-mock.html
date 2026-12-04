@@ -1,0 +1,120 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+:root{
+  --fg:var(--foreground,#1a1612); --mut:var(--muted-foreground,#6b6560);
+  --wb:color-mix(in srgb, #d97706 9%, var(--background,#fff));
+  --wbd:color-mix(in srgb, #d97706 38%, transparent);
+  --wt:#b45309; --dng:#b91c1c;
+}
+@media (prefers-color-scheme: dark){:root{--wt:#f59e0b;--dng:#f87171}}
+body{margin:0;font-family:var(--font-sans,system-ui,sans-serif);color:var(--fg);background:transparent;font-size:14px}
+.wrap{display:flex;flex-direction:column;gap:22px;padding:4px 0 8px}
+.state{display:grid;grid-template-columns:150px 1fr;gap:16px;align-items:start}
+.label{font-size:11.5px;color:var(--mut);padding-top:12px;line-height:1.45}
+.label b{display:block;color:var(--fg);font-weight:600;font-size:12.5px;margin-bottom:2px}
+.card{border:1px solid var(--wbd);background:var(--wb);border-radius:12px;padding:12px 16px}
+.head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.title{font-weight:500;color:var(--wt)}
+.chip{font-size:11px;border:1px solid var(--border,#ddd);border-radius:999px;padding:1px 8px;color:var(--mut)}
+pre{margin:4px 0 0;font-family:var(--font-mono,ui-monospace,monospace);font-size:12px;line-height:20px;color:var(--mut);white-space:pre-wrap}
+.why{margin-top:8px;display:flex;gap:8px;align-items:flex-start;font-size:13px;line-height:1.45;min-height:19px}
+.why svg{flex:none;margin-top:2px;opacity:.7}
+.why .src{color:var(--mut);font-size:11px;margin-left:4px;white-space:nowrap}
+.why.fade{animation:fade .35s ease}
+@keyframes fade{from{opacity:0;transform:translateY(-2px)}to{opacity:1}}
+.shim{height:10px;border-radius:5px;margin-top:5px;background:linear-gradient(90deg,
+  color-mix(in srgb,var(--fg) 7%,transparent) 0%,color-mix(in srgb,var(--fg) 16%,transparent) 50%,color-mix(in srgb,var(--fg) 7%,transparent) 100%);
+  background-size:200% 100%;animation:sh 1.3s linear infinite}
+@keyframes sh{from{background-position:200% 0}to{background-position:-200% 0}}
+.loadtxt{font-size:12px;color:var(--mut)}
+.caution{color:var(--dng)}
+.caution b{font-weight:600}
+.btns{margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.btn{font:inherit;font-size:13px;border-radius:8px;padding:5px 12px;border:1px solid var(--border,#d4cfc8);background:var(--background,#fff);color:var(--fg);cursor:pointer}
+.btn.primary{background:var(--fg);color:var(--background,#fff);border-color:var(--fg)}
+.btn.ghost{border-color:transparent;background:none;color:var(--mut);margin-left:auto}
+.done{opacity:.6}
+.note{font-size:11.5px;color:var(--mut);margin-top:6px}
+@media (max-width:560px){.state{grid-template-columns:1fr;gap:4px}.label{padding-top:0}}
+</style></head><body>
+<div class="wrap">
+
+<div class="state">
+  <div class="label"><b>1 · Explaining</b>Card appears at once; buttons live. One shimmer line where the sentence will land, so nothing jumps.</div>
+  <div class="card">
+    <div class="head"><span class="title">approval: shell (mutating)</span><span class="chip">double · none</span></div>
+    <pre>$ find . -name '*.orig' -mtime +7 -print0 | xargs -0 git rm --cached -q
+cwd ~/Develop/skymoore/theuth</pre>
+    <div class="why">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2z"/></svg>
+      <div style="flex:1"><span class="loadtxt">Explaining…</span><div class="shim" style="width:72%"></div></div>
+    </div>
+    <div class="btns"><button class="btn primary">Allow</button><button class="btn">Deny</button><button class="btn ghost">Always ask for shell</button></div>
+  </div>
+</div>
+
+<div class="state">
+  <div class="label"><b>2 · Explained</b>Sentence fades in over the shimmer. Plain-language what-it-does, not a verdict.</div>
+  <div class="card">
+    <div class="head"><span class="title">approval: shell (mutating)</span><span class="chip">double · none</span></div>
+    <pre>$ find . -name '*.orig' -mtime +7 -print0 | xargs -0 git rm --cached -q
+cwd ~/Develop/skymoore/theuth</pre>
+    <div class="why fade">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2z"/></svg>
+      <div>Stops git tracking every <code>.orig</code> merge leftover older than a week in this repo; the files stay on disk.<span class="src">title model</span></div>
+    </div>
+    <div class="btns"><button class="btn primary">Allow</button><button class="btn">Deny</button><button class="btn ghost">Always ask for shell</button></div>
+  </div>
+</div>
+
+<div class="state">
+  <div class="label"><b>3 · Explained, with a caution</b>When the model sees reach beyond the obvious (outside cwd, network, public, deletes), the sentence turns red and leads with it.</div>
+  <div class="card">
+    <div class="head"><span class="title">approval: http_request (mutating)</span><span class="chip">double · none</span></div>
+    <pre>POST https://api.github.com/repos/skymoore/theuth/releases
+body {"tag_name":"v0.42.0","draft":false,"generate_release_notes":true}
+headers Authorization: secret github.token</pre>
+    <div class="why fade caution">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z"/></svg>
+      <div><b>Public:</b> publishes release v0.42.0 of skymoore/theuth immediately (not a draft), using your GitHub token.<span class="src">title model</span></div>
+    </div>
+    <div class="btns"><button class="btn primary">Allow</button><button class="btn">Deny</button><button class="btn ghost">Always ask for http_request</button></div>
+  </div>
+</div>
+
+<div class="state">
+  <div class="label"><b>4 · Obvious — no call</b>The described args already say it (read a file, <code>ls</code>, <code>git status</code>, write one path). No line, no shimmer, no model spend.</div>
+  <div class="card">
+    <div class="head"><span class="title">approval: write_file (mutating)</span><span class="chip">double · none</span></div>
+    <pre>path ~/Develop/skymoore/theuth/docs/design/231-approval-explain.md
+content 84 lines, 3.9 KB</pre>
+    <div class="btns"><button class="btn primary">Allow</button><button class="btn">Deny</button><button class="btn ghost">Always ask for write_file</button></div>
+  </div>
+</div>
+
+<div class="state">
+  <div class="label"><b>5 · Couldn't explain</b>Timeout (~6 s) or model error: shimmer collapses to one muted line with a retry. Never blocks the buttons.</div>
+  <div class="card">
+    <div class="head"><span class="title">approval: pods_exec (destructive)</span><span class="chip">double · none</span></div>
+    <pre>pod ingest-7c9f-x2 · ns data-prod
+command sh -c "redis-cli -n 3 --scan --pattern 'q:*' | xargs redis-cli -n 3 del"</pre>
+    <div class="why" style="color:var(--mut);font-size:12px">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>
+      <div>No explanation — model timed out. <a href="#" style="color:inherit">Retry</a></div>
+    </div>
+    <div class="btns"><button class="btn primary">Allow</button><button class="btn">Deny</button><button class="btn ghost">Always ask for pods_exec</button></div>
+  </div>
+</div>
+
+<div class="state">
+  <div class="label"><b>6 · Decided while explaining</b>You (or the double) answer before the sentence lands: the call is cancelled and the card resolves to the tool row as today.</div>
+  <div class="card done">
+    <div class="head"><span class="title">shell · allowed</span><span class="chip">you · 1.2 s</span></div>
+    <pre>$ cargo test -p theuth-tools approval:: -j 4</pre>
+    <div class="note">explanation cancelled</div>
+  </div>
+</div>
+
+</div>
+</body></html>

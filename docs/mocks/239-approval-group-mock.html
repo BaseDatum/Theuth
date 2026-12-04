@@ -1,0 +1,171 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+:root{
+  --fg:var(--foreground,#1a1612); --mut:var(--muted-foreground,#6b6560);
+  --bd:var(--border,#e2ddd6);
+  --wb:color-mix(in srgb,#d97706 8%,var(--background,#fff));
+  --wbd:color-mix(in srgb,#d97706 38%,transparent);
+  --wt:#b45309; --dng:#b91c1c; --ok:#15803d;
+  --tint:color-mix(in srgb,var(--fg) 5%,transparent);
+}
+@media (prefers-color-scheme: dark){:root{--wt:#f59e0b;--dng:#f87171;--ok:#4ade80}}
+*{box-sizing:border-box}
+body{margin:0;font-family:var(--font-sans,system-ui,sans-serif);color:var(--fg);background:transparent;font-size:14px}
+.wrap{display:flex;flex-direction:column;gap:26px;padding:4px 0 8px}
+.state{display:grid;grid-template-columns:160px 1fr;gap:16px;align-items:start}
+.label{font-size:11.5px;color:var(--mut);padding-top:12px;line-height:1.45}
+.label b{display:block;color:var(--fg);font-weight:600;font-size:12.5px;margin-bottom:2px}
+.card{border:1px solid var(--wbd);background:var(--wb);border-radius:12px;padding:12px 16px;min-width:0}
+.head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.title{font-weight:600}
+.sub{font-size:12px;color:var(--mut)}
+.chip{font-size:11px;border:1px solid var(--bd);border-radius:999px;padding:1px 8px;color:var(--mut);white-space:nowrap}
+.chip.d{color:var(--dng);border-color:color-mix(in srgb,var(--dng) 40%,transparent)}
+.mono{font-family:var(--font-mono,ui-monospace,monospace);font-size:12px}
+.collect{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--mut);background:var(--tint);border-radius:8px;padding:5px 10px;margin-bottom:10px}
+.dot{width:8px;height:8px;border-radius:50%;background:#f59e0b;animation:p 1s ease-in-out infinite}
+@keyframes p{50%{opacity:.3}}
+.why{margin-top:8px;display:flex;gap:8px;align-items:flex-start;font-size:13px;line-height:1.45}
+.why svg{flex:none;margin-top:2px;opacity:.7}
+.why .src{color:var(--mut);font-size:11px;margin-left:4px;white-space:nowrap}
+.caution{color:var(--dng)}
+.shim{height:10px;border-radius:5px;margin-top:5px;background:linear-gradient(90deg,color-mix(in srgb,var(--fg) 7%,transparent),color-mix(in srgb,var(--fg) 16%,transparent),color-mix(in srgb,var(--fg) 7%,transparent));background-size:200% 100%;animation:sh 1.3s linear infinite}
+@keyframes sh{from{background-position:200% 0}to{background-position:-200% 0}}
+.rows{margin-top:10px;border-top:1px solid var(--bd)}
+.row{display:grid;grid-template-columns:18px 1fr auto;gap:8px;align-items:center;padding:5px 0;border-bottom:1px solid var(--bd)}
+.row .cmd{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--mut)}
+.row.flag .cmd{color:var(--fg)}
+.row.flag{background:color-mix(in srgb,var(--dng) 6%,transparent);margin:0 -8px;padding:5px 8px;border-radius:6px}
+.row .acts{display:flex;gap:4px;align-items:center}
+.row .exp{grid-column:2/4;font-size:12.5px;line-height:1.4;padding:2px 0 3px}
+.ck{width:14px;height:14px;border:1.5px solid var(--bd);border-radius:4px;display:grid;place-items:center;font-size:10px}
+.ck.on{background:var(--fg);border-color:var(--fg);color:var(--background,#fff)}
+.ck.part{background:var(--fg);border-color:var(--fg);color:var(--background,#fff)}
+.mini{font:inherit;font-size:11.5px;border-radius:6px;padding:2px 8px;border:1px solid var(--bd);background:var(--background,#fff);color:var(--fg);cursor:pointer}
+.mini.ghost{border-color:transparent;background:none;color:var(--mut)}
+.more{font-size:12px;color:var(--mut);padding:6px 0 0;display:flex;gap:6px;align-items:center;cursor:pointer}
+.btns{margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.btn{font:inherit;font-size:13px;border-radius:8px;padding:5px 12px;border:1px solid var(--bd);background:var(--background,#fff);color:var(--fg);cursor:pointer}
+.btn.primary{background:var(--fg);color:var(--background,#fff);border-color:var(--fg)}
+.btn.ghost{border-color:transparent;background:none;color:var(--mut)}
+.ml{margin-left:auto}
+.st{font-size:11px;white-space:nowrap}
+.st.ok{color:var(--ok)} .st.no{color:var(--dng)}
+.bar{display:flex;height:5px;border-radius:3px;overflow:hidden;margin-top:10px;background:var(--tint)}
+.bar i{display:block}
+.set{border:1px solid var(--bd);border-radius:12px;padding:4px 16px;background:var(--card,transparent)}
+.srow{display:grid;grid-template-columns:1fr auto;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--bd)}
+.srow:last-child{border-bottom:0}
+.srow .t{font-size:13px} .srow .d{font-size:11.5px;color:var(--mut);margin-top:2px}
+.seg{display:inline-flex;border:1px solid var(--bd);border-radius:7px;overflow:hidden;font-size:12px}
+.seg span{padding:3px 9px;color:var(--mut)} .seg span.on{background:var(--fg);color:var(--background,#fff)}
+.tog{width:30px;height:17px;border-radius:9px;background:var(--fg);position:relative}
+.tog:after{content:"";position:absolute;right:2px;top:2px;width:13px;height:13px;border-radius:50%;background:var(--background,#fff)}
+.num{font-size:12px;border:1px solid var(--bd);border-radius:6px;padding:2px 8px;font-family:var(--font-mono,monospace)}
+@media (max-width:600px){.state{grid-template-columns:1fr;gap:4px}.label{padding-top:0}}
+</style></head><body>
+<div class="wrap">
+
+<!-- A: collecting -->
+<div class="state">
+  <div class="label"><b>A · Collecting</b>Same collect window as the secret-read batch card (default 1.5 s). The card shows on the first call and grows. The group explanation is already loading.</div>
+  <div class="card">
+    <div class="collect"><span class="dot"></span>Collecting — 17 shell calls from 3 agents … window closes in <b style="color:var(--fg)">1</b> s</div>
+    <div class="head"><span class="title">Allow 17 shell calls?</span><span class="sub">main + test-runner + linter · mutating</span><span class="chip ml">double · none</span></div>
+    <div class="why"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2z"/></svg><div style="flex:1"><span class="sub">Explaining the group…</span><div class="shim" style="width:80%"></div></div></div>
+    <div class="btns"><button class="btn primary" disabled style="opacity:.5">Allow all</button><button class="btn">Deny all</button><span class="sub ml">Buttons unlock when the window closes</span></div>
+  </div>
+</div>
+
+<!-- B: collapsed default -->
+<div class="state">
+  <div class="label"><b>B · Collapsed (default)</b>One explanation covers the group. It picks out the calls that don't match the rest, and those are pinned outside the fold. Only the first 3 others are shown.</div>
+  <div class="card">
+    <div class="head"><span class="title">Allow 30 shell calls?</span><span class="sub">main + 2 subagents · mutating</span><span class="chip d">2 flagged</span><span class="chip">double · none</span></div>
+    <div class="why"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2z"/></svg>
+      <div>28 run each crate's tests and clippy with <code>-j 4</code> under <code>~/Develop/skymoore/theuth</code>; nothing is written outside <code>target/</code>. <span class="caution">2 do something else, shown below.</span><span class="src">title model · 1 call</span></div></div>
+    <div class="rows">
+      <div class="row flag"><span class="ck on">✓</span><span class="cmd mono">rm -rf ~/.cargo/registry/cache</span><span class="acts"><button class="mini">Allow</button><button class="mini">Deny</button></span>
+        <div class="exp caution">Deletes the cargo download cache for every project on this Mac, not just theuth. <span class="src" style="color:var(--mut)">from group</span></div></div>
+      <div class="row flag"><span class="ck on">✓</span><span class="cmd mono">curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain nightly</span><span class="acts"><button class="mini">Allow</button><button class="mini">Deny</button></span>
+        <div class="exp caution">Downloads a script from the internet and runs it, which installs nightly Rust as your default toolchain. <span class="src" style="color:var(--mut)">from group</span></div></div>
+      <div class="row"><span class="ck on">✓</span><span class="cmd mono">cargo test -p theuth-tools -j 4</span><span class="acts"><button class="mini ghost">Explain</button></span></div>
+      <div class="row"><span class="ck on">✓</span><span class="cmd mono">cargo test -p theuth-rpc -j 4</span><span class="acts"><button class="mini ghost">Explain</button></span></div>
+      <div class="row"><span class="ck on">✓</span><span class="cmd mono">cargo clippy -p theuth-desktop -j 4 -- -D warnings</span><span class="acts"><button class="mini ghost">Explain</button></span></div>
+    </div>
+    <div class="more">▸ 25 more like these <span class="chip">cargo test ×19</span><span class="chip">cargo clippy ×6</span></div>
+    <div class="btns"><button class="btn primary">Allow 30</button><button class="btn">Allow 28, deny flagged</button><button class="btn">Deny all</button><button class="btn ghost ml">Explain each</button></div>
+  </div>
+</div>
+
+<!-- C: expanded, fine-grained -->
+<div class="state">
+  <div class="label"><b>C · Expanded, choosing call by call</b>Each row can be ticked or answered on its own. Explain asks about one call; its sentence opens under that row. Rows that are alike can be ticked together.</div>
+  <div class="card">
+    <div class="head"><span class="title">Allow 30 shell calls?</span><span class="sub">27 selected</span><span class="chip">double · none</span></div>
+    <div class="rows">
+      <div class="row" style="font-size:11.5px;color:var(--mut)"><span class="ck part">–</span><span>Select: all · none · <u>cargo test ×19</u> · <u>cargo clippy ×6</u> · by agent ▾</span><span></span></div>
+      <div class="row flag"><span class="ck"></span><span class="cmd mono">rm -rf ~/.cargo/registry/cache</span><span class="acts"><span class="st no">denied</span></span></div>
+      <div class="row flag"><span class="ck"></span><span class="cmd mono">curl -sSf https://sh.rustup.rs | sh -s -- -y …</span><span class="acts"><button class="mini">Allow</button><button class="mini">Deny</button></span></div>
+      <div class="row"><span class="ck on">✓</span><span class="cmd mono">cargo test -p theuth-tools -j 4</span><span class="acts"><button class="mini ghost">Explain</button></span></div>
+      <div class="row"><span class="ck on">✓</span><span class="cmd mono">cargo test -p theuth-rpc -j 4 -- --ignored</span><span class="acts"><span class="sub" style="font-size:11px">explained</span></span>
+        <div class="exp">Runs the slow tests normally skipped in theuth-rpc too; the comments in that crate say they need the local engine running on :7420.<span class="src" style="color:var(--mut)">title model</span></div></div>
+      <div class="row"><span class="ck on">✓</span><span class="cmd mono">cargo test -p theuth-knowledge -j 4</span><span class="acts"><span class="sub" style="font-size:11px">Explaining…</span></span>
+        <div class="exp"><div class="shim" style="width:60%;margin:0"></div></div></div>
+      <div class="row"><span class="ck"></span><span class="cmd mono">cargo test -p theuth-sandbox -j 4</span><span class="acts"><button class="mini ghost">Explain</button></span></div>
+      <div class="row"><span class="ck on">✓</span><span class="cmd mono">cargo clippy -p theuth-desktop -j 4 -- -D warnings</span><span class="acts"><button class="mini ghost">Explain</button></span></div>
+    </div>
+    <div class="more">▸ 23 more · ▴ collapse</div>
+    <div class="btns"><button class="btn primary">Allow 27 selected</button><button class="btn">Deny the other 3</button><button class="btn ghost ml">Explain each (28 left)</button></div>
+  </div>
+</div>
+
+<!-- D: partially decided -->
+<div class="state">
+  <div class="label"><b>D · Partly decided</b>Calls you've answered run straight away; the card shrinks to the rest. A bar shows how far along the group is.</div>
+  <div class="card">
+    <div class="head"><span class="title">1 of 30 shell calls still waiting</span><span class="chip">double · none</span></div>
+    <div class="bar"><i style="width:90%;background:var(--ok)"></i><i style="width:6.7%;background:var(--dng)"></i><i style="width:3.3%;background:#f59e0b"></i></div>
+    <div class="sub" style="margin-top:4px">27 allowed · 2 denied · 1 waiting</div>
+    <div class="rows">
+      <div class="row flag"><span class="ck on">✓</span><span class="cmd mono">curl -sSf https://sh.rustup.rs | sh -s -- -y …</span><span class="acts"><button class="mini">Allow</button><button class="mini">Deny</button></span>
+        <div class="exp caution">Downloads a script from the internet and runs it, which installs nightly Rust as your default toolchain.</div></div>
+    </div>
+    <div class="more">▸ show 29 decided</div>
+  </div>
+</div>
+
+<!-- E: mixed-risk splits -->
+<div class="state">
+  <div class="label"><b>E · Destructive calls stay out of groups</b>A destructive call or an always-ask tool always gets its own card, explained one by one. Groups only ever hold calls of one tool at read-only or mutating risk.</div>
+  <div style="display:flex;flex-direction:column;gap:8px">
+    <div class="card">
+      <div class="head"><span class="title" style="color:var(--wt);font-weight:500">approval: pods_delete (destructive)</span><span class="chip">double · none</span></div>
+      <div class="mono" style="color:var(--mut);margin-top:4px">pod ingest-7c9f-x2 · ns data-prod</div>
+      <div class="why caution"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z"/></svg><div><b>Production:</b> kills the only running ingest pod; its Deployment restarts it, so ingest stops for about 30 s.</div></div>
+      <div class="btns"><button class="btn primary">Allow</button><button class="btn">Deny</button></div>
+    </div>
+    <div class="card" style="padding:9px 16px">
+      <div class="head"><span class="title">Allow 6 pods_log calls?</span><span class="sub">read-only · collapsed</span><span class="btns ml" style="margin:0"><button class="mini">Allow 6</button><button class="mini">Deny</button><button class="mini ghost">▸</button></span></div>
+    </div>
+  </div>
+</div>
+
+<!-- F: settings -->
+<div class="state">
+  <div class="label"><b>F · Settings › Approvals</b>The defaults are shown. In the card, the ⋯ menu changes the same settings for this chat only.</div>
+  <div class="set">
+    <div class="srow"><div><div class="t">Group similar approvals</div><div class="d">Same tool and risk, arriving within the collect window, from this chat and its subagents</div></div><div class="tog"></div></div>
+    <div class="srow"><div><div class="t">Smallest group</div><div class="d">Fewer calls than this get separate cards</div></div><span class="num">3</span></div>
+    <div class="srow"><div><div class="t">Collect window</div><div class="d">Shared with the secret-read batch card</div></div><span class="num">1.5 s</span></div>
+    <div class="srow"><div><div class="t">Collapse groups larger than</div><div class="d">Flagged calls are always shown</div></div><span class="num">5</span></div>
+    <div class="srow"><div><div class="t">Explain approvals</div><div class="d">Group: one call per group, which picks out the odd calls · Each: one call per approval · Off: Explain button only</div></div><span class="seg"><span class="on">Group</span><span>Each</span><span>Off</span></span></div>
+    <div class="srow"><div><div class="t">Explain flagged calls on their own</div><div class="d">Calls the group explanation picked out also get their own sentence</div></div><div class="tog"></div></div>
+    <div class="srow"><div><div class="t">Skip obvious calls</div><div class="d">Reads of one path, ls, git status and similar: no model call</div></div><div class="tog"></div></div>
+    <div class="srow"><div><div class="t">Destructive calls get their own card</div><div class="d">Can't be turned off; listed so the rule is visible</div></div><span class="sub">always</span></div>
+  </div>
+</div>
+
+</div>
+</body></html>
