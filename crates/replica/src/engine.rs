@@ -469,6 +469,18 @@ impl Engine {
         }
         drop(guard);
         let names: Arc<[String]> = infos.into_iter().map(|(t, _)| t).collect();
+        // Push state of newly attached tables to already-connected `records/2`
+        // peers: initial reconciliation omits unattached tables from `build_state`,
+        // so peers that connected before this plugin attached need a repair push.
+        if self.has_connected_v2_peers() {
+            match crate::reconcile::collect_table_repair(self, &names).await {
+                Ok(changes) if !changes.is_empty() => {
+                    self.push_repair_to_v2_peers(None, &changes);
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!("replica: post-attach repair push {names:?}: {e:#}"),
+            }
+        }
         let handle = ReplicaHandle {
             engine: self.clone(),
             pool: pool.clone(),
@@ -745,6 +757,14 @@ impl Engine {
         store::insert_batch(self.store.pool(), &batch.origin, batch.seq, &bytes).await?;
         let _ = self.v1_repair_feed.send(batch.clone());
         Ok(batch)
+    }
+
+    /// True when at least one active stream speaks `theuth/records/2`.
+    pub(crate) fn has_connected_v2_peers(&self) -> bool {
+        self.active_streams
+            .lock()
+            .values()
+            .any(|s| s.is_records2())
     }
 
     /// Queue `changes` to be streamed as `TAG_REPAIR` chunks to every active

@@ -935,3 +935,103 @@ async fn apply_repair_partitions_future_skewed_and_applies_in_bounds_only() {
         "retrying skewed repair must not pollute outbox with '__repair__'"
     );
 }
+
+/// Finding D: `build_state` omits `col_clock` / `tombstone` rows belonging to
+/// unattached tables, and `Engine::attach` pushes the newly attached table's
+/// state to already-connected `theuth/records/2` peers so late-attaching
+/// plugins converge without reconnecting.
+#[tokio::test]
+async fn build_state_omits_unattached_tables_and_late_attach_pushes_repair() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let replica_a = dir_a.path().join("replica.sqlite");
+    let data_a = dir_a.path().join("data.sqlite");
+    let pool_a = SqlitePoolOptions::new()
+        .max_connections(4)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&data_a)
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Wal)
+                .busy_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap();
+    sqlx::query(TASKS_SCHEMA).execute(&pool_a).await.unwrap();
+
+    let b = make_node(TASKS_SCHEMA, &["tasks"]).await;
+    // B has its own row `b1` and an older version of `t2`.
+    sqlx::query(
+        "INSERT INTO tasks (id, title, state) VALUES ('b1', 'from B', 'open'), ('t2', 'stale', 'open')",
+    )
+    .execute(&b.pool)
+    .await
+    .unwrap();
+    b.handle.flush().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+
+    // A writes `t1` and deletes `t2` (newer tombstone than B's `t2`), then restarts without attaching `tasks`.
+    {
+        let e1 = Engine::open(&replica_a).await.unwrap();
+        let h1 = e1.attach(&pool_a, &["tasks"]).await.unwrap();
+        sqlx::query(
+            "INSERT INTO tasks (id, title, state) VALUES ('t1', 'from A', 'done'), ('t2', 'temp', 'open')",
+        )
+        .execute(&pool_a)
+        .await
+        .unwrap();
+        h1.flush().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        sqlx::query("DELETE FROM tasks WHERE id = 't2'")
+            .execute(&pool_a)
+            .await
+            .unwrap();
+        h1.flush().await.unwrap();
+    }
+
+    // Reopen A without attaching `tasks`: `build_state` must NOT advertise `tasks`.
+    let a = Engine::open(&replica_a).await.unwrap();
+    let st = crate::reconcile::build_state(&a).await.unwrap();
+    assert!(
+        st.items.is_empty(),
+        "unattached table rows/tombstones must not be advertised in build_state: {:?}",
+        st.items
+    );
+
+    // Connect A (unattached) and B (attached) over records/2.
+    let (ta, tb) = spawn_v2_pair(&a, &b.engine, 1 << 20);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let parked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM parked WHERE tbl = 'tasks'")
+                .fetch_one(a.store.pool())
+                .await
+                .unwrap();
+            if a.has_connected_v2_peers() && parked >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("B's tasks repair did not park on unattached A");
+
+    // Late-attach `tasks` on A while the v2 stream is already live:
+    // A retries parked rows from B and pushes A's `t1` + `t2` tombstone to B.
+    let _ha = a.attach(&pool_a, &["tasks"]).await.unwrap();
+    let want = vec![
+        ("b1".to_owned(), "from B".to_owned(), Some("open".to_owned())),
+        ("t1".to_owned(), "from A".to_owned(), Some("done".to_owned())),
+    ];
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if task_rows(&pool_a).await == want && task_rows(&b.pool).await == want {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("late attach did not push repair to connected v2 peer B");
+
+    ta.abort();
+    tb.abort();
+}

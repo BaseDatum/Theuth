@@ -143,6 +143,8 @@ pub(crate) async fn build_state(engine: &Engine) -> anyhow::Result<ReconcileStat
         while engine.capture(&pool, &tbl).await?.is_some() {}
     }
 
+    let attached_names: HashSet<String> = engine.tables.lock().keys().cloned().collect();
+
     let mut tx = engine.store.pool().begin().await?;
     let col_rows = store::all_col_clocks(&mut tx).await?;
     let tomb_rows = store::all_tombstones(&mut tx).await?;
@@ -154,6 +156,9 @@ pub(crate) async fn build_state(engine: &Engine) -> anyhow::Result<ReconcileStat
     let mut row_col_counts: HashMap<(String, String), usize> = HashMap::new();
 
     for (table, pk, column, hlc_text) in col_rows {
+        if !attached_names.contains(&table) {
+            continue;
+        }
         let Some(hlc) = Hlc::parse(&hlc_text) else {
             continue;
         };
@@ -170,6 +175,9 @@ pub(crate) async fn build_state(engine: &Engine) -> anyhow::Result<ReconcileStat
     }
 
     for (table, pk, hlc_text) in tomb_rows {
+        if !attached_names.contains(&table) {
+            continue;
+        }
         let Some(hlc) = Hlc::parse(&hlc_text) else {
             continue;
         };
@@ -779,4 +787,113 @@ pub(crate) async fn send_repair_changes(
         send_chunk(engine, sink, &mut chunk, &mut chunk_bytes, &mut total_sent).await?;
     }
     Ok(total_sent)
+}
+
+/// Collect all live rows (with their current `col_clock` or `Hlc::stand_in()`)
+/// and tombstones for `tables` so newly attached tables can be pushed as
+/// `TAG_REPAIR` to already-connected `theuth/records/2` peers.
+pub(crate) async fn collect_table_repair(
+    engine: &Engine,
+    tables: &[String],
+) -> anyhow::Result<Vec<Change>> {
+    let mut changes = Vec::new();
+    let mut book_conn = engine.store.pool().acquire().await?;
+    let unclocked = Hlc::stand_in();
+
+    for table in tables {
+        let attached = engine.tables.lock().get(table).cloned();
+        let Some(attached) = attached else {
+            continue;
+        };
+        if !attached.info.columns.is_empty() {
+            let pk_col = quote(&attached.info.pk);
+            let tbl = quote(table);
+            let cols = attached
+                .info
+                .columns
+                .iter()
+                .map(|c| quote(c))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let pks: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT CAST({pk_col} AS TEXT) FROM {tbl}"
+            )))
+            .fetch_all(&attached.pool)
+            .await?;
+            let total_chunks = pks.len().div_ceil(RESOLVE_PK_BATCH);
+            for (chunk_idx, chunk) in pks.chunks(RESOLVE_PK_BATCH).enumerate() {
+                let marks = vec!["?"; chunk.len()].join(", ");
+                let row_sql = format!(
+                    "SELECT CAST({pk_col} AS TEXT), {cols} FROM {tbl} WHERE {pk_col} IN ({marks})"
+                );
+                let mut row_q = sqlx::query(sqlx::AssertSqlSafe(row_sql));
+                for (pk,) in chunk {
+                    row_q = row_q.bind(pk);
+                }
+                let rows = row_q.fetch_all(&attached.pool).await?;
+
+                let clock_sql = format!(
+                    "SELECT pk, column_name, hlc FROM col_clock WHERE table_name = ? AND pk IN ({marks})"
+                );
+                let mut clock_q = sqlx::query(sqlx::AssertSqlSafe(clock_sql)).bind(table);
+                for (pk,) in chunk {
+                    clock_q = clock_q.bind(pk);
+                }
+                let clock_rows = clock_q.fetch_all(&mut *book_conn).await?;
+                let mut clocks_by_pk: HashMap<String, HashMap<String, Hlc>> =
+                    HashMap::with_capacity(chunk.len());
+                for r in clock_rows {
+                    let pk: String = r.get(0);
+                    let col: String = r.get(1);
+                    if let Some(hlc) = Hlc::parse(r.get::<&str, _>(2)) {
+                        clocks_by_pk.entry(pk).or_default().insert(col, hlc);
+                    }
+                }
+
+                for row in rows {
+                    let pk: String = row.get(0);
+                    let clocks = clocks_by_pk.get(&pk);
+                    for (i, col) in attached.info.columns.iter().enumerate() {
+                        let hlc = clocks
+                            .and_then(|m| m.get(col))
+                            .unwrap_or(&unclocked)
+                            .clone();
+                        let value = Val::from_row(&row, i + 1)?.encode();
+                        changes.push(Change {
+                            table: table.clone(),
+                            pk: pk.clone(),
+                            column: Some(col.clone()),
+                            value,
+                            hlc,
+                            deleted: false,
+                        });
+                    }
+                }
+                if chunk_idx + 1 < total_chunks {
+                    tokio::task::yield_now().await;
+                }
+            }
+        }
+
+        let tombs: Vec<(String, String)> =
+            sqlx::query_as("SELECT pk, hlc FROM tombstone WHERE table_name = ?")
+                .bind(table)
+                .fetch_all(&mut *book_conn)
+                .await?;
+        for (pk, hlc_text) in tombs {
+            let Some(hlc) = Hlc::parse(&hlc_text) else {
+                continue;
+            };
+            changes.push(Change {
+                table: table.clone(),
+                pk,
+                column: None,
+                value: None,
+                hlc,
+                deleted: true,
+            });
+        }
+    }
+
+    Ok(changes)
 }
