@@ -1,13 +1,14 @@
 // 208 §7.1 / §8.6: the Attention page's graph region — a 32 px strip collapsed; expanded, a resizable canvas with Fit,
 // Follow, Full screen and TTL; full screen over the app. Owns the data hook, the TTL clock and the list ↔ graph wiring;
 // the canvas itself (and `@xyflow/react`) loads lazily on first expand.
-import { ChevronLeft, Crosshair, Maximize2, Minimize2, Scan } from 'lucide-react'
+import { ChevronLeft, Crosshair, ExternalLink, Maximize2, Minimize2, Scan } from 'lucide-react'
 import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { CONTROL } from '@/components/attention/Page'
 import type { SubtreeFilter } from '@/components/attention/model'
 import { Button } from '@/components/ui/button'
 import { ResizeHandle } from '@/components/ui/resize-handle'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { canPopout } from '@/lib/popout'
 import { cn } from '@/lib/utils'
 import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
 import { EdgePopover } from './EdgePopover'
@@ -15,6 +16,7 @@ import { NodeBar } from './NodeBar'
 import { defaultGraphHeight, useGraphPrefs } from './prefs'
 import { graphNow } from './clock'
 import { isStale } from './lifecycle'
+import { popOutGraph } from './popout'
 import { useAgentGraph } from './queries'
 import { attentionBySession, includeSessions, nodeLabel, stripCounts, stripText, subtreeIds } from './selectors'
 import { Strip } from './Strip'
@@ -39,18 +41,21 @@ export type GraphRegionProps = {
   onSubtree: (f: SubtreeFilter | null) => void
   /** A tapped node also opens its session in the page's detail pane. */
   onOpenSession: (session: string) => void
+  /** The graph's own window (`/agent-graph`): always shown, fills the window, no strip, full screen or pop-out. */
+  standalone?: boolean
 }
 
 const MIN_H = 160
 const sameIds = (a: ReadonlySet<string>, b: ReadonlySet<string>) => a.size === b.size && [...a].every((x) => b.has(x))
 const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || t.closest(CONTROL) !== null)
 
-export function GraphRegion({ items, live, highlight, focus, subtree, onSubtree, onOpenSession }: GraphRegionProps) {
+export function GraphRegion({ items, live, highlight, focus, subtree, onSubtree, onOpenSession, standalone = false }: GraphRegionProps) {
   const prefs = useGraphPrefs()
   const mobile = useIsMobile()
   // Under md the region starts collapsed and opens as a full-screen pane; full screen is never stored.
-  const [open, setOpen] = useState(() => !mobile && prefs.expanded)
-  const [full, setFull] = useState(false)
+  const [open, setOpen] = useState(() => standalone || (!mobile && prefs.expanded))
+  const [fullState, setFull] = useState(false)
+  const full = standalone || fullState
   const [selected, setSelected] = useState<string | null>(null)
   const [edgeAt, setEdgeAt] = useState<{ id: string; at: { x: number; y: number } } | null>(null)
   const [fitNonce, setFitNonce] = useState(0)
@@ -89,7 +94,7 @@ export function GraphRegion({ items, live, highlight, focus, subtree, onSubtree,
 
   // "Show in graph": open (full screen under md), select nothing, the canvas centres on the nonce.
   useEffect(() => {
-    if (!focus) return
+    if (!focus || standalone) return
     if (mobile) setFull(true)
     else setOpen(true)
   }, [focus?.nonce, mobile])
@@ -106,6 +111,7 @@ export function GraphRegion({ items, live, highlight, focus, subtree, onSubtree,
   const latest = useRef({ toggle, full, setFull })
   latest.current = { toggle, full, setFull }
   useEffect(() => {
+    if (standalone) return
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || editable(e.target)) return
       const l = latest.current
@@ -180,9 +186,16 @@ export function GraphRegion({ items, live, highlight, focus, subtree, onSubtree,
       </Button>
       <LegendPopover />
       <TtlPopover />
-      <Button size="icon-xs" variant="ghost" aria-label={full ? 'Leave full screen' : 'Full screen'} aria-keyshortcuts="Shift+G" title={full ? 'Leave full screen (Esc)' : 'Full screen (Shift+G)'} onClick={() => setFull(!full)}>
-        {full ? <Minimize2 /> : <Maximize2 />}
-      </Button>
+      {!standalone && canPopout() && (
+        <Button size="icon-xs" variant="ghost" aria-label="Open in new window" title="Open in new window" onClick={() => void popOutGraph()}>
+          <ExternalLink />
+        </Button>
+      )}
+      {!standalone && (
+        <Button size="icon-xs" variant="ghost" aria-label={full ? 'Leave full screen' : 'Full screen'} aria-keyshortcuts="Shift+G" title={full ? 'Leave full screen (Esc)' : 'Full screen (Shift+G)'} onClick={() => setFull(!full)}>
+          {full ? <Minimize2 /> : <Maximize2 />}
+        </Button>
+      )}
     </>
   )
   const canvas = state && view && (
@@ -224,16 +237,18 @@ export function GraphRegion({ items, live, highlight, focus, subtree, onSubtree,
     <div
       ref={regionRef}
       // Full screen sits under the phone's status bar and home indicator: pad by the safe area so the back button is reachable.
-      className={full ? 'fixed inset-0 z-40 flex flex-col bg-background pt-[var(--safe-top)] pr-[var(--safe-right)] pb-[var(--safe-bottom)] pl-[var(--safe-left)]' : 'relative flex shrink-0 flex-col border-b border-border-subtle'}
+      className={standalone ? 'flex size-full min-h-0 flex-col bg-background' : full ? 'fixed inset-0 z-40 flex flex-col bg-background pt-[var(--safe-top)] pr-[var(--safe-right)] pb-[var(--safe-bottom)] pl-[var(--safe-left)]' : 'relative flex shrink-0 flex-col border-b border-border-subtle'}
       style={!full && open ? { height } : undefined}
       role="region"
       aria-label={full ? 'Agent graph, full screen' : 'Agent graph'}
     >
       {full ? (
         <div key="head-full" className="flex h-11 shrink-0 items-center gap-2 border-b border-border-subtle px-2 text-xs">
-          <Button size="icon-xs" variant="ghost" aria-label="Leave full screen" title="Back (Esc)" onClick={() => setFull(false)}>
-            <ChevronLeft />
-          </Button>
+          {!standalone && (
+            <Button size="icon-xs" variant="ghost" aria-label="Leave full screen" title="Back (Esc)" onClick={() => setFull(false)}>
+              <ChevronLeft />
+            </Button>
+          )}
           <span className="text-sm font-semibold">Agents</span>
           <span className={cn('min-w-0 truncate text-fg-secondary tabular-nums', counts.needYou > 0 && 'text-danger')}>{stripText(counts)}</span>
           <div className="ml-auto flex items-center gap-0.5">{controls}</div>

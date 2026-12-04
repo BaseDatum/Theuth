@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as AgentGraphRouteImport } from './routes/agent-graph'
 import { Route as ArtifactsRouteImport } from './routes/artifacts'
 import { Route as AttentionRouteImport } from './routes/attention'
 import { Route as AutoresearchRouteImport } from './routes/autoresearch'
@@ -80,6 +81,11 @@ import { Route as TileKindSessionRouteImport } from './routes/tile.$kind.$sessio
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AgentGraphRoute = AgentGraphRouteImport.update({
+  id: '/agent-graph',
+  path: '/agent-graph',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ArtifactsRoute = ArtifactsRouteImport.update({
@@ -415,6 +421,7 @@ const TileKindSessionRoute = TileKindSessionRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/agent-graph': typeof AgentGraphRoute
   '/artifacts': typeof ArtifactsRouteWithChildren
   '/attention': typeof AttentionRouteWithChildren
   '/autoresearch': typeof AutoresearchRouteWithChildren
@@ -484,6 +491,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/agent-graph': typeof AgentGraphRoute
   '/artifacts': typeof ArtifactsRouteWithChildren
   '/autoresearch': typeof AutoresearchRouteWithChildren
   '/costs': typeof CostsRoute
@@ -553,6 +561,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/agent-graph': typeof AgentGraphRoute
   '/artifacts': typeof ArtifactsRouteWithChildren
   '/attention': typeof AttentionRouteWithChildren
   '/autoresearch': typeof AutoresearchRouteWithChildren
@@ -624,6 +633,7 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/agent-graph'
     | '/artifacts'
     | '/attention'
     | '/autoresearch'
@@ -693,6 +703,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/agent-graph'
     | '/artifacts'
     | '/autoresearch'
     | '/costs'
@@ -761,6 +772,7 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/agent-graph'
     | '/artifacts'
     | '/attention'
     | '/autoresearch'
@@ -831,6 +843,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  AgentGraphRoute: typeof AgentGraphRoute
   ArtifactsRoute: typeof ArtifactsRouteWithChildren
   AttentionRoute: typeof AttentionRouteWithChildren
   AutoresearchRoute: typeof AutoresearchRouteWithChildren
@@ -900,6 +913,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/agent-graph': {
+      id: '/agent-graph'
+      path: '/agent-graph'
+      fullPath: '/agent-graph'
+      preLoaderRoute: typeof AgentGraphRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/artifacts': {
@@ -1421,6 +1441,7 @@ const KnowledgeRouteWithChildren = KnowledgeRoute._addFileChildren(
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  AgentGraphRoute: AgentGraphRoute,
   ArtifactsRoute: ArtifactsRouteWithChildren,
   AttentionRoute: AttentionRouteWithChildren,
   AutoresearchRoute: AutoresearchRouteWithChildren,

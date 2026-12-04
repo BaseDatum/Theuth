@@ -47,6 +47,7 @@ import {
 } from './model'
 import { useAttentionBulk } from './queries'
 import { Toolbar } from './Toolbar'
+import { useGraphPoppedOut } from './graph/popout'
 import { GraphRegion } from './graph/Region'
 
 /** 207 §8.5: sort, kind chips and project, kept across launches (the search is not). */
@@ -144,6 +145,7 @@ export function Page() {
   const { id: active } = useParams({ strict: false })
   const search = useSearch({ strict: false }) as { chat?: string; new?: true }
   const items = attention.data
+  const graphPopped = useGraphPoppedOut()
   const [view, setViewState] = useState(readView)
   const { filter, sort } = view
   const setView = useCallback((next: View) => {
@@ -385,7 +387,7 @@ export function Page() {
           </Button>
         </header>
         <div className={cn(active ? 'hidden md:contents' : 'contents')}>
-          <GraphRegion items={items} live={live.length} highlight={graphHighlight} focus={graphFocus} subtree={filter.subtree?.session ?? null} onSubtree={onSubtree} onOpenSession={openChat} />
+          {!graphPopped && <GraphRegion items={items} live={live.length} highlight={graphHighlight} focus={graphFocus} subtree={filter.subtree?.session ?? null} onSubtree={onSubtree} onOpenSession={openChat} />}
         </div>
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <aside data-tour="inbox-list" className={cn('w-full shrink-0 flex-col border-r border-border-subtle md:flex md:w-[440px]', active || pane !== 'attention' ? 'hidden' : 'flex')}>
