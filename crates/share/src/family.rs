@@ -32,12 +32,15 @@ pub async fn holder() -> anyhow::Result<Holder> {
         return Ok(Holder::Me);
     }
     let m = mesh::actor().context("the mesh is not running")?;
-    let s = m
-        .ask(mesh::Status)
+    let lease = m
+        .ask(mesh::Lease)
         .await
-        .map_err(|e| anyhow::anyhow!("mesh status: {e}"))?;
-    match s.lease.holder {
-        Some(h) if h == s.self_id => anyhow::bail!("this engine holds the lease but has not synced yet"),
+        .map_err(|e| anyhow::anyhow!("mesh lease: {e}"))?;
+    let self_id = mesh::self_id();
+    match lease.holder {
+        Some(h) if self_id.as_deref() == Some(h.0.as_str()) => {
+            anyhow::bail!("this engine holds the lease but has not synced yet")
+        }
         Some(h) => Ok(Holder::Peer(h.0)),
         None => anyhow::bail!("no machine of the mesh holds the lease right now"),
     }

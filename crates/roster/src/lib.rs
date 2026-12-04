@@ -4059,10 +4059,12 @@ impl runtime::Plugin for RosterPlugin {
         let me = actor.clone();
         let rt2 = rt.clone();
         tokio::spawn(async move {
-            if let Some(mesh) = rt2.lookup_when::<mesh::Mesh>(mesh::MESH_ACTOR).await
-                && let Ok(status) = mesh.ask(mesh::Status).await
-            {
-                let _ = me.tell(SetSelf(status.self_id.0)).await;
+            if let Some(mesh) = rt2.lookup_when::<mesh::Mesh>(mesh::MESH_ACTOR).await {
+                if let Some(id) = mesh::self_id() {
+                    let _ = me.tell(SetSelf(id)).await;
+                } else if let Ok(status) = mesh.ask(mesh::Peers).await {
+                    let _ = me.tell(SetSelf(status.self_id.0)).await;
+                }
             }
         });
         // 182 M2a: lift the boot holds and open the desks once the first sync is

@@ -1812,7 +1812,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
     };
     let mesh_fut = async {
         match &mesh_actor {
-            Some(m) => match m.ask(mesh::Status).await {
+            Some(m) => match m.ask(mesh::Peers).await {
                 Ok(s) => {
                     let mut engines: HashMap<String, String> = s
                         .peers

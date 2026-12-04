@@ -219,13 +219,8 @@ impl Tool for DesktopHandoffTool {
                 if a.reason.trim().is_empty() {
                     return Ok(ToolOutput::err("reason: say what the user has to do"));
                 }
-                let engine = match mesh::actor() {
-                    Some(m) => match m.ask(mesh::Status).await {
-                        Ok(s) => s.self_id.0,
-                        Err(_) => platform::process::hostname().to_owned(),
-                    },
-                    None => platform::process::hostname().to_owned(),
-                };
+                let engine = mesh::self_id()
+                    .unwrap_or_else(|| platform::process::hostname().to_owned());
                 let row = Handoff {
                     id: uuid::Uuid::now_v7().to_string(),
                     engine,

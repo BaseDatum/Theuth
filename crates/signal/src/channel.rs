@@ -679,11 +679,16 @@ async fn run(chan: Arc<Channel>, mut ctrl: mpsc::UnboundedReceiver<Control>) {
     let identity = {
         let chan = Arc::clone(&chan);
         tokio::spawn(async move {
-            if let Some(mesh) = chan.rt.lookup_when::<mesh::Mesh>(mesh::MESH_ACTOR).await
-                && let Ok(s) = mesh.ask(mesh::Status).await
-                && let Some(holding) = chan.lock().lease.set_self(s.self_id.0)
-            {
-                tracing::info!(holding, "signal: hub duties re-evaluated for this engine");
+            if let Some(mesh) = chan.rt.lookup_when::<mesh::Mesh>(mesh::MESH_ACTOR).await {
+                let self_id = match mesh::self_id() {
+                    Some(id) => Some(id),
+                    None => mesh.ask(mesh::Peers).await.ok().map(|s| s.self_id.0),
+                };
+                if let Some(id) = self_id
+                    && let Some(holding) = chan.lock().lease.set_self(id)
+                {
+                    tracing::info!(holding, "signal: hub duties re-evaluated for this engine");
+                }
             }
         })
     };

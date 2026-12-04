@@ -54,21 +54,33 @@ pub struct HubView {
 /// [`HubView`] from `mesh::is_hub`, `mesh::has_peers` and the mesh status
 /// (`None`: no mesh, or it did not answer).
 pub fn hub_view(hub: bool, peered: bool, st: Option<&mesh::MeshStatus>) -> HubView {
-    let connected: Vec<(String, String)> = st
-        .map(|s| {
-            s.peers
+    hub_view_parts(
+        hub,
+        peered,
+        st.map(|s| (&s.self_id, s.self_name.as_str(), s.peers.as_slice(), &s.lease)),
+    )
+}
+
+fn hub_view_parts(
+    hub: bool,
+    peered: bool,
+    parts: Option<(&mesh::EngineId, &str, &[mesh::Peer], &mesh::LeaseState)>,
+) -> HubView {
+    let connected: Vec<(String, String)> = parts
+        .map(|(_, _, peers, _)| {
+            peers
                 .iter()
                 .filter(|p| p.reachable)
                 .map(|p| (p.id.0.clone(), p.name.clone()))
                 .collect()
         })
         .unwrap_or_default();
-    let holder = st.and_then(|s| {
-        let h = s.lease.holder.as_ref()?;
-        if *h == s.self_id {
-            return Some(((h.0.clone(), s.self_name.clone()), true));
+    let holder = parts.and_then(|(self_id, self_name, peers, lease)| {
+        let h = lease.holder.as_ref()?;
+        if h == self_id {
+            return Some(((h.0.clone(), self_name.to_owned()), true));
         }
-        let name = s.peers.iter().find(|p| p.id == *h).map(|p| p.name.clone());
+        let name = peers.iter().find(|p| p.id == *h).map(|p| p.name.clone());
         let up = connected.iter().any(|(id, _)| *id == h.0);
         Some(((h.0.clone(), name.unwrap_or_default()), up))
     });
@@ -81,18 +93,23 @@ pub fn hub_view(hub: bool, peered: bool, st: Option<&mesh::MeshStatus>) -> HubVi
     }
 }
 
-/// [`hub_view`] now: asks the mesh actor for its status (2 s at most) —
+/// [`hub_view`] now: asks the mesh actor for its peers + lease (2 s at most) —
 /// only with paired peers; a single engine asks nothing (R1).
 pub async fn hub_now() -> HubView {
     let peered = mesh::has_peers().unwrap_or(false);
     let st = match mesh::actor().filter(|_| peered) {
-        Some(m) => tokio::time::timeout(Duration::from_secs(2), m.ask(mesh::Status))
+        Some(m) => tokio::time::timeout(Duration::from_secs(2), m.ask(mesh::Peers))
             .await
             .ok()
             .and_then(Result::ok),
         None => None,
     };
-    hub_view(mesh::is_hub(), peered, st.as_ref())
+    hub_view_parts(
+        mesh::is_hub(),
+        peered,
+        st.as_ref()
+            .map(|s| (&s.self_id, s.self_name.as_str(), s.peers.as_slice(), &s.lease)),
+    )
 }
 
 /// 185 A5: the engine a Dream now press runs on when it is not this one —

@@ -99,9 +99,9 @@ impl MeshView for LiveMesh {
 
     async fn peers(&self) -> Result<Vec<MeshPeer>> {
         let status = actor()?
-            .ask(mesh::Status)
+            .ask(mesh::Peers)
             .await
-            .map_err(|e| CloudError(format!("mesh status: {e}")))?;
+            .map_err(|e| CloudError(format!("mesh peers: {e}")))?;
         Ok(status
             .peers
             .into_iter()
@@ -125,10 +125,13 @@ impl MeshView for LiveMesh {
     }
 
     async fn self_id(&self) -> Result<String> {
+        if let Some(id) = mesh::self_id() {
+            return Ok(id);
+        }
         let status = actor()?
-            .ask(mesh::Status)
+            .ask(mesh::Peers)
             .await
-            .map_err(|e| CloudError(format!("mesh status: {e}")))?;
+            .map_err(|e| CloudError(format!("mesh peers: {e}")))?;
         Ok(status.self_id.0)
     }
 

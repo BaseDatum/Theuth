@@ -674,7 +674,7 @@ async fn answer(
 pub async fn unreachable(owner: String, why: &str) -> ErrorObjectOwned {
     let last_seen = match kameo::actor::ActorRef::<mesh::Mesh>::lookup(mesh::MESH_ACTOR) {
         Ok(Some(m)) => m
-            .ask(mesh::Status)
+            .ask(mesh::Peers)
             .await
             .ok()
             .and_then(|s| {
@@ -761,7 +761,7 @@ pub(crate) async fn translate_peer_error_for(
 async fn peer_label(peer: &PeerId) -> String {
     let name = match kameo::actor::ActorRef::<mesh::Mesh>::lookup(mesh::MESH_ACTOR) {
         Ok(Some(m)) => m
-            .ask(mesh::Status)
+            .ask(mesh::Peers)
             .await
             .ok()
             .and_then(|s| {

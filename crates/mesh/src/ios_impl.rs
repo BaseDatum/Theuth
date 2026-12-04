@@ -8,10 +8,11 @@ use tokio::sync::broadcast;
 
 use crate::{
     AddPeer, ConfirmPeer, DocsGate, DocsGateState, EngineClass, EngineId, EngineStats, ForceHub,
-    LeaseState, ListStats, Mesh, MeshEvent, MeshPlugin, MeshStatus, Nearby, NearbyEngine,
-    NearbyWatch, PairAnswer, PairCeremony, PairNearby, PairingString, Peer, PreviewUnpair,
-    RemoteTicket, RemovePeer, RemovedPeers, Rename, RotateVault, SetClass, SetHubPref, SetMeshName,
-    SetMessaging, SetNearby, Status, Subscribe, Unpair, UnpairPreview, declare_wire,
+    Lease, LeaseState, ListStats, Mesh, MeshEvent, MeshPeers, MeshPlugin, MeshStatus, Nearby,
+    NearbyEngine, NearbyWatch, PairAnswer, PairCeremony, PairNearby, PairingString, Peer, Peers,
+    PreviewUnpair, RemoteTicket, RemovePeer, RemovedPeers, Rename, RotateVault, SetClass,
+    SetHubPref, SetMeshName, SetMessaging, SetNearby, Status, Subscribe, Unpair, UnpairPreview,
+    declare_wire,
 };
 
 const UNAVAILABLE: &str = "mesh networking is unavailable on iOS";
@@ -20,6 +21,22 @@ impl Message<Status> for Mesh {
     type Reply = Result<MeshStatus, String>;
 
     async fn handle(&mut self, _: Status, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        Err(UNAVAILABLE.into())
+    }
+}
+
+impl Message<Lease> for Mesh {
+    type Reply = Result<LeaseState, String>;
+
+    async fn handle(&mut self, _: Lease, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        Err(UNAVAILABLE.into())
+    }
+}
+
+impl Message<Peers> for Mesh {
+    type Reply = Result<MeshPeers, String>;
+
+    async fn handle(&mut self, _: Peers, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         Err(UNAVAILABLE.into())
     }
 }

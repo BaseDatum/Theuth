@@ -234,7 +234,7 @@ pub async fn serve_mesh(rt: Runtime, module: rpc_core::ModuleFactory) {
     };
     let mut registered: HashMap<String, String> = HashMap::new(); // id → node name
     loop {
-        if let Ok(status) = mesh.ask(mesh::Status).await {
+        if let Ok(status) = mesh.ask(mesh::Peers).await {
             let stats = mesh.ask(mesh::ListStats).await.unwrap_or_default();
             let mut seen = HashMap::new();
             for p in status.peers {

@@ -12,11 +12,11 @@ use rpc_core::send;
 pub async fn mint_as_holder(vault: &secrets::Vault) -> Result<String, String> {
     let holder = mesh::is_hub()
         && mesh::synced()
-        && match mesh_actor() {
-            Ok(m) => send(&m, mesh::Status)
+        && match (mesh::self_id(), mesh_actor()) {
+            (Some(self_id), Ok(m)) => send(&m, mesh::Lease)
                 .await
-                .is_ok_and(|s| s.lease.holder.as_ref() == Some(&s.self_id)),
-            Err(_) => false,
+                .is_ok_and(|l| l.holder.as_ref().is_some_and(|h| h.0 == self_id)),
+            _ => false,
         };
     link::mint_mesh_link_id(vault, holder).await?;
     link::mesh_link_id(vault)?.ok_or_else(|| "the mesh has no link id yet".to_owned())

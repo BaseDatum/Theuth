@@ -391,6 +391,21 @@ pub struct MeshStatus {
     pub self_class_override: Option<EngineClass>,
 }
 
+/// Reply to [`crate::Peers`]: this engine's identity, paired peers, and current hub lease.
+/// Cheaper than [`MeshStatus`] — skips `engine_stats`, `availability_30d`, `replica::stats`,
+/// `quarantined`, and `docs_gate`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, kameo::Reply)]
+pub struct MeshPeers {
+    /// This engine.
+    pub self_id: EngineId,
+    /// This engine's display name (`mesh.name`, default the hostname).
+    pub self_name: String,
+    /// Every paired engine, this one excluded.
+    pub peers: Vec<Peer>,
+    /// The current hub lease.
+    pub lease: LeaseState,
+}
+
 /// 184 §8.1: reply to [`crate::DocsGate`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, kameo::Reply)]
 pub struct DocsGateState {

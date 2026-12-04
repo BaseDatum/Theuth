@@ -280,7 +280,7 @@ pub fn last_seen(owner: &str) -> Option<u64> {
 /// id). Asked once per listing, never per row.
 pub async fn engine_names() -> (String, std::collections::HashMap<String, String>) {
     let status = match kameo::actor::ActorRef::<mesh::Mesh>::lookup(mesh::MESH_ACTOR) {
-        Ok(Some(m)) => m.ask(mesh::Status).await.ok(),
+        Ok(Some(m)) => m.ask(mesh::Peers).await.ok(),
         _ => None,
     };
     match status {

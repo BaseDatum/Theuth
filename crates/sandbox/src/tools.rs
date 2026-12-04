@@ -435,7 +435,7 @@ impl Tool for ListTool {
         };
         let peers = match mesh::actor() {
             Some(m) => m
-                .ask(mesh::Status)
+                .ask(mesh::Peers)
                 .await
                 .ok()
                 .map(|s| s.peers)

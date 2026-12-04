@@ -1643,9 +1643,12 @@ impl Schedule {
                 // deletion would replicate to the engine that has it.
                 let mine = match &stamped {
                     Some(e) => mesh::self_id().as_deref() == Some(e.as_str()),
-                    None => match mesh::actor() {
-                        Some(m) => m.ask(mesh::Status).await.is_ok_and(|s| s.peers.is_empty()),
-                        None => true,
+                    None => match mesh::has_peers() {
+                        Some(peered) => !peered,
+                        None => match mesh::actor() {
+                            Some(m) => m.ask(mesh::Peers).await.is_ok_and(|s| s.peers.is_empty()),
+                            None => true,
+                        },
                     },
                 };
                 if !mine {
@@ -3840,7 +3843,7 @@ impl Schedule {
 /// A paired engine's display name (`mesh_status`), else `another machine`.
 async fn machine_name(id: &str) -> String {
     let status = match mesh::actor() {
-        Some(m) => tokio::time::timeout(Duration::from_secs(2), m.ask(mesh::Status))
+        Some(m) => tokio::time::timeout(Duration::from_secs(2), m.ask(mesh::Peers))
             .await
             .ok()
             .and_then(Result::ok),

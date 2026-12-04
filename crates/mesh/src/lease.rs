@@ -831,7 +831,7 @@ mod tests {
         };
         assert_eq!(
             elect(
-                &[inc.clone()],
+                std::slice::from_ref(&inc),
                 Some(&inc.id),
                 NOW - 60_000,
                 NOW,

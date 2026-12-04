@@ -71,7 +71,7 @@ pub(crate) async fn start(
         let mesh =
             tokio::time::timeout(MESH_WAIT, rt2.lookup_when::<mesh::Mesh>(mesh::MESH_ACTOR)).await;
         match mesh {
-            Ok(Some(mesh)) => match mesh.ask(mesh::Status).await {
+            Ok(Some(mesh)) => match mesh.ask(mesh::Peers).await {
                 Ok(st) => {
                     let _ = me.tell(SetSelf(st.self_id.0, Some(st.lease))).await;
                 }
