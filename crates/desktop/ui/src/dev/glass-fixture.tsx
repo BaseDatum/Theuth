@@ -1,9 +1,13 @@
 // Dev visual check for 198-faithful CSS Liquid Glass: `bun run dev` then open `/src/dev/glass-fixture.html`.
 // Toggle glass on/off, dark/light theme, collapsed sidebar rail, and simulated macOS desktop wallpaper vs opaque fallback.
 import '@/styles.css'
-import { StrictMode, useEffect, useState } from 'react'
+import { StrictMode, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Inbox, PanelLeft, Search, Settings, Sparkles, SquarePen } from 'lucide-react'
+
+const INITIAL_PARAMS = new URLSearchParams(window.location.search)
+if (INITIAL_PARAMS.get('theme') === 'light') document.documentElement.classList.remove('dark')
+else if (INITIAL_PARAMS.get('theme') === 'dark') document.documentElement.classList.add('dark')
 
 const WALLPAPER =
   'radial-gradient(60% 70% at 18% 22%, #2b6f96 0%, transparent 60%), ' +
@@ -12,13 +16,15 @@ const WALLPAPER =
   'linear-gradient(135deg, #1b2430 0%, #2d231d 55%, #162624 100%)'
 
 function GlassFixture() {
-  const [dark, setDark] = useState(true)
-  const [glass, setGlass] = useState(true)
-  const [wallpaper, setWallpaper] = useState(true)
+  const params = INITIAL_PARAMS
+  const [dark, setDark] = useState(() => params.get('theme') !== 'light')
+  const [glass, setGlass] = useState(() => params.get('glass') !== 'off')
+  const [wallpaper, setWallpaper] = useState(() => params.get('backdrop') !== 'opaque')
   const [collapsed, setCollapsed] = useState(false)
-  const [showSlash, setShowSlash] = useState(true)
+  const [showSlash, setShowSlash] = useState(() => params.get('popups') !== 'off')
+  const scrollerRef = useRef<HTMLDivElement>(null)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement
     root.classList.toggle('dark', dark)
     if (glass) root.setAttribute('data-glass', 'on')
@@ -26,6 +32,12 @@ function GlassFixture() {
     if (glass && wallpaper) root.setAttribute('data-window-glass', 'on')
     else root.removeAttribute('data-window-glass')
   }, [dark, glass, wallpaper])
+
+  useLayoutEffect(() => {
+    if (params.get('scroll') === 'bottom' && scrollerRef.current) {
+      scrollerRef.current.scrollTop = scrollerRef.current.scrollHeight
+    }
+  }, [params])
 
   // Simulate macOS native behind-window NSGlassEffectView tint (`window_glass.rs`: 65% dark / 62% light).
   const simulatedNativeTint = dark ? 'rgba(18, 16, 14, 0.65)' : 'rgba(232, 220, 200, 0.62)'
@@ -222,7 +234,7 @@ function GlassFixture() {
             </header>
 
             <div className="relative min-h-0 flex-1">
-              <div className="h-full overflow-x-hidden overflow-y-auto px-6">
+              <div ref={scrollerRef} className="h-full overflow-x-hidden overflow-y-auto px-6">
                 <div className="mx-auto flex w-full max-w-[740px] flex-col gap-5 py-6">
                   <div className="flex justify-end">
                     <div className="max-w-[75%] rounded-[22px] bg-layer-3 px-4 py-2.5 text-sm">
@@ -265,37 +277,52 @@ function GlassFixture() {
                       User bubbles stay untouched — identical to main.
                     </div>
                   </div>
+                  {params.get('long') === '1' && (
+                    <div className="space-y-3 text-sm leading-6 text-foreground">
+                      <p>
+                        Messages scrolling past the bottom of the transcript dissolve smoothly into the composer dock backdrop instead of clipping along a hard horizontal line.
+                      </p>
+                      <p>
+                        The gradient uses a multi-stop eased curve driven by theme tokens with zero backdrop-filter blur, zero JavaScript, and zero animation cost.
+                      </p>
+                      <p>
+                        When scrolled all the way to the bottom, the last message rests clearly above the fade so every line remains crisp and fully readable.
+                      </p>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
 
             {/* Quiet floating composer (16px radius, 1px hairline border) + slash popover */}
-            <div className="mx-auto w-full max-w-[740px] shrink-0 px-6 pb-5 pt-2">
-              <div
-                data-composer=""
-                className="relative rounded-2xl border border-border-subtle bg-elevated px-4 pt-3 pb-2.5 shadow-sm"
-              >
-                {showSlash && (
-                  <div className="absolute bottom-full left-0 mb-2 w-full rounded-xl border bg-popover p-1 text-sm shadow-md">
-                    <div className="flex items-baseline gap-2 rounded-lg bg-accent px-3 py-2">
-                      <span className="font-mono">/glass</span>
-                      <span className="ml-auto text-fg-secondary">Toggle Liquid Glass chrome</span>
+            <div data-composer-dock="" className="relative flex w-full shrink-0 flex-col">
+              <div className="mx-auto w-full max-w-[740px] shrink-0 px-6 pb-5 pt-2">
+                <div
+                  data-composer=""
+                  className="relative rounded-2xl border border-border-subtle bg-elevated px-4 pt-3 pb-2.5 shadow-sm"
+                >
+                  {showSlash && (
+                    <div className="absolute bottom-full left-0 mb-2 w-full rounded-xl border bg-popover p-1 text-sm shadow-md">
+                      <div className="flex items-baseline gap-2 rounded-lg bg-accent px-3 py-2">
+                        <span className="font-mono">/glass</span>
+                        <span className="ml-auto text-fg-secondary">Toggle Liquid Glass chrome</span>
+                      </div>
+                      <div className="flex items-baseline gap-2 rounded-lg px-3 py-2">
+                        <span className="font-mono">/theme</span>
+                        <span className="ml-auto text-fg-secondary">Switch bone light / soot dark</span>
+                      </div>
                     </div>
-                    <div className="flex items-baseline gap-2 rounded-lg px-3 py-2">
-                      <span className="font-mono">/theme</span>
-                      <span className="ml-auto text-fg-secondary">Switch bone light / soot dark</span>
-                    </div>
+                  )}
+                  <textarea
+                    rows={2}
+                    readOnly
+                    value="Ask anything about this workspace…"
+                    className="w-full resize-none bg-transparent text-sm text-foreground outline-none"
+                  />
+                  <div className="mt-1 flex items-center justify-between text-xs text-fg-tertiary">
+                    <span>+ Attach · Tools · Model</span>
+                    <span className="rounded-full bg-foreground px-3 py-1 text-background">Send</span>
                   </div>
-                )}
-                <textarea
-                  rows={2}
-                  readOnly
-                  value="Ask anything about this workspace…"
-                  className="w-full resize-none bg-transparent text-sm text-foreground outline-none"
-                />
-                <div className="mt-1 flex items-center justify-between text-xs text-fg-tertiary">
-                  <span>+ Attach · Tools · Model</span>
-                  <span className="rounded-full bg-foreground px-3 py-1 text-background">Send</span>
                 </div>
               </div>
             </div>

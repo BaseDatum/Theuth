@@ -147,7 +147,9 @@ function TalkRoute() {
   const transcript = (
     <>
       <Transcript key={`t:${session}`} session={session} />
-      <Composer key={`c:${session}`} session={session} readOnly={here} />
+      <div data-composer-dock="" className="relative flex w-full shrink-0 flex-col">
+        <Composer key={`c:${session}`} session={session} readOnly={here} />
+      </div>
     </>
   )
 

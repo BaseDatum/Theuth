@@ -2436,3 +2436,52 @@ html .tg-canvas .tg-edge {
   from { transform: translateX(-92px); }
   to { transform: none; }
 }
+
+/* Composer backdrop fade: softens the top edge of the bottom composer dock so scrolling transcript messages
+   dissolve smoothly instead of clipping at a hard horizontal line. Tunable via `--composer-fade-height`;
+   uses theme background variables (opaque Liquid Glass matches the composited content plane) with zero
+   backdrop-filter, JS, or animation cost. */
+:root {
+  --composer-fade-height: 56px;
+  --composer-fade-color: var(--bg-page);
+}
+html[data-glass="on"]:not([data-window-glass="on"]) {
+  --composer-fade-color: color-mix(in srgb, var(--lg-base) var(--lg-alpha-content), var(--lg-opaque-backdrop));
+}
+[data-composer-dock] {
+  position: relative;
+  background-color: var(--composer-fade-color);
+}
+[data-composer-dock]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: var(--composer-fade-height);
+  pointer-events: none;
+  z-index: 0;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in oklab, var(--composer-fade-color) 6%, transparent) 16%,
+    color-mix(in oklab, var(--composer-fade-color) 24%, transparent) 34%,
+    color-mix(in oklab, var(--composer-fade-color) 50%, transparent) 52%,
+    color-mix(in oklab, var(--composer-fade-color) 76%, transparent) 70%,
+    color-mix(in oklab, var(--composer-fade-color) 93%, transparent) 86%,
+    var(--composer-fade-color) 100%
+  );
+}
+/* Bound message-internal z-indices inside the scroller so they fade beneath `[data-composer-dock]::before`,
+   and pad the scroll content's bottom so the last message sits clear above the fade when scrolled to bottom. */
+div:has(+ [data-composer-dock]) > .overflow-y-auto {
+  isolation: isolate;
+}
+div:has(+ [data-composer-dock]) > .overflow-y-auto > div {
+  padding-bottom: calc(var(--composer-fade-height) - 8px);
+}
+/* Keep the transcript's floating scroll-to-bottom button and turn ruler crisp above the fade (below composer popups). */
+div:has(+ [data-composer-dock]) > button[aria-label="Scroll to bottom"],
+div:has(+ [data-composer-dock]) > .group.absolute {
+  z-index: 1;
+}
