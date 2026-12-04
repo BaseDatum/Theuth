@@ -36097,6 +36097,11 @@
             "const": "receiver",
             "description": "In-process webhook receiver (design 231).",
             "type": "string"
+          },
+          {
+            "const": "mcp",
+            "description": "In-process MCP server over the edge (design 237).",
+            "type": "string"
           }
         ]
       },
@@ -36415,6 +36420,11 @@
           {
             "const": "receiver",
             "description": "In-process webhook receiver (design 231).",
+            "type": "string"
+          },
+          {
+            "const": "mcp",
+            "description": "In-process MCP server over the edge (design 237).",
             "type": "string"
           }
         ]
@@ -114753,6 +114763,31 @@
         ],
         "type": "object"
       },
+      "method.mcp_2dserver.input.Expiry": {
+        "description": "A share's lifetime, counted from going live (§7.1).",
+        "oneOf": [
+          {
+            "const": "1h",
+            "description": "One hour.",
+            "type": "string"
+          },
+          {
+            "const": "8h",
+            "description": "Eight hours (the default, D11).",
+            "type": "string"
+          },
+          {
+            "const": "24h",
+            "description": "One day.",
+            "type": "string"
+          },
+          {
+            "const": "7d",
+            "description": "One week.",
+            "type": "string"
+          }
+        ]
+      },
       "method.mcp_2dserver.input.Gate": {
         "description": "One line of `mcp/config.yaml`: a [`Risk`] that overrides the remote tool's\nannotations, or `off` (tool unregistered / server not connected). Not a\nsecond policy: the risk still goes through `tools.policy` (12 §5).",
         "oneOf": [
@@ -114862,7 +114897,7 @@
             "type": "string"
           },
           "transport": {
-            "description": "`http` | `stdio`.",
+            "description": "`http` | `stdio` | `edge`.",
             "type": "string"
           }
         },
@@ -114937,6 +114972,168 @@
         "required": [
           "is_error",
           "text"
+        ],
+        "type": "object"
+      },
+      "method.mcp_2dserver.output.McpEdgeEnabled": {
+        "description": "`mcp_edge_enable` result: status plus the bearer token returned once (design 237 wire contract).",
+        "properties": {
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mcp_2dserver.output.McpEdgeStatus"
+              }
+            ],
+            "description": "Current edge MCP status."
+          },
+          "token": {
+            "description": "Newly minted bearer token, returned once on enable.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "token"
+        ],
+        "type": "object"
+      },
+      "method.mcp_2dserver.output.McpEdgeState": {
+        "description": "Lifecycle state of this engine's edge MCP exposure (design 237 wire contract).",
+        "oneOf": [
+          {
+            "const": "off",
+            "description": "No MCP share on this engine.",
+            "type": "string"
+          },
+          {
+            "const": "pending",
+            "description": "Published, waiting for certificate or mount.",
+            "type": "string"
+          },
+          {
+            "const": "live",
+            "description": "Mounted and reachable.",
+            "type": "string"
+          },
+          {
+            "const": "offline",
+            "description": "Share exists, but the edge tunnel is down.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.mcp_2dserver.output.McpEdgeStatus": {
+        "description": "`mcp_edge_status` / `mcp_edge_disable` result (design 237 wire contract).",
+        "properties": {
+          "edge_configured": {
+            "description": "Whether a sharing edge is configured.",
+            "type": "boolean"
+          },
+          "engine": {
+            "description": "Hosting engine id, or `None` when off.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_ms": {
+            "description": "Expiry timestamp in Unix ms; `None` when off or not live yet.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "host": {
+            "description": "Public host (`\"mcp.sky.tun.zip\"`), or `None` when off.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_call_ms": {
+            "description": "Newest audit line timestamp (Unix ms) with `transport == \"edge\"`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "live_ms": {
+            "description": "First-live timestamp in Unix ms; `None` when off or not live yet.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "share_id": {
+            "description": "Underlying share id, or `None` when off.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sharing_enabled": {
+            "description": "Whether public sharing is enabled in Settings › Sharing.",
+            "type": "boolean"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mcp_2dserver.output.McpEdgeState"
+              }
+            ],
+            "description": "Lifecycle state on this engine."
+          },
+          "token_preview": {
+            "description": "Masked token preview (`\"thmcp_a1b2…\"`), never the full token.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "description": "Public MCP URL (`\"https://mcp.sky.tun.zip/mcp\"`), or `None` when off.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "state",
+          "host",
+          "url",
+          "engine",
+          "share_id",
+          "expires_ms",
+          "live_ms",
+          "token_preview",
+          "last_call_ms",
+          "sharing_enabled",
+          "edge_configured"
+        ],
+        "type": "object"
+      },
+      "method.mcp_2dserver.output.McpEdgeToken": {
+        "description": "`mcp_edge_rotate_token` / `mcp_edge_reveal_token` result (design 237 wire contract).",
+        "properties": {
+          "token": {
+            "description": "Full bearer token (`thmcp_<64 hex>`).",
+            "type": "string"
+          },
+          "token_preview": {
+            "description": "Masked preview (`\"thmcp_a1b2…\"`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "token_preview"
         ],
         "type": "object"
       },
@@ -115397,7 +115594,7 @@
             "type": "string"
           },
           "transport": {
-            "description": "`http` | `stdio`.",
+            "description": "`http` | `stdio` | `edge`.",
             "type": "string"
           }
         },
@@ -115472,6 +115669,160 @@
         "required": [
           "is_error",
           "text"
+        ],
+        "type": "object"
+      },
+      "method.mcp_2dserver.receiver.McpEdgeEnabled": {
+        "description": "`mcp_edge_enable` result: status plus the bearer token returned once (design 237 wire contract).",
+        "properties": {
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mcp_2dserver.receiver.McpEdgeStatus"
+              }
+            ],
+            "description": "Current edge MCP status."
+          },
+          "token": {
+            "description": "Newly minted bearer token, returned once on enable.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "token"
+        ],
+        "type": "object"
+      },
+      "method.mcp_2dserver.receiver.McpEdgeState": {
+        "description": "Lifecycle state of this engine's edge MCP exposure (design 237 wire contract).",
+        "oneOf": [
+          {
+            "const": "off",
+            "description": "No MCP share on this engine.",
+            "type": "string"
+          },
+          {
+            "const": "pending",
+            "description": "Published, waiting for certificate or mount.",
+            "type": "string"
+          },
+          {
+            "const": "live",
+            "description": "Mounted and reachable.",
+            "type": "string"
+          },
+          {
+            "const": "offline",
+            "description": "Share exists, but the edge tunnel is down.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.mcp_2dserver.receiver.McpEdgeStatus": {
+        "description": "`mcp_edge_status` / `mcp_edge_disable` result (design 237 wire contract).",
+        "properties": {
+          "edge_configured": {
+            "description": "Whether a sharing edge is configured.",
+            "type": "boolean"
+          },
+          "engine": {
+            "description": "Hosting engine id, or `None` when off.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_ms": {
+            "description": "Expiry timestamp in Unix ms; `None` when off or not live yet.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "host": {
+            "description": "Public host (`\"mcp.sky.tun.zip\"`), or `None` when off.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_call_ms": {
+            "description": "Newest audit line timestamp (Unix ms) with `transport == \"edge\"`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "live_ms": {
+            "description": "First-live timestamp in Unix ms; `None` when off or not live yet.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "share_id": {
+            "description": "Underlying share id, or `None` when off.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sharing_enabled": {
+            "description": "Whether public sharing is enabled in Settings › Sharing.",
+            "type": "boolean"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mcp_2dserver.receiver.McpEdgeState"
+              }
+            ],
+            "description": "Lifecycle state on this engine."
+          },
+          "token_preview": {
+            "description": "Masked token preview (`\"thmcp_a1b2…\"`), never the full token.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "description": "Public MCP URL (`\"https://mcp.sky.tun.zip/mcp\"`), or `None` when off.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "state",
+          "sharing_enabled",
+          "edge_configured"
+        ],
+        "type": "object"
+      },
+      "method.mcp_2dserver.receiver.McpEdgeToken": {
+        "description": "`mcp_edge_rotate_token` / `mcp_edge_reveal_token` result (design 237 wire contract).",
+        "properties": {
+          "token": {
+            "description": "Full bearer token (`thmcp_<64 hex>`).",
+            "type": "string"
+          },
+          "token_preview": {
+            "description": "Masked preview (`\"thmcp_a1b2…\"`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "token_preview"
         ],
         "type": "object"
       },
@@ -149794,6 +150145,11 @@
             "const": "receiver",
             "description": "In-process webhook receiver (design 231).",
             "type": "string"
+          },
+          {
+            "const": "mcp",
+            "description": "In-process MCP server over the edge (design 237).",
+            "type": "string"
           }
         ]
       },
@@ -150410,6 +150766,11 @@
           {
             "const": "receiver",
             "description": "In-process webhook receiver (design 231).",
+            "type": "string"
+          },
+          {
+            "const": "mcp",
+            "description": "In-process MCP server over the edge (design 237).",
             "type": "string"
           }
         ]
@@ -173952,6 +174313,118 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "agent"
+    },
+    {
+      "name": "mcp_edge_disable",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.mcp_2dserver.output.McpEdgeStatus"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.mcp_2dserver.receiver.McpEdgeStatus"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "mcp-server"
+    },
+    {
+      "name": "mcp_edge_enable",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "expiry",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.mcp_2dserver.input.Expiry"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "name",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.mcp_2dserver.output.McpEdgeEnabled"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.mcp_2dserver.receiver.McpEdgeEnabled"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "mcp-server"
+    },
+    {
+      "name": "mcp_edge_reveal_token",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.mcp_2dserver.output.McpEdgeToken"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.mcp_2dserver.receiver.McpEdgeToken"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "mcp-server"
+    },
+    {
+      "name": "mcp_edge_rotate_token",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.mcp_2dserver.output.McpEdgeToken"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.mcp_2dserver.receiver.McpEdgeToken"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "mcp-server"
+    },
+    {
+      "name": "mcp_edge_status",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.mcp_2dserver.output.McpEdgeStatus"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.mcp_2dserver.receiver.McpEdgeStatus"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "mcp-server"
     },
     {
       "name": "mcp_login",
