@@ -1134,6 +1134,19 @@ impl ::tools::secrets::Secrets for GatedHook {
         }
     }
 
+    fn resolve_external_mcp<'a>(
+        &'a self,
+        args: &'a serde_json::Value,
+    ) -> futures::future::BoxFuture<'a, Result<::tools::secrets::Fetched, String>> {
+        if !::tools::secrets::mentions(args) {
+            return Box::pin(async { Ok(::tools::secrets::Fetched::default()) });
+        }
+        match self.open() {
+            Ok(h) => h.resolve_external_mcp(args),
+            Err(e) => Box::pin(async move { Err(e) }),
+        }
+    }
+
     fn redact<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
         match self.inner.get() {
             Some(h) => h.redact(text),

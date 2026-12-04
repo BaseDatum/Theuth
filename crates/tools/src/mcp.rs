@@ -92,6 +92,33 @@ struct OauthClient {
 }
 
 impl OauthClient {
+    /// Expand every OAuth config string (`client_id`, `client_secret`, `scopes`,
+    /// `redirect_uri`) through [`expand`] at login time.
+    async fn expand(&self) -> anyhow::Result<Self> {
+        let client_id = match &self.client_id {
+            Some(v) => Some(expand(v).await?),
+            None => None,
+        };
+        let client_secret = match &self.client_secret {
+            Some(v) => Some(expand(v).await?),
+            None => None,
+        };
+        let mut scopes = Vec::with_capacity(self.scopes.len());
+        for s in &self.scopes {
+            scopes.push(expand(s).await?);
+        }
+        let redirect_uri = match &self.redirect_uri {
+            Some(v) => Some(expand(v).await?),
+            None => None,
+        };
+        Ok(Self {
+            client_id,
+            client_secret,
+            scopes,
+            redirect_uri,
+        })
+    }
+
     /// Loopback port to listen on and the redirect URI to register: the
     /// configured one, else an ephemeral `http://127.0.0.1:<port>/callback`.
     fn redirect(&self) -> Result<(u16, Option<String>), String> {
@@ -1483,7 +1510,12 @@ impl Message<McpLogin> for Mcp {
         let Transport::Http { url, oauth, .. } = spec.transport else {
             return Err(format!("{name} is a stdio server; nothing to log in to"));
         };
-        let oauth = oauth.unwrap_or_default();
+        let url = expand(&url).await.map_err(|e| format!("{name}: {e}"))?;
+        let oauth = oauth
+            .unwrap_or_default()
+            .expand()
+            .await
+            .map_err(|e| format!("{name}: {e}"))?;
         let (want_port, redirect) = oauth.redirect()?;
         // Login pressed again: the waiting one ends and closes its listener before the bind.
         self.state.logins.cancel(&name).await;
@@ -2277,60 +2309,178 @@ impl Message<Progress> for Mcp {
     }
 }
 
-/// Expand `{{secret:NAME}}` placeholders (37 §3.4; an unknown name is an
-/// error), then `$VAR`, `${VAR:-x}`, `$(cmd)` and backticks with
-/// [`platform::shell`] (the login shell, else `/bin/sh`), so a file can say
+/// Mask every `{{secret:...}}` span in `raw` behind a unique shell-inert
+/// sentinel so the shell / env-var pass never sees secret values (or `$` / `` ` ``
+/// inside an external `#field` selector) and env/command output cannot inject
+/// secret lookups.
+fn extract_secret_placeholders(raw: &str) -> (String, String, Vec<String>) {
+    let prefix = format!("__theuth_sec_{}_", uuid::Uuid::new_v4().simple());
+    let mut masked = String::with_capacity(raw.len());
+    let mut placeholders = Vec::new();
+    let mut rest = raw;
+    let open = "{{secret:";
+    while let Some(rel_start) = rest.find(open) {
+        masked.push_str(&rest[..rel_start]);
+        let after_start = &rest[rel_start..];
+        let body_start = open.len();
+        let end = after_start[body_start..].find("}}").and_then(|rel_end| {
+            let inner = &after_start[body_start..body_start + rel_end];
+            if inner.is_empty() || inner.contains('\n') || inner.contains("{{") {
+                None
+            } else {
+                Some(body_start + rel_end + "}}".len())
+            }
+        });
+        if let Some(len) = end {
+            let idx = placeholders.len();
+            placeholders.push(after_start[..len].to_owned());
+            masked.push_str(&prefix);
+            masked.push_str(&idx.to_string());
+            masked.push_str("__");
+            rest = &after_start[len..];
+        } else {
+            masked.push_str(open);
+            rest = &after_start[body_start..];
+        }
+    }
+    masked.push_str(rest);
+    (masked, prefix, placeholders)
+}
+
+/// Replace each `{prefix}{idx}__` sentinel in `text` with `values[idx]` in one
+/// forward pass so substituted secret values are never rescanned.
+fn splice_sentinels(text: &str, prefix: &str, values: &[String]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find(prefix) {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + prefix.len()..];
+        if let Some(end) = after.find("__")
+            && let Ok(idx) = after[..end].parse::<usize>()
+            && let Some(val) = values.get(idx)
+        {
+            out.push_str(val);
+            rest = &after[end + 2..];
+        } else {
+            out.push_str(prefix);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Resolve and expand a batch of extracted `{{secret:...}}` placeholders
+/// (vault and external MCP references, 37 §3.4 / 221 §3.3).
+async fn expand_secret_placeholders(placeholders: Vec<String>) -> anyhow::Result<Vec<String>> {
+    let mut v = serde_json::Value::Array(
+        placeholders
+            .into_iter()
+            .map(serde_json::Value::String)
+            .collect(),
+    );
+    let fetched = crate::secrets::resolve_external_mcp(&v)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    crate::secrets::expand_with(&mut v, &fetched).map_err(anyhow::Error::msg)?;
+    let serde_json::Value::Array(arr) = v else {
+        unreachable!("array stays array");
+    };
+    Ok(arr
+        .into_iter()
+        .map(|item| match item {
+            serde_json::Value::String(s) => s,
+            other => other.to_string(),
+        })
+        .collect())
+}
+
+/// Run `shell_pass` first on `raw` with `{{secret:...}}` placeholders masked
+/// behind sentinels, then resolve and splice secret values last so secrets are
+/// never seen by shell or env-var expansion.
+async fn expand_with_pass<F, Fut>(raw: &str, shell_pass: F) -> anyhow::Result<String>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<String>>,
+{
+    if !raw.contains("{{secret:") {
+        return shell_pass(raw.to_owned()).await;
+    }
+    let (masked, prefix, placeholders) = extract_secret_placeholders(raw);
+    if placeholders.is_empty() {
+        return shell_pass(raw.to_owned()).await;
+    }
+    let expanded_masked = shell_pass(masked).await?;
+    let values = expand_secret_placeholders(placeholders).await?;
+    Ok(splice_sentinels(&expanded_masked, &prefix, &values))
+}
+
+#[cfg(not(target_os = "ios"))]
+async fn expand_shell(s: String, raw: &str) -> anyhow::Result<String> {
+    if !s.contains('$') && !s.contains('`') {
+        return Ok(s);
+    }
+    // ponytail: `ShellKind::Brush` (Windows) is 58 §11 step 3 — brush runs the
+    // heredoc in-process there; until then the string is kept as written.
+    let Some(mut cmd) =
+        platform::shell().command(&format!("cat <<__theuth_mcp__\n{s}\n__theuth_mcp__"), false)
+    else {
+        tracing::warn!(value = %raw, "mcp expansion: no login shell on this platform; value kept as written");
+        return Ok(s);
+    };
+    let out = cmd.output().await?;
+    let err = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() || !err.trim().is_empty() {
+        // `raw`, not `s`: the log line carries only the config text.
+        tracing::warn!(value = %raw, status = %out.status, "mcp expansion: {}", err.trim());
+    }
+    let mut text = String::from_utf8(out.stdout)?;
+    text.pop(); // the heredoc's own trailing newline
+    Ok(text)
+}
+
+#[cfg(any(target_os = "ios", test))]
+async fn expand_ios(raw: &str) -> anyhow::Result<String> {
+    expand_with_pass(raw, |s| {
+        let raw = raw.to_owned();
+        async move {
+            if s.contains("$(") || s.contains('`') {
+                tracing::warn!(
+                    value = %raw,
+                    "mcp expansion: shell command substitution is not supported on iOS"
+                );
+            }
+            if !s.contains('$') {
+                return Ok(s);
+            }
+            Ok(expand_env_vars(&s))
+        }
+    })
+    .await
+}
+
+/// Expand `$VAR`, `${VAR:-x}`, `$(cmd)` and backticks with [`platform::shell`]
+/// (the login shell, else `/bin/sh`; or [`expand_env_vars`] on iOS), then
+/// substitute `{{secret:NAME}}` and external `{{secret:aws/…}}` /
+/// `{{secret:bw/…}}` placeholders (37 §3.4, 221 §3.3; an unknown name or
+/// disallowed external reference is an error), so a file can say
 /// `"GITHUB_PERSONAL_ACCESS_TOKEN=$(gh auth token)"` or `"${GRAFANA_TOKEN}"`,
 /// or `"Authorization": "Bearer {{secret:grafana}}"` and store nothing.
-/// The string is fed as an unquoted heredoc: quotes stay literal, `\$` is a
-/// literal dollar, and the shell's own parser handles nesting. A `$`-free
-/// string is returned as is; a failed substitution is a warning and empty
-/// (POSIX), the server's own auth error names the consequence.
+/// The shell pass runs with placeholders masked so secret values never touch
+/// the shell (no `$VAR`/`$(cmd)`/backtick/heredoc injection or corruption) and
+/// env/command outputs cannot inject secret lookups. Quotes stay literal,
+/// `\$` is a literal dollar, and the shell's own parser handles nesting. A
+/// `$`-free string is returned without spawning a shell; a failed substitution
+/// is a warning and empty (POSIX), the server's own auth error names the
+/// consequence.
 pub async fn expand(raw: &str) -> anyhow::Result<String> {
-    let mut s = raw.to_owned();
-    if s.contains("{{secret:") {
-        let mut v = serde_json::Value::String(s);
-        crate::secrets::expand(&mut v).map_err(anyhow::Error::msg)?;
-        s = match v {
-            serde_json::Value::String(expanded) => expanded,
-            other => other.to_string(),
-        };
-    }
     #[cfg(target_os = "ios")]
     {
-        if s.contains("$(") || s.contains('`') {
-            tracing::warn!(
-                value = %raw,
-                "mcp expansion: shell command substitution is not supported on iOS"
-            );
-        }
-        if !s.contains('$') {
-            return Ok(s);
-        }
-        Ok(expand_env_vars(&s))
+        expand_ios(raw).await
     }
     #[cfg(not(target_os = "ios"))]
     {
-        if !s.contains('$') && !s.contains('`') {
-            return Ok(s);
-        }
-        // ponytail: `ShellKind::Brush` (Windows) is 58 §11 step 3 — brush runs the
-        // heredoc in-process there; until then the string is kept as written.
-        let Some(mut cmd) =
-            platform::shell().command(&format!("cat <<__theuth_mcp__\n{s}\n__theuth_mcp__"), false)
-        else {
-            tracing::warn!(value = %raw, "mcp expansion: no login shell on this platform; value kept as written");
-            return Ok(s);
-        };
-        let out = cmd.output().await?;
-        let err = String::from_utf8_lossy(&out.stderr);
-        if !out.status.success() || !err.trim().is_empty() {
-            // `raw`, not `s`: the expanded string may hold a secret value.
-            tracing::warn!(value = %raw, status = %out.status, "mcp expansion: {}", err.trim());
-        }
-        let mut text = String::from_utf8(out.stdout)?;
-        text.pop(); // the heredoc's own trailing newline
-        Ok(text)
+        expand_with_pass(raw, |masked| expand_shell(masked, raw)).await
     }
 }
 
@@ -4912,6 +5062,478 @@ mod tests {
                 .unwrap()
                 .content,
             "native:app"
+        );
+    }
+
+    /// Serializes tests in this module that install a process-global
+    /// `secrets::test_override` hook so parallel `--test-threads=4` runs never
+    /// clobber each other.
+    static MCP_SECRETS_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    struct McpTestSecrets {
+        vault: BTreeMap<String, String>,
+        external: BTreeMap<String, Result<String, String>>,
+    }
+
+    impl McpTestSecrets {
+        fn new() -> Self {
+            Self {
+                vault: BTreeMap::new(),
+                external: BTreeMap::new(),
+            }
+        }
+
+        fn vault(mut self, k: &str, v: &str) -> Self {
+            self.vault.insert(k.to_owned(), v.to_owned());
+            self
+        }
+
+        fn external_ok(mut self, placeholder: &str, v: &str) -> Self {
+            self.external
+                .insert(placeholder.to_owned(), Ok(v.to_owned()));
+            self
+        }
+
+        fn external_err(mut self, placeholder: &str, err: &str) -> Self {
+            self.external
+                .insert(placeholder.to_owned(), Err(err.to_owned()));
+            self
+        }
+
+        fn expand_str(
+            &self,
+            s: &str,
+            fetched: &crate::secrets::Fetched,
+        ) -> Result<(String, usize), String> {
+            let mut out = String::with_capacity(s.len());
+            let mut rest = s;
+            let mut count = 0usize;
+            while let Some(start) = rest.find("{{secret:") {
+                out.push_str(&rest[..start]);
+                let after = &rest[start..];
+                let Some(end) = after.find("}}") else {
+                    out.push_str(after);
+                    return Ok((out, count));
+                };
+                let token = &after[..end + 2];
+                let name = &after["{{secret:".len()..end];
+                if name.contains('/') {
+                    let val = fetched.get(token).ok_or_else(|| {
+                        format!("{token} was not resolved: external secrets not fetched")
+                    })?;
+                    out.push_str(val);
+                    count += 1;
+                } else {
+                    let val = self
+                        .vault
+                        .get(name)
+                        .ok_or_else(|| format!("unknown secret {name}"))?;
+                    out.push_str(val);
+                    count += 1;
+                }
+                rest = &after[end + 2..];
+            }
+            out.push_str(rest);
+            Ok((out, count))
+        }
+
+        fn walk_expand(
+            &self,
+            v: &mut Value,
+            fetched: &crate::secrets::Fetched,
+        ) -> Result<usize, String> {
+            match v {
+                Value::String(s) if s.contains("{{secret:") => {
+                    let (expanded, n) = self.expand_str(s, fetched)?;
+                    *s = expanded;
+                    Ok(n)
+                }
+                Value::Array(a) => {
+                    let mut n = 0;
+                    for item in a {
+                        n += self.walk_expand(item, fetched)?;
+                    }
+                    Ok(n)
+                }
+                Value::Object(o) => {
+                    let mut n = 0;
+                    for item in o.values_mut() {
+                        n += self.walk_expand(item, fetched)?;
+                    }
+                    Ok(n)
+                }
+                _ => Ok(0),
+            }
+        }
+    }
+
+    impl crate::secrets::Secrets for McpTestSecrets {
+        fn expand(&self, args: &mut Value) -> Result<usize, String> {
+            self.walk_expand(args, &crate::secrets::Fetched::default())
+        }
+
+        fn expand_with(
+            &self,
+            args: &mut Value,
+            fetched: &crate::secrets::Fetched,
+        ) -> Result<usize, String> {
+            self.walk_expand(args, fetched)
+        }
+
+        fn resolve_external_mcp<'a>(
+            &'a self,
+            args: &'a Value,
+        ) -> futures::future::BoxFuture<'a, Result<crate::secrets::Fetched, String>> {
+            fn collect(v: &Value, out: &mut Vec<String>) {
+                match v {
+                    Value::String(s) => {
+                        let mut rest = s.as_str();
+                        while let Some(start) = rest.find("{{secret:") {
+                            let after = &rest[start..];
+                            let Some(end) = after.find("}}") else {
+                                break;
+                            };
+                            let token = &after[..end + 2];
+                            let inner = &after["{{secret:".len()..end];
+                            if inner.contains('/') {
+                                out.push(token.to_owned());
+                            }
+                            rest = &after[end + 2..];
+                        }
+                    }
+                    Value::Array(a) => a.iter().for_each(|x| collect(x, out)),
+                    Value::Object(o) => o.values().for_each(|x| collect(x, out)),
+                    _ => {}
+                }
+            }
+            let mut refs = Vec::new();
+            collect(args, &mut refs);
+            let mut fetched = crate::secrets::Fetched::default();
+            let mut err = None;
+            for r in refs {
+                match self.external.get(&r) {
+                    Some(Ok(val)) => fetched.insert(r, zeroize::Zeroizing::new(val.clone())),
+                    Some(Err(e)) => {
+                        err = Some(e.clone());
+                        break;
+                    }
+                    None => {
+                        err = Some(format!("unknown external reference {r}"));
+                        break;
+                    }
+                }
+            }
+            Box::pin(async move {
+                match err {
+                    Some(e) => Err(e),
+                    None => Ok(fetched),
+                }
+            })
+        }
+
+        fn redact<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+            std::borrow::Cow::Borrowed(text)
+        }
+
+        fn redact_value(&self, _: &mut Value) {}
+    }
+
+    /// Bug 1 regression: `add_mcp_server` must not expand `{{secret:...}}` before
+    /// writing `mcp/<name>.json`. The placeholder stays on disk and is expanded
+    /// only in memory at connect time.
+    #[tokio::test]
+    async fn add_mcp_server_keeps_placeholder_on_disk_and_expands_at_connect() {
+        let _lock = MCP_SECRETS_TEST_LOCK.lock().await;
+        assert!(
+            !<tools::AddMcpServer as crate::Tool>::CONSUMES_SECRETS,
+            "AddMcpServer must not expand secrets in tool args before writing mcp/<name>.json"
+        );
+        let secret_val = "s3cret-$HOME-token";
+        let _guard = crate::secrets::test_override(Arc::new(
+            McpTestSecrets::new().vault("api_tok", secret_val),
+        ));
+
+        let seen_auth: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
+        let seen_auth_mw = seen_auth.clone();
+        let svc = rmcp::transport::StreamableHttpService::new(
+            || {
+                Ok(TestServer {
+                    tool_name: Some("ping"),
+                    read_only: true,
+                    ..TestServer::default()
+                })
+            },
+            Arc::new(
+                rmcp::transport::streamable_http_server::session::local::LocalSessionManager::default(),
+            ),
+            rmcp::transport::StreamableHttpServerConfig::default(),
+        );
+        let app = axum::Router::new()
+            .route_service("/mcp", svc)
+            .layer(axum::middleware::from_fn(
+                move |req: axum::extract::Request, next: axum::middleware::Next| {
+                    let seen = seen_auth_mw.clone();
+                    async move {
+                        if let Some(h) = req
+                            .headers()
+                            .get(reqwest::header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                        {
+                            *seen.lock().unwrap() = Some(h.to_owned());
+                        }
+                        next.run(req).await
+                    }
+                },
+            ));
+        let spec = serve_http(app).await;
+        let Transport::Http { url, .. } = spec.transport else {
+            unreachable!()
+        };
+
+        let root = crate::test_dir("mcp-add-secret");
+        std::fs::create_dir_all(root.path().join("mcp")).unwrap();
+        let policy = Policy {
+            destructive: crate::PolicyAction::Allow,
+            ..Policy::default()
+        };
+        let registry = crate::registry::tests::registry_with(
+            vec![Arc::new(tools::AddMcpServer)],
+            None,
+            policy,
+            None,
+        );
+        let mcp = Mcp::spawn(Mcp {
+            state: State::default(),
+            dir: root.path().join("mcp"),
+            auth_dir: root.path().join("oauth"),
+            registry: registry.clone(),
+            policy: Policy::default(),
+            rt: Runtime::new(figment::Figment::new(), root.path().to_owned()),
+            machine: None,
+            origin: None,
+            paired: || None,
+        });
+        registry.register(crate::REGISTRY_ACTOR).unwrap();
+        mcp.register(crate::MCP_ACTOR).unwrap();
+
+        let session = runtime::SessionId::new();
+        let out = registry
+            .ask(Invoke(crate::ToolCall {
+                id: "add-1".into(),
+                name: "add_mcp_server".into(),
+                args: serde_json::json!({
+                    "name": "sec-srv",
+                    "url": url,
+                    "headers": {
+                        "Authorization": "Bearer {{secret:api_tok}}"
+                    }
+                }),
+                session,
+                quiet: false,
+            }))
+            .await
+            .unwrap();
+        assert!(!out.is_error, "add_mcp_server failed: {}", out.content);
+
+        let on_disk = std::fs::read_to_string(root.path().join("mcp/sec-srv.json")).unwrap();
+        assert!(
+            on_disk.contains("{{secret:api_tok}}"),
+            "placeholder must remain on disk: {on_disk}"
+        );
+        assert!(
+            !on_disk.contains(secret_val),
+            "plaintext secret must never be written to disk: {on_disk}"
+        );
+        assert_eq!(
+            seen_auth.lock().unwrap().as_deref(),
+            Some("Bearer s3cret-$HOME-token"),
+            "secret must expand at connect time without shell-mangling $HOME"
+        );
+
+        mcp.kill();
+        registry.kill();
+    }
+
+    /// Bug 2 regression (shell path AND iOS pure-Rust `expand_env_vars` path):
+    /// secret values containing `$VAR`, `${VAR:-x}`, `$(cmd)`, backticks, `\$`,
+    /// or heredoc terminators must never be expanded by the shell or iOS env
+    /// pass, and env/command outputs must not inject `{{secret:...}}` lookups.
+    #[tokio::test]
+    async fn expand_keeps_secret_values_out_of_shell_and_ios_env_passes() {
+        let _lock = MCP_SECRETS_TEST_LOCK.lock().await;
+        // SAFETY: test-only unique env vars, set before reading below.
+        unsafe {
+            std::env::set_var("THEUTH_MCP_SEC_ENV", "outer_val");
+            std::env::set_var("THEUTH_MCP_SEC_INJECT", "{{secret:tricky}}");
+        }
+        let tricky_secret =
+            "p$THEUTH_MCP_SEC_ENV-${THEUTH_MCP_SEC_ENV:-fb}-$(echo PWNED)-`echo PWNED2`-\\$raw\n__theuth_mcp__\necho PWNED3";
+        let _guard = crate::secrets::test_override(Arc::new(
+            McpTestSecrets::new().vault("tricky", tricky_secret),
+        ));
+
+        // 1. Secret alone: never touches shell or env expansion.
+        assert_eq!(
+            expand("Bearer {{secret:tricky}}").await.unwrap(),
+            format!("Bearer {tricky_secret}")
+        );
+        assert_eq!(
+            expand_ios("Bearer {{secret:tricky}}").await.unwrap(),
+            format!("Bearer {tricky_secret}")
+        );
+
+        // 2. Mixed env var + escaped dollar + secret: outer env expands, secret stays verbatim.
+        let mixed = "pre=${THEUTH_MCP_SEC_ENV} \\$lit tok={{secret:tricky}}";
+        let want_mixed = format!("pre=outer_val $lit tok={tricky_secret}");
+        assert_eq!(expand(mixed).await.unwrap(), want_mixed);
+        assert_eq!(expand_ios(mixed).await.unwrap(), want_mixed);
+
+        // 3. Env var whose value looks like a placeholder must NOT trigger secret expansion.
+        assert_eq!(
+            expand("$THEUTH_MCP_SEC_INJECT").await.unwrap(),
+            "{{secret:tricky}}"
+        );
+        assert_eq!(
+            expand_ios("$THEUTH_MCP_SEC_INJECT").await.unwrap(),
+            "{{secret:tricky}}"
+        );
+        assert_eq!(
+            expand("$THEUTH_MCP_SEC_INJECT {{secret:tricky}}")
+                .await
+                .unwrap(),
+            format!("{{{{secret:tricky}}}} {tricky_secret}")
+        );
+        assert_eq!(
+            expand_ios("$THEUTH_MCP_SEC_INJECT {{secret:tricky}}")
+                .await
+                .unwrap(),
+            format!("{{{{secret:tricky}}}} {tricky_secret}")
+        );
+    }
+
+    /// Bug 3 regression: OAuth fields (`client_id`, `client_secret`, `scopes`,
+    /// `redirect_uri`) and the `McpLogin` server `url` must go through `expand()`.
+    #[tokio::test]
+    async fn oauth_fields_and_login_expand_secrets_and_env_vars() {
+        let _lock = MCP_SECRETS_TEST_LOCK.lock().await;
+        // SAFETY: test-only unique env var, set before reading below.
+        unsafe { std::env::set_var("THEUTH_MCP_OAUTH_PORT", "8765") };
+        let _guard = crate::secrets::test_override(Arc::new(
+            McpTestSecrets::new()
+                .vault("oauth_id", "cid-$THEUTH_MCP_OAUTH_PORT")
+                .vault("oauth_secret", "csec-$(echo nope)")
+                .vault("oauth_scope", "read:all")
+                .external_ok("{{secret:aws/prod/oauth#secret}}", "ext-csec"),
+        ));
+
+        let raw = OauthClient {
+            client_id: Some("{{secret:oauth_id}}".into()),
+            client_secret: Some("{{secret:oauth_secret}}:{{secret:aws/prod/oauth#secret}}".into()),
+            scopes: vec!["{{secret:oauth_scope}}".into(), "openid".into()],
+            redirect_uri: Some("http://127.0.0.1:${THEUTH_MCP_OAUTH_PORT}/callback".into()),
+        };
+        let expanded = raw.expand().await.unwrap();
+        assert_eq!(
+            expanded.client_id.as_deref(),
+            Some("cid-$THEUTH_MCP_OAUTH_PORT")
+        );
+        assert_eq!(
+            expanded.client_secret.as_deref(),
+            Some("csec-$(echo nope):ext-csec")
+        );
+        assert_eq!(expanded.scopes, vec!["read:all", "openid"]);
+        assert_eq!(
+            expanded.redirect_uri.as_deref(),
+            Some("http://127.0.0.1:8765/callback")
+        );
+        assert_eq!(
+            expanded.redirect().unwrap(),
+            (8765, Some("http://127.0.0.1:8765/callback".into()))
+        );
+
+        // `McpLogin` routes both `url` and `oauth.*` through `expand()`: an
+        // unknown secret fails login immediately instead of sending literal
+        // placeholders to the OAuth server.
+        let root = crate::test_dir("mcp-oauth-expand");
+        let mcp = actor(root.path(), None);
+        std::fs::write(
+            root.path().join("mcp/oauth-bad-secret.json"),
+            serde_json::json!({
+                "url": "https://auth.example/mcp",
+                "oauth": {
+                    "client_id": "id",
+                    "client_secret": "{{secret:missing_oauth_secret}}"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let err = mcp
+            .ask(McpLogin {
+                server: "oauth-bad-secret".into(),
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("missing_oauth_secret"),
+            "expected oauth.client_secret expansion error, got: {err}"
+        );
+
+        std::fs::write(
+            root.path().join("mcp/oauth-bad-url.json"),
+            serde_json::json!({
+                "url": "https://{{secret:missing_oauth_host}}.example/mcp"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let err = mcp
+            .ask(McpLogin {
+                server: "oauth-bad-url".into(),
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("missing_oauth_host"),
+            "expected login url expansion error, got: {err}"
+        );
+    }
+
+    /// Bug 4 regression (tools side): `mcp::expand` resolves `aws/CONN/NAME` and
+    /// `bw/CONN/ITEM#field` references via `secrets::resolve_external_mcp` and
+    /// surfaces policy rejections (e.g. `mcp_config_refs` disabled).
+    #[tokio::test]
+    async fn expand_resolves_external_mcp_refs_and_respects_policy_errors() {
+        let _lock = MCP_SECRETS_TEST_LOCK.lock().await;
+        let _guard = crate::secrets::test_override(Arc::new(
+            McpTestSecrets::new()
+                .external_ok("{{secret:aws/prod/api_key}}", "aws-$val")
+                .external_ok("{{secret:bw/personal/item-1#password}}", "bw-$(safe)")
+                .external_err(
+                    "{{secret:aws/blocked/secret}}",
+                    "aws/blocked is not enabled for MCP config references: turn on mcp_config_refs",
+                ),
+        ));
+
+        assert_eq!(
+            expand("Bearer {{secret:aws/prod/api_key}}").await.unwrap(),
+            "Bearer aws-$val"
+        );
+        assert_eq!(
+            expand("pass={{secret:bw/personal/item-1#password}}")
+                .await
+                .unwrap(),
+            "pass=bw-$(safe)"
+        );
+        let err = expand("Bearer {{secret:aws/blocked/secret}}")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("mcp_config_refs"),
+            "expected mcp_config_refs error, got: {err}"
         );
     }
 }

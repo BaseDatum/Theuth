@@ -239,6 +239,17 @@ pub trait Secrets: Send + Sync {
     ) -> BoxFuture<'a, Result<Fetched, String>> {
         Box::pin(async { Ok(Fetched::default()) })
     }
+    /// Fetch every external reference in `args` for unattended MCP config expansion
+    /// (221 §3.3, D20): each referenced connection must have `mcp_config_refs` enabled
+    /// and its `read` direction must not be always-ask. Each value joins the scrub set
+    /// before this returns. Default: empty `Fetched` (leaving external placeholders
+    /// unresolved for [`Secrets::expand_with`] to reject).
+    fn resolve_external_mcp<'a>(
+        &'a self,
+        _args: &'a serde_json::Value,
+    ) -> BoxFuture<'a, Result<Fetched, String>> {
+        Box::pin(async { Ok(Fetched::default()) })
+    }
     /// Every kept version of every value (and its base64) → its placeholder.
     /// `Cow::Borrowed` when nothing matched.
     fn redact<'a>(&self, text: &'a str) -> Cow<'a, str>;
@@ -350,6 +361,14 @@ pub fn secret_reads(
 pub async fn resolve_external(args: &serde_json::Value, cx: ResolveCx) -> Result<Fetched, String> {
     match active() {
         Some(s) => s.resolve_external(args, cx).await,
+        None => Ok(Fetched::default()),
+    }
+}
+
+/// [`Secrets::resolve_external_mcp`]; nothing fetched when nothing is installed.
+pub async fn resolve_external_mcp(args: &serde_json::Value) -> Result<Fetched, String> {
+    match active() {
+        Some(s) => s.resolve_external_mcp(args).await,
         None => Ok(Fetched::default()),
     }
 }

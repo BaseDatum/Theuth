@@ -65,6 +65,10 @@ impl Tool for AddMcpServer {
     const NAME: &'static str = "add_mcp_server";
     // Makes the harness spawn a model-chosen executable on every start.
     const RISK: Risk = Risk::Destructive;
+    // Keep `{{secret:...}}` placeholders intact when writing `mcp/<name>.json`
+    // so plaintext secrets never land on disk; `mcp::expand` expands them at
+    // connect time.
+    const CONSUMES_SECRETS: bool = false;
     type Args = AddMcpServerArgs;
 
     fn promotable(&self) -> bool {
