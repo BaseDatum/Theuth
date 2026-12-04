@@ -210,6 +210,31 @@ impl Store {
         Ok(())
     }
 
+    /// Load each remote peer's highest negotiated replication protocol version.
+    pub async fn load_peer_protos(&self) -> anyhow::Result<HashMap<PeerId, u8>> {
+        let rows: Vec<(String, i64)> =
+            sqlx::query_as("SELECT peer, protocol FROM peer_proto")
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(peer, proto)| (PeerId(peer), proto.clamp(0, u8::MAX as i64) as u8))
+            .collect())
+    }
+
+    /// Persist `peer`'s highest negotiated replication protocol version.
+    pub async fn record_peer_proto(&self, peer: &PeerId, protocol: u8) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO peer_proto (peer, protocol) VALUES (?, ?)
+             ON CONFLICT (peer) DO UPDATE SET protocol = max(peer_proto.protocol, excluded.protocol)",
+        )
+        .bind(&peer.0)
+        .bind(i64::from(protocol))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// Next synthetic sequence number for `'__repair__'` entries in `parked` and
     /// `skewed`, seeded above any persisted row so restarts never collide on
     /// `INSERT OR IGNORE`.

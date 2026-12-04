@@ -240,11 +240,14 @@ pub(crate) struct Attached {
     pub(crate) info: TableInfo,
 }
 
-/// A remote peer's last known version vector and when we last heard from it.
+/// A remote peer's last known version vector, when we last heard from it, and
+/// the highest replication protocol version it has negotiated (`0` = unknown,
+/// `1` = `theuth/records/1`, `2` = `theuth/records/2`).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RemotePeer {
     pub(crate) vv: HashMap<PeerId, u64>,
     pub(crate) last_seen_ms: u64,
+    pub(crate) protocol: u8,
 }
 
 /// One replica. See the module docs.
@@ -310,11 +313,22 @@ impl Engine {
             .copied()
             .unwrap_or(0)
             + 1;
+        let peer_protos = store.load_peer_protos().await?;
         let persisted_vv: HashMap<PeerId, RemotePeer> = store
             .load_peer_vv()
             .await?
             .into_iter()
-            .map(|(peer, (vv, last_seen_ms))| (peer, RemotePeer { vv, last_seen_ms }))
+            .map(|(peer, (vv, last_seen_ms))| {
+                let protocol = peer_protos.get(&peer).copied().unwrap_or(0);
+                (
+                    peer,
+                    RemotePeer {
+                        vv,
+                        last_seen_ms,
+                        protocol,
+                    },
+                )
+            })
             .collect();
         let repair_park_seq = store.next_repair_seq().await?;
         let (feed, _) = broadcast::channel(FEED_CAPACITY);
@@ -796,11 +810,36 @@ impl Engine {
         self.store.maintain_pragmas().await
     }
 
-    /// True when at least one sync stream is active and every active peer speaks
-    /// `theuth/records/2` (no connected `records/1` peers).
-    pub(crate) fn all_connected_peers_records2(&self) -> bool {
-        let active = self.active_streams.lock();
-        !active.is_empty() && active.values().all(|s| s.is_records2())
+    /// True when no connected peer speaks `records/1` and every known non-stale
+    /// peer in `remote_vv` (within [`PEER_RETENTION`]) has proven
+    /// `theuth/records/2` (and at least one such peer exists).
+    pub(crate) fn all_known_peers_records2(&self) -> bool {
+        self.all_known_peers_records2_at(self.now_ms())
+    }
+
+    pub(crate) fn all_known_peers_records2_at(&self, now_ms: u64) -> bool {
+        {
+            let active = self.active_streams.lock();
+            if active.values().any(|s| !s.is_records2()) {
+                return false;
+            }
+        }
+        let retention_ms = PEER_RETENTION.as_millis() as u64;
+        let rv = self.remote_vv.lock();
+        let mut non_stale = 0usize;
+        for (peer, rp) in rv.iter() {
+            if *peer == self.origin {
+                continue;
+            }
+            if now_ms.saturating_sub(rp.last_seen_ms) > retention_ms {
+                continue;
+            }
+            non_stale += 1;
+            if rp.protocol < crate::sync::PROTO_RECORDS2 {
+                return false;
+            }
+        }
+        non_stale > 0
     }
 
     /// Drop batches every active peer already holds, plus enforce hard
@@ -814,18 +853,19 @@ impl Engine {
     ///   (Negentropy over `col_clock` + `tombstone`), so the outbox is no longer
     ///   needed for catch-up — only for live relay deduplication (`has_batch`)
     ///   and for `theuth/records/1` peers.
-    /// - When **every connected peer speaks `records/2`**, the outbox is capped
-    ///   small and time-based: [`RECORDS2_OUTBOX_RETENTION`] (24 h age/peer
-    ///   retention), [`RECORDS2_OUTBOX_MAX_ROWS_PER_ORIGIN`] (512 rows), and
+    /// - When **every known non-stale peer in `remote_vv` has proven `records/2`**
+    ///   (persisted across restarts in `peer_proto`), the outbox is capped small
+    ///   and time-based: [`RECORDS2_OUTBOX_RETENTION`] (24 h age/peer retention),
+    ///   [`RECORDS2_OUTBOX_MAX_ROWS_PER_ORIGIN`] (512 rows), and
     ///   [`RECORDS2_OUTBOX_MAX_BYTES_PER_ORIGIN`] (2 MiB) per origin.
-    /// - When any connected peer speaks `records/1` (or no peers are connected
-    ///   yet, so an offline `records/1` peer may return), the full `records/1`
-    ///   window stays in effect ([`PEER_RETENTION`] = 7 d, 10,000 rows, 32 MiB
-    ///   per origin); `records/1` peers that still fall behind `oldest_seq`
-    ///   recover via [`Engine::snapshot_batch`].
+    /// - When any known non-stale peer speaks `records/1` (even if currently
+    ///   offline), has an unknown protocol, or no non-stale peers exist yet, the
+    ///   full `records/1` window stays in effect ([`PEER_RETENTION`] = 7 d,
+    ///   10,000 rows, 32 MiB per origin); `records/1` peers that still fall
+    ///   behind `oldest_seq` recover via [`Engine::snapshot_batch`].
     pub async fn prune_outbox(&self) -> anyhow::Result<u64> {
-        let now = now_ms();
-        if self.all_connected_peers_records2() {
+        let now = self.now_ms();
+        if self.all_known_peers_records2_at(now) {
             let retention_ms = RECORDS2_OUTBOX_RETENTION.as_millis() as u64;
             let mut deleted = self
                 .prune_outbox_with_limits(

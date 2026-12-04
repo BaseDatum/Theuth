@@ -48,8 +48,8 @@ pub(crate) const TAG_NEED_IDS: u8 = 3;
 pub(crate) const TAG_REPAIR: u8 = 4;
 pub(crate) const TAG_REPAIR_DONE: u8 = 5;
 
-const PROTO_RECORDS1: u8 = 1;
-const PROTO_RECORDS2: u8 = 2;
+pub(crate) const PROTO_RECORDS1: u8 = 1;
+pub(crate) const PROTO_RECORDS2: u8 = 2;
 
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
@@ -338,19 +338,30 @@ impl Engine {
     }
 
     /// [`Self::learn`] with an explicit `last_seen_ms` (for boot reload and tests).
+    /// Preserves any previously recorded highest protocol version for `remote`.
     pub(crate) fn learn_at(
         &self,
         remote: &PeerId,
         theirs: &HashMap<PeerId, u64>,
         last_seen_ms: u64,
     ) {
-        self.remote_vv.lock().insert(
+        let mut rv = self.remote_vv.lock();
+        let prev_proto = rv.get(remote).map_or(0, |rp| rp.protocol);
+        rv.insert(
             remote.clone(),
             crate::engine::RemotePeer {
                 vv: theirs.clone(),
                 last_seen_ms,
+                protocol: prev_proto,
             },
         );
+    }
+
+    /// Record `protocol` as at least the highest negotiated protocol for `remote`.
+    pub(crate) fn note_peer_protocol(&self, remote: &PeerId, protocol: u8) {
+        let mut rv = self.remote_vv.lock();
+        let entry = rv.entry(remote.clone()).or_default();
+        entry.protocol = entry.protocol.max(protocol);
     }
 
     /// True while an active sync stream is already open on transport peer `link`.
@@ -407,6 +418,7 @@ impl Engine {
         // clobber it out of order.
         let now = crate::engine::now_ms();
         self.learn_at(remote, theirs_vv, now);
+        self.note_peer_protocol(remote, protocol);
         Some(ClaimedStream {
             _guard: StreamGuard {
                 engine: self.clone(),
@@ -570,6 +582,13 @@ pub(crate) async fn run_stream_v2(
         .await
     {
         tracing::warn!("replica: persist peer_vv for {remote}: {e:#}");
+    }
+    if let Err(e) = engine
+        .store
+        .record_peer_proto(&remote, PROTO_RECORDS2)
+        .await
+    {
+        tracing::warn!("replica: persist peer_proto for {remote}: {e:#}");
     }
 
     // Phase 1: range-based set reconciliation once per connection (no whole-state snapshot path).
@@ -754,6 +773,13 @@ pub(crate) async fn run_stream_v1(
         .await
     {
         tracing::warn!("replica: persist peer_vv for {remote}: {e:#}");
+    }
+    if let Err(e) = engine
+        .store
+        .record_peer_proto(&remote, PROTO_RECORDS1)
+        .await
+    {
+        tracing::warn!("replica: persist peer_proto for {remote}: {e:#}");
     }
     let caught = note_caught_up(engine, link, &theirs.version_vector).await?;
 

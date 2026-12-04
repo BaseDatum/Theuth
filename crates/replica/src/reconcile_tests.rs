@@ -618,8 +618,8 @@ async fn run_records1_fallback_scenario(mode: Records2RejectMode) {
     let sa = a.engine.stats().await.unwrap();
     assert_eq!(sa.reconciled_sent, 0, "expected records/1 fallback: {sa:?}");
     assert_eq!(sa.reconciled_received, 0);
-    // And verify A knows not all connected peers speak records/2.
-    assert!(!a.engine.all_connected_peers_records2());
+    // And verify A knows not all known peers speak records/2.
+    assert!(!a.engine.all_known_peers_records2());
 
     b_accept.abort();
 }
@@ -686,10 +686,10 @@ async fn outbox_pruned_by_age_and_small_cap_on_records2_keeps_clocks() {
     };
     a.engine.emit_locked(vec![fresh]).await.unwrap();
 
-    // Connect A and B on records/2 so `all_connected_peers_records2()` is true.
+    // Connect A and B on records/2 so `all_known_peers_records2()` is true.
     let (ta, tb) = spawn_v2_pair(&a.engine, &b.engine, 1 << 20);
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !a.engine.all_connected_peers_records2() {
+        while !a.engine.all_known_peers_records2() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -1034,4 +1034,140 @@ async fn build_state_omits_unattached_tables_and_late_attach_pushes_repair() {
 
     ta.abort();
     tb.abort();
+}
+
+/// Finding F: an offline non-stale `records/1` peer (persisted in `peer_proto`)
+/// prevents aggressive `records/2` outbox pruning even when every currently
+/// connected peer speaks `records/2` and across engine restarts; once that peer
+/// upgrades to `records/2` (or ages past `PEER_RETENTION`), aggressive pruning
+/// engages.
+#[tokio::test]
+async fn offline_records1_peer_prevents_aggressive_outbox_prune_across_restart() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let replica_a = dir_a.path().join("replica.sqlite");
+    let a = Engine::open(&replica_a).await.unwrap();
+    let b = make_node(TASKS_SCHEMA, &["tasks"]).await;
+    let c = make_node(TASKS_SCHEMA, &["tasks"]).await;
+
+    // Emit 3 old batches (48 h ago) and 1 fresh batch (now).
+    let old_ms = now_ms().saturating_sub(48 * 3600 * 1000);
+    for i in 0..3 {
+        let ch = crate::Change {
+            table: "tasks".into(),
+            pk: format!("old-{i}"),
+            column: Some("title".into()),
+            value: crate::value::Val::Text(format!("old {i}")).encode(),
+            hlc: crate::Hlc {
+                wall_ms: old_ms + i,
+                counter: 0,
+                origin: a.origin().clone(),
+            },
+            deleted: false,
+        };
+        a.emit_locked(vec![ch]).await.unwrap();
+    }
+    let fresh = crate::Change {
+        table: "tasks".into(),
+        pk: "fresh-1".into(),
+        column: Some("title".into()),
+        value: crate::value::Val::Text("fresh".into()).encode(),
+        hlc: a.stamp(now_ms()),
+        deleted: false,
+    };
+    a.emit_locked(vec![fresh]).await.unwrap();
+
+    // Connect A to C over `records/1`, then disconnect C.
+    {
+        let (sa, sc) = tokio::io::duplex(1 << 20);
+        let ea = a.clone();
+        let ec = c.engine.clone();
+        let link_c = c.engine.origin().clone();
+        let link_a = a.origin().clone();
+        let ta = tokio::spawn(async move {
+            let _ = run_stream_v1(&ea, Box::new(sa), &link_c, true).await;
+        });
+        let tc = tokio::spawn(async move {
+            let _ = run_stream_v1(&ec, Box::new(sc), &link_a, false).await;
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let protos = a.store.load_peer_protos().await.unwrap();
+                if protos.get(c.engine.origin()) == Some(&1) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("C records/1 protocol was not persisted");
+        ta.abort();
+        tc.abort();
+    }
+    // Reset C's persisted ack to seq=0 so peer-acked floor won't drop batches;
+    // only aggressive >24h pruning could drop them.
+    let zero_vv = HashMap::new();
+    let seen = now_ms();
+    a.learn_at(c.engine.origin(), &zero_vv, seen);
+    a.store
+        .save_peer_vv(c.engine.origin(), &zero_vv, seen)
+        .await
+        .unwrap();
+
+    // Connect A to B over `records/2` while C is offline.
+    let (ta_b, tb_a) = spawn_v2_pair(&a, &b.engine, 1 << 20);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let protos = a.store.load_peer_protos().await.unwrap();
+            if protos.get(b.engine.origin()) == Some(&2) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("B records/2 protocol was not persisted");
+
+    assert!(
+        !a.all_known_peers_records2(),
+        "offline non-stale records/1 peer C must block aggressive pruning"
+    );
+    assert_eq!(a.prune_outbox().await.unwrap(), 0);
+    ta_b.abort();
+    tb_a.abort();
+    drop(a);
+
+    // Simulated restart: reopen A and reconnect only B (v2). Persisted `peer_proto`
+    // must still remember offline C as records/1 and refuse aggressive pruning.
+    let a2 = Engine::open(&replica_a).await.unwrap();
+    let (ta_b2, tb_a2) = spawn_v2_pair(&a2, &b.engine, 1 << 20);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !a2.has_connected_v2_peers() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("B did not reconnect to restarted A");
+    assert!(!a2.all_known_peers_records2());
+    assert_eq!(a2.prune_outbox().await.unwrap(), 0);
+
+    // Now C upgrades and connects on `records/2`: highest protocol advances 1 -> 2,
+    // and aggressive pruning drops the 3 batches older than 24 h.
+    let (ta_c2, tc_a2) = spawn_v2_pair(&a2, &c.engine, 1 << 20);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !a2.all_known_peers_records2() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("upgraded C did not unlock records/2 pruning");
+    let pruned = a2.prune_outbox().await.unwrap();
+    assert_eq!(
+        pruned, 3,
+        "3 batches older than 24 h should be pruned once all non-stale peers prove records/2"
+    );
+
+    ta_b2.abort();
+    tb_a2.abort();
+    ta_c2.abort();
+    tc_a2.abort();
 }
