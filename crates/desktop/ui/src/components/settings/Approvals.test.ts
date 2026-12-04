@@ -1,11 +1,14 @@
+import '@/components/settings/test-dom'
 import { readyConnection } from '@/components/settings/test-engine'
 import type * as ConnectionModule from '@/store/connection'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { createElement, type ReactNode } from 'react'
+import { act, createElement, type ReactNode } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
+import { APPROVAL_UX_DEFAULTS, type ApprovalUxApi } from '@/lib/approval-ux-wire'
 import type * as Rpc from '@/lib/rpc'
-import { Approvals, entryScope } from './Approvals'
+import { Approvals, ExplanationsAndGrouping, entryScope } from './Approvals'
 
 /** The owner's `tools.always_ask` of 2026-11-26: the Bitwarden connection's seeded keys and `secret_delete`. */
 const OWNER = ['secret:bw/vw:delete', 'secret:bw/vw:read', 'secret:bw/vw:send', 'secret:bw/vw:write', 'secret_delete']
@@ -69,4 +72,68 @@ test('each entry kind says what it covers', () => {
   expect(entryScope('secret:bw/vw:read')).toBe('Any tool that reads a secret through this connection, shell commands with a {{secret:…}} reference included.')
   expect(entryScope('mcp:k8s')).toBe('Every tool of the MCP server k8s.')
   expect(entryScope('shell')).toBe('The shell tool.')
+})
+
+test('239 Settings › Approvals renders all 8 Explanations & grouping rows with defaults and read-only destructive rule', async () => {
+  global = []
+  const html = await render()
+  expect(html).toContain('Explanations &amp; grouping')
+  expect(html).toContain('Group similar approvals')
+  expect(html).toContain('Smallest group')
+  expect(html).toContain('Collect window')
+  expect(html).toContain('Shared with the secret-read batch card')
+  expect(html).toContain('Collapse groups larger than')
+  expect(html).toContain('Explain approvals')
+  expect(html).toContain('Explain flagged calls on their own')
+  expect(html).toContain('Skip obvious calls')
+  expect(html).toContain('Destructive calls get their own card')
+  expect(html).toContain('data-destructive-always=""')
+  expect(html).toContain('>always</span>')
+
+  // Default values: smallest=3, collect=1.5, collapse=5, mode=Group selected.
+  expect(html).toContain('value="3"')
+  expect(html).toContain('value="1.5"')
+  expect(html).toContain('value="5"')
+  expect(html).toMatch(/aria-checked="true"[^>]*data-explain-mode="group"|data-explain-mode="group"[^>]*aria-checked="true"/)
+  expect(html).toContain('data-explain-mode="each"')
+  expect(html).toContain('data-explain-mode="off"')
+
+  // Verify standalone ExplanationsAndGrouping accepts an ApprovalUxApi override.
+  const uxApi: ApprovalUxApi = {
+    getApprovalUxSettings: vi.fn(async () => APPROVAL_UX_DEFAULTS),
+    setApprovalUxSettings: vi.fn(async (s) => s),
+    explainApprovals: vi.fn(async () => true),
+    doubleEvaluateGroup: vi.fn(async () => null),
+  }
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const sectionHtml = renderToStaticMarkup(
+    createElement(QueryClientProvider, {
+      client: qc,
+      children: createElement(ExplanationsAndGrouping, { uxApi }) as ReactNode,
+    }),
+  )
+  expect(sectionHtml).toContain('Explanations &amp; grouping')
+  expect(sectionHtml).toContain('min="2" max="20"')
+  expect(sectionHtml).toContain('min="2" max="50"')
+
+  // Interactive check: clicking the `Each` segmented option calls setApprovalUxSettings with explain_mode='each'.
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  await act(async () => {
+    root.render(
+      createElement(QueryClientProvider, {
+        client: qc,
+        children: createElement(ExplanationsAndGrouping, { uxApi }) as ReactNode,
+      }),
+    )
+  })
+  const eachBtn = host.querySelector<HTMLButtonElement>('[data-explain-mode="each"]')!
+  await act(async () => eachBtn.click())
+  expect(uxApi.setApprovalUxSettings).toHaveBeenCalledWith({
+    ...APPROVAL_UX_DEFAULTS,
+    explain_mode: 'each',
+  })
+  await act(async () => root.unmount())
+  host.remove()
 })

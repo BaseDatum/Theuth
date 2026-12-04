@@ -1,14 +1,24 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { X } from 'lucide-react'
 import { useId, useState } from 'react'
 import { Name } from '@/components/library/Tools'
 import { fromInfo, setterField } from '@/components/settings/copy/fields'
-import { Empty, Row, Section, refreshInfo, useAction } from '@/components/settings/shared'
+import { Count, Empty, Row, Section, refreshInfo, useAction } from '@/components/settings/shared'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { alwaysAskSummary, serverKey, setAlwaysAsk, useAlwaysAsk } from '@/lib/always-ask'
+import {
+  type ApprovalExplainMode,
+  type ApprovalUxApi,
+  type ApprovalUxSettings,
+  useApprovalUxApi,
+  useApprovalUxMethod,
+  useApprovalUxSettings,
+} from '@/lib/approval-ux-wire'
+import { notify as toast } from '@/lib/notify'
 import { queryKeys, useApi } from '@/lib/rpc'
+import { cn } from '@/lib/utils'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { askKeysOf, parseAskKey } from '@/components/library/secrets/labels'
 import { useConnection } from '@/store/connection'
@@ -35,8 +45,178 @@ export function Approvals() {
           <Switch checked={info?.approvals.global ?? false} disabled={!info || setGlobal.isPending} onCheckedChange={(v) => setGlobal.mutate(v)} />
         </Row>
       </Section>
+      <ExplanationsAndGrouping />
       {always && <AlwaysAsk />}
     </>
+  )
+}
+
+const EXPLAIN_MODES: readonly { value: ApprovalExplainMode; label: string }[] = [
+  { value: 'group', label: 'Group' },
+  { value: 'each', label: 'Each' },
+  { value: 'off', label: 'Off' },
+]
+
+/** 239 §C / Mockup F: Settings › Agent › Approvals — Explanations & grouping (tools.approval_ux). */
+export function ExplanationsAndGrouping({ uxApi: uxApiOverride }: { uxApi?: ApprovalUxApi | null }) {
+  const qc = useQueryClient()
+  const { settings } = useApprovalUxSettings()
+  const connectedUxApi = useApprovalUxApi()
+  const uxApi = uxApiOverride !== undefined ? uxApiOverride : connectedUxApi
+  const canSetMethod = useApprovalUxMethod('set_approval_ux_settings')
+  const canEdit = uxApiOverride !== undefined ? uxApiOverride !== null : canSetMethod && uxApi !== null
+
+  const save = useMutation({
+    mutationFn: (next: ApprovalUxSettings) => {
+      if (!uxApi) return Promise.reject(new Error('Not connected'))
+      return uxApi.setApprovalUxSettings(next)
+    },
+    onSuccess: (saved) => {
+      qc.setQueryData(queryKeys.approvalUxSettings, saved)
+      void qc.invalidateQueries({ queryKey: queryKeys.approvalUxSettings })
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : String(err))
+    },
+  })
+
+  const update = (patch: Partial<ApprovalUxSettings>) => {
+    if (!canEdit || save.isPending) return
+    save.mutate({ ...settings, ...patch })
+  }
+
+  const disabled = !canEdit || save.isPending
+  const collectSecs = Number((settings.collect_window_ms / 1000).toFixed(1))
+
+  return (
+    <Section title="Explanations & grouping">
+      <Row
+        label="Group similar approvals"
+        description="Same tool and risk, arriving within the collect window, from this chat and its subagents"
+      >
+        <Switch
+          aria-label="Group similar approvals"
+          checked={settings.group_similar}
+          disabled={disabled}
+          onCheckedChange={(v) => update({ group_similar: v })}
+        />
+      </Row>
+
+      <Row
+        label="Smallest group"
+        description="Fewer calls than this get separate cards"
+      >
+        <Count
+          aria-label="Smallest group"
+          value={settings.min_group_size}
+          min={2}
+          max={20}
+          disabled={disabled || !settings.group_similar}
+          action={{ mutate: (n) => update({ min_group_size: n }), isPending: save.isPending }}
+        />
+      </Row>
+
+      <Row
+        label="Collect window"
+        description="Shared with the secret-read batch card"
+      >
+        <div className="flex items-center gap-1.5">
+          <Count
+            aria-label="Collect window (seconds)"
+            value={collectSecs}
+            min={0}
+            max={30}
+            step={0.5}
+            disabled={disabled}
+            action={{
+              mutate: (secs) => update({ collect_window_ms: Math.round(secs * 1000) }),
+              isPending: save.isPending,
+            }}
+          />
+          <span className="text-xs text-fg-secondary">s</span>
+        </div>
+      </Row>
+
+      <Row
+        label="Collapse groups larger than"
+        description="Flagged calls are always shown"
+      >
+        <Count
+          aria-label="Collapse groups larger than"
+          value={settings.collapse_after}
+          min={2}
+          max={50}
+          disabled={disabled || !settings.group_similar}
+          action={{ mutate: (n) => update({ collapse_after: n }), isPending: save.isPending }}
+        />
+      </Row>
+
+      <Row
+        label="Explain approvals"
+        description="Group: one call per group, which picks out the odd calls · Each: one call per approval · Off: Explain button only"
+      >
+        <div
+          role="radiogroup"
+          aria-label="Explain approvals"
+          data-explain-mode-control=""
+          className="inline-flex overflow-hidden rounded-lg border border-border-default text-xs"
+        >
+          {EXPLAIN_MODES.map((opt) => {
+            const active = settings.explain_mode === opt.value
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                data-explain-mode={opt.value}
+                disabled={disabled}
+                onClick={() => update({ explain_mode: opt.value })}
+                className={cn(
+                  'cursor-pointer px-2.5 py-1 transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+                  active ? 'bg-foreground text-background font-medium' : 'text-fg-secondary hover:text-foreground',
+                )}
+              >
+                {opt.label}
+              </button>
+            )
+          })}
+        </div>
+      </Row>
+
+      <Row
+        label="Explain flagged calls on their own"
+        description="Calls the group explanation picked out also get their own sentence"
+      >
+        <Switch
+          aria-label="Explain flagged calls on their own"
+          checked={settings.explain_flagged}
+          disabled={disabled || settings.explain_mode === 'off'}
+          onCheckedChange={(v) => update({ explain_flagged: v })}
+        />
+      </Row>
+
+      <Row
+        label="Skip obvious calls"
+        description="Reads of one path, ls, git status and similar: no model call"
+      >
+        <Switch
+          aria-label="Skip obvious calls"
+          checked={settings.skip_obvious}
+          disabled={disabled || settings.explain_mode === 'off'}
+          onCheckedChange={(v) => update({ skip_obvious: v })}
+        />
+      </Row>
+
+      <Row
+        label="Destructive calls get their own card"
+        description="Can't be turned off; listed so the rule is visible"
+      >
+        <span data-destructive-always="" className="text-xs text-fg-secondary">
+          always
+        </span>
+      </Row>
+    </Section>
   )
 }
 
