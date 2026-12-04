@@ -3351,7 +3351,7 @@ mod tests {
             "{err}"
         );
 
-        let big = d.path().join("big.mov");
+        let big = d.path().join("big.bin");
         std::fs::File::create(&big)
             .unwrap()
             .set_len(33 * 1024 * 1024)
@@ -3361,6 +3361,19 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err, format!("{}: 34.6 MB exceeds 33.6 MB", big.display()));
+
+        // Media kinds (video, audio, image) have NO size cap and stream-ingest cleanly.
+        let big_video = d.path().join("big.mov");
+        std::fs::File::create(&big_video)
+            .unwrap()
+            .set_len(33 * 1024 * 1024)
+            .unwrap();
+        let streamed = s
+            .show(SessionId::new(), "c-big-mov".into(), by_path(big_video))
+            .await
+            .unwrap();
+        assert_eq!(streamed.artifact.kind, Kind::Video);
+        assert_eq!(streamed.artifact.bytes, 33 * 1024 * 1024);
 
         // 150 §D1: nameless content is still saved, and the error says how to publish it.
         let mut args = content("x.txt", "hi");
@@ -3513,13 +3526,13 @@ mod tests {
         both.content = Some("x".into());
         assert_eq!(
             s.show(sess, "cx".into(), both).await.unwrap_err(),
-            "pass one of path, content or edits"
+            "pass one of path, paths, content or edits"
         );
         let mut both = edits("a.md", vec![]);
         both.path = Some(d.path().join("a.md"));
         assert_eq!(
             s.show(sess, "cx".into(), both).await.unwrap_err(),
-            "pass one of path, content or edits"
+            "pass one of path, paths, content or edits"
         );
         let mut nameless = edits("a.md", vec![]);
         nameless.name = None;
