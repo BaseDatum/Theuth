@@ -230,9 +230,27 @@ describe('EnvironmentsPopover', () => {
     })
     expect(toggleCalls).toEqual([['sess-1', 'staging', true]])
 
-    // Escape closes the popover and returns focus to the `+` trigger button.
+    // Back button returns to the `+` menu inside the same anchored popover.
+    const backBtn = [...popover.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent?.trim() === 'Environments',
+    )
+    expect(backBtn).toBeDefined()
     await act(async () => {
-      popover.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      backBtn!.click()
+      await new Promise((r) => setTimeout(r, 25))
+    })
+    expect(document.querySelector('[data-environments-popover]')).toBeNull()
+    const envEntryAgain = document.querySelector<HTMLButtonElement>('[data-environments-menu-entry]')
+    expect(envEntryAgain).not.toBeNull()
+
+    // Re-enter Environments, then press Escape: closes popover and returns focus to `+`.
+    await act(async () => {
+      envEntryAgain!.click()
+      await new Promise((r) => setTimeout(r, 40))
+    })
+    const reopenedPopover = assertLiquidGlassPopover()
+    await act(async () => {
+      reopenedPopover.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       await new Promise((r) => setTimeout(r, 25))
     })
 
