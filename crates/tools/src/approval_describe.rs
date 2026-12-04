@@ -367,4 +367,56 @@ mod tests {
             Risk::ReadOnly
         ));
     }
+
+    #[test]
+    fn describe_scrubs_registered_secret_values() {
+        use std::borrow::Cow;
+        use std::sync::Arc;
+
+        struct ScrubHook;
+        impl crate::secrets::Secrets for ScrubHook {
+            fn expand(&self, _: &mut serde_json::Value) -> Result<usize, String> {
+                Ok(0)
+            }
+            fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
+                if text.contains("super-secret-value") {
+                    Cow::Owned(text.replace("super-secret-value", "{{secret:API_TOKEN}}"))
+                } else {
+                    Cow::Borrowed(text)
+                }
+            }
+            fn redact_value(&self, v: &mut serde_json::Value) {
+                match v {
+                    serde_json::Value::String(s) => {
+                        if s.contains("super-secret-value") {
+                            *s = s.replace("super-secret-value", "{{secret:API_TOKEN}}");
+                        }
+                    }
+                    serde_json::Value::Array(a) => {
+                        for item in a {
+                            self.redact_value(item);
+                        }
+                    }
+                    serde_json::Value::Object(map) => {
+                        for val in map.values_mut() {
+                            self.redact_value(val);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let _guard = crate::secrets::test_override(Arc::new(ScrubHook));
+        let lines = describe_approval_args(
+            "shell",
+            &json!({
+                "command": "curl -H 'Authorization: super-secret-value' https://api.example.com",
+                "env": { "TOK": "super-secret-value" }
+            }),
+        );
+        let joined = lines.join("\n");
+        assert!(!joined.contains("super-secret-value"));
+        assert!(joined.contains("{{secret:API_TOKEN}}"));
+    }
 }

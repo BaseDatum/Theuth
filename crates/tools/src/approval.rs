@@ -1536,4 +1536,35 @@ pub(crate) mod tests {
         assert_eq!(replayed.decision, Decision::Allow);
         assert!(actor.ask(PendingApprovals).await.unwrap().is_empty());
     }
+
+    #[test]
+    fn approval_explained_wire_tag_and_round_trip() {
+        let aid = ApprovalId(uuid::Uuid::new_v4());
+        let session = SessionId::new();
+        let ev = ApprovalExplained {
+            id: "group:root:shell:mutating:1".into(),
+            session,
+            group_id: Some("group:root:shell:mutating:1".into()),
+            state: ApprovalExplainState::Ready,
+            text: Some("Runs cargo test across crates.".into()),
+            caution: None,
+            error: None,
+            source: Some("title model · 1 call".into()),
+            outliers: vec![ApprovalOutlier {
+                index: 2,
+                approval_id: aid,
+                text: "Removes target directory.".into(),
+                caution: Some("Deletes".into()),
+            }],
+        };
+        let json = serde_json::to_value(&ev).unwrap();
+        assert_eq!(json["type"], "ApprovalExplained");
+        assert_eq!(json["state"], "ready");
+        assert_eq!(json["outliers"][0]["index"], 2);
+        assert_eq!(json["outliers"][0]["caution"], "Deletes");
+        assert!(json.get("caution").is_none());
+        assert!(json.get("error").is_none());
+        let back: ApprovalExplained = serde_json::from_value(json).unwrap();
+        assert_eq!(back, ev);
+    }
 }

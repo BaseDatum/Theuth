@@ -2854,6 +2854,44 @@ impl Message<crate::SideCall> for Session {
     }
 }
 
+/// 239 §2.2: cancellable short title-model side call for approval explanations.
+impl Message<crate::approval_explain::ExplainSideCall> for Session {
+    type Reply = kameo::reply::DelegatedReply<Result<crate::SideReply, String>>;
+
+    async fn handle(
+        &mut self,
+        m: crate::approval_explain::ExplainSideCall,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let model = self.shared.role_model(&crate::ModelRole::Title);
+        let side = self.shared.side(self.entered.flatten());
+        tokio::spawn(async move {
+            let out = match model {
+                Ok((model, effort)) => {
+                    side.short(true)
+                        .cap(m.max_tokens)
+                        .effort(&model, effort.as_deref())
+                        .call_cancellable(
+                            model,
+                            &m.system,
+                            m.user,
+                            m.budget,
+                            CallKind::Title,
+                            m.cancel,
+                        )
+                        .await
+                }
+                Err(e) => Err(e),
+            };
+            if let Some(tx) = tx {
+                tx.send(out);
+            }
+        });
+        reply
+    }
+}
+
 /// 220: resolve the reply and the fence, run the repair side call detached, hand an accepted
 /// cell to [`ApplyPromotion`]; every attempt is logged on `surface`. Refused `stale` at once
 /// while a turn runs — no side call is spent on a reply that may change under it.

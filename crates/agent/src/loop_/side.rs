@@ -196,6 +196,31 @@ impl Side {
         budget: Duration,
         kind: CallKind,
     ) -> Result<SideReply, String> {
+        self.call_cancellable(
+            model,
+            system,
+            user,
+            budget,
+            kind,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+    }
+
+    /// Like [`Self::call`], but also aborts immediately when `cancel` fires (freeing the in-flight
+    /// HTTP stream and settling the reservation as `CallStatus::Cancelled`; design doc 239 §2.2).
+    pub(crate) async fn call_cancellable(
+        &self,
+        model: Resolved,
+        system: &str,
+        user: String,
+        budget: Duration,
+        kind: CallKind,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<SideReply, String> {
+        if cancel.is_cancelled() || self.closed.is_cancelled() {
+            return Err("cancelled".to_owned());
+        }
         let mut current = Current::new(model, None, &self.client, &self.auth);
         current.effort = self.effort.clone();
         let transport = current.backend.transport(&current.model).await?;
@@ -275,6 +300,7 @@ impl Side {
         };
         let outcome = tokio::select! {
             _ = self.closed.cancelled() => Err((CallStatus::Cancelled, "cancelled".to_owned())),
+            _ = cancel.cancelled() => Err((CallStatus::Cancelled, "cancelled".to_owned())),
             r = tokio::time::timeout(budget, call) => match r {
                 Ok(Ok(end)) => Ok(end),
                 Ok(Err(e)) => Err((CallStatus::Failed, e)),

@@ -524,4 +524,34 @@ mod tests {
         assert_eq!(path_shape("/tmp/x/y"), "tmp");
         assert_eq!(path_shape("crates/double/src/lib.rs"), "crates");
     }
+
+    #[test]
+    fn approval_group_class_key() {
+        assert_eq!(
+            class_key(
+                &Card::ApprovalGroup {
+                    tool: "shell",
+                    risk: Risk::Mutating,
+                    mcp: false,
+                    count: 5,
+                    flagged: 1,
+                },
+                &Requester::Root
+            ),
+            "approval_group:shell:mutating:root"
+        );
+        assert_eq!(
+            class_key(
+                &Card::ApprovalGroup {
+                    tool: "read_file",
+                    risk: Risk::ReadOnly,
+                    mcp: false,
+                    count: 3,
+                    flagged: 0,
+                },
+                &Requester::Subagent
+            ),
+            "approval_group:read_file:read_only:subagent"
+        );
+    }
 }

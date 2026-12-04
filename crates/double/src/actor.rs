@@ -2734,4 +2734,132 @@ mod tests {
         assert_eq!(predicted, vec![id.0.to_string()]);
         h.stop().await;
     }
+
+    /// 239 §5.2: `EvaluateApprovalGroup` emits an L0 `none` prediction with `group_id` and
+    /// eligible `member_ids`, excluding any `always_ask`, `human_only`, `secret_reads`, or
+    /// `destructive` members, and ignoring destructive groups entirely.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn evaluate_approval_group_emits_l0_none_and_excludes_protected_members() {
+        let h = Harness::new(oracle(0.8), 30).await;
+        let s = SessionId::new();
+
+        // Raise 2 normal mutating approvals + 1 always_ask + 1 secret_read
+        let ok1 = h
+            .raise(s, "shell", serde_json::json!({"command": "cargo test -p tools"}))
+            .await;
+        let ok2 = h
+            .raise(s, "shell", serde_json::json!({"command": "cargo test -p agent"}))
+            .await;
+        h.approval
+            .tell(RequestApproval {
+                session: s,
+                tool: "shell".into(),
+                args: serde_json::json!({"command": "git push"}),
+                risk: Risk::Mutating,
+                call_id: None,
+                always_ask: Some(tools::AlwaysAskWhy::Entries {
+                    entries: vec!["shell".into()],
+                }),
+                secret_reads: Vec::new(),
+                root_session: Some(s),
+            })
+            .await
+            .unwrap();
+        h.approval
+            .tell(RequestApproval {
+                session: s,
+                tool: "shell".into(),
+                args: serde_json::json!({"command": "curl {{secret:API}}"}),
+                risk: Risk::Mutating,
+                call_id: None,
+                always_ask: None,
+                secret_reads: vec![tools::secrets::SecretReadRef {
+                    id: "vault:API".into(),
+                    label: "API".into(),
+                    source: tools::secrets::SecretSourceKind::Vault,
+                    conn: None,
+                }],
+                root_session: Some(s),
+            })
+            .await
+            .unwrap();
+
+        let pending = h.approval.ask(tools::PendingApprovals).await.unwrap();
+        let all_ids: Vec<tools::ApprovalId> = pending.iter().map(|p| p.id).collect();
+        assert_eq!(all_ids.len(), 4);
+        let always_ask_id = pending.iter().find(|p| p.always_ask).unwrap().id;
+        let secret_id = pending
+            .iter()
+            .find(|p| !p.secret_reads.is_empty())
+            .unwrap()
+            .id;
+
+        // Destructive group is always ignored
+        let destructive = h
+            .double
+            .ask(EvaluateApprovalGroup(ApprovalGroupDescriptor {
+                group_id: "group:dest".into(),
+                session: s,
+                tool: "shell".into(),
+                risk: Risk::Destructive,
+                member_ids: vec![ok1, ok2],
+                flagged_ids: Vec::new(),
+            }))
+            .await
+            .unwrap();
+        assert!(destructive.is_none());
+
+        // Group containing only always_ask/secret_read yields None
+        let only_protected = h
+            .double
+            .ask(EvaluateApprovalGroup(ApprovalGroupDescriptor {
+                group_id: "group:prot".into(),
+                session: s,
+                tool: "shell".into(),
+                risk: Risk::Mutating,
+                member_ids: vec![always_ask_id, secret_id],
+                flagged_ids: Vec::new(),
+            }))
+            .await
+            .unwrap();
+        assert!(only_protected.is_none());
+
+        // Mixed group strips always_ask & secret_read, emits L0 none for the eligible members
+        let pred = h
+            .double
+            .ask(EvaluateApprovalGroup(ApprovalGroupDescriptor {
+                group_id: "group:shell:1".into(),
+                session: s,
+                tool: "shell".into(),
+                risk: Risk::Mutating,
+                member_ids: all_ids,
+                flagged_ids: vec![ok2, always_ask_id],
+            }))
+            .await
+            .unwrap()
+            .expect("group prediction");
+        assert_eq!(pred.question_id, "group:shell:1");
+        assert_eq!(pred.group_id.as_deref(), Some("group:shell:1"));
+        assert_eq!(pred.kind, CardKind::ApprovalGroup);
+        assert_eq!(pred.choice, NONE);
+        assert_eq!(pred.rung, 0);
+        assert_eq!(pred.class, "approval_group:shell:mutating:root");
+        assert_eq!(pred.member_ids.len(), 2);
+        assert!(pred.member_ids.contains(&ok1.0.to_string()));
+        assert!(pred.member_ids.contains(&ok2.0.to_string()));
+        assert!(!pred.member_ids.contains(&always_ask_id.0.to_string()));
+        assert!(!pred.member_ids.contains(&secret_id.0.to_string()));
+
+        // Class row was discovered at L0 in the store
+        let row = h
+            .store
+            .class("approval_group:shell:mutating:root")
+            .await
+            .unwrap()
+            .expect("class row created");
+        assert_eq!(row.kind, CardKind::ApprovalGroup);
+        assert_eq!(row.rung, 0);
+
+        h.stop().await;
+    }
 }

@@ -606,4 +606,24 @@ mod tests {
             Outcome::Unlabelled
         );
     }
+
+    #[test]
+    fn hard_cap_applies_to_approval_group_keys() {
+        let caps = Caps::default();
+        let (cap, reason) = hard_cap(&caps, "approval_group:shell:mutating:root", false);
+        assert_eq!(cap, 1);
+        assert!(reason.is_some());
+
+        let (cap, reason) = hard_cap(&caps, "approval_group:shell:mutating:root", true);
+        assert_eq!(cap, caps.read_only);
+        assert!(reason.is_none());
+
+        let (cap, reason) = hard_cap(&caps, "approval_group:shell:destructive:root", true);
+        assert!(cap <= 1);
+        assert!(reason.is_some());
+
+        let (cap, reason) = hard_cap(&caps, "approval_group:read_file:read_only:root", false);
+        assert_eq!(cap, caps.read_only);
+        assert!(reason.is_none());
+    }
 }

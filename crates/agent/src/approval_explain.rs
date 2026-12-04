@@ -70,7 +70,6 @@ pub struct ExplainApprovalsRequest {
 pub struct ExplainApprovals(pub ExplainApprovalsRequest);
 
 /// Internal `Session` actor message: run a cancellable short title-model side call.
-#[allow(dead_code)]
 #[derive(Debug)]
 pub(crate) struct ExplainSideCall {
     pub system: String,
@@ -625,5 +624,578 @@ pub async fn current_settings() -> ApprovalUxSettings {
             .await
             .unwrap_or_default(),
         _ => ApprovalUxSettings::default(),
+    }
+}
+
+/// Run the full single-approval explanation lifecycle (States 1–6) using `invoke` as the model
+/// runner and `publish` as the event sink. Used both by `Agents` (wired to `Session::ExplainSideCall`
+/// and `rt.publish`) and by unit tests.
+pub async fn execute_single_explain<F, Fut, P, PFut>(
+    req: ApprovalRequested,
+    ctx: ExplainContext,
+    settings: ApprovalUxSettings,
+    force: bool,
+    tracker: std::sync::Arc<tokio::sync::Mutex<ExplainTracker>>,
+    invoke: F,
+    mut publish: P,
+) where
+    F: FnOnce(String, String, Duration, u32, CancellationToken) -> Fut,
+    Fut: std::future::Future<Output = Result<String, String>>,
+    P: FnMut(ApprovalExplained) -> PFut,
+    PFut: std::future::Future<Output = ()>,
+{
+    let session = req.root_session.unwrap_or(req.session);
+    if !force && settings.explain_mode == ApprovalExplainMode::Off {
+        return;
+    }
+    if !force
+        && settings.skip_obvious
+        && tools::is_obvious_approval(&req.tool, &req.args, req.risk)
+    {
+        publish(single_event(
+            req.id,
+            session,
+            ApprovalExplainState::Obvious,
+            None,
+            None,
+            None,
+            None,
+        ))
+        .await;
+        return;
+    }
+
+    let cancel = {
+        let mut guard = tracker.lock().await;
+        if guard.is_resolved(req.id) {
+            return;
+        }
+        guard.start_single(req.id)
+    };
+
+    publish(single_event(
+        req.id,
+        session,
+        ApprovalExplainState::Explaining,
+        None,
+        None,
+        None,
+        Some(SINGLE_SOURCE.to_owned()),
+    ))
+    .await;
+
+    let prompt = build_single_prompt(&req, &ctx);
+    let reply = invoke(
+        SINGLE_SYSTEM.to_owned(),
+        prompt,
+        EXPLAIN_TIMEOUT,
+        SINGLE_MAX_TOKENS,
+        cancel.clone(),
+    )
+    .await;
+
+    let still_active = {
+        let mut guard = tracker.lock().await;
+        let resolved = guard.is_resolved(req.id);
+        guard.finish_single(req.id, &cancel);
+        !resolved && !cancel.is_cancelled()
+    };
+    if !still_active {
+        return;
+    }
+
+    match reply {
+        Ok(raw) => match parse_single_response(&raw) {
+            Some(parsed) => {
+                publish(single_event(
+                    req.id,
+                    session,
+                    ApprovalExplainState::Ready,
+                    Some(parsed.text),
+                    parsed.caution,
+                    None,
+                    Some(SINGLE_SOURCE.to_owned()),
+                ))
+                .await;
+            }
+            None => {
+                publish(single_event(
+                    req.id,
+                    session,
+                    ApprovalExplainState::Failed,
+                    None,
+                    None,
+                    Some("empty explanation".to_owned()),
+                    Some(SINGLE_SOURCE.to_owned()),
+                ))
+                .await;
+            }
+        },
+        Err(err) => {
+            if cancel.is_cancelled() {
+                return;
+            }
+            publish(single_event(
+                req.id,
+                session,
+                ApprovalExplainState::Failed,
+                None,
+                None,
+                Some(format_explain_error(&err)),
+                Some(SINGLE_SOURCE.to_owned()),
+            ))
+            .await;
+        }
+    }
+}
+
+/// Run the full group-approval explanation lifecycle (States 1, 2/3 with outliers, 5, 6).
+pub async fn execute_group_explain<F, Fut, P, PFut>(
+    group_id: String,
+    requests: Vec<ApprovalRequested>,
+    ctx: ExplainContext,
+    settings: ApprovalUxSettings,
+    force: bool,
+    tracker: std::sync::Arc<tokio::sync::Mutex<ExplainTracker>>,
+    invoke: F,
+    mut publish: P,
+) where
+    F: FnOnce(String, String, Duration, u32, CancellationToken) -> Fut,
+    Fut: std::future::Future<Output = Result<String, String>>,
+    P: FnMut(ApprovalExplained) -> PFut,
+    PFut: std::future::Future<Output = ()>,
+{
+    let Some(first) = requests.first() else {
+        return;
+    };
+    if !force && settings.explain_mode == ApprovalExplainMode::Off {
+        return;
+    }
+    let session = first.root_session.unwrap_or(first.session);
+    let ids: Vec<ApprovalId> = requests.iter().map(|r| r.id).collect();
+
+    let cancel = {
+        let mut guard = tracker.lock().await;
+        if guard.all_resolved(&ids) {
+            return;
+        }
+        guard.start_group(group_id.clone(), ids.clone())
+    };
+
+    publish(group_event(
+        group_id.clone(),
+        session,
+        ApprovalExplainState::Explaining,
+        None,
+        None,
+        None,
+        Some(GROUP_SOURCE.to_owned()),
+        Vec::new(),
+    ))
+    .await;
+
+    let prompt = build_group_prompt(&requests, &ctx);
+    let reply = invoke(
+        GROUP_SYSTEM.to_owned(),
+        prompt,
+        EXPLAIN_TIMEOUT,
+        GROUP_MAX_TOKENS,
+        cancel.clone(),
+    )
+    .await;
+
+    let still_active = {
+        let mut guard = tracker.lock().await;
+        let all_done = guard.all_resolved(&ids);
+        guard.finish_group(&group_id);
+        !all_done && !cancel.is_cancelled()
+    };
+    if !still_active {
+        return;
+    }
+
+    match reply {
+        Ok(raw) => match parse_group_response(&raw, &ids, settings.explain_flagged) {
+            Some(parsed) => {
+                publish(group_event(
+                    group_id,
+                    session,
+                    ApprovalExplainState::Ready,
+                    Some(parsed.text),
+                    parsed.caution,
+                    None,
+                    Some(GROUP_SOURCE.to_owned()),
+                    parsed.outliers,
+                ))
+                .await;
+            }
+            None => {
+                publish(group_event(
+                    group_id,
+                    session,
+                    ApprovalExplainState::Failed,
+                    None,
+                    None,
+                    Some("empty explanation".to_owned()),
+                    Some(GROUP_SOURCE.to_owned()),
+                    Vec::new(),
+                ))
+                .await;
+            }
+        },
+        Err(err) => {
+            if cancel.is_cancelled() {
+                return;
+            }
+            publish(group_event(
+                group_id,
+                session,
+                ApprovalExplainState::Failed,
+                None,
+                None,
+                Some(format_explain_error(&err)),
+                Some(GROUP_SOURCE.to_owned()),
+                Vec::new(),
+            ))
+            .await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+    use uuid::Uuid;
+
+    fn sample_req(tool: &str, args: serde_json::Value, risk: Risk) -> ApprovalRequested {
+        ApprovalRequested {
+            id: ApprovalId(Uuid::new_v4()),
+            session: SessionId(Uuid::new_v4()),
+            tool: tool.to_owned(),
+            args,
+            risk,
+            human_only: false,
+            always_ask: false,
+            always_ask_why: None,
+            secret_reads: Vec::new(),
+            root_session: None,
+            deadline_ms: None,
+        }
+    }
+
+    #[test]
+    fn single_prompt_includes_context_and_redacted_args() {
+        let req = sample_req(
+            "shell",
+            json!({ "command": "curl -H 'Authorization: Bearer {{secret:API_KEY}}' https://api.example.com" }),
+            Risk::Mutating,
+        );
+        let ctx = ExplainContext {
+            cwd: Some("/Users/sky/repo".to_owned()),
+            session_title: Some("Deploy service".to_owned()),
+            last_user_message: Some("Check the staging health endpoint".to_owned()),
+        };
+        let prompt = build_single_prompt(&req, &ctx);
+        assert!(prompt.contains("Tool: shell"));
+        assert!(prompt.contains("Risk: mutating"));
+        assert!(prompt.contains("Working directory: /Users/sky/repo"));
+        assert!(prompt.contains("Session: Deploy service"));
+        assert!(prompt.contains("User request: Check the staging health endpoint"));
+        assert!(prompt.contains("{{secret:API_KEY}}"));
+    }
+
+    #[test]
+    fn parse_single_handles_json_fences_and_caution_prefixes() {
+        let fenced = "```json\n{\"text\": \"Deletes every file in /tmp/cache.\", \"caution\": \"Deletes\"}\n```";
+        let parsed = parse_single_response(fenced).expect("should parse fenced json");
+        assert_eq!(parsed.text, "Deletes every file in /tmp/cache.");
+        assert_eq!(parsed.caution.as_deref(), Some("Deletes"));
+
+        let plain_null = r#"{"text": "Runs the test suite for crates/tools.", "caution": null}"#;
+        let parsed = parse_single_response(plain_null).expect("should parse null caution");
+        assert_eq!(parsed.text, "Runs the test suite for crates/tools.");
+        assert_eq!(parsed.caution, None);
+
+        let fallback = "Public: Publishes the workspace directory to a public URL.";
+        let parsed = parse_single_response(fallback).expect("should parse prefix fallback");
+        assert_eq!(
+            parsed.text,
+            "Publishes the workspace directory to a public URL."
+        );
+        assert_eq!(parsed.caution.as_deref(), Some("Public"));
+    }
+
+    #[test]
+    fn parse_group_maps_valid_outlier_indices_and_drops_invalid_or_duplicate() {
+        let ids: Vec<ApprovalId> = (0..4).map(|_| ApprovalId(Uuid::new_v4())).collect();
+        let raw = r#"```json
+        {
+            "text": "Runs cargo test across workspace crates.",
+            "caution": null,
+            "outliers": [
+                {"index": 2, "caution": "Deletes", "text": "Removes the target directory."},
+                {"index": 2, "caution": "Deletes", "text": "Duplicate index should be dropped."},
+                {"index": 99, "caution": "Network", "text": "Out of bounds."},
+                {"index": -1, "caution": "Public", "text": "Negative index."}
+            ]
+        }
+        ```"#;
+        let parsed = parse_group_response(raw, &ids, true).expect("should parse group");
+        assert_eq!(parsed.text, "Runs cargo test across workspace crates.");
+        assert_eq!(parsed.caution, None);
+        assert_eq!(parsed.outliers.len(), 1);
+        assert_eq!(parsed.outliers[0].index, 2);
+        assert_eq!(parsed.outliers[0].approval_id, ids[2]);
+        assert_eq!(parsed.outliers[0].caution.as_deref(), Some("Deletes"));
+        assert_eq!(parsed.outliers[0].text, "Removes the target directory.");
+
+        let no_text = parse_group_response(raw, &ids, false).expect("should parse group");
+        assert_eq!(no_text.outliers.len(), 1);
+        assert_eq!(no_text.outliers[0].approval_id, ids[2]);
+        assert_eq!(no_text.outliers[0].text, "");
+        assert_eq!(no_text.outliers[0].caution.as_deref(), Some("Deletes"));
+    }
+
+    #[test]
+    fn groupable_enforces_hard_safety_invariants() {
+        let settings = ApprovalUxSettings::default();
+        let mut req = sample_req("shell", json!({"command": "cargo test"}), Risk::Mutating);
+        assert!(is_groupable_approval(&req, &settings));
+
+        req.risk = Risk::Destructive;
+        assert!(!is_groupable_approval(&req, &settings));
+
+        req.risk = Risk::Mutating;
+        req.always_ask = true;
+        assert!(!is_groupable_approval(&req, &settings));
+
+        req.always_ask = false;
+        req.human_only = true;
+        assert!(!is_groupable_approval(&req, &settings));
+
+        req.human_only = false;
+        req.tool = "share_publish".to_owned();
+        assert!(!is_groupable_approval(&req, &settings));
+    }
+
+    #[tokio::test]
+    async fn single_explain_respects_off_obvious_and_force() {
+        let req = sample_req("read_file", json!({"path": "src/lib.rs"}), Risk::ReadOnly);
+        let tracker = Arc::new(Mutex::new(ExplainTracker::default()));
+
+        // explain_mode == Off skips everything when force == false
+        let mut off = ApprovalUxSettings::default();
+        off.explain_mode = ApprovalExplainMode::Off;
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let evs = events.clone();
+        execute_single_explain(
+            req.clone(),
+            ExplainContext::default(),
+            off,
+            false,
+            tracker.clone(),
+            |_, _, _, _, _| async { Ok(r#"{"text":"should not run"}"#.to_owned()) },
+            move |e| {
+                let evs = evs.clone();
+                async move { evs.lock().await.push(e) }
+            },
+        )
+        .await;
+        assert!(events.lock().await.is_empty());
+
+        // skip_obvious emits Obvious without calling the model
+        let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called_c = called.clone();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let evs = events.clone();
+        execute_single_explain(
+            req.clone(),
+            ExplainContext::default(),
+            ApprovalUxSettings::default(),
+            false,
+            tracker.clone(),
+            move |_, _, _, _, _| {
+                called_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                async { Ok(r#"{"text":"should not run"}"#.to_owned()) }
+            },
+            move |e| {
+                let evs = evs.clone();
+                async move { evs.lock().await.push(e) }
+            },
+        )
+        .await;
+        assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
+        let got = events.lock().await;
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].state, ApprovalExplainState::Obvious);
+
+        // force: true bypasses skip_obvious
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let evs = events.clone();
+        execute_single_explain(
+            req,
+            ExplainContext::default(),
+            ApprovalUxSettings::default(),
+            true,
+            tracker,
+            |_, _, _, _, _| async { Ok(r#"{"text":"Reads src/lib.rs.","caution":null}"#.to_owned()) },
+            move |e| {
+                let evs = evs.clone();
+                async move { evs.lock().await.push(e) }
+            },
+        )
+        .await;
+        let got = events.lock().await;
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].state, ApprovalExplainState::Explaining);
+        assert_eq!(got[1].state, ApprovalExplainState::Ready);
+        assert_eq!(got[1].text.as_deref(), Some("Reads src/lib.rs."));
+        assert_eq!(got[1].source.as_deref(), Some(SINGLE_SOURCE));
+    }
+
+    #[tokio::test]
+    async fn single_explain_cancels_on_resolve_and_suppresses_stale_ready() {
+        let req = sample_req("shell", json!({"command": "curl https://example.com"}), Risk::Mutating);
+        let id = req.id;
+        let tracker = Arc::new(Mutex::new(ExplainTracker::default()));
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let evs = events.clone();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (cancelled_tx, cancelled_rx) = tokio::sync::oneshot::channel();
+
+        let task = tokio::spawn(execute_single_explain(
+            req,
+            ExplainContext::default(),
+            ApprovalUxSettings::default(),
+            false,
+            tracker.clone(),
+            move |_, _, _, _, cancel| async move {
+                let _ = started_tx.send(());
+                cancel.cancelled().await;
+                let _ = cancelled_tx.send(true);
+                // Even if the runner somehow returned Ok after cancel, no stale Ready may emit.
+                Ok(r#"{"text":"Stale explanation."}"#.to_owned())
+            },
+            move |e| {
+                let evs = evs.clone();
+                async move { evs.lock().await.push(e) }
+            },
+        ));
+
+        started_rx.await.unwrap();
+        let was_inflight = tracker.lock().await.on_resolved(id);
+        assert!(was_inflight);
+        assert!(cancelled_rx.await.unwrap());
+        task.await.unwrap();
+
+        let got = events.lock().await;
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].state, ApprovalExplainState::Explaining);
+    }
+
+    #[tokio::test]
+    async fn single_explain_timeout_emits_failed_with_timed_out_message() {
+        let req = sample_req("shell", json!({"command": "curl https://example.com"}), Risk::Mutating);
+        let tracker = Arc::new(Mutex::new(ExplainTracker::default()));
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let evs = events.clone();
+
+        execute_single_explain(
+            req,
+            ExplainContext::default(),
+            ApprovalUxSettings::default(),
+            false,
+            tracker,
+            |_, _, _, _, _| async { Err("timed out".to_owned()) },
+            move |e| {
+                let evs = evs.clone();
+                async move { evs.lock().await.push(e) }
+            },
+        )
+        .await;
+
+        let got = events.lock().await;
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].state, ApprovalExplainState::Explaining);
+        assert_eq!(got[1].state, ApprovalExplainState::Failed);
+        assert_eq!(got[1].error.as_deref(), Some("model timed out"));
+    }
+
+    #[tokio::test]
+    async fn group_explain_emits_outliers_and_cancels_when_all_members_resolve() {
+        let reqs = vec![
+            sample_req("shell", json!({"command": "cargo test -p tools"}), Risk::Mutating),
+            sample_req("shell", json!({"command": "cargo test -p agent"}), Risk::Mutating),
+            sample_req("shell", json!({"command": "rm -rf target"}), Risk::Mutating),
+        ];
+        let outlier_id = reqs[2].id;
+        let tracker = Arc::new(Mutex::new(ExplainTracker::default()));
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let evs = events.clone();
+
+        execute_group_explain(
+            "group:root:shell:mutating:1".to_owned(),
+            reqs.clone(),
+            ExplainContext::default(),
+            ApprovalUxSettings::default(),
+            false,
+            tracker.clone(),
+            |_, _, _, _, _| async {
+                Ok(r#"{"text":"Runs cargo tests across crates.","caution":null,"outliers":[{"index":2,"caution":"Deletes","text":"Deletes the target build directory."}]}"#.to_owned())
+            },
+            move |e| {
+                let evs = evs.clone();
+                async move { evs.lock().await.push(e) }
+            },
+        )
+        .await;
+
+        let got = events.lock().await;
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].state, ApprovalExplainState::Explaining);
+        assert_eq!(got[0].group_id.as_deref(), Some("group:root:shell:mutating:1"));
+        assert_eq!(got[1].state, ApprovalExplainState::Ready);
+        assert_eq!(got[1].source.as_deref(), Some(GROUP_SOURCE));
+        assert_eq!(got[1].outliers.len(), 1);
+        assert_eq!(got[1].outliers[0].approval_id, outlier_id);
+        assert_eq!(got[1].outliers[0].caution.as_deref(), Some("Deletes"));
+        drop(got);
+
+        // Resolving all members cancels an in-flight group explanation.
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (cancelled_tx, cancelled_rx) = tokio::sync::oneshot::channel();
+        let events2 = Arc::new(Mutex::new(Vec::new()));
+        let evs2 = events2.clone();
+        let ids: Vec<ApprovalId> = reqs.iter().map(|r| r.id).collect();
+        let task = tokio::spawn(execute_group_explain(
+            "group:root:shell:mutating:2".to_owned(),
+            reqs,
+            ExplainContext::default(),
+            ApprovalUxSettings::default(),
+            false,
+            tracker.clone(),
+            move |_, _, _, _, cancel| async move {
+                let _ = started_tx.send(());
+                cancel.cancelled().await;
+                let _ = cancelled_tx.send(true);
+                Ok(r#"{"text":"stale"}"#.to_owned())
+            },
+            move |e| {
+                let evs2 = evs2.clone();
+                async move { evs2.lock().await.push(e) }
+            },
+        ));
+        started_rx.await.unwrap();
+        for id in ids {
+            tracker.lock().await.on_resolved(id);
+        }
+        assert!(cancelled_rx.await.unwrap());
+        task.await.unwrap();
+        let got2 = events2.lock().await;
+        assert_eq!(got2.len(), 1);
+        assert_eq!(got2[0].state, ApprovalExplainState::Explaining);
     }
 }

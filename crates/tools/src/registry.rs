@@ -10162,4 +10162,100 @@ pub(crate) mod tests {
             "remembering vault:db.pass must NOT waive secret:bw/vw:read"
         );
     }
+
+    #[tokio::test]
+    async fn approval_ux_settings_defaults_validation_yaml_and_persistence() {
+        use crate::{ApprovalExplainMode, ApprovalUxSettings};
+
+        let def = ApprovalUxSettings::default();
+        assert!(def.group_similar);
+        assert_eq!(def.min_group_size, 3);
+        assert_eq!(def.collect_window_ms, 1500);
+        assert_eq!(def.collapse_after, 5);
+        assert_eq!(def.explain_mode, ApprovalExplainMode::Group);
+        assert!(def.explain_flagged);
+        assert!(def.skip_obvious);
+        assert!(def.validate().is_ok());
+
+        // Validation rejects out-of-range settings
+        let mut bad = def.clone();
+        bad.min_group_size = 1;
+        assert!(bad.validate().is_err());
+        bad.min_group_size = 21;
+        assert!(bad.validate().is_err());
+        let mut bad = def.clone();
+        bad.collect_window_ms = 30_001;
+        assert!(bad.validate().is_err());
+        let mut bad = def.clone();
+        bad.collapse_after = 1;
+        assert!(bad.validate().is_err());
+        bad.collapse_after = 51;
+        assert!(bad.validate().is_err());
+
+        // YAML / JSON round-trip via ToolsConfig
+        let parsed: crate::ToolsConfig = serde_json::from_value(serde_json::json!({
+            "approval_ux": {
+                "group_similar": false,
+                "min_group_size": 4,
+                "collect_window_ms": 2500,
+                "collapse_after": 8,
+                "explain_mode": "each",
+                "explain_flagged": false,
+                "skip_obvious": false
+            }
+        }))
+        .unwrap();
+        assert!(!parsed.approval_ux.group_similar);
+        assert_eq!(parsed.approval_ux.min_group_size, 4);
+        assert_eq!(parsed.approval_ux.collect_window_ms, 2500);
+        assert_eq!(parsed.approval_ux.collapse_after, 8);
+        assert_eq!(parsed.approval_ux.explain_mode, ApprovalExplainMode::Each);
+        assert!(!parsed.approval_ux.explain_flagged);
+        assert!(!parsed.approval_ux.skip_obvious);
+
+        // ToolRegistry GetApprovalUxSettings / SetApprovalUxSettings + config.yaml persistence
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.yaml");
+        std::fs::write(&cfg_path, "tools:\n  approvals: true\n").unwrap();
+        let mut reg_struct = build(vec![Arc::new(Echo)], None);
+        reg_struct.config_path = cfg_path.clone();
+        let reg = ToolRegistry::spawn(reg_struct);
+
+        let initial = reg.ask(GetApprovalUxSettings).await.unwrap();
+        assert_eq!(initial, ApprovalUxSettings::default());
+
+        let updated = ApprovalUxSettings {
+            group_similar: true,
+            min_group_size: 4,
+            collect_window_ms: 2000,
+            collapse_after: 6,
+            explain_mode: ApprovalExplainMode::Off,
+            explain_flagged: false,
+            skip_obvious: false,
+        };
+        let saved = reg
+            .ask(SetApprovalUxSettings {
+                settings: updated.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(saved, updated);
+        assert_eq!(reg.ask(GetApprovalUxSettings).await.unwrap(), updated);
+
+        let disk = std::fs::read_to_string(&cfg_path).unwrap();
+        assert!(disk.contains("approval_ux:"));
+        assert!(disk.contains("min_group_size: 4"));
+        assert!(disk.contains("collect_window_ms: 2000"));
+        assert!(disk.contains("explain_mode: off"));
+
+        // Invalid update is rejected and does not overwrite live state
+        let mut invalid = updated.clone();
+        invalid.min_group_size = 1;
+        assert!(
+            reg.ask(SetApprovalUxSettings { settings: invalid })
+                .await
+                .is_err()
+        );
+        assert_eq!(reg.ask(GetApprovalUxSettings).await.unwrap(), updated);
+    }
 }

@@ -355,6 +355,12 @@ pub struct Agents {
     cell_jobs: Arc<CellJobs>,
     /// Unanswered approvals per session: `(id, tool)` (design doc 19 §2.1).
     approvals: HashMap<SessionId, (ApprovalId, String, u64)>,
+    /// Pending approval payloads cached for single & group explanations (design doc 239).
+    pending_approval_reqs: HashMap<ApprovalId, ApprovalRequested>,
+    /// Scrubbed last user message per session for approval explanation context (design doc 239).
+    last_user_messages: HashMap<SessionId, String>,
+    /// Cancellation tracker for in-flight approval explanations (design doc 239).
+    explain_tracker: Arc<tokio::sync::Mutex<crate::approval_explain::ExplainTracker>>,
     /// 176 A1: ACP children this process parked idle → when; taken by the
     /// resume (`acp_session`) for its log line.
     parked: HashMap<SessionId, Instant>,
@@ -3500,7 +3506,11 @@ impl Message<AgentEvent> for Agents {
             // 109 LIVE: a turn resumed after a restart (`Turn::resume`)
             // publishes `TurnResumed`, never `TurnStarted`; for liveness it is
             // the start of a turn all the same.
-            AgentEvent::TurnStarted { session, .. } => {
+            AgentEvent::TurnStarted { session, text, .. } => {
+                let cleaned = crate::approval_explain::scrub_last_user_message(&text);
+                if !cleaned.is_empty() {
+                    self.last_user_messages.insert(session, cleaned);
+                }
                 self.turn_began(session, None, ctx.actor_ref().clone())
                     .await;
             }
@@ -3583,19 +3593,229 @@ impl Message<AgentEvent> for Agents {
     }
 }
 
+/// Internal trigger: run automatic single-approval explanation after reading settings
+/// (and optional group-burst debounce when `explain_mode == Group`).
+struct AutoExplainApproval {
+    req: ApprovalRequested,
+    settings: tools::ApprovalUxSettings,
+    check_group_debounce: bool,
+}
+
+impl Agents {
+    /// Resolve a native `Session` actor to run a title-model approval explanation on:
+    /// try `session` → `root_session` → `"theuth"` desk session (matching `polish_target`),
+    /// so approvals from ACP children or nil sessions still get explained (design doc 239 §2.2).
+    async fn explain_target(
+        &mut self,
+        session: SessionId,
+        root_session: Option<SessionId>,
+    ) -> Result<ActorRef<Session>, String> {
+        let mut candidates = Vec::with_capacity(3);
+        let nil = SessionId(Uuid::nil());
+        if session != nil {
+            candidates.push(session);
+        }
+        if let Some(root) = root_session
+            && root != nil
+            && !candidates.contains(&root)
+        {
+            candidates.push(root);
+        }
+        if let Ok(Some(desk)) = self.store.desk_session("theuth").await
+            && !candidates.contains(&desk)
+        {
+            candidates.push(desk);
+        }
+        for id in candidates {
+            if let Some(live) = self.sessions.get(&id)
+                && let Ok(actor) = live.actor.native()
+            {
+                return Ok(actor.clone());
+            }
+            if let Ok((_, live)) = self.session(Some(id), None, None, (None, None)).await
+                && let Ok(actor) = live.native()
+            {
+                return Ok(actor.clone());
+            }
+        }
+        Err("no session".to_owned())
+    }
+
+    async fn explain_context(
+        &self,
+        session: SessionId,
+        root_session: Option<SessionId>,
+    ) -> crate::approval_explain::ExplainContext {
+        let row = self.store.session(session).await.ok().flatten();
+        let cwd = tools::seat::cwd(session)
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned())
+            .or_else(|| row.as_ref().and_then(|r| r.cwd.clone()));
+        let session_title = row
+            .map(|r| r.title)
+            .filter(|t| !t.is_empty());
+        let last_user_message = self
+            .last_user_messages
+            .get(&session)
+            .or_else(|| root_session.and_then(|r| self.last_user_messages.get(&r)))
+            .cloned();
+        crate::approval_explain::ExplainContext {
+            cwd,
+            session_title,
+            last_user_message,
+        }
+    }
+
+    async fn spawn_single_explain(
+        &mut self,
+        req: ApprovalRequested,
+        settings: tools::ApprovalUxSettings,
+        force: bool,
+    ) {
+        let rt = self.rt.clone();
+        let tracker = self.explain_tracker.clone();
+        let ctx = self.explain_context(req.session, req.root_session).await;
+        // Skip resolving a model target if this call will be dropped as Off or Obvious.
+        let needs_model = (force || settings.explain_mode != tools::ApprovalExplainMode::Off)
+            && (force
+                || !settings.skip_obvious
+                || !tools::is_obvious_approval(&req.tool, &req.args, req.risk));
+        let target = if needs_model {
+            Some(self.explain_target(req.session, req.root_session).await)
+        } else {
+            None
+        };
+        tokio::spawn(async move {
+            crate::approval_explain::execute_single_explain(
+                req,
+                ctx,
+                settings,
+                force,
+                tracker,
+                move |system, user, budget, max_tokens, cancel| async move {
+                    let actor = match target {
+                        Some(Ok(a)) => a,
+                        Some(Err(e)) => return Err(e),
+                        None => return Err("no session".to_owned()),
+                    };
+                    match actor
+                        .ask(crate::approval_explain::ExplainSideCall {
+                            system,
+                            user,
+                            budget,
+                            max_tokens,
+                            cancel,
+                        })
+                        .await
+                    {
+                        Ok(reply) => Ok(reply.text),
+                        Err(e) => Err(e.to_string()),
+                    }
+                },
+                move |ev| {
+                    let rt = rt.clone();
+                    async move {
+                        rt.publish(ev).await;
+                    }
+                },
+            )
+            .await;
+        });
+    }
+}
+
 /// Approvals (design doc 19 §2.1): an unanswered request shows the session
-/// as `AgentState::Approval`.
+/// as `AgentState::Approval`. Also triggers plain-language explanation (design doc 239 §A).
 impl Message<ApprovalRequested> for Agents {
     type Reply = ();
 
-    async fn handle(&mut self, ev: ApprovalRequested, _: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, ev: ApprovalRequested, ctx: &mut Context<Self, Self::Reply>) {
         let session = ev.session;
         self.approvals.insert(
             session,
-            (ev.id, ev.tool, Utc::now().timestamp_millis().max(0) as u64),
+            (
+                ev.id,
+                ev.tool.clone(),
+                Utc::now().timestamp_millis().max(0) as u64,
+            ),
         );
+        self.pending_approval_reqs.insert(ev.id, ev.clone());
         self.network_approval(session, true).await;
         self.check_peer_waits(session).await; // 155 §5.3: `blocked`
+
+        // Read live approval_ux settings off the mailbox so ApprovalRequested never blocks.
+        let me = ctx.actor_ref().clone();
+        let rt = self.rt.clone();
+        let tracker = self.explain_tracker.clone();
+        tokio::spawn(async move {
+            let settings = crate::approval_explain::current_settings().await;
+            if settings.explain_mode == tools::ApprovalExplainMode::Off {
+                return;
+            }
+            let groupable = crate::approval_explain::is_groupable_approval(&ev, &settings)
+                && settings.explain_mode == tools::ApprovalExplainMode::Group;
+            if groupable {
+                if settings.skip_obvious
+                    && tools::is_obvious_approval(&ev.tool, &ev.args, ev.risk)
+                {
+                    let out_session = ev.root_session.unwrap_or(ev.session);
+                    rt.publish(crate::approval_explain::single_event(
+                        ev.id,
+                        out_session,
+                        tools::ApprovalExplainState::Obvious,
+                        None,
+                        None,
+                        None,
+                        None,
+                    ))
+                    .await;
+                    return;
+                }
+                // Short debounce: if a burst of >= min_group_size calls of the same tool & risk
+                // arrives, the UI requests one group explanation instead of N individual ones.
+                let wait = Duration::from_millis(settings.collect_window_ms.min(250));
+                if !wait.is_zero() {
+                    tokio::time::sleep(wait).await;
+                }
+                if tracker.lock().await.is_resolved(ev.id) {
+                    return;
+                }
+            }
+            let _ = me
+                .tell(AutoExplainApproval {
+                    req: ev,
+                    settings,
+                    check_group_debounce: groupable,
+                })
+                .await;
+        });
+    }
+}
+
+impl Message<AutoExplainApproval> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, m: AutoExplainApproval, _: &mut Context<Self, Self::Reply>) {
+        if !self.pending_approval_reqs.contains_key(&m.req.id) {
+            return;
+        }
+        if m.check_group_debounce {
+            let bucket_root = m.req.root_session.unwrap_or(m.req.session);
+            let same_bucket = self
+                .pending_approval_reqs
+                .values()
+                .filter(|r| {
+                    r.root_session.unwrap_or(r.session) == bucket_root
+                        && r.tool == m.req.tool
+                        && r.risk == m.req.risk
+                        && crate::approval_explain::is_groupable_approval(r, &m.settings)
+                })
+                .count();
+            if same_bucket >= m.settings.min_group_size as usize {
+                return;
+            }
+        }
+        self.spawn_single_explain(m.req, m.settings, false).await;
     }
 }
 
@@ -3603,6 +3823,24 @@ impl Message<ApprovalResolved> for Agents {
     type Reply = ();
 
     async fn handle(&mut self, ev: ApprovalResolved, _: &mut Context<Self, Self::Reply>) {
+        let removed = self.pending_approval_reqs.remove(&ev.id);
+        let was_inflight = self.explain_tracker.lock().await.on_resolved(ev.id);
+        if was_inflight
+            && let Some(req) = removed
+        {
+            let out_session = req.root_session.unwrap_or(req.session);
+            self.rt
+                .publish(crate::approval_explain::single_event(
+                    ev.id,
+                    out_session,
+                    tools::ApprovalExplainState::Cancelled,
+                    None,
+                    None,
+                    None,
+                    None,
+                ))
+                .await;
+        }
         let sessions: Vec<SessionId> = self
             .approvals
             .iter()
@@ -3622,10 +3860,98 @@ impl Message<crate::ExplainApprovals> for Agents {
 
     async fn handle(
         &mut self,
-        _m: crate::ExplainApprovals,
+        m: crate::ExplainApprovals,
         _: &mut Context<Self, Self::Reply>,
     ) -> bool {
-        false
+        let req = m.0;
+        if req.approval_ids.is_empty() {
+            return false;
+        }
+        // Populate any missing ids from the Approval actor (covers reconnects or races).
+        if req
+            .approval_ids
+            .iter()
+            .any(|id| !self.pending_approval_reqs.contains_key(id))
+            && let Ok(Some(approval)) =
+                ActorRef::<tools::Approval>::lookup(tools::APPROVAL_ACTOR)
+            && let Ok(pending) = approval.ask(tools::PendingApprovals).await
+        {
+            for p in pending {
+                self.pending_approval_reqs.entry(p.id).or_insert(p);
+            }
+        }
+        let matched: Vec<ApprovalRequested> = req
+            .approval_ids
+            .iter()
+            .filter_map(|id| self.pending_approval_reqs.get(id).cloned())
+            .collect();
+        if matched.is_empty() {
+            return false;
+        }
+
+        let settings = crate::approval_explain::current_settings().await;
+        if !req.force && settings.explain_mode == tools::ApprovalExplainMode::Off {
+            return false;
+        }
+
+        match req.mode {
+            crate::ExplainRequestMode::Each => {
+                for item in matched {
+                    self.spawn_single_explain(item, settings.clone(), req.force)
+                        .await;
+                }
+                true
+            }
+            crate::ExplainRequestMode::Group => {
+                let first = &matched[0];
+                let group_id = req
+                    .group_id
+                    .unwrap_or_else(|| format!("group:{}:{}", first.session, first.id.0));
+                let ctx = self
+                    .explain_context(first.session, first.root_session)
+                    .await;
+                let target = self
+                    .explain_target(first.session, first.root_session)
+                    .await;
+                let rt = self.rt.clone();
+                let tracker = self.explain_tracker.clone();
+                let force = req.force;
+                tokio::spawn(async move {
+                    crate::approval_explain::execute_group_explain(
+                        group_id,
+                        matched,
+                        ctx,
+                        settings,
+                        force,
+                        tracker,
+                        move |system, user, budget, max_tokens, cancel| async move {
+                            let actor = target?;
+                            match actor
+                                .ask(crate::approval_explain::ExplainSideCall {
+                                    system,
+                                    user,
+                                    budget,
+                                    max_tokens,
+                                    cancel,
+                                })
+                                .await
+                            {
+                                Ok(reply) => Ok(reply.text),
+                                Err(e) => Err(e.to_string()),
+                            }
+                        },
+                        move |ev| {
+                            let rt = rt.clone();
+                            async move {
+                                rt.publish(ev).await;
+                            }
+                        },
+                    )
+                    .await;
+                });
+                true
+            }
+        }
     }
 }
 
@@ -15102,6 +15428,11 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             talk: HashMap::new(),
             cell_jobs: cell_jobs.clone(),
             approvals: HashMap::new(),
+            pending_approval_reqs: HashMap::new(),
+            last_user_messages: HashMap::new(),
+            explain_tracker: Arc::new(tokio::sync::Mutex::new(
+                crate::approval_explain::ExplainTracker::default(),
+            )),
             parked: HashMap::new(),
             parking: HashMap::new(),
             search: Arc::default(),
@@ -16364,6 +16695,11 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         talk: HashMap::new(),
         cell_jobs: Arc::default(),
         approvals: HashMap::new(),
+        pending_approval_reqs: HashMap::new(),
+        last_user_messages: HashMap::new(),
+        explain_tracker: Arc::new(tokio::sync::Mutex::new(
+            crate::approval_explain::ExplainTracker::default(),
+        )),
         parked: HashMap::new(),
         parking: HashMap::new(),
         search: Arc::default(),
