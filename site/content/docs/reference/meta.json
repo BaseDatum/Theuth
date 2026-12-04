@@ -10,6 +10,7 @@
     "plugins",
     "secrets",
     "security",
+    "sync",
     "cli",
     "troubleshooting",
     "development"

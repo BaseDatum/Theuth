@@ -1,0 +1,141 @@
+---
+title: Mesh sync and replication
+description: What moves between the machines of a mesh, by which of the six mechanisms, under which conflict rule — and what never leaves the machine it was made on. Catch-up, version skew, limits and how to diagnose a stall.
+---
+
+A [mesh](/docs/automation/mesh) is not one database copied everywhere. Each kind of state travels by the mechanism that fits how it changes: records merge column by column, sessions are shipped from the one machine that owns them, documents merge as Yjs states, knowledge merges as files in git, and big files are fetched only when something asks for them. This page is the map: what syncs, how, who wins a conflict, and what stays put.
+
+Everything below rides one iroh QUIC connection per pair of paired machines (direct, or through `mesh.relay` when no direct path exists), encrypted in transit. Each kind of traffic is its own protocol on that connection. [Contacts](/docs/automation/contacts) — other people's theuth — never reach any of these protocols; they only speak `theuth/a2a/1`.
+
+## The six mechanisms
+
+| Mechanism | Protocol | Carries | Conflict rule | Catch-up |
+|---|---|---|---|---|
+| **Record replica** | `theuth/records/1` | small records: tasks, agents, projects, contacts, devices, the vault, shares, the web profile, the document index… | per column, last writer wins under a hybrid logical clock; deletes are tombstones | replays missed batches; a machine too far behind gets the whole state once |
+| **File mirror** (on the record replica) | `theuth/records/1` | the flat files of `skills/`, `schedules/` and `mcp/`, and the document mirror | per file, last writer wins (a file's modification time is its clock) | as the record replica |
+| **Session log** | `theuth/sessions/1` | every durable session: transcript, tool calls, jobs, questions, costs, terminal screens | none needed: only the session's **owner** writes it | log rows after the last acknowledged position, or a snapshot |
+| **Documents** | file mirror for state, `theuth/docs/1` for live editing | notes, boards, whiteboards, Decks' sections, meeting notes, task threads, notebook sources | Yjs CRDT: concurrent edits merge, nothing is lost | the latest Yjs state of every document |
+| **Knowledge** | `theuth/knowledge/1` | the concept files of the knowledge repository | per file: the side that changed it since the last agreement wins; both changed → the hub's version, else the newer commit; the loser stays in git history | manifest exchange on connect and every `knowledge.sync_secs` (300 s) |
+| **On demand** | `theuth/artifacts/1` | artifact files and previews, attachments, spilled tool output | content-addressed, nothing to merge | fetched from any machine that has it the first time it is opened, then cached |
+
+Live views are not replication; they ride their own streams and leave nothing behind: a session owned elsewhere streams its events and approval cards to the machine you are watching from (the log delivers the rows a moment later), terminal output streams from the machine running the job (`theuth/pty/1`), every write to a remote-owned session is forwarded to its owner as a JSON-RPC call (`theuth/rpc/1`), and the hub lease and presence travel by gossip.
+
+### Record replica
+
+Every plugin that keeps small records in SQLite marks its shared tables as replicated. Triggers on those tables log each changed column in the writer's own transaction; every 200 ms the log becomes one batch, stamped with a hybrid logical clock (wall time, a counter and the machine's id), stored in the machine's outbox in `replica.sqlite` and sent to every connected peer. Peers relay what they receive, so a machine catches up from whichever peer it reaches first.
+
+- **Merge.** Each column keeps the clock of its last write; an incoming value lands only if its clock is newer. Two machines changing different columns of one row both keep their change. Two machines changing the same column: the later clock wins, everywhere.
+- **Deletes.** A delete wins only if it is newer than every column write of the row; an edit made after a delete brings the row back.
+- **Catch-up.** On connect both sides exchange what they hold per origin and send the difference. The outbox keeps at most 10,000 batches and 32 MiB per origin, and a peer unseen for 7 days stops holding batches back; a machine that returns behind that point first receives the whole replicated state as one batch.
+- **Late tables.** Changes for a table whose plugin has not started yet are parked (up to 7 days) and applied when it attaches.
+
+### File mirror
+
+`skills/`, `schedules/` and `mcp/` are mirrored as rows of one record each: path, bytes, modification time, a deleted flag. A hand edit is picked up by a watcher (and a rescan every 2 minutes) and lands everywhere; a row from a peer is written back to disk atomically. Only top-level files mirror: a cloned skill repository (`skills/<repo>/`) or MCP repository (`mcp/repos/`) does not, and names starting with `.` are ignored. The whole file is the unit, so two machines editing one file at once keep the later one. Schedules add two rules: a routine owned by a plugin stays local, and two different routines created under the same name on two machines keep both ([Schedules](/docs/automation/schedules)).
+
+### Session log
+
+A session is written by exactly one machine, its **owner**; every other machine holds a read-only copy. The owner's store records each committed change of the session tables as a SQLite changeset with a sequence number and ships the log to every peer, which applies it in order and acknowledges it. A peer with no position for an origin, or one behind the pruned log, gets a snapshot of that origin's sessions instead. Rows every known peer has acknowledged are pruned.
+
+Ownership moves only by a take: **Move to**, **Continue here** (or `/take`), or a system take. Each take raises the session's epoch; rows from an older epoch are refused. When a stale owner reconnects after its session was taken, its turns that never shipped are kept as **orphans** for `sessions.orphan_keep_days` (7) and shown in a note, not merged. This is why a session never has a conflict to resolve: there is never a second writer. The full rules, as you see them in the UI, are on [Mesh](/docs/automation/mesh#what-replicates-between-mesh-engines).
+
+[Private](/docs/workspace/sessions) sessions live in memory only and never replicate.
+
+### Documents
+
+Every document is a Yjs document. Live editing is served by one machine per document — the machine it lives on for notes, boards, meeting notes and task threads, the hub for the rest ([Documents](/docs/workspace/documents#notes-across-your-machines)) — and every other machine forwards its editors there over `theuth/docs/1`. Persistence replicates separately: a moment after the last edit (`documents.snapshot_quiet_ms`, 2000 ms) the serving machine writes the document's full Yjs state and its `meta.json` into the document mirror, which travels as two files per document. A machine that receives a state **merges** it into its own copy rather than replacing it, so edits made on both sides of a partition both survive. The metadata (title, kind, home, links) merges by its own rule: the newer edit's fields win.
+
+Kept version history (`snapshots/`) and the per-update log stay on each machine: **History** shows the versions taken where you look.
+
+### Knowledge
+
+The knowledge directory is a git repository on every machine. On connect and every 300 s each pair exchanges a manifest of every concept (its blob, the time of the commit that last touched it, deletions included) and sends the files the other side lacks or holds older. Each side remembers the last manifest both agreed on, so a file only one side changed takes that side's version; a file both changed takes the hub's version, or the newer commit when neither is the hub. The losing version stays in git history. A file is never deleted because a peer lacks it; only a newer deletion commit removes it.
+
+### On demand
+
+A replicated transcript names files it does not carry. The first time one is needed — an artifact or its preview, an attachment, a tool result that spilled to disk — theuth asks the session's owner first, then every other connected machine, and caches the answer under its own data dir. No machine has it: `unavailable: …`.
+
+## What replicates
+
+| State | Where | Mechanism | Unit that wins a conflict |
+|---|---|---|---|
+| Sessions: transcript, tool calls, turn steps, todos, jobs, questions, waits, reminders, advisors, terminal screens, model-call costs, Fractal context | `sessions.sqlite` | session log | none: one owner |
+| Projects and cost owners | `sessions.sqlite` | record replica | column |
+| Contacts, their endpoints, grants, exports, threads, rosters and holds | `sessions.sqlite` | record replica | column |
+| Saved prompt suffixes and their per-session assignments | `sessions.sqlite` | record replica | column |
+| Recorded terminal history (sessions and commands) | `sessions.sqlite` | record replica | column |
+| Tasks, wakes, answers and review packets | `tasks.sqlite` | record replica | column |
+| Agents, budgets, handoffs and each machine's agent list | `roster.sqlite` | record replica | column |
+| The vault: secrets, their versions, pending secret requests | `secrets.sqlite` (sealed with the mesh key) | record replica | column |
+| The shared browser profile: cookies and per-origin storage | `webprofile.sqlite` (sealed with the mesh key) | record replica | one cookie |
+| Paired devices and pending device pairings | `link.sqlite` | record replica | column |
+| Shares, share names, edges and rekeys | `share.sqlite` | record replica | column |
+| Mesh members, their stats and availability, the mesh name | `mesh.sqlite` | record replica | column |
+| Document index, notebooks and their items, sources, latest cell outputs | `documents/index.sqlite` | record replica | column |
+| Document contents and metadata | `documents/mirror/` | file mirror, merged as Yjs | none: CRDT merge |
+| Skills (top-level files) | `skills/` | file mirror | file |
+| Routines and watchers (except plugin-owned ones and `dreaming.md`) | `schedules/` | file mirror | file |
+| MCP servers, `mcp/config.yaml`, `mcp/homes.yaml` | `mcp/` | file mirror | file |
+| Knowledge concepts | `knowledge/` (git) | knowledge sync | file |
+| Artifacts, attachments, spilled output | `artifacts/`, `attachments/`, `spill/` | on demand | none: content-addressed |
+
+## What never replicates
+
+| State | Why, and what to use instead |
+|---|---|
+| `config.yaml`, `providers.yaml`, `models.json`, favourite models | per machine by design. Settings can write a key on another machine or on all of them (**Set on all machines**); **Copy providers to…** copies providers. |
+| `prompt.md` (standing instructions) | per machine; edit it on each machine that should have it. |
+| Private sessions | in memory only. |
+| Document version history and update logs | each machine keeps its own. |
+| Meeting recordings and transcripts | stay on the machine that recorded them; the meeting's notes document replicates. |
+| Deck runtime: script revisions, run state, triggers, trust grants | belong to the Deck's home machine; the Deck's sections replicate as a document ([Decks](/docs/workspace/decks)). |
+| Cloned repositories: `skills/<repo>/`, `mcp/repos/` | pull them on each machine (`sync_skills`, `sync_mcp`). |
+| Plugins and their grants, webhook endpoints (`events/`) | per machine; approve each on the machine that runs it ([Security](/docs/reference/security)). |
+| Cloud-node records | kept by the machine that created the node. |
+| Public-sharing switch, the vault's own data key and unlock settings | per machine by design. |
+| Search indexes, the code index, the event log | rebuilt locally from what replicates. |
+| Sandboxes, browser sessions, terminals' live processes | run where they run; their output streams to the machine that watches. |
+| Contacts' data | contacts never join replication; only messages and files you send. |
+| A node over SSH | nothing syncs; pair it into the mesh to share state. |
+
+## Version skew
+
+Upgrade every machine of a mesh together. What happens meanwhile:
+
+- **Sessions.** Each side announces its session schema. A machine on an older schema is shipped no session rows and cannot take sessions until it is upgraded; nothing is lost, its copy just stops moving.
+- **Records.** A column the receiving machine does not have yet is skipped with a warning while the batch counts as applied. The owning plugin re-announces such columns on connect where it knows to (agent lists, for example); otherwise the value arrives with the next write to that column.
+- **Tasks and schedules.** An older machine ignores task homes and lists schedule files with unknown keys as broken ([Tasks](/docs/automation/tasks), [Schedules](/docs/automation/schedules)).
+
+## Clocks
+
+Record and file merges compare hybrid logical clocks, so they stay correct when two machines' clocks disagree by a little: every machine moves its clock past any stamp it sees. A machine whose wall clock runs far ahead still wins every conflict it takes part in until the others' clocks pass it; keep NTP on. A hand-edited file is stamped with its modification time, so a file restored with an old timestamp (`cp -p`, an archive) loses to the version already in the mesh.
+
+## Limits
+
+| What | Value |
+|---|---|
+| Record capture interval | 200 ms |
+| Reconnect backoff for replication streams | 1 s → 60 s |
+| Outbox kept per origin | 10,000 batches or 32 MiB |
+| Peer that stops holding the outbox | unseen for 7 days |
+| Parked changes for a table that has not attached | 7 days |
+| Largest record-replica frame (the full-state batch included) | 64 MiB |
+| File-mirror rescan | 2 min (60 s for the document mirror) |
+| Document snapshot after the last edit | `documents.snapshot_quiet_ms` (2000 ms) |
+| Knowledge sync | on connect and every `knowledge.sync_secs` (300 s) |
+| Orphaned session turns kept | `sessions.orphan_keep_days` (7 days) |
+
+## Diagnosing a stall
+
+- `t mesh status` shows each peer's connection. The `mesh_status` RPC also reports the record replica's counters under `replica`: column changes `captured` and `applied`, `relayed` for other machines, `echo` (a plugin writing back what replication just wrote; it should stay near zero) and `outbox_rows`.
+- A new or reconnected machine shows **`Syncing mesh history…`** until session bootstrap completes; it cannot be picked for **New chat on** until then.
+- The process log (`logs/theuth.log.<date>`) names every skipped row (`… row(s) of <table> skipped: …`), every peer sent a full-state snapshot (`… is behind the pruned outbox; sent a snapshot …`) and every session-sync failure, rate-limited per peer.
+- Session sync between two machines on different schemas waits silently for the upgrade; check that every machine runs the same version.
+
+## Related
+
+- [Mesh, nodes and devices](/docs/automation/mesh): pairing, the hub, session ownership as you see it
+- [Documents](/docs/workspace/documents): where a document lives and who serves it
+- [Secrets](/docs/reference/secrets): the mesh key and what the vault replicates
+- [Security](/docs/reference/security): what a paired machine gets
+- [Configuration](/docs/reference/configuration): `sessions.*`, `documents.*`, `knowledge.*`, `mesh.*`

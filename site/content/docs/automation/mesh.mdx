@@ -21,7 +21,7 @@ The UI and the code use slightly different words; here is the mapping.
 |---|---|
 | engine | One running `t`. The desktop UI says **machine** wherever the record says engine: Settings › Network has **This machine**, **Machines**, and **Devices**. |
 | mesh | The paired set of engines, with a name (the first node's name until you set one) and a hub lease. |
-| hub | The engine that currently holds the lease: it fires routines without an `engine:` line, refreshes OAuth tokens, runs the Slack, Signal and Telegram channels, serves paired devices and hosts the live document server. Agent desks are not a hub duty: every engine runs its own, for the tasks homed on it ([Tasks › Machines](/docs/automation/tasks#machines)). |
+| hub | The engine that currently holds the lease, elected from replicated uptime and preferences by the same rule on every engine (no vote): it refreshes OAuth tokens, runs the Slack, Signal and Telegram channels, serves paired devices, serves live editing of documents that have no home machine (knowledge, artifacts), and wins a knowledge file both sides changed. Routines are not a hub duty once stamped: each fires on the engine its `engine:` line names. Agent desks are not a hub duty: every engine runs its own, for the tasks homed on it ([Tasks › Machines](/docs/automation/tasks#machines)). |
 | node over SSH | A machine added with a 3-part link key (`/nodes add <key>`), reached over the link relay. It runs sessions for you but keeps its own `~/.theuth`; nothing is synced. |
 | device | A phone, browser or desktop app paired through the link relay. |
 | harness | In `agent:` strings, the external coding harness a child runs in — `native`, `omp`, `opencode`, `claude`, `codex`, or `agy` — not a machine. `omp@build-box` means "omp on the node build-box". |
@@ -75,7 +75,14 @@ Settings › Network › Machines in this mesh › **Agents can message** is per
 
 ### What replicates between mesh engines
 
-Every durable session is mirrored to every engine as a changeset log. Besides sessions: tasks, roster agents and their budgets, projects, paired devices, the secrets vault, the document index, and the files under `skills/`, `schedules/` and `mcp/*.json`. Private sessions (the **Private** switch in a new chat) never replicate.
+Every durable session is mirrored to every engine as a changeset log written only by its owner. Besides sessions, these replicate:
+
+- **Records**, merged column by column (last writer wins): tasks and their wakes and review packets; agents, budgets and handoffs; projects and cost owners; contacts; saved prompt suffixes; recorded terminal history; paired devices; shares; mesh members and their stats; the secrets vault and the shared browser profile (both sealed with the mesh key); the document index, notebooks and sources.
+- **Documents** — notes, boards, whiteboards, Deck sections, meeting notes, task threads — as Yjs states that merge, so edits from both sides of a partition survive.
+- **Files**: the top-level files of `skills/`, `schedules/` and `mcp/` (`mcp/*.json`, `config.yaml`, `homes.yaml`), last writer wins per file; and the knowledge repository, merged per concept file over its own protocol.
+- **On demand**: artifacts, attachments and spilled tool output are not copied ahead; a machine fetches one from a peer the first time it is opened.
+
+These stay on each machine: `config.yaml`, `providers.yaml`, `prompt.md`, document version history, meeting recordings and transcripts, Deck runtime and trust, plugins, webhook endpoints, cloned skill and MCP repositories, and private sessions (the **Private** switch in a new chat), which live in memory only. [Mesh sync and replication](/docs/reference/sync) has the full map: every table, its mechanism, its conflict rule, catch-up, version skew and limits.
 
 One engine **owns** each session and is the only one that runs it. In the sidebar a session owned elsewhere carries an engine chip. Using it from another engine never moves it:
 
@@ -356,8 +363,8 @@ Not available as of this writing: a `Settings › Nodes` tab (machines live unde
 |---|---|---|
 | `no harness on <addr>; start t --headless first` from `t mesh …` | No daemon is running on this machine; the subcommands are RPC clients. | Start `t --headless` (or the desktop app) and retry. |
 | A node row reads `· offline` or `mesh_peers` says `unreachable` | The remote engine is down, its service did not start, or it cannot reach the relay. | On the box: is the service running? `t --install-service` waits 15 s for the port and reports failure otherwise. Check `link.relay` / `mesh.relay` there. A mesh row is `unreachable` whenever its QUIC connection is down. |
-| `another engine holds the hub lease` when editing a document | Live document edits are a hub duty. Your engine could not reach the current holder (handover in progress, or no eligible node). | Wait a few seconds and retry; edits forward to the hub automatically once it is reachable. Check `t mesh status` for the holder. |
-| Routines show `not hub` and never fire here | This node does not hold the lease; ticks are the hub's duty. | Expected: they fire on the hub. To move the hub, `t mesh hub prefer` here and `t mesh hub never` on the other node; a new joiner waits out 6 h probation first. |
+| `another engine holds the hub lease` when editing a document | Live edits go to the machine serving the document: its home machine for notes, boards, meeting notes and task threads, the hub for the rest. Your engine could not reach it (offline, handover in progress, or no eligible node). | Wait a few seconds and retry; edits forward automatically once it is reachable. The note's machine chip names its home; `t mesh status` shows the hub. |
+| Routines show `not hub` or `other machine` and never fire here | A routine with an `engine:` line fires only on that machine; one without it fires nowhere in a mesh until a machine claims it ([Schedules](/docs/automation/schedules)). | Expected. Create or move the routine on the machine that should run it. To move the hub itself, `t mesh hub prefer` here and `t mesh hub never` on the other node; a new joiner waits out 6 h probation first. |
 | Phone or browser shows `revoked — pair again` | The engine answered `refused`: every hub forgot this device, usually because it was revoked. | Pair again from Settings › Network › **Devices** › **Pair a device** (or `/mesh devices add`). |
 | Phone shows `reconnecting…` for longer than a minute | Hub failover (`CLOSE 4` / `CLOSE 5`) and no node currently holds the lease, or the surviving node has `link.enabled: false`. | Make sure at least one eligible node is up with the relay enabled; `t mesh status` shows the lease. |
 | Composer says `Owned by <engine>, last seen <ago>. Continue here now?` | The session's owner is not connected; nothing ran. | **Continue here** takes it and sends (turns not yet shipped from the old owner stay there), **Wait** keeps your draft. |
@@ -370,12 +377,13 @@ Not available as of this writing: a `Settings › Nodes` tab (machines live unde
 
 ## Related
 
+- [Mesh sync and replication](/docs/reference/sync) — what replicates, by which mechanism, who wins a conflict, and what never leaves a machine
 - [Cloud nodes and Kubernetes](/docs/automation/cloud-nodes) — DigitalOcean, Fly.io, Kubernetes, Install via SSH, watchable desktops, and standalone node terminals
 - [External harnesses (ACP)](/docs/automation/harnesses) — running external coding harnesses locally or across mesh machines
 - [Delegation](/docs/automation/delegation) — `spawn_subagent`, children and their limits
 - [Tasks](/docs/automation/tasks) — `where` / `harness` on tasks
 - [Sandboxes](/docs/automation/sandboxes) — VMs this machine makes and pairs itself
-- [Schedules](/docs/automation/schedules) — routines fire on the hub
+- [Schedules](/docs/automation/schedules) — which machine fires a routine
 - [Sessions](/docs/workspace/sessions) — ownership, private sessions, compaction
 - [Tools and permissions](/docs/reference/tools-permissions)
 - [Secrets](/docs/reference/secrets) — the vault that mesh pairing shares
