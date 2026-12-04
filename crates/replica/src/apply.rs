@@ -772,3 +772,140 @@ async fn non_null_columns(
     }
     Ok(out)
 }
+
+/// Synthetic sequence counter for repair changes that must be parked (e.g.
+/// when a table has not attached yet or fails a constraint).
+static REPAIR_PARK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+impl Engine {
+    /// Apply repair changes received during `theuth/records/2` range-based set
+    /// reconciliation. Uses the normal per-column LWW and tombstone rules,
+    /// without `has_batch` or `outbox` bookkeeping (repair frames are not
+    /// origin/seq batches).
+    pub async fn apply_repair(&self, changes: &[Change]) -> anyhow::Result<()> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let _guard = self.write_lock.lock().await;
+
+        let mut by_table: BTreeMap<&str, BTreeMap<&str, Vec<&Change>>> = BTreeMap::new();
+        for c in changes {
+            by_table
+                .entry(c.table.as_str())
+                .or_default()
+                .entry(c.pk.as_str())
+                .or_default()
+                .push(c);
+        }
+
+        // Stamp any pending local writes on touched tables before applying
+        // incoming repair changes so stale log rows never overtake them.
+        for table in by_table.keys() {
+            let attached = self.tables.lock().get(*table).cloned();
+            if let Some(attached) = attached {
+                while self
+                    .capture_locked(&attached.pool, &[(*table).to_owned()])
+                    .await?
+                    .is_some()
+                {}
+            }
+        }
+        for c in changes {
+            self.clock.observe(&c.hlc);
+        }
+
+        let repair_origin = crate::PeerId("__repair__".into());
+        let mut reannounce: Vec<(Attached, String, String)> = Vec::new();
+        let mut parked: Vec<String> = Vec::new();
+        let mut book = self.store.pool().begin_with("BEGIN IMMEDIATE").await?;
+        for (table, rows) in &by_table {
+            let attached = self.tables.lock().get(*table).cloned();
+            let Some(attached) = attached else {
+                let tbl_changes: Vec<&Change> = rows.values().flatten().copied().collect();
+                let synthetic = ChangeBatch {
+                    origin: repair_origin.clone(),
+                    seq: REPAIR_PARK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                    changes: Vec::new(),
+                };
+                self.park(&mut book, &synthetic, table, &tbl_changes, UNATTACHED_MAX)
+                    .await?;
+                crate::sync::await_attach(table);
+                parked.push((*table).to_owned());
+                self.note(
+                    &repair_origin,
+                    table,
+                    format_args!(
+                        "repair touches unattached table {table}; parked until it attaches"
+                    ),
+                );
+                continue;
+            };
+            match self
+                .apply_table_saved(&mut book, &attached, &repair_origin, table, rows)
+                .await?
+            {
+                Ok(lost) => reannounce.extend(
+                    lost.into_iter()
+                        .map(|pk| (attached.clone(), (*table).to_owned(), pk)),
+                ),
+                Err(e) => {
+                    let tbl_changes: Vec<&Change> = rows.values().flatten().copied().collect();
+                    let synthetic = ChangeBatch {
+                        origin: repair_origin.clone(),
+                        seq: REPAIR_PARK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                        changes: Vec::new(),
+                    };
+                    self.park(&mut book, &synthetic, table, &tbl_changes, PARKED_MAX)
+                        .await?;
+                    parked.push((*table).to_owned());
+                    self.note(
+                        &repair_origin,
+                        table,
+                        format_args!("repair table {table}: {e:#}; parked for retry"),
+                    );
+                }
+            }
+        }
+        let (wall, counter) = self.clock.snapshot();
+        store::save_clock(&mut *book, wall, counter).await?;
+        book.commit().await?;
+
+        self.count_applied(changes);
+        // Notify local feed subscribers (e.g. file mirror projection) with seq=0;
+        // live sync streams ignore seq=0 so repair changes are not re-broadcast as batches.
+        let feed_origin = changes
+            .first()
+            .map(|c| c.hlc.origin.clone())
+            .filter(|o| *o != self.origin)
+            .unwrap_or(repair_origin);
+        let _ = self.feed.send(ChangeBatch {
+            origin: feed_origin,
+            seq: 0,
+            changes: changes.to_vec(),
+        });
+
+        let touched: Vec<&str> = by_table
+            .keys()
+            .copied()
+            .filter(|t| !parked.iter().any(|p| p == t))
+            .collect();
+        match self.retry_parked_locked(&touched).await {
+            Ok(again) => reannounce.extend(again),
+            Err(e) => tracing::warn!("replica: retry parked {touched:?}: {e:#}"),
+        }
+
+        for (attached, table, pk) in reannounce {
+            match self
+                .row_as_changes(&attached, &table, &pk, &Hlc::stand_in())
+                .await
+            {
+                Ok(changes) if !changes.is_empty() => {
+                    self.emit_locked(changes).await?;
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!("replica: re-announce {table} pk {pk}: {e:#}"),
+            }
+        }
+        Ok(())
+    }
+}

@@ -519,8 +519,9 @@ impl std::fmt::Debug for Net {
 }
 
 /// Every ALPN whose inbound streams are handed out through [`Transport::accept`].
-const STREAM_ALPNS: [&str; 10] = [
+const STREAM_ALPNS: [&str; 11] = [
     replica::ALPN_RECORDS,
+    replica::ALPN_RECORDS2,
     replica::ALPN_ACP,
     replica::ALPN_SESSIONS,
     replica::ALPN_KNOWLEDGE,

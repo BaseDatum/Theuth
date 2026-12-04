@@ -125,7 +125,9 @@ impl Store {
     }
 
     /// Load every persisted remote peer version vector and its last-seen timestamp.
-    pub async fn load_peer_vv(&self) -> anyhow::Result<HashMap<PeerId, (HashMap<PeerId, u64>, u64)>> {
+    pub async fn load_peer_vv(
+        &self,
+    ) -> anyhow::Result<HashMap<PeerId, (HashMap<PeerId, u64>, u64)>> {
         let rows: Vec<(String, String, i64, i64)> =
             sqlx::query_as("SELECT peer, origin, seq, last_seen_ms FROM peer_vv")
                 .fetch_all(&self.pool)
@@ -339,4 +341,26 @@ pub(crate) async fn unbury(
         .execute(&mut *conn)
         .await?;
     Ok(())
+}
+
+/// Every `(table_name, pk, column_name, hlc)` row in `col_clock`, for
+/// `theuth/records/2` range-based set reconciliation.
+pub(crate) async fn all_col_clocks(
+    conn: &mut SqliteConnection,
+) -> anyhow::Result<Vec<(String, String, String, String)>> {
+    let rows = sqlx::query_as("SELECT table_name, pk, column_name, hlc FROM col_clock")
+        .fetch_all(&mut *conn)
+        .await?;
+    Ok(rows)
+}
+
+/// Every `(table_name, pk, hlc)` row in `tombstone`, for `theuth/records/2`
+/// range-based set reconciliation.
+pub(crate) async fn all_tombstones(
+    conn: &mut SqliteConnection,
+) -> anyhow::Result<Vec<(String, String, String)>> {
+    let rows = sqlx::query_as("SELECT table_name, pk, hlc FROM tombstone")
+        .fetch_all(&mut *conn)
+        .await?;
+    Ok(rows)
 }

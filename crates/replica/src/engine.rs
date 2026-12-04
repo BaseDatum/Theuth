@@ -46,6 +46,15 @@ pub(crate) const PEER_RETENTION: Duration = Duration::from_secs(7 * 86_400);
 pub(crate) const OUTBOX_MAX_ROWS_PER_ORIGIN: u64 = 10_000;
 /// Hard serialized `batch` byte cap kept per origin in `outbox` regardless of peer state.
 pub(crate) const OUTBOX_MAX_BYTES_PER_ORIGIN: u64 = 32 * 1024 * 1024;
+/// Outbox age and peer retention cap when every connected peer speaks
+/// `theuth/records/2` (catch-up uses range-based set reconciliation rather
+/// than outbox replay, so the outbox is only kept briefly for live relay
+/// deduplication and any returning `records/1` peers).
+pub(crate) const RECORDS2_OUTBOX_RETENTION: Duration = Duration::from_secs(24 * 3600);
+/// Hard per-origin row cap in `outbox` when every connected peer speaks `records/2`.
+pub(crate) const RECORDS2_OUTBOX_MAX_ROWS_PER_ORIGIN: u64 = 512;
+/// Hard per-origin byte cap in `outbox` when every connected peer speaks `records/2`.
+pub(crate) const RECORDS2_OUTBOX_MAX_BYTES_PER_ORIGIN: u64 = 2 * 1024 * 1024;
 
 /// Replication counters (69 audit): every path that could echo or storm has a
 /// number that would show it; `mesh_status.replica` reports them. All but
@@ -79,6 +88,14 @@ pub struct Stats {
     /// Batches held (own and relayed) after pruning.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub outbox_rows: u64,
+    /// Column changes and tombstones sent as repair items during `theuth/records/2` reconciliation.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub reconciled_sent: u64,
+    /// Column changes and tombstones received as repair items during `theuth/records/2` reconciliation.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub reconciled_received: u64,
 }
 
 #[derive(Default)]
@@ -88,6 +105,8 @@ pub(crate) struct Counters {
     relayed: AtomicU64,
     echo: AtomicU64,
     last_echo_warn_ms: AtomicU64,
+    reconciled_sent: AtomicU64,
+    reconciled_received: AtomicU64,
 }
 
 /// One applied column write, for echo detection.
@@ -450,6 +469,8 @@ impl Engine {
             relayed: self.counters.relayed.load(Relaxed),
             echo: self.counters.echo.load(Relaxed),
             outbox_rows: outbox_rows as u64,
+            reconciled_sent: self.counters.reconciled_sent.load(Relaxed),
+            reconciled_received: self.counters.reconciled_received.load(Relaxed),
         })
     }
 
@@ -462,6 +483,20 @@ impl Engine {
     pub(crate) fn count_relayed(&self, changes: &[Change]) {
         self.counters
             .relayed
+            .fetch_add(changes.len() as u64, Relaxed);
+    }
+
+    /// `changes` were sent as repair items during `theuth/records/2` reconciliation.
+    pub(crate) fn count_reconciled_sent(&self, changes: &[Change]) {
+        self.counters
+            .reconciled_sent
+            .fetch_add(changes.len() as u64, Relaxed);
+    }
+
+    /// `changes` were received as repair items during `theuth/records/2` reconciliation.
+    pub(crate) fn count_reconciled_received(&self, changes: &[Change]) {
+        self.counters
+            .reconciled_received
             .fetch_add(changes.len() as u64, Relaxed);
     }
 
@@ -593,15 +628,50 @@ impl Engine {
         self.store.maintain_pragmas().await
     }
 
+    /// True when at least one sync stream is active and every active peer speaks
+    /// `theuth/records/2` (no connected `records/1` peers).
+    pub(crate) fn all_connected_peers_records2(&self) -> bool {
+        let active = self.active_streams.lock();
+        !active.is_empty() && active.values().all(|s| s.is_records2())
+    }
+
     /// Drop batches every active peer already holds, plus enforce hard
-    /// per-origin row and byte caps so an offline/retired peer or lone node
-    /// can never wedge outbox pruning forever. Always keeps the newest batch
-    /// (`MAX(seq)`) of each origin so `next_seq` and `Hello` stay accurate.
-    /// Peers that fall behind `oldest_seq` recover automatically via
-    /// [`Engine::snapshot_batch`]. Returns the rows deleted.
+    /// per-origin caps so an offline/retired peer or lone node can never wedge
+    /// outbox pruning forever. Always keeps the newest batch (`MAX(seq)`) of
+    /// each origin so `next_seq` and `Hello` stay accurate, and never deletes
+    /// `col_clock` or `tombstone` data.
+    ///
+    /// Outbox retention policy:
+    /// - Under `theuth/records/2`, catch-up uses range-based set reconciliation
+    ///   (Negentropy over `col_clock` + `tombstone`), so the outbox is no longer
+    ///   needed for catch-up — only for live relay deduplication (`has_batch`)
+    ///   and for `theuth/records/1` peers.
+    /// - When **every connected peer speaks `records/2`**, the outbox is capped
+    ///   small and time-based: [`RECORDS2_OUTBOX_RETENTION`] (24 h age/peer
+    ///   retention), [`RECORDS2_OUTBOX_MAX_ROWS_PER_ORIGIN`] (512 rows), and
+    ///   [`RECORDS2_OUTBOX_MAX_BYTES_PER_ORIGIN`] (2 MiB) per origin.
+    /// - When any connected peer speaks `records/1` (or no peers are connected
+    ///   yet, so an offline `records/1` peer may return), the full `records/1`
+    ///   window stays in effect ([`PEER_RETENTION`] = 7 d, 10,000 rows, 32 MiB
+    ///   per origin); `records/1` peers that still fall behind `oldest_seq`
+    ///   recover via [`Engine::snapshot_batch`].
     pub async fn prune_outbox(&self) -> anyhow::Result<u64> {
+        let now = now_ms();
+        if self.all_connected_peers_records2() {
+            let retention_ms = RECORDS2_OUTBOX_RETENTION.as_millis() as u64;
+            let mut deleted = self
+                .prune_outbox_with_limits(
+                    now,
+                    retention_ms,
+                    RECORDS2_OUTBOX_MAX_ROWS_PER_ORIGIN,
+                    RECORDS2_OUTBOX_MAX_BYTES_PER_ORIGIN,
+                )
+                .await?;
+            deleted += self.prune_outbox_by_age(now, retention_ms).await?;
+            return Ok(deleted);
+        }
         self.prune_outbox_with_limits(
-            now_ms(),
+            now,
             PEER_RETENTION.as_millis() as u64,
             OUTBOX_MAX_ROWS_PER_ORIGIN,
             OUTBOX_MAX_BYTES_PER_ORIGIN,
@@ -627,8 +697,7 @@ impl Engine {
             let mut active = Vec::with_capacity(vv.len());
             let mut unseen = false;
             let mut had_stale = false;
-            let mut peers: HashSet<&PeerId> =
-                known.keys().filter(|p| **p != self.origin).collect();
+            let mut peers: HashSet<&PeerId> = known.keys().filter(|p| **p != self.origin).collect();
             peers.extend(vv.keys().filter(|p| **p != self.origin));
             for peer in peers {
                 match vv.get(peer) {
@@ -673,15 +742,14 @@ impl Engine {
             let Some(&max_seq) = known.get(&origin) else {
                 continue;
             };
-            deleted += sqlx::query(
-                "DELETE FROM outbox WHERE origin = ?1 AND seq < ?2 AND seq < ?3",
-            )
-            .bind(&origin.0)
-            .bind(floor as i64)
-            .bind(max_seq as i64)
-            .execute(self.store.pool())
-            .await?
-            .rows_affected();
+            deleted +=
+                sqlx::query("DELETE FROM outbox WHERE origin = ?1 AND seq < ?2 AND seq < ?3")
+                    .bind(&origin.0)
+                    .bind(floor as i64)
+                    .bind(max_seq as i64)
+                    .execute(self.store.pool())
+                    .await?
+                    .rows_affected();
         }
 
         // 2. Hard per-origin row & byte caps (always enforced, including lone
@@ -732,6 +800,53 @@ impl Engine {
                     .await?
                     .rows_affected();
                 }
+            }
+        }
+        Ok(deleted)
+    }
+
+    /// Time-based outbox pruning used when every connected peer speaks
+    /// `theuth/records/2`: walks each origin's oldest batches and drops those
+    /// whose newest change HLC `wall_ms` is older than `max_age_ms`. Never
+    /// deletes `MAX(seq)` of an origin and never touches `col_clock`/`tombstone`.
+    pub(crate) async fn prune_outbox_by_age(
+        &self,
+        now_ms: u64,
+        max_age_ms: u64,
+    ) -> anyhow::Result<u64> {
+        let known = self.store.version_vector().await?;
+        let mut deleted = 0u64;
+        for (origin, max_seq) in known {
+            let rows: Vec<(i64, Vec<u8>)> = sqlx::query_as(
+                "SELECT seq, batch FROM outbox WHERE origin = ?1 AND seq < ?2 ORDER BY seq ASC",
+            )
+            .bind(&origin.0)
+            .bind(max_seq as i64)
+            .fetch_all(self.store.pool())
+            .await?;
+            let mut cutoff_le: Option<i64> = None;
+            for (seq, bytes) in rows {
+                let Ok(batch) = postcard::from_bytes::<ChangeBatch>(&bytes) else {
+                    break;
+                };
+                let Some(newest_wall_ms) = batch.changes.iter().map(|c| c.hlc.wall_ms).max() else {
+                    break;
+                };
+                if now_ms.saturating_sub(newest_wall_ms) > max_age_ms {
+                    cutoff_le = Some(seq);
+                } else {
+                    break;
+                }
+            }
+            if let Some(le_seq) = cutoff_le {
+                deleted +=
+                    sqlx::query("DELETE FROM outbox WHERE origin = ?1 AND seq <= ?2 AND seq < ?3")
+                        .bind(&origin.0)
+                        .bind(le_seq)
+                        .bind(max_seq as i64)
+                        .execute(self.store.pool())
+                        .await?
+                        .rows_affected();
             }
         }
         Ok(deleted)
@@ -1161,4 +1276,3 @@ mod tests {
         assert_eq!(outbox_seqs(&engine, &me).await, vec![6]);
     }
 }
-
