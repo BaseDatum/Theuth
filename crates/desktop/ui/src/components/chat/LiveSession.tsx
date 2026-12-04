@@ -126,17 +126,19 @@ export function LiveSession({ session, first, aboveComposer }: { session: string
       )}
       {/* `next`: the "Next:" suggestions scroll with the chat as its last item; a pick is sent by the composer below. */}
       <Transcript key={`t:${session}`} session={session} next={!watching} />
-      {lost && <UnreachableCard session={session} machine={lost} />}
-      <BackgroundArea key={`d:${session}`} session={session} trailing={advised ? <AdvisorPill session={session} /> : undefined} />
-      <WebPill session={session} />
-      {aboveComposer}
-      <ComposerRow session={session}>
-        {watching ? (
-          <ObservedBar session={session} />
-        ) : (
-          <Composer key={`c:${session}`} session={session} strip={<ContactAllowStrip session={session} embedded />} />
-        )}
-      </ComposerRow>
+      <div data-composer-dock="" className="relative flex w-full shrink-0 flex-col">
+        {lost && <UnreachableCard session={session} machine={lost} />}
+        <BackgroundArea key={`d:${session}`} session={session} trailing={advised ? <AdvisorPill session={session} /> : undefined} />
+        <WebPill session={session} />
+        {aboveComposer}
+        <ComposerRow session={session}>
+          {watching ? (
+            <ObservedBar session={session} />
+          ) : (
+            <Composer key={`c:${session}`} session={session} strip={<ContactAllowStrip session={session} embedded />} />
+          )}
+        </ComposerRow>
+      </div>
     </>
   )
 }
