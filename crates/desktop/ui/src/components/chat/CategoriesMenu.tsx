@@ -22,7 +22,7 @@ export function CategoriesMenu({ session, enabled }: { session: string; enabled:
     { keys: [['builtins'], ['mcp']] },
   )
   return (
-    <div role="menu" aria-label="Tool categories for this chat" className="max-h-72 overflow-y-auto">
+    <div role="menu" aria-label="Tool categories for this chat" className="max-h-[min(18rem,calc(var(--visible-band,100dvh)-12rem))] overflow-y-auto overscroll-contain">
       {categories.isPending && <p className="px-3 py-2 text-sm text-fg-tertiary">Loading…</p>}
       {categories.error && <p className="px-3 py-2 text-sm break-words text-destructive">{categories.error.message}</p>}
       {categories.data?.length === 0 && <p className="px-3 py-2 text-sm text-fg-tertiary">No tool categories.</p>}

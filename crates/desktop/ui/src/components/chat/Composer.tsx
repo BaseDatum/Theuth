@@ -34,7 +34,7 @@ import {
 } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { ResponsivePopover } from '@/components/ui/responsive-popover'
 import { Textarea } from '@/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { DictionarySuggestion } from '@/components/ui/DictionarySuggestion'
@@ -329,7 +329,10 @@ function SlashList({
   onPick(item: SlashItem): void
 }) {
   return (
-    <div className="absolute bottom-full left-0 mb-2 max-h-72 w-full overflow-y-auto rounded-xl border bg-popover p-1 text-sm shadow-md">
+    <div
+      data-slash-list=""
+      className="absolute bottom-full left-0 z-40 mb-2 max-h-[min(18rem,calc(var(--visible-band,100dvh)-10rem))] w-full overflow-y-auto overscroll-contain rounded-xl border bg-popover p-1 text-sm shadow-md"
+    >
       {items.map((c, i) => (
         <button
           type="button"
@@ -337,13 +340,13 @@ function SlashList({
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => onPick(c)}
           className={cn(
-            'flex w-full items-baseline gap-2 rounded-lg px-3 py-2 text-left',
+            'flex w-full items-baseline gap-2 rounded-lg px-3 py-2 text-left pointer-coarse:min-h-11 pointer-coarse:items-center',
             i === selected && 'bg-accent',
           )}
         >
-          <span className="font-mono">{c.name}</span>
-          {c.hint && <span className="font-mono text-fg-tertiary">{c.hint}</span>}
-          <span className="ml-auto truncate text-fg-secondary">{c.desc}</span>
+          <span className="shrink-0 font-mono">{c.name}</span>
+          {c.hint && <span className="shrink-0 font-mono text-fg-tertiary">{c.hint}</span>}
+          <span className="ml-auto min-w-0 truncate text-fg-secondary">{c.desc}</span>
           {c.source && <span className="shrink-0 rounded-sm border border-border-subtle px-1 text-[10px] leading-4 text-fg-tertiary">{c.source}</span>}
         </button>
       ))}
@@ -355,9 +358,10 @@ function SlashList({
 function PathList({ popup, mobile, onPick }: { popup: PathPopup; mobile: boolean; onPick(i: number): void }) {
   return (
     <div
+      data-path-list=""
       className={cn(
-        'absolute bottom-full left-0 mb-2 w-full rounded-xl border bg-popover p-1 font-mono text-sm shadow-md',
-        mobile ? 'flex gap-1 overflow-x-auto' : 'max-h-72 overflow-y-auto',
+        'absolute bottom-full left-0 z-40 mb-2 w-full rounded-xl border bg-popover p-1 font-mono text-sm shadow-md',
+        mobile ? 'flex gap-1 overflow-x-auto' : 'max-h-[min(18rem,calc(var(--visible-band,100dvh)-10rem))] overflow-y-auto overscroll-contain',
       )}
     >
       {popup.items.map((c, i) => (
@@ -367,8 +371,8 @@ function PathList({ popup, mobile, onPick }: { popup: PathPopup; mobile: boolean
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => onPick(i)}
           className={cn(
-            'rounded-lg px-3 py-2 text-left',
-            mobile ? 'shrink-0 whitespace-nowrap border' : 'flex w-full',
+            'rounded-lg px-3 py-2 text-left pointer-coarse:min-h-11',
+            mobile ? 'inline-flex shrink-0 items-center whitespace-nowrap border' : 'flex w-full items-center',
             i === popup.selected && 'bg-accent',
             c.is_dir && 'text-fg-secondary',
           )}
@@ -376,7 +380,7 @@ function PathList({ popup, mobile, onPick }: { popup: PathPopup; mobile: boolean
           {c.display}
         </button>
       ))}
-      {popup.truncated && <span className="px-3 py-2 text-fg-tertiary">…</span>}
+      {popup.truncated && <span className="inline-flex items-center px-3 py-2 text-fg-tertiary">…</span>}
     </div>
   )
 }
@@ -683,7 +687,11 @@ export function Composer({
   // 216: running plugins' `/<plugin>[:<cmd>]` close the menu and count as commands.
   const pluginCommands = usePluginCommands()
   const slashItems = useMemo(() => (slashWord === null ? [] : slashMenu(slashWord, harnessMenu, pluginCommands)), [slashWord, harnessMenu, pluginCommands])
-  const slash = slashItems.length > 0
+  const [slashDismissed, setSlashDismissed] = useState<string | null>(null)
+  useEffect(() => {
+    if (slashWord === null) setSlashDismissed(null)
+  }, [slashWord])
+  const slash = slashItems.length > 0 && slashDismissed !== slashWord
   const held = pastes.size > 0
   /** The attach picker (66 §7.1): `'menu'` from `+`/`theuth:attach-open`, `'at'` from the `@` trigger (§7.8). */
   const [picking, setPicking] = useState<'menu' | 'at' | null>(null)
@@ -1140,6 +1148,23 @@ export function Composer({
   }
   /** The list is for the draft as it stands: a send or a recall (programmatic text) leaves no stale rows. */
   const pathOpen = path !== null && picking === null && !inlineOpen && pathTrigger(text, path.end, pathWindows.current)?.start === path.start
+  const slashOpen = !talkColumn && slash && picking === null && !inlineOpen
+  const pathShown = !talkColumn && path !== null && pathOpen
+  useEffect(() => {
+    if (!slashOpen && !pathShown) return
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target
+      if (target instanceof Node && box.current?.contains(target)) return
+      if (slashOpen && slashWord !== null) setSlashDismissed(slashWord)
+      if (pathShown && path) {
+        pathDismissed.current = path.start
+        setPath(null)
+        setPathAsk(null)
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => document.removeEventListener('pointerdown', onPointerDown)
+  }, [slashOpen, pathShown, slashWord, path])
 
   // One file through `put_attachment` (31 §9), or `put_session_attachment` for a private tree, and an image's size read
   // alongside. The landed bytes seed the thumbnail cache, so the held strip shows them without fetching them back.
@@ -1672,6 +1697,11 @@ export function Composer({
         if (c) pick(c)
         return
       }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setSlashDismissed(slashWord)
+        return
+      }
     }
     if (path && pathOpen) {
       const action = pathKey(e, e.currentTarget.selectionStart === text.length)
@@ -1820,8 +1850,8 @@ export function Composer({
         {/* Row 0: `13%  ~$44`, a thin row inside the top of the box; the text starts under it at the full width. A voice
             note keeps the row's height, empty (no jump); a chat with no reading and no cost (or a draft) has no row. */}
         {meta && session && <ComposerMeta session={session} meta={meta} hidden={stage !== 'idle'} />}
-        {!talkColumn && slash && picking === null && !inlineOpen && <SlashList items={slashItems} selected={selected} onPick={pick} />}
-        {!talkColumn && path && pathOpen && <PathList popup={path} mobile={isMobile} onPick={pickPath} />}
+        {slashOpen && <SlashList items={slashItems} selected={selected} onPick={pick} />}
+        {pathShown && <PathList popup={path} mobile={isMobile} onPick={pickPath} />}
         <HeldStrip
           pastes={pastes}
           pinned={pinned}
@@ -1937,7 +1967,7 @@ export function Composer({
           {stage === 'idle' && lead}
           {stage === 'locked' && <DeleteNote onClick={() => stopRecording(true)} />}
           {stage !== 'idle' && <RecordingMeta secs={secs} stage={stage} />}
-          <Popover
+          <ResponsivePopover
             open={menu}
             onOpenChange={(open) => {
               setMenu(open)
@@ -1947,8 +1977,11 @@ export function Composer({
                 setTerminalStep(false)
               }
             }}
-          >
-            <PopoverTrigger asChild>
+            side="top"
+            align="start"
+            title={skillStep ? 'Skills' : terminalStep ? 'Terminal' : suffixStep === 'list' ? 'Prompts' : suffixStep ? `Add ${suffixStep.name}` : 'Add to message'}
+            popoverClassName={cn('p-1', skillStep ? 'w-72' : terminalStep ? 'w-64' : 'w-52')}
+            trigger={
               <Button
                 variant="ghost"
                 className={cn(COMPOSER_ICON_BOX, 'text-fg-secondary', stage !== 'idle' && 'hidden')}
@@ -1956,92 +1989,92 @@ export function Composer({
               >
                 <Plus className={COMPOSER_ICON} strokeWidth={COMPOSER_ICON_STROKE} />
               </Button>
-            </PopoverTrigger>
-            <PopoverContent align="start" className={cn('p-1', skillStep ? 'w-72' : terminalStep ? 'w-64' : 'w-52')}>
-              {skillStep ? (
-                <SkillPicker skills={skillIndex} parked={skills} onPick={pickSkill} onBack={() => setSkillStep(false)} />
-              ) : terminalStep ? (
-                <TerminalAttachMenu
-                  terminals={userTerminals}
-                  onPick={(terminal) => {
-                    addRef(terminalRef(terminal))
+            }
+          >
+            {skillStep ? (
+              <SkillPicker skills={skillIndex} parked={skills} onPick={pickSkill} onBack={() => setSkillStep(false)} />
+            ) : terminalStep ? (
+              <TerminalAttachMenu
+                terminals={userTerminals}
+                onPick={(terminal) => {
+                  addRef(terminalRef(terminal))
+                  setMenu(false)
+                  setTerminalStep(false)
+                  ref.current?.focus()
+                }}
+                onBack={() => setTerminalStep(false)}
+              />
+            ) : suffixStep === 'list' ? (
+              <SuffixList
+                suffixes={suffixes}
+                onPick={setSuffixStep}
+                onBack={() => setSuffixStep(null)}
+                onManage={() => {
+                  setMenu(false)
+                  setSuffixStep(null)
+                  void navigate({ to: '/settings/$tab', params: { tab: 'prompts' } })
+                }}
+              />
+            ) : suffixStep ? (
+              <SuffixScopes
+                suffix={suffixStep}
+                onPick={(scope) => {
+                  useSuffixes.getState().activate(suffixChat, suffixStep.id, scope)
+                  setMenu(false)
+                  setSuffixStep(null)
+                  ref.current?.focus()
+                }}
+              />
+            ) : (
+              <>
+                <Button
+                  variant="ghost"
+                  className="w-full justify-start pointer-coarse:min-h-11"
+                  onClick={() => {
                     setMenu(false)
-                    setTerminalStep(false)
-                    ref.current?.focus()
+                    setPicking('menu')
                   }}
-                  onBack={() => setTerminalStep(false)}
-                />
-              ) : suffixStep === 'list' ? (
-                <SuffixList
-                  suffixes={suffixes}
-                  onPick={setSuffixStep}
-                  onBack={() => setSuffixStep(null)}
-                  onManage={() => {
+                >
+                  <Paperclip /> Attach…
+                </Button>
+                <Button
+                  variant="ghost"
+                  className="w-full justify-start pointer-coarse:min-h-11"
+                  onClick={async () => {
                     setMenu(false)
-                    setSuffixStep(null)
-                    void navigate({ to: '/settings/$tab', params: { tab: 'prompts' } })
+                    if (!hostFiles) {
+                      fileInput.current?.click()
+                      return
+                    }
+                    const picked = await pickFiles({ multiple: true })
+                    if (picked) addFiles(picked)
                   }}
-                />
-              ) : suffixStep ? (
-                <SuffixScopes
-                  suffix={suffixStep}
-                  onPick={(scope) => {
-                    useSuffixes.getState().activate(suffixChat, suffixStep.id, scope)
+                >
+                  <FileUp /> Attach file
+                </Button>
+                <Button variant="ghost" className="w-full justify-start pointer-coarse:min-h-11" onClick={() => setTerminalStep(true)}>
+                  <Terminal /> Terminal
+                  <ChevronRight className="ml-auto" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  className="w-full justify-start pointer-coarse:min-h-11"
+                  disabled={newNote.isPending}
+                  onClick={() => {
                     setMenu(false)
-                    setSuffixStep(null)
-                    ref.current?.focus()
+                    newNote.mutate()
                   }}
-                />
-              ) : (
-                <>
-                  <Button
-                    variant="ghost"
-                    className="w-full justify-start"
-                    onClick={() => {
-                      setMenu(false)
-                      setPicking('menu')
-                    }}
-                  >
-                    <Paperclip /> Attach…
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    className="w-full justify-start"
-                    onClick={async () => {
-                      if (!hostFiles) {
-                        fileInput.current?.click()
-                        return
-                      }
-                      const picked = await pickFiles({ multiple: true })
-                      if (picked) addFiles(picked)
-                    }}
-                  >
-                    <FileUp /> Attach file
-                  </Button>
-                  <Button variant="ghost" className="w-full justify-start" onClick={() => setTerminalStep(true)}>
-                    <Terminal /> Terminal
-                    <ChevronRight className="ml-auto" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    className="w-full justify-start"
-                    disabled={newNote.isPending}
-                    onClick={() => {
-                      setMenu(false)
-                      newNote.mutate()
-                    }}
-                  >
-                    <StickyNote /> New note
-                  </Button>
-                  <SkillsEntry onOpen={() => setSkillStep(true)} />
-                  <Button variant="ghost" className="w-full justify-start" onClick={() => setSuffixStep('list')}>
-                    <MessageSquarePlus /> Prompts
-                    <ChevronRight className="ml-auto" />
-                  </Button>
-                </>
-              )}
-            </PopoverContent>
-          </Popover>
+                >
+                  <StickyNote /> New note
+                </Button>
+                <SkillsEntry onOpen={() => setSkillStep(true)} />
+                <Button variant="ghost" className="w-full justify-start pointer-coarse:min-h-11" onClick={() => setSuffixStep('list')}>
+                  <MessageSquarePlus /> Prompts
+                  <ChevronRight className="ml-auto" />
+                </Button>
+              </>
+            )}
+          </ResponsivePopover>
           {/* #4: this chat's MCP servers, beside `+`; a HUD or broadcast composer has no single chat, so it has none. */}
           {!readOnly && !resolveSession && !broadcast && <McpMenu session={session ?? ''} className={cn(stage !== 'idle' && 'hidden')} />}
           {/* How full this chat's context is, and compact / shake / clear: between tools and the shield. */}
@@ -2258,21 +2291,23 @@ export function TerminalAttachMenu({
       <Button variant="ghost" className="w-full justify-start text-fg-secondary pointer-coarse:min-h-11" onClick={onBack}>
         <ChevronLeft /> Terminal
       </Button>
-      {terminals.length === 0 && <p className="px-3 py-1.5 text-sm text-fg-tertiary">No terminals created yet.</p>}
-      {terminals.map((t) => (
-        <Button
-          key={terminalKey(t)}
-          variant="ghost"
-          role="menuitem"
-          data-attach-terminal={terminalKey(t)}
-          className="w-full justify-start gap-2 pointer-coarse:min-h-11"
-          onClick={() => onPick(t)}
-        >
-          <Terminal className="size-4 shrink-0 text-fg-secondary" aria-hidden />
-          <span className="min-w-0 flex-1 truncate text-left">{t.name}</span>
-          <span className="shrink-0 text-xs text-fg-tertiary">{t.node}</span>
-        </Button>
-      ))}
+      <div className="max-h-[min(18rem,calc(var(--visible-band,100dvh)-10rem))] overflow-y-auto overscroll-contain">
+        {terminals.length === 0 && <p className="px-3 py-1.5 text-sm text-fg-tertiary">No terminals created yet.</p>}
+        {terminals.map((t) => (
+          <Button
+            key={terminalKey(t)}
+            variant="ghost"
+            role="menuitem"
+            data-attach-terminal={terminalKey(t)}
+            className="w-full justify-start gap-2 pointer-coarse:min-h-11"
+            onClick={() => onPick(t)}
+          >
+            <Terminal className="size-4 shrink-0 text-fg-secondary" aria-hidden />
+            <span className="min-w-0 flex-1 truncate text-left">{t.name}</span>
+            <span className="shrink-0 text-xs text-fg-tertiary">{t.node}</span>
+          </Button>
+        ))}
+      </div>
     </div>
   )
 }

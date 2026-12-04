@@ -254,7 +254,7 @@ test('the model picker is on the bar, right before talk · mic · send, and not 
   expect(src.slice(0, src.indexOf('<div data-composer-bar=""')).includes('<ModelSlot ')).toBe(false)
   expect(readFileSync(new URL('./ComposerMeta.tsx', import.meta.url), 'utf8')).not.toMatch(/ComposerModel|chat-model|model\?: ReactNode/)
   // + · MCP · shield … [slot: spacer + model] · talk · mic · send
-  const order = ['<Popover', '<McpMenu', '<ApprovalShield', '<ModelSlot ', 'aria-label="Talk"', '<MicButton', '<SendButton ']
+  const order = ['<ResponsivePopover', '<McpMenu', '<ApprovalShield', '<ModelSlot ', 'aria-label="Talk"', '<MicButton', '<SendButton ']
   const idx = order.map((s) => bar.indexOf(s))
   expect(idx.every((i) => i >= 0)).toBe(true)
   expect([...idx].sort((a, b) => a - b)).toEqual(idx)
@@ -821,5 +821,48 @@ test('ContextButton in Log mode trims via api.compact(session, null), invalidate
     expect(openTileSpy).toHaveBeenCalledWith('s1')
   } finally {
     openTileSpy.mockRestore()
+  }
+})
+
+test('ContextButtonView on mobile opens a bottom Sheet and shows touch-visible labels for Snap, Cut, and Summary', () => {
+  const origMatchMedia = window.matchMedia
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes('max-width: 767px') || query.includes('pointer: coarse'),
+    media: query,
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia
+  try {
+    host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+    const onAction = vi.fn()
+    act(() =>
+      root!.render(
+        h(ContextButtonView, {
+          reading: { used: 100_000, limit: 200_000, pct: 50, cache: null, estimated: false },
+          onAction,
+          open: true,
+        }),
+      ),
+    )
+    expect(document.querySelector('[data-slot="sheet-content"]')).not.toBeNull()
+    const styles = [...document.querySelectorAll<HTMLButtonElement>('[data-compact-style]')]
+    expect(styles.map((b) => b.dataset.compactStyle)).toEqual(['snap', 'cut', 'summary'])
+    expect(styles.every((b) => b.className.split(/\s+/).includes('min-h-11'))).toBe(true)
+    expect(styles[0]!.textContent).toContain('Snap')
+    expect(styles[0]!.textContent).toContain('keep older turns as images')
+    expect(styles[1]!.textContent).toContain('Cut')
+    expect(styles[1]!.textContent).toContain('drop older turns, keep the recent ones')
+    expect(styles[2]!.textContent).toContain('Summary')
+    expect(styles[2]!.textContent).toContain('fold older turns into a summary')
+    click(styles[1]!)
+    expect(onAction).toHaveBeenCalledWith({ compact: 'cut' })
+  } finally {
+    window.matchMedia = origMatchMedia
   }
 })

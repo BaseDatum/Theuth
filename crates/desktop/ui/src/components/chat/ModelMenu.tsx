@@ -12,8 +12,9 @@ import { useDraftTarget, useDrafts } from '@/lib/drafts'
 import { harnessCurrent, harnessGroups, harnessOptionsKey } from '@/lib/harness-options'
 import { rememberHarnessOptions, useHarnessOptionsCache } from '@/lib/harness-options-cache'
 import { isHarnessSession, sessionCaps } from '@/lib/sessionCaps'
+import { useIsMobile } from '@/hooks/use-mobile'
+import { usePointerCoarse } from '@/lib/mobile'
 import { usePanes } from '@/lib/panes'
-import { touch } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { useConnection } from '@/store/connection'
@@ -341,7 +342,7 @@ function useOpenAdvisor(session: string | null, open: () => void) {
 }
 
 /** The plain-button look of 124's lead rows, for the rows outside the picker's own `Command`. */
-const LEAD_ROW = 'flex w-full cursor-default items-center gap-2 px-3 py-2 text-sm outline-hidden select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent'
+const LEAD_ROW = 'flex w-full cursor-default items-center gap-2 px-3 py-2 text-sm outline-hidden select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent pointer-coarse:min-h-11'
 
 /**
  * 125 §8.1: the Advisor level — 124's picker over the same catalog with `Off` as the lead row and the advisor model's
@@ -489,12 +490,13 @@ function ModelCommand({ m, session, advisor, className, listClassName, footerCla
   )
 }
 
-/** The picker in 127 §6's dialog (top of the band): `ComposerModel`'s on touch (194 D1). */
+/** The picker in 127 §6's dialog (top of the band): `ComposerModel`'s on touch or mobile (194 D1). */
 function PickerDialogContent({ m, session, advisor }: { m: Model; session: string | null; advisor: boolean }) {
-  const place = dialogPlacement(touch())
+  const compactModal = useIsMobile() || usePointerCoarse()
+  const place = dialogPlacement(compactModal)
   const picker = cn('[&_[cmdk-input]]:h-12 **:data-[slot=command-input-wrapper]:h-12', place.picker)
   return (
-    <DialogContent className={cn('max-w-sm overflow-hidden p-0', place.content)}>
+    <DialogContent showCloseButton={false} className={cn('max-w-sm overflow-hidden p-0 pb-[var(--safe-bottom)]', place.content)}>
       <DialogHeader className="sr-only">
         <DialogTitle>{m.agent ? 'Harness' : 'Model'}</DialogTitle>
         <DialogDescription>{m.agent ? "Pick from the harness's options" : 'Pick the model and effort'}</DialogDescription>
@@ -540,6 +542,7 @@ function useLabelStep(room: number | undefined, labels: { full: string; short: s
 }
 
 function ComposerModelBody(props: Props) {
+  const compactModal = useIsMobile() || usePointerCoarse()
   const [open, setOpen] = useState(false)
   // 125 §8.2: opened from the pill → the Advisor level first; a normal open starts on the models level.
   const [advisor, setAdvisor] = useState(false)
@@ -616,11 +619,11 @@ function ComposerModelBody(props: Props) {
     ) : (
       t
     )
-  // Above the input the list is capped by the visible band (a short window, the keyboard), as in `ModelCombobox`.
-  const list = 'max-h-[min(24rem,calc(var(--visible-band)-6rem))]'
+  // Above the input the list is capped by the visible band (a short window, the keyboard), reserving room for search + footers.
+  const list = 'max-h-[min(24rem,calc(var(--visible-band,100dvh)-10rem))]'
   return (
     <>
-      {touch() ? (
+      {compactModal ? (
         <Dialog open={open} onOpenChange={onOpenChange}>
           {shown(<DialogTrigger asChild>{trigger}</DialogTrigger>)}
           <PickerDialogContent m={m} session={props.session} advisor={advisor} />
@@ -628,7 +631,7 @@ function ComposerModelBody(props: Props) {
       ) : (
         <Popover open={open} onOpenChange={onOpenChange}>
           {shown(<PopoverTrigger asChild>{trigger}</PopoverTrigger>)}
-          <PopoverContent side="top" align="end" sideOffset={8} className="w-80 p-0">
+          <PopoverContent side="top" align="end" sideOffset={8} collisionPadding={8} className="w-80 max-w-[calc(100vw-1rem)] p-0">
             {m.agent ? <HarnessPicker m={m} listClassName={list} /> : <ModelCommand m={m} session={props.session} advisor={advisor} listClassName={list} />}
           </PopoverContent>
         </Popover>

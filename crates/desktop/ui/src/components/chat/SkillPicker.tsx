@@ -2,6 +2,8 @@ import { Check, ChevronLeft, ChevronRight, MessageSquarePlus, Sparkles, X } from
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { useIsMobile } from '@/hooks/use-mobile'
+import { usePointerCoarse } from '@/lib/mobile'
 import type { SuffixScope, Suffix } from '@/lib/suffixes'
 import type { SkillMeta } from '@/rpc/bindings/method.agent.output'
 import { useQuerySupport } from '@/rpc/capabilities'
@@ -20,7 +22,7 @@ export function SkillsEntry({ onOpen }: { onOpen: () => void }) {
   const supported = useQuerySupport(['list_skills', 'use_skill'])
   if (!supported) return null
   return (
-    <Button variant="ghost" className="w-full justify-start" onClick={onOpen}>
+    <Button variant="ghost" className="w-full justify-start pointer-coarse:min-h-11" onClick={onOpen}>
       <Sparkles /> Skills
       <ChevronRight className="ml-auto" />
     </Button>
@@ -40,19 +42,21 @@ export function SkillPicker({
   onPick: (name: string) => void
   onBack: () => void
 }) {
+  const isMobile = useIsMobile()
+  const coarse = usePointerCoarse()
   const [query, setQuery] = useState('')
   const shown = filterSkills(skills ?? [], query)
   return (
     <div role="menu" aria-label="Skills">
-      <Button variant="ghost" className="w-full justify-start text-fg-secondary" onClick={onBack}>
+      <Button variant="ghost" className="w-full justify-start text-fg-secondary pointer-coarse:min-h-11" onClick={onBack}>
         <ChevronLeft /> Skills
       </Button>
       <Input
-        autoFocus
+        autoFocus={!isMobile && !coarse}
         value={query}
         placeholder="Search skills"
         aria-label="Search skills"
-        className="my-1 h-8"
+        className="my-1 h-8 text-base md:text-sm pointer-coarse:h-11"
         onChange={(e) => setQuery(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && shown[0]) {
@@ -61,7 +65,7 @@ export function SkillPicker({
           }
         }}
       />
-      <div className="max-h-72 overflow-y-auto">
+      <div className="max-h-[min(18rem,calc(var(--visible-band,100dvh)-12rem))] overflow-y-auto overscroll-contain">
         {skills === undefined ? (
           <p className="px-3 py-1.5 text-sm text-fg-tertiary">Loading skills…</p>
         ) : shown.length === 0 ? (
@@ -74,7 +78,7 @@ export function SkillPicker({
               role="menuitemcheckbox"
               aria-checked={parked.includes(s.name)}
               data-skill={s.name}
-              className="h-auto w-full flex-col items-start gap-0.5 py-1.5 text-left whitespace-normal"
+              className="h-auto w-full flex-col items-start gap-0.5 py-1.5 text-left whitespace-normal pointer-coarse:min-h-11"
               onClick={() => onPick(s.name)}
             >
               <span className="flex w-full items-center gap-1.5 font-medium">

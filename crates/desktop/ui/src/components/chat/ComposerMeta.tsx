@@ -3,7 +3,8 @@ import { Check, Images, Scissors, ScrollText, Shield, ShieldCheck, ShieldOff } f
 import { COMPOSER_ICON, COMPOSER_ICON_BOX, COMPOSER_ICON_STROKE } from './composer-icons'
 import { useEffect, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { ResponsivePopover } from '@/components/ui/responsive-popover'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { useMesh } from '@/components/tasks/queries'
 import { useTileHost } from '@/components/tiles/host'
 import { openMemoryTile } from '@/components/tiles/open'
@@ -12,6 +13,7 @@ import { forEngine } from '@/lib/engine-call'
 import { fmtBytes } from '@/lib/files'
 import { approvalsOff } from '@/lib/header'
 import type { LogIndexStatus } from '@/lib/logIndex'
+import { usePointerCoarse } from '@/lib/mobile'
 import { costTitle, costTotal, moneyParts } from '@/lib/money'
 import { engineLabel, ownerUnreachable, routed, useOwnerOffline } from '@/lib/owner'
 import { queryKeys, useApi } from '@/lib/rpc'
@@ -150,8 +152,15 @@ export function ApprovalShieldView({
   const summary = alwaysAskSummary(alwaysAsk.map((a) => a.entry))
   const label = state === 'off' && alwaysAsk.length > 0 ? `Approvals off · always ask: ${summary}` : plain
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverTrigger asChild>
+    <ResponsivePopover
+      open={open}
+      onOpenChange={onOpenChange}
+      side="top"
+      align="start"
+      title="Approvals for this chat"
+      popoverClassName="w-64 p-1 text-[13px]"
+      sheetClassName="text-[13px]"
+      trigger={
         <button
           type="button"
           data-shield={state}
@@ -161,39 +170,38 @@ export function ApprovalShieldView({
         >
           <Icon className={COMPOSER_ICON} strokeWidth={COMPOSER_ICON_STROKE} fill={state === 'waiting' ? 'currentColor' : 'none'} />
         </button>
-      </PopoverTrigger>
-      <PopoverContent align="start" side="top" className="w-64 p-1 text-[13px]">
-        {waiting > 0 && (
-          <button type="button" data-level="jump" className="flex w-full items-center rounded-md px-2 py-1.5 text-left text-danger hover:bg-foreground/6" onClick={onJump}>
-            {waiting} waiting: jump to it
+      }
+    >
+      {waiting > 0 && (
+        <button type="button" data-level="jump" className="flex w-full items-center rounded-md px-2 py-1.5 text-left text-danger hover:bg-foreground/6 pointer-coarse:min-h-11" onClick={onJump}>
+          {waiting} waiting: jump to it
+        </button>
+      )}
+      <div className="px-2 pt-1.5 pb-1 text-[11px] text-fg-tertiary">Approvals for this chat{choice.note ? ` · ${choice.note}` : ''}</div>
+      <div role="radiogroup" aria-label="Approvals for this chat">
+        {choice.options.map((o) => (
+          <button
+            key={o.value}
+            type="button"
+            role="radio"
+            aria-checked={choice.value === o.value}
+            data-level={o.value}
+            disabled={choice.disabled}
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-foreground/6 disabled:pointer-events-none disabled:opacity-50 pointer-coarse:min-h-11"
+            onClick={() => onPick(o.value)}
+          >
+            <Check className={cn('size-3.5 shrink-0', choice.value !== o.value && 'invisible')} />
+            <span className="min-w-0 flex-1 break-words md:truncate">{o.long}</span>
           </button>
-        )}
-        <div className="px-2 pt-1.5 pb-1 text-[11px] text-fg-tertiary">Approvals for this chat{choice.note ? ` · ${choice.note}` : ''}</div>
-        <div role="radiogroup" aria-label="Approvals for this chat">
-          {choice.options.map((o) => (
-            <button
-              key={o.value}
-              type="button"
-              role="radio"
-              aria-checked={choice.value === o.value}
-              data-level={o.value}
-              disabled={choice.disabled}
-              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-foreground/6 disabled:pointer-events-none disabled:opacity-50"
-              onClick={() => onPick(o.value)}
-            >
-              <Check className={cn('size-3.5 shrink-0', choice.value !== o.value && 'invisible')} />
-              <span className="min-w-0 flex-1 truncate">{o.long}</span>
-            </button>
-          ))}
-        </div>
-        {alwaysAsk.length > 0 && (
-          <button type="button" data-level="always-ask" className="flex w-full flex-col items-start rounded-md px-2 py-1.5 text-left hover:bg-foreground/6" onClick={onAlwaysAsk}>
-            <span className="break-words">Always ask: {summary}</span>
-            <span data-always-ask-where="" className="text-[11px] text-fg-tertiary">{alwaysAskWhere(alwaysAsk)}</span>
-          </button>
-        )}
-      </PopoverContent>
-    </Popover>
+        ))}
+      </div>
+      {alwaysAsk.length > 0 && (
+        <button type="button" data-level="always-ask" className="flex w-full flex-col items-start rounded-md px-2 py-1.5 text-left hover:bg-foreground/6 pointer-coarse:min-h-11" onClick={onAlwaysAsk}>
+          <span className="break-words">Always ask: {summary}</span>
+          <span data-always-ask-where="" className="text-[11px] text-fg-tertiary">{alwaysAskWhere(alwaysAsk)}</span>
+        </button>
+      )}
+    </ResponsivePopover>
   )
 }
 
@@ -340,7 +348,7 @@ const COMPACT_STYLES: readonly { style: CompactPick; icon: typeof ScrollText; do
 /** How long a first tap on Clear stays armed before it disarms itself. */
 export const CLEAR_CONFIRM_MS = 4000
 
-const ROW = 'flex min-h-9 w-full flex-col items-start justify-center rounded-md px-2 py-1.5 text-left'
+const ROW = 'flex min-h-9 w-full flex-col items-start justify-center rounded-md px-2 py-1.5 text-left pointer-coarse:min-h-11'
 
 function ClearRow({
   canClear,
@@ -389,6 +397,7 @@ function ContextActions({ onAction, agent, hasSession = true }: { onAction(actio
   const canClear = hasSession && caps.can('clear')
   const [hint, setHint] = useState<CompactPick | null>(null)
   const [armed, setArmed] = useState(false)
+  const touchLabels = useIsMobile() || usePointerCoarse()
   useEffect(() => {
     if (!armed) return
     const t = setTimeout(() => setArmed(false), CLEAR_CONFIRM_MS)
@@ -401,32 +410,65 @@ function ContextActions({ onAction, agent, hasSession = true }: { onAction(actio
   const hinted = COMPACT_STYLES.find((s) => s.style === hint)
   return (
     <>
-      <div data-context-row="compact" className="flex w-full flex-col rounded-md px-2 pt-0.5 pb-1.5">
-        <div className="flex items-center gap-0.5">
-          <span className="flex-1 font-medium">Compact</span>
-          {COMPACT_STYLES.map(({ style, icon: Icon, does }) => (
-            <button
-              key={style}
-              type="button"
-              data-compact-style={style}
-              disabled={!canCompact}
-              aria-label={`Compact: ${style} — ${does}`}
-              title={canCompact ? `Compact: ${style} — ${does}` : (compactWhy ?? undefined)}
-              className="grid size-9 shrink-0 place-items-center rounded-md text-fg-secondary outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
-              onMouseEnter={() => setHint(style)}
-              onMouseLeave={() => setHint(null)}
-              onFocus={() => setHint(style)}
-              onBlur={() => setHint(null)}
-              onClick={() => canCompact && run({ compact: style })}
-            >
-              <Icon className="size-4" aria-hidden />
-            </button>
-          ))}
+      {touchLabels ? (
+        <div data-context-row="compact" className="flex w-full flex-col gap-1 rounded-md px-2 pt-0.5 pb-1.5">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="font-medium">Compact</span>
+            {!canCompact && (
+              <span data-compact-caption="" className="truncate text-[11px] text-fg-tertiary">
+                {compactWhy}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-col gap-0.5">
+            {COMPACT_STYLES.map(({ style, icon: Icon, does }) => (
+              <button
+                key={style}
+                type="button"
+                data-compact-style={style}
+                disabled={!canCompact}
+                aria-label={`Compact: ${style} — ${does}`}
+                title={canCompact ? `Compact: ${style} — ${does}` : (compactWhy ?? undefined)}
+                className="flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-fg-secondary outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
+                onClick={() => canCompact && run({ compact: style })}
+              >
+                <Icon className="size-4 shrink-0" aria-hidden />
+                <span className="min-w-0 flex-1">
+                  <span className="block font-medium text-foreground">{`${style[0]!.toUpperCase()}${style.slice(1)}`}</span>
+                  <span className="block text-[11px] text-fg-tertiary">{does}</span>
+                </span>
+              </button>
+            ))}
+          </div>
         </div>
-        <span data-compact-caption="" className="truncate text-[11px] text-fg-tertiary">
-          {!canCompact ? compactWhy : hinted ? `${hinted.style[0]!.toUpperCase()}${hinted.style.slice(1)} — ${hinted.does}` : 'Fold older turns: snap, cut or summary'}
-        </span>
-      </div>
+      ) : (
+        <div data-context-row="compact" className="flex w-full flex-col rounded-md px-2 pt-0.5 pb-1.5">
+          <div className="flex items-center gap-0.5">
+            <span className="flex-1 font-medium">Compact</span>
+            {COMPACT_STYLES.map(({ style, icon: Icon, does }) => (
+              <button
+                key={style}
+                type="button"
+                data-compact-style={style}
+                disabled={!canCompact}
+                aria-label={`Compact: ${style} — ${does}`}
+                title={canCompact ? `Compact: ${style} — ${does}` : (compactWhy ?? undefined)}
+                className="grid size-9 shrink-0 place-items-center rounded-md text-fg-secondary outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
+                onMouseEnter={() => setHint(style)}
+                onMouseLeave={() => setHint(null)}
+                onFocus={() => setHint(style)}
+                onBlur={() => setHint(null)}
+                onClick={() => canCompact && run({ compact: style })}
+              >
+                <Icon className="size-4" aria-hidden />
+              </button>
+            ))}
+          </div>
+          <span data-compact-caption="" className="truncate text-[11px] text-fg-tertiary">
+            {!canCompact ? compactWhy : hinted ? `${hinted.style[0]!.toUpperCase()}${hinted.style.slice(1)} — ${hinted.does}` : 'Fold older turns: snap, cut or summary'}
+          </span>
+        </div>
+      )}
       <button
         type="button"
         data-context-action="/shake"
@@ -663,8 +705,15 @@ export function ContextButtonView({
         ? 'Context'
         : `Context ${pct}% used`
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverTrigger asChild>
+    <ResponsivePopover
+      open={open}
+      onOpenChange={onOpenChange}
+      side="top"
+      align="start"
+      title="Context"
+      popoverClassName="w-72 p-1 text-[13px]"
+      sheetClassName="text-[13px]"
+      trigger={
         <button
           type="button"
           data-context-button=""
@@ -674,11 +723,10 @@ export function ContextButtonView({
         >
           <ContextRing pct={pct} className={COMPOSER_ICON} />
         </button>
-      </PopoverTrigger>
-      <PopoverContent align="start" side="top" className="w-72 p-1 text-[13px]">
-        <ContextPopoverBody reading={reading} mode={mode} onAction={onAction} agent={agent} hasSession={hasSession} />
-      </PopoverContent>
-    </Popover>
+      }
+    >
+      <ContextPopoverBody reading={reading} mode={mode} onAction={onAction} agent={agent} hasSession={hasSession} />
+    </ResponsivePopover>
   )
 }
 

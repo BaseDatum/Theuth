@@ -157,7 +157,7 @@ function SearchInput({ query, setQuery, canGoBack, back, onToggleFavorite }: { q
 }
 
 /** The `CommandItem` look for the rows cmdk does not own (`leadRow`). */
-const LEAD_ROW = 'flex w-full cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg]:size-4 [&_svg:not([class*=text-])]:text-muted-foreground'
+const LEAD_ROW = 'flex w-full cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg]:size-4 [&_svg:not([class*=text-])]:text-muted-foreground'
 
 /** An effort chip; wraps and grows to a finger's size (44 px) on phones and coarse pointers. A cmdk chip shows the highlight as a ring. */
 const CHIP = 'inline-flex h-7 items-center gap-1 rounded-full border border-border px-2.5 py-0 text-xs data-[selected=true]:ring-2 data-[selected=true]:ring-ring max-md:h-11 max-md:px-3.5 max-md:text-sm pointer-coarse:h-11 pointer-coarse:px-3.5 pointer-coarse:text-sm'
@@ -319,7 +319,7 @@ export function ModelPicker({ models, model, onSelect, onClose, effort, none, ex
       <button
         type="button"
         aria-label={favorite ? 'Remove from favorites' : 'Add to favorites'}
-        className="-my-1 -mr-1 rounded-sm p-1 hover:bg-foreground/10"
+        className="-my-1 -mr-1 rounded-sm p-1 hover:bg-foreground/10 pointer-coarse:flex pointer-coarse:size-9 pointer-coarse:items-center pointer-coarse:justify-center"
         onClick={(e) => {
           e.preventDefault()
           e.stopPropagation()
@@ -333,7 +333,7 @@ export function ModelPicker({ models, model, onSelect, onClose, effort, none, ex
     switch (row.kind) {
       case 'provider':
         return (
-          <CommandItem key={row.value} value={row.value} onSelect={() => setProvider(row.id)}>
+          <CommandItem key={row.value} value={row.value} className="pointer-coarse:min-h-11" onSelect={() => setProvider(row.id)}>
             <span className="truncate">{BUILTIN_LABEL[row.id] ?? row.id}</span>
             {local.has(row.id) && <LocalTag />}
             <span className="ml-auto shrink-0 text-xs text-fg-tertiary">{row.count} models</span>
@@ -344,7 +344,7 @@ export function ModelPicker({ models, model, onSelect, onClose, effort, none, ex
       case 'favorite':
         return (
           <Fragment key={row.value}>
-            <CommandItem value={row.value} onSelect={() => pick(row.m.id)}>
+            <CommandItem value={row.value} className="pointer-coarse:min-h-11" onSelect={() => pick(row.m.id)}>
               <span className="truncate">{row.m.name}</span>
               {row.m.local && <LocalTag />}
               <span className="ml-auto shrink-0 text-xs text-fg-tertiary">{[row.m.provider, contextLabel(row.m.context)].filter(Boolean).join(' · ')}</span>
@@ -357,7 +357,7 @@ export function ModelPicker({ models, model, onSelect, onClose, effort, none, ex
       case 'model':
         return (
           <Fragment key={row.value}>
-            <CommandItem value={row.value} onSelect={() => pick(row.m.id)}>
+            <CommandItem value={row.value} className="pointer-coarse:min-h-11" onSelect={() => pick(row.m.id)}>
               <span className="truncate">{row.m.name}</span>
               {row.m.local && <LocalTag />}
               <span className="ml-auto shrink-0 text-xs text-fg-tertiary">

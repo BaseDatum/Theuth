@@ -121,6 +121,7 @@ export function AttachPicker({
   const openRef = useOpenRef()
   const inset = useKeyboardInset()
   const quiet = at !== null
+  const mobileSheet = isMobile && !quiet
   const [tab, setTab] = useState<Tab>('all')
   const [typed, setTyped] = useState('')
   const [debounced, setDebounced] = useState('')
@@ -592,12 +593,15 @@ export function AttachPicker({
                 <CommandItem
                   key={r.key}
                   value={r.key}
-                  onSelect={() => (isMobile ? toggle(r) : attach(r))}
-                  onPointerDown={press.onPointerDown(r)}
-                  onPointerUp={press.cancel}
-                  onPointerMove={press.cancel}
-                  onPointerCancel={press.cancel}
-                  onContextMenu={(e) => isMobile && e.preventDefault()}
+                  onMouseDown={(e) => {
+                    if (quiet) e.preventDefault()
+                  }}
+                  onSelect={() => (mobileSheet ? toggle(r) : attach(r))}
+                  onPointerDown={mobileSheet ? press.onPointerDown(r) : undefined}
+                  onPointerUp={mobileSheet ? press.cancel : undefined}
+                  onPointerMove={mobileSheet ? press.cancel : undefined}
+                  onPointerCancel={mobileSheet ? press.cancel : undefined}
+                  onContextMenu={(e) => mobileSheet && e.preventDefault()}
                   className="group/row min-h-11 items-center gap-3 py-1.5 pointer-coarse:min-h-11"
                 >
                   <r.Icon className="shrink-0" aria-hidden />
@@ -613,12 +617,12 @@ export function AttachPicker({
                       {b}
                     </span>
                   ))}
-                  {isMobile ? (
+                  {mobileSheet ? (
                     <span
                       aria-hidden
                       className={cn('size-4 shrink-0 rounded-full border', on ? 'border-fg-accent bg-fg-accent' : 'border-border')}
                     />
-                  ) : (
+                  ) : !isMobile ? (
                     <button
                       type="button"
                       aria-label={on ? `Deselect ${r.ref.title}` : `Select ${r.ref.title}`}
@@ -635,7 +639,7 @@ export function AttachPicker({
                     >
                       {on && <Check className="size-3" />}
                     </button>
-                  )}
+                  ) : null}
                 </CommandItem>
               )
             })}
@@ -696,20 +700,28 @@ export function AttachPicker({
     </Command>
   )
 
-  if (isMobile) {
+  if (mobileSheet) {
     return (
       <>
         <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
-          <SheetContent side="bottom" showCloseButton={false} className="max-h-[90vh] gap-0 p-0 motion-reduce:animate-none">
+          <SheetContent
+            side="bottom"
+            showCloseButton={false}
+            style={inset > 0 ? { bottom: inset } : undefined}
+            className="max-h-[min(85dvh,calc(var(--visible-band,100dvh)-1rem))] gap-0 rounded-t-2xl p-0 motion-reduce:animate-none"
+          >
             <SheetTitle className="sr-only">Attach</SheetTitle>
             <SheetDescription className="sr-only">Tap to select; Attach sends the selection to the composer. Long-press a row for a preview.</SheetDescription>
             <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-border" aria-hidden />
             {command}
-            <MobileFooter inset={inset} count={selected.size} onAttach={() => attach()} onClose={onClose} />
+            <MobileFooter count={selected.size} onAttach={() => attach()} onClose={onClose} />
           </SheetContent>
         </Sheet>
         <Sheet open={pressed !== null} onOpenChange={(o) => !o && setPressed(null)}>
-          <SheetContent side="bottom" className="gap-3 px-4 pb-6">
+          <SheetContent
+            side="bottom"
+            className="max-h-[min(85dvh,calc(var(--visible-band,100dvh)-1rem))] gap-3 overflow-y-auto rounded-t-2xl px-4 pb-[calc(1.5rem+var(--safe-bottom))]"
+          >
             {pressed && (
               <>
                 <SheetTitle className="flex items-center gap-2">
@@ -720,7 +732,7 @@ export function AttachPicker({
                 <div className="flex gap-2">
                   <Button
                     variant="outline"
-                    className="flex-1"
+                    className="flex-1 pointer-coarse:min-h-11"
                     onClick={() => {
                       setPressed(null)
                       onClose()
@@ -730,7 +742,7 @@ export function AttachPicker({
                     Open
                   </Button>
                   <Button
-                    className="flex-1"
+                    className="flex-1 pointer-coarse:min-h-11"
                     onClick={() => {
                       setPressed(null)
                       onAttach([...selected.values(), pressed.ref])
@@ -747,7 +759,7 @@ export function AttachPicker({
     )
   }
 
-  const showPreview = wide && preview && !quiet
+  const showPreview = !isMobile && wide && preview && !quiet
   return (
     <Popover open={open} onOpenChange={(o) => !o && onClose()}>
       <PopoverAnchor virtualRef={anchor} />
@@ -763,16 +775,26 @@ export function AttachPicker({
         onCloseAutoFocus={(e) => e.preventDefault()}
         // Focus legitimately sits outside: the textarea in quiet mode, the `+` button the menu hands focus back to.
         onFocusOutside={(e) => e.preventDefault()}
-        className={cn('flex h-[440px] max-h-[calc(100dvh-6rem)] flex-row p-0', showPreview ? 'w-[min(840px,calc(100vw-2rem))]' : 'w-[min(560px,calc(100vw-2rem))]')}
+        onPointerDownOutside={(e) => {
+          if (quiet && anchor.current?.contains(e.target as Node)) e.preventDefault()
+        }}
+        className={cn(
+          'flex p-0',
+          isMobile
+            ? 'max-h-[min(22rem,calc(var(--visible-band,100dvh)-9rem))] w-[calc(100vw-1rem)] flex-col'
+            : cn('h-[440px] max-h-[calc(var(--visible-band,100dvh)-6rem)] flex-row', showPreview ? 'w-[min(840px,calc(100vw-2rem))]' : 'w-[min(560px,calc(100vw-2rem))]'),
+        )}
       >
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {command}
-          <div className="flex min-h-10 shrink-0 items-center gap-2 border-t px-3 py-1.5 text-xs text-fg-tertiary">
-            {chips ?? <span className="min-w-0 flex-1 truncate">⏎ attach · ⌘⏎ add · ⇥ tabs · → preview</span>}
-            <Button size="sm" disabled={selected.size === 0} onClick={() => attach()}>
-              Done
-            </Button>
-          </div>
+          {!isMobile && (
+            <div className="flex min-h-10 shrink-0 items-center gap-2 border-t px-3 py-1.5 text-xs text-fg-tertiary">
+              {chips ?? <span className="min-w-0 flex-1 truncate">⏎ attach · ⌘⏎ add · ⇥ tabs · → preview</span>}
+              <Button size="sm" disabled={selected.size === 0} onClick={() => attach()}>
+                Done
+              </Button>
+            </div>
+          )}
         </div>
         {showPreview && (
           <aside className="flex w-[280px] shrink-0 flex-col gap-2 overflow-y-auto border-l p-3 text-sm" aria-label="Preview">
@@ -809,9 +831,9 @@ function Thumb({ artifact: a }: { artifact?: ArtifactRecord }) {
 }
 
 /** Sticky footer above the keyboard: **Attach N**, or Close with nothing selected (§7.3). */
-function MobileFooter({ inset, count, onAttach, onClose }: { inset: number; count: number; onAttach(): void; onClose(): void }) {
+function MobileFooter({ count, onAttach, onClose }: { count: number; onAttach(): void; onClose(): void }) {
   return (
-    <div className="shrink-0 border-t p-3" style={{ paddingBottom: `calc(0.75rem + ${inset}px)` }}>
+    <div className="shrink-0 border-t p-3">
       {count > 0 ? (
         <Button className="min-h-11 w-full" onClick={onAttach}>
           Attach {count}

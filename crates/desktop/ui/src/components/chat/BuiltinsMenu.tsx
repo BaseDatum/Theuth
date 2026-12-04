@@ -21,7 +21,7 @@ export function BuiltinsMenu({ session, enabled }: { session: string; enabled: b
   const toggle = useAction((v: { category: BuiltinCategory; hidden: boolean }) => apply({ session: sessionCategoryOps(v.category, v.hidden), always: [] }))
   const rows = session === '' ? withDraftHides(categories.data ?? [], draftHidden) : (categories.data ?? [])
   return (
-    <div role="menu" aria-label="Builtin tools for this chat" className="max-h-72 overflow-y-auto">
+    <div role="menu" aria-label="Builtin tools for this chat" className="max-h-[min(18rem,calc(var(--visible-band,100dvh)-12rem))] overflow-y-auto overscroll-contain">
       {categories.isPending && <p className="px-3 py-2 text-sm text-fg-tertiary">Loading…</p>}
       {categories.error && <p className="px-3 py-2 text-sm break-words text-destructive">{categories.error.message}</p>}
       {categories.data?.length === 0 && <p className="px-3 py-2 text-sm text-fg-tertiary">No builtin tools.</p>}
