@@ -112,6 +112,8 @@ mod tests {
                 && s.contains("x11-xserver-utils")
                 && s.contains("tint2")
                 && s.contains("-AlwaysShared")
+                && s.contains("10-priority.conf")
+                && s.contains("CPUQuota=150%%")
         );
 
         let empty = render("lab", DEV, "", MANIFEST, false).unwrap();
@@ -143,14 +145,31 @@ mod tests {
             assert!(!from_init.is_empty(), "{path} empty");
             assert_eq!(from_init, from_repair, "mismatch in {path}");
         }
-        assert_eq!(
-            heredoc(TEMPLATE, "/etc/systemd/system/theuth-xvnc.service"),
-            heredoc(REPAIR_SH, "\"$tmpdir/theuth-xvnc.service\"")
-        );
+        let engine_unit = heredoc(TEMPLATE, "/etc/systemd/system/theuth-engine.service");
+        assert!(engine_unit.contains("Nice=5") && engine_unit.contains("CPUWeight=50"));
+
+        let xvnc_init = heredoc(TEMPLATE, "/etc/systemd/system/theuth-xvnc.service");
+        assert_eq!(xvnc_init, heredoc(REPAIR_SH, "\"$tmpdir/theuth-xvnc.service\""));
+        assert!(xvnc_init.contains("Nice=-5") && xvnc_init.contains("CPUWeight=200"));
+
         assert_eq!(
             heredoc(TEMPLATE, "/etc/systemd/system/theuth-wm.service"),
             heredoc(REPAIR_SH, "\"$tmpdir/theuth-wm.service\"")
         );
+
+        let ws_init = heredoc(TEMPLATE, "/etc/systemd/system/theuth-websockify.service");
+        assert_eq!(
+            ws_init,
+            heredoc(REPAIR_SH, "\"$tmpdir/theuth-websockify.service\"")
+        );
+        assert!(ws_init.contains("Nice=-5") && ws_init.contains("CPUWeight=200"));
+
+        let prio_init = heredoc(
+            TEMPLATE,
+            "/etc/systemd/system/theuth-engine.service.d/10-priority.conf",
+        );
+        assert_eq!(prio_init, heredoc(REPAIR_SH, "\"$tmpdir/10-priority.conf\""));
+        assert!(prio_init.contains("Nice=5") && prio_init.contains("CPUWeight=50"));
     }
 
     #[test]

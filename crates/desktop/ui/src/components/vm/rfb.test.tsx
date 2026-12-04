@@ -22,6 +22,8 @@ class FakeRfb {
   private _resizeSession = false
   private _showDotCursor = false
   private _clipViewport = false
+  private _compressionLevel = 2
+  private _qualityLevel = 6
   background = ''
   remoteResizeRequests = 0
 
@@ -96,6 +98,22 @@ class FakeRfb {
     this._clipViewport = v
     this.log.push(['clipViewport', v])
   }
+
+  get compressionLevel() {
+    return this._compressionLevel
+  }
+  set compressionLevel(v: number) {
+    this._compressionLevel = v
+    this.log.push(['compressionLevel', v])
+  }
+
+  get qualityLevel() {
+    return this._qualityLevel
+  }
+  set qualityLevel(v: number) {
+    this._qualityLevel = v
+    this.log.push(['qualityLevel', v])
+  }
 }
 
 vi.mock('@novnc/novnc', () => ({
@@ -158,6 +176,9 @@ describe('useRfb and NodeDesktopView', () => {
     expect(rfb.resizeSession).toBe(false)
     expect(rfb.showDotCursor).toBe(true)
     expect(rfb.viewOnly).toBe(true)
+    expect(rfb.compressionLevel).toBe(1)
+    expect(rfb.qualityLevel).toBe(6)
+    expect(rfb.log.some(([k]) => k === 'qualityLevel')).toBe(false)
     expect(rfb.focus).not.toHaveBeenCalled()
 
     await act(async () => {
@@ -210,6 +231,10 @@ describe('useRfb and NodeDesktopView', () => {
     expect(rfb.resizeSession).toBe(true)
     expect(rfb.showDotCursor).toBe(true)
     expect(rfb.viewOnly).toBe(true)
+    expect(rfb.compressionLevel).toBe(2)
+    expect(rfb.qualityLevel).toBe(6)
+    expect(rfb.log.some(([k]) => k === 'compressionLevel')).toBe(false)
+    expect(rfb.log.some(([k]) => k === 'qualityLevel')).toBe(false)
     // Because viewOnly was set before resizeSession, noVNC did not send a resize while viewOnly=true.
     expect(rfb.remoteResizeRequests).toBe(0)
     const initViewIdx = rfb.log.findIndex(([k]) => k === 'viewOnly')
@@ -230,6 +255,9 @@ describe('useRfb and NodeDesktopView', () => {
     expect(rfb.showDotCursor).toBe(true)
     expect(rfb.focus).toHaveBeenCalledTimes(1)
     expect(rfb.remoteResizeRequests).toBe(1)
+    expect(rfb.compressionLevel).toBe(2)
+    expect(rfb.qualityLevel).toBe(6)
+    expect(rfb.log.some(([k]) => k === 'compressionLevel' || k === 'qualityLevel')).toBe(false)
 
     // Verify exact ordering: viewOnly=false -> resizeSession=false -> resizeSession=true.
     const viewFalseIdx = rfb.log.findIndex(([k, v]) => k === 'viewOnly' && v === false)
