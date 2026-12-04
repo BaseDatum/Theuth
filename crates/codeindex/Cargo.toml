@@ -35,7 +35,7 @@ anyhow = { workspace = true }
 tracing = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
-platform = { workspace = true }
+platform = { workspace = true, features = ["sqlx"] }
 chrono = { workspace = true }
 cargo_toml = { workspace = true }
 globset = { workspace = true }

@@ -68,10 +68,10 @@ pub async fn mesh_link_id(rt: &Runtime) -> RpcResult<String> {
             .map_err(|_| failed(link::MESH_LINK_UNAVAILABLE));
     }
     let unavailable = || failed(link::MESH_LINK_UNAVAILABLE);
-    let holder = send(&mesh_actor()?, mesh::Status)
+    let holder = send(&mesh_actor()?, mesh::Lease)
         .await
         .ok()
-        .and_then(|s| s.lease.holder)
+        .and_then(|s| s.lease.holder.filter(|h| h != &s.self_id))
         .ok_or_else(unavailable)?;
     // A fresh internal query, not a second hop of the user's (possibly forwarded) call: the
     // holder answers it itself and never forwards it.

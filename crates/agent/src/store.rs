@@ -864,6 +864,11 @@ impl Store {
         platform::startup::migrate::run("agent", &sqlx::migrate!("./migrations"), &read)
             .await
             .context("run migrations")?;
+        if let Err(e) =
+            platform::startup::ensure_incremental_auto_vacuum(&read, path, "agent").await
+        {
+            tracing::warn!("agent: auto_vacuum migration failed: {e:#}; continuing");
+        }
         let me: Arc<str> = engine.map(|e| e.0).unwrap_or_default().into();
         if !me.is_empty() {
             // 68 §8 / 139 D17: a store written before this engine had a mesh

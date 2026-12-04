@@ -28,6 +28,8 @@ function chord(r: RFB, mods: [number, string][], key: [number, string]) {
 export type Conn = 'connecting' | 'connected' | 'reconnecting' | 'failed'
 const RETRY_MS = [1000, 2000, 4000, 8000, 15000]
 const MAX_CONSECUTIVE_FAILURES = 5
+const NOVNC_DEFAULT_COMPRESSION_LEVEL = 2
+const SCALE_COMPRESSION_LEVEL = 1
 
 export type RfbAccess = { ws_url: string; password: string; engine?: string | null }
 export type FitMode = 'scale' | 'resize'
@@ -49,8 +51,9 @@ export type Rfb = {
  * One RFB per access grant and attempt; the cleanup disconnects and drops the canvas.
  * - `fitMode: 'resize'` (default, used by `VmDesktop`): `scaleViewport: false`, `resizeSession: fit` (the box's size is
  *   the guest's geometry).
- * - `fitMode: 'scale'` (used by `NodeDesktop`): `scaleViewport: fit`, `resizeSession: false` (keeps the remote
- *   framebuffer at a fixed size while scaling the canvas to fit the viewport).
+ * - `fitMode: 'scale'` (used by `NodeDesktop`): `scaleViewport: fit`, `resizeSession: false`, `compressionLevel: 1`
+ *   (keeps the remote framebuffer at a fixed size while scaling the canvas to fit the viewport, with lower server-side
+ *   zlib effort and default `qualityLevel`).
  * `clipViewport: false`, `showDotCursor: true`. `viewOnly`, `fit`, and `fitMode` are pushed without a reconnect. A
  * dropped socket retries with backoff up to `MAX_CONSECUTIVE_FAILURES` before entering `failed` (or immediately on
  * permanent errors such as server rejection, unsupported engine mode, or security failure).
@@ -116,6 +119,7 @@ export function useRfb(
       if (cur.fitMode === 'scale') {
         s.resizeSession = false
         s.scaleViewport = cur.fit
+        s.compressionLevel = SCALE_COMPRESSION_LEVEL
       } else {
         s.scaleViewport = false
         s.resizeSession = cur.fit
@@ -196,8 +200,12 @@ export function useRfb(
     if (fitMode === 'scale') {
       s.resizeSession = false
       s.scaleViewport = fit
+      s.compressionLevel = SCALE_COMPRESSION_LEVEL
     } else {
       s.scaleViewport = false
+      if (s.compressionLevel !== NOVNC_DEFAULT_COMPRESSION_LEVEL) {
+        s.compressionLevel = NOVNC_DEFAULT_COMPRESSION_LEVEL
+      }
       if (wasViewOnly && !viewOnly && fit) {
         // Re-trigger remote resize now that input is enabled.
         s.resizeSession = false

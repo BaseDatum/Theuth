@@ -36,6 +36,11 @@ impl Store {
         platform::startup::migrate::run("roster", &sqlx::migrate!("./migrations"), &pool)
             .await
             .context("run migrations")?;
+        if let Err(e) =
+            platform::startup::ensure_incremental_auto_vacuum(&pool, path, "roster").await
+        {
+            tracing::warn!("roster: auto_vacuum migration failed: {e:#}; continuing");
+        }
         Ok(Self { pool })
     }
 
@@ -314,7 +319,9 @@ mod tests {
     #[tokio::test]
     async fn list_agents_round_trips_parsed_agent_file() {
         let tmp = tempfile::tempdir().unwrap();
-        let store = Store::open(&tmp.path().join("roster.sqlite")).await.unwrap();
+        let store = Store::open(&tmp.path().join("roster.sqlite"))
+            .await
+            .unwrap();
         let alice = crate::file::parse(
             "alice",
             "---\ntitle: Engineer\nmodel: claude-sonnet\ntools: mutating\n---\nShip reliable software.\n",
@@ -325,4 +332,3 @@ mod tests {
         assert_eq!(listed, vec![alice]);
     }
 }
-

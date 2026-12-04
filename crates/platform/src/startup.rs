@@ -483,6 +483,250 @@ pub mod migrate {
     }
 }
 
+/// Ensure the SQLite database at `path` has `PRAGMA auto_vacuum = 2` (`INCREMENTAL`).
+///
+/// SQLite only applies `PRAGMA auto_vacuum = INCREMENTAL` when a database is
+/// first created (before any page is written) or after a full `VACUUM`. On
+/// existing databases whose header is `0` (`NONE`), periodic
+/// `PRAGMA incremental_vacuum(N)` calls are silent no-ops and freed pages are
+/// never returned to the OS.
+///
+/// Call once at store open, after migrations and before any other connection,
+/// background task, trigger, or `sqlite3session` capture holds the file:
+/// - Returns `Ok(false)` without touching the database for `:memory:` / private
+///   / missing-file stores.
+/// - Returns `Ok(false)` immediately when `PRAGMA auto_vacuum` is already `2`.
+/// - When free disk space on `path`'s volume is below `2 * size_before + 10%`
+///   or free disk space on `std::env::temp_dir()`'s volume is below
+///   `size_before + 10%` (or either cannot be queried), logs a `WARN` once per
+///   path per process and returns `Ok(false)` so the next startup retries.
+/// - Otherwise temporarily switches the acquired connection to
+///   `PRAGMA temp_store = FILE` (restoring the previous setting afterwards,
+///   including on error) so `VACUUM` writes its temporary copy to disk rather
+///   than RAM, runs `PRAGMA auto_vacuum = INCREMENTAL`, `VACUUM`, and
+///   `PRAGMA wal_checkpoint(TRUNCATE)` on a single acquired connection with no
+///   open transaction, logs before/after sizes and elapsed time at `INFO`, and
+///   returns `Ok(true)`.
+#[cfg(feature = "sqlx")]
+pub async fn ensure_incremental_auto_vacuum(
+    pool: &sqlx::SqlitePool,
+    path: &Path,
+    label: &str,
+) -> anyhow::Result<bool> {
+    ensure_incremental_auto_vacuum_with_probe(pool, path, label, free_disk_for_file).await
+}
+
+#[cfg(feature = "sqlx")]
+fn free_disk_for_file(path: &Path) -> Option<u64> {
+    crate::power::free_disk_bytes(path).or_else(|| {
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        crate::power::free_disk_bytes(dir)
+    })
+}
+
+#[cfg(feature = "sqlx")]
+fn is_in_memory_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    s.is_empty() || s == ":memory:" || s.starts_with("file::memory:") || s.contains("mode=memory")
+}
+
+#[cfg(feature = "sqlx")]
+fn wal_path_for(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push("-wal");
+    PathBuf::from(os)
+}
+
+#[cfg(feature = "sqlx")]
+async fn ensure_incremental_auto_vacuum_with_probe<F>(
+    pool: &sqlx::SqlitePool,
+    path: &Path,
+    label: &str,
+    free_disk: F,
+) -> anyhow::Result<bool>
+where
+    F: Fn(&Path) -> Option<u64>,
+{
+    use anyhow::Context as _;
+    use std::collections::HashSet;
+
+    if is_in_memory_path(path) {
+        return Ok(false);
+    }
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Ok(false);
+    };
+    if !meta.is_file() {
+        return Ok(false);
+    }
+
+    let mut conn = pool
+        .acquire()
+        .await
+        .with_context(|| format!("{label}: acquire connection for auto_vacuum check"))?;
+
+    // Guard against in-memory/temporary databases even if a caller passed a path.
+    let db_list: Vec<(i64, String, String)> = sqlx::query_as("PRAGMA database_list")
+        .persistent(false)
+        .fetch_all(&mut *conn)
+        .await
+        .with_context(|| format!("{label}: read PRAGMA database_list"))?;
+    let main_has_file = db_list
+        .iter()
+        .any(|(_, name, file)| name == "main" && !file.is_empty());
+    if !main_has_file {
+        return Ok(false);
+    }
+
+    // Force SQLite to reload page 1 (`lockBtree`) on this connection before
+    // querying `PRAGMA auto_vacuum`: SQLite otherwise returns a stale cached
+    // `BtShared::autoVacuum` if another connection already ran `VACUUM`.
+    let _: i64 = sqlx::query_scalar("PRAGMA schema_version")
+        .persistent(false)
+        .fetch_one(&mut *conn)
+        .await
+        .with_context(|| format!("{label}: refresh header via PRAGMA schema_version"))?;
+
+    let mode: i64 = sqlx::query_scalar("PRAGMA auto_vacuum")
+        .persistent(false)
+        .fetch_one(&mut *conn)
+        .await
+        .with_context(|| format!("{label}: read PRAGMA auto_vacuum"))?;
+    if mode == 2 {
+        return Ok(false);
+    }
+
+    let wal_path = wal_path_for(path);
+    let db_bytes = meta.len();
+    let wal_bytes = std::fs::metadata(&wal_path).map_or(0, |m| m.len());
+    let size_before = db_bytes.saturating_add(wal_bytes);
+    // VACUUM in WAL mode needs room for both the temporary copy and WAL growth.
+    let two_x = size_before.saturating_mul(2);
+    let required_bytes = two_x.saturating_add(two_x.div_ceil(10));
+    let temp_dir = std::env::temp_dir();
+    let temp_required_bytes = size_before.saturating_add(size_before.div_ceil(10));
+
+    let db_free = free_disk(path);
+    let temp_free = free_disk(&temp_dir);
+    let db_ok = matches!(db_free, Some(free) if free >= required_bytes);
+    let temp_ok = matches!(temp_free, Some(free) if free >= temp_required_bytes);
+    if !db_ok || !temp_ok {
+        let should_warn = {
+            static WARNED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+            let set = WARNED.get_or_init(|| Mutex::new(HashSet::new()));
+            set.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(path.to_path_buf())
+        };
+        if should_warn {
+            let free_str = db_free.map_or_else(|| "unknown".to_owned(), crate::fmt::bytes);
+            let temp_free_str = temp_free.map_or_else(|| "unknown".to_owned(), crate::fmt::bytes);
+            tracing::warn!(
+                label,
+                path = %path.display(),
+                temp_dir = %temp_dir.display(),
+                db_size = %crate::fmt::bytes(size_before),
+                required = %crate::fmt::bytes(required_bytes),
+                free = %free_str,
+                temp_required = %crate::fmt::bytes(temp_required_bytes),
+                temp_free = %temp_free_str,
+                "skipping SQLite auto_vacuum migration: insufficient free disk space (will retry next start)"
+            );
+        }
+        return Ok(false);
+    }
+
+    let _scope = scope(
+        &format!("vacuum:{label}"),
+        &format!("Compacting the {label} database"),
+    );
+    let started = Instant::now();
+    tracing::info!(
+        label,
+        path = %path.display(),
+        prev_mode = mode,
+        size_before = %crate::fmt::bytes(size_before),
+        "migrating SQLite database to auto_vacuum=INCREMENTAL via VACUUM"
+    );
+
+    // Stores typically configure `PRAGMA temp_store = MEMORY`; switch this
+    // connection to `FILE` for `VACUUM` so the full temp copy does not land in
+    // RAM (OOM risk on multi-GB databases), and always restore afterwards.
+    let prev_temp_store: i64 = sqlx::query_scalar("PRAGMA temp_store")
+        .persistent(false)
+        .fetch_one(&mut *conn)
+        .await
+        .with_context(|| format!("{label}: read PRAGMA temp_store"))?;
+    sqlx::query("PRAGMA temp_store = FILE")
+        .persistent(false)
+        .execute(&mut *conn)
+        .await
+        .with_context(|| format!("{label}: set PRAGMA temp_store = FILE"))?;
+
+    let vacuum_res: anyhow::Result<()> = async {
+        sqlx::query("PRAGMA auto_vacuum = INCREMENTAL")
+            .persistent(false)
+            .execute(&mut *conn)
+            .await
+            .with_context(|| format!("{label}: set PRAGMA auto_vacuum = INCREMENTAL"))?;
+        sqlx::query("VACUUM")
+            .persistent(false)
+            .execute(&mut *conn)
+            .await
+            .with_context(|| format!("{label}: VACUUM"))?;
+        if let Err(e) = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .persistent(false)
+            .execute(&mut *conn)
+            .await
+        {
+            tracing::debug!(
+                label,
+                error = %e,
+                "post-VACUUM wal_checkpoint(TRUNCATE) failed"
+            );
+        }
+        Ok(())
+    }
+    .await;
+
+    let restore_pragma = match prev_temp_store {
+        1 => "PRAGMA temp_store = FILE",
+        2 => "PRAGMA temp_store = MEMORY",
+        _ => "PRAGMA temp_store = DEFAULT",
+    };
+    if let Err(e) = sqlx::query(restore_pragma)
+        .persistent(false)
+        .execute(&mut *conn)
+        .await
+    {
+        tracing::warn!(
+            label,
+            prev_temp_store,
+            error = %e,
+            "failed to restore PRAGMA temp_store after VACUUM"
+        );
+    }
+    vacuum_res?;
+
+    let db_after = std::fs::metadata(path).map_or(0, |m| m.len());
+    let wal_after = std::fs::metadata(&wal_path).map_or(0, |m| m.len());
+    let size_after = db_after.saturating_add(wal_after);
+    let elapsed = started.elapsed();
+    tracing::info!(
+        label,
+        path = %path.display(),
+        size_before = %crate::fmt::bytes(size_before),
+        size_after = %crate::fmt::bytes(size_after),
+        reclaimed = %crate::fmt::bytes(size_before.saturating_sub(size_after)),
+        elapsed_ms = elapsed.as_millis() as u64,
+        "SQLite auto_vacuum=INCREMENTAL migration complete"
+    );
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -717,5 +961,451 @@ mod tests {
         failed("x");
         assert!(!active());
         assert!(REPORTER.get().is_none());
+    }
+
+    #[cfg(feature = "sqlx")]
+    #[tokio::test]
+    async fn ensure_incremental_auto_vacuum_migrates_and_reclaims_space() {
+        use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+
+        let d = dir();
+        let db = d.join("store.sqlite");
+        // Create an existing database without auto_vacuum (simulating pre-migration
+        // files on disk), populate it, delete most rows, and close it.
+        {
+            let legacy_opts = SqliteConnectOptions::new()
+                .filename(&db)
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Wal);
+            let legacy_pool = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(legacy_opts)
+                .await
+                .unwrap();
+            sqlx::query("CREATE TABLE blob_rows (id INTEGER PRIMARY KEY, body BLOB NOT NULL)")
+                .execute(&legacy_pool)
+                .await
+                .unwrap();
+            let payload = vec![0xABu8; 4096];
+            let mut tx = legacy_pool.begin().await.unwrap();
+            for i in 0..400_i64 {
+                sqlx::query("INSERT INTO blob_rows (id, body) VALUES (?, ?)")
+                    .bind(i)
+                    .bind(&payload)
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+            }
+            tx.commit().await.unwrap();
+            sqlx::query("DELETE FROM blob_rows WHERE id >= 20")
+                .execute(&legacy_pool)
+                .await
+                .unwrap();
+            sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+                .execute(&legacy_pool)
+                .await
+                .unwrap();
+            legacy_pool.close().await;
+        }
+
+        // Reopen with `.pragma("auto_vacuum", "INCREMENTAL")` and `temp_store=MEMORY`
+        // like production stores: on an existing file the header stays 0 until a full VACUUM runs.
+        let opts = SqliteConnectOptions::new()
+            .filename(&db)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .pragma("auto_vacuum", "INCREMENTAL")
+            .pragma("temp_store", "MEMORY");
+        let pool = SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(opts)
+            .await
+            .unwrap();
+        let payload = vec![0xABu8; 4096];
+
+        // Use `.persistent(false)` on PRAGMA queries in the test because SQLite
+        // bakes `PRAGMA auto_vacuum` into the prepared VDBE bytecode at prepare time.
+        let mode_before: i64 = sqlx::query_scalar("PRAGMA auto_vacuum")
+            .persistent(false)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(mode_before, 0, "existing WAL db starts with auto_vacuum=0");
+        let pages_before: i64 = sqlx::query_scalar("PRAGMA page_count")
+            .persistent(false)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let free_before: i64 = sqlx::query_scalar("PRAGMA freelist_count")
+            .persistent(false)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(
+            free_before > 100,
+            "expected substantial free pages before VACUUM"
+        );
+        let bytes_before = std::fs::metadata(&db).unwrap().len();
+
+        let migrated = ensure_incremental_auto_vacuum(&pool, &db, "test")
+            .await
+            .unwrap();
+        assert!(migrated, "first call must VACUUM and return true");
+
+        // Refresh page 1 on an acquired connection before checking `PRAGMA auto_vacuum`
+        // (another pooled connection opened pre-VACUUM would otherwise report a stale 0).
+        let mut check_conn = pool.acquire().await.unwrap();
+        let _: i64 = sqlx::query_scalar("PRAGMA schema_version")
+            .persistent(false)
+            .fetch_one(&mut *check_conn)
+            .await
+            .unwrap();
+        let mode_after: i64 = sqlx::query_scalar("PRAGMA auto_vacuum")
+            .persistent(false)
+            .fetch_one(&mut *check_conn)
+            .await
+            .unwrap();
+        let pages_after: i64 = sqlx::query_scalar("PRAGMA page_count")
+            .persistent(false)
+            .fetch_one(&mut *check_conn)
+            .await
+            .unwrap();
+        let free_after: i64 = sqlx::query_scalar("PRAGMA freelist_count")
+            .persistent(false)
+            .fetch_one(&mut *check_conn)
+            .await
+            .unwrap();
+        let temp_store_after: i64 = sqlx::query_scalar("PRAGMA temp_store")
+            .persistent(false)
+            .fetch_one(&mut *check_conn)
+            .await
+            .unwrap();
+        drop(check_conn);
+        let bytes_after = std::fs::metadata(&db).unwrap().len();
+        assert_eq!(mode_after, 2, "auto_vacuum must be INCREMENTAL (2)");
+        assert_eq!(
+            temp_store_after, 2,
+            "PRAGMA temp_store must be restored to MEMORY (2) after VACUUM"
+        );
+        assert!(
+            pages_after < pages_before / 2,
+            "page_count must shrink substantially: {pages_before} -> {pages_after}"
+        );
+        assert_eq!(free_after, 0);
+        assert!(
+            bytes_after < bytes_before / 2,
+            "file size on disk must shrink: {bytes_before} -> {bytes_after}"
+        );
+
+        // Repeated calls across the multi-connection pool must all be no-ops returning false.
+        for _ in 0..4 {
+            let again = ensure_incremental_auto_vacuum(&pool, &db, "test")
+                .await
+                .unwrap();
+            assert!(!again, "subsequent call must be a no-op returning false");
+        }
+
+        // Subsequent deletes + incremental_vacuum(500) now actually free pages.
+        let mut tx = pool.begin().await.unwrap();
+        for i in 1000..1200_i64 {
+            sqlx::query("INSERT INTO blob_rows (id, body) VALUES (?, ?)")
+                .bind(i)
+                .bind(&payload)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+        let pages_grown: i64 = sqlx::query_scalar("PRAGMA page_count")
+            .persistent(false)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM blob_rows WHERE id >= 1000")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("PRAGMA incremental_vacuum(500)")
+            .persistent(false)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let pages_reclaimed: i64 = sqlx::query_scalar("PRAGMA page_count")
+            .persistent(false)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(
+            pages_reclaimed < pages_grown,
+            "incremental_vacuum must now shrink page_count: {pages_grown} -> {pages_reclaimed}"
+        );
+
+        pool.close().await;
+
+        // Verify persisted header on a brand-new connection.
+        let verify_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(&db))
+            .await
+            .unwrap();
+        let persisted_mode: i64 = sqlx::query_scalar("PRAGMA auto_vacuum")
+            .persistent(false)
+            .fetch_one(&verify_pool)
+            .await
+            .unwrap();
+        assert_eq!(persisted_mode, 2, "auto_vacuum=2 must persist on disk");
+        verify_pool.close().await;
+
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[cfg(feature = "sqlx")]
+    #[tokio::test]
+    async fn ensure_incremental_auto_vacuum_skips_when_disk_short() {
+        use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+
+        let d = dir();
+        let db = d.join("lowdisk.sqlite");
+        let opts = SqliteConnectOptions::new()
+            .filename(&db)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect_with(opts)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE items (id INTEGER PRIMARY KEY, body BLOB NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO items (id, body) VALUES (1, ?)")
+            .bind(vec![1u8; 32 * 1024])
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let size_before = std::fs::metadata(&db).unwrap().len()
+            + std::fs::metadata(wal_path_for(&db)).map_or(0, |m| m.len());
+        assert!(size_before > 32 * 1024);
+
+        let ran_low =
+            ensure_incremental_auto_vacuum_with_probe(&pool, &db, "lowdisk", |_| Some(64))
+                .await
+                .unwrap();
+        assert!(!ran_low, "must skip when free disk < 2*size_before + 10%");
+        let ran_1_5x = ensure_incremental_auto_vacuum_with_probe(&pool, &db, "lowdisk", |_| {
+            Some(size_before + size_before / 2)
+        })
+        .await
+        .unwrap();
+        assert!(
+            !ran_1_5x,
+            "must skip at 1.5x size_before (WAL VACUUM requires >= 2*size_before + 10%)"
+        );
+        let ran_2x = ensure_incremental_auto_vacuum_with_probe(&pool, &db, "lowdisk", |_| {
+            Some(size_before * 2)
+        })
+        .await
+        .unwrap();
+        assert!(
+            !ran_2x,
+            "must skip at exactly 2*size_before (missing 10% headroom)"
+        );
+        let ran_temp_short =
+            ensure_incremental_auto_vacuum_with_probe(&pool, &db, "lowdisk", |p| {
+                if p == db {
+                    Some(size_before * 10)
+                } else {
+                    Some(64)
+                }
+            })
+            .await
+            .unwrap();
+        assert!(
+            !ran_temp_short,
+            "must skip when std::env::temp_dir() volume is short"
+        );
+        let ran_temp_unknown =
+            ensure_incremental_auto_vacuum_with_probe(&pool, &db, "lowdisk", |p| {
+                if p == db {
+                    Some(size_before * 10)
+                } else {
+                    None
+                }
+            })
+            .await
+            .unwrap();
+        assert!(
+            !ran_temp_unknown,
+            "must skip when std::env::temp_dir() free space is unavailable"
+        );
+        let ran_unknown =
+            ensure_incremental_auto_vacuum_with_probe(&pool, &db, "lowdisk", |_| None)
+                .await
+                .unwrap();
+        assert!(!ran_unknown, "must skip when free disk is unavailable");
+
+        let mode: i64 = sqlx::query_scalar("PRAGMA auto_vacuum")
+            .persistent(false)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(mode, 0, "auto_vacuum must remain unchanged when skipped");
+
+        let db_threshold = (size_before * 2) + (size_before * 2).div_ceil(10);
+        let temp_threshold = size_before + size_before.div_ceil(10);
+        let ran_ok = ensure_incremental_auto_vacuum_with_probe(&pool, &db, "lowdisk", |p| {
+            if p == db {
+                Some(db_threshold)
+            } else {
+                Some(temp_threshold)
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            ran_ok,
+            "must run once both DB (>= 2*size_before + 10%) and temp_dir (>= size_before + 10%) have room"
+        );
+
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[cfg(feature = "sqlx")]
+    #[tokio::test]
+    async fn ensure_incremental_auto_vacuum_restores_temp_store_on_success_and_error() {
+        use sqlx::Connection as _;
+        use sqlx::sqlite::{
+            SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqlitePoolOptions,
+        };
+
+        let d = dir();
+        let db = d.join("tempstore.sqlite");
+        let opts = SqliteConnectOptions::new()
+            .filename(&db)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .pragma("temp_store", "MEMORY")
+            .busy_timeout(Duration::from_millis(50));
+        // Single-connection pool guarantees we observe the exact connection that ran VACUUM.
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE items (id INTEGER PRIMARY KEY, body BLOB NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO items (id, body) VALUES (1, ?)")
+            .bind(vec![0xCDu8; 16 * 1024])
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let temp_before: i64 = sqlx::query_scalar("PRAGMA temp_store")
+            .persistent(false)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(temp_before, 2, "pool connection must start at MEMORY (2)");
+
+        // Hold a write transaction on a second connection: in WAL mode reads
+        // (`PRAGMA schema_version` / `auto_vacuum`) still succeed, so we reach
+        // `PRAGMA temp_store = FILE` and fail specifically on `VACUUM` with SQLITE_BUSY.
+        let mut blocker = SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(&db)
+                .busy_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap();
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut blocker)
+            .await
+            .unwrap();
+
+        let err = ensure_incremental_auto_vacuum(&pool, &db, "tempstore-err")
+            .await
+            .expect_err("VACUUM under concurrent write transaction must fail");
+        assert!(
+            format!("{err:#}").contains("VACUUM"),
+            "expected failure inside VACUUM after switching temp_store, got: {err:#}"
+        );
+
+        let temp_after_err: i64 = sqlx::query_scalar("PRAGMA temp_store")
+            .persistent(false)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            temp_after_err, 2,
+            "PRAGMA temp_store must be restored to MEMORY (2) even when VACUUM fails"
+        );
+
+        sqlx::query("ROLLBACK").execute(&mut blocker).await.unwrap();
+        blocker.close().await.unwrap();
+
+        let migrated = ensure_incremental_auto_vacuum(&pool, &db, "tempstore-ok")
+            .await
+            .unwrap();
+        assert!(migrated, "VACUUM must succeed once the lock clears");
+
+        let temp_after_ok: i64 = sqlx::query_scalar("PRAGMA temp_store")
+            .persistent(false)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            temp_after_ok, 2,
+            "PRAGMA temp_store must be restored to MEMORY (2) after successful VACUUM"
+        );
+
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[cfg(feature = "sqlx")]
+    #[tokio::test]
+    async fn ensure_incremental_auto_vacuum_skips_in_memory_stores() {
+        use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+
+        let opts = SqliteConnectOptions::new()
+            .in_memory(true)
+            .journal_mode(SqliteJournalMode::Memory);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE t (x INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        assert!(
+            !ensure_incremental_auto_vacuum(&pool, Path::new(":memory:"), "mem")
+                .await
+                .unwrap()
+        );
+        // Even if a real file path is passed alongside an in-memory pool,
+        // `PRAGMA database_list` reports an empty filename and skips it.
+        let d = dir();
+        let dummy = d.join("dummy.sqlite");
+        std::fs::write(&dummy, b"not-a-db").unwrap();
+        assert!(
+            !ensure_incremental_auto_vacuum(&pool, &dummy, "mem-dummy")
+                .await
+                .unwrap()
+        );
+
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(d);
     }
 }

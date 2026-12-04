@@ -134182,8 +134182,29 @@
             "minimum": 0,
             "type": "integer"
           },
+          "reconciled_received": {
+            "default": 0,
+            "description": "Column changes and tombstones received as repair items during `theuth/records/2` reconciliation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reconciled_sent": {
+            "default": 0,
+            "description": "Column changes and tombstones sent as repair items during `theuth/records/2` reconciliation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "relayed": {
             "description": "Sent on a stream on behalf of another origin.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skewed": {
+            "default": 0,
+            "description": "Batches parked for excessive future HLC clock skew since start.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -134194,7 +134215,10 @@
           "applied",
           "relayed",
           "echo",
-          "outbox_rows"
+          "outbox_rows",
+          "skewed",
+          "reconciled_sent",
+          "reconciled_received"
         ],
         "type": "object"
       },
@@ -135400,8 +135424,29 @@
             "minimum": 0,
             "type": "integer"
           },
+          "reconciled_received": {
+            "default": 0,
+            "description": "Column changes and tombstones received as repair items during `theuth/records/2` reconciliation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reconciled_sent": {
+            "default": 0,
+            "description": "Column changes and tombstones sent as repair items during `theuth/records/2` reconciliation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "relayed": {
             "description": "Sent on a stream on behalf of another origin.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skewed": {
+            "default": 0,
+            "description": "Batches parked for excessive future HLC clock skew since start.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"

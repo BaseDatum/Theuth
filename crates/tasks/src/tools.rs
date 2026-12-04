@@ -1130,7 +1130,7 @@ impl Tool for TaskMoveHomeTool {
         let actor = actor()?;
         let me = caller(&actor, &cx).await;
         let to = match mesh::actor() {
-            Some(m) => match m.ask(mesh::Status).await {
+            Some(m) => match m.ask(mesh::Peers).await {
                 Ok(s) if s.self_name == a.to || s.self_id.0 == a.to => s.self_id.0,
                 Ok(s) => s
                     .peers
@@ -1301,7 +1301,7 @@ async fn engines() -> Vec<place::Engine> {
     let Some(mesh) = mesh::actor() else {
         return Vec::new();
     };
-    let Ok(status) = mesh.ask(mesh::Status).await else {
+    let Ok(status) = mesh.ask(mesh::Peers).await else {
         return Vec::new();
     };
     let stats = mesh.ask(mesh::ListStats).await.unwrap_or_default();

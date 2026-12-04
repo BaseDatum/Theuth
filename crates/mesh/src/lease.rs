@@ -270,9 +270,15 @@ pub fn resolve(
         }
         Some(inc) if !known(inc) && claimers.contains(inc) => Some(inc.clone()),
         None => match claimers.iter().min() {
-            Some(c) if known(c) => {
-                elect(candidates, Some(c), incumbent_since_ms, now_ms, probation_ms, handover_ms, None)
-            }
+            Some(c) if known(c) => elect(
+                candidates,
+                Some(c),
+                incumbent_since_ms,
+                now_ms,
+                probation_ms,
+                handover_ms,
+                None,
+            ),
             Some(c) => Some(c.clone()),
             None => elect(candidates, None, 0, now_ms, probation_ms, handover_ms, None),
         },
@@ -328,7 +334,15 @@ mod tests {
         probation_ms: u64,
         handover_ms: u64,
     ) -> Option<EngineId> {
-        elect(candidates, incumbent, 0, now_ms, probation_ms, handover_ms, None)
+        elect(
+            candidates,
+            incumbent,
+            0,
+            now_ms,
+            probation_ms,
+            handover_ms,
+            None,
+        )
     }
 
     #[test]
@@ -424,12 +438,18 @@ mod tests {
             cand("a-laptop", EngineClass::Laptop),
             cand("z-server", EngineClass::Server),
         ];
-        assert_eq!(elect_plain(&c, None, NOW, PROBATION, HANDOVER), id("z-server"));
+        assert_eq!(
+            elect_plain(&c, None, NOW, PROBATION, HANDOVER),
+            id("z-server")
+        );
         let c = [
             cand("z-laptop", EngineClass::Laptop),
             cand("a-server", EngineClass::Server),
         ];
-        assert_eq!(elect_plain(&c, None, NOW, PROBATION, HANDOVER), id("a-server"));
+        assert_eq!(
+            elect_plain(&c, None, NOW, PROBATION, HANDOVER),
+            id("a-server")
+        );
         // Container ranks as server; equal class → older uptime, then id.
         let mut older = cand("b", EngineClass::Container);
         older.uptime_since_ms -= HOUR;
@@ -484,7 +504,10 @@ mod tests {
             elect_plain(&c, id("laptop").as_ref(), NOW, PROBATION, HANDOVER),
             id("laptop")
         );
-        assert_eq!(elect_plain(&c, None, NOW, PROBATION, HANDOVER), id("server"));
+        assert_eq!(
+            elect_plain(&c, None, NOW, PROBATION, HANDOVER),
+            id("server")
+        );
         // Probation over → takes it.
         assert_eq!(
             elect_plain(
@@ -529,7 +552,10 @@ mod tests {
         let mut lone = cand("laptop", EngineClass::Laptop);
         lone.availability_30d = 0.3;
         lone.first_seen_ms = NOW;
-        assert_eq!(elect_plain(&[lone], None, NOW, PROBATION, HANDOVER), id("laptop"));
+        assert_eq!(
+            elect_plain(&[lone], None, NOW, PROBATION, HANDOVER),
+            id("laptop")
+        );
         assert_eq!(elect_plain(&[], None, NOW, PROBATION, HANDOVER), None);
     }
 
@@ -596,7 +622,17 @@ mod tests {
         assert_eq!(r(&[b.clone()], Some(&ia), &ib, &ia), id("a-laptop"));
         // No claimers: plain election.
         assert_eq!(
-            resolve(&both, Some(&ia), 0, &ia, &[], NOW, PROBATION, HANDOVER, None),
+            resolve(
+                &both,
+                Some(&ia),
+                0,
+                &ia,
+                &[],
+                NOW,
+                PROBATION,
+                HANDOVER,
+                None
+            ),
             elect_plain(&both, Some(&ia), NOW, PROBATION, HANDOVER)
         );
     }
@@ -705,7 +741,15 @@ mod tests {
         };
         // Without force, incumbent stays.
         assert_eq!(
-            elect(&c, Some(&inc.id), NOW - 60_000, NOW, PROBATION, HANDOVER, None),
+            elect(
+                &c,
+                Some(&inc.id),
+                NOW - 60_000,
+                NOW,
+                PROBATION,
+                HANDOVER,
+                None
+            ),
             id("server")
         );
         // With active force (at_ms > since_ms, within 120 s), target wins immediately.
@@ -821,7 +865,15 @@ mod tests {
         );
         // Even with no incumbent, a Never target cannot win.
         assert_eq!(
-            elect(&[never], None, 0, NOW, PROBATION, HANDOVER, Some(&force_never)),
+            elect(
+                &[never],
+                None,
+                0,
+                NOW,
+                PROBATION,
+                HANDOVER,
+                Some(&force_never)
+            ),
             None
         );
         // Disconnected target (absent from candidates) is ignored.
@@ -831,7 +883,7 @@ mod tests {
         };
         assert_eq!(
             elect(
-                &[inc.clone()],
+                std::slice::from_ref(&inc),
                 Some(&inc.id),
                 NOW - 60_000,
                 NOW,

@@ -137,13 +137,19 @@ pub fn build_single_prompt(req: &ApprovalRequested, ctx: &ExplainContext) -> Str
     out.push_str(&format!("Tool: {}\n", req.tool));
     out.push_str(&format!("Risk: {}\n", req.risk.as_str()));
     if let Some(cwd) = ctx.cwd.as_deref().filter(|s| !s.is_empty()) {
-        out.push_str(&format!("Working directory: {}\n", tools::secrets::redact(cwd)));
+        out.push_str(&format!(
+            "Working directory: {}\n",
+            tools::secrets::redact(cwd)
+        ));
     }
     if let Some(title) = ctx.session_title.as_deref().filter(|s| !s.is_empty()) {
         out.push_str(&format!("Session: {}\n", tools::secrets::redact(title)));
     }
     if let Some(msg) = ctx.last_user_message.as_deref().filter(|s| !s.is_empty()) {
-        out.push_str(&format!("User request: {}\n", truncate_clean(msg, LAST_USER_MAX_CHARS)));
+        out.push_str(&format!(
+            "User request: {}\n",
+            truncate_clean(msg, LAST_USER_MAX_CHARS)
+        ));
     }
     let lines = tools::describe_approval_args(&req.tool, &req.args);
     out.push_str("Arguments:\n");
@@ -179,13 +185,19 @@ pub fn build_group_prompt(requests: &[ApprovalRequested], ctx: &ExplainContext) 
         ));
     }
     if let Some(cwd) = ctx.cwd.as_deref().filter(|s| !s.is_empty()) {
-        out.push_str(&format!("Working directory: {}\n", tools::secrets::redact(cwd)));
+        out.push_str(&format!(
+            "Working directory: {}\n",
+            tools::secrets::redact(cwd)
+        ));
     }
     if let Some(title) = ctx.session_title.as_deref().filter(|s| !s.is_empty()) {
         out.push_str(&format!("Session: {}\n", tools::secrets::redact(title)));
     }
     if let Some(msg) = ctx.last_user_message.as_deref().filter(|s| !s.is_empty()) {
-        out.push_str(&format!("User request: {}\n", truncate_clean(msg, LAST_USER_MAX_CHARS)));
+        out.push_str(&format!(
+            "User request: {}\n",
+            truncate_clean(msg, LAST_USER_MAX_CHARS)
+        ));
     }
     out.push_str("Calls:\n");
     for (idx, req) in requests.iter().take(MAX_GROUP_PROMPT_MEMBERS).enumerate() {
@@ -484,6 +496,7 @@ pub fn single_event(
 
 /// Helper to build an [`ApprovalExplained`] event for an approval group.
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn group_event(
     group_id: String,
     session: SessionId,
@@ -532,11 +545,7 @@ impl ExplainTracker {
     }
 
     /// Register a new group explanation token, cancelling any prior in-flight one for `group_id`.
-    pub fn start_group(
-        &mut self,
-        group_id: String,
-        members: Vec<ApprovalId>,
-    ) -> CancellationToken {
+    pub fn start_group(&mut self, group_id: String, members: Vec<ApprovalId>) -> CancellationToken {
         if let Some((prev, _)) = self.group_cancels.remove(&group_id) {
             prev.cancel();
         }
@@ -606,9 +615,7 @@ pub fn should_skip_auto_single(
     if !force && settings.explain_mode == ApprovalExplainMode::Off {
         return None;
     }
-    if !force
-        && settings.skip_obvious
-        && tools::is_obvious_approval(&req.tool, &req.args, req.risk)
+    if !force && settings.skip_obvious && tools::is_obvious_approval(&req.tool, &req.args, req.risk)
     {
         return Some(ApprovalExplainState::Obvious);
     }
@@ -648,9 +655,7 @@ pub async fn execute_single_explain<F, Fut, P, PFut>(
     if !force && settings.explain_mode == ApprovalExplainMode::Off {
         return;
     }
-    if !force
-        && settings.skip_obvious
-        && tools::is_obvious_approval(&req.tool, &req.args, req.risk)
+    if !force && settings.skip_obvious && tools::is_obvious_approval(&req.tool, &req.args, req.risk)
     {
         publish(single_event(
             req.id,
@@ -750,6 +755,7 @@ pub async fn execute_single_explain<F, Fut, P, PFut>(
 }
 
 /// Run the full group-approval explanation lifecycle (States 1, 2/3 with outliers, 5, 6).
+#[allow(clippy::too_many_arguments)]
 pub async fn execute_group_explain<F, Fut, P, PFut>(
     group_id: String,
     requests: Vec<ApprovalRequested>,
@@ -987,8 +993,10 @@ mod tests {
         let tracker = Arc::new(Mutex::new(ExplainTracker::default()));
 
         // explain_mode == Off skips everything when force == false
-        let mut off = ApprovalUxSettings::default();
-        off.explain_mode = ApprovalExplainMode::Off;
+        let off = ApprovalUxSettings {
+            explain_mode: ApprovalExplainMode::Off,
+            ..Default::default()
+        };
         let events = Arc::new(Mutex::new(Vec::new()));
         let evs = events.clone();
         execute_single_explain(
@@ -1041,7 +1049,9 @@ mod tests {
             ApprovalUxSettings::default(),
             true,
             tracker,
-            |_, _, _, _, _| async { Ok(r#"{"text":"Reads src/lib.rs.","caution":null}"#.to_owned()) },
+            |_, _, _, _, _| async {
+                Ok(r#"{"text":"Reads src/lib.rs.","caution":null}"#.to_owned())
+            },
             move |e| {
                 let evs = evs.clone();
                 async move { evs.lock().await.push(e) }
@@ -1058,7 +1068,11 @@ mod tests {
 
     #[tokio::test]
     async fn single_explain_cancels_on_resolve_and_suppresses_stale_ready() {
-        let req = sample_req("shell", json!({"command": "curl https://example.com"}), Risk::Mutating);
+        let req = sample_req(
+            "shell",
+            json!({"command": "curl https://example.com"}),
+            Risk::Mutating,
+        );
         let id = req.id;
         let tracker = Arc::new(Mutex::new(ExplainTracker::default()));
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -1098,7 +1112,11 @@ mod tests {
 
     #[tokio::test]
     async fn single_explain_timeout_emits_failed_with_timed_out_message() {
-        let req = sample_req("shell", json!({"command": "curl https://example.com"}), Risk::Mutating);
+        let req = sample_req(
+            "shell",
+            json!({"command": "curl https://example.com"}),
+            Risk::Mutating,
+        );
         let tracker = Arc::new(Mutex::new(ExplainTracker::default()));
         let events = Arc::new(Mutex::new(Vec::new()));
         let evs = events.clone();
@@ -1127,8 +1145,16 @@ mod tests {
     #[tokio::test]
     async fn group_explain_emits_outliers_and_cancels_when_all_members_resolve() {
         let reqs = vec![
-            sample_req("shell", json!({"command": "cargo test -p tools"}), Risk::Mutating),
-            sample_req("shell", json!({"command": "cargo test -p agent"}), Risk::Mutating),
+            sample_req(
+                "shell",
+                json!({"command": "cargo test -p tools"}),
+                Risk::Mutating,
+            ),
+            sample_req(
+                "shell",
+                json!({"command": "cargo test -p agent"}),
+                Risk::Mutating,
+            ),
             sample_req("shell", json!({"command": "rm -rf target"}), Risk::Mutating),
         ];
         let outlier_id = reqs[2].id;
@@ -1156,7 +1182,10 @@ mod tests {
         let got = events.lock().await;
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].state, ApprovalExplainState::Explaining);
-        assert_eq!(got[0].group_id.as_deref(), Some("group:root:shell:mutating:1"));
+        assert_eq!(
+            got[0].group_id.as_deref(),
+            Some("group:root:shell:mutating:1")
+        );
         assert_eq!(got[1].state, ApprovalExplainState::Ready);
         assert_eq!(got[1].source.as_deref(), Some(GROUP_SOURCE));
         assert_eq!(got[1].outliers.len(), 1);

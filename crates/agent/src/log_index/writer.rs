@@ -32,6 +32,68 @@ const RECONCILE_INTERVAL: Duration = Duration::from_secs(5);
 const OPTIMIZE_EVERY_ROWS: u64 = 50_000;
 /// Cap on in-memory `(session_id, call_id) -> tool_name` cache entries.
 const CALL_CACHE_CAP: usize = 50_000;
+/// Default backfill wall-time duty cycle percentage (`1..=100`). At `20`, backfill
+/// works at most ~20% of wall time (`sleep = 4 * work`) between full batches.
+const DEFAULT_BACKFILL_DUTY_PCT: u32 = 20;
+const MIN_BACKFILL_DUTY_PCT: u32 = 1;
+const MAX_BACKFILL_DUTY_PCT: u32 = 100;
+/// Cap on a single inter-batch backfill sleep so transient stalls do not pause backfill
+/// for an unexpectedly long interval.
+const MAX_BACKFILL_SLEEP: Duration = Duration::from_secs(5);
+
+/// Parse the backfill duty cycle override (`1..=100`); defaults to [`DEFAULT_BACKFILL_DUTY_PCT`].
+fn parse_backfill_duty_pct(raw: Option<&str>) -> u32 {
+    raw.and_then(|s| s.trim().parse::<u32>().ok())
+        .map(|v| v.clamp(MIN_BACKFILL_DUTY_PCT, MAX_BACKFILL_DUTY_PCT))
+        .unwrap_or(DEFAULT_BACKFILL_DUTY_PCT)
+}
+
+/// Read the backfill duty cycle from `THEUTH_LOG_BACKFILL_DUTY_PCT`
+/// (or `THEUTH_AGENT__LOG__BACKFILL_DUTY_PCT` following the `THEUTH_<SECTION>__<KEY>` convention).
+fn backfill_duty_pct() -> u32 {
+    let raw = std::env::var("THEUTH_LOG_BACKFILL_DUTY_PCT")
+        .ok()
+        .or_else(|| std::env::var("THEUTH_AGENT__LOG__BACKFILL_DUTY_PCT").ok());
+    parse_backfill_duty_pct(raw.as_deref())
+}
+
+/// Compute the sleep duration after a backfill batch of length `work` to stay within
+/// `duty_pct`% wall-time duty cycle: `work / (work + sleep) = duty / 100`,
+/// i.e. `sleep = work * (100 - duty) / duty`, clamped to `max_sleep`.
+fn backfill_pace_sleep(work: Duration, duty_pct: u32, max_sleep: Duration) -> Duration {
+    if work.is_zero() {
+        return Duration::ZERO;
+    }
+    let duty = duty_pct.clamp(MIN_BACKFILL_DUTY_PCT, MAX_BACKFILL_DUTY_PCT);
+    if duty >= MAX_BACKFILL_DUTY_PCT {
+        return Duration::ZERO;
+    }
+    let sleep_ns = work
+        .as_nanos()
+        .saturating_mul(u128::from(MAX_BACKFILL_DUTY_PCT - duty))
+        / u128::from(duty);
+    let sleep = Duration::from_nanos(sleep_ns.min(u128::from(u64::MAX)) as u64);
+    sleep.min(max_sleep)
+}
+
+/// Best-effort lower the writer thread's priority on Linux so background
+/// backfill never starves foreground Tokio workers or desktop tunnels.
+/// On macOS, the duty-cycle pacing already covers backfill without risking
+/// `PRIO_DARWIN_BG` I/O throttling on live indexing or lock priority inversion.
+fn lower_writer_thread_priority() {
+    #[cfg(target_os = "linux")]
+    {
+        // On Linux, `PRIO_PROCESS` with `who = 0` adjusts only the calling kernel thread.
+        // Bump niceness by +10 (at least nice 10, capped at 19) so even under a service
+        // unit with `Nice=5` the log-index thread yields to Tokio workers.
+        // SAFETY: `getpriority`/`setpriority` are thread-safe libc syscalls with scalar arguments.
+        unsafe {
+            let current = libc::getpriority(libc::PRIO_PROCESS, 0);
+            let target = current.saturating_add(10).clamp(10, 19);
+            let _ = libc::setpriority(libc::PRIO_PROCESS, 0, target);
+        }
+    }
+}
 
 /// Writer-preferring readers-writer gate protecting `log.sqlite` file swaps/deletes.
 ///
@@ -247,6 +309,42 @@ impl Signal {
         Self::drain_locked(&mut q)
     }
 
+    /// Sleep up to `timeout` between backfill batches, waking early only on
+    /// shutdown or an explicit command so live `Wake` notices do not defeat pacing.
+    fn wait_backfill_pace(&self, timeout: Duration) -> BatchDrain {
+        let mut q = self.state.lock();
+        if !timeout.is_zero() && !q.shutdown && q.cmds.is_empty() {
+            let deadline = Instant::now() + timeout;
+            while !q.shutdown && q.cmds.is_empty() {
+                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                if rem.is_zero() || self.cv.wait_for(&mut q, rem).timed_out() {
+                    break;
+                }
+            }
+        }
+        Self::drain_locked(&mut q)
+    }
+
+    /// Sleep up to `timeout` during a rebuild batch loop, waking early only on shutdown
+    /// (without draining queued commands).
+    fn wait_shutdown_for(&self, timeout: Duration) {
+        if timeout.is_zero() {
+            return;
+        }
+        let mut q = self.state.lock();
+        let deadline = Instant::now() + timeout;
+        while !q.shutdown {
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if rem.is_zero() || self.cv.wait_for(&mut q, rem).timed_out() {
+                break;
+            }
+        }
+    }
+
     /// Wait indefinitely while the index is disabled or deleted: only explicit
     /// commands (`ConfigUpdated`, `Rebuild`, etc.) or shutdown wake the thread.
     fn wait_until_cmd_or_shutdown(&self) -> BatchDrain {
@@ -278,6 +376,7 @@ pub(crate) fn spawn_writer(init: WriterInit) -> Result<JoinHandle<()>> {
     thread::Builder::new()
         .name("theuth-log-index".to_owned())
         .spawn(move || {
+            lower_writer_thread_priority();
             let mut worker = WriterWorker::new(init);
             worker.run();
         })
@@ -392,6 +491,7 @@ struct WriterWorker {
     reconciled_stats: HashMap<String, (i64, i64)>,
     last_reconcile: Instant,
     reconcile_needed: bool,
+    backfill_duty_pct: u32,
 }
 
 impl WriterWorker {
@@ -433,6 +533,7 @@ impl WriterWorker {
             reconciled_stats: HashMap::new(),
             last_reconcile: Instant::now() - RECONCILE_INTERVAL,
             reconcile_needed: true,
+            backfill_duty_pct: backfill_duty_pct(),
         }
     }
 
@@ -459,6 +560,7 @@ impl WriterWorker {
 
         let mut caught_up = false;
         let mut transient_retry = false;
+        let mut last_backfill_work = Duration::ZERO;
         loop {
             if self.signal.is_shutdown() {
                 break;
@@ -466,17 +568,29 @@ impl WriterWorker {
 
             let batch = if !self.cfg.index || self.log_conn.is_none() {
                 transient_retry = false;
+                last_backfill_work = Duration::ZERO;
                 self.signal.wait_until_cmd_or_shutdown()
             } else if transient_retry {
                 transient_retry = false;
+                last_backfill_work = Duration::ZERO;
                 self.signal.wait_or_poll(BUSY_RETRY_INTERVAL)
             } else if caught_up {
+                last_backfill_work = Duration::ZERO;
                 self.signal.wait_or_poll(POLL_INTERVAL)
             } else {
-                // Backfill in progress: yield briefly between batches so foreground
-                // readers and turns are not starved.
-                thread::yield_now();
-                self.signal.drain_now()
+                // Backfill in progress: pace batches with a duty-cycle sleep so
+                // foreground readers, turns, and desktop tunnels are not starved.
+                let sleep = backfill_pace_sleep(
+                    last_backfill_work,
+                    self.backfill_duty_pct,
+                    MAX_BACKFILL_SLEEP,
+                );
+                if sleep.is_zero() {
+                    thread::yield_now();
+                    self.signal.drain_now()
+                } else {
+                    self.signal.wait_backfill_pace(sleep)
+                }
             };
 
             if batch.shutdown || self.signal.is_shutdown() {
@@ -525,14 +639,21 @@ impl WriterWorker {
                 self.reconcile_needed = true;
             }
 
+            let step_start = Instant::now();
             match self.step_follower() {
                 Ok(more) => {
                     caught_up = !more;
+                    last_backfill_work = if more {
+                        step_start.elapsed()
+                    } else {
+                        Duration::ZERO
+                    };
                 }
                 Err(e) if is_anyhow_busy_or_locked(&e) => {
                     tracing::debug!("log index follower transient busy/locked; will retry: {e:#}");
                     transient_retry = true;
                     caught_up = true;
+                    last_backfill_work = Duration::ZERO;
                     continue;
                 }
                 Err(e) => {
@@ -541,6 +662,7 @@ impl WriterWorker {
                         self.set_error(format!("{e:#}"));
                     }
                     caught_up = true;
+                    last_backfill_work = Duration::ZERO;
                     continue;
                 }
             }
@@ -1605,6 +1727,7 @@ impl WriterWorker {
                 if self.signal.is_shutdown() {
                     return Err(anyhow!("log index rebuild aborted by shutdown"));
                 }
+                let batch_start = Instant::now();
 
                 let raw_rows: Vec<RawMessage> = {
                     let mut stmt = sconn.prepare_cached(
@@ -1705,10 +1828,19 @@ impl WriterWorker {
 
                 new_cursor = last_rowid;
                 self.update_progress(LogIndexState::Rebuilding, new_cursor, max_rowid);
-                thread::yield_now();
 
                 if (raw_rows.len() as i64) < BATCH_SIZE {
                     break;
+                }
+                let sleep = backfill_pace_sleep(
+                    batch_start.elapsed(),
+                    self.backfill_duty_pct,
+                    MAX_BACKFILL_SLEEP,
+                );
+                if sleep.is_zero() {
+                    thread::yield_now();
+                } else {
+                    self.signal.wait_shutdown_for(sleep);
                 }
             }
         }
@@ -2226,4 +2358,111 @@ fn remove_sidecars(path: &Path) {
 fn remove_db_files(path: &Path) {
     let _ = fs::remove_file(path);
     remove_sidecars(path);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backfill_pace_sleep_respects_duty_cycle_and_bounds() {
+        let cap = Duration::from_secs(5);
+        // Zero work needs no sleep.
+        assert_eq!(backfill_pace_sleep(Duration::ZERO, 20, cap), Duration::ZERO);
+        // 20% duty cycle => work / (work + sleep) = 1/5 => sleep = 4 * work.
+        assert_eq!(
+            backfill_pace_sleep(Duration::from_millis(100), 20, cap),
+            Duration::from_millis(400)
+        );
+        // 50% duty cycle => sleep = work.
+        assert_eq!(
+            backfill_pace_sleep(Duration::from_millis(250), 50, cap),
+            Duration::from_millis(250)
+        );
+        // 100% (or >100%) duty cycle => unpaced (zero sleep).
+        assert_eq!(
+            backfill_pace_sleep(Duration::from_millis(100), 100, cap),
+            Duration::ZERO
+        );
+        assert_eq!(
+            backfill_pace_sleep(Duration::from_millis(100), 150, cap),
+            Duration::ZERO
+        );
+        // 0% is clamped to 1% (sleep = 99 * work), then capped at max_sleep.
+        assert_eq!(
+            backfill_pace_sleep(Duration::from_millis(10), 0, cap),
+            Duration::from_millis(990)
+        );
+        assert_eq!(backfill_pace_sleep(Duration::from_secs(2), 20, cap), cap);
+    }
+
+    #[test]
+    fn parse_backfill_duty_pct_defaults_and_clamps() {
+        assert_eq!(parse_backfill_duty_pct(None), DEFAULT_BACKFILL_DUTY_PCT);
+        assert_eq!(parse_backfill_duty_pct(Some("")), DEFAULT_BACKFILL_DUTY_PCT);
+        assert_eq!(
+            parse_backfill_duty_pct(Some("not-a-number")),
+            DEFAULT_BACKFILL_DUTY_PCT
+        );
+        assert_eq!(parse_backfill_duty_pct(Some(" 35 ")), 35);
+        assert_eq!(parse_backfill_duty_pct(Some("0")), MIN_BACKFILL_DUTY_PCT);
+        assert_eq!(parse_backfill_duty_pct(Some("250")), MAX_BACKFILL_DUTY_PCT);
+    }
+
+    #[test]
+    fn wait_backfill_pace_ignores_wake_but_wakes_on_cmd_and_shutdown() {
+        // Wake notices must not bypass the pacing sleep.
+        let sig = Signal::new();
+        let _ = sig.drain_now(); // clear initial woke=true
+        let sig_wake = Arc::clone(&sig);
+        let t = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(15));
+            sig_wake.send_notice(LogNotice::Wake);
+        });
+        let start = Instant::now();
+        let drained = sig.wait_backfill_pace(Duration::from_millis(80));
+        t.join().unwrap();
+        assert!(
+            start.elapsed() >= Duration::from_millis(60),
+            "Wake should not cut backfill pacing short (elapsed={:?})",
+            start.elapsed()
+        );
+        assert!(drained.woke);
+
+        // Explicit commands wake immediately.
+        let sig = Signal::new();
+        let _ = sig.drain_now();
+        let sig_cmd = Arc::clone(&sig);
+        let t = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(15));
+            let _ = sig_cmd.send_cmd(WriterCmd::ConfigUpdated(LogConfig::default()));
+        });
+        let start = Instant::now();
+        let drained = sig.wait_backfill_pace(Duration::from_secs(2));
+        t.join().unwrap();
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "Command should wake backfill pacing promptly (elapsed={:?})",
+            start.elapsed()
+        );
+        assert_eq!(drained.cmds.len(), 1);
+
+        // Shutdown wakes immediately.
+        let sig = Signal::new();
+        let _ = sig.drain_now();
+        let sig_sd = Arc::clone(&sig);
+        let t = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(15));
+            sig_sd.shutdown();
+        });
+        let start = Instant::now();
+        let drained = sig.wait_backfill_pace(Duration::from_secs(2));
+        t.join().unwrap();
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "Shutdown should wake backfill pacing promptly (elapsed={:?})",
+            start.elapsed()
+        );
+        assert!(drained.shutdown);
+    }
 }

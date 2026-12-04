@@ -183,6 +183,11 @@ impl Store {
         platform::startup::migrate::run("tasks", &sqlx::migrate!("./migrations"), &pool)
             .await
             .context("run migrations")?;
+        if let Err(e) =
+            platform::startup::ensure_incremental_auto_vacuum(&pool, path, "tasks").await
+        {
+            tracing::warn!("tasks: auto_vacuum migration failed: {e:#}; continuing");
+        }
         Ok(Self { pool })
     }
 

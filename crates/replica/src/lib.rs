@@ -16,6 +16,7 @@
 mod apply;
 pub mod engine;
 pub mod files;
+mod reconcile;
 pub mod store;
 mod sync;
 pub mod types;
@@ -40,6 +41,8 @@ pub const DB: &str = "replica.sqlite";
 
 /// Stream ALPN: the small-record change feed (67 §4.2, §5.1).
 pub const ALPN_RECORDS: &str = "theuth/records/1";
+/// Stream ALPN: small-record replication with range-based set reconciliation.
+pub const ALPN_RECORDS2: &str = "theuth/records/2";
 /// Stream ALPN: ACP for a remote child session (67 §4.2, decision 4).
 pub const ALPN_ACP: &str = "theuth/acp/1";
 /// Stream ALPN: session row log shipping, stage 2 (67 §5.3).
@@ -60,6 +63,8 @@ pub const ALPN_DOUBLE: &str = "theuth/double/1";
 pub const ALPN_PTY: &str = "theuth/pty/1";
 /// Stream ALPN: a loopback tunnel's connection to a node's watchable desktop (websockify), 224 `agent::rpc_engine`.
 pub const ALPN_DESKTOP: &str = "theuth/desktop/1";
+/// Stream ALPN: document persistence by Yjs state-vector sync (`document::docsync`).
+pub const ALPN_DOCSYNC: &str = "theuth/docsync/1";
 
 /// `ask` → `()`: the mesh hands over its transport once the endpoint is up.
 /// Replaces any earlier one.
@@ -248,5 +253,7 @@ pub async fn transport_within(wait: std::time::Duration) -> Option<Arc<dyn Trans
     }
 }
 
+#[cfg(test)]
+mod reconcile_tests;
 #[cfg(test)]
 mod tests;

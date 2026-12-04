@@ -234,8 +234,11 @@ impl SharedDeckState {
         if is_home {
             return true;
         }
+        if let Some(connected) = mesh::connected_ids() {
+            return connected.iter().any(|id| id == home_engine_id);
+        }
         if let Ok(Some(mesh_actor)) = ActorRef::<mesh::Mesh>::lookup(mesh::MESH_ACTOR)
-            && let Ok(status) = mesh_actor.ask(mesh::Status).send().await
+            && let Ok(status) = mesh_actor.ask(mesh::Peers).send().await
         {
             return status
                 .peers

@@ -410,6 +410,13 @@ struct Report {
     progress: Progress,
 }
 
+/// A takeover `StartDictation` waiting for the active dictation's task to finish.
+type PendingStart = (
+    AudioSource,
+    DictationOpts,
+    ReplySender<Result<DictationId, String>>,
+);
+
 /// The [`crate::DICTATION_ACTOR`] actor (54 §4.3).
 #[derive(kameo::Actor)]
 pub struct Dictation {
@@ -426,11 +433,7 @@ pub struct Dictation {
     waiters: Vec<Waiter>,
     active: Option<Running>,
     /// A takeover `StartDictation` waiting for the active dictation's task to finish.
-    pending_start: Option<(
-        AudioSource,
-        DictationOpts,
-        ReplySender<Result<DictationId, String>>,
-    )>,
+    pending_start: Option<PendingStart>,
     cfg: Settings,
     opener: Opener,
     /// The history store and the dictionary were opened (once, on first use).
@@ -2442,15 +2445,19 @@ mod tests {
         )
         .await;
         let id1 = actor.ask(remote_16k()).await.expect("start first");
-        until(&mut rx, Duration::from_secs(3), |e| {
-            matches!(e, VoiceEvent::DictationStarted { id } if *id == id1)
-        })
+        until(
+            &mut rx,
+            Duration::from_secs(3),
+            |e| matches!(e, VoiceEvent::DictationStarted { id } if *id == id1),
+        )
         .await
         .expect("first started");
         push(&actor, id1, 2, true).await;
-        until(&mut rx, Duration::from_secs(3), |e| {
-            matches!(e, VoiceEvent::DictationText { id, is_final: true, .. } if *id == id1)
-        })
+        until(
+            &mut rx,
+            Duration::from_secs(3),
+            |e| matches!(e, VoiceEvent::DictationText { id, is_final: true, .. } if *id == id1),
+        )
         .await
         .expect("first final");
 
@@ -2492,9 +2499,11 @@ mod tests {
             Some(id2)
         );
         push(&actor, id2, 2, true).await;
-        let e = until(&mut rx, Duration::from_secs(3), |e| {
-            matches!(e, VoiceEvent::DictationText { id, is_final: true, .. } if *id == id2)
-        })
+        let e = until(
+            &mut rx,
+            Duration::from_secs(3),
+            |e| matches!(e, VoiceEvent::DictationText { id, is_final: true, .. } if *id == id2),
+        )
         .await
         .expect("second final");
         let VoiceEvent::DictationText { text, .. } = e else {
@@ -2541,9 +2550,11 @@ mod tests {
             Some(id1)
         );
         actor.ask(StopDictation { id: id1 }).await.expect("stop");
-        until(&mut rx, Duration::from_secs(3), |e| {
-            matches!(e, VoiceEvent::DictationFinished { id, .. } if *id == id1)
-        })
+        until(
+            &mut rx,
+            Duration::from_secs(3),
+            |e| matches!(e, VoiceEvent::DictationFinished { id, .. } if *id == id1),
+        )
         .await
         .expect("finished");
     }

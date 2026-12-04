@@ -14,11 +14,20 @@ use runtime::Runtime;
 use tokio::task::JoinHandle;
 
 use crate::SessionsConfig;
-use crate::sync::{Node, Phase, Stream, run_from, run_stream};
+use crate::sync::{Node, Phase, Stream, run_from, run_stream_tracked};
 use crate::types::Msg;
 
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
+
+/// Reset dialer backoff to [`BACKOFF_MIN`] when a stream lived at least
+/// [`BACKOFF_MAX`] (60 s) and made cursor progress (at least one `Ack`
+/// advanced a cursor in either direction), regardless of whether it ended with
+/// `Ok` or `Err` (ordinary QUIC drops after healthy operation must not pin the
+/// dialer at 60 s, while stalled/unproductive streams keep backing off).
+fn should_reset_backoff(elapsed: Duration, progressed: bool) -> bool {
+    elapsed >= BACKOFF_MAX && progressed
+}
 
 /// Owns the streams of this engine.
 pub struct Shipper {
@@ -73,13 +82,14 @@ impl Shipper {
                 loop {
                     match transport.open(&p, ALPN_SESSIONS).await {
                         Ok(stream) => {
-                            // `run_stream` reports how the stream ended. Only a
-                            // stream that lived resets the backoff: one that dies
-                            // at once (a deterministic failure) must not be
-                            // redialed every second.
+                            // Reset dialer backoff when the stream lived >= 60 s
+                            // and made real cursor progress (at least one Ack
+                            // advanced a cursor), regardless of Ok/Err so normal
+                            // QUIC drops don't permanently pin backoff at 60 s.
                             let began = Instant::now();
-                            let _ = run_stream(&node, p.clone(), stream).await;
-                            if began.elapsed() >= BACKOFF_MAX {
+                            let (_r, progressed) =
+                                run_stream_tracked(&node, p.clone(), stream).await;
+                            if should_reset_backoff(began.elapsed(), progressed) {
                                 backoff = BACKOFF_MIN;
                             }
                         }
@@ -139,5 +149,19 @@ impl Drop for Shipper {
             h.abort();
         }
         self._prune.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialer_backoff_resets_only_when_lived_and_progressed() {
+        assert!(should_reset_backoff(BACKOFF_MAX, true));
+        assert!(should_reset_backoff(BACKOFF_MAX + Duration::from_secs(10), true));
+        assert!(!should_reset_backoff(BACKOFF_MAX, false));
+        assert!(!should_reset_backoff(BACKOFF_MAX - Duration::from_millis(1), true));
+        assert!(!should_reset_backoff(Duration::from_secs(5), false));
     }
 }
