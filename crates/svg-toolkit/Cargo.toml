@@ -1,0 +1,37 @@
+[package]
+name = "svg-toolkit"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "In-process SVG and raster image toolkit: structured build, visual verification, export, tracing, animation, and raster editing"
+
+[dependencies]
+artifact = { workspace = true }
+runtime = { workspace = true }
+tools = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+hex = { workspace = true }
+image = { workspace = true, features = ["png", "jpeg", "webp", "ico", "gif"] }
+image-compare = { workspace = true }
+kameo = { workspace = true }
+kurbo = { workspace = true }
+linesweeper = { workspace = true }
+palette = { workspace = true }
+png = { workspace = true }
+resvg = { workspace = true }
+roxmltree = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+svgtypes = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

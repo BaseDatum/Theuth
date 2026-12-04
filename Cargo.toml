@@ -469,6 +469,14 @@ forma-core = { git = "https://github.com/wrong-nebula/forma", rev = "eb7d3ac126e
 forma-lang = { git = "https://github.com/wrong-nebula/forma", rev = "eb7d3ac126e2fe564b49c92ff3a7d75a69d7807e" }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "metal", "vulkan", "wgsl"] }
 bytemuck = { version = "1.25", features = ["derive"] }
+# SVG & image toolkit (in-process vector/raster creation, verification, export, tracing, animation).
+svg-toolkit = { path = "crates/svg-toolkit" }
+kurbo = "0.13"
+palette = "0.7"
+roxmltree = "0.21"
+svgtypes = "0.16"
+linesweeper = "0.5"
+image-compare = "0.5"
 
 [workspace.lints.rust]
 missing_docs = "warn"
