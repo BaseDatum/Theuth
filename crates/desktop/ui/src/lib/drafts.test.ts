@@ -2,6 +2,8 @@ import { beforeEach, expect, test, vi } from 'vitest'
 import type { Api } from '@/rpc/bindings/client'
 import { EMPTY, NO_PICK, PLAIN_OPTIONS, load, openDraftSession, sendFirst, useDraftTarget, useDrafts } from './drafts'
 import { rememberHarnessOptions, useHarnessOptionsCache } from './harness-options-cache'
+import { MAIN_ID } from './lens'
+import { usePanes } from './panes'
 import { attach, attachRef } from './pastes'
 
 // No DOM in the test runner: the smallest `Storage` the store needs (the module's own `load()` ran without one and
@@ -476,4 +478,40 @@ test('openDraftSession passes explicit memory modes (log and epochs) and does no
   useDrafts.getState().setCreate({ harness: null, memory: undefined })
   await openDraftSession(api, { ...PLAIN_OPTIONS, memory: 'log' })
   expect(create_session).toHaveBeenLastCalledWith({ ...PLAIN_OPTIONS, harness: null, memory: 'log' })
+})
+
+test('openDraftSession sends active custom Space as workspace to create_session even with no switches or projects (joint review #3)', async () => {
+  const prevState = usePanes.getState()
+  try {
+    usePanes.setState({
+      activeWorkspaceId: 'ws_01work',
+      workspaces: [
+        { id: MAIN_ID, name: 'Main', status: 'active', projects: null, environments: [], layout: null },
+        { id: 'ws_01work', name: 'Work', status: 'active', projects: [], environments: ['prod-aws'], layout: null },
+      ],
+    })
+
+    // 1. Plain new chat (options = null, no projects, no switches): chooses create_session with workspace instead of new_session().
+    const { api, create_session, new_session } = apiFor()
+    const res = await openDraftSession(api)
+    expect(res.id).toBe('s-new')
+    expect(new_session).not.toHaveBeenCalled()
+    expect(create_session).toHaveBeenCalledWith({ ...PLAIN_OPTIONS, workspace: 'ws_01work' })
+
+    // 2. Explicit composer options without workspace: merges active custom Space as workspace.
+    await openDraftSession(api, { ...PLAIN_OPTIONS, project: 'Alpha' })
+    expect(create_session).toHaveBeenLastCalledWith({ ...PLAIN_OPTIONS, project: 'Alpha', workspace: 'ws_01work' })
+
+    // 3. Explicit options.workspace = null is respected and not overwritten.
+    await openDraftSession(api, { ...PLAIN_OPTIONS, workspace: null })
+    expect(create_session).toHaveBeenLastCalledWith({ ...PLAIN_OPTIONS, workspace: null })
+
+    // 4. In Main space, plain new chat still uses new_session() and omits workspace.
+    usePanes.setState({ activeWorkspaceId: MAIN_ID })
+    const mainRes = await openDraftSession(api)
+    expect(mainRes.id).toBe('s-plain')
+    expect(new_session).toHaveBeenCalledTimes(1)
+  } finally {
+    usePanes.setState({ activeWorkspaceId: prevState.activeWorkspaceId, workspaces: prevState.workspaces })
+  }
 })

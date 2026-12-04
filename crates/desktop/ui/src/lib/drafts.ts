@@ -366,7 +366,13 @@ export async function openDraftSession(
     options?.project !== undefined ||
     (settings.create !== undefined && 'project' in settings.create)
   const spaceDefaultProject = !hasExplicitProject ? activeSpaceDefaultProject() : null
-  const base = options ?? (pending || pick.model || pick.effort || target.engine || target.cwd || spaceDefaultProject ? { ...PLAIN_OPTIONS, ...pick } : null)
+  const activeWorkspace = usePanes.getState().activeWorkspaceId
+  const workspace = activeWorkspace && activeWorkspace !== MAIN_ID ? activeWorkspace : null
+  const base =
+    options ??
+    (pending || pick.model || pick.effort || target.engine || target.cwd || spaceDefaultProject || workspace
+      ? { ...PLAIN_OPTIONS, ...pick }
+      : null)
   const createPatch = settings.create
     ? (Object.fromEntries(Object.entries(settings.create).filter(([, v]) => v !== undefined)) as Partial<CreateSessionOptions>)
     : undefined
@@ -375,6 +381,7 @@ export async function openDraftSession(
     base && {
       ...base,
       ...(spaceDefaultProject ? { project: spaceDefaultProject } : {}),
+      ...(workspace && options?.workspace === undefined ? { workspace } : {}),
       ...createPatch,
       ...(target.engine ? { engine: target.engine } : {}),
       ...(target.cwd ? { cwd: target.cwd } : {}),
