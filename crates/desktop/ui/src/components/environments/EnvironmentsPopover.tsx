@@ -143,7 +143,7 @@ export function EnvironmentsDialogs({
           onClose()
           invalidate(name, session ?? undefined)
           selectOwnerMachine()
-          void navigate({ to: '/settings/environments/$name', params: { name } })
+          void navigate({ to: '/vault/environments/$name', params: { name } })
         }}
       />
 
@@ -421,8 +421,8 @@ export function EnvironmentsPanel({
             <div className="rounded-xl border border-border-subtle bg-layer-1/50 p-3 text-xs text-fg-secondary">
               No approved environments yet.
               {drafts.length > 0
-                ? ' Approve a draft below or in Settings to make it available here.'
-                : ' Create one in Settings › Security › Environments, or ask an agent to draft one.'}
+                ? ' Approve a draft below or in Vault to make it available here.'
+                : ' Create one in Vault › Environments, or ask an agent to draft one.'}
             </div>
           )}
 
@@ -442,7 +442,7 @@ export function EnvironmentsPanel({
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Link
-                          to="/settings/environments/$name"
+                          to="/vault/environments/$name"
                           params={{ name: env.name }}
                           onClick={() => {
                             selectOwnerMachine()
@@ -538,7 +538,7 @@ export function EnvironmentsPanel({
                   {drafts.map((d) => (
                     <li key={d.name}>
                       <Link
-                        to="/settings/environments/$name"
+                        to="/vault/environments/$name"
                         params={{ name: d.name }}
                         onClick={() => {
                           selectOwnerMachine()
@@ -578,7 +578,7 @@ export function EnvironmentsPanel({
               onClick={() => {
                 selectOwnerMachine()
                 onClose()
-                void navigate({ to: '/settings/$tab', params: { tab: 'environments' } })
+                void navigate({ to: '/vault/environments' })
               }}
             >
               <Settings2 className="size-3.5" /> Manage

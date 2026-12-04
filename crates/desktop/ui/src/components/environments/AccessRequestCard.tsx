@@ -384,7 +384,7 @@ export function AccessRequestCard({
                 )}
                 {current.env && (
                   <Button size="sm" variant="ghost" asChild className="ml-auto">
-                    <Link to="/settings/environments/$name" params={{ name: current.env }} onClick={selectOwnerMachine}>
+                    <Link to="/vault/environments/$name" params={{ name: current.env }} onClick={selectOwnerMachine}>
                       Inspect
                       <ArrowUpRight className="size-3" />
                     </Link>
@@ -396,7 +396,7 @@ export function AccessRequestCard({
           {(readOnly || current.status !== 'pending' || !current.id) && current.env && (
             <div className="flex items-center gap-2">
               <Button size="sm" variant="outline" asChild>
-                <Link to="/settings/environments/$name" params={{ name: current.env }} onClick={selectOwnerMachine}>
+                <Link to="/vault/environments/$name" params={{ name: current.env }} onClick={selectOwnerMachine}>
                   Inspect {current.env}
                   <ArrowUpRight className="size-3" />
                 </Link>

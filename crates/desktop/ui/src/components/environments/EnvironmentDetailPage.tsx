@@ -117,10 +117,10 @@ const KIND_ICON: Record<PrimitiveKind, typeof Terminal> = {
 }
 
 /**
- * 232 §10, §20, §21.3, §23, §25: Detail view for `/settings/environments/$name`.
- * Dispatches `/settings/environments/machine` to `MachineEnvironmentPage`.
+ * 232 §10, §20, §21.3, §23, §25: Detail view for `/vault/environments/$name`.
+ * Dispatches `/vault/environments/machine` to `MachineEnvironmentPage`.
  * Wraps the page in `MachineScope` aimed at the machine picker's selected engine so both
- * `/settings/environments/$name` and `/settings/environments/machine` follow the picker.
+ * `/vault/environments/$name` and `/vault/environments/machine` follow the picker.
  */
 export function EnvironmentDetailPage({ name }: { name: string }) {
   return (
@@ -130,7 +130,7 @@ export function EnvironmentDetailPage({ name }: { name: string }) {
   )
 }
 
-function PickedMachineScope({ children }: { children: ReactNode }) {
+export function PickedMachineScope({ children }: { children: ReactNode }) {
   const existing = useSettingsMachines()
   if (existing) {
     return (
@@ -245,7 +245,7 @@ function ChildEnvironmentDetailPage({ name }: { name: string }) {
       invalidate(name)
       setConfirmDelete(false)
       notify.success(`Deleted ${name}`)
-      void navigate({ to: '/settings/$tab', params: { tab: 'environments' } })
+      void navigate({ to: '/vault/environments' })
     },
   })
 
@@ -262,7 +262,7 @@ function ChildEnvironmentDetailPage({ name }: { name: string }) {
   if (detail.isError || !detail.data) {
     return (
       <div className="mx-auto w-full max-w-[820px] p-6">
-        <Link to="/settings/$tab" params={{ tab: 'environments' }} className="mb-4 inline-flex items-center gap-1.5 text-xs text-fg-secondary hover:text-foreground">
+        <Link to="/vault/environments" className="mb-4 inline-flex items-center gap-1.5 text-xs text-fg-secondary hover:text-foreground">
           <ArrowLeft className="size-3.5" /> Back to Environments
         </Link>
         <p className="text-sm text-danger">
@@ -296,11 +296,10 @@ function ChildEnvironmentDetailPage({ name }: { name: string }) {
         {!insideTile && (
           <div className="mb-2 flex items-center justify-between gap-2">
             <Link
-              to="/settings/$tab"
-              params={{ tab: 'environments' }}
+              to="/vault/environments"
               className="inline-flex items-center gap-1 text-xs text-fg-secondary hover:text-foreground"
             >
-              <ArrowLeft className="size-3.5" /> Settings › Security › Environments
+              <ArrowLeft className="size-3.5" /> Vault › Environments
             </Link>
             <MachinePicker className="h-7 w-auto max-w-[220px] text-xs" />
           </div>
@@ -385,7 +384,7 @@ function ChildEnvironmentDetailPage({ name }: { name: string }) {
           <span>
             from{' '}
             <Link
-              to="/settings/environments/$name"
+              to="/vault/environments/$name"
               params={{ name: parentName }}
               className="font-medium text-foreground hover:underline"
             >
@@ -492,7 +491,7 @@ function ChildEnvironmentDetailPage({ name }: { name: string }) {
         onCreated={(childName) => {
           setCreatingChild(false)
           invalidate(childName)
-          void navigate({ to: '/settings/environments/$name', params: { name: childName } })
+          void navigate({ to: '/vault/environments/$name', params: { name: childName } })
         }}
       />
 
@@ -1271,7 +1270,7 @@ function HistoryTab({ env }: { env: Environment }) {
         <dt className="text-fg-secondary">Parent</dt>
         <dd>
           <Link
-            to="/settings/environments/$name"
+            to="/vault/environments/$name"
             params={{ name: env.parent || MACHINE_ENV_NAME }}
             className="font-mono text-fg-accent hover:underline"
           >

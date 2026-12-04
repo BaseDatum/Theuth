@@ -25,8 +25,8 @@ import { EnvDraftCard } from './EnvDraftCard'
 import { EnvLoginCard } from './EnvLoginCard'
 import { EnvRequestCard } from './EnvRequestCard'
 import { EnvironmentDetailPage } from './EnvironmentDetailPage'
-import { EnvironmentsSettings } from './EnvironmentsSettings'
 import { EnvironmentsPopover } from './EnvironmentsPopover'
+import { EnvironmentsList } from './VaultEnvironmentsView'
 import type { Environment, EnvironmentSummary, SessionEnvironmentsState } from './types'
 
 const mocks = vi.hoisted(() => ({
@@ -94,7 +94,7 @@ async function mount(node: ReactNode, qc = new QueryClient({ defaultOptions: { q
 }
 
 describe('232 §25: per-machine environments UI', () => {
-  test('EnvironmentsSettings inside MachineScope forwards list_environments and get_machine_inventory to the picked engine', async () => {
+  test('EnvironmentsList inside MachineScope forwards list_environments and get_machine_inventory to the picked engine', async () => {
     const forwardedCalls: Array<{ engine: string; method: string; params: unknown }> = []
     const mac: Machine = {
       id: 'mac-1',
@@ -155,7 +155,7 @@ describe('232 §25: per-machine environments UI', () => {
         { value: settings },
         createElement(MachineScope, {
           machine: aimedAt({ scope: 'machine' }, p50),
-          children: createElement(EnvironmentsSettings, { focus: null, progress: null }),
+          children: createElement(EnvironmentsList),
         }),
       ),
       qc,
@@ -441,7 +441,7 @@ describe('232 §25: per-machine environments UI', () => {
         { value: settings },
         createElement(MachineScope, {
           machine: aimedAt({ scope: 'machine' }, p50),
-          children: createElement(EnvironmentsSettings, { focus: null, progress: null }),
+          children: createElement(EnvironmentsList),
         }),
       ),
       qc,

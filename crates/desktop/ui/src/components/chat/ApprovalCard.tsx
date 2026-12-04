@@ -368,7 +368,7 @@ export const ApprovalCard = memo(function ApprovalCard({
         <div data-env-approval-band="" className={cn('flex flex-wrap items-center gap-1.5 px-4 py-1.5 text-xs font-semibold', ASK_ALL_BAND_CLASS)}>
           <span aria-hidden="true">◈</span>
           <Link
-            to="/settings/environments/$name"
+            to="/vault/environments/$name"
             params={{ name: envName }}
             onClick={selectOwnerMachine}
             className="hover:underline"

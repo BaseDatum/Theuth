@@ -197,7 +197,7 @@ export function EnvDraftCard({
                     )}
                     <td className="px-2.5 py-2">
                       <Link
-                        to="/settings/environments/$name"
+                        to="/vault/environments/$name"
                         params={{ name }}
                         onClick={selectOwnerMachine}
                         className="inline-flex items-center gap-1.5 font-medium text-foreground hover:underline"
@@ -269,7 +269,7 @@ export function EnvDraftCard({
           )}
           {firstName && (
             <Button size="sm" variant="outline" asChild>
-              <Link to="/settings/environments/$name" params={{ name: firstName }} onClick={selectOwnerMachine}>
+              <Link to="/vault/environments/$name" params={{ name: firstName }} onClick={selectOwnerMachine}>
                 <ExternalLink className="size-3" /> Inspect
               </Link>
             </Button>

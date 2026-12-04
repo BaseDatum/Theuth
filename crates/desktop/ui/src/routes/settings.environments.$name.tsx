@@ -1,13 +1,8 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { EnvironmentDetailPage } from '@/components/environments/EnvironmentDetailPage'
-import { environmentsRequirements } from '@/components/environments/requirements'
-import { withCapability } from '@/rpc/capabilities'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
+/** Legacy route: environment detail pages moved to Vault (`/vault/environments/$name`). */
 export const Route = createFileRoute('/settings/environments/$name')({
-  component: withCapability(Page, environmentsRequirements),
+  beforeLoad: ({ params }) => {
+    throw redirect({ to: '/vault/environments/$name', params: { name: params.name }, replace: true })
+  },
 })
-
-function Page() {
-  const { name } = Route.useParams()
-  return <EnvironmentDetailPage name={name} />
-}

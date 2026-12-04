@@ -247,7 +247,7 @@ export function EnvLoginCard({
           )}
           {receipt.env && (
             <Button size="sm" variant="outline" asChild>
-              <Link to="/settings/environments/$name" params={{ name: receipt.env }} onClick={selectOwnerMachine}>
+              <Link to="/vault/environments/$name" params={{ name: receipt.env }} onClick={selectOwnerMachine}>
                 <ExternalLink className="size-3" /> Inspect
               </Link>
             </Button>

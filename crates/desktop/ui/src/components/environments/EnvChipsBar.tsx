@@ -244,7 +244,7 @@ export function EnvChipsBar({
             >
               {paused ? <PauseCircle className="size-3 shrink-0" /> : <EnvColorDot color={env.color} />}
               <Link
-                to="/settings/environments/$name"
+                to="/vault/environments/$name"
                 params={{ name: env.name }}
                 onClick={selectOwnerMachine}
                 className="max-w-[160px] truncate hover:underline"
@@ -374,7 +374,7 @@ export function EnvChipsBar({
                       onSelect={() => {
                         selectOwnerMachine()
                         void navigate({
-                          to: '/settings/environments/$name',
+                          to: '/vault/environments/$name',
                           params: { name: env.name },
                         })
                       }}

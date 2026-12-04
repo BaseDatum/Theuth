@@ -14,7 +14,7 @@ import { MACHINE_ENV_NAME, RESCAN_MACHINE_PROMPT, groupInventoryItems } from './
 import { NewFromParentDialog } from './NewFromParentDialog'
 
 /**
- * 232 §20.1 & §23.1: Machine environment page (`/settings/environments/machine`).
+ * 232 §20.1 & §23.1: Machine environment page (`/vault/environments/machine`).
  * Shows the implicit top-level environment representing everything on this computer:
  * discovered inventory grouped by kind (metadata only, never values), scanned timestamp,
  * "Ask agent to rescan" prompt hand-off, and "New environment from Machine".
@@ -56,11 +56,10 @@ export function MachineEnvironmentPage() {
         {!insideTile && (
           <div className="mb-2 flex items-center justify-between gap-2">
             <Link
-              to="/settings/$tab"
-              params={{ tab: 'environments' }}
+              to="/vault/environments"
               className="inline-flex items-center gap-1 text-xs text-fg-secondary hover:text-foreground"
             >
-              <ArrowLeft className="size-3.5" /> Settings › Security › Environments
+              <ArrowLeft className="size-3.5" /> Vault › Environments
             </Link>
             <MachinePicker className="h-7 w-auto max-w-[220px] text-xs" />
           </div>
@@ -190,7 +189,7 @@ export function MachineEnvironmentPage() {
         onCreated={(name) => {
           setCreating(false)
           invalidate(name)
-          void navigate({ to: '/settings/environments/$name', params: { name } })
+          void navigate({ to: '/vault/environments/$name', params: { name } })
         }}
       />
     </article>

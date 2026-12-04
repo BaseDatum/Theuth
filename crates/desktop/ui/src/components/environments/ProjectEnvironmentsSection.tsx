@@ -87,8 +87,8 @@ export function ProjectEnvironmentsSection({ project }: { project: string }) {
       {!list.isPending && !projEnvs.isPending && approved.length === 0 && (
         <p className="text-xs text-fg-tertiary">
           No approved environments yet. Create and approve one in{' '}
-          <Link to="/settings/$tab" params={{ tab: 'environments' }} className="text-fg-accent hover:underline">
-            Settings › Security › Environments
+          <Link to="/vault/environments" className="text-fg-accent hover:underline">
+            Vault › Environments
           </Link>
           .
         </p>
@@ -104,7 +104,7 @@ export function ProjectEnvironmentsSection({ project }: { project: string }) {
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                   <EnvColorDot color={env.color} className="size-2.5" />
                   <Link
-                    to="/settings/environments/$name"
+                    to="/vault/environments/$name"
                     params={{ name: env.name }}
                     className="truncate text-sm font-medium text-foreground hover:underline"
                   >

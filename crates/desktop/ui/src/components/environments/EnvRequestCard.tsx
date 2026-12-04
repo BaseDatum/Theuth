@@ -109,7 +109,7 @@ export function EnvRequestApproval({
               <li key={name} className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs">
                 <EnvColorDot color={summary?.color ?? 'neutral'} className="size-2.5" />
                 <Link
-                  to="/settings/environments/$name"
+                  to="/vault/environments/$name"
                   params={{ name }}
                   onClick={selectOwnerMachine}
                   className="font-medium text-foreground hover:underline"
@@ -274,7 +274,7 @@ export function EnvRequestCard({
               <li key={name} className="flex flex-wrap items-center gap-2 px-3.5 py-2 text-xs">
                 <EnvColorDot color={summary?.color ?? 'neutral'} />
                 <Link
-                  to="/settings/environments/$name"
+                  to="/vault/environments/$name"
                   params={{ name }}
                   onClick={selectOwnerMachine}
                   className="font-medium text-foreground hover:underline"
@@ -319,7 +319,7 @@ export function EnvRequestCard({
       <div className="flex flex-wrap items-center gap-2 px-3.5 py-2">
         {firstName && (
           <Button size="sm" variant="outline" asChild>
-            <Link to="/settings/environments/$name" params={{ name: firstName }} onClick={selectOwnerMachine}>
+            <Link to="/vault/environments/$name" params={{ name: firstName }} onClick={selectOwnerMachine}>
               <ExternalLink className="size-3" /> Inspect
             </Link>
           </Button>

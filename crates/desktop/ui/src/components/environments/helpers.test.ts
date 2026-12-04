@@ -327,13 +327,22 @@ describe('env chip state & login helpers (232 §16.3, §17.3 A3)', () => {
 })
 
 describe('view-catalog and always-ask integration', () => {
-  test('validates /settings/environments/<name> and exposes Environments in availableViews', () => {
+  test('validates /vault/environments, /vault/environments/<name>, legacy /settings/environments/<name>, and exposes Environments in availableViews', () => {
+    expect(validateViewPath('/vault/environments')).toEqual({
+      ok: true,
+      normalized: '/vault/environments',
+    })
+    expect(validateViewPath('/vault/environments/platform-ops')).toEqual({
+      ok: true,
+      normalized: '/vault/environments/platform-ops',
+    })
     expect(validateViewPath('/settings/environments/platform-ops')).toEqual({
       ok: true,
       normalized: '/settings/environments/platform-ops',
     })
-    const entry = availableViews().find((v) => v.path === '/settings/environments')
-    expect(entry?.detail_template).toBe('/settings/environments/<name>')
+    const entry = availableViews().find((v) => v.path === '/vault/environments')
+    expect(entry?.detail_template).toBe('/vault/environments/<name>')
+    expect(entry?.group).toBe('vault')
   })
 
   test('renders environment always-ask explanation and extracts name', () => {
