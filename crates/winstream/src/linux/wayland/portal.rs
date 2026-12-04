@@ -191,12 +191,24 @@ pub struct PortalSession {
     pub is_virtual: bool,
 }
 
+/// Decide whether a failed portal open attempt should invalidate a stored `restore_token`
+/// and retry with an interactive picker.
+///
+/// Explicit user cancellation (`HostError::PermissionDenied`, portal `response_code == 1`)
+/// must NEVER invalidate the stored token or pop up a second unwanted picker dialog.
+#[must_use]
+fn should_retry_without_restore_token(had_stored_token: bool, err: &HostError) -> bool {
+    had_stored_token && !matches!(err, HostError::PermissionDenied(_))
+}
+
 impl PortalSession {
     /// Open a combined `RemoteDesktop` + `ScreenCast` session with `persist_mode = 2` and
     /// single-use `restore_token` rotation persisted atomically in `token_store`.
     ///
     /// If a previously stored `restore_token` is rejected or yields zero streams, it is
-    /// automatically invalidated and the interactive portal picker is opened once.
+    /// automatically invalidated and the interactive portal picker is opened once. Explicit
+    /// user cancellation (`response_code == 1`) is propagated immediately without invalidating
+    /// the stored token or reopening the picker.
     pub async fn open(
         token_store: &PortalTokenStore,
         token_key: &str,
@@ -214,7 +226,9 @@ impl PortalSession {
         .await
         {
             Ok(session) => Ok(session),
-            Err(first_err) if stored_token.is_some() => {
+            Err(first_err)
+                if should_retry_without_restore_token(stored_token.is_some(), &first_err) =>
+            {
                 tracing::info!(
                     key = token_key,
                     error = %first_err,
@@ -282,16 +296,15 @@ impl PortalSession {
         }
 
         // 3. ScreenCast.SelectSources on the exact same session.
+        // Per xdg-desktop-portal spec, `persist_mode` and `restore_token` are ONLY valid on
+        // `RemoteDesktop.SelectDevices` for a combined RemoteDesktop+ScreenCast session; passing
+        // them to `ScreenCast.SelectSources` is rejected with InvalidArgs.
         let src_token = rand_token("src");
         let mut src_opts: HashMap<&str, Value<'_>> = HashMap::new();
         src_opts.insert("handle_token", Value::from(src_token.as_str()));
         src_opts.insert("types", Value::from(source_types));
         src_opts.insert("multiple", Value::from(false));
         src_opts.insert("cursor_mode", Value::from(CURSOR_MODE_EMBEDDED));
-        src_opts.insert("persist_mode", Value::from(PERSIST_MODE_EXPLICITLY_REVOKED));
-        if let Some(rt) = restore_token {
-            src_opts.insert("restore_token", Value::from(rt));
-        }
         if let Err(e) = portal_request(
             &conn,
             &sc,
@@ -336,17 +349,25 @@ impl PortalSession {
         let streams = parse_portal_streams(&start_res);
         if streams.is_empty() {
             close_session_path(&conn, &session_path).await;
-            return Err(HostError::PermissionDenied(
-                "Wayland portal Start returned no video streams (selection cancelled)".to_owned(),
+            return Err(HostError::Unavailable(
+                "Wayland portal Start returned no video streams".to_owned(),
             ));
         }
 
         // 5. OpenPipeWireRemote -> OwnedFd
         let empty_opts: HashMap<&str, Value<'_>> = HashMap::new();
-        let pw_zfd: ZOwnedFd = sc
+        let pw_zfd: ZOwnedFd = match sc
             .call("OpenPipeWireRemote", &(&session_path, &empty_opts))
             .await
-            .map_err(|e| HostError::Other(format!("ScreenCast.OpenPipeWireRemote: {e}")))?;
+        {
+            Ok(fd) => fd,
+            Err(e) => {
+                close_session_path(&conn, &session_path).await;
+                return Err(HostError::Other(format!(
+                    "ScreenCast.OpenPipeWireRemote: {e}"
+                )));
+            }
+        };
         let pipewire_fd = Some(OwnedFd::from(pw_zfd));
 
         // 6. RemoteDesktop.ConnectToEIS -> Option<OwnedFd> (compositors without EIS fall back to D-Bus notify).
@@ -509,42 +530,70 @@ pub async fn open_mutter_record_virtual(
     rec_props.insert("is-platform", Value::from(true));
     let _ = (width, height, fps);
 
-    let stream_path: OwnedObjectPath = sess_proxy
-        .call("RecordVirtual", &(rec_props,))
-        .await
-        .map_err(|e| HostError::Unavailable(format!("Mutter RecordVirtual: {e}")))?;
+    let stream_path: OwnedObjectPath = match sess_proxy.call("RecordVirtual", &(rec_props,)).await {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = sess_proxy.call::<_, _, ()>("Stop", &()).await;
+            return Err(HostError::Unavailable(format!("Mutter RecordVirtual: {e}")));
+        }
+    };
 
-    let stream_proxy = Proxy::new(
+    let stream_proxy = match Proxy::new(
         &conn,
         "org.gnome.Mutter.ScreenCast",
         stream_path.as_str(),
         "org.gnome.Mutter.ScreenCast.Stream",
     )
     .await
-    .map_err(|e| HostError::Other(format!("Mutter Stream proxy: {e}")))?;
+    {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = sess_proxy.call::<_, _, ()>("Stop", &()).await;
+            return Err(HostError::Other(format!("Mutter Stream proxy: {e}")));
+        }
+    };
 
-    let mut sig = stream_proxy
-        .receive_signal("PipeWireStreamAdded")
-        .await
-        .map_err(|e| HostError::Other(format!("Mutter PipeWireStreamAdded signal: {e}")))?;
+    let mut sig = match stream_proxy.receive_signal("PipeWireStreamAdded").await {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = sess_proxy.call::<_, _, ()>("Stop", &()).await;
+            return Err(HostError::Other(format!(
+                "Mutter PipeWireStreamAdded signal: {e}"
+            )));
+        }
+    };
 
-    sess_proxy
-        .call::<_, _, ()>("Start", &())
-        .await
-        .map_err(|e| HostError::Other(format!("Mutter Session.Start: {e}")))?;
+    if let Err(e) = sess_proxy.call::<_, _, ()>("Start", &()).await {
+        let _ = sess_proxy.call::<_, _, ()>("Stop", &()).await;
+        return Err(HostError::Other(format!("Mutter Session.Start: {e}")));
+    }
 
-    let msg = tokio::time::timeout(std::time::Duration::from_secs(5), next_signal(&mut sig))
+    let msg = match tokio::time::timeout(std::time::Duration::from_secs(5), next_signal(&mut sig))
         .await
-        .map_err(|_| {
-            HostError::Unavailable("timed out waiting for Mutter PipeWireStreamAdded".to_owned())
-        })?
-        .ok_or_else(|| {
-            HostError::Unavailable("Mutter PipeWireStreamAdded signal closed".to_owned())
-        })?;
-    let node_id: u32 = msg
-        .body()
-        .deserialize()
-        .map_err(|e| HostError::Protocol(format!("decode Mutter PipeWire node_id: {e}")))?;
+    {
+        Ok(Some(m)) => m,
+        Ok(None) => {
+            let _ = sess_proxy.call::<_, _, ()>("Stop", &()).await;
+            return Err(HostError::Unavailable(
+                "Mutter PipeWireStreamAdded signal closed".to_owned(),
+            ));
+        }
+        Err(_) => {
+            let _ = sess_proxy.call::<_, _, ()>("Stop", &()).await;
+            return Err(HostError::Unavailable(
+                "timed out waiting for Mutter PipeWireStreamAdded".to_owned(),
+            ));
+        }
+    };
+    let node_id: u32 = match msg.body().deserialize() {
+        Ok(id) => id,
+        Err(e) => {
+            let _ = sess_proxy.call::<_, _, ()>("Stop", &()).await;
+            return Err(HostError::Protocol(format!(
+                "decode Mutter PipeWire node_id: {e}"
+            )));
+        }
+    };
 
     Ok((conn, session_path, node_id))
 }
@@ -784,5 +833,16 @@ mod tests {
             store.get("wl-1").expect("get custom"),
             Some("tok-custom".to_owned())
         );
+    }
+
+    #[test]
+    fn user_cancel_never_retries_or_invalidates_restore_token() {
+        let cancel_err = HostError::PermissionDenied("user cancelled Wayland portal Start".into());
+        assert!(!should_retry_without_restore_token(true, &cancel_err));
+        assert!(!should_retry_without_restore_token(false, &cancel_err));
+
+        let rejected_err = HostError::Unavailable("Wayland portal Start failed".into());
+        assert!(should_retry_without_restore_token(true, &rejected_err));
+        assert!(!should_retry_without_restore_token(false, &rejected_err));
     }
 }

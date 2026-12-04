@@ -206,12 +206,76 @@ fn collect_sway_nodes(
     }
 }
 
-fn parse_sway_con_id(wl_id: &str) -> Option<i64> {
+/// Parse a Sway container ID from a Wayland window ID suffix (`"sway-123"` or `"123"`).
+#[must_use]
+pub(crate) fn parse_sway_con_id(wl_id: &str) -> Option<i64> {
     wl_id
         .strip_prefix("sway-")
         .unwrap_or(wl_id)
         .parse::<i64>()
         .ok()
+}
+
+/// Query the current compositor bounds `(x, y, width, height)` of a Sway window (`con_id`).
+pub async fn sway_get_window_bounds(wl_id: &str) -> Result<Option<WindowBounds>, HostError> {
+    let con_id = parse_sway_con_id(wl_id)
+        .ok_or_else(|| HostError::WindowNotFound(format!("invalid Sway window id: wl-{wl_id}")))?;
+    let mut conn = SwayConnection::new()
+        .await
+        .map_err(|e| HostError::Unavailable(format!("swayipc connect: {e}")))?;
+    let tree = conn
+        .get_tree()
+        .await
+        .map_err(|e| HostError::Other(format!("swayipc get_tree: {e}")))?;
+    Ok(find_sway_node(&tree, con_id).map(|n| WindowBounds {
+        x: f64::from(n.rect.x),
+        y: f64::from(n.rect.y),
+        width: f64::from(n.rect.width.max(1)),
+        height: f64::from(n.rect.height.max(1)),
+    }))
+}
+
+/// Move a Sway window back to the primary non-headless output (if one exists) and restore its size.
+pub async fn sway_restore_window(
+    con_id: i64,
+    width: f64,
+    height: f64,
+) -> Result<(), HostError> {
+    let mut conn = SwayConnection::new()
+        .await
+        .map_err(|e| HostError::Unavailable(format!("swayipc connect: {e}")))?;
+    if let Ok(outputs) = conn.get_outputs().await
+        && let Some(primary) = outputs
+            .iter()
+            .find(|o| o.active && !o.name.starts_with("HEADLESS-"))
+    {
+        let _ = conn
+            .run_command(format!("[con_id={con_id}] move to output {}", primary.name))
+            .await;
+    }
+    let w = width.round().clamp(64.0, 16_384.0) as i32;
+    let h = height.round().clamp(64.0, 16_384.0) as i32;
+    let _ = conn
+        .run_command(format!("[con_id={con_id}] resize set {w} px {h} px"))
+        .await;
+    Ok(())
+}
+
+/// Unplug any leftover `HEADLESS-*` outputs on Sway after restoring orphaned windows.
+pub async fn sway_unplug_empty_headless_outputs() {
+    let Ok(mut conn) = SwayConnection::new().await else {
+        return;
+    };
+    let Ok(outputs) = conn.get_outputs().await else {
+        return;
+    };
+    for out in outputs {
+        if out.name.starts_with("HEADLESS-") {
+            let _ = conn
+                .run_command(format!("output {} unplug", out.name))
+                .await;
+        }
+    }
 }
 
 /// Resize a Sway window (`con_id`) and read back its resulting geometry.
@@ -508,79 +572,180 @@ pub async fn hyprland_destroy_headless_output(name: &str) {
 // KDE Plasma / KWin `/Scripting` adapter via `zbus 5`
 // ---------------------------------------------------------------------------
 
-async fn run_kwin_ephemeral_script(js: &str) -> Result<(), HostError> {
-    let conn = DbusConnection::session()
-        .await
-        .map_err(|e| HostError::Unavailable(format!("D-Bus session connect: {e}")))?;
+/// Return `true` when `wl_id` can represent a real KWin window identifier or caption
+/// (as opposed to a synthetic portal node id such as `"pw-42"`).
+#[must_use]
+pub fn is_real_kwin_window_id(wl_id: &str) -> bool {
+    let trimmed = wl_id.trim();
+    !trimmed.is_empty() && !trimmed.starts_with("pw-")
+}
+
+#[derive(Debug, Deserialize)]
+struct KWinGeometryReport {
+    found: bool,
+    #[serde(default)]
+    width: f64,
+    #[serde(default)]
+    height: f64,
+}
+
+struct KWinGeometryCallback {
+    tx: Option<tokio::sync::oneshot::Sender<String>>,
+}
+
+#[zbus::interface(name = "io.theuth.KWinCallback")]
+impl KWinGeometryCallback {
+    fn report(&mut self, payload: String) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(payload);
+        }
+    }
+}
+
+fn parse_kwin_geometry_report(
+    payload: &str,
+    requested_w: f64,
+    requested_h: f64,
+) -> Result<WindowResizeResult, HostError> {
+    let rep: KWinGeometryReport = serde_json::from_str(payload)
+        .map_err(|e| HostError::Protocol(format!("invalid KWin geometry report: {e}")))?;
+    if !rep.found {
+        return Err(HostError::WindowNotFound(
+            "KWin script did not match target window".to_owned(),
+        ));
+    }
+    let actual_w = rep.width.max(1.0);
+    let actual_h = rep.height.max(1.0);
+    let clamped = (actual_w - requested_w).abs() > 2.0 || (actual_h - requested_h).abs() > 2.0;
+    Ok(WindowResizeResult {
+        requested_w,
+        requested_h,
+        actual_w,
+        actual_h,
+        clamped,
+    })
+}
+
+async fn run_kwin_ephemeral_script_on(conn: &DbusConnection, js: &str) -> Result<(), HostError> {
     let plugin_name = format!("theuth_win_{}", hex::encode(rand::random::<[u8; 6]>()));
     let tmp_path = std::env::temp_dir().join(format!("{plugin_name}.js"));
     platform::files::write_private(&tmp_path, js.as_bytes()).map_err(HostError::Io)?;
 
-    let scripting = Proxy::new(
-        &conn,
+    let scripting = match Proxy::new(
+        conn,
         "org.kde.KWin",
         "/Scripting",
         "org.kde.kwin.Scripting",
     )
     .await
-    .map_err(|e| HostError::Unavailable(format!("KWin /Scripting proxy: {e}")))?;
+    {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(HostError::Unavailable(format!("KWin /Scripting proxy: {e}")));
+        }
+    };
 
     let path_str = tmp_path.to_string_lossy().into_owned();
-    let script_id: i32 = scripting
+    let script_id: i32 = match scripting
         .call("loadScript", &(path_str.as_str(), plugin_name.as_str()))
         .await
-        .map_err(|e| {
+    {
+        Ok(id) => id,
+        Err(e) => {
             let _ = std::fs::remove_file(&tmp_path);
-            HostError::Other(format!("KWin loadScript: {e}"))
-        })?;
+            return Err(HostError::Other(format!("KWin loadScript: {e}")));
+        }
+    };
 
-    // Plasma 6 exposes `/Scripting/Script<id>`; Plasma 5 used `/<id>`.
-    let script_obj = format!("/Scripting/Script{script_id}");
-    if let Ok(script_proxy) = Proxy::new(
-        &conn,
-        "org.kde.KWin",
-        script_obj.as_str(),
-        "org.kde.kwin.Script",
-    )
-    .await
+    // Plasma 6 exposes `/Scripting/Script<id>`; Plasma 5 exposes `/<id>`.
+    // `Proxy::new` only validates the object path locally, so branch to Plasma 5 on `run()` error.
+    let p6_path = format!("/Scripting/Script{script_id}");
+    let p5_path = format!("/{script_id}");
+    let run_res = match Proxy::new(conn, "org.kde.KWin", p6_path.as_str(), "org.kde.kwin.Script")
+        .await
     {
-        let _ = script_proxy.call::<_, _, ()>("run", &()).await;
-    } else if let Ok(script_proxy) = Proxy::new(
-        &conn,
-        "org.kde.KWin",
-        format!("/{script_id}").as_str(),
-        "org.kde.kwin.Script",
-    )
-    .await
-    {
-        let _ = script_proxy.call::<_, _, ()>("run", &()).await;
-    }
+        Ok(proxy) => match proxy.call::<_, _, ()>("run", &()).await {
+            Ok(()) => Ok(()),
+            Err(p6_err) => {
+                match Proxy::new(
+                    conn,
+                    "org.kde.KWin",
+                    p5_path.as_str(),
+                    "org.kde.kwin.Script",
+                )
+                .await
+                {
+                    Ok(p5_proxy) => p5_proxy.call::<_, _, ()>("run", &()).await.map_err(|p5_err| {
+                        HostError::Other(format!(
+                            "KWin Script.run failed on Plasma 6 ({p6_err}) and Plasma 5 ({p5_err})"
+                        ))
+                    }),
+                    Err(e) => Err(HostError::Other(format!(
+                        "KWin Script.run failed on Plasma 6 ({p6_err}); Plasma 5 proxy: {e}"
+                    ))),
+                }
+            }
+        },
+        Err(e) => Err(HostError::Other(format!("KWin Script proxy: {e}"))),
+    };
 
     let _ = scripting
         .call::<_, _, bool>("unloadScript", &(plugin_name.as_str(),))
         .await;
     let _ = std::fs::remove_file(&tmp_path);
-    Ok(())
+    run_res
+}
+
+async fn run_kwin_ephemeral_script(js: &str) -> Result<(), HostError> {
+    let conn = DbusConnection::session()
+        .await
+        .map_err(|e| HostError::Unavailable(format!("D-Bus session connect: {e}")))?;
+    run_kwin_ephemeral_script_on(&conn, js).await
 }
 
 fn js_escape(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_owned())
 }
 
-/// Resize a KWin window matching `title_or_id` via an ephemeral KWin `/Scripting` JS snippet.
+/// Resize a KWin window matching `title_or_id` via an ephemeral KWin `/Scripting` JS snippet
+/// and read back its resulting geometry over D-Bus callback (`callDBus`).
 pub async fn kwin_resize_window(
     title_or_id: &str,
     width: f64,
     height: f64,
 ) -> Result<WindowResizeResult, HostError> {
+    let conn = DbusConnection::session()
+        .await
+        .map_err(|e| HostError::Unavailable(format!("D-Bus session connect: {e}")))?;
+    let service_name = conn
+        .unique_name()
+        .ok_or_else(|| HostError::Protocol("D-Bus connection has no unique name".to_owned()))?
+        .as_str()
+        .to_owned();
+    let cb_path = format!(
+        "/io/theuth/KWinCallback/{}",
+        hex::encode(rand::random::<[u8; 6]>())
+    );
+    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+    conn.object_server()
+        .at(cb_path.as_str(), KWinGeometryCallback { tx: Some(tx) })
+        .await
+        .map_err(|e| HostError::Other(format!("register KWin callback: {e}")))?;
+
     let w = width.round().clamp(64.0, 16_384.0) as i32;
     let h = height.round().clamp(64.0, 16_384.0) as i32;
     let needle = js_escape(title_or_id);
+    let svc_js = js_escape(&service_name);
+    let cb_js = js_escape(&cb_path);
     let js = format!(
         r#"
 (function() {{
   var needle = {needle};
   var list = workspace.windowList ? workspace.windowList() : workspace.clientList();
+  var found = false;
+  var outW = 0;
+  var outH = 0;
   for (var i = 0; i < list.length; i++) {{
     var c = list[i];
     if (!c) continue;
@@ -589,20 +754,48 @@ pub async fn kwin_resize_window(
     if (id === needle || cap === needle || (needle.length > 0 && cap.indexOf(needle) !== -1)) {{
       var g = c.frameGeometry;
       c.frameGeometry = {{ x: g.x, y: g.y, width: {w}, height: {h} }};
+      var after = c.frameGeometry;
+      found = true;
+      outW = Number(after.width || 0);
+      outH = Number(after.height || 0);
       break;
     }}
   }}
+  callDBus({svc_js}, {cb_js}, "io.theuth.KWinCallback", "Report", JSON.stringify({{
+    found: found,
+    width: outW,
+    height: outH
+  }}));
 }})();
 "#
     );
-    run_kwin_ephemeral_script(&js).await?;
-    Ok(WindowResizeResult {
-        requested_w: width,
-        requested_h: height,
-        actual_w: f64::from(w),
-        actual_h: f64::from(h),
-        clamped: false,
-    })
+
+    let run_res = run_kwin_ephemeral_script_on(&conn, &js).await;
+    let report = match run_res {
+        Ok(()) => tokio::time::timeout(std::time::Duration::from_millis(500), rx).await,
+        Err(e) => {
+            let _ = conn
+                .object_server()
+                .remove::<KWinGeometryCallback, _>(cb_path.as_str())
+                .await;
+            return Err(e);
+        }
+    };
+    let _ = conn
+        .object_server()
+        .remove::<KWinGeometryCallback, _>(cb_path.as_str())
+        .await;
+
+    match report {
+        Ok(Ok(payload)) => parse_kwin_geometry_report(&payload, width, height),
+        _ => Ok(WindowResizeResult {
+            requested_w: width,
+            requested_h: height,
+            actual_w: f64::from(w),
+            actual_h: f64::from(h),
+            clamped: true,
+        }),
+    }
 }
 
 /// Focus a KWin window matching `title_or_id` via KWin `/Scripting`.
@@ -657,4 +850,55 @@ pub async fn kwin_move_window(title_or_id: &str, x: i32, y: i32) -> Result<(), H
 "#
     );
     run_kwin_ephemeral_script(&js).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kwin_window_id_rejects_synthetic_portal_node_ids() {
+        assert!(!is_real_kwin_window_id(""));
+        assert!(!is_real_kwin_window_id("pw-42"));
+        assert!(!is_real_kwin_window_id("pw-1"));
+        assert!(is_real_kwin_window_id("{1234-5678}"));
+        assert!(is_real_kwin_window_id("Firefox"));
+    }
+
+    #[test]
+    fn kwin_geometry_report_reads_actual_size_and_clamped_flag() {
+        let exact = parse_kwin_geometry_report(
+            r#"{"found":true,"width":1024,"height":768}"#,
+            1024.0,
+            768.0,
+        )
+        .expect("exact report");
+        assert!(!exact.clamped);
+        assert_eq!(exact.actual_w, 1024.0);
+        assert_eq!(exact.actual_h, 768.0);
+
+        let clamped = parse_kwin_geometry_report(
+            r#"{"found":true,"width":800,"height":600}"#,
+            1024.0,
+            768.0,
+        )
+        .expect("clamped report");
+        assert!(clamped.clamped);
+        assert_eq!(clamped.actual_w, 800.0);
+        assert_eq!(clamped.actual_h, 600.0);
+
+        let missing = parse_kwin_geometry_report(
+            r#"{"found":false,"width":0,"height":0}"#,
+            1024.0,
+            768.0,
+        );
+        assert!(matches!(missing, Err(HostError::WindowNotFound(_))));
+    }
+
+    #[test]
+    fn parse_sway_con_id_handles_prefixed_and_raw_ids() {
+        assert_eq!(parse_sway_con_id("sway-42"), Some(42));
+        assert_eq!(parse_sway_con_id("99"), Some(99));
+        assert_eq!(parse_sway_con_id("pw-12"), None);
+    }
 }

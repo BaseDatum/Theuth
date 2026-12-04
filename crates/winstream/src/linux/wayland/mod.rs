@@ -17,6 +17,7 @@ pub mod wlr;
 pub mod wm;
 
 use std::collections::HashMap;
+use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -32,18 +33,18 @@ use crate::host::{
     check_input_allowed,
 };
 use crate::linux::encoder::{
-    FrameEmitter, LinuxEncoder, StreamControlState, negotiate_linux_encoder,
-    scaled_even_dimensions, stream_channel_capacity,
+    FrameEmitter, LinuxEncoder, StreamControlState, compute_logical_and_scale,
+    negotiate_linux_encoder, scaled_even_dimensions, stream_channel_capacity,
 };
 use crate::linux::wayland::eis::EisInputClient;
 use crate::linux::wayland::pipewire::PipeWireCapture;
 use crate::linux::wayland::portal::{
-    PortalSession, PortalTokenStore, SOURCE_TYPE_VIRTUAL, SOURCE_TYPE_WINDOW,
+    PortalSession, PortalStreamInfo, PortalTokenStore, SOURCE_TYPE_VIRTUAL, SOURCE_TYPE_WINDOW,
 };
 use crate::linux::wayland::wlr::{WlrCapture, WlrSupport, WlrVirtualInput};
 use crate::linux::wayland::wm::CompositorKind;
 use crate::linux::x11::input::{XkbReverseMap, dom_code_to_evdev, parse_chord};
-use crate::restore::SavedWindowFrame;
+use crate::restore::{RestoreJournal, SavedWindowFrame};
 
 enum WaylandInputBackend {
     Eis(Arc<Mutex<EisInputClient>>),
@@ -70,7 +71,16 @@ struct ActiveWaylandStream {
     input: WaylandInputBackend,
     portal_session: Option<Arc<PortalSession>>,
     headless_output: Option<String>,
+    saved_frame: Option<SavedWindowFrame>,
     worker: Option<JoinHandle<()>>,
+}
+
+struct PortalOpenContext {
+    session: Arc<PortalSession>,
+    stream_info: PortalStreamInfo,
+    pw_fd: Option<OwnedFd>,
+    eis_fd: Option<OwnedFd>,
+    is_virtual: bool,
 }
 
 /// Linux Wayland native window streaming [`Host`].
@@ -78,6 +88,7 @@ pub struct WaylandHost {
     compositor: CompositorKind,
     wlr_support: WlrSupport,
     token_store: PortalTokenStore,
+    journal: RestoreJournal,
     xkb_map: Arc<XkbReverseMap>,
     streams: Arc<Mutex<HashMap<String, ActiveWaylandStream>>>,
 }
@@ -88,6 +99,7 @@ impl WaylandHost {
         let compositor = CompositorKind::detect();
         let wlr_support = wlr::probe_wlr_support();
         let token_store = PortalTokenStore::new(&config.data_dir, config.linux_portal_tokens);
+        let journal = RestoreJournal::new(&config.data_dir);
         let xkb_map = Arc::new(XkbReverseMap::from_default_keymap());
 
         tracing::info!(
@@ -101,6 +113,7 @@ impl WaylandHost {
             compositor,
             wlr_support,
             token_store,
+            journal,
             xkb_map,
             streams: Arc::new(Mutex::new(HashMap::new())),
         })
@@ -111,16 +124,39 @@ impl WaylandHost {
         encoder: EncoderBackend,
         virtual_display: bool,
         take_control: bool,
+        can_resize_window: bool,
     ) -> WindowCapabilities {
         let comp_caps = self.compositor.caps();
         WindowCapabilities {
             // Wayland never permits background per-window input without driving the seat cursor (§2.0, §5).
             background_input: false,
-            resize: comp_caps.resize,
+            resize: comp_caps.resize && can_resize_window,
             virtual_display,
             take_control,
             encoder,
             platform: HostPlatform::LinuxWayland,
+        }
+    }
+
+    async fn cleanup_sway_parking(
+        &self,
+        headless_output: Option<String>,
+        saved_frame: Option<SavedWindowFrame>,
+    ) {
+        if let Some(ref sf) = saved_frame
+            && self.compositor == CompositorKind::Sway
+        {
+            let _ = wm::sway_restore_window(sf.native_wid as i64, sf.width, sf.height).await;
+        }
+        if let Some(out_name) = headless_output {
+            match self.compositor {
+                CompositorKind::Sway => wm::sway_destroy_headless_output(&out_name).await,
+                CompositorKind::Hyprland => wm::hyprland_destroy_headless_output(&out_name).await,
+                _ => {}
+            }
+        }
+        if let Some(sf) = saved_frame {
+            let _ = self.journal.remove(sf.native_wid, sf.pid);
         }
     }
 
@@ -177,19 +213,39 @@ impl WaylandHost {
             .map(|w| w.app.clone())
             .unwrap_or_else(|| title.clone());
         let scale = matched.as_ref().map_or(1.0, |w| w.scale);
-        let origin = matched
-            .as_ref()
-            .and_then(|w| w.bounds)
-            .map_or((0.0, 0.0), |b| (b.x, b.y));
+        let initial_bounds = matched.as_ref().and_then(|w| w.bounds);
+        let mut origin = initial_bounds.map_or((0.0, 0.0), |b| (b.x, b.y));
 
         // Optionally park on a Sway headless output when supported so the window is unoccluded.
+        // Journal the original window state BEFORE moving it, refresh `origin` after move, and
+        // roll back cleanly on any subsequent setup error.
         let mut headless_output = None;
+        let mut saved_frame: Option<SavedWindowFrame> = None;
         if self.compositor == CompositorKind::Sway
+            && let Some(con_id) = wm::parse_sway_con_id(wl_id)
             && let Ok(out_name) = wm::sway_create_headless_output(1920, 1080).await
         {
+            let sf = SavedWindowFrame {
+                native_wid: con_id as u64,
+                pid: matched.as_ref().map_or(0, |w| w.pid),
+                x: initial_bounds.map_or(0.0, |b| b.x),
+                y: initial_bounds.map_or(0.0, |b| b.y),
+                width: initial_bounds.map_or(1280.0, |b| b.width),
+                height: initial_bounds.map_or(720.0, |b| b.height),
+                display_id: 0,
+                was_minimized: matched.as_ref().is_some_and(|w| w.minimized),
+                vdd_activated: false,
+            };
+            let _ = self.journal.upsert(sf.clone());
             if wm::sway_move_to_output(wl_id, &out_name).await.is_ok() {
                 headless_output = Some(out_name);
+                saved_frame = Some(sf);
+                // Refresh window origin now that Sway placed the window on HEADLESS-*.
+                if let Ok(Some(moved_bounds)) = wm::sway_get_window_bounds(wl_id).await {
+                    origin = (moved_bounds.x, moved_bounds.y);
+                }
             } else {
+                let _ = self.journal.remove(sf.native_wid, sf.pid);
                 wm::sway_destroy_headless_output(&out_name).await;
             }
         }
@@ -198,11 +254,19 @@ impl WaylandHost {
         let target_id_owned = wl_id.to_owned();
         let title_for_cap = Some(title.clone());
         let fps = config.fps.clamp(1, 120);
-        let (cap, cap_w, cap_h) = tokio::task::spawn_blocking(move || {
+        let cap_res = tokio::task::spawn_blocking(move || {
             WlrCapture::start(target_id_owned, title_for_cap, fps)
         })
         .await
-        .map_err(|e| HostError::Other(format!("wlr capture join: {e}")))??;
+        .map_err(|e| HostError::Other(format!("wlr capture join: {e}")))
+        .and_then(|r| r);
+        let (cap, cap_w, cap_h) = match cap_res {
+            Ok(v) => v,
+            Err(e) => {
+                self.cleanup_sway_parking(headless_output, saved_frame).await;
+                return Err(e);
+            }
+        };
 
         let vinput = if self.wlr_support.can_direct_input() {
             tokio::task::spawn_blocking(WlrVirtualInput::connect)
@@ -222,10 +286,17 @@ impl WaylandHost {
         let initial_bitrate = control
             .bitrate_bps
             .load(std::sync::atomic::Ordering::Relaxed);
-        let mut encoder = LinuxEncoder::new(&config, initial_bitrate)?;
+        let mut encoder = match LinuxEncoder::new(&config, initial_bitrate) {
+            Ok(enc) => enc,
+            Err(e) => {
+                drop(cap);
+                self.cleanup_sway_parking(headless_output, saved_frame).await;
+                return Err(e);
+            }
+        };
         let codec = encoder.codec();
         let capabilities =
-            self.build_capabilities(encoder.backend(), virtual_display, take_control);
+            self.build_capabilities(encoder.backend(), virtual_display, take_control, true);
         let (width_px, height_px) = scaled_even_dimensions(cap_w, cap_h, config.max_edge);
         let logical_w = f64::from(cap_w) / f64::from(scale.max(1.0));
         let logical_h = f64::from(cap_h) / f64::from(scale.max(1.0));
@@ -236,10 +307,12 @@ impl WaylandHost {
         let worker_tx = tx.clone();
         let worker_ctrl = Arc::clone(&control);
         let worker_title = title.clone();
-        let worker_caps = capabilities;
+        let mut worker_caps = capabilities;
+        let worker_streams = Arc::clone(&self.streams);
+        let worker_sid = stream_id.clone();
         let degraded = !virtual_display;
 
-        let worker = thread::Builder::new()
+        let worker = match thread::Builder::new()
             .name(format!("winstream-wlr-enc-{wl_id}"))
             .spawn(move || {
                 let mut cap = cap;
@@ -253,38 +326,50 @@ impl WaylandHost {
                 let mut sent_geom = false;
                 while !worker_ctrl.is_stopped() {
                     match cap.frames_rx.recv_timeout(Duration::from_millis(100)) {
-                        Ok(raw) => match encoder.encode(&raw, &worker_ctrl) {
-                            Ok(Some(pkt)) => {
-                                let lw = f64::from(raw.width) / f64::from(scale.max(1.0));
-                                let lh = f64::from(raw.height) / f64::from(scale.max(1.0));
-                                if !emitter.emit_packet(pkt, lw, lh) {
-                                    break;
-                                }
-                                if !sent_geom {
-                                    sent_geom = true;
-                                    let geom = GeometryPayload {
-                                        logical_w: lw,
-                                        logical_h: lh,
-                                        window_x: origin.0,
-                                        window_y: origin.1,
-                                        scale,
-                                        clamped: false,
-                                        title: worker_title.clone(),
-                                        focused: true,
-                                        control_mode: ControlMode::Hid,
-                                        degraded_inplace: degraded,
-                                        capabilities: worker_caps,
-                                    };
-                                    if let Ok(gf) = Frame::geometry(&geom) {
-                                        let _ = emitter.emit_control_frame(gf);
+                        Ok(raw) => {
+                            let prev_backend = encoder.backend();
+                            match encoder.encode(&raw, &worker_ctrl) {
+                                Ok(Some(pkt)) => {
+                                    let backend_changed = encoder.backend() != prev_backend;
+                                    if backend_changed {
+                                        worker_caps.encoder = encoder.backend();
+                                        if let Ok(mut map) = worker_streams.lock()
+                                            && let Some(s) = map.get_mut(&worker_sid)
+                                        {
+                                            s.capabilities.encoder = encoder.backend();
+                                        }
+                                    }
+                                    let lw = f64::from(raw.width) / f64::from(scale.max(1.0));
+                                    let lh = f64::from(raw.height) / f64::from(scale.max(1.0));
+                                    if !emitter.emit_packet(pkt, lw, lh) {
+                                        break;
+                                    }
+                                    if !sent_geom || backend_changed {
+                                        sent_geom = true;
+                                        let geom = GeometryPayload {
+                                            logical_w: lw,
+                                            logical_h: lh,
+                                            window_x: origin.0,
+                                            window_y: origin.1,
+                                            scale,
+                                            clamped: false,
+                                            title: worker_title.clone(),
+                                            focused: true,
+                                            control_mode: ControlMode::Hid,
+                                            degraded_inplace: degraded,
+                                            capabilities: worker_caps,
+                                        };
+                                        if let Ok(gf) = Frame::geometry(&geom) {
+                                            let _ = emitter.emit_control_frame(gf);
+                                        }
                                     }
                                 }
+                                Ok(None) => {}
+                                Err(e) => {
+                                    tracing::warn!(error = %e, "wlr frame encode failed");
+                                }
                             }
-                            Ok(None) => {}
-                            Err(e) => {
-                                tracing::warn!(error = %e, "wlr frame encode failed");
-                            }
-                        },
+                        }
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                             if let Ok(closed) = Frame::closed(REASON_WINDOW_CLOSED) {
@@ -296,7 +381,13 @@ impl WaylandHost {
                 }
                 cap.stop();
             })
-            .map_err(|e| HostError::Other(format!("spawn wlr encoder thread: {e}")))?;
+        {
+            Ok(h) => h,
+            Err(e) => {
+                self.cleanup_sway_parking(headless_output, saved_frame).await;
+                return Err(HostError::Other(format!("spawn wlr encoder thread: {e}")));
+            }
+        };
 
         let resolved_wid = WindowId::Wayland(wl_id.to_owned());
         if let Ok(mut map) = self.streams.lock() {
@@ -316,6 +407,7 @@ impl WaylandHost {
                     input: input_backend,
                     portal_session: None,
                     headless_output,
+                    saved_frame,
                     worker: Some(worker),
                 },
             );
@@ -355,22 +447,55 @@ impl WaylandHost {
 
         let mut session =
             PortalSession::open(&self.token_store, &token_key, source_types, "").await?;
-        let stream_info = session.streams.first().cloned().ok_or_else(|| {
-            HostError::Unavailable("portal returned no PipeWire stream".to_owned())
-        })?;
+        let Some(stream_info) = session.streams.first().cloned() else {
+            session.close().await;
+            return Err(HostError::Unavailable(
+                "portal returned no PipeWire stream".to_owned(),
+            ));
+        };
         let pw_fd = session.pipewire_fd.take();
         let eis_fd = session.eis_fd.take();
         let is_virtual = session.is_virtual;
         let session = Arc::new(session);
 
+        let ctx = PortalOpenContext {
+            session: Arc::clone(&session),
+            stream_info,
+            pw_fd,
+            eis_fd,
+            is_virtual,
+        };
+        let res = self.open_portal_stream_inner(requested, config, ctx).await;
+        if res.is_err() {
+            session.close().await;
+        }
+        res
+    }
+
+    async fn open_portal_stream_inner(
+        &self,
+        requested: &WindowId,
+        config: StreamConfig,
+        ctx: PortalOpenContext,
+    ) -> Result<OpenedStream, HostError> {
+        let PortalOpenContext {
+            session,
+            stream_info,
+            pw_fd,
+            eis_fd,
+            is_virtual,
+        } = ctx;
+
         // Bind EIS input via `reis` over `ConnectToEIS` FD, falling back to D-Bus RemoteDesktop notify.
         let mapping_id = stream_info.mapping_id.clone();
+        let mut eis_scale: Option<f32> = None;
         let input_backend = match eis_fd {
             Some(fd) => {
                 match tokio::task::spawn_blocking(move || EisInputClient::connect(fd, mapping_id))
                     .await
                 {
                     Ok(Ok(eis_client)) => {
+                        eis_scale = eis_client.region_scale();
                         WaylandInputBackend::Eis(Arc::new(Mutex::new(eis_client)))
                     }
                     Ok(Err(e)) => {
@@ -415,31 +540,38 @@ impl WaylandHost {
             _ => WindowId::Wayland(safe_suffix),
         };
 
-        let (init_w, init_h) = stream_info
+        // On KWin portal streams, only advertise `resize = true` when a real KWin window ID is known.
+        let can_resize_window = match (&self.compositor, &resolved_wid) {
+            (CompositorKind::KdeKwin, WindowId::Wayland(id)) => wm::is_real_kwin_window_id(id),
+            (CompositorKind::KdeKwin, _) => false,
+            _ => true,
+        };
+
+        let portal_logical_size = stream_info
             .size
-            .map(|(w, h)| (w.max(2) as u32, h.max(2) as u32))
-            .unwrap_or((1280, 720));
+            .map(|(w, h)| (f64::from(w.max(2)), f64::from(h.max(2))));
+        let (init_logical_w, init_logical_h) = portal_logical_size.unwrap_or((1280.0, 720.0));
+        let init_scale = eis_scale.filter(|&s| s.is_finite() && s >= 1.0).unwrap_or(1.0);
+        let init_phys_w = (init_logical_w * f64::from(init_scale)).round().max(2.0) as u32;
+        let init_phys_h = (init_logical_h * f64::from(init_scale)).round().max(2.0) as u32;
         let origin = stream_info
             .position
             .map_or((0.0, 0.0), |(x, y)| (f64::from(x), f64::from(y)));
-        let control = StreamControlState::new(&config);
-        let initial_bitrate = control
-            .bitrate_bps
-            .load(std::sync::atomic::Ordering::Relaxed);
         let (negotiated_codec, negotiated_backend) = negotiate_linux_encoder(&config);
-        let (width_px, height_px) = scaled_even_dimensions(init_w, init_h, config.max_edge);
+        let (width_px, height_px) = scaled_even_dimensions(init_phys_w, init_phys_h, config.max_edge);
         let stream_id = format!(
             "wl-pw-{}-{}",
             stream_info.node_id,
             hex::encode(rand::random::<[u8; 6]>())
         );
-        let (tx, rx) = mpsc::channel(stream_channel_capacity());
 
         let degraded_inplace = !is_virtual;
         let title = format!("Wayland Window ({})", stream_info.node_id);
         let app = "Wayland".to_owned();
 
         // Fast zero-copy DMA-BUF path when `linux-gst` feature + `pipewiresrc` + VA-API/NVENC are available.
+        // Wait for the pipeline to actually reach `Playing` before returning; on any startup error,
+        // tear it down and fall back to PipeWireCapture + LinuxEncoder using the preserved `pw_fd`.
         #[cfg(feature = "linux-gst")]
         if matches!(
             negotiated_backend,
@@ -448,84 +580,126 @@ impl WaylandHost {
             && let Some((hw_backend, factory)) =
                 crate::linux::encoder::gst_hw::probe_hw_encoder(negotiated_codec)
         {
-            let capabilities = self.build_capabilities(hw_backend, is_virtual, true);
-            let worker_tx = tx.clone();
-            let worker_ctrl = Arc::clone(&control);
-            let node_id = stream_info.node_id;
-            let worker = thread::Builder::new()
-                .name(format!("winstream-gst-pw-{node_id}"))
-                .spawn(move || {
-                    let emitter = FrameEmitter::new(
-                        worker_tx,
-                        Arc::clone(&worker_ctrl),
-                        1.0,
-                        degraded_inplace,
-                        ControlMode::Hid,
-                    );
-                    if let Err(e) = crate::linux::encoder::gst_hw::run_pipewire_hw_pipeline(
-                        crate::linux::encoder::gst_hw::PipeWireHwConfig {
-                            pw_fd,
-                            node_id,
-                            codec: negotiated_codec,
-                            factory,
-                            initial_w: width_px,
-                            initial_h: height_px,
-                        },
-                        worker_ctrl,
-                        emitter,
-                    ) {
-                        tracing::warn!(error = %e, "GStreamer pipewiresrc HW pipeline ended");
+            let cloned_fd = match &pw_fd {
+                Some(fd) => fd.try_clone().ok().map(Some),
+                None => Some(None),
+            };
+            if let Some(hw_pw_fd) = cloned_fd {
+                let hw_control = StreamControlState::new(&config);
+                let (hw_tx, hw_rx) = mpsc::channel(stream_channel_capacity());
+                let capabilities =
+                    self.build_capabilities(hw_backend, is_virtual, true, can_resize_window);
+                let worker_tx = hw_tx.clone();
+                let worker_ctrl = Arc::clone(&hw_control);
+                let worker_title = title.clone();
+                let node_id = stream_info.node_id;
+                let (startup_tx, startup_rx) =
+                    std::sync::mpsc::channel::<Result<(), HostError>>();
+
+                if let Ok(worker) = thread::Builder::new()
+                    .name(format!("winstream-gst-pw-{node_id}"))
+                    .spawn(move || {
+                        let emitter = FrameEmitter::new(
+                            worker_tx,
+                            Arc::clone(&worker_ctrl),
+                            init_scale,
+                            degraded_inplace,
+                            ControlMode::Hid,
+                        );
+                        if let Err(e) = crate::linux::encoder::gst_hw::run_pipewire_hw_pipeline(
+                            crate::linux::encoder::gst_hw::PipeWireHwConfig {
+                                pw_fd: hw_pw_fd,
+                                node_id,
+                                codec: negotiated_codec,
+                                factory,
+                                initial_w: width_px,
+                                initial_h: height_px,
+                                portal_logical_size,
+                                known_scale: eis_scale,
+                                window_origin: origin,
+                                title: worker_title,
+                                degraded_inplace,
+                                capabilities,
+                            },
+                            worker_ctrl,
+                            emitter,
+                            startup_tx,
+                        ) {
+                            tracing::warn!(error = %e, "GStreamer pipewiresrc HW pipeline ended");
+                        }
+                    })
+                {
+                    let started = tokio::task::spawn_blocking(move || {
+                        startup_rx.recv_timeout(Duration::from_secs(4))
+                    })
+                    .await;
+                    if matches!(started, Ok(Ok(Ok(())))) {
+                        if let Ok(mut map) = self.streams.lock() {
+                            map.insert(
+                                stream_id.clone(),
+                                ActiveWaylandStream {
+                                    window_id: resolved_wid.clone(),
+                                    title: title.clone(),
+                                    logical_w: init_logical_w,
+                                    logical_h: init_logical_h,
+                                    window_origin: origin,
+                                    scale: init_scale,
+                                    control: hw_control,
+                                    tx: hw_tx,
+                                    capabilities,
+                                    degraded_inplace,
+                                    input: input_backend,
+                                    portal_session: Some(session),
+                                    headless_output: None,
+                                    saved_frame: None,
+                                    worker: Some(worker),
+                                },
+                            );
+                        }
+
+                        return Ok(OpenedStream {
+                            meta: StreamMeta {
+                                stream_id,
+                                window_id: resolved_wid,
+                                codec: negotiated_codec,
+                                width_px,
+                                height_px,
+                                logical_w: init_logical_w,
+                                logical_h: init_logical_h,
+                                scale: init_scale,
+                                title,
+                                app,
+                                control_mode: ControlMode::Hid,
+                                degraded_inplace,
+                                capabilities,
+                            },
+                            frames: hw_rx,
+                        });
                     }
-                })
-                .map_err(|e| HostError::Other(format!("spawn gst pipewiresrc thread: {e}")))?;
-
-            if let Ok(mut map) = self.streams.lock() {
-                map.insert(
-                    stream_id.clone(),
-                    ActiveWaylandStream {
-                        window_id: resolved_wid.clone(),
-                        title: title.clone(),
-                        logical_w: f64::from(init_w),
-                        logical_h: f64::from(init_h),
-                        window_origin: origin,
-                        scale: 1.0,
-                        control,
-                        tx,
-                        capabilities,
-                        degraded_inplace,
-                        input: input_backend,
-                        portal_session: Some(session),
-                        headless_output: None,
-                        worker: Some(worker),
-                    },
-                );
+                    tracing::warn!(
+                        factory,
+                        "GStreamer pipewiresrc HW pipeline did not reach Playing; falling back to PipeWireCapture + LinuxEncoder"
+                    );
+                    hw_control.signal_stop();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = worker.join();
+                    })
+                    .await;
+                }
             }
-
-            return Ok(OpenedStream {
-                meta: StreamMeta {
-                    stream_id,
-                    window_id: resolved_wid,
-                    codec: negotiated_codec,
-                    width_px,
-                    height_px,
-                    logical_w: f64::from(init_w),
-                    logical_h: f64::from(init_h),
-                    scale: 1.0,
-                    title,
-                    app,
-                    control_mode: ControlMode::Hid,
-                    degraded_inplace,
-                    capabilities,
-                },
-                frames: rx,
-            });
         }
 
         // Standard PipeWire capture thread -> LinuxEncoder (GStreamer appsrc HW / openh264 / JPEG).
         let _ = (negotiated_codec, negotiated_backend);
+        let control = StreamControlState::new(&config);
+        let initial_bitrate = control
+            .bitrate_bps
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let (tx, rx) = mpsc::channel(stream_channel_capacity());
         let mut encoder = LinuxEncoder::new(&config, initial_bitrate)?;
         let codec = encoder.codec();
-        let capabilities = self.build_capabilities(encoder.backend(), is_virtual, true);
+        let capabilities =
+            self.build_capabilities(encoder.backend(), is_virtual, true, can_resize_window);
         let node_id = stream_info.node_id;
         let fps = config.fps.clamp(1, 120);
 
@@ -534,7 +708,9 @@ impl WaylandHost {
         let worker_tx = tx.clone();
         let worker_ctrl = Arc::clone(&control);
         let worker_title = title.clone();
-        let worker_caps = capabilities;
+        let mut worker_caps = capabilities;
+        let worker_streams = Arc::clone(&self.streams);
+        let worker_sid = stream_id.clone();
 
         let worker = thread::Builder::new()
             .name(format!("winstream-pw-enc-{node_id}"))
@@ -543,43 +719,73 @@ impl WaylandHost {
                 let mut emitter = FrameEmitter::new(
                     worker_tx,
                     Arc::clone(&worker_ctrl),
-                    1.0,
+                    init_scale,
                     degraded_inplace,
                     ControlMode::Hid,
                 );
                 let mut sent_geom = false;
+                let mut last_dims = (0u32, 0u32);
+                let mut sticky_scale = eis_scale.filter(|&s| s.is_finite() && s > 1.0);
                 while !worker_ctrl.is_stopped() {
                     match pw_cap.frames_rx.recv_timeout(Duration::from_millis(100)) {
-                        Ok(raw) => match encoder.encode(&raw, &worker_ctrl) {
-                            Ok(Some(pkt)) => {
-                                if !emitter.emit_packet(pkt, raw.logical_w, raw.logical_h) {
-                                    break;
-                                }
-                                if !sent_geom {
-                                    sent_geom = true;
-                                    let geom = GeometryPayload {
-                                        logical_w: raw.logical_w,
-                                        logical_h: raw.logical_h,
-                                        window_x: origin.0,
-                                        window_y: origin.1,
-                                        scale: 1.0,
-                                        clamped: false,
-                                        title: worker_title.clone(),
-                                        focused: true,
-                                        control_mode: ControlMode::Hid,
-                                        degraded_inplace,
-                                        capabilities: worker_caps,
-                                    };
-                                    if let Ok(gf) = Frame::geometry(&geom) {
-                                        let _ = emitter.emit_control_frame(gf);
+                        Ok(raw) => {
+                            let prev_backend = encoder.backend();
+                            let dims = (raw.width, raw.height);
+                            let dims_changed = dims != last_dims;
+                            last_dims = dims;
+                            let (lw, lh, eff_scale) = compute_logical_and_scale(
+                                raw.width,
+                                raw.height,
+                                portal_logical_size,
+                                sticky_scale,
+                            );
+                            if sticky_scale.is_none() && eff_scale > 1.0 {
+                                sticky_scale = Some(eff_scale);
+                            }
+                            emitter.set_flags_state(eff_scale, degraded_inplace, ControlMode::Hid);
+                            match encoder.encode(&raw, &worker_ctrl) {
+                                Ok(Some(pkt)) => {
+                                    let backend_changed = encoder.backend() != prev_backend;
+                                    if backend_changed || dims_changed {
+                                        worker_caps.encoder = encoder.backend();
+                                        if let Ok(mut map) = worker_streams.lock()
+                                            && let Some(s) = map.get_mut(&worker_sid)
+                                        {
+                                            s.capabilities.encoder = encoder.backend();
+                                            s.logical_w = lw;
+                                            s.logical_h = lh;
+                                            s.scale = eff_scale;
+                                        }
+                                    }
+                                    if !emitter.emit_packet(pkt, lw, lh) {
+                                        break;
+                                    }
+                                    if !sent_geom || backend_changed || dims_changed {
+                                        sent_geom = true;
+                                        let geom = GeometryPayload {
+                                            logical_w: lw,
+                                            logical_h: lh,
+                                            window_x: origin.0,
+                                            window_y: origin.1,
+                                            scale: eff_scale,
+                                            clamped: false,
+                                            title: worker_title.clone(),
+                                            focused: true,
+                                            control_mode: ControlMode::Hid,
+                                            degraded_inplace,
+                                            capabilities: worker_caps,
+                                        };
+                                        if let Ok(gf) = Frame::geometry(&geom) {
+                                            let _ = emitter.emit_control_frame(gf);
+                                        }
                                     }
                                 }
+                                Ok(None) => {}
+                                Err(e) => {
+                                    tracing::warn!(error = %e, "PipeWire frame encode failed");
+                                }
                             }
-                            Ok(None) => {}
-                            Err(e) => {
-                                tracing::warn!(error = %e, "PipeWire frame encode failed");
-                            }
-                        },
+                        }
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                             if let Ok(closed) = Frame::closed(REASON_WINDOW_CLOSED) {
@@ -599,10 +805,10 @@ impl WaylandHost {
                 ActiveWaylandStream {
                     window_id: resolved_wid.clone(),
                     title: title.clone(),
-                    logical_w: f64::from(init_w),
-                    logical_h: f64::from(init_h),
+                    logical_w: init_logical_w,
+                    logical_h: init_logical_h,
                     window_origin: origin,
-                    scale: 1.0,
+                    scale: init_scale,
                     control,
                     tx,
                     capabilities,
@@ -610,6 +816,7 @@ impl WaylandHost {
                     input: input_backend,
                     portal_session: Some(session),
                     headless_output: None,
+                    saved_frame: None,
                     worker: Some(worker),
                 },
             );
@@ -622,9 +829,9 @@ impl WaylandHost {
                 codec,
                 width_px,
                 height_px,
-                logical_w: f64::from(init_w),
-                logical_h: f64::from(init_h),
-                scale: 1.0,
+                logical_w: init_logical_w,
+                logical_h: init_logical_h,
+                scale: init_scale,
                 title,
                 app,
                 control_mode: ControlMode::Hid,
@@ -707,13 +914,8 @@ impl Host for WaylandHost {
         if let Some(session) = active.portal_session.take() {
             session.close().await;
         }
-        if let Some(out_name) = active.headless_output.take() {
-            match self.compositor {
-                CompositorKind::Sway => wm::sway_destroy_headless_output(&out_name).await,
-                CompositorKind::Hyprland => wm::hyprland_destroy_headless_output(&out_name).await,
-                _ => {}
-            }
-        }
+        self.cleanup_sway_parking(active.headless_output.take(), active.saved_frame.take())
+            .await;
         Ok(())
     }
 
@@ -743,8 +945,8 @@ impl Host for WaylandHost {
                         Arc::clone(c),
                         s.window_origin,
                         (
-                            (s.logical_w.round().max(1.0) as u32),
-                            (s.logical_h.round().max(1.0) as u32),
+                            ((s.window_origin.0.max(0.0) + s.logical_w).round().max(1.0) as u32),
+                            ((s.window_origin.1.max(0.0) + s.logical_h).round().max(1.0) as u32),
                         ),
                     ),
                     WaylandInputBackend::PortalDbus {
@@ -799,35 +1001,24 @@ impl Host for WaylandHost {
         let comp_caps = self.compositor.caps();
         let stream_id = self.find_stream_for_window(window_id);
 
-        // §3.2: When `capabilities.resize == false` (e.g. stock GNOME Wayland), return
-        // clamped actual size without erroring.
-        if !comp_caps.resize {
-            let (actual_w, actual_h) = stream_id
-                .as_deref()
-                .and_then(|sid| {
-                    self.streams
-                        .lock()
-                        .ok()
-                        .and_then(|m| m.get(sid).map(|s| (s.logical_w, s.logical_h)))
-                })
-                .unwrap_or((width, height));
-            return Ok(WindowResizeResult {
-                requested_w: width,
-                requested_h: height,
-                actual_w,
-                actual_h,
-                clamped: true,
-            });
-        }
+        let stream_snapshot = stream_id.as_deref().and_then(|sid| {
+            self.streams
+                .lock()
+                .ok()
+                .and_then(|m| m.get(sid).map(|s| (s.logical_w, s.logical_h, s.capabilities.resize)))
+        });
 
         let wl_id = match window_id {
             WindowId::Wayland(id) => id.as_str(),
             WindowId::WaylandPick => {
+                let (actual_w, actual_h) = stream_snapshot
+                    .map(|(w, h, _)| (w, h))
+                    .unwrap_or((width, height));
                 return Ok(WindowResizeResult {
                     requested_w: width,
                     requested_h: height,
-                    actual_w: width,
-                    actual_h: height,
+                    actual_w,
+                    actual_h,
                     clamped: true,
                 });
             }
@@ -838,21 +1029,40 @@ impl Host for WaylandHost {
             }
         };
 
+        let can_resize = stream_snapshot.map(|(_, _, r)| r).unwrap_or_else(|| {
+            comp_caps.resize
+                && (self.compositor != CompositorKind::KdeKwin || wm::is_real_kwin_window_id(wl_id))
+        });
+
+        // §3.2: When `capabilities.resize == false` (e.g. stock GNOME Wayland or KWin portal
+        // stream without a real KWin window ID), return clamped actual size without erroring.
+        if !can_resize {
+            let (actual_w, actual_h) = stream_snapshot
+                .map(|(w, h, _)| (w, h))
+                .unwrap_or((width, height));
+            return Ok(WindowResizeResult {
+                requested_w: width,
+                requested_h: height,
+                actual_w,
+                actual_h,
+                clamped: true,
+            });
+        }
+
         let result = match self.compositor {
-            CompositorKind::Sway => wm::sway_resize_window(wl_id, width, height).await?,
-            CompositorKind::Hyprland => wm::hyprland_resize_window(wl_id, width, height).await?,
-            CompositorKind::KdeKwin => {
-                let needle = stream_id
-                    .as_deref()
-                    .and_then(|sid| {
-                        self.streams
-                            .lock()
-                            .ok()
-                            .and_then(|m| m.get(sid).map(|s| s.title.clone()))
-                    })
-                    .unwrap_or_else(|| wl_id.to_owned());
-                wm::kwin_resize_window(&needle, width, height).await?
+            CompositorKind::Sway => {
+                let r = wm::sway_resize_window(wl_id, width, height).await?;
+                if let Some(ref sid) = stream_id
+                    && let Ok(Some(b)) = wm::sway_get_window_bounds(wl_id).await
+                    && let Ok(mut map) = self.streams.lock()
+                    && let Some(s) = map.get_mut(sid)
+                {
+                    s.window_origin = (b.x, b.y);
+                }
+                r
             }
+            CompositorKind::Hyprland => wm::hyprland_resize_window(wl_id, width, height).await?,
+            CompositorKind::KdeKwin => wm::kwin_resize_window(wl_id, width, height).await?,
             _ => WindowResizeResult {
                 requested_w: width,
                 requested_h: height,
@@ -874,9 +1084,22 @@ impl Host for WaylandHost {
             return Ok(());
         };
         match self.compositor {
-            CompositorKind::Sway => wm::sway_focus_window(wl_id, pop_out).await,
+            CompositorKind::Sway => {
+                wm::sway_focus_window(wl_id, pop_out).await?;
+                if pop_out
+                    && let Some(sid) = self.find_stream_for_window(window_id)
+                    && let Ok(Some(b)) = wm::sway_get_window_bounds(wl_id).await
+                    && let Ok(mut map) = self.streams.lock()
+                    && let Some(s) = map.get_mut(&sid)
+                {
+                    s.window_origin = (b.x, b.y);
+                }
+                Ok(())
+            }
             CompositorKind::Hyprland => wm::hyprland_focus_window(wl_id).await,
-            CompositorKind::KdeKwin => wm::kwin_focus_window(wl_id).await,
+            CompositorKind::KdeKwin if wm::is_real_kwin_window_id(wl_id) => {
+                wm::kwin_focus_window(wl_id).await
+            }
             _ => Ok(()),
         }
     }
@@ -905,7 +1128,17 @@ impl Host for WaylandHost {
                     scale: 1,
                 })
                 .1;
-                (self.build_capabilities(backend, false, true), true)
+                let can_resize = match (&self.compositor, window_id) {
+                    (CompositorKind::KdeKwin, WindowId::Wayland(id)) => {
+                        wm::is_real_kwin_window_id(id)
+                    }
+                    (CompositorKind::KdeKwin, _) => false,
+                    _ => true,
+                };
+                (
+                    self.build_capabilities(backend, false, true, can_resize),
+                    true,
+                )
             });
 
         let effective = caps.clamp_control_mode(mode);
@@ -951,7 +1184,15 @@ impl Host for WaylandHost {
         Ok(())
     }
 
-    async fn restore_orphaned(&self, _entries: &[SavedWindowFrame]) -> Result<(), HostError> {
+    async fn restore_orphaned(&self, entries: &[SavedWindowFrame]) -> Result<(), HostError> {
+        if self.compositor == CompositorKind::Sway && !entries.is_empty() {
+            for entry in entries {
+                let _ =
+                    wm::sway_restore_window(entry.native_wid as i64, entry.width, entry.height)
+                        .await;
+            }
+            wm::sway_unplug_empty_headless_outputs().await;
+        }
         Ok(())
     }
 
@@ -973,16 +1214,10 @@ impl Host for WaylandHost {
             if let Some(session) = s.portal_session.take() {
                 session.close().await;
             }
-            if let Some(out_name) = s.headless_output.take() {
-                match self.compositor {
-                    CompositorKind::Sway => wm::sway_destroy_headless_output(&out_name).await,
-                    CompositorKind::Hyprland => {
-                        wm::hyprland_destroy_headless_output(&out_name).await;
-                    }
-                    _ => {}
-                }
-            }
+            self.cleanup_sway_parking(s.headless_output.take(), s.saved_frame.take())
+                .await;
         }
+        let _ = self.journal.clear();
         Ok(())
     }
 }

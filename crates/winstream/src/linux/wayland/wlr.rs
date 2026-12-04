@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::io::Write as _;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -650,10 +650,10 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for CaptureState {
                 state.buf_width = width;
                 state.buf_height = height;
             }
-            ext_image_copy_capture_session_v1::Event::ShmFormat { format } => {
-                if let WEnum::Value(fmt) = format {
-                    state.shm_formats.push(fmt);
-                }
+            ext_image_copy_capture_session_v1::Event::ShmFormat {
+                format: WEnum::Value(fmt),
+            } => {
+                state.shm_formats.push(fmt);
             }
             ext_image_copy_capture_session_v1::Event::Done => {
                 state.constraints_ready = true;
@@ -686,6 +686,7 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for CaptureState {
 /// Active direct wlroots `ext-image-copy-capture-v1` capture thread.
 pub struct WlrCapture {
     stop: Arc<AtomicBool>,
+    wakeup_fd: Arc<OwnedFd>,
     /// Channel delivering captured [`RawFrame`]s.
     pub frames_rx: std_mpsc::Receiver<RawFrame>,
     thread: Option<JoinHandle<()>>,
@@ -701,6 +702,8 @@ impl WlrCapture {
     ) -> Result<(Self, u32, u32), HostError> {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_worker = Arc::clone(&stop);
+        let wakeup_fd = Arc::new(create_wakeup_eventfd()?);
+        let wakeup_worker = Arc::clone(&wakeup_fd);
         let (frames_tx, frames_rx) = std_mpsc::sync_channel::<RawFrame>(2);
         let (init_tx, init_rx) = std_mpsc::channel::<Result<(u32, u32), HostError>>();
 
@@ -712,6 +715,7 @@ impl WlrCapture {
                     fallback_title.as_deref(),
                     fps,
                     stop_worker,
+                    wakeup_worker,
                     frames_tx,
                     init_tx,
                 );
@@ -722,6 +726,7 @@ impl WlrCapture {
             Ok(Ok((w, h))) => Ok((
                 Self {
                     stop,
+                    wakeup_fd,
                     frames_rx,
                     thread: Some(thread),
                 },
@@ -734,6 +739,7 @@ impl WlrCapture {
             }
             Err(_) => {
                 stop.store(true, Ordering::Release);
+                signal_wakeup_eventfd(&wakeup_fd);
                 let _ = thread.join();
                 Err(HostError::Unavailable(
                     "timed out initializing ext-image-copy-capture-v1".to_owned(),
@@ -742,9 +748,10 @@ impl WlrCapture {
         }
     }
 
-    /// Stop the wlroots capture thread.
+    /// Stop the wlroots capture thread immediately (waking any pending Wayland poll).
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        signal_wakeup_eventfd(&self.wakeup_fd);
         if let Some(h) = self.thread.take() {
             let _ = h.join();
         }
@@ -754,6 +761,127 @@ impl WlrCapture {
 impl Drop for WlrCapture {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+fn create_wakeup_eventfd() -> Result<OwnedFd, HostError> {
+    // SAFETY: `eventfd` allocates a new non-blocking close-on-exec eventfd.
+    let raw = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+    if raw < 0 {
+        return Err(HostError::Io(std::io::Error::last_os_error()));
+    }
+    // SAFETY: `raw` is a valid newly created file descriptor.
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+fn signal_wakeup_eventfd(fd: &OwnedFd) {
+    let val: u64 = 1;
+    // SAFETY: writing an 8-byte u64 increment to a valid eventfd.
+    unsafe {
+        let _ = libc::write(
+            fd.as_raw_fd(),
+            (&raw const val).cast::<libc::c_void>(),
+            std::mem::size_of::<u64>(),
+        );
+    }
+}
+
+/// Poll the Wayland socket alongside `wakeup_fd` so `WlrCapture::stop()` unblocks immediately
+/// even when the captured window is idle/hidden and emits no compositor events.
+fn dispatch_capture_with_wakeup(
+    queue: &mut wayland_client::EventQueue<CaptureState>,
+    state: &mut CaptureState,
+    wakeup_fd: RawFd,
+    stop: &AtomicBool,
+    timeout_ms: i32,
+) -> Result<(), HostError> {
+    if let Err(e) = queue.flush() {
+        let is_would_block = matches!(
+            &e,
+            wayland_client::backend::WaylandError::Io(io_err)
+                if io_err.kind() == std::io::ErrorKind::WouldBlock
+        );
+        if !is_would_block {
+            return Err(HostError::Other(format!("Wayland flush: {e}")));
+        }
+    }
+    queue
+        .dispatch_pending(state)
+        .map_err(|e| HostError::Other(format!("Wayland dispatch_pending: {e}")))?;
+
+    if state.frame_ready || state.frame_failed || state.stopped || stop.load(Ordering::Acquire) {
+        return Ok(());
+    }
+
+    let Some(guard) = queue.prepare_read() else {
+        queue
+            .dispatch_pending(state)
+            .map_err(|e| HostError::Other(format!("Wayland dispatch_pending: {e}")))?;
+        return Ok(());
+    };
+
+    let mut pfds = [
+        libc::pollfd {
+            fd: guard.connection_fd().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: wakeup_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    // SAFETY: `pfds` is a valid 2-element `pollfd` array.
+    let rc = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, timeout_ms) };
+    if rc < 0 {
+        let err = std::io::Error::last_os_error();
+        drop(guard);
+        if err.kind() == std::io::ErrorKind::Interrupted {
+            return Ok(());
+        }
+        return Err(HostError::Io(err));
+    }
+    if rc == 0 || (pfds[1].revents & libc::POLLIN) != 0 || stop.load(Ordering::Acquire) {
+        drop(guard);
+        return Ok(());
+    }
+    if (pfds[0].revents & libc::POLLIN) != 0 {
+        match guard.read() {
+            Ok(_) => {
+                queue
+                    .dispatch_pending(state)
+                    .map_err(|e| HostError::Other(format!("Wayland dispatch_pending: {e}")))?;
+            }
+            Err(wayland_client::backend::WaylandError::Io(io_err))
+                if io_err.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => {
+                return Err(HostError::Other(format!("Wayland read: {e}")));
+            }
+        }
+    } else if (pfds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+        drop(guard);
+        return Err(HostError::Unavailable(
+            "Wayland compositor connection closed".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Sleep up to `dur`, returning early if `wakeup_fd` becomes readable.
+fn wait_or_wakeup(wakeup_fd: RawFd, dur: Duration) {
+    let ms = dur.as_millis().min(i32::MAX as u128) as i32;
+    if ms <= 0 {
+        return;
+    }
+    let mut pfd = libc::pollfd {
+        fd: wakeup_fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: valid single-element `pollfd`.
+    unsafe {
+        let _ = libc::poll(&mut pfd, 1, ms);
     }
 }
 
@@ -780,6 +908,7 @@ fn run_wlr_capture(
     fallback_title: Option<&str>,
     fps: u32,
     stop: Arc<AtomicBool>,
+    wakeup_fd: Arc<OwnedFd>,
     frames_tx: std_mpsc::SyncSender<RawFrame>,
     init_tx: std_mpsc::Sender<Result<(u32, u32), HostError>>,
 ) {
@@ -862,13 +991,14 @@ fn run_wlr_capture(
     let mut shm_buf: Option<ShmFrameBuf> = None;
     let frame_interval = Duration::from_nanos(1_000_000_000 / u64::from(fps.clamp(1, 120)));
     let start = Instant::now();
+    let wake_raw = wakeup_fd.as_raw_fd();
 
     while !stop.load(Ordering::Acquire) && !state.stopped {
         let tick = Instant::now();
         let w = state.buf_width;
         let h = state.buf_height;
         if w == 0 || h == 0 {
-            thread::sleep(Duration::from_millis(20));
+            wait_or_wakeup(wake_raw, Duration::from_millis(20));
             continue;
         }
         let needs_alloc = shm_buf
@@ -899,7 +1029,7 @@ fn run_wlr_capture(
             && !state.stopped
             && !stop.load(Ordering::Acquire)
         {
-            if queue.blocking_dispatch(&mut state).is_err() {
+            if dispatch_capture_with_wakeup(&mut queue, &mut state, wake_raw, &stop, 50).is_err() {
                 state.stopped = true;
                 break;
             }
@@ -921,8 +1051,8 @@ fn run_wlr_capture(
         }
 
         let elapsed = tick.elapsed();
-        if elapsed < frame_interval {
-            thread::sleep(frame_interval - elapsed);
+        if elapsed < frame_interval && !stop.load(Ordering::Acquire) {
+            wait_or_wakeup(wake_raw, frame_interval - elapsed);
         }
     }
 
@@ -1019,11 +1149,143 @@ impl Drop for WlrVirtualInput {
     }
 }
 
+/// Logical bounding box `(x, y, width, height)` of the compositor's active output layout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OutputLayoutBounds {
+    /// Minimum X origin across enabled outputs in logical compositor space.
+    pub x: f64,
+    /// Minimum Y origin across enabled outputs in logical compositor space.
+    pub y: f64,
+    /// Total logical width spanning all enabled outputs (`>= 1.0`).
+    pub width: f64,
+    /// Total logical height spanning all enabled outputs (`>= 1.0`).
+    pub height: f64,
+}
+
+/// Compute the combined logical bounding box of enabled outputs
+/// `(x, y, mode_width_px, mode_height_px, scale, transform_swaps_axes)`.
+#[must_use]
+pub fn compute_output_layout_bounds(
+    outputs: &[(i32, i32, i32, i32, f64, bool)],
+) -> Option<OutputLayoutBounds> {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+
+    for &(ox, oy, mode_w, mode_h, scale, swaps_axes) in outputs {
+        if mode_w <= 0 || mode_h <= 0 {
+            continue;
+        }
+        let (pw, ph) = if swaps_axes {
+            (mode_h, mode_w)
+        } else {
+            (mode_w, mode_h)
+        };
+        let eff_scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        let lw = (f64::from(pw) / eff_scale).max(1.0);
+        let lh = (f64::from(ph) / eff_scale).max(1.0);
+        let x0 = f64::from(ox);
+        let y0 = f64::from(oy);
+        min_x = min_x.min(x0);
+        min_y = min_y.min(y0);
+        max_x = max_x.max(x0 + lw);
+        max_y = max_y.max(y0 + lh);
+    }
+
+    if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
+        return None;
+    }
+    Some(OutputLayoutBounds {
+        x: min_x,
+        y: min_y,
+        width: (max_x - min_x).max(1.0),
+        height: (max_y - min_y).max(1.0),
+    })
+}
+
+/// Translate window-local logical coordinates `(wx, wy)` at `window_origin` into
+/// `zwlr_virtual_pointer_v1::motion_absolute(x, y, x_extent, y_extent)` parameters
+/// normalized against the compositor's full logical output layout.
+#[must_use]
+pub fn translate_wlr_pointer_coords(
+    window_origin: (f64, f64),
+    wx: f64,
+    wy: f64,
+    layout: OutputLayoutBounds,
+) -> (u32, u32, u32, u32) {
+    let ext_w = layout.width.round().max(1.0) as u32;
+    let ext_h = layout.height.round().max(1.0) as u32;
+    let gx = (window_origin.0 + wx - layout.x)
+        .round()
+        .clamp(0.0, f64::from(ext_w)) as u32;
+    let gy = (window_origin.1 + wy - layout.y)
+        .round()
+        .clamp(0.0, f64::from(ext_h)) as u32;
+    (gx, gy, ext_w, ext_h)
+}
+
+#[derive(Clone, Debug)]
+struct OutputHeadInfo {
+    enabled: bool,
+    x: i32,
+    y: i32,
+    scale: f64,
+    current_mode: Option<wayland_client::backend::ObjectId>,
+    transform_swaps_axes: bool,
+}
+
+impl Default for OutputHeadInfo {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            x: 0,
+            y: 0,
+            scale: 1.0,
+            current_mode: None,
+            transform_swaps_axes: false,
+        }
+    }
+}
+
 #[derive(Default)]
 struct InputBindState {
     seat: Option<WlSeat>,
     vptr_mgr: Option<ZwlrVirtualPointerManagerV1>,
     vkb_mgr: Option<ZwpVirtualKeyboardManagerV1>,
+    output_mgr: Option<ZwlrOutputManagerV1>,
+    heads: HashMap<wayland_client::backend::ObjectId, OutputHeadInfo>,
+    modes: HashMap<wayland_client::backend::ObjectId, (i32, i32)>,
+}
+
+impl InputBindState {
+    fn output_layout_bounds(&self) -> Option<OutputLayoutBounds> {
+        let mut active = Vec::new();
+        for head in self.heads.values() {
+            if !head.enabled {
+                continue;
+            }
+            let Some(mode_id) = head.current_mode.as_ref() else {
+                continue;
+            };
+            let Some(&(mw, mh)) = self.modes.get(mode_id) else {
+                continue;
+            };
+            active.push((
+                head.x,
+                head.y,
+                mw,
+                mh,
+                head.scale,
+                head.transform_swaps_axes,
+            ));
+        }
+        compute_output_layout_bounds(&active)
+    }
 }
 
 impl Dispatch<WlRegistry, ()> for InputBindState {
@@ -1061,8 +1323,109 @@ impl Dispatch<WlRegistry, ()> for InputBindState {
                         (),
                     ));
                 }
+                "zwlr_output_manager_v1" => {
+                    state.output_mgr = Some(registry.bind::<ZwlrOutputManagerV1, _, _>(
+                        name,
+                        version.min(4),
+                        qh,
+                        (),
+                    ));
+                }
                 _ => {}
             }
+        }
+    }
+}
+
+impl Dispatch<ZwlrOutputManagerV1, ()> for InputBindState {
+    fn event(
+        state: &mut Self,
+        _proxy: &ZwlrOutputManagerV1,
+        event: zwlr_output_manager_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let zwlr_output_manager_v1::Event::Head { head } = event {
+            state.heads.insert(head.id(), OutputHeadInfo::default());
+        }
+    }
+
+    event_created_child!(InputBindState, ZwlrOutputManagerV1, [
+        zwlr_output_manager_v1::EVT_HEAD_OPCODE => (ZwlrOutputHeadV1, ()),
+    ]);
+}
+
+impl Dispatch<ZwlrOutputHeadV1, ()> for InputBindState {
+    fn event(
+        state: &mut Self,
+        proxy: &ZwlrOutputHeadV1,
+        event: zwlr_output_head_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_output_head_v1::Event::Enabled { enabled } => {
+                state.heads.entry(proxy.id()).or_default().enabled = enabled != 0;
+            }
+            zwlr_output_head_v1::Event::Position { x, y } => {
+                let head = state.heads.entry(proxy.id()).or_default();
+                head.x = x;
+                head.y = y;
+            }
+            zwlr_output_head_v1::Event::Scale { scale } => {
+                if scale > 0.0 {
+                    state.heads.entry(proxy.id()).or_default().scale = scale;
+                }
+            }
+            zwlr_output_head_v1::Event::CurrentMode { mode } => {
+                state.heads.entry(proxy.id()).or_default().current_mode = Some(mode.id());
+            }
+            zwlr_output_head_v1::Event::Transform { transform } => {
+                // wl_output::transform: 1 = 90, 3 = 270, 5 = flipped_90, 7 = flipped_270 swap axes.
+                let swaps = matches!(u32::from(transform), 1 | 3 | 5 | 7);
+                state
+                    .heads
+                    .entry(proxy.id())
+                    .or_default()
+                    .transform_swaps_axes = swaps;
+            }
+            zwlr_output_head_v1::Event::Finished => {
+                state.heads.remove(&proxy.id());
+                if proxy.version() >= 3 {
+                    proxy.release();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    event_created_child!(InputBindState, ZwlrOutputHeadV1, [
+        zwlr_output_head_v1::EVT_MODE_OPCODE => (ZwlrOutputModeV1, ()),
+    ]);
+}
+
+impl Dispatch<ZwlrOutputModeV1, ()> for InputBindState {
+    fn event(
+        state: &mut Self,
+        proxy: &ZwlrOutputModeV1,
+        event: zwlr_output_mode_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_output_mode_v1::Event::Size { width, height } => {
+                state.modes.insert(proxy.id(), (width, height));
+            }
+            zwlr_output_mode_v1::Event::Finished => {
+                state.modes.remove(&proxy.id());
+                if proxy.version() >= 3 {
+                    proxy.release();
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -1143,6 +1506,10 @@ fn run_wlr_input(
         let _ = init_tx.send(Err(HostError::Other(format!("Wayland roundtrip: {e}"))));
         return;
     }
+    if state.output_mgr.is_some() {
+        // Second roundtrip receives initial zwlr_output_head_v1 / mode / position / scale events.
+        let _ = queue.roundtrip(&mut state);
+    }
 
     let vptr = state
         .vptr_mgr
@@ -1211,6 +1578,24 @@ fn run_wlr_input(
         }
     };
 
+    let drain_output_updates =
+        |queue: &mut wayland_client::EventQueue<InputBindState>, st: &mut InputBindState| {
+            let _ = queue.dispatch_pending(st);
+            if let Some(guard) = queue.prepare_read() {
+                let mut pfd = libc::pollfd {
+                    fd: guard.connection_fd().as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: valid single-element non-blocking `pollfd`.
+                let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+                if rc > 0 && (pfd.revents & libc::POLLIN) != 0 {
+                    let _ = guard.read();
+                    let _ = queue.dispatch_pending(st);
+                }
+            }
+        };
+
     while let Ok(cmd) = cmd_rx.recv() {
         match cmd {
             WlrInputCmd::Shutdown => break,
@@ -1220,18 +1605,22 @@ fn run_wlr_input(
                 screen_extent,
                 reply,
             } => {
+                drain_output_updates(&mut queue, &mut state);
                 let ts = start.elapsed().as_millis() as u32;
-                let (ext_w, ext_h) = (screen_extent.0.max(1), screen_extent.1.max(1));
-                let abs_xy = |wx: f64, wy: f64| -> (u32, u32) {
-                    let gx = (window_origin.0 + wx).round().clamp(0.0, f64::from(ext_w)) as u32;
-                    let gy = (window_origin.1 + wy).round().clamp(0.0, f64::from(ext_h)) as u32;
-                    (gx, gy)
+                let layout = state.output_layout_bounds().unwrap_or(OutputLayoutBounds {
+                    x: 0.0,
+                    y: 0.0,
+                    width: f64::from(screen_extent.0.max(1)),
+                    height: f64::from(screen_extent.1.max(1)),
+                });
+                let abs_xy = |wx: f64, wy: f64| -> (u32, u32, u32, u32) {
+                    translate_wlr_pointer_coords(window_origin, wx, wy, layout)
                 };
 
                 match event {
                     WindowInputEvent::Move { x, y } => {
                         if let Some(p) = &vptr {
-                            let (gx, gy) = abs_xy(x, y);
+                            let (gx, gy, ext_w, ext_h) = abs_xy(x, y);
                             p.motion_absolute(ts, gx, gy, ext_w, ext_h);
                             p.frame();
                         }
@@ -1245,7 +1634,7 @@ fn run_wlr_input(
                     } => {
                         set_mods(&vkb, modifiers, &mut active_mods);
                         if let Some(p) = &vptr {
-                            let (gx, gy) = abs_xy(x, y);
+                            let (gx, gy, ext_w, ext_h) = abs_xy(x, y);
                             p.motion_absolute(ts, gx, gy, ext_w, ext_h);
                             p.button(ts, mouse_button_to_evdev(button), ButtonState::Pressed);
                             p.frame();
@@ -1260,7 +1649,7 @@ fn run_wlr_input(
                     } => {
                         set_mods(&vkb, modifiers, &mut active_mods);
                         if let Some(p) = &vptr {
-                            let (gx, gy) = abs_xy(x, y);
+                            let (gx, gy, ext_w, ext_h) = abs_xy(x, y);
                             p.motion_absolute(ts, gx, gy, ext_w, ext_h);
                             p.button(ts, mouse_button_to_evdev(button), ButtonState::Released);
                             p.frame();
@@ -1276,7 +1665,7 @@ fn run_wlr_input(
                     } => {
                         set_mods(&vkb, modifiers, &mut active_mods);
                         if let Some(p) = &vptr {
-                            let (gx, gy) = abs_xy(x, y);
+                            let (gx, gy, ext_w, ext_h) = abs_xy(x, y);
                             p.motion_absolute(ts, gx, gy, ext_w, ext_h);
                             if dy.abs() > f64::EPSILON {
                                 if pixel_delta {
@@ -1374,6 +1763,9 @@ fn run_wlr_input(
         }
     }
 
+    if let Some(mgr) = state.output_mgr.take() {
+        mgr.stop();
+    }
     if let Some(p) = vptr {
         p.destroy();
     }
@@ -1423,4 +1815,66 @@ fn create_memfd_with_bytes(name: &str, bytes: &[u8]) -> Result<OwnedFd, HostErro
     let mut file = std::fs::File::from(dup);
     file.write_all(bytes).map_err(HostError::Io)?;
     Ok(fd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_layout_bounds_combines_multi_monitor_hidpi_and_rotation() {
+        // Primary 3840x2160 @ 2x (= 1920x1080 logical) at (0, 0),
+        // plus rotated 1920x1080 @ 1x (= 1080x1920 logical) at (1920, -200).
+        let layout = compute_output_layout_bounds(&[
+            (0, 0, 3840, 2160, 2.0, false),
+            (1920, -200, 1920, 1080, 1.0, true),
+        ])
+        .expect("valid layout");
+        assert!((layout.x - 0.0).abs() < 0.01);
+        assert!((layout.y - (-200.0)).abs() < 0.01);
+        assert!((layout.width - 3000.0).abs() < 0.01);
+        assert!((layout.height - 1920.0).abs() < 0.01);
+
+        // Empty or zero-sized outputs yield None.
+        assert_eq!(compute_output_layout_bounds(&[]), None);
+        assert_eq!(compute_output_layout_bounds(&[(0, 0, 0, 0, 1.0, false)]), None);
+    }
+
+    #[test]
+    fn translate_wlr_pointer_coords_maps_across_full_output_layout() {
+        // Dual monitors: left (-1920, 0) 1920x1080 + primary (0, 0) 1920x1080 + headless (1920, 0) 1920x1080.
+        let layout = compute_output_layout_bounds(&[
+            (-1920, 0, 1920, 1080, 1.0, false),
+            (0, 0, 1920, 1080, 1.0, false),
+            (1920, 0, 1920, 1080, 1.0, false),
+        ])
+        .expect("layout");
+        assert_eq!(layout.x, -1920.0);
+        assert_eq!(layout.width, 5760.0);
+
+        // Window on headless output at origin (1920, 40), click at local (100, 60).
+        let (gx, gy, ext_w, ext_h) = translate_wlr_pointer_coords((1920.0, 40.0), 100.0, 60.0, layout);
+        assert_eq!((ext_w, ext_h), (5760, 1080));
+        assert_eq!((gx, gy), (3940, 100));
+
+        // Window on left monitor at (-1920, 0), click at local (50, 25).
+        let (gx2, gy2, _, _) = translate_wlr_pointer_coords((-1920.0, 0.0), 50.0, 25.0, layout);
+        assert_eq!((gx2, gy2), (50, 25));
+    }
+
+    #[test]
+    fn wakeup_eventfd_unblocks_poll_immediately() {
+        let fd = create_wakeup_eventfd().expect("eventfd");
+        signal_wakeup_eventfd(&fd);
+
+        let mut pfd = libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: valid single-element pollfd.
+        let rc = unsafe { libc::poll(&mut pfd, 1, 1000) };
+        assert_eq!(rc, 1);
+        assert_ne!(pfd.revents & libc::POLLIN, 0);
+    }
 }

@@ -262,7 +262,7 @@ impl FrameEmitter {
         let logical_w_u16 = logical_w.round().clamp(0.0, f64::from(u16::MAX)) as u16;
         let logical_h_u16 = logical_h.round().clamp(0.0, f64::from(u16::MAX)) as u16;
 
-        if packet.frame_type == FrameType::VideoKey {
+        if packet.frame_type == FrameType::VideoKey && !packet.data.is_empty() {
             self.gop_id = self.gop_id.wrapping_add(1);
         }
 
@@ -287,6 +287,11 @@ impl FrameEmitter {
             {
                 return false;
             }
+        }
+
+        // Never emit 0-byte VideoKey / VideoDelta / JpegFrame media packets (e.g. parameter-set-only buffers).
+        if packet.data.is_empty() {
+            return true;
         }
 
         self.seq = self.seq.wrapping_add(1);
@@ -504,6 +509,7 @@ pub fn negotiate_linux_encoder(config: &StreamConfig) -> (CodecKind, EncoderBack
 pub struct LinuxEncoder {
     backend: EncoderBackend,
     codec: CodecKind,
+    allow_avc1: bool,
     inner: EncoderImpl,
     bgra_scratch: Vec<u8>,
     rgb_scratch: Vec<u8>,
@@ -511,14 +517,15 @@ pub struct LinuxEncoder {
 
 enum EncoderImpl {
     #[cfg(feature = "linux-gst")]
-    GstHw(gst_hw::GstAppsrcEncoder),
-    OpenH264(OpenH264State),
+    GstHw(Box<gst_hw::GstAppsrcEncoder>),
+    OpenH264(Box<OpenH264State>),
     Jpeg,
 }
 
 struct OpenH264State {
     encoder: OpenH264RawEncoder,
     framer: AnnexBFramer,
+    pending_config: Option<VideoConfigPayload>,
     yuv: Option<YUVBuffer>,
     width: u32,
     height: u32,
@@ -552,6 +559,7 @@ impl OpenH264State {
         Ok(Self {
             encoder,
             framer,
+            pending_config: None,
             yuv: None,
             width: 0,
             height: 0,
@@ -565,6 +573,7 @@ impl OpenH264State {
         self.encoder = build_openh264(fps, bitrate_bps)?;
         self.framer = AnnexBFramer::new(CodecKind::Avc1)
             .map_err(|e| HostError::Other(format!("AnnexBFramer reinit: {e}")))?;
+        self.pending_config = None;
         self.fps = fps;
         self.bitrate_bps = bitrate_bps;
         Ok(())
@@ -574,7 +583,7 @@ impl OpenH264State {
         &mut self,
         bgra: &[u8],
         params: EncodeFrameParams,
-    ) -> Result<EncodedPacket, HostError> {
+    ) -> Result<Option<EncodedPacket>, HostError> {
         let bitrate_delta = self.bitrate_bps.abs_diff(params.bitrate_bps);
         let needs_reinit = self.width != params.width
             || self.height != params.height
@@ -616,21 +625,29 @@ impl OpenH264State {
             .push_annex_b(&self.bitstream_scratch)
             .map_err(|e| HostError::Other(format!("openh264 AVCC framing failed: {e}")))?;
 
+        if framed.data.is_empty() {
+            if framed.config.is_some() {
+                self.pending_config = framed.config;
+            }
+            return Ok(None);
+        }
+
+        let config = framed.config.or_else(|| self.pending_config.take());
         let frame_type = if framed.is_keyframe {
             FrameType::VideoKey
         } else {
             FrameType::VideoDelta
         };
 
-        Ok(EncodedPacket {
-            config: framed.config,
+        Ok(Some(EncodedPacket {
+            config,
             frame_type,
             data: framed.data,
             pts_us: params.pts_us,
             width_px: params.width,
             height_px: params.height,
             is_hevc: false,
-        })
+        }))
     }
 }
 
@@ -650,6 +667,38 @@ fn build_openh264(fps: u32, bitrate_bps: u32) -> Result<OpenH264RawEncoder, Host
         .map_err(|e| HostError::Other(format!("openh264 init failed: {e}")))
 }
 
+/// Build the GStreamer hardware encoder + parser pipeline fragment for `factory` and `codec`.
+///
+/// Low-power VA-API factories (`vah264lpenc` / `vah265lpenc`) do not expose a `b-frames`
+/// property in GStreamer `va` (they are inherently IP-only) and fail `gst::parse::launch`
+/// if `b-frames=0` is supplied.
+#[cfg_attr(not(feature = "linux-gst"), allow(dead_code))]
+pub(crate) fn build_gst_encoder_fragment(
+    factory: &str,
+    codec: CodecKind,
+    bitrate_kbps: u32,
+) -> String {
+    let enc_opts = match factory {
+        "nvh264enc" | "nvh265enc" => format!(
+            "{factory} name=enc bitrate={bitrate_kbps} rc-mode=cbr zerolatency=true preset=low-latency-hq"
+        ),
+        "vaapih264enc" | "vaapih265enc" => format!(
+            "{factory} name=enc bitrate={bitrate_kbps} rate-control=cbr tune=low-power max-bframes=0"
+        ),
+        "vah264lpenc" | "vah265lpenc" => {
+            format!("{factory} name=enc bitrate={bitrate_kbps} rate-control=cbr")
+        }
+        _ => format!("{factory} name=enc bitrate={bitrate_kbps} rate-control=cbr b-frames=0"),
+    };
+    let parser = match codec {
+        CodecKind::Hvc1 => {
+            "h265parse config-interval=-1 ! video/x-h265,stream-format=byte-stream,alignment=au"
+        }
+        _ => "h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au",
+    };
+    format!("{enc_opts} ! {parser}")
+}
+
 impl LinuxEncoder {
     /// Construct the highest-priority working encoder for `config`, falling back down
     /// the ladder (GStreamer HW → `openh264` → JPEG) if initialization fails.
@@ -657,6 +706,7 @@ impl LinuxEncoder {
         let (codec, preferred_backend) = negotiate_linux_encoder(config);
         #[cfg(not(feature = "linux-gst"))]
         let _ = codec;
+        let allow_avc1 = config.codecs.contains(&CodecKind::Avc1);
         let fps = config.fps.clamp(1, 120);
 
         #[cfg(feature = "linux-gst")]
@@ -676,7 +726,8 @@ impl LinuxEncoder {
                     return Ok(Self {
                         backend,
                         codec,
-                        inner: EncoderImpl::GstHw(gst_enc),
+                        allow_avc1,
+                        inner: EncoderImpl::GstHw(Box::new(gst_enc)),
                         bgra_scratch: Vec::new(),
                         rgb_scratch: Vec::new(),
                     });
@@ -687,15 +738,14 @@ impl LinuxEncoder {
             }
         }
 
-        if config.codecs.contains(&CodecKind::Avc1)
-            && !matches!(preferred_backend, EncoderBackend::Jpeg)
-        {
+        if allow_avc1 && !matches!(preferred_backend, EncoderBackend::Jpeg) {
             match OpenH264State::new(fps, initial_bitrate_bps) {
                 Ok(oh) => {
                     return Ok(Self {
                         backend: EncoderBackend::Openh264,
                         codec: CodecKind::Avc1,
-                        inner: EncoderImpl::OpenH264(oh),
+                        allow_avc1,
+                        inner: EncoderImpl::OpenH264(Box::new(oh)),
                         bgra_scratch: Vec::new(),
                         rgb_scratch: Vec::new(),
                     });
@@ -709,6 +759,7 @@ impl LinuxEncoder {
         Ok(Self {
             backend: EncoderBackend::Jpeg,
             codec: CodecKind::Jpeg,
+            allow_avc1,
             inner: EncoderImpl::Jpeg,
             bgra_scratch: Vec::new(),
             rgb_scratch: Vec::new(),
@@ -727,7 +778,59 @@ impl LinuxEncoder {
         self.codec
     }
 
+    fn encode_jpeg(
+        &mut self,
+        dst_w: u32,
+        dst_h: u32,
+        pts_us: u64,
+    ) -> Result<Option<EncodedPacket>, HostError> {
+        bgra_to_rgb(&self.bgra_scratch, &mut self.rgb_scratch);
+        let mut jpeg_buf = Vec::with_capacity(64 * 1024);
+        let mut enc = JpegEncoder::new_with_quality(&mut jpeg_buf, JPEG_QUALITY);
+        enc.encode(&self.rgb_scratch, dst_w, dst_h, ExtendedColorType::Rgb8)
+            .map_err(|e| HostError::Other(format!("JPEG encode failed: {e}")))?;
+        Ok(Some(EncodedPacket {
+            config: None,
+            frame_type: FrameType::JpegFrame,
+            data: jpeg_buf,
+            pts_us,
+            width_px: dst_w,
+            height_px: dst_h,
+            is_hevc: false,
+        }))
+    }
+
+    /// Transition this encoder to JPEG fallback (used when HW and/or OpenH264 fail at runtime).
+    fn fallback_to_jpeg(&mut self) {
+        self.backend = EncoderBackend::Jpeg;
+        self.codec = CodecKind::Jpeg;
+        self.inner = EncoderImpl::Jpeg;
+    }
+
+    /// Transition from a failed GStreamer HW encoder to `openh264` (if `avc1` is allowed) or JPEG.
+    #[cfg_attr(not(feature = "linux-gst"), allow(dead_code))]
+    fn fallback_after_hw_failure(&mut self, fps: u32, bitrate_bps: u32) {
+        if self.allow_avc1 {
+            match OpenH264State::new(fps, bitrate_bps) {
+                Ok(oh) => {
+                    self.backend = EncoderBackend::Openh264;
+                    self.codec = CodecKind::Avc1;
+                    self.inner = EncoderImpl::OpenH264(Box::new(oh));
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "openh264 runtime fallback init failed; falling back to JPEG");
+                }
+            }
+        }
+        self.fallback_to_jpeg();
+    }
+
     /// Encode one raw captured frame according to current `control` parameters.
+    ///
+    /// Automatically falls back down the ladder (`GstHw` → `OpenH264` → `Jpeg`) on runtime
+    /// encoder failure, updating [`Self::backend`] and [`Self::codec`] so callers can emit
+    /// an updated `Geometry` frame.
     ///
     /// Returns `Ok(None)` if the encoder buffered the frame without emitting output yet.
     pub fn encode(
@@ -743,7 +846,7 @@ impl LinuxEncoder {
         let (dst_w, dst_h) = scaled_even_dimensions(frame.width, frame.height, max_edge);
         convert_to_packed_bgra(frame, dst_w, dst_h, &mut self.bgra_scratch);
 
-        let params = EncodeFrameParams {
+        let mut params = EncodeFrameParams {
             width: dst_w,
             height: dst_h,
             pts_us: frame.pts_us,
@@ -752,27 +855,36 @@ impl LinuxEncoder {
             force_idr,
         };
 
-        match &mut self.inner {
-            #[cfg(feature = "linux-gst")]
-            EncoderImpl::GstHw(gst_enc) => gst_enc.encode_bgra(&self.bgra_scratch, params),
-            EncoderImpl::OpenH264(oh) => oh.encode_bgra(&self.bgra_scratch, params).map(Some),
-            EncoderImpl::Jpeg => {
-                bgra_to_rgb(&self.bgra_scratch, &mut self.rgb_scratch);
-                let mut jpeg_buf = Vec::with_capacity(64 * 1024);
-                let mut enc = JpegEncoder::new_with_quality(&mut jpeg_buf, JPEG_QUALITY);
-                enc.encode(&self.rgb_scratch, dst_w, dst_h, ExtendedColorType::Rgb8)
-                    .map_err(|e| HostError::Other(format!("JPEG encode failed: {e}")))?;
-                Ok(Some(EncodedPacket {
-                    config: None,
-                    frame_type: FrameType::JpegFrame,
-                    data: jpeg_buf,
-                    pts_us: frame.pts_us,
-                    width_px: dst_w,
-                    height_px: dst_h,
-                    is_hevc: false,
-                }))
+        #[cfg(feature = "linux-gst")]
+        if let EncoderImpl::GstHw(gst_enc) = &mut self.inner {
+            match gst_enc.encode_bgra(&self.bgra_scratch, params) {
+                Ok(pkt) => return Ok(pkt),
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        backend = ?self.backend,
+                        "GStreamer HW encode failed at runtime; falling back"
+                    );
+                    self.fallback_after_hw_failure(fps, bitrate_bps);
+                    params.force_idr = true;
+                }
             }
         }
+
+        if let EncoderImpl::OpenH264(oh) = &mut self.inner {
+            match oh.encode_bgra(&self.bgra_scratch, params) {
+                Ok(pkt) => return Ok(pkt),
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        "openh264 encode failed at runtime; falling back to JPEG"
+                    );
+                    self.fallback_to_jpeg();
+                }
+            }
+        }
+
+        self.encode_jpeg(dst_w, dst_h, frame.pts_us)
     }
 }
 
@@ -781,6 +893,7 @@ impl LinuxEncoder {
 pub mod gst_hw {
     use std::os::fd::{AsRawFd, OwnedFd};
     use std::sync::atomic::Ordering;
+    use std::sync::mpsc as std_mpsc;
     use std::sync::{Arc, OnceLock};
 
     use gstreamer as gst;
@@ -790,11 +903,13 @@ pub mod gst_hw {
 
     use super::{
         EncodeFrameParams, EncodedPacket, FrameEmitter, MAX_BITRATE_BPS, MIN_BITRATE_BPS,
-        StreamControlState,
+        StreamControlState, build_gst_encoder_fragment,
     };
     use crate::avcc::AnnexBFramer;
-    use crate::frame::{CodecKind, FrameType};
-    use crate::host::{EncoderBackend, HostError};
+    use crate::frame::{
+        CodecKind, Frame, FrameType, GeometryPayload, REASON_WINDOW_CLOSED, VideoConfigPayload,
+    };
+    use crate::host::{ControlMode, EncoderBackend, HostError, WindowCapabilities};
 
     static GST_INIT: OnceLock<Result<(), String>> = OnceLock::new();
 
@@ -841,25 +956,32 @@ pub mod gst_hw {
         ensure_init().is_ok() && gst::ElementFactory::find("pipewiresrc").is_some()
     }
 
-    fn build_encoder_fragment(factory: &str, codec: CodecKind, bitrate_kbps: u32) -> String {
-        let enc_opts = match factory {
-            "nvh264enc" | "nvh265enc" => format!(
-                "{factory} name=enc bitrate={bitrate_kbps} rc-mode=cbr zerolatency=true preset=low-latency-hq"
-            ),
-            "vaapih264enc" | "vaapih265enc" => format!(
-                "{factory} name=enc bitrate={bitrate_kbps} rate-control=cbr tune=low-power max-bframes=0"
-            ),
-            _ => format!("{factory} name=enc bitrate={bitrate_kbps} rate-control=cbr b-frames=0"),
-        };
-        let parser = match codec {
-            CodecKind::Hvc1 => {
-                "h265parse config-interval=-1 ! video/x-h265,stream-format=byte-stream,alignment=au"
+    fn wait_for_playing(
+        pipeline: &gst::Pipeline,
+        timeout: gst::ClockTime,
+        label: &str,
+    ) -> Result<(), HostError> {
+        let (state_res, current, _pending) = pipeline.state(timeout);
+        let ok = matches!(
+            state_res,
+            Ok(gst::StateChangeSuccess::Success | gst::StateChangeSuccess::NoPreroll)
+        ) && current == gst::State::Playing;
+        if ok {
+            return Ok(());
+        }
+        let bus_err = pipeline
+            .bus()
+            .and_then(|bus| bus.pop_filtered(&[gst::MessageType::Error]))
+            .and_then(|msg| match msg.view() {
+                gst::MessageView::Error(err) => Some(err.error().to_string()),
+                _ => None,
+            });
+        Err(HostError::Unavailable(match bus_err {
+            Some(detail) => format!("{label} failed to reach Playing: {detail}"),
+            None => {
+                format!("{label} failed to reach Playing (state={current:?}, res={state_res:?})")
             }
-            _ => {
-                "h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au"
-            }
-        };
-        format!("{enc_opts} ! {parser}")
+        }))
     }
 
     /// GStreamer `appsrc → videoconvert → <hwenc> → parser → appsink` encoder for BGRA frames.
@@ -871,6 +993,7 @@ pub mod gst_hw {
         appsink: Option<gst_app::AppSink>,
         enc_elem: Option<gst::Element>,
         framer: AnnexBFramer,
+        pending_config: Option<VideoConfigPayload>,
         width: u32,
         height: u32,
         fps: u32,
@@ -896,6 +1019,7 @@ pub mod gst_hw {
                 appsink: None,
                 enc_elem: None,
                 framer,
+                pending_config: None,
                 width: 0,
                 height: 0,
                 fps,
@@ -906,7 +1030,7 @@ pub mod gst_hw {
         fn rebuild_pipeline(&mut self, width: u32, height: u32, fps: u32) -> Result<(), HostError> {
             self.teardown();
             let bitrate_kbps = (self.bitrate_bps / 1000).max(500);
-            let enc_frag = build_encoder_fragment(self.factory, self.codec, bitrate_kbps);
+            let enc_frag = build_gst_encoder_fragment(self.factory, self.codec, bitrate_kbps);
             let desc = format!(
                 "appsrc name=src is-live=true format=time do-timestamp=false \
                  caps=video/x-raw,format=BGRA,width={width},height={height},framerate={fps}/1 \
@@ -929,9 +1053,18 @@ pub mod gst_hw {
                 .ok_or_else(|| HostError::Other("missing appsink in gst pipeline".to_owned()))?;
             let enc_elem = pipeline.by_name("enc");
 
-            pipeline
-                .set_state(gst::State::Playing)
-                .map_err(|e| HostError::Other(format!("gst set_state(Playing) failed: {e}")))?;
+            if let Err(e) = pipeline.set_state(gst::State::Playing) {
+                let _ = pipeline.set_state(gst::State::Null);
+                return Err(HostError::Other(format!(
+                    "gst set_state(Playing) failed: {e}"
+                )));
+            }
+            if let Err(e) =
+                wait_for_playing(&pipeline, gst::ClockTime::from_seconds(2), "gst appsrc")
+            {
+                let _ = pipeline.set_state(gst::State::Null);
+                return Err(e);
+            }
 
             self.pipeline = Some(pipeline);
             self.appsrc = Some(appsrc);
@@ -940,6 +1073,7 @@ pub mod gst_hw {
             self.width = width;
             self.height = height;
             self.fps = fps;
+            self.pending_config = None;
             self.framer = AnnexBFramer::new(self.codec)
                 .map_err(|e| HostError::Other(format!("AnnexBFramer reset: {e}")))?;
             Ok(())
@@ -952,6 +1086,7 @@ pub mod gst_hw {
             self.appsrc = None;
             self.appsink = None;
             self.enc_elem = None;
+            self.pending_config = None;
         }
 
         fn update_bitrate(&mut self, bitrate_bps: u32) {
@@ -991,6 +1126,16 @@ pub mod gst_hw {
             {
                 self.rebuild_pipeline(params.width, params.height, params.fps)?;
             }
+            if let Some(bus) = self.pipeline.as_ref().and_then(|p| p.bus())
+                && let Some(msg) = bus.pop_filtered(&[gst::MessageType::Error])
+                && let gst::MessageView::Error(err) = msg.view()
+            {
+                let detail = err.error().to_string();
+                self.teardown();
+                return Err(HostError::Other(format!(
+                    "gst appsrc pipeline error: {detail}"
+                )));
+            }
             self.update_bitrate(params.bitrate_bps);
             if params.force_idr {
                 self.send_force_key_unit();
@@ -1028,6 +1173,14 @@ pub mod gst_hw {
                 .push_annex_b(map.as_slice())
                 .map_err(|e| HostError::Other(format!("gst AVCC/HVCC framing: {e}")))?;
 
+            if framed.data.is_empty() {
+                if framed.config.is_some() {
+                    self.pending_config = framed.config;
+                }
+                return Ok(None);
+            }
+
+            let config = framed.config.or_else(|| self.pending_config.take());
             let is_key =
                 framed.is_keyframe || !out_buf.flags().contains(gst::BufferFlags::DELTA_UNIT);
             let frame_type = if is_key {
@@ -1037,7 +1190,7 @@ pub mod gst_hw {
             };
 
             Ok(Some(EncodedPacket {
-                config: framed.config,
+                config,
                 frame_type,
                 data: framed.data,
                 pts_us: params.pts_us,
@@ -1068,14 +1221,29 @@ pub mod gst_hw {
         pub initial_w: u32,
         /// Initial stream height in pixels.
         pub initial_h: u32,
+        /// Optional logical stream dimensions from the portal (`PortalStreamInfo.size`).
+        pub portal_logical_size: Option<(f64, f64)>,
+        /// Optional known backing scale factor (e.g. from EIS `Region.scale`).
+        pub known_scale: Option<f32>,
+        /// Stream window origin `(x, y)` in logical coordinates.
+        pub window_origin: (f64, f64),
+        /// Window title for emitted `Geometry` updates.
+        pub title: String,
+        /// Whether this stream is running in-place (`degraded_inplace`).
+        pub degraded_inplace: bool,
+        /// Capabilities advertised in emitted `Geometry` updates.
+        pub capabilities: WindowCapabilities,
     }
 
     /// Run a zero-copy Wayland `pipewiresrc` DMA-BUF → VA-API/NVENC → `appsink` loop on a
-    /// dedicated thread, emitting framed packets directly via `emitter`.
+    /// dedicated thread, signaling startup readiness on `startup_tx` once the pipeline reaches
+    /// `Playing` (so callers can fall back cleanly on failure) and emitting framed packets via
+    /// `emitter`.
     pub fn run_pipewire_hw_pipeline(
         cfg: PipeWireHwConfig,
         control: Arc<StreamControlState>,
         mut emitter: FrameEmitter,
+        startup_tx: std_mpsc::Sender<Result<(), HostError>>,
     ) -> Result<(), HostError> {
         let PipeWireHwConfig {
             pw_fd,
@@ -1084,10 +1252,24 @@ pub mod gst_hw {
             factory,
             initial_w,
             initial_h,
+            portal_logical_size,
+            known_scale,
+            window_origin,
+            title,
+            degraded_inplace,
+            capabilities,
         } = cfg;
-        ensure_init()?;
+        let fail_startup = |err: HostError| -> Result<(), HostError> {
+            let msg = err.to_string();
+            let _ = startup_tx.send(Err(err));
+            Err(HostError::Unavailable(msg))
+        };
+
+        if let Err(e) = ensure_init() {
+            return fail_startup(e);
+        }
         let bitrate_kbps = (control.bitrate_bps.load(Ordering::Relaxed) / 1000).max(500);
-        let enc_frag = build_encoder_fragment(factory, codec, bitrate_kbps);
+        let enc_frag = build_gst_encoder_fragment(factory, codec, bitrate_kbps);
         let fd_clause = match &pw_fd {
             Some(fd) => format!("fd={}", fd.as_raw_fd()),
             None => String::new(),
@@ -1097,31 +1279,92 @@ pub mod gst_hw {
              ! videoconvert ! {enc_frag} \
              ! appsink name=sink sync=false max-buffers=2 drop=true"
         );
-        let elem = gst::parse::launch(&desc)
-            .map_err(|e| HostError::Other(format!("gst pipewiresrc launch failed: {e}")))?;
-        let pipeline = elem
-            .dynamic_cast::<gst::Pipeline>()
-            .map_err(|_| HostError::Other("gst element is not a Pipeline".to_owned()))?;
-        let appsink = pipeline
+        let elem = match gst::parse::launch(&desc) {
+            Ok(e) => e,
+            Err(e) => {
+                return fail_startup(HostError::Other(format!(
+                    "gst pipewiresrc launch failed: {e}"
+                )));
+            }
+        };
+        let pipeline = match elem.dynamic_cast::<gst::Pipeline>() {
+            Ok(p) => p,
+            Err(_) => {
+                return fail_startup(HostError::Other(
+                    "gst element is not a Pipeline".to_owned(),
+                ));
+            }
+        };
+        let Some(appsink) = pipeline
             .by_name("sink")
             .and_then(|e| e.dynamic_cast::<gst_app::AppSink>().ok())
-            .ok_or_else(|| {
-                HostError::Other("missing appsink in pipewiresrc pipeline".to_owned())
-            })?;
+        else {
+            return fail_startup(HostError::Other(
+                "missing appsink in pipewiresrc pipeline".to_owned(),
+            ));
+        };
         let enc_elem = pipeline.by_name("enc");
 
-        pipeline
-            .set_state(gst::State::Playing)
-            .map_err(|e| HostError::Other(format!("gst pipewiresrc Playing failed: {e}")))?;
+        if let Err(e) = pipeline.set_state(gst::State::Playing) {
+            let _ = pipeline.set_state(gst::State::Null);
+            return fail_startup(HostError::Other(format!(
+                "gst pipewiresrc Playing failed: {e}"
+            )));
+        }
+        if let Err(e) = wait_for_playing(
+            &pipeline,
+            gst::ClockTime::from_seconds(3),
+            "gst pipewiresrc",
+        ) {
+            let _ = pipeline.set_state(gst::State::Null);
+            return fail_startup(e);
+        }
 
-        let mut framer = AnnexBFramer::new(codec)
-            .map_err(|e| HostError::Other(format!("AnnexBFramer init: {e}")))?;
+        let mut framer = match AnnexBFramer::new(codec) {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = pipeline.set_state(gst::State::Null);
+                return fail_startup(HostError::Other(format!("AnnexBFramer init: {e}")));
+            }
+        };
+
+        // Pipeline has reached Playing: notify caller that HW zero-copy startup succeeded.
+        let _ = startup_tx.send(Ok(()));
+
         let mut cur_w = initial_w.max(2);
         let mut cur_h = initial_h.max(2);
         let mut last_bitrate = control.bitrate_bps.load(Ordering::Relaxed);
+        let mut pending_config: Option<VideoConfigPayload> = None;
+        let mut sent_geom = false;
+        let mut sticky_scale = known_scale.filter(|&s| s.is_finite() && s > 1.0);
         let start = std::time::Instant::now();
+        let bus = pipeline.bus();
 
         while !control.is_stopped() {
+            if let Some(ref b) = bus
+                && let Some(msg) = b.pop_filtered(&[gst::MessageType::Error, gst::MessageType::Eos])
+            {
+                match msg.view() {
+                    gst::MessageView::Error(err) => {
+                        let detail = err.error().to_string();
+                        tracing::warn!(error = %detail, "GStreamer pipewiresrc bus error");
+                        if let Ok(ef) =
+                            Frame::error(format!("GStreamer pipeline error: {detail}"), false)
+                        {
+                            let _ = emitter.emit_control_frame(ef);
+                        }
+                        break;
+                    }
+                    gst::MessageView::Eos(..) => {
+                        if let Ok(closed) = Frame::closed(REASON_WINDOW_CLOSED) {
+                            let _ = emitter.emit_control_frame(closed);
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+
             if control.take_force_idr()
                 && let Some(pad) = appsink.static_pad("sink")
             {
@@ -1143,6 +1386,7 @@ pub mod gst_hw {
             let Some(sample) = appsink.try_pull_sample(gst::ClockTime::from_mseconds(50)) else {
                 continue;
             };
+            let prev_dims = (cur_w, cur_h);
             if let Some(caps) = sample.caps()
                 && let Some(s) = caps.structure(0)
             {
@@ -1166,10 +1410,23 @@ pub mod gst_hw {
             let Ok(framed) = framer.push_annex_b(map.as_slice()) else {
                 continue;
             };
+            if framed.data.is_empty() {
+                if framed.config.is_some() {
+                    pending_config = framed.config;
+                }
+                continue;
+            }
+            let config = framed.config.or_else(|| pending_config.take());
             let is_key = framed.is_keyframe || !buf.flags().contains(gst::BufferFlags::DELTA_UNIT);
             let pts_us = start.elapsed().as_micros() as u64;
+            let (logical_w, logical_h, eff_scale) =
+                super::compute_logical_and_scale(cur_w, cur_h, portal_logical_size, sticky_scale);
+            if sticky_scale.is_none() && eff_scale > 1.0 {
+                sticky_scale = Some(eff_scale);
+            }
+            emitter.set_flags_state(eff_scale, degraded_inplace, ControlMode::Hid);
             let pkt = EncodedPacket {
-                config: framed.config,
+                config,
                 frame_type: if is_key {
                     FrameType::VideoKey
                 } else {
@@ -1181,8 +1438,29 @@ pub mod gst_hw {
                 height_px: cur_h,
                 is_hevc: codec == CodecKind::Hvc1,
             };
-            if !emitter.emit_packet(pkt, f64::from(cur_w), f64::from(cur_h)) {
+            if !emitter.emit_packet(pkt, logical_w, logical_h) {
                 break;
+            }
+            if !sent_geom || prev_dims != (cur_w, cur_h) {
+                sent_geom = true;
+                let geom = GeometryPayload {
+                    logical_w,
+                    logical_h,
+                    window_x: window_origin.0,
+                    window_y: window_origin.1,
+                    scale: eff_scale,
+                    clamped: false,
+                    title: title.clone(),
+                    focused: true,
+                    control_mode: ControlMode::Hid,
+                    degraded_inplace,
+                    capabilities,
+                };
+                if let Ok(gf) = Frame::geometry(&geom)
+                    && !emitter.emit_control_frame(gf)
+                {
+                    break;
+                }
             }
         }
 
@@ -1190,6 +1468,41 @@ pub mod gst_hw {
         drop(pw_fd);
         Ok(())
     }
+}
+
+/// Derive consistent `(logical_w, logical_h, scale)` from physical buffer dimensions `(phys_w, phys_h)`,
+/// optional portal logical size `(portal_w, portal_h)`, and an optional known HiDPI scale
+/// (e.g. from EIS `Region.scale` or a previously detected scale).
+#[must_use]
+pub fn compute_logical_and_scale(
+    phys_w: u32,
+    phys_h: u32,
+    portal_logical_size: Option<(f64, f64)>,
+    known_scale: Option<f32>,
+) -> (f64, f64, f32) {
+    let pw = f64::from(phys_w.max(1));
+    let ph = f64::from(phys_h.max(1));
+    if let Some(s) = known_scale
+        && s.is_finite()
+        && s > 1.0
+    {
+        let scale = s.clamp(1.0, 4.0);
+        return (pw / f64::from(scale), ph / f64::from(scale), scale);
+    }
+    if let Some((lw, lh)) = portal_logical_size
+        && lw >= 1.0
+        && lh >= 1.0
+    {
+        let ratio_w = pw / lw;
+        let ratio_h = ph / lh;
+        // Treat matching aspect ratio within 5% as the same logical window at scale = ratio.
+        let aspect_close = (ratio_w - ratio_h).abs() / ratio_w.max(ratio_h).max(1.0) <= 0.05;
+        if aspect_close && ratio_w >= 1.0 {
+            let scale = (ratio_w as f32).clamp(1.0, 4.0);
+            return (pw / f64::from(scale), ph / f64::from(scale), scale);
+        }
+    }
+    (pw, ph, 1.0)
 }
 
 #[cfg(test)]
@@ -1251,7 +1564,8 @@ mod tests {
                     force_idr: control.take_force_idr(),
                 },
             )
-            .expect("first frame encode");
+            .expect("first frame encode")
+            .expect("first packet");
         assert_eq!(pkt1.frame_type, FrameType::VideoKey);
         assert!(!pkt1.data.is_empty());
         let vcfg = pkt1.config.expect("first IDR must emit VideoConfig");
@@ -1272,7 +1586,8 @@ mod tests {
                     force_idr: false,
                 },
             )
-            .expect("second frame encode");
+            .expect("second frame encode")
+            .expect("second packet");
         assert!(!pkt2.data.is_empty());
         assert!(pkt2.config.is_none());
 
@@ -1290,7 +1605,8 @@ mod tests {
                     force_idr: true,
                 },
             )
-            .expect("forced IDR encode");
+            .expect("forced IDR encode")
+            .expect("third packet");
         assert_eq!(pkt3.frame_type, FrameType::VideoKey);
     }
 
@@ -1318,5 +1634,112 @@ mod tests {
         assert!(pkt.data.len() > 4);
         assert_eq!(&pkt.data[..2], &[0xFF, 0xD8]);
         assert_eq!(&pkt.data[pkt.data.len() - 2..], &[0xFF, 0xD9]);
+    }
+
+    #[test]
+    fn gst_encoder_fragment_omits_b_frames_on_low_power_vaapi() {
+        let lp_h264 = build_gst_encoder_fragment("vah264lpenc", CodecKind::Avc1, 4000);
+        assert!(!lp_h264.contains("b-frames"), "got {lp_h264}");
+        assert!(lp_h264.contains("vah264lpenc name=enc bitrate=4000 rate-control=cbr"));
+
+        let lp_h265 = build_gst_encoder_fragment("vah265lpenc", CodecKind::Hvc1, 4000);
+        assert!(!lp_h265.contains("b-frames"), "got {lp_h265}");
+        assert!(lp_h265.contains("h265parse"));
+
+        let va_h264 = build_gst_encoder_fragment("vah264enc", CodecKind::Avc1, 4000);
+        assert!(va_h264.contains("b-frames=0"), "got {va_h264}");
+
+        let vaapi_legacy = build_gst_encoder_fragment("vaapih264enc", CodecKind::Avc1, 4000);
+        assert!(vaapi_legacy.contains("max-bframes=0"), "got {vaapi_legacy}");
+
+        let nvenc = build_gst_encoder_fragment("nvh264enc", CodecKind::Avc1, 4000);
+        assert!(nvenc.contains("zerolatency=true"), "got {nvenc}");
+    }
+
+    #[test]
+    fn runtime_fallback_transitions_backend_and_codec_to_jpeg_and_openh264() {
+        let cfg = StreamConfig {
+            codecs: vec![CodecKind::Avc1, CodecKind::Jpeg],
+            prefer_hevc: false,
+            allow_hevc: false,
+            max_edge: 1440,
+            fps: 30,
+            scale: 1,
+        };
+        let control = StreamControlState::new(&cfg);
+        let mut enc = LinuxEncoder::new(&cfg, 2_000_000).expect("encoder");
+
+        // Simulate HW failure falling back to OpenH264.
+        enc.fallback_after_hw_failure(30, 2_000_000);
+        assert_eq!(enc.backend(), EncoderBackend::Openh264);
+        assert_eq!(enc.codec(), CodecKind::Avc1);
+
+        // Simulate OpenH264 runtime failure falling back to JPEG.
+        enc.fallback_to_jpeg();
+        assert_eq!(enc.backend(), EncoderBackend::Jpeg);
+        assert_eq!(enc.codec(), CodecKind::Jpeg);
+
+        let frame = synthetic_bgra(64, 48, 3);
+        let pkt = enc
+            .encode(&frame, &control)
+            .expect("jpeg encode after fallback")
+            .expect("jpeg packet");
+        assert_eq!(pkt.frame_type, FrameType::JpegFrame);
+        assert_eq!(&pkt.data[..2], &[0xFF, 0xD8]);
+    }
+
+    #[test]
+    fn frame_emitter_skips_empty_media_packets() {
+        let cfg = StreamConfig {
+            codecs: vec![CodecKind::Avc1],
+            prefer_hevc: false,
+            allow_hevc: false,
+            max_edge: 1440,
+            fps: 30,
+            scale: 1,
+        };
+        let control = StreamControlState::new(&cfg);
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut emitter = FrameEmitter::new(tx, control, 1.0, true, ControlMode::Hid);
+
+        let empty_pkt = EncodedPacket {
+            config: Some(VideoConfigPayload {
+                codec: "avc1.42E01E".to_owned(),
+                extradata: vec![1, 0x42, 0xE0, 0x1E],
+            }),
+            frame_type: FrameType::VideoKey,
+            data: Vec::new(),
+            pts_us: 1000,
+            width_px: 160,
+            height_px: 120,
+            is_hevc: false,
+        };
+        assert!(emitter.emit_packet(empty_pkt, 160.0, 120.0));
+
+        // Only VideoConfig should be emitted; the 0-byte VideoKey must be skipped.
+        let first = rx.try_recv().expect("VideoConfig emitted");
+        assert_eq!(first.header.frame_type, FrameType::VideoConfig);
+        assert!(rx.try_recv().is_err(), "0-byte VideoKey must not be emitted");
+    }
+
+    #[test]
+    fn compute_logical_and_scale_handles_hidpi_and_known_scale() {
+        // 2x HiDPI from portal logical size 800x600 vs physical 1600x1200.
+        let (lw, lh, s) = compute_logical_and_scale(1600, 1200, Some((800.0, 600.0)), None);
+        assert!((lw - 800.0).abs() < 0.01);
+        assert!((lh - 600.0).abs() < 0.01);
+        assert!((s - 2.0).abs() < 0.01);
+
+        // Known EIS scale 2.0 persists even if window resized to 1000x800 physical.
+        let (lw2, lh2, s2) = compute_logical_and_scale(1000, 800, Some((800.0, 600.0)), Some(2.0));
+        assert!((lw2 - 500.0).abs() < 0.01);
+        assert!((lh2 - 400.0).abs() < 0.01);
+        assert!((s2 - 2.0).abs() < 0.01);
+
+        // Without portal size or known scale, defaults to 1.0.
+        let (lw3, lh3, s3) = compute_logical_and_scale(1280, 720, None, None);
+        assert!((lw3 - 1280.0).abs() < 0.01);
+        assert!((lh3 - 720.0).abs() < 0.01);
+        assert!((s3 - 1.0).abs() < 0.01);
     }
 }

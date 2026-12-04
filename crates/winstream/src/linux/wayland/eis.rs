@@ -1,8 +1,11 @@
 //! Pure-Rust `reis 0.7` (`libei`) sender client speaking over `RemoteDesktop.ConnectToEIS()` FD
 //! with region `mapping_id` routing and `xkbcommon` keymap translation (design 240 §2.0, §5).
 
+use std::collections::HashMap;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -32,6 +35,7 @@ enum EisCommand {
 /// Active `libei` sender session backed by a dedicated polling thread.
 pub struct EisInputClient {
     cmd_tx: std_mpsc::Sender<EisCommand>,
+    region_scale_bits: Arc<AtomicU32>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -51,17 +55,35 @@ impl EisInputClient {
         .map_err(|e| HostError::Unavailable(format!("reis handshake failed: {e:?}")))?;
 
         let (cmd_tx, cmd_rx) = std_mpsc::channel::<EisCommand>();
+        let region_scale_bits = Arc::new(AtomicU32::new(0));
+        let scale_slot = Arc::clone(&region_scale_bits);
+        let (ready_tx, ready_rx) = std_mpsc::channel::<()>();
         let thread = thread::Builder::new()
             .name("winstream-eis".to_owned())
             .spawn(move || {
-                run_eis_loop(context, resp, mapping_id, cmd_rx);
+                run_eis_loop(context, resp, mapping_id, scale_slot, ready_tx, cmd_rx);
             })
             .map_err(|e| HostError::Other(format!("spawn EIS thread: {e}")))?;
 
+        // Wait briefly for initial EIS seat/device/region discovery so region_scale() is populated.
+        let _ = ready_rx.recv_timeout(Duration::from_millis(300));
+
         Ok(Self {
             cmd_tx,
+            region_scale_bits,
             thread: Some(thread),
         })
+    }
+
+    /// Physical HiDPI scale reported by the matched EIS pointer [`Region`], if advertised (`> 0`).
+    #[must_use]
+    pub fn region_scale(&self) -> Option<f32> {
+        let bits = self.region_scale_bits.load(Ordering::Acquire);
+        if bits == 0 {
+            return None;
+        }
+        let s = f32::from_bits(bits);
+        (s.is_finite() && s > 0.0).then_some(s)
     }
 
     /// Dispatch a single [`WindowInputEvent`] through the `libei` sender session.
@@ -94,15 +116,81 @@ impl Drop for EisInputClient {
     }
 }
 
+/// Per-EIS-`Device` resumed/emulating lifecycle state (deduplicated across combined capabilities).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DeviceRunState {
+    resumed: bool,
+    emulating: bool,
+}
+
+impl DeviceRunState {
+    /// Handle `EiEvent::DeviceResumed`. Returns `true` iff the caller must send `start_emulating`.
+    fn on_resumed(&mut self) -> bool {
+        self.resumed = true;
+        if !self.emulating {
+            self.emulating = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Handle `EiEvent::DevicePaused`.
+    fn on_paused(&mut self) {
+        self.resumed = false;
+        self.emulating = false;
+    }
+
+    /// Check whether the device can emit events right now.
+    ///
+    /// Returns `Ok(true)` if the caller must send `start_emulating` first, `Ok(false)` if already
+    /// emulating, or `Err(Unavailable)` if the device is paused (never emulates a paused device).
+    fn ensure_emulating(&mut self) -> Result<bool, HostError> {
+        if !self.resumed {
+            return Err(HostError::Unavailable(
+                "EIS device is paused; cannot emit input".to_owned(),
+            ));
+        }
+        if !self.emulating {
+            self.emulating = true;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+}
+
+/// Return only the modifier bits requested in `requested` that are NOT already held in `held`.
+#[must_use]
+const fn transient_modifiers(requested: KeyModifiers, held: KeyModifiers) -> KeyModifiers {
+    KeyModifiers {
+        shift: requested.shift && !held.shift,
+        ctrl: requested.ctrl && !held.ctrl,
+        alt: requested.alt && !held.alt,
+        meta: requested.meta && !held.meta,
+    }
+}
+
+fn update_held_modifier(held: &mut KeyModifiers, evdev: u32, pressed: bool) {
+    match evdev {
+        EVDEV_KEY_LEFTSHIFT | 54 => held.shift = pressed,
+        EVDEV_KEY_LEFTCTRL | 97 => held.ctrl = pressed,
+        EVDEV_KEY_LEFTALT | 100 => held.alt = pressed,
+        EVDEV_KEY_LEFTMETA | 126 => held.meta = pressed,
+        _ => {}
+    }
+}
+
 struct EisState {
     context: ei::Context,
     converter: EiEventConverter,
     mapping_id: Option<String>,
+    region_scale_bits: Arc<AtomicU32>,
     pointer_device: Option<Device>,
     keyboard_device: Option<Device>,
     text_device: Option<Device>,
-    emulating_pointer: bool,
-    emulating_keyboard: bool,
+    device_states: HashMap<Device, DeviceRunState>,
+    held_modifiers: KeyModifiers,
     sequence: u32,
     last_serial: u32,
     xkb_map: XkbReverseMap,
@@ -114,22 +202,41 @@ impl EisState {
         context: ei::Context,
         resp: reis::handshake::HandshakeResp,
         mapping_id: Option<String>,
+        region_scale_bits: Arc<AtomicU32>,
     ) -> Self {
         let converter = EiEventConverter::new(&context, resp);
         Self {
             context,
             converter,
             mapping_id,
+            region_scale_bits,
             pointer_device: None,
             keyboard_device: None,
             text_device: None,
-            emulating_pointer: false,
-            emulating_keyboard: false,
+            device_states: HashMap::new(),
+            held_modifiers: KeyModifiers::default(),
             sequence: 1,
             last_serial: 0,
             xkb_map: XkbReverseMap::from_default_keymap(),
             start: Instant::now(),
         }
+    }
+
+    fn is_tracked_device(&self, dev: &Device) -> bool {
+        self.pointer_device.as_ref() == Some(dev)
+            || self.keyboard_device.as_ref() == Some(dev)
+            || self.text_device.as_ref() == Some(dev)
+    }
+
+    fn select_region<'a>(&self, dev: &'a Device) -> Option<&'a Region> {
+        self.mapping_id
+            .as_deref()
+            .and_then(|want| {
+                dev.regions()
+                    .iter()
+                    .find(|r| r.mapping_id.as_deref() == Some(want))
+            })
+            .or_else(|| dev.regions().first())
     }
 
     fn poll_server_events(&mut self, timeout_ms: i32) {
@@ -173,6 +280,7 @@ impl EisState {
             }
             EiEvent::DeviceAdded(evt) => {
                 let dev = evt.device;
+                self.device_states.entry(dev.clone()).or_default();
                 if dev.has_capability(DeviceCapability::PointerAbsolute)
                     || dev.has_capability(DeviceCapability::Pointer)
                     || dev.has_capability(DeviceCapability::Button)
@@ -183,8 +291,14 @@ impl EisState {
                             .any(|r| r.mapping_id.as_deref() == Some(want))
                     });
                     if self.pointer_device.is_none() || prefer_this {
+                        if let Some(region) = self.select_region(&dev)
+                            && region.scale.is_finite()
+                            && region.scale > 0.0
+                        {
+                            self.region_scale_bits
+                                .store(region.scale.to_bits(), Ordering::Release);
+                        }
                         self.pointer_device = Some(dev.clone());
-                        self.emulating_pointer = false;
                     }
                 }
                 if dev.has_capability(DeviceCapability::Keyboard) {
@@ -194,7 +308,6 @@ impl EisState {
                         self.xkb_map = parsed;
                     }
                     self.keyboard_device = Some(dev.clone());
-                    self.emulating_keyboard = false;
                 }
                 if dev.has_capability(DeviceCapability::Text) {
                     self.text_device = Some(dev);
@@ -202,39 +315,30 @@ impl EisState {
             }
             EiEvent::DeviceResumed(evt) => {
                 self.last_serial = evt.serial;
-                if self.pointer_device.as_ref() == Some(&evt.device) && !self.emulating_pointer {
-                    evt.device
-                        .device()
-                        .start_emulating(self.last_serial, self.sequence);
-                    self.sequence = self.sequence.wrapping_add(1);
-                    self.emulating_pointer = true;
-                }
-                if self.keyboard_device.as_ref() == Some(&evt.device) && !self.emulating_keyboard {
-                    evt.device
-                        .device()
-                        .start_emulating(self.last_serial, self.sequence);
-                    self.sequence = self.sequence.wrapping_add(1);
-                    self.emulating_keyboard = true;
+                if self.is_tracked_device(&evt.device) {
+                    let st = self.device_states.entry(evt.device.clone()).or_default();
+                    if st.on_resumed() {
+                        evt.device
+                            .device()
+                            .start_emulating(self.last_serial, self.sequence);
+                        self.sequence = self.sequence.wrapping_add(1);
+                    }
                 }
                 let _ = self.context.flush();
             }
             EiEvent::DevicePaused(evt) => {
                 self.last_serial = evt.serial;
-                if self.pointer_device.as_ref() == Some(&evt.device) {
-                    self.emulating_pointer = false;
-                }
-                if self.keyboard_device.as_ref() == Some(&evt.device) {
-                    self.emulating_keyboard = false;
+                if let Some(st) = self.device_states.get_mut(&evt.device) {
+                    st.on_paused();
                 }
             }
             EiEvent::DeviceRemoved(evt) => {
+                self.device_states.remove(&evt.device);
                 if self.pointer_device.as_ref() == Some(&evt.device) {
                     self.pointer_device = None;
-                    self.emulating_pointer = false;
                 }
                 if self.keyboard_device.as_ref() == Some(&evt.device) {
                     self.keyboard_device = None;
-                    self.emulating_keyboard = false;
                 }
                 if self.text_device.as_ref() == Some(&evt.device) {
                     self.text_device = None;
@@ -248,18 +352,8 @@ impl EisState {
         self.start.elapsed().as_micros() as u64
     }
 
-    fn map_to_region<'a>(&self, dev: &'a Device, wx: f64, wy: f64) -> (f32, f32) {
-        let chosen: Option<&'a Region> = self
-            .mapping_id
-            .as_deref()
-            .and_then(|want| {
-                dev.regions()
-                    .iter()
-                    .find(|r| r.mapping_id.as_deref() == Some(want))
-            })
-            .or_else(|| dev.regions().first());
-
-        if let Some(r) = chosen {
+    fn map_to_region(&self, dev: &Device, wx: f64, wy: f64) -> (f32, f32) {
+        if let Some(r) = self.select_region(dev) {
             let x = (f64::from(r.x) + wx).clamp(f64::from(r.x), f64::from(r.x + r.width));
             let y = (f64::from(r.y) + wy).clamp(f64::from(r.y), f64::from(r.y + r.height));
             (x as f32, y as f32)
@@ -268,26 +362,32 @@ impl EisState {
         }
     }
 
-    fn ensure_pointer_emulating(&mut self) -> Option<Device> {
-        let dev = self.pointer_device.clone()?;
-        if !self.emulating_pointer {
+    fn ensure_device_emulating(&mut self, dev: &Device) -> Result<(), HostError> {
+        let st = self.device_states.entry(dev.clone()).or_default();
+        if st.ensure_emulating()? {
             let serial = self.last_serial.max(self.converter.connection().serial());
             dev.device().start_emulating(serial, self.sequence);
             self.sequence = self.sequence.wrapping_add(1);
-            self.emulating_pointer = true;
         }
-        Some(dev)
+        Ok(())
     }
 
-    fn ensure_keyboard_emulating(&mut self) -> Option<Device> {
-        let dev = self.keyboard_device.clone()?;
-        if !self.emulating_keyboard {
-            let serial = self.last_serial.max(self.converter.connection().serial());
-            dev.device().start_emulating(serial, self.sequence);
-            self.sequence = self.sequence.wrapping_add(1);
-            self.emulating_keyboard = true;
-        }
-        Some(dev)
+    fn ensure_pointer_emulating(&mut self) -> Result<Device, HostError> {
+        let dev = self
+            .pointer_device
+            .clone()
+            .ok_or_else(|| HostError::Unavailable("no EIS pointer device available".to_owned()))?;
+        self.ensure_device_emulating(&dev)?;
+        Ok(dev)
+    }
+
+    fn ensure_keyboard_emulating(&mut self) -> Result<Device, HostError> {
+        let dev = self
+            .keyboard_device
+            .clone()
+            .ok_or_else(|| HostError::Unavailable("no EIS keyboard device available".to_owned()))?;
+        self.ensure_device_emulating(&dev)?;
+        Ok(dev)
     }
 
     fn send_frame(&self, dev: &Device) {
@@ -297,9 +397,7 @@ impl EisState {
     }
 
     fn send_key(&mut self, evdev: u32, pressed: bool) -> Result<(), HostError> {
-        let dev = self
-            .ensure_keyboard_emulating()
-            .ok_or_else(|| HostError::Unavailable("no EIS keyboard device available".to_owned()))?;
+        let dev = self.ensure_keyboard_emulating()?;
         let kb = dev
             .interface::<ei::Keyboard>()
             .ok_or_else(|| HostError::Unavailable("EIS device lacks ei_keyboard".to_owned()))?;
@@ -343,7 +441,7 @@ impl EisState {
 
         match event {
             WindowInputEvent::Move { x, y } => {
-                if let Some(dev) = self.ensure_pointer_emulating()
+                if let Ok(dev) = self.ensure_pointer_emulating()
                     && let Some(ptr_abs) = dev.interface::<ei::PointerAbsolute>()
                 {
                     let (rx, ry) = self.map_to_region(&dev, x, y);
@@ -356,44 +454,38 @@ impl EisState {
                 y,
                 button,
                 click_count: _,
-                modifiers,
+                modifiers: _,
             } => {
+                // Do not synthesize transient modifier press/release in MouseDown/MouseUp;
+                // modifiers are delivered via KeyDown/KeyUp so held Shift-click / Ctrl-drag stay intact.
                 let btn_code = mouse_button_to_evdev(button);
-                self.with_modifiers(modifiers, |this| {
-                    if let Some(dev) = this.ensure_pointer_emulating() {
-                        if let Some(ptr_abs) = dev.interface::<ei::PointerAbsolute>() {
-                            let (rx, ry) = this.map_to_region(&dev, x, y);
-                            ptr_abs.motion_absolute(rx, ry);
-                        }
-                        if let Some(btn) = dev.interface::<ei::Button>() {
-                            btn.button(btn_code, ButtonState::Press);
-                        }
-                        this.send_frame(&dev);
-                    }
-                    Ok(())
-                })?;
+                let dev = self.ensure_pointer_emulating()?;
+                if let Some(ptr_abs) = dev.interface::<ei::PointerAbsolute>() {
+                    let (rx, ry) = self.map_to_region(&dev, x, y);
+                    ptr_abs.motion_absolute(rx, ry);
+                }
+                if let Some(btn) = dev.interface::<ei::Button>() {
+                    btn.button(btn_code, ButtonState::Press);
+                }
+                self.send_frame(&dev);
             }
             WindowInputEvent::MouseUp {
                 x,
                 y,
                 button,
                 click_count: _,
-                modifiers,
+                modifiers: _,
             } => {
                 let btn_code = mouse_button_to_evdev(button);
-                self.with_modifiers(modifiers, |this| {
-                    if let Some(dev) = this.ensure_pointer_emulating() {
-                        if let Some(ptr_abs) = dev.interface::<ei::PointerAbsolute>() {
-                            let (rx, ry) = this.map_to_region(&dev, x, y);
-                            ptr_abs.motion_absolute(rx, ry);
-                        }
-                        if let Some(btn) = dev.interface::<ei::Button>() {
-                            btn.button(btn_code, ButtonState::Released);
-                        }
-                        this.send_frame(&dev);
-                    }
-                    Ok(())
-                })?;
+                let dev = self.ensure_pointer_emulating()?;
+                if let Some(ptr_abs) = dev.interface::<ei::PointerAbsolute>() {
+                    let (rx, ry) = self.map_to_region(&dev, x, y);
+                    ptr_abs.motion_absolute(rx, ry);
+                }
+                if let Some(btn) = dev.interface::<ei::Button>() {
+                    btn.button(btn_code, ButtonState::Released);
+                }
+                self.send_frame(&dev);
             }
             WindowInputEvent::Scroll {
                 x,
@@ -403,25 +495,25 @@ impl EisState {
                 pixel_delta,
                 modifiers,
             } => {
-                self.with_modifiers(modifiers, |this| {
-                    if let Some(dev) = this.ensure_pointer_emulating() {
-                        if let Some(ptr_abs) = dev.interface::<ei::PointerAbsolute>() {
-                            let (rx, ry) = this.map_to_region(&dev, x, y);
-                            ptr_abs.motion_absolute(rx, ry);
-                        }
-                        if let Some(scroll) = dev.interface::<ei::Scroll>() {
-                            if pixel_delta {
-                                scroll.scroll(dx as f32, dy as f32);
-                            } else {
-                                // EIS discrete scroll uses 120 units per wheel detent.
-                                scroll.scroll_discrete(
-                                    (dx * 120.0).round() as i32,
-                                    (dy * 120.0).round() as i32,
-                                );
-                            }
-                        }
-                        this.send_frame(&dev);
+                let extra_mods = transient_modifiers(modifiers, self.held_modifiers);
+                self.with_modifiers(extra_mods, |this| {
+                    let dev = this.ensure_pointer_emulating()?;
+                    if let Some(ptr_abs) = dev.interface::<ei::PointerAbsolute>() {
+                        let (rx, ry) = this.map_to_region(&dev, x, y);
+                        ptr_abs.motion_absolute(rx, ry);
                     }
+                    if let Some(scroll) = dev.interface::<ei::Scroll>() {
+                        if pixel_delta {
+                            scroll.scroll(dx as f32, dy as f32);
+                        } else {
+                            // EIS discrete scroll uses 120 units per wheel detent.
+                            scroll.scroll_discrete(
+                                (dx * 120.0).round() as i32,
+                                (dy * 120.0).round() as i32,
+                            );
+                        }
+                    }
+                    this.send_frame(&dev);
                     Ok(())
                 })?;
             }
@@ -432,6 +524,7 @@ impl EisState {
                 repeat: _,
             } => {
                 if let Some(evdev) = dom_code_to_evdev(&dom_code) {
+                    update_held_modifier(&mut self.held_modifiers, evdev, true);
                     self.send_key(evdev, true)?;
                 } else if let Some(txt) = text {
                     self.type_text(&txt)?;
@@ -442,6 +535,7 @@ impl EisState {
                 modifiers: _,
             } => {
                 if let Some(evdev) = dom_code_to_evdev(&dom_code) {
+                    update_held_modifier(&mut self.held_modifiers, evdev, false);
                     self.send_key(evdev, false)?;
                 }
             }
@@ -456,7 +550,8 @@ impl EisState {
                     if needs_shift {
                         effective_mods.shift = true;
                     }
-                    self.with_modifiers(effective_mods, |this| {
+                    let extra_mods = transient_modifiers(effective_mods, self.held_modifiers);
+                    self.with_modifiers(extra_mods, |this| {
                         this.send_key(evdev, true)?;
                         this.send_key(evdev, false)
                     })?;
@@ -473,14 +568,10 @@ impl EisState {
     fn type_text(&mut self, text: &str) -> Result<(), HostError> {
         if let Some(dev) = self.text_device.clone()
             && let Some(ei_text) = dev.interface::<ei::Text>()
+            && self.ensure_device_emulating(&dev).is_ok()
         {
-            let serial = self.last_serial.max(self.converter.connection().serial());
-            dev.device().start_emulating(serial, self.sequence);
-            self.sequence = self.sequence.wrapping_add(1);
             ei_text.utf8(text);
-            dev.device().frame(serial, self.timestamp_us());
-            dev.device().stop_emulating(serial);
-            let _ = self.context.flush();
+            self.send_frame(&dev);
             return Ok(());
         }
 
@@ -523,16 +614,20 @@ fn run_eis_loop(
     context: ei::Context,
     resp: reis::handshake::HandshakeResp,
     mapping_id: Option<String>,
+    region_scale_bits: Arc<AtomicU32>,
+    ready_tx: std_mpsc::Sender<()>,
     cmd_rx: std_mpsc::Receiver<EisCommand>,
 ) {
-    let mut state = EisState::new(context, resp, mapping_id);
+    let mut state = EisState::new(context, resp, mapping_id, region_scale_bits);
     // Perform initial server discovery so SeatAdded / DeviceAdded / DeviceResumed arrive quickly.
     for _ in 0..10 {
         state.poll_server_events(25);
-        if state.pointer_device.is_some() && state.keyboard_device.is_some() {
+        let any_resumed = state.device_states.values().any(|s| s.resumed);
+        if state.pointer_device.is_some() && state.keyboard_device.is_some() && any_resumed {
             break;
         }
     }
+    let _ = ready_tx.send(());
 
     loop {
         state.poll_server_events(10);
@@ -547,15 +642,58 @@ fn run_eis_loop(
     }
 
     let serial = state.last_serial.max(state.converter.connection().serial());
-    if state.emulating_pointer
-        && let Some(dev) = &state.pointer_device
-    {
-        dev.device().stop_emulating(serial);
-    }
-    if state.emulating_keyboard
-        && let Some(dev) = &state.keyboard_device
-    {
-        dev.device().stop_emulating(serial);
+    for (dev, st) in &state.device_states {
+        if st.emulating {
+            dev.device().stop_emulating(serial);
+        }
     }
     let _ = state.context.flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_run_state_deduplicates_start_emulating_and_blocks_when_paused() {
+        let mut st = DeviceRunState::default();
+        // Before DeviceResumed, attempting to emit must fail instead of calling start_emulating.
+        assert!(st.ensure_emulating().is_err());
+
+        // First DeviceResumed triggers start_emulating once.
+        assert!(st.on_resumed());
+        // Second call (e.g. combined pointer+keyboard device) must NOT re-trigger start_emulating.
+        assert!(!st.on_resumed());
+        // Already emulating -> ensure_emulating succeeds without re-starting.
+        assert!(!st.ensure_emulating().expect("emulating"));
+
+        // After DevicePaused, emitting is rejected until resumed again.
+        st.on_paused();
+        assert!(st.ensure_emulating().is_err());
+
+        // Subsequent DeviceResumed restarts cleanly once.
+        assert!(st.on_resumed());
+        assert!(!st.ensure_emulating().expect("re-emulating"));
+    }
+
+    #[test]
+    fn transient_modifiers_does_not_toggle_already_held_keys() {
+        let held = KeyModifiers {
+            shift: true,
+            ctrl: true,
+            alt: false,
+            meta: false,
+        };
+        let req = KeyModifiers {
+            shift: true,
+            ctrl: false,
+            alt: true,
+            meta: false,
+        };
+        let extra = transient_modifiers(req, held);
+        assert!(!extra.shift);
+        assert!(!extra.ctrl);
+        assert!(extra.alt);
+        assert!(!extra.meta);
+    }
 }
