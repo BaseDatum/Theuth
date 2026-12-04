@@ -20,12 +20,14 @@ export function SuffixList({ suffixes, onPick, onBack, onManage }: { suffixes: S
       <Button variant="ghost" className={cn('w-full justify-start text-fg-secondary', row)} onClick={onBack}>
         <ChevronLeft /> Prompts
       </Button>
-      {suffixes.length === 0 && <p className="px-3 py-1.5 text-sm text-fg-tertiary">No prompts saved yet.</p>}
-      {suffixes.map((s) => (
-        <Button key={s.id} variant="ghost" role="menuitem" data-suffix={s.id} className={cn('w-full justify-start', row)} onClick={() => onPick(s)}>
-          <span className="truncate">{s.name}</span>
-        </Button>
-      ))}
+      <div className="max-h-[min(18rem,calc(var(--visible-band,100dvh)-12rem))] overflow-y-auto overscroll-contain">
+        {suffixes.length === 0 && <p className="px-3 py-1.5 text-sm text-fg-tertiary">No prompts saved yet.</p>}
+        {suffixes.map((s) => (
+          <Button key={s.id} variant="ghost" role="menuitem" data-suffix={s.id} className={cn('w-full justify-start', row)} onClick={() => onPick(s)}>
+            <span className="truncate">{s.name}</span>
+          </Button>
+        ))}
+      </div>
       <div className="mt-1 border-t border-border-subtle pt-1">
         <Button variant="ghost" className={cn('w-full justify-start', row)} onClick={onManage}>
           <Settings2 /> Manage prompts…

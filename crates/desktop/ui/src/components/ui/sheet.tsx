@@ -37,21 +37,64 @@ function SheetOverlay({
   )
 }
 
+/**
+ * Composes `--safe-bottom` into `paddingBottom` for bottom sheets so caller `pb-*`/`py-*`/`p-*`
+ * classes cannot silently clobber safe-area clearance via tailwind-merge, while avoiding
+ * double-counting when the caller already references `--safe-bottom`.
+ */
+export function safeBottomPadding(
+  className: string | undefined,
+  stylePaddingBottom: string | number | undefined,
+): string | undefined {
+  if (stylePaddingBottom !== undefined) {
+    const raw = typeof stylePaddingBottom === 'number' ? `${stylePaddingBottom}px` : stylePaddingBottom
+    return raw.includes('--safe-bottom') ? raw : `calc(${raw} + var(--safe-bottom))`
+  }
+  if (className?.includes('--safe-bottom')) return undefined
+  if (className) {
+    let matched: string | null = null
+    for (const token of className.split(/\s+/)) {
+      if (!token || token.includes(':')) continue
+      const num = /^(?:pb|py|p)-(\d+(?:\.\d+)?)$/.exec(token)
+      if (num) {
+        matched = Number(num[1]) === 0 ? '0px' : `var(--spacing, 0.25rem) * ${num[1]}`
+        continue
+      }
+      if (/^(?:pb|py|p)-px$/.test(token)) {
+        matched = '1px'
+        continue
+      }
+      const arb = /^(?:pb|py|p)-\[([^\s_]+)\]$/.exec(token)
+      if (arb) {
+        matched = arb[1]!
+      }
+    }
+    if (matched !== null) {
+      return matched === '0px' ? 'var(--safe-bottom)' : `calc(${matched} + var(--safe-bottom))`
+    }
+  }
+  return 'var(--safe-bottom)'
+}
+
 function SheetContent({
   className,
   children,
   side = 'right',
   showCloseButton = true,
+  style,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   side?: 'top' | 'right' | 'bottom' | 'left'
   showCloseButton?: boolean
 }) {
+  const bottomPadding = side === 'bottom' ? safeBottomPadding(className, style?.paddingBottom) : undefined
+  const mergedStyle = bottomPadding !== undefined ? { ...style, paddingBottom: bottomPadding } : style
   return (
     <SheetPortal>
       <SheetOverlay />
       <SheetPrimitive.Content
         data-slot="sheet-content"
+        style={mergedStyle}
         className={cn(
           'fixed z-50 flex flex-col gap-4 bg-background shadow-lg transition ease-in-out data-[state=closed]:animate-out data-[state=closed]:duration-300 data-[state=open]:animate-in data-[state=open]:duration-500',
           side === 'right' &&

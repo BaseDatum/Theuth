@@ -6,7 +6,7 @@ import { openTerminalPane } from '@/components/sidebar/CreateTerminal'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { PinchZoom } from '@/components/ui/pinch-zoom'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { ResponsivePopover } from '@/components/ui/responsive-popover'
 import { type AttachRef, DRAG_TYPE, KIND_LABEL, type Kind, attachTo } from '@/lib/attach'
 import { extOf, readBytes, resolveDocument, resolveFile, saveBlob } from '@/lib/files'
 import { container, isMobile, touch } from '@/lib/platform'
@@ -279,8 +279,16 @@ export function AttachChip({ item: ref, again, onRemove, className }: { item: At
   }
   return (
     <>
-      <Popover open={shown} onOpenChange={setShown}>
-        <PopoverTrigger asChild>
+      <ResponsivePopover
+        open={shown}
+        onOpenChange={setShown}
+        side="top"
+        align="start"
+        title={ref.title}
+        description={ref.meta || label}
+        popoverClassName="w-auto max-w-[min(20rem,calc(100vw-1rem))] p-2 text-sm"
+        sheetClassName="text-sm"
+        trigger={
           <button
             type="button"
             className={cn(
@@ -314,51 +322,51 @@ export function AttachChip({ item: ref, again, onRemove, className }: { item: At
               </span>
             )}
           </button>
-        </PopoverTrigger>
-        <PopoverContent align="start" className="w-auto max-w-80 p-2 text-sm">
-          <div className="px-1 pb-1">
-            <div className="font-medium break-words">{ref.title}</div>
-            {ref.meta && <div className="text-xs text-fg-secondary break-words">{ref.meta}</div>}
-          </div>
-          <div className="flex flex-wrap gap-1">
-            {ref.kind === 'file' ? (
-              <>
-                {previewableFile && (
-                  <Button variant="ghost" size="sm" onClick={onOpenClick}>
-                    <ExternalLink /> Preview
-                  </Button>
-                )}
-                <Button variant="ghost" size="sm" onClick={onDownloadClick}>
-                  <Download /> {previewableFile ? 'Save' : 'Download'}
+        }
+      >
+        <div className="px-1 pb-1">
+          <div className="font-medium break-words">{ref.title}</div>
+          {ref.meta && <div className="text-xs text-fg-secondary break-words">{ref.meta}</div>}
+        </div>
+        <div className="flex flex-wrap gap-1">
+          {ref.kind === 'file' ? (
+            <>
+              {previewableFile && (
+                <Button variant="ghost" size="sm" className="pointer-coarse:min-h-11" onClick={onOpenClick}>
+                  <ExternalLink /> Preview
                 </Button>
-              </>
-            ) : (
-              <Button variant="ghost" size="sm" onClick={onOpenClick}>
-                <ExternalLink /> Open
+              )}
+              <Button variant="ghost" size="sm" className="pointer-coarse:min-h-11" onClick={onDownloadClick}>
+                <Download /> {previewableFile ? 'Save' : 'Download'}
               </Button>
-            )}
-            {popout && canPopout() && (
-              <Button variant="ghost" size="sm" onClick={() => void openPopout(popout)}>
-                <AppWindow /> Pop out
-              </Button>
-            )}
-            {again !== undefined && (
-              <Button variant="ghost" size="sm" onClick={() => attachTo(again, ref)}>
-                <Paperclip /> Attach again
-              </Button>
-            )}
-            {again !== undefined && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => navigator.clipboard.writeText(ref.id).then(() => toast('Copied'), () => toast.error('Copy failed'))}
-              >
-                <Copy /> Copy id
-              </Button>
-            )}
-          </div>
-        </PopoverContent>
-      </Popover>
+            </>
+          ) : (
+            <Button variant="ghost" size="sm" className="pointer-coarse:min-h-11" onClick={onOpenClick}>
+              <ExternalLink /> Open
+            </Button>
+          )}
+          {popout && canPopout() && (
+            <Button variant="ghost" size="sm" className="pointer-coarse:min-h-11" onClick={() => void openPopout(popout)}>
+              <AppWindow /> Pop out
+            </Button>
+          )}
+          {again !== undefined && (
+            <Button variant="ghost" size="sm" className="pointer-coarse:min-h-11" onClick={() => attachTo(again, ref)}>
+              <Paperclip /> Attach again
+            </Button>
+          )}
+          {again !== undefined && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="pointer-coarse:min-h-11"
+              onClick={() => navigator.clipboard.writeText(ref.id).then(() => toast('Copied'), () => toast.error('Copy failed'))}
+            >
+              <Copy /> Copy id
+            </Button>
+          )}
+        </div>
+      </ResponsivePopover>
       {previewableFile && <FileLightbox item={ref} open={previewOpen} onOpenChange={setPreviewOpen} />}
     </>
   )

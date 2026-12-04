@@ -5,11 +5,12 @@ import { COMPOSER_ICON, COMPOSER_ICON_BOX, COMPOSER_ICON_STROKE } from './compos
 import { useState } from 'react'
 import { errorText, useAction } from '@/components/settings/shared'
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { ResponsivePopover } from '@/components/ui/responsive-popover'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useDrafts } from '@/lib/drafts'
 import { serverOps, serverState, useMcpHide, withDraftHides } from '@/lib/mcp-hide'
+import { usePointerCoarse } from '@/lib/mobile'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
 import { useQuerySupport, useSupported } from '@/rpc/capabilities'
@@ -47,8 +48,14 @@ export function McpMenu({ session, className }: { session: string; className?: s
   const builtinsPanel = <BuiltinsMenu session={session} enabled={builtins && open && tab === 'builtins'} />
   const categoriesPanel = <CategoriesMenu session={session} enabled={toolCategories && open && tab === 'categories'} />
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
+    <ResponsivePopover
+      open={open}
+      onOpenChange={setOpen}
+      side="top"
+      align="start"
+      title={toolCategories || builtins ? 'Tools & MCP servers' : 'MCP servers'}
+      popoverClassName={cn('p-1', toolCategories || builtins ? 'w-72' : 'w-64')}
+      trigger={
         <Button
           variant="ghost"
           className={cn(COMPOSER_ICON_BOX, 'text-fg-secondary', className)}
@@ -56,42 +63,41 @@ export function McpMenu({ session, className }: { session: string; className?: s
         >
           <FunctionIcon className={COMPOSER_ICON} strokeWidth={COMPOSER_ICON_STROKE} />
         </Button>
-      </PopoverTrigger>
-      <PopoverContent align="start" className={cn('p-1', toolCategories || builtins ? 'w-72' : 'w-64')}>
-        {panelCount > 1 ? (
-          <Tabs value={tab} onValueChange={(v) => setTab(v as ToolsTab)} className="gap-1">
-            <TabsList className="w-full">
-              {toolCategories && <TabsTrigger value="categories">Categories</TabsTrigger>}
-              {builtins && <TabsTrigger value="builtins">Builtins</TabsTrigger>}
-              {mcp && <TabsTrigger value="mcp">MCP servers</TabsTrigger>}
-            </TabsList>
-            {toolCategories && <TabsContent value="categories">{categoriesPanel}</TabsContent>}
-            {builtins && <TabsContent value="builtins">{builtinsPanel}</TabsContent>}
-            {mcp && <TabsContent value="mcp">{servers}</TabsContent>}
-          </Tabs>
-        ) : toolCategories ? (
-          categoriesPanel
-        ) : mcp ? (
-          servers
-        ) : (
-          builtinsPanel
-        )}
-        {sheet && (
-          <div className="mt-1 border-t border-border-subtle pt-1">
-            <Button
-              variant="ghost"
-              className="w-full justify-start"
-              onClick={() => {
-                setOpen(false)
-                useToolsSheet.getState().show(session, tab)
-              }}
-            >
-              <Settings2 /> All tools & servers…
-            </Button>
-          </div>
-        )}
-      </PopoverContent>
-    </Popover>
+      }
+    >
+      {panelCount > 1 ? (
+        <Tabs value={tab} onValueChange={(v) => setTab(v as ToolsTab)} className="gap-1">
+          <TabsList className="w-full pointer-coarse:min-h-11 pointer-coarse:group-data-[orientation=horizontal]/tabs:h-auto">
+            {toolCategories && <TabsTrigger value="categories" className="pointer-coarse:min-h-10">Categories</TabsTrigger>}
+            {builtins && <TabsTrigger value="builtins" className="pointer-coarse:min-h-10">Builtins</TabsTrigger>}
+            {mcp && <TabsTrigger value="mcp" className="pointer-coarse:min-h-10">MCP servers</TabsTrigger>}
+          </TabsList>
+          {toolCategories && <TabsContent value="categories">{categoriesPanel}</TabsContent>}
+          {builtins && <TabsContent value="builtins">{builtinsPanel}</TabsContent>}
+          {mcp && <TabsContent value="mcp">{servers}</TabsContent>}
+        </Tabs>
+      ) : toolCategories ? (
+        categoriesPanel
+      ) : mcp ? (
+        servers
+      ) : (
+        builtinsPanel
+      )}
+      {sheet && (
+        <div className="mt-1 border-t border-border-subtle pt-1">
+          <Button
+            variant="ghost"
+            className="w-full justify-start pointer-coarse:min-h-11"
+            onClick={() => {
+              setOpen(false)
+              useToolsSheet.getState().show(session, tab)
+            }}
+          >
+            <Settings2 /> All tools & servers…
+          </Button>
+        </div>
+      )}
+    </ResponsivePopover>
   )
 }
 
@@ -105,6 +111,7 @@ export function McpMenu({ session, className }: { session: string; className?: s
 function McpServersMenu({ session, enabled }: { session: string; enabled: boolean }) {
   const api = useApi()
   const qc = useQueryClient()
+  const coarse = usePointerCoarse()
   const canStart = useSupported(mcpPowerRequirements)
   const canStop = useQuerySupport(['set_mcp_gate'])
   const draftHidden = useDrafts((s) => s.settings.hidden)
@@ -144,7 +151,7 @@ function McpServersMenu({ session, enabled }: { session: string; enabled: boolea
 
   const rows = (servers.data ?? []).map((s) => (session === '' ? withDraftHides(s, draftHidden) : s))
   return (
-    <div role="menu" aria-label="MCP servers for this chat" className="max-h-72 overflow-y-auto">
+    <div role="menu" aria-label="MCP servers for this chat" className="max-h-[min(18rem,calc(var(--visible-band,100dvh)-12rem))] overflow-y-auto overscroll-contain">
       {servers.isPending && <p className="px-3 py-2 text-sm text-fg-tertiary">Loading…</p>}
       {servers.error && <p className="px-3 py-2 text-sm break-words text-destructive">{servers.error.message}</p>}
       {servers.data?.length === 0 && <p className="px-3 py-2 text-sm text-fg-tertiary">No MCP servers yet.</p>}
@@ -161,7 +168,7 @@ function McpServersMenu({ session, enabled }: { session: string; enabled: boolea
         const note = pending || flip?.error ? null : s.gate === 'off' ? 'off for every chat' : !s.connected ? (s.reason ?? 'not running') : null
         return (
           <div key={s.name}>
-            <div className="flex items-center gap-1 pr-2">
+            <div className="flex items-center gap-1 pr-2 pointer-coarse:gap-2">
               <MenuCheck
                 label={s.name}
                 state={state}
@@ -181,14 +188,16 @@ function McpServersMenu({ session, enabled }: { session: string; enabled: boolea
                 onToggle={() => toggle.mutate({ server: s, hidden: state === 'on' })}
               />
               {canStop && (
-                <Switch
-                  size="sm"
-                  aria-label={`${s.name} for every chat`}
-                  title={canStart ? 'On or off for every chat (starts or stops the server)' : 'Off for every chat (stops the server)'}
-                  checked={on}
-                  disabled={busy || (!on && !canStart)}
-                  onCheckedChange={(to) => void power(s, to)}
-                />
+                <div className="flex shrink-0 items-center justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11">
+                  <Switch
+                    size={coarse ? 'default' : 'sm'}
+                    aria-label={`${s.name} for every chat`}
+                    title={canStart ? 'On or off for every chat (starts or stops the server)' : 'Off for every chat (stops the server)'}
+                    checked={on}
+                    disabled={busy || (!on && !canStart)}
+                    onCheckedChange={(to) => void power(s, to)}
+                  />
+                </div>
               )}
             </div>
             {flip?.error && (

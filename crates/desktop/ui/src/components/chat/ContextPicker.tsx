@@ -166,7 +166,7 @@ export function ContextPicker({ session }: { session: string }) {
   return (
     <Dialog open={req !== null} onOpenChange={(o) => !o && close()}>
       <DialogContent
-        className="flex max-h-[85vh] flex-col gap-0 p-0 sm:max-w-2xl"
+        className="flex max-h-[min(85dvh,calc(var(--visible-band,100dvh)-var(--safe-top)-var(--safe-bottom)-1rem))] flex-col gap-0 p-0 sm:max-w-2xl"
         showCloseButton={phase.at !== 'pending'}
         onKeyDown={onKeyDown}
         onCloseAutoFocus={(e) => {
@@ -206,25 +206,25 @@ export function ContextPicker({ session }: { session: string }) {
             </p>
           )}
           {phase.at === 'error' && phase.retry && (
-            <Button variant="outline" onClick={() => req && setReq({ ...req })}>
+            <Button variant="outline" className="pointer-coarse:min-h-11" onClick={() => req && setReq({ ...req })}>
               Review again
             </Button>
           )}
           {phase.at === 'review' && !req?.targets && (
-            <Button variant="outline" onClick={() => setPhase({ ...phase, at: 'pick' })}>
+            <Button variant="outline" className="pointer-coarse:min-h-11" onClick={() => setPhase({ ...phase, at: 'pick' })}>
               Back
             </Button>
           )}
-          <Button variant="outline" disabled={phase.at === 'pending'} onClick={close}>
+          <Button variant="outline" className="pointer-coarse:min-h-11" disabled={phase.at === 'pending'} onClick={close}>
             Cancel
           </Button>
           {phase.at === 'pick' && phase.snap.items.length > 0 && (
-            <Button disabled={count === 0} onClick={primary}>
+            <Button className="pointer-coarse:min-h-11" disabled={count === 0} onClick={primary}>
               Review removal…
             </Button>
           )}
           {(phase.at === 'review' || phase.at === 'pending') && (
-            <Button variant="destructive" disabled={phase.at === 'pending'} onClick={() => void confirm()}>
+            <Button variant="destructive" className="pointer-coarse:min-h-11" disabled={phase.at === 'pending'} onClick={() => void confirm()}>
               {phase.at === 'pending' ? 'Removing…' : 'Remove from context'}
             </Button>
           )}

@@ -1,11 +1,8 @@
 import { Check, type LucideIcon } from 'lucide-react'
 import { type RefObject, useEffect, useRef, useState } from 'react'
-import { Button } from '@/components/ui/button'
 import { Command, CommandGroup, CommandItem, CommandList } from '@/components/ui/command'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
-import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { useIsMobile } from '@/hooks/use-mobile'
-import { useKeyboardInset } from '@/lib/mobile'
 import { cn } from '@/lib/utils'
 
 export type InlinePickerItem = {
@@ -23,9 +20,9 @@ export type InlinePickerItem = {
 
 /**
  * Quiet inline autocomplete popup shared by `$` (skills) and `&` (prompts).
- * Copies `AttachPicker`'s quiet-mode chrome and keyboard contract: Popover anchored to the composer box
- * on desktop (textarea keeps focus; capture-phase window keydown owns ↑ ↓ ⏎ ⇥ Esc, leaving Shift+Enter
- * and every other key to the textarea), bottom Sheet on mobile.
+ * Renders a non-modal Popover anchored to the composer box on both desktop and mobile so the
+ * textarea keeps focus (the iOS keyboard stays up for live typing-to-filter), height is capped
+ * by `--visible-band`, and capture-phase window keydown owns ↑ ↓ ⏎ ⇥ Esc.
  */
 export function InlinePicker({
   open,
@@ -45,7 +42,6 @@ export function InlinePicker({
   onClose(): void
 }) {
   const isMobile = useIsMobile()
-  const inset = useKeyboardInset()
   const [highlighted, setHighlighted] = useState('')
   const effectiveOpen = open && items.length > 0
 
@@ -109,6 +105,7 @@ export function InlinePicker({
               <CommandItem
                 key={item.id}
                 value={item.id}
+                onMouseDown={(e) => e.preventDefault()}
                 onSelect={() => onPick(item.id)}
                 className="min-h-10 items-center gap-2.5 py-1.5 pointer-coarse:min-h-11"
               >
@@ -126,24 +123,6 @@ export function InlinePicker({
     </Command>
   )
 
-  if (isMobile) {
-    return (
-      <Sheet open={effectiveOpen} onOpenChange={(o) => !o && onClose()}>
-        <SheetContent side="bottom" showCloseButton={false} className="max-h-[75vh] gap-0 p-0 motion-reduce:animate-none">
-          <SheetTitle className="sr-only">{label}</SheetTitle>
-          <SheetDescription className="sr-only">Tap an item to insert it into the composer.</SheetDescription>
-          <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-border" aria-hidden />
-          {command}
-          <div className="shrink-0 border-t p-3" style={{ paddingBottom: `calc(0.75rem + ${inset}px)` }}>
-            <Button variant="outline" className="min-h-11 w-full" onClick={onClose}>
-              Close
-            </Button>
-          </div>
-        </SheetContent>
-      </Sheet>
-    )
-  }
-
   return (
     <Popover open={effectiveOpen} onOpenChange={(o) => !o && onClose()}>
       <PopoverAnchor virtualRef={anchor} />
@@ -155,12 +134,22 @@ export function InlinePicker({
         onOpenAutoFocus={(e) => e.preventDefault()}
         onCloseAutoFocus={(e) => e.preventDefault()}
         onFocusOutside={(e) => e.preventDefault()}
-        className={cn('flex max-h-[min(320px,calc(100dvh-6rem))] w-[min(420px,calc(100vw-2rem))] flex-col p-0')}
+        onPointerDownOutside={(e) => {
+          if (anchor.current?.contains(e.target as Node)) e.preventDefault()
+        }}
+        className={cn(
+          'flex flex-col p-0',
+          isMobile
+            ? 'max-h-[min(20rem,calc(var(--visible-band,100dvh)-9rem))] w-[calc(100vw-1rem)]'
+            : 'max-h-[min(320px,calc(var(--visible-band,100dvh)-6rem))] w-[min(420px,calc(100vw-2rem))]',
+        )}
       >
         {command}
-        <div className="flex min-h-8 shrink-0 items-center border-t px-3 py-1 text-xs text-fg-tertiary">
-          <span className="truncate">⏎ / ⇥ select · ↑↓ navigate · Esc dismiss</span>
-        </div>
+        {!isMobile && (
+          <div className="flex min-h-8 shrink-0 items-center border-t px-3 py-1 text-xs text-fg-tertiary">
+            <span className="truncate">⏎ / ⇥ select · ↑↓ navigate · Esc dismiss</span>
+          </div>
+        )}
       </PopoverContent>
     </Popover>
   )
