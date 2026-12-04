@@ -655,6 +655,8 @@ impl LinuxEncoder {
     /// the ladder (GStreamer HW → `openh264` → JPEG) if initialization fails.
     pub fn new(config: &StreamConfig, initial_bitrate_bps: u32) -> Result<Self, HostError> {
         let (codec, preferred_backend) = negotiate_linux_encoder(config);
+        #[cfg(not(feature = "linux-gst"))]
+        let _ = codec;
         let fps = config.fps.clamp(1, 120);
 
         #[cfg(feature = "linux-gst")]

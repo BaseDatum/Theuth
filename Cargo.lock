@@ -1134,20 +1134,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ashpd"
-version = "0.13.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb8421aaa9644a5faf26735f258b669b15f063313ef8f8e2bdb28912a1a6f111"
-dependencies = [
- "enumflags2",
- "futures-util",
- "getrandom 0.4.3",
- "serde",
- "tokio",
- "zbus",
-]
-
-[[package]]
 name = "asn1"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4651,17 +4637,26 @@ dependencies = [
  "arboard",
  "async-trait",
  "browser",
+ "bytes",
  "enigo",
  "figment",
+ "futures",
+ "hex",
  "image",
+ "iroh",
  "jsonrpsee",
  "kameo",
+ "libc",
+ "mesh",
  "objc2-app-kit",
  "objc2-application-services",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation",
+ "percent-encoding",
  "platform",
+ "rand 0.10.3",
+ "replica",
  "rpc-core",
  "rpc-core-macros",
  "runtime",
@@ -4669,11 +4664,16 @@ dependencies = [
  "screencapturekit",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tokio-util",
  "tools",
  "tracing",
  "ts-rs",
  "windows 0.62.2",
+ "winstream",
+ "wire",
  "xcap",
 ]
 
@@ -6050,6 +6050,7 @@ dependencies = [
  "uuid",
  "web",
  "windows-sys 0.61.2",
+ "winstream",
  "wire",
 ]
 
@@ -9495,31 +9496,6 @@ dependencies = [
  "pin-project-lite",
  "smallvec",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "gstreamer-allocators"
-version = "0.25.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "58945dc4d271f16e99fdea35cdbb1161c6cbfa0db9b8511d4e4ccf34bd4e8ef9"
-dependencies = [
- "glib 0.22.11",
- "gstreamer",
- "gstreamer-allocators-sys",
- "libc",
-]
-
-[[package]]
-name = "gstreamer-allocators-sys"
-version = "0.25.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c56f6a624f91b9cffbfcab33ce87743836ab36a1d14c1bb743c4fc3849bbe7c"
-dependencies = [
- "glib-sys 0.22.11",
- "gobject-sys 0.22.9",
- "gstreamer-sys",
- "libc",
- "system-deps 9.0.1",
 ]
 
 [[package]]
@@ -13110,6 +13086,7 @@ dependencies = [
  "tracing",
  "ts-rs",
  "url",
+ "winstream",
  "wire",
  "zeroize",
 ]
@@ -28775,11 +28752,9 @@ name = "winstream"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "ashpd",
  "async-trait",
  "bytes",
  "gstreamer",
- "gstreamer-allocators",
  "gstreamer-app",
  "gstreamer-video",
  "hex",
@@ -29525,7 +29500,6 @@ dependencies = [
  "rustix 1.1.5",
  "serde",
  "serde_repr",
- "tokio",
  "tracing",
  "uds_windows",
  "uuid",

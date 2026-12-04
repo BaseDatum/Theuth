@@ -14,7 +14,6 @@ linux-gst = [
     "dep:gstreamer",
     "dep:gstreamer-video",
     "dep:gstreamer-app",
-    "dep:gstreamer-allocators",
 ]
 # Windows optional CPU H.264 fallback via openh264 for GPU-less VMs.
 sw-openh264 = ["dep:openh264"]
@@ -85,7 +84,6 @@ openh264 = { version = "0.9", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.14", features = ["composite", "damage", "shm", "randr", "xtest", "xfixes", "xkb"] }
-ashpd = "0.13"
 zbus = "5"
 pipewire = "0.10"
 reis = "0.7"
@@ -99,7 +97,6 @@ swayipc-async = "3"
 gstreamer = { version = "0.25", optional = true }
 gstreamer-video = { version = "0.25", optional = true }
 gstreamer-app = { version = "0.25", optional = true }
-gstreamer-allocators = { version = "0.25", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

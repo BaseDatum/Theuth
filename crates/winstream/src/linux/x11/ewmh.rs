@@ -4,7 +4,6 @@
 use std::time::Duration;
 
 use x11rb::CURRENT_TIME;
-use x11rb::atom_manager;
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::{self, ModeFlag, ModeInfo, Rotation};
 use x11rb::protocol::xproto::{
@@ -14,35 +13,42 @@ use x11rb::protocol::xproto::{
 
 use crate::host::{HostError, WindowBounds, WindowId, WindowInfo, WindowResizeResult};
 
-atom_manager! {
-    /// Interned EWMH and ICCCM atoms used across X11 window management.
-    pub Atoms: AtomsCookie {
-        _NET_CLIENT_LIST,
-        _NET_CLIENT_LIST_STACKING,
-        _NET_ACTIVE_WINDOW,
-        _NET_WM_PID,
-        _NET_WM_NAME,
-        UTF8_STRING,
-        WM_NAME,
-        WM_CLASS,
-        _NET_WM_STATE,
-        _NET_WM_STATE_HIDDEN,
-        _NET_WM_STATE_MAXIMIZED_VERT,
-        _NET_WM_STATE_MAXIMIZED_HORZ,
-        _NET_WM_WINDOW_TYPE,
-        _NET_WM_WINDOW_TYPE_DESKTOP,
-        _NET_WM_WINDOW_TYPE_DOCK,
-        _NET_WM_WINDOW_TYPE_SPLASH,
-        _NET_WM_WINDOW_TYPE_NOTIFICATION,
-        _NET_WM_WINDOW_TYPE_MENU,
-        _NET_WM_WINDOW_TYPE_TOOLTIP,
-        _NET_MOVERESIZE_WINDOW,
-        _NET_FRAME_EXTENTS,
-        WM_STATE,
-        WM_CHANGE_STATE,
-        RESOURCE_MANAGER,
+#[allow(missing_docs)]
+mod atoms {
+    use x11rb::atom_manager;
+
+    atom_manager! {
+        /// Interned EWMH and ICCCM atoms used across X11 window management.
+        pub Atoms: AtomsCookie {
+            _NET_CLIENT_LIST,
+            _NET_CLIENT_LIST_STACKING,
+            _NET_ACTIVE_WINDOW,
+            _NET_WM_PID,
+            _NET_WM_NAME,
+            UTF8_STRING,
+            WM_NAME,
+            WM_CLASS,
+            _NET_WM_STATE,
+            _NET_WM_STATE_HIDDEN,
+            _NET_WM_STATE_MAXIMIZED_VERT,
+            _NET_WM_STATE_MAXIMIZED_HORZ,
+            _NET_WM_WINDOW_TYPE,
+            _NET_WM_WINDOW_TYPE_DESKTOP,
+            _NET_WM_WINDOW_TYPE_DOCK,
+            _NET_WM_WINDOW_TYPE_SPLASH,
+            _NET_WM_WINDOW_TYPE_NOTIFICATION,
+            _NET_WM_WINDOW_TYPE_MENU,
+            _NET_WM_WINDOW_TYPE_TOOLTIP,
+            _NET_MOVERESIZE_WINDOW,
+            _NET_FRAME_EXTENTS,
+            WM_STATE,
+            WM_CHANGE_STATE,
+            RESOURCE_MANAGER,
+        }
     }
 }
+
+pub use atoms::{Atoms, AtomsCookie};
 
 /// Root window of `screen_num`.
 #[must_use]
