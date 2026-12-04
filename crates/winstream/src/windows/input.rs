@@ -1240,7 +1240,8 @@ mod tests {
     #[test]
     fn focus_guard_win_event_flags_do_not_skip_own_process() {
         use windows::Win32::UI::WindowsAndMessaging::WINEVENT_SKIPOWNPROCESS;
-        assert_ne!(FOCUS_GUARD_WIN_EVENT_FLAGS & WINEVENT_OUTOFCONTEXT, 0);
+        // WINEVENT_OUTOFCONTEXT is 0 by definition; only check SKIPOWNPROCESS is absent.
+        assert_eq!(FOCUS_GUARD_WIN_EVENT_FLAGS, WINEVENT_OUTOFCONTEXT);
         assert_eq!(FOCUS_GUARD_WIN_EVENT_FLAGS & WINEVENT_SKIPOWNPROCESS, 0);
     }
 

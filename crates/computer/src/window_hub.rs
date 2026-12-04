@@ -25,7 +25,7 @@ use winstream::{
     BridgedWindowStream, ClientControlMsg, ClosedPayload, ControlMode, ControlModeReply,
     ErrorPayload, Frame, FrameHeader, FrameType, GeometryPayload, HEADER_LEN, HeldModifiers, Host,
     HostConfig, HostError, HostPlatform, KeyModifiers, LocalHost, MAX_QUEUED_FRAMES, QualityUpdate,
-    REASON_APP_QUIT, REASON_DRIVER_EXITED, RestoreJournal, StreamConfig, WindowBridge, WindowId,
+    REASON_APP_QUIT, RestoreJournal, StreamConfig, WindowBridge, WindowId,
     WindowInfo, WindowInputEvent, WindowInputReply, WindowOpenReply, WindowOpenReq,
     WindowResizeResult, WindowSummary, split_engine_prefix,
 };
@@ -679,6 +679,7 @@ impl HostGen {
 
 struct ActiveStreamEntry {
     window_id: WindowId,
+    #[cfg_attr(not(unix), allow(dead_code))]
     host_gen_id: u64,
     remote_mesh: bool,
     is_browser: bool,
@@ -992,7 +993,7 @@ impl WindowHub {
 
     #[cfg(unix)]
     async fn handle_driver_exit(self: &Arc<Self>, gen_id: u64) {
-        let closed_frame = Frame::closed(REASON_DRIVER_EXITED).ok();
+        let closed_frame = Frame::closed(winstream::REASON_DRIVER_EXITED).ok();
         let affected_cancels: Vec<CancellationToken> = {
             let mut state = self.state.lock().await;
             if state.generation.as_ref().is_some_and(|g| g.id == gen_id)
