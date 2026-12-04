@@ -470,6 +470,8 @@ fn new_session_options(req: &NewSessionRequest) -> Result<CreateSessionOptions, 
         parent_session: meta.parent,
         parent_engine: meta.parent_engine,
         harness: meta.harness,
+        project: meta.project,
+        environments: (!meta.environments.is_empty()).then_some(meta.environments),
         ..Default::default()
     })
 }
@@ -1015,6 +1017,8 @@ mod tests {
         let remote = acp::SessionMeta {
             harness: Some("omp".into()),
             model: Some("anthropic/claude-opus-4-8".into()),
+            project: Some("Alpha".into()),
+            environments: vec!["acme-prod".into(), "shared".into()],
             ..Default::default()
         }
         .to_meta();
@@ -1022,6 +1026,11 @@ mod tests {
         assert_eq!(o.harness.as_deref(), Some("omp"));
         assert_eq!(o.model.as_deref(), Some("anthropic/claude-opus-4-8"));
         assert_eq!(o.cap, None);
+        assert_eq!(o.project.as_deref(), Some("Alpha"));
+        assert_eq!(
+            o.environments,
+            Some(vec!["acme-prod".to_owned(), "shared".to_owned()])
+        );
 
         // `destructive` is "no ceiling", as for a local subagent.
         let loose = acp::SessionMeta {
