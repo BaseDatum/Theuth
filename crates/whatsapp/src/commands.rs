@@ -529,8 +529,9 @@ fn whatsapp_status(s: &WhatsAppStatus) -> String {
         s.allowed.join(", ")
     };
     format!(
-        "link: {link}\nnumber: {}\nowner: {}\nallowed: {allowed}\nthreads: {}",
+        "link: {link}\nnumber: {}\ndevice: {}\nowner: {}\nallowed: {allowed}\nthreads: {}",
         s.number.as_deref().unwrap_or("-"),
+        crate::effective_device_name(&s.device_name),
         s.owner,
         s.threads.len()
     )
@@ -1130,6 +1131,7 @@ mod tests {
             state: Some(WhatsAppEvent::Connected),
             registered: true,
             number: Some("+15550001111".into()),
+            device_name: "theuth".into(),
             owner: "+15550002222".into(),
             allowed: vec![],
             threads: vec![],

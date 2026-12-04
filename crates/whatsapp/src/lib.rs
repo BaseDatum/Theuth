@@ -61,6 +61,19 @@ pub use transport::{
 /// Registry name of the plugin's actor.
 pub const WHATSAPP_ACTOR: &str = "whatsapp";
 
+/// Default companion device name shown in WhatsApp › Linked devices.
+pub const DEFAULT_DEVICE_NAME: &str = "theuth";
+
+/// Effective companion device name: `raw` when non-blank, else [`DEFAULT_DEVICE_NAME`].
+pub(crate) fn effective_device_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        DEFAULT_DEVICE_NAME.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 /// `[whatsapp]` config section.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -150,6 +163,8 @@ pub struct WhatsAppStatus {
     pub registered: bool,
     /// The linked account's number, when registered.
     pub number: Option<String>,
+    /// Companion device name shown in WhatsApp › Linked devices (default `"theuth"`).
+    pub device_name: String,
     /// Owner E.164.
     pub owner: String,
     /// Allowed E.164s (excluding the owner).
@@ -317,6 +332,7 @@ impl Message<Status> for WhatsApp {
                 state: Some(WhatsAppEvent::DaemonOnly),
                 registered: store_path(&self.data_dir).exists(),
                 number: None,
+                device_name: effective_device_name(&self.cfg.device_name),
                 owner: self.cfg.owner.clone(),
                 allowed: self.cfg.allowed.clone(),
                 threads: channel::Threads::load(&self.data_dir).all(),
@@ -738,8 +754,9 @@ pub fn render_status(s: &WhatsAppStatus) -> String {
         Some(WhatsAppEvent::Unlinked) => "unlinked; waiting to link".into(),
         Some(WhatsAppEvent::DaemonOnly) => "daemon only (runs in t --headless)".into(),
     };
+    let device = effective_device_name(&s.device_name);
     let mut out = format!(
-        "state: {state}\nregistered: {}\nnumber: {}\nowner: {}\nallowed: {}\n",
+        "state: {state}\nregistered: {}\nnumber: {}\ndevice: {device}\nowner: {}\nallowed: {}\n",
         s.registered,
         s.number.as_deref().unwrap_or("-"),
         if s.owner.is_empty() { "-" } else { &s.owner },
@@ -824,5 +841,41 @@ mod tests {
             err.to_string().contains("already linked as +14092230336"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn render_status_includes_device_name_with_default_fallback() {
+        let sid = SessionId(uuid::Uuid::nil());
+        let linked = WhatsAppStatus {
+            state: Some(WhatsAppEvent::Connected),
+            registered: true,
+            number: Some("+15551234567".into()),
+            device_name: "work-mac".into(),
+            owner: "+15551234567".into(),
+            allowed: vec!["+15559876543".into()],
+            threads: vec![("+15551234567".into(), sid)],
+        };
+        let rendered = render_status(&linked);
+        assert!(rendered.contains("state: connected\n"), "{rendered}");
+        assert!(rendered.contains("device: work-mac\n"), "{rendered}");
+        assert!(rendered.contains("number: +15551234567\n"), "{rendered}");
+        assert!(rendered.contains("allowed: +15559876543\n"), "{rendered}");
+        assert!(rendered.contains(&format!("  +15551234567 → {sid}")), "{rendered}");
+
+        let blank_device = WhatsAppStatus {
+            state: Some(WhatsAppEvent::DaemonOnly),
+            registered: false,
+            number: None,
+            device_name: "   ".into(),
+            owner: String::new(),
+            allowed: Vec::new(),
+            threads: Vec::new(),
+        };
+        let fallback = render_status(&blank_device);
+        assert!(
+            fallback.contains("device: theuth\n"),
+            "blank device_name should fall back to default: {fallback}"
+        );
+        assert!(fallback.contains("threads: -"), "{fallback}");
     }
 }

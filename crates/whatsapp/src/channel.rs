@@ -611,6 +611,7 @@ pub(crate) struct Channel {
     pub(crate) transport: Arc<dyn WhatsAppTransport>,
     port: Arc<dyn Port>,
     pub(crate) rt: Runtime,
+    pub(crate) device_name: String,
     pub(crate) owner: String,
     pub(crate) pictures: bool,
     control: mpsc::UnboundedSender<Control>,
@@ -813,6 +814,7 @@ impl Channel {
         Self {
             transport,
             port,
+            device_name: crate::effective_device_name(&cfg.device_name),
             owner,
             pictures: cfg.pictures,
             control,
@@ -873,6 +875,7 @@ impl Channel {
             state: s.last_event.clone(),
             registered,
             number,
+            device_name: self.device_name.clone(),
             owner: self.owner.clone(),
             allowed: s.allowed.clone(),
             threads: s.threads.all(),
