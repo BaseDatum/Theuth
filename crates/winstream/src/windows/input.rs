@@ -24,12 +24,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx,
     DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetForegroundWindow, GetMessageW, GetSystemMetrics,
-    GetWindowThreadProcessId, MSG, PostMessageW, PostThreadMessageW, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetForegroundWindow,
-    TranslateMessage, WHEEL_DELTA, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CHAR,
-    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT,
-    WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    GetWindowThreadProcessId, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SetForegroundWindow, TranslateMessage, WHEEL_DELTA, WINEVENT_OUTOFCONTEXT, WM_CHAR, WM_KEYDOWN,
+    WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDBLCLK,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER,
 };
 
 use crate::host::{
@@ -995,6 +995,12 @@ unsafe extern "system" fn win_event_proc(
     }
 }
 
+/// WinEvent flags for [`FocusGuard`].
+///
+/// Intentionally omits `WINEVENT_SKIPOWNPROCESS` so foreground transitions onto `theuth`'s own
+/// windows update `FOREGROUND_HWND` and `is_occluded_by_self` stays accurate (hosts #14).
+pub(crate) const FOCUS_GUARD_WIN_EVENT_FLAGS: u32 = WINEVENT_OUTOFCONTEXT;
+
 /// Lightweight `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` observer running on a dedicated
 /// Win32 message-loop thread while in-place streams are active (§2.1, §5).
 pub struct FocusGuard {
@@ -1005,6 +1011,10 @@ pub struct FocusGuard {
 
 impl FocusGuard {
     /// Start observing foreground window transitions.
+    ///
+    /// Waits until the worker thread has created its Win32 message queue and installed the
+    /// WinEvent hook before returning so an immediate [`Drop`] can never race `PostThreadMessageW`
+    /// and deadlock `join()` (hosts #4, security #4).
     pub fn start(on_foreground: Option<Arc<dyn Fn(HWND) + Send + Sync>>) -> Self {
         let slot = FOCUS_GUARD_CALLBACK.get_or_init(|| Mutex::new(None));
         if let Ok(mut guard) = slot.lock() {
@@ -1020,13 +1030,22 @@ impl FocusGuard {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let tid_clone = Arc::clone(&thread_id);
         let stop_clone = Arc::clone(&stop_flag);
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<u32>(1);
 
         let join = thread::Builder::new()
             .name("winstream-focus-guard".to_owned())
             .spawn(move || {
                 // SAFETY: Reading current Win32 thread ID.
                 let tid = unsafe { GetCurrentThreadId() };
-                tid_clone.store(tid, Ordering::Release);
+
+                // Force creation of this thread's Win32 message queue BEFORE signaling readiness
+                // so `PostThreadMessageW(tid, WM_QUIT, ...)` from `Drop` can never fail with
+                // `ERROR_INVALID_THREAD_ID`.
+                let mut msg = MSG::default();
+                // SAFETY: `PeekMessageW(..., PM_NOREMOVE)` creates the thread message queue.
+                unsafe {
+                    let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
+                }
 
                 // SAFETY: Installing out-of-context foreground WinEvent hook on this message thread.
                 let hook = unsafe {
@@ -1037,11 +1056,17 @@ impl FocusGuard {
                         Some(win_event_proc),
                         0,
                         0,
-                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                        FOCUS_GUARD_WIN_EVENT_FLAGS,
                     )
                 };
+                if hook.is_invalid() {
+                    let _ = ready_tx.send(0);
+                    return;
+                }
 
-                let mut msg = MSG::default();
+                tid_clone.store(tid, Ordering::Release);
+                let _ = ready_tx.send(tid);
+
                 while !stop_clone.load(Ordering::Acquire) {
                     // SAFETY: Standard Win32 message pump for out-of-context WinEvent hook delivery.
                     let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
@@ -1054,14 +1079,17 @@ impl FocusGuard {
                     }
                 }
 
-                if !hook.is_invalid() {
-                    // SAFETY: Unhooking the WinEvent hook on the same thread that installed it.
-                    unsafe {
-                        let _ = UnhookWinEvent(hook);
-                    }
+                // SAFETY: Unhooking the WinEvent hook on the same thread that installed it.
+                unsafe {
+                    let _ = UnhookWinEvent(hook);
                 }
             })
             .ok();
+
+        if join.is_some() {
+            // Wait until the worker has created its message queue and stored `tid` (or exited).
+            let _ = ready_rx.recv();
+        }
 
         Self {
             thread_id,
@@ -1207,5 +1235,22 @@ mod tests {
         let (mods2, code2) = parse_chord_to_dom("ctrl+shift+c").unwrap();
         assert!(mods2.ctrl && mods2.shift);
         assert_eq!(code2, "KeyC");
+    }
+
+    #[test]
+    fn focus_guard_win_event_flags_do_not_skip_own_process() {
+        use windows::Win32::UI::WindowsAndMessaging::WINEVENT_SKIPOWNPROCESS;
+        assert_ne!(FOCUS_GUARD_WIN_EVENT_FLAGS & WINEVENT_OUTOFCONTEXT, 0);
+        assert_eq!(FOCUS_GUARD_WIN_EVENT_FLAGS & WINEVENT_SKIPOWNPROCESS, 0);
+    }
+
+    #[test]
+    fn focus_guard_immediate_drop_does_not_deadlock() {
+        // Regression test for hosts #4 / security #4: rapidly starting and immediately dropping
+        // `FocusGuard` must never race `PostThreadMessageW(WM_QUIT)` before the message queue exists.
+        for _ in 0..8 {
+            let guard = FocusGuard::start(None);
+            drop(guard);
+        }
     }
 }

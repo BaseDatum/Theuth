@@ -5,8 +5,8 @@
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -32,9 +32,9 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
-    GetMessageW, GetWindowTextLengthW, GetWindowTextW, HWND_MESSAGE, IsWindow, MSG,
-    PostThreadMessageW, RegisterClassW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_QUIT, WNDCLASSW,
+    GetMessageW, GetWindowTextLengthW, GetWindowTextW, HWND_MESSAGE, IsWindow, MSG, PM_NOREMOVE,
+    PeekMessageW, PostMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassW,
+    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_QUIT, WM_USER, WNDCLASSW,
 };
 use windows::core::{GUID, HRESULT, IUnknown, Interface, PCWSTR, h};
 
@@ -72,6 +72,7 @@ pub struct CaptureSharedState {
     clamped: AtomicBool,
     degraded_inplace: AtomicBool,
     control_mode: AtomicU8,
+    encoder_backend: AtomicU8,
     background_input: AtomicBool,
     session_locked: AtomicBool,
     quality_update: Mutex<Option<QualityUpdate>>,
@@ -93,12 +94,25 @@ impl CaptureSharedState {
             clamped: AtomicBool::new(false),
             degraded_inplace: AtomicBool::new(degraded_inplace),
             control_mode: AtomicU8::new(mode_to_u8(initial_mode)),
+            encoder_backend: AtomicU8::new(encoder_to_u8(EncoderBackend::Mediafoundation)),
             background_input: AtomicBool::new(background_input),
             session_locked: AtomicBool::new(false),
             quality_update: Mutex::new(None),
             wake_lock: Mutex::new(false),
             wake_cv: Condvar::new(),
         }
+    }
+
+    /// Update the live active encoder backend (called on init and after runtime fallback).
+    pub fn set_encoder_backend(&self, backend: EncoderBackend) {
+        self.encoder_backend
+            .store(encoder_to_u8(backend), Ordering::Release);
+    }
+
+    /// Read the current active encoder backend.
+    #[must_use]
+    pub fn encoder_backend(&self) -> EncoderBackend {
+        u8_to_encoder(self.encoder_backend.load(Ordering::Acquire))
     }
 
     /// Wake the capture worker thread immediately.
@@ -169,9 +183,15 @@ impl CaptureSharedState {
         self.notify_wake();
     }
 
-    fn set_session_locked(&self, locked: bool) {
-        self.session_locked.store(locked, Ordering::Release);
-        self.notify_wake();
+    pub(crate) fn set_session_locked(&self, locked: bool) {
+        if self.session_locked.swap(locked, Ordering::AcqRel) != locked {
+            self.notify_wake();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_session_locked(&self) -> bool {
+        self.session_locked.load(Ordering::Acquire)
     }
 
     fn wait_for_wake(&self, timeout: Duration) {
@@ -198,6 +218,28 @@ const fn u8_to_mode(v: u8) -> ControlMode {
     match v {
         0 => ControlMode::Pid,
         _ => ControlMode::Hid,
+    }
+}
+
+const fn encoder_to_u8(backend: EncoderBackend) -> u8 {
+    match backend {
+        EncoderBackend::Videotoolbox => 0,
+        EncoderBackend::Mediafoundation => 1,
+        EncoderBackend::Vaapi => 2,
+        EncoderBackend::Nvenc => 3,
+        EncoderBackend::Openh264 => 4,
+        EncoderBackend::Jpeg => 5,
+    }
+}
+
+const fn u8_to_encoder(v: u8) -> EncoderBackend {
+    match v {
+        0 => EncoderBackend::Videotoolbox,
+        1 => EncoderBackend::Mediafoundation,
+        2 => EncoderBackend::Vaapi,
+        3 => EncoderBackend::Nvenc,
+        4 => EncoderBackend::Openh264,
+        _ => EncoderBackend::Jpeg,
     }
 }
 
@@ -413,32 +455,85 @@ pub fn is_input_desktop_accessible() -> bool {
     }
 }
 
+/// Process-wide registry of active stream states subscribed to `WTS_SESSION_LOCK`/`UNLOCK`.
+///
+/// Using `Weak<CaptureSharedState>` entries ensures multiple concurrent Windows streams all
+/// receive lock/unlock transitions and closing one stream never wipes notifications for others
+/// (security #12, hosts #4).
+static WTS_LOCK_SUBSCRIBERS: Mutex<Vec<Weak<CaptureSharedState>>> = Mutex::new(Vec::new());
+
+fn register_wts_subscriber(shared: &Arc<CaptureSharedState>) -> Weak<CaptureSharedState> {
+    let weak = Arc::downgrade(shared);
+    if let Ok(mut list) = WTS_LOCK_SUBSCRIBERS.lock() {
+        list.retain(|w| w.strong_count() > 0);
+        if !list.iter().any(|w| w.ptr_eq(&weak)) {
+            list.push(weak.clone());
+        }
+    }
+    weak
+}
+
+fn unregister_wts_subscriber(target: &Weak<CaptureSharedState>) {
+    if let Ok(mut list) = WTS_LOCK_SUBSCRIBERS.lock() {
+        list.retain(|w| w.strong_count() > 0 && !w.ptr_eq(target));
+    }
+}
+
+fn broadcast_wts_session_lock(locked: bool) {
+    let live: Vec<Arc<CaptureSharedState>> = match WTS_LOCK_SUBSCRIBERS.lock() {
+        Ok(mut list) => {
+            let mut out = Vec::with_capacity(list.len());
+            list.retain(|w| match w.upgrade() {
+                Some(arc) => {
+                    out.push(arc);
+                    true
+                }
+                None => false,
+            });
+            out
+        }
+        Err(_) => return,
+    };
+    for shared in live {
+        shared.set_session_locked(locked);
+    }
+}
+
 /// Background hidden `HWND_MESSAGE` thread subscribed to `WTS_SESSION_LOCK` / `WTS_SESSION_UNLOCK`.
 struct SessionLockWatcher {
+    subscriber: Weak<CaptureSharedState>,
     thread_id: Arc<AtomicU32>,
+    msg_hwnd: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
 }
 
-static WTS_LOCK_SHARED: Mutex<Option<Arc<CaptureSharedState>>> = Mutex::new(None);
-
 impl SessionLockWatcher {
+    /// Start the session lock watcher and block until its Win32 message queue and `HWND_MESSAGE`
+    /// window exist so an immediate [`Drop`] can never deadlock `join()` (hosts #4, security #4).
     fn start(shared: Arc<CaptureSharedState>) -> Self {
-        if let Ok(mut slot) = WTS_LOCK_SHARED.lock() {
-            *slot = Some(shared);
-        }
-
+        let subscriber = register_wts_subscriber(&shared);
         let thread_id = Arc::new(AtomicU32::new(0));
+        let msg_hwnd = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let tid_clone = Arc::clone(&thread_id);
+        let hwnd_clone = Arc::clone(&msg_hwnd);
         let stop_clone = Arc::clone(&stop);
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<u32>(1);
 
         let join = thread::Builder::new()
             .name("winstream-wts-lock".to_owned())
             .spawn(move || {
                 // SAFETY: Reading Win32 thread ID for clean `WM_QUIT` teardown.
                 let tid = unsafe { GetCurrentThreadId() };
-                tid_clone.store(tid, Ordering::Release);
+
+                // Force creation of the thread's Win32 message queue BEFORE signaling readiness so
+                // `PostThreadMessageW(tid, WM_QUIT, ...)` from `Drop` can never race queue creation.
+                let mut msg = MSG::default();
+                // SAFETY: `PeekMessageW(..., PM_NOREMOVE)` creates the Win32 message queue.
+                unsafe {
+                    let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
+                }
 
                 let class_name: Vec<u16> = OsStr::new("TheuthWinStreamWtsWatcher")
                     .encode_wide()
@@ -456,7 +551,7 @@ impl SessionLockWatcher {
                 }
 
                 // SAFETY: Creating a hidden `HWND_MESSAGE` window to receive `WM_WTSSESSION_CHANGE`.
-                let msg_hwnd = unsafe {
+                let created = unsafe {
                     CreateWindowExW(
                         WINDOW_EX_STYLE(0),
                         PCWSTR(class_name.as_ptr()),
@@ -473,7 +568,8 @@ impl SessionLockWatcher {
                     )
                 };
 
-                let Ok(hwnd) = msg_hwnd else {
+                let Ok(hwnd) = created else {
+                    let _ = ready_tx.send(0);
                     return;
                 };
 
@@ -481,7 +577,10 @@ impl SessionLockWatcher {
                 let registered =
                     unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) } != 0;
 
-                let mut msg = MSG::default();
+                hwnd_clone.store(hwnd.0 as usize, Ordering::Release);
+                tid_clone.store(tid, Ordering::Release);
+                let _ = ready_tx.send(tid);
+
                 while !stop_clone.load(Ordering::Acquire) {
                     // SAFETY: Standard Win32 message loop for WTS notifications.
                     let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
@@ -507,8 +606,15 @@ impl SessionLockWatcher {
             })
             .ok();
 
+        if join.is_some() {
+            // Wait until the worker thread has created its message queue and hidden window (or exited).
+            let _ = ready_rx.recv();
+        }
+
         Self {
+            subscriber,
             thread_id,
+            msg_hwnd,
             stop,
             join,
         }
@@ -518,17 +624,21 @@ impl SessionLockWatcher {
 impl Drop for SessionLockWatcher {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        let raw_hwnd = self.msg_hwnd.load(Ordering::Acquire);
+        if raw_hwnd != 0 {
+            let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
+            // SAFETY: Posting `WM_CLOSE` to our hidden `HWND_MESSAGE` window triggers `PostQuitMessage(0)`.
+            let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        }
         let tid = self.thread_id.load(Ordering::Acquire);
         if tid != 0 {
-            // SAFETY: Waking `GetMessageW` cleanly with `WM_QUIT`.
+            // SAFETY: Waking `GetMessageW` cleanly with `WM_QUIT` (message queue already exists).
             let _ = unsafe { PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0)) };
         }
         if let Some(handle) = self.join.take() {
             let _ = handle.join();
         }
-        if let Ok(mut slot) = WTS_LOCK_SHARED.lock() {
-            *slot = None;
-        }
+        unregister_wts_subscriber(&self.subscriber);
     }
 }
 
@@ -538,20 +648,32 @@ unsafe extern "system" fn wts_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_WTSSESSION_CHANGE {
-        if let Ok(slot) = WTS_LOCK_SHARED.lock()
-            && let Some(shared) = slot.as_ref()
-        {
+    match msg {
+        WM_WTSSESSION_CHANGE => {
             match wparam.0 {
-                WTS_SESSION_LOCK => shared.set_session_locked(true),
-                WTS_SESSION_UNLOCK => shared.set_session_locked(false),
+                WTS_SESSION_LOCK => broadcast_wts_session_lock(true),
+                WTS_SESSION_UNLOCK => broadcast_wts_session_lock(false),
                 _ => {}
             }
+            LRESULT(0)
         }
-        return LRESULT(0);
+        WM_CLOSE => {
+            // SAFETY: Exiting the worker thread's `GetMessageW` loop cleanly without destroying
+            // the window prematurely (the worker unregisters WTS and calls `DestroyWindow`).
+            unsafe { PostQuitMessage(0) };
+            LRESULT(0)
+        }
+        // SAFETY: Forwarding all other messages to `DefWindowProcW`.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
-    // SAFETY: Forwarding all other messages to `DefWindowProcW`.
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// Deliver a non-droppable wire frame (`VideoConfig`, `Geometry`, `Closed`, `Error`) using
+/// `blocking_send` so control/config frames are never silently dropped on transient channel
+/// backpressure (hosts #16, contract #12). Returns `false` if the receiver has closed.
+pub(crate) fn send_non_droppable(tx: &mpsc::Sender<Frame>, frame: Frame) -> bool {
+    debug_assert!(frame.header.frame_type.is_non_droppable());
+    tx.blocking_send(frame).is_ok()
 }
 
 fn read_window_title(hwnd: HWND) -> String {
@@ -649,6 +771,7 @@ fn run_capture_thread(
             return;
         }
     };
+    shared.set_encoder_backend(encoder.backend());
 
     // Wire `item.Closed` and `frame_pool.FrameArrived` callbacks.
     let closed_flag = Arc::new(AtomicBool::new(false));
@@ -718,9 +841,43 @@ fn run_capture_thread(
     let mut lock_error_emitted = false;
     let mut last_title = read_window_title(hwnd);
     let mut last_focused = unsafe { GetForegroundWindow() == hwnd };
+    let mut last_backend = encoder.backend();
+    let mut last_codec = encoder.codec();
     let mut last_desktop_probe = Instant::now();
     let mut last_recovery_step = Instant::now();
     let mut had_drop_since_recovery = false;
+
+    let build_geometry_frame = |shared: &CaptureSharedState,
+                                backend: EncoderBackend,
+                                title: &str,
+                                focused: bool|
+     -> Option<Frame> {
+        let (bounds, scale) = get_window_logical_bounds(hwnd).ok()?;
+        let degraded = shared.degraded_inplace();
+        let mode = shared.control_mode();
+        let caps = WindowCapabilities {
+            background_input: shared.background_input.load(Ordering::Acquire),
+            resize: true,
+            virtual_display: !degraded,
+            take_control: true,
+            encoder: backend,
+            platform: HostPlatform::Windows,
+        };
+        let geom = GeometryPayload {
+            logical_w: bounds.width,
+            logical_h: bounds.height,
+            window_x: bounds.x,
+            window_y: bounds.y,
+            scale,
+            clamped: shared.clamped.load(Ordering::Acquire),
+            title: title.to_owned(),
+            focused,
+            control_mode: mode,
+            degraded_inplace: degraded,
+            capabilities: caps,
+        };
+        Frame::geometry(&geom).ok()
+    };
 
     info!(
         hwnd = format_args!("hwnd-{:x}", hwnd.0 as usize),
@@ -734,7 +891,7 @@ fn run_capture_thread(
     while !shared.stop.load(Ordering::Acquire) {
         if closed_flag.load(Ordering::Acquire) || unsafe { !IsWindow(Some(hwnd)).as_bool() } {
             if let Ok(closed_frame) = Frame::closed(REASON_WINDOW_CLOSED) {
-                let _ = tx.try_send(closed_frame);
+                let _ = send_non_droppable(&tx, closed_frame);
             }
             break;
         }
@@ -763,8 +920,9 @@ fn run_capture_thread(
                 if let Ok(err_frame) = Frame::error(
                     "Windows session locked or UAC Secure Desktop active; streaming will resume automatically on unlock",
                     true,
-                ) {
-                    let _ = tx.try_send(err_frame);
+                ) && !send_non_droppable(&tx, err_frame)
+                {
+                    break;
                 }
             }
             shared.wait_for_wake(Duration::from_millis(250));
@@ -787,40 +945,19 @@ fn run_capture_thread(
         }
 
         if shared.emit_geometry.swap(false, Ordering::AcqRel)
-            && let Ok((bounds, scale)) = get_window_logical_bounds(hwnd)
+            && let Some(geom_frame) =
+                build_geometry_frame(&shared, encoder.backend(), &last_title, last_focused)
+            && !send_non_droppable(&tx, geom_frame)
         {
-            let degraded = shared.degraded_inplace();
-            let mode = shared.control_mode();
-            let caps = WindowCapabilities {
-                background_input: shared.background_input.load(Ordering::Acquire),
-                resize: true,
-                virtual_display: !degraded,
-                take_control: true,
-                encoder: encoder.backend(),
-                platform: HostPlatform::Windows,
-            };
-            let geom = GeometryPayload {
-                logical_w: bounds.width,
-                logical_h: bounds.height,
-                window_x: bounds.x,
-                window_y: bounds.y,
-                scale,
-                clamped: shared.clamped.load(Ordering::Acquire),
-                title: last_title.clone(),
-                focused: last_focused,
-                control_mode: mode,
-                degraded_inplace: degraded,
-                capabilities: caps,
-            };
-            if let Ok(geom_frame) = Frame::geometry(&geom) {
-                let _ = tx.try_send(geom_frame);
-            }
+            break;
         }
 
         // Drain latest available WGC frame (coalesce if 2 queued so we always encode freshest).
         let mut latest_frame = None;
         while let Ok(f) = frame_pool.TryGetNextFrame() {
-            latest_frame = Some(f);
+            if let Some(prev) = latest_frame.replace(f) {
+                let _ = prev.Close();
+            }
         }
         arrived_flag.store(false, Ordering::Release);
 
@@ -842,44 +979,87 @@ fn run_capture_thread(
             && content_size.Height > 0
             && (content_size.Width != pool_size.Width || content_size.Height != pool_size.Height)
         {
-            pool_size = content_size;
-            if let Err(err) = frame_pool.Recreate(
+            match frame_pool.Recreate(
                 &d3d.winrt_device,
                 DirectXPixelFormat::B8G8R8A8UIntNormalized,
                 2,
-                pool_size,
+                content_size,
             ) {
-                warn!(%err, width = pool_size.Width, height = pool_size.Height, "WGC frame pool Recreate failed");
-            } else {
-                shared.force_idr.store(true, Ordering::Release);
-                shared.emit_geometry.store(true, Ordering::Release);
+                Ok(()) => {
+                    pool_size = content_size;
+                    shared.force_idr.store(true, Ordering::Release);
+                    shared.emit_geometry.store(true, Ordering::Release);
+                    // Close and skip this stale pre-Recreate frame so the texture dimensions
+                    // match `pool_size` on the next frame (hosts #13).
+                    let _ = frame.Close();
+                    continue;
+                }
+                Err(err) => {
+                    warn!(%err, width = content_size.Width, height = content_size.Height, "WGC frame pool Recreate failed");
+                }
             }
         }
 
         let surface = match frame.Surface() {
             Ok(s) => s,
-            Err(_) => continue,
+            Err(_) => {
+                let _ = frame.Close();
+                continue;
+            }
         };
         let access: IDirect3DDxgiInterfaceAccess = match surface.cast() {
             Ok(a) => a,
-            Err(_) => continue,
+            Err(_) => {
+                let _ = frame.Close();
+                continue;
+            }
         };
         // SAFETY: Extracting underlying `ID3D11Texture2D` from WinRT `IDirect3DSurface`.
         let tex: ID3D11Texture2D = match unsafe { access.GetInterface() } {
             Ok(t) => t,
-            Err(_) => continue,
+            Err(_) => {
+                let _ = frame.Close();
+                continue;
+            }
         };
 
         let pts_us = start_time.elapsed().as_micros() as u64;
         let force_idr = shared.force_idr.swap(false, Ordering::AcqRel);
 
-        let encoded = match encoder.encode_texture(
+        let encode_res = encoder.encode_texture(
             &tex,
             pool_size.Width.max(2) as u32,
             pool_size.Height.max(2) as u32,
             pts_us,
             force_idr,
-        ) {
+        );
+
+        // Release WGC frame promptly so pool buffer returns to DWM.
+        let _ = frame.Close();
+
+        // Detect runtime encoder fallback transitions (e.g. MediaFoundation -> OpenH264/JPEG),
+        // update shared state, and emit an updated `Geometry (0x05)` before media packets (hosts #16).
+        let cur_backend = encoder.backend();
+        let cur_codec = encoder.codec();
+        if cur_backend != last_backend || cur_codec != last_codec {
+            last_backend = cur_backend;
+            last_codec = cur_codec;
+            shared.set_encoder_backend(cur_backend);
+            info!(
+                hwnd = format_args!("hwnd-{:x}", hwnd.0 as usize),
+                codec = ?cur_codec,
+                backend = ?cur_backend,
+                "Windows encoder transitioned backend/codec; emitting updated Geometry"
+            );
+            if let Some(geom_frame) =
+                build_geometry_frame(&shared, cur_backend, &last_title, last_focused)
+                && !send_non_droppable(&tx, geom_frame)
+            {
+                break;
+            }
+        }
+
+        let encoded = match encode_res {
             Ok(Some(pkt)) => pkt,
             Ok(None) => continue,
             Err(err) => {
@@ -887,9 +1067,6 @@ fn run_capture_thread(
                 continue;
             }
         };
-
-        // Release WGC frame promptly so pool buffer returns to DWM.
-        let _ = frame.Close();
 
         let (bounds, scale) = get_window_logical_bounds(hwnd).unwrap_or((
             crate::host::WindowBounds {
@@ -935,8 +1112,7 @@ fn run_capture_thread(
 
         if let Some(cfg_payload) = encoded.config
             && let Ok(cfg_frame) = Frame::video_config(base_header, &cfg_payload)
-            && tx.try_send(cfg_frame).is_err()
-            && tx.is_closed()
+            && !send_non_droppable(&tx, cfg_frame)
         {
             break;
         }
@@ -984,4 +1160,101 @@ fn run_capture_thread(
     let _ = session.Close();
     let _ = frame_pool.Close();
     debug!(hwnd = format_args!("hwnd-{:x}", hwnd.0 as usize), "stopped Windows WGC capture loop");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::VideoConfigPayload;
+
+    /// Serialize tests that exercise the process-global `WTS_LOCK_SUBSCRIBERS` registry
+    /// so parallel `cargo test` threads cannot interleave `broadcast_wts_session_lock` calls.
+    static WTS_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn wts_subscriber_registry_notifies_all_streams_and_isolates_unregister() {
+        let _guard = WTS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let s1 = Arc::new(CaptureSharedState::new(true, true, ControlMode::Pid));
+        let s2 = Arc::new(CaptureSharedState::new(false, true, ControlMode::Hid));
+        let w1 = register_wts_subscriber(&s1);
+        let w2 = register_wts_subscriber(&s2);
+
+        broadcast_wts_session_lock(true);
+        assert!(s1.is_session_locked());
+        assert!(s2.is_session_locked());
+
+        // Dropping/unregistering stream 1 must NOT wipe WTS notifications for stream 2.
+        unregister_wts_subscriber(&w1);
+        broadcast_wts_session_lock(false);
+        assert!(s1.is_session_locked(), "unregistered stream 1 should stay untouched");
+        assert!(!s2.is_session_locked(), "stream 2 must still receive unlock notifications");
+
+        broadcast_wts_session_lock(true);
+        assert!(s2.is_session_locked());
+
+        unregister_wts_subscriber(&w2);
+    }
+
+    #[test]
+    fn wts_subscriber_registry_prunes_dropped_weak_entries() {
+        let _guard = WTS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let s_drop = Arc::new(CaptureSharedState::new(true, true, ControlMode::Pid));
+        let s_keep = Arc::new(CaptureSharedState::new(true, true, ControlMode::Pid));
+        let _w_drop = register_wts_subscriber(&s_drop);
+        let w_keep = register_wts_subscriber(&s_keep);
+
+        drop(s_drop);
+        broadcast_wts_session_lock(true);
+        assert!(s_keep.is_session_locked());
+        unregister_wts_subscriber(&w_keep);
+    }
+
+    #[test]
+    fn session_lock_watcher_immediate_drop_does_not_deadlock() {
+        let _guard = WTS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Regression test for hosts #4 / security #4: rapidly starting and immediately dropping
+        // `SessionLockWatcher` must synchronize readiness before returning and exit cleanly.
+        let shared = Arc::new(CaptureSharedState::new(true, true, ControlMode::Pid));
+        for _ in 0..8 {
+            let watcher = SessionLockWatcher::start(Arc::clone(&shared));
+            drop(watcher);
+        }
+    }
+
+    #[test]
+    fn send_non_droppable_blocks_instead_of_dropping_on_full_channel() {
+        let (tx, mut rx) = mpsc::channel::<Frame>(1);
+        let filler = Frame::closed(REASON_WINDOW_CLOSED).unwrap();
+        tx.try_send(filler).unwrap();
+
+        let cfg = VideoConfigPayload {
+            codec: "avc1.640028".to_owned(),
+            extradata: vec![1, 0x64, 0x00, 0x28, 0xFF, 0xE1, 0x00, 0x01, 0x67, 0x01, 0x00, 0x01, 0x68],
+        };
+        let cfg_frame =
+            Frame::video_config(FrameHeader::control(FrameType::VideoConfig, 0), &cfg).unwrap();
+
+        let sender = thread::spawn(move || send_non_droppable(&tx, cfg_frame));
+
+        // Give the sender thread a moment to hit the full channel and block rather than drop.
+        thread::sleep(Duration::from_millis(20));
+        let first = rx.blocking_recv().expect("filler frame");
+        assert_eq!(first.header.frame_type, FrameType::Closed);
+
+        let delivered = sender.join().expect("sender thread panicked");
+        assert!(delivered, "send_non_droppable should succeed once space opens");
+
+        let second = rx.blocking_recv().expect("VideoConfig frame must not be dropped");
+        assert_eq!(second.header.frame_type, FrameType::VideoConfig);
+    }
+
+    #[test]
+    fn capture_shared_state_tracks_encoder_backend_transitions() {
+        let shared = CaptureSharedState::new(true, true, ControlMode::Pid);
+        assert_eq!(shared.encoder_backend(), EncoderBackend::Mediafoundation);
+        shared.set_encoder_backend(EncoderBackend::Openh264);
+        assert_eq!(shared.encoder_backend(), EncoderBackend::Openh264);
+        shared.set_encoder_backend(EncoderBackend::Jpeg);
+        assert_eq!(shared.encoder_backend(), EncoderBackend::Jpeg);
+    }
 }

@@ -46,8 +46,9 @@ use crate::windows::capture::{CaptureSharedState, WgcCaptureHandle};
 use crate::windows::encoder::D3d11Context;
 use crate::windows::input::{FocusGuard, classify_background_input, dispatch_input};
 use crate::windows::resize::{
-    ensure_per_monitor_dpi_v2, get_window_logical_bounds, move_window_visible_px,
-    resize_window_dwm, restore_saved_frame, unminimize_no_activate, window_monitor_id,
+    RectI32, ensure_per_monitor_dpi_v2, get_window_logical_bounds, get_window_save_physical_rect,
+    move_window_visible_px, resize_window_dwm, restore_saved_frame, unminimize_no_activate,
+    window_monitor_id,
 };
 use crate::windows::vdisplay::{ActiveVdd, activate_vdd, reset_vdd};
 
@@ -90,6 +91,16 @@ pub fn current_session_id() -> Result<u32, HostError> {
         ));
     }
     Ok(sid)
+}
+
+/// Refuse targeting windows owned by the host process itself (§1, §3.1, security #3.1).
+pub fn check_not_self_pid(target_pid: u32, self_pid: u32) -> Result<(), HostError> {
+    if target_pid == self_pid {
+        return Err(HostError::PermissionDenied(
+            "refused: cannot open or control theuth's own window".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Compare host and target Windows Mandatory Integrity Levels for UIPI enforcement (§2.0, §5, §7).
@@ -177,9 +188,7 @@ pub fn check_uipi_access(hwnd: HWND) -> Result<u32, HostError> {
             hwnd.0 as usize
         )));
     }
-    if target_pid == std::process::id() {
-        return Ok(target_pid);
-    }
+    check_not_self_pid(target_pid, std::process::id())?;
 
     // SAFETY: Querying own process integrity level.
     let self_il = process_integrity_level(unsafe { GetCurrentProcess() })
@@ -317,8 +326,6 @@ fn is_shell_chrome_class(class_name: &str) -> bool {
 struct ActiveStream {
     raw_hwnd: u64,
     background_input: bool,
-    encoder: EncoderBackend,
-    saved: SavedWindowFrame,
     capture: WgcCaptureHandle,
 }
 
@@ -326,7 +333,39 @@ struct HostInner {
     d3d: Option<D3d11Context>,
     vdd: Option<ActiveVdd>,
     focus_guard: Option<FocusGuard>,
+    /// Original pre-stream [`SavedWindowFrame`] keyed by `raw_hwnd` so opening a second stream
+    /// on an already-parked window never overwrites its original geometry with VDD coordinates
+    /// (hosts #15).
+    saved_frames: HashMap<u64, SavedWindowFrame>,
     streams: HashMap<String, ActiveStream>,
+}
+
+/// Reuse the first [`SavedWindowFrame`] recorded for `raw_hwnd` while any stream is active,
+/// returning `(effective_saved, inserted_new)` (hosts #15).
+fn get_or_record_saved_frame(
+    saved_frames: &mut HashMap<u64, SavedWindowFrame>,
+    raw_hwnd: u64,
+    candidate: SavedWindowFrame,
+) -> (SavedWindowFrame, bool) {
+    if let Some(existing) = saved_frames.get(&raw_hwnd) {
+        (existing.clone(), false)
+    } else {
+        saved_frames.insert(raw_hwnd, candidate.clone());
+        (candidate, true)
+    }
+}
+
+/// Resolve whether a stream is `degraded_inplace` given optional existing stream state,
+/// optional active VDD, and whether moving the window onto VDD succeeded (hosts #15).
+const fn resolve_degraded_inplace(
+    existing_stream_degraded: Option<bool>,
+    has_vdd: bool,
+    vdd_move_succeeded: bool,
+) -> bool {
+    match existing_stream_degraded {
+        Some(prev) => prev,
+        None => !has_vdd || !vdd_move_succeeded,
+    }
 }
 
 /// Windows 10/11 [`Host`] driver (`t.exe` in-process `LocalHost` primary in interactive Session 1+).
@@ -355,6 +394,7 @@ impl WindowsHost {
                 d3d: None,
                 vdd: None,
                 focus_guard: None,
+                saved_frames: HashMap::new(),
                 streams: HashMap::new(),
             })),
         })
@@ -543,26 +583,28 @@ impl Host for WindowsHost {
         }
 
         let target_pid = check_uipi_access(hwnd)?;
+        // Defense-in-depth: never open a stream targeting the host's own process (security #3.1).
+        check_not_self_pid(target_pid, std::process::id())?;
+        let raw_hwnd = hwnd.0 as usize as u64;
         let title = read_window_title(hwnd);
         let class_name = read_window_class(hwnd);
         let app = read_process_name(target_pid);
         let background_input = classify_background_input(&class_name, &app);
 
-        // Record original state BEFORE un-minimizing or moving (§2.3).
+        // Record original physical screen pixels BEFORE un-minimizing or moving (§2.3, hosts #15).
+        // When iconic, read `GetWindowPlacement::rcNormalPosition` instead of Windows' minimized
+        // `(-32000, -32000)` sentinel rect.
         let was_minimized = unsafe { IsIconic(hwnd).as_bool() };
-        let (orig_bounds, _) = get_window_logical_bounds(hwnd).unwrap_or((
-            crate::host::WindowBounds {
-                x: 0.0,
-                y: 0.0,
-                width: 800.0,
-                height: 600.0,
-            },
-            1.0,
-        ));
+        let orig_rect = get_window_save_physical_rect(hwnd, was_minimized).unwrap_or(RectI32 {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600,
+        });
         let orig_display_id = window_monitor_id(hwnd);
 
-        // Lock host state for D3D11 + optional VDD activation.
-        let (d3d, vdd_active) = {
+        // Lock host state for D3D11, optional VDD activation, and per-HWND saved-frame reuse.
+        let (d3d, vdd_active, saved, is_first_for_hwnd, existing_stream_degraded) = {
             let mut inner = self
                 .inner
                 .lock()
@@ -580,38 +622,60 @@ impl Host for WindowsHost {
             } else {
                 None
             };
-            (d3d, vdd_opt)
+
+            let candidate_saved = SavedWindowFrame {
+                native_wid: raw_hwnd,
+                pid: target_pid,
+                x: f64::from(orig_rect.left),
+                y: f64::from(orig_rect.top),
+                width: f64::from(orig_rect.width()),
+                height: f64::from(orig_rect.height()),
+                display_id: orig_display_id,
+                was_minimized,
+                vdd_activated: vdd_opt.is_some(),
+            };
+            let (saved, is_first) =
+                get_or_record_saved_frame(&mut inner.saved_frames, raw_hwnd, candidate_saved);
+            let existing_degraded = inner
+                .streams
+                .values()
+                .find(|s| s.raw_hwnd == raw_hwnd)
+                .map(|s| s.capture.shared.degraded_inplace());
+            (d3d, vdd_opt, saved, is_first, existing_degraded)
         };
 
-        let degraded_inplace = vdd_active.is_none();
-        let saved = SavedWindowFrame {
-            native_wid: hwnd.0 as usize as u64,
-            pid: target_pid,
-            x: orig_bounds.x,
-            y: orig_bounds.y,
-            width: orig_bounds.width,
-            height: orig_bounds.height,
-            display_id: orig_display_id,
-            was_minimized,
-            vdd_activated: vdd_active.is_some(),
+        if is_first_for_hwnd {
+            // Atomically persist crash-recovery journal BEFORE modifying window state.
+            if let Err(err) = self.journal.upsert(saved.clone()) {
+                warn!(%err, "failed to persist window-pane-restore.json");
+            }
+
+            // Un-minimize without stealing focus so WGC can capture live frames.
+            if was_minimized {
+                let _ = unminimize_no_activate(hwnd);
+            }
+        }
+
+        // Park window onto the already-installed diagonal VDD monitor when active and not already
+        // managed by an existing stream; fall back to `degraded_inplace = true` if move fails (hosts #15).
+        let vdd_move_succeeded = if existing_stream_degraded.is_some() {
+            true
+        } else if let Some(vmon) = vdd_active {
+            match move_window_visible_px(hwnd, vmon.rect.left, vmon.rect.top, None) {
+                Ok(()) => true,
+                Err(err) => {
+                    warn!(%err, "failed to move window onto VDD monitor; continuing in-place");
+                    false
+                }
+            }
+        } else {
+            false
         };
-
-        // Atomically persist crash-recovery journal BEFORE modifying window state.
-        if let Err(err) = self.journal.upsert(saved.clone()) {
-            warn!(%err, "failed to persist window-pane-restore.json");
-        }
-
-        // Un-minimize without stealing focus so WGC can capture live frames.
-        if was_minimized {
-            let _ = unminimize_no_activate(hwnd);
-        }
-
-        // Park window onto the already-installed diagonal VDD monitor when active.
-        if let Some(vmon) = vdd_active
-            && let Err(err) = move_window_visible_px(hwnd, vmon.rect.left, vmon.rect.top, None)
-        {
-            warn!(%err, "failed to move window onto VDD monitor; continuing in-place");
-        }
+        let degraded_inplace = resolve_degraded_inplace(
+            existing_stream_degraded,
+            vdd_active.is_some(),
+            vdd_move_succeeded,
+        );
 
         let initial_mode = if background_input {
             ControlMode::Pid
@@ -629,9 +693,32 @@ impl Host for WindowsHost {
             match WgcCaptureHandle::start(hwnd, d3d, config, Arc::clone(&shared), tx) {
                 Ok(pair) => pair,
                 Err(err) => {
-                    // Roll back window position/minimized state and journal entry on failure.
-                    Self::restore_if_matching_pid(&saved);
-                    let _ = self.journal.remove(saved.native_wid, saved.pid);
+                    // Roll back saved frame, window position/minimized state, journal entry, and
+                    // VDD (when no active streams remain) on capture start failure (security #9, hosts #15).
+                    let (rollback_saved, should_reset_vdd) = match self.inner.lock() {
+                        Ok(mut inner) => {
+                            let still_has_hwnd =
+                                inner.streams.values().any(|s| s.raw_hwnd == raw_hwnd);
+                            let removed_saved = if !still_has_hwnd {
+                                inner.saved_frames.remove(&raw_hwnd)
+                            } else {
+                                None
+                            };
+                            let reset_vdd_now =
+                                inner.streams.is_empty() && inner.vdd.take().is_some();
+                            (removed_saved, reset_vdd_now)
+                        }
+                        Err(_) => (if is_first_for_hwnd { Some(saved) } else { None }, false),
+                    };
+                    if let Some(to_restore) = rollback_saved {
+                        Self::restore_if_matching_pid(&to_restore);
+                        let _ = self.journal.remove(to_restore.native_wid, to_restore.pid);
+                    }
+                    if should_reset_vdd
+                        && let Err(vdd_err) = reset_vdd()
+                    {
+                        warn!(%vdd_err, "failed to reset Windows VDD after capture start failure");
+                    }
                     return Err(err);
                 }
             };
@@ -653,10 +740,8 @@ impl Host for WindowsHost {
             inner.streams.insert(
                 stream_id.clone(),
                 ActiveStream {
-                    raw_hwnd: hwnd.0 as usize as u64,
+                    raw_hwnd,
                     background_input,
-                    encoder: init_info.encoder,
-                    saved,
                     capture,
                 },
             );
@@ -692,7 +777,7 @@ impl Host for WindowsHost {
     }
 
     async fn close_stream(&self, stream_id: &str) -> Result<(), HostError> {
-        let (removed, still_has_hwnd, remaining_streams, should_reset_vdd) = {
+        let (removed, saved_to_restore, remaining_streams, should_reset_vdd) = {
             let mut inner = self
                 .inner
                 .lock()
@@ -704,20 +789,25 @@ impl Host for WindowsHost {
                 .streams
                 .values()
                 .any(|s| s.raw_hwnd == stream.raw_hwnd);
+            let saved_to_restore = if !still_has_hwnd {
+                inner.saved_frames.remove(&stream.raw_hwnd)
+            } else {
+                None
+            };
             let remaining = inner.streams.len();
             let reset_vdd_now = remaining == 0 && inner.vdd.take().is_some();
             if remaining == 0 {
                 inner.focus_guard = None;
             }
-            (stream, still_has_hwnd, remaining, reset_vdd_now)
+            (stream, saved_to_restore, remaining, reset_vdd_now)
         };
 
         let mut removed = removed;
         removed.capture.stop();
 
-        if !still_has_hwnd {
-            Self::restore_if_matching_pid(&removed.saved);
-            let _ = self.journal.remove(removed.saved.native_wid, removed.saved.pid);
+        if let Some(saved) = saved_to_restore {
+            Self::restore_if_matching_pid(&saved);
+            let _ = self.journal.remove(saved.native_wid, saved.pid);
         }
 
         if should_reset_vdd
@@ -742,6 +832,17 @@ impl Host for WindowsHost {
         if unsafe { !IsWindow(Some(hwnd)).as_bool() } {
             return Err(HostError::WindowNotFound(format!("{window_id}")));
         }
+
+        // Unconditionally refuse sending input to our own process's windows (security #3.1).
+        let mut target_pid: u32 = 0;
+        // SAFETY: Reading owning PID of validated HWND.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut target_pid));
+        }
+        if target_pid == 0 {
+            return Err(HostError::WindowNotFound(format!("{window_id}")));
+        }
+        check_not_self_pid(target_pid, std::process::id())?;
 
         let raw_hwnd = hwnd.0 as usize as u64;
         let (mode, occluded_by_self, has_active_stream) = {
@@ -769,11 +870,7 @@ impl Host for WindowsHost {
         if !has_active_stream {
             let _ = check_uipi_access(hwnd)?;
             let class_name = read_window_class(hwnd);
-            let mut pid: u32 = 0;
-            unsafe {
-                GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            }
-            let app = read_process_name(pid);
+            let app = read_process_name(target_pid);
             let default_mode = if classify_background_input(&class_name, &app) {
                 ControlMode::Pid
             } else {
@@ -814,20 +911,17 @@ impl Host for WindowsHost {
 
         let raw_hwnd = hwnd.0 as usize as u64;
         if pop_out {
-            let saved_opt = self
-                .inner
-                .lock()
-                .ok()
-                .and_then(|inner| {
-                    inner
-                        .streams
-                        .values()
-                        .find(|s| s.raw_hwnd == raw_hwnd)
-                        .map(|s| {
-                            s.capture.shared.set_degraded_inplace(true);
-                            s.saved.clone()
-                        })
-                });
+            let saved_opt = self.inner.lock().ok().and_then(|mut inner| {
+                let mut matched = false;
+                for s in inner.streams.values().filter(|s| s.raw_hwnd == raw_hwnd) {
+                    s.capture.shared.set_degraded_inplace(true);
+                    matched = true;
+                }
+                if matched && inner.focus_guard.is_none() {
+                    inner.focus_guard = Some(FocusGuard::start(None));
+                }
+                inner.saved_frames.get(&raw_hwnd).cloned()
+            });
             if let Some(mut saved) = saved_opt {
                 saved.was_minimized = false;
                 Self::restore_if_matching_pid(&saved);
@@ -870,7 +964,8 @@ impl Host for WindowsHost {
 
         if let Some(first) = matching.first() {
             let degraded = first.capture.shared.degraded_inplace();
-            let caps = Self::build_capabilities(first.background_input, degraded, first.encoder);
+            let encoder = first.capture.shared.encoder_backend();
+            let caps = Self::build_capabilities(first.background_input, degraded, encoder);
             let effective = caps.clamp_control_mode(mode);
             for s in matching {
                 s.capture.shared.set_control_mode(effective);
@@ -883,11 +978,14 @@ impl Host for WindowsHost {
         }
 
         // Fallback when called without an active stream for this HWND.
-        let class_name = read_window_class(hwnd);
         let mut pid: u32 = 0;
         unsafe {
             GetWindowThreadProcessId(hwnd, Some(&mut pid));
         }
+        if pid != 0 {
+            check_not_self_pid(pid, std::process::id())?;
+        }
+        let class_name = read_window_class(hwnd);
         let app = read_process_name(pid);
         let bg = classify_background_input(&class_name, &app);
         let caps = Self::build_capabilities(bg, true, EncoderBackend::Mediafoundation);
@@ -941,24 +1039,24 @@ impl Host for WindowsHost {
     }
 
     async fn shutdown(&self) -> Result<(), HostError> {
-        let (streams, should_reset_vdd) = {
+        let (streams, saved_frames, should_reset_vdd) = {
             let mut inner = self
                 .inner
                 .lock()
                 .map_err(|_| HostError::Other("WindowsHost mutex poisoned".to_owned()))?;
             let streams: Vec<ActiveStream> = inner.streams.drain().map(|(_, v)| v).collect();
+            let saved_frames: Vec<SavedWindowFrame> =
+                inner.saved_frames.drain().map(|(_, v)| v).collect();
             let reset_vdd_now = inner.vdd.take().is_some();
             inner.focus_guard = None;
-            (streams, reset_vdd_now)
+            (streams, saved_frames, reset_vdd_now)
         };
 
-        let mut restored_hwnds = Vec::new();
         for mut stream in streams {
             stream.capture.stop();
-            if !restored_hwnds.contains(&stream.raw_hwnd) {
-                restored_hwnds.push(stream.raw_hwnd);
-                Self::restore_if_matching_pid(&stream.saved);
-            }
+        }
+        for saved in saved_frames {
+            Self::restore_if_matching_pid(&saved);
         }
 
         if should_reset_vdd
@@ -984,6 +1082,52 @@ mod tests {
 
         assert!(check_session_id(1).is_ok());
         assert!(check_session_id(2).is_ok());
+    }
+
+    #[test]
+    fn self_pid_is_refused_and_other_pids_allowed() {
+        // Regression test for security #3.1: host must refuse its own PID.
+        let self_pid = std::process::id();
+        let err = check_not_self_pid(self_pid, self_pid).unwrap_err();
+        assert!(matches!(err, HostError::PermissionDenied(_)));
+        assert!(check_not_self_pid(self_pid.wrapping_add(1), self_pid).is_ok());
+    }
+
+    #[test]
+    fn check_uipi_access_refuses_own_process_window() {
+        // Regression test for security #3.1: `check_uipi_access` must refuse a real HWND owned
+        // by the host process itself rather than allowing self-PID.
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
+        };
+        use windows::core::w;
+
+        // SAFETY: Creating a temporary built-in `"STATIC"` message-only window owned by this test.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!(""),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("CreateWindowExW(HWND_MESSAGE) should succeed");
+
+        let res = check_uipi_access(hwnd);
+        // SAFETY: Always destroying the temporary window on this thread.
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        let err = res.expect_err("check_uipi_access must refuse the host's own PID");
+        assert!(matches!(err, HostError::PermissionDenied(_)));
     }
 
     #[test]
@@ -1015,6 +1159,54 @@ mod tests {
         assert_eq!(notepad_caps.clamp_control_mode(ControlMode::Pid), ControlMode::Pid);
         assert_eq!(notepad_caps.clamp_control_mode(ControlMode::Hid), ControlMode::Hid);
         assert!(notepad_caps.virtual_display);
+    }
+
+    #[test]
+    fn saved_frame_registry_reuses_first_frame_per_hwnd() {
+        // Regression test for hosts #15: opening a second stream on an already-parked HWND must
+        // keep the original pre-VDD coordinates instead of overwriting them with VDD coordinates.
+        let mut map = HashMap::new();
+        let orig = SavedWindowFrame {
+            native_wid: 0x1a04f2,
+            pid: 4242,
+            x: 100.0,
+            y: 200.0,
+            width: 1280.0,
+            height: 720.0,
+            display_id: 1,
+            was_minimized: true,
+            vdd_activated: true,
+        };
+        let parked = SavedWindowFrame {
+            native_wid: 0x1a04f2,
+            pid: 4242,
+            x: 2560.0,
+            y: 1440.0,
+            width: 1280.0,
+            height: 720.0,
+            display_id: 2,
+            was_minimized: false,
+            vdd_activated: true,
+        };
+
+        let (first, inserted1) = get_or_record_saved_frame(&mut map, 0x1a04f2, orig.clone());
+        assert!(inserted1);
+        assert_eq!(first, orig);
+
+        let (second, inserted2) = get_or_record_saved_frame(&mut map, 0x1a04f2, parked);
+        assert!(!inserted2);
+        assert_eq!(second, orig);
+        assert_eq!(map.get(&0x1a04f2), Some(&orig));
+    }
+
+    #[test]
+    fn degraded_inplace_flag_reflects_vdd_move_outcome() {
+        // Regression test for hosts #15: if moving onto VDD fails, degraded_inplace must be true.
+        assert!(!resolve_degraded_inplace(None, true, true));
+        assert!(resolve_degraded_inplace(None, true, false));
+        assert!(resolve_degraded_inplace(None, false, false));
+        assert!(!resolve_degraded_inplace(Some(false), true, false));
+        assert!(resolve_degraded_inplace(Some(true), true, true));
     }
 
     #[test]

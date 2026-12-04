@@ -7,15 +7,15 @@ use std::sync::Once;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, MonitorFromWindow,
 };
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, IsIconic, IsWindow, IsZoomed, SW_MINIMIZE, SW_SHOWMINNOACTIVE,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
-    ShowWindow,
+    GetWindowPlacement, GetWindowRect, IsIconic, IsWindow, IsZoomed, SW_MINIMIZE,
+    SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SetWindowPos, ShowWindow, WINDOWPLACEMENT,
 };
 
 use crate::host::{HostError, WindowBounds, WindowResizeResult};
@@ -210,6 +210,95 @@ pub fn get_dwm_insets(hwnd: HWND) -> DwmInsets {
     }
 }
 
+/// Convert a `WINDOWPLACEMENT::rcNormalPosition` workspace rect into physical screen coordinates
+/// given the hosting monitor's full rect and work-area rect (handles top/left taskbars cleanly).
+#[must_use]
+pub const fn workspace_rect_to_screen(
+    normal_rect: RectI32,
+    monitor_rect: RectI32,
+    work_rect: RectI32,
+) -> RectI32 {
+    let dx = work_rect.left.saturating_sub(monitor_rect.left);
+    let dy = work_rect.top.saturating_sub(monitor_rect.top);
+    RectI32 {
+        left: normal_rect.left.saturating_add(dx),
+        top: normal_rect.top.saturating_add(dy),
+        right: normal_rect.right.saturating_add(dx),
+        bottom: normal_rect.bottom.saturating_add(dy),
+    }
+}
+
+/// Extract `(visible_x, visible_y, visible_w, visible_h)` physical screen pixels from a
+/// Windows [`SavedWindowFrame`] without multiplying by the current monitor's DPI scale (hosts #15).
+#[must_use]
+pub fn saved_frame_to_physical_px(entry: &SavedWindowFrame) -> Option<(i32, i32, i32, i32)> {
+    if !entry.x.is_finite()
+        || !entry.y.is_finite()
+        || !entry.width.is_finite()
+        || !entry.height.is_finite()
+        || entry.width <= 0.0
+        || entry.height <= 0.0
+    {
+        return None;
+    }
+    Some((
+        entry.x.round() as i32,
+        entry.y.round() as i32,
+        entry.width.round().max(1.0) as i32,
+        entry.height.round().max(1.0) as i32,
+    ))
+}
+
+/// Read `GetWindowPlacement(hwnd).rcNormalPosition` converted to physical screen pixels.
+///
+/// Used when `IsIconic(hwnd)` is true because `GetWindowRect` and `DWMWA_EXTENDED_FRAME_BOUNDS`
+/// return Windows' minimized sentinel rect `(-32000, -32000)` while a window is iconic (hosts #15).
+pub fn get_window_normal_physical_rect(hwnd: HWND) -> Result<RectI32, HostError> {
+    let mut wp = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `wp.length` is initialized to `size_of::<WINDOWPLACEMENT>()`.
+    unsafe { GetWindowPlacement(hwnd, &mut wp) }
+        .map_err(|e| HostError::Other(format!("GetWindowPlacement failed: {e}")))?;
+
+    let ws_rect = RectI32::from(wp.rcNormalPosition);
+    if ws_rect.width() <= 0 || ws_rect.height() <= 0 {
+        return Err(HostError::Other(
+            "GetWindowPlacement returned empty rcNormalPosition".to_owned(),
+        ));
+    }
+
+    // SAFETY: Querying nearest monitor for `rcNormalPosition` to apply work-area offset.
+    let screen_rect = unsafe {
+        let hmon = MonitorFromRect(&wp.rcNormalPosition, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            workspace_rect_to_screen(
+                ws_rect,
+                RectI32::from(mi.rcMonitor),
+                RectI32::from(mi.rcWork),
+            )
+        } else {
+            ws_rect
+        }
+    };
+    Ok(screen_rect)
+}
+
+/// Capture the physical screen-pixel rectangle to persist in [`SavedWindowFrame`] before
+/// un-minimizing or moving `hwnd` onto a virtual display (hosts #15).
+pub fn get_window_save_physical_rect(hwnd: HWND, was_minimized: bool) -> Result<RectI32, HostError> {
+    if was_minimized {
+        get_window_normal_physical_rect(hwnd)
+    } else {
+        get_extended_frame_bounds(hwnd)
+    }
+}
+
 /// Read the visible logical bounds and DPI backing scale of `hwnd`.
 pub fn get_window_logical_bounds(hwnd: HWND) -> Result<(WindowBounds, f32), HostError> {
     let visible = get_extended_frame_bounds(hwnd)?;
@@ -354,7 +443,7 @@ pub fn move_window_visible_px(
     Ok(())
 }
 
-/// Restore a window to its persisted [`SavedWindowFrame`] (position, size, and minimized state).
+/// Restore a window to its persisted [`SavedWindowFrame`] (physical screen pixels and minimized state).
 ///
 /// The caller MUST already have verified `GetWindowThreadProcessId(hwnd) == entry.pid` to guard
 /// against Windows `HWND` handle recycling (§2.1, §2.3).
@@ -364,13 +453,10 @@ pub fn restore_saved_frame(hwnd: HWND, entry: &SavedWindowFrame) -> Result<(), H
         return Ok(());
     }
 
-    let scale = window_dpi_scale(hwnd);
-    let vis_x = (entry.x * f64::from(scale)).round() as i32;
-    let vis_y = (entry.y * f64::from(scale)).round() as i32;
-    let vis_w = (entry.width * f64::from(scale)).round().max(1.0) as i32;
-    let vis_h = (entry.height * f64::from(scale)).round().max(1.0) as i32;
-
-    if entry.width > 0.0 && entry.height > 0.0 {
+    // Windows `SavedWindowFrame` persists physical screen pixels directly so restoring across
+    // monitors with different DPI scales (e.g. 1.0x VDD -> 2.0x primary) never rescales the
+    // window by the wrong monitor's DPI (hosts #15).
+    if let Some((vis_x, vis_y, vis_w, vis_h)) = saved_frame_to_physical_px(entry) {
         let _ = move_window_visible_px(hwnd, vis_x, vis_y, Some((vis_w, vis_h)));
     }
 
@@ -461,5 +547,77 @@ mod tests {
         assert!(!is_resize_clamped(800.0, 600.0, 801.0, 599.5));
         assert!(is_resize_clamped(800.0, 600.0, 850.0, 600.0));
         assert!(is_resize_clamped(300.0, 200.0, 300.0, 400.0));
+    }
+
+    #[test]
+    fn workspace_rect_to_screen_handles_bottom_and_top_taskbar() {
+        let normal = RectI32 {
+            left: 100,
+            top: 50,
+            right: 900,
+            bottom: 650,
+        };
+        let mon = RectI32 {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        // Standard bottom taskbar: work top/left matches monitor top/left -> unchanged.
+        let work_bottom = RectI32 {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        assert_eq!(workspace_rect_to_screen(normal, mon, work_bottom), normal);
+
+        // Top taskbar (40px) + left dock (60px): workspace coords shift into screen space.
+        let work_top_left = RectI32 {
+            left: 60,
+            top: 40,
+            right: 1920,
+            bottom: 1080,
+        };
+        assert_eq!(
+            workspace_rect_to_screen(normal, mon, work_top_left),
+            RectI32 {
+                left: 160,
+                top: 90,
+                right: 960,
+                bottom: 690,
+            }
+        );
+    }
+
+    #[test]
+    fn saved_frame_to_physical_px_preserves_exact_pixels_without_dpi_rescaling() {
+        let entry = SavedWindowFrame {
+            native_wid: 0x1234,
+            pid: 999,
+            x: 300.0,
+            y: 150.0,
+            width: 1920.0,
+            height: 1080.0,
+            display_id: 1,
+            was_minimized: false,
+            vdd_activated: true,
+        };
+        assert_eq!(
+            saved_frame_to_physical_px(&entry),
+            Some((300, 150, 1920, 1080))
+        );
+
+        let empty = SavedWindowFrame {
+            width: 0.0,
+            ..entry.clone()
+        };
+        assert_eq!(saved_frame_to_physical_px(&empty), None);
+
+        let nan = SavedWindowFrame {
+            x: f64::NAN,
+            ..entry
+        };
+        assert_eq!(saved_frame_to_physical_px(&nan), None);
     }
 }

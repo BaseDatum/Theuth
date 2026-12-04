@@ -101,6 +101,113 @@ pub fn ensure_mf_startup() -> Result<(), HostError> {
         .map_err(|e| HostError::Other(format!("MFStartup failed: {e}")))
 }
 
+/// Clamp requested source dimensions `(src_w, src_h)` against the actual `ID3D11Texture2D`
+/// descriptor dimensions `(tex_w, tex_h)` so `VideoProcessorBlt` never receives an out-of-bounds
+/// source rect during transient WGC resize transitions (hosts #13).
+#[must_use]
+pub(crate) fn clamp_src_to_texture(src_w: u32, src_h: u32, tex_w: u32, tex_h: u32) -> (u32, u32) {
+    let eff_w = if tex_w > 0 { src_w.min(tex_w) } else { src_w }.max(1);
+    let eff_h = if tex_h > 0 { src_h.min(tex_h) } else { src_h }.max(1);
+    (eff_w, eff_h)
+}
+
+fn query_texture_dims(tex: &ID3D11Texture2D) -> (u32, u32) {
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    // SAFETY: Querying actual D3D11 texture bounds on a valid `ID3D11Texture2D`.
+    unsafe {
+        tex.GetDesc(&mut desc);
+    }
+    (desc.Width, desc.Height)
+}
+
+/// Convert BGRA8 (`src_w × src_h`) into RGB8 (`dst_w × dst_h`), downsampling via nearest-neighbor
+/// so fallback JPEG frames obey `max_edge` and match `StreamMeta` dimensions (hosts #16).
+pub(crate) fn convert_bgra_to_rgb_scaled(
+    bgra: &[u8],
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+    rgb_out: &mut Vec<u8>,
+) {
+    let sw = src_w.max(1) as usize;
+    let sh = src_h.max(1) as usize;
+    let dw = dst_w.max(1) as usize;
+    let dh = dst_h.max(1) as usize;
+    rgb_out.resize(dw * dh * 3, 0);
+
+    if sw == dw && sh == dh {
+        let pixel_count = dw * dh;
+        for (i, chunk) in bgra.as_chunks::<4>().0.iter().take(pixel_count).enumerate() {
+            let o = i * 3;
+            rgb_out[o] = chunk[2]; // R
+            rgb_out[o + 1] = chunk[1]; // G
+            rgb_out[o + 2] = chunk[0]; // B
+        }
+        return;
+    }
+
+    for y in 0..dh {
+        let sy = (y * sh) / dh;
+        let src_row = sy * sw;
+        let dst_row = y * dw;
+        for x in 0..dw {
+            let sx = (x * sw) / dw;
+            let si = (src_row + sx) * 4;
+            let di = (dst_row + x) * 3;
+            if si + 2 < bgra.len() {
+                rgb_out[di] = bgra[si + 2]; // R
+                rgb_out[di + 1] = bgra[si + 1]; // G
+                rgb_out[di + 2] = bgra[si]; // B
+            } else {
+                rgb_out[di] = 0;
+                rgb_out[di + 1] = 0;
+                rgb_out[di + 2] = 0;
+            }
+        }
+    }
+}
+
+/// Scale BGRA8 (`src_w × src_h`) into tightly packed BGRA8 (`dst_w × dst_h`) for OpenH264
+/// software fallback so output dimensions respect `max_edge` and `StreamMeta` (hosts #16).
+#[cfg_attr(not(feature = "sw-openh264"), allow(dead_code))]
+pub(crate) fn scale_bgra_buffer(
+    bgra: &[u8],
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+    out: &mut Vec<u8>,
+) {
+    let sw = src_w.max(1) as usize;
+    let sh = src_h.max(1) as usize;
+    let dw = dst_w.max(1) as usize;
+    let dh = dst_h.max(1) as usize;
+    out.resize(dw * dh * 4, 0);
+
+    if sw == dw && sh == dh {
+        let len = (dw * dh * 4).min(bgra.len());
+        out[..len].copy_from_slice(&bgra[..len]);
+        return;
+    }
+
+    for y in 0..dh {
+        let sy = (y * sh) / dh;
+        let src_row = sy * sw;
+        let dst_row = y * dw;
+        for x in 0..dw {
+            let sx = (x * sw) / dw;
+            let si = (src_row + sx) * 4;
+            let di = (dst_row + x) * 4;
+            if si + 3 < bgra.len() {
+                out[di..di + 4].copy_from_slice(&bgra[si..si + 4]);
+            } else {
+                out[di..di + 4].fill(0);
+            }
+        }
+    }
+}
+
 /// Compute even-aligned encode dimensions `(dst_w, dst_h)` clamping the longest edge to `max_edge`.
 ///
 /// NV12, H.264, and HEVC hardware encoders require even width and height (`>= 2`).
@@ -1043,20 +1150,23 @@ impl MfEncoder {
         force_idr: bool,
     ) -> Result<Option<EncodedPacket>, HostError> {
         let request_idr = force_idr || self.need_initial_idr;
+        let (tex_w, tex_h) = query_texture_dims(bgra_tex);
+        let (eff_src_w, eff_src_h) = clamp_src_to_texture(src_w, src_h, tex_w, tex_h);
 
         let sample = if self.is_hardware {
-            // Ensure GPU VideoProcessor matches current source & target dimensions.
+            // Ensure GPU VideoProcessor matches clamped source & target dimensions so
+            // `VideoProcessorBlt` never fails with `E_INVALIDARG` on transient resize mismatches.
             let need_vp_rebuild = self.vp.as_ref().is_none_or(|vp| {
-                vp.src_w != src_w
-                    || vp.src_h != src_h
+                vp.src_w != eff_src_w
+                    || vp.src_h != eff_src_h
                     || vp.dst_w != self.width
                     || vp.dst_h != self.height
             });
             if need_vp_rebuild {
                 self.vp = Some(VideoProcessorBgraToNv12::new(
                     &self.d3d,
-                    src_w,
-                    src_h,
+                    eff_src_w,
+                    eff_src_h,
                     self.width,
                     self.height,
                     self.fps,
@@ -1074,11 +1184,11 @@ impl MfEncoder {
             let staging = self
                 .staging
                 .get_or_insert_with(|| StagingReadback::new(self.d3d.clone()));
-            let raw_bgra = staging.read_bgra(bgra_tex, src_w, src_h)?;
+            let raw_bgra = staging.read_bgra(bgra_tex, eff_src_w, eff_src_h)?;
             convert_bgra_to_nv12(
                 raw_bgra,
-                src_w,
-                src_h,
+                eff_src_w,
+                eff_src_h,
                 self.width,
                 self.height,
                 &mut self.nv12_cpu_buf,
@@ -1945,6 +2055,7 @@ struct OpenH264SwEncoder {
     encoder: openh264::encoder::Encoder,
     framer: AnnexBFramer,
     staging: StagingReadback,
+    scaled_bgra_buf: Vec<u8>,
     bitrate_bps: u32,
     fps: u32,
 }
@@ -1979,6 +2090,7 @@ impl OpenH264SwEncoder {
             encoder,
             framer,
             staging: StagingReadback::new(d3d),
+            scaled_bgra_buf: Vec::new(),
             bitrate_bps,
             fps,
         })
@@ -2000,26 +2112,29 @@ impl OpenH264SwEncoder {
         tex: &ID3D11Texture2D,
         src_w: u32,
         src_h: u32,
+        dst_w: u32,
+        dst_h: u32,
         pts_us: u64,
         force_idr: bool,
     ) -> Result<Option<EncodedPacket>, HostError> {
-        let even_w = (src_w & !1).max(2);
-        let even_h = (src_h & !1).max(2);
-        let raw_bgra = self.staging.read_bgra(tex, src_w, src_h)?;
+        let (tex_w, tex_h) = query_texture_dims(tex);
+        let (eff_src_w, eff_src_h) = clamp_src_to_texture(src_w, src_h, tex_w, tex_h);
+        let even_w = (dst_w & !1).max(2);
+        let even_h = (dst_h & !1).max(2);
+        let raw_bgra = self.staging.read_bgra(tex, eff_src_w, eff_src_h)?;
 
-        // Crop 1 trailing odd pixel if needed so OpenH264 receives even dimensions.
-        let cropped: Vec<u8>;
-        let bgra_even: &[u8] = if even_w == src_w && even_h == src_h {
+        let bgra_even: &[u8] = if even_w == eff_src_w && even_h == eff_src_h {
             raw_bgra
         } else {
-            let mut buf = Vec::with_capacity((even_w as usize) * (even_h as usize) * 4);
-            let src_stride = (src_w as usize) * 4;
-            let dst_stride = (even_w as usize) * 4;
-            for y in 0..(even_h as usize) {
-                buf.extend_from_slice(&raw_bgra[y * src_stride..y * src_stride + dst_stride]);
-            }
-            cropped = buf;
-            &cropped
+            scale_bgra_buffer(
+                raw_bgra,
+                eff_src_w,
+                eff_src_h,
+                even_w,
+                even_h,
+                &mut self.scaled_bgra_buf,
+            );
+            &self.scaled_bgra_buf
         };
 
         let bgra_src =
@@ -2081,29 +2196,36 @@ impl JpegFallbackEncoder {
         tex: &ID3D11Texture2D,
         src_w: u32,
         src_h: u32,
+        dst_w: u32,
+        dst_h: u32,
     ) -> Result<EncodedPacket, HostError> {
-        let bgra = self.staging.read_bgra(tex, src_w, src_h)?;
-        let pixel_count = (src_w as usize) * (src_h as usize);
-        self.rgb_buf.resize(pixel_count * 3, 0);
-        for (i, chunk) in bgra.as_chunks::<4>().0.iter().take(pixel_count).enumerate() {
-            let o = i * 3;
-            self.rgb_buf[o] = chunk[2]; // R
-            self.rgb_buf[o + 1] = chunk[1]; // G
-            self.rgb_buf[o + 2] = chunk[0]; // B
-        }
+        let (tex_w, tex_h) = query_texture_dims(tex);
+        let (eff_src_w, eff_src_h) = clamp_src_to_texture(src_w, src_h, tex_w, tex_h);
+        let target_w = dst_w.max(2);
+        let target_h = dst_h.max(2);
+        let bgra = self.staging.read_bgra(tex, eff_src_w, eff_src_h)?;
+        convert_bgra_to_rgb_scaled(
+            bgra,
+            eff_src_w,
+            eff_src_h,
+            target_w,
+            target_h,
+            &mut self.rgb_buf,
+        );
 
+        let pixel_count = (target_w as usize) * (target_h as usize);
         let mut jpeg_bytes = Vec::with_capacity(pixel_count / 4);
         let mut cursor = Cursor::new(&mut jpeg_bytes);
         let mut enc = JpegEncoder::new_with_quality(&mut cursor, JPEG_QUALITY);
-        enc.encode(&self.rgb_buf, src_w, src_h, ExtendedColorType::Rgb8)
+        enc.encode(&self.rgb_buf, target_w, target_h, ExtendedColorType::Rgb8)
             .map_err(|e| HostError::Other(format!("JPEG encode failed: {e}")))?;
 
         Ok(EncodedPacket {
             config: None,
             data: jpeg_bytes,
             is_keyframe: true,
-            width_px: src_w,
-            height_px: src_h,
+            width_px: target_w,
+            height_px: target_h,
         })
     }
 }
@@ -2367,8 +2489,10 @@ impl WindowsEncoder {
         pts_us: u64,
         mut force_idr: bool,
     ) -> Result<Option<EncodedPacket>, HostError> {
+        let (tex_w, tex_h) = query_texture_dims(bgra_tex);
+        let (eff_src_w, eff_src_h) = clamp_src_to_texture(src_w, src_h, tex_w, tex_h);
         let (target_w, target_h) =
-            compute_encode_dimensions(src_w, src_h, self.stream_cfg.max_edge);
+            compute_encode_dimensions(eff_src_w, eff_src_h, self.stream_cfg.max_edge);
 
         if target_w != self.width || target_h != self.height {
             self.reconfigure_dimensions(target_w, target_h)?;
@@ -2386,7 +2510,7 @@ impl WindowsEncoder {
         for _ in 0..3 {
             let fallback_reason: Option<(bool, String)> = match &mut self.inner {
                 EncoderImpl::MfHw(mf) => {
-                    match mf.encode_bgra(bgra_tex, src_w, src_h, pts_us, force_idr) {
+                    match mf.encode_bgra(bgra_tex, eff_src_w, eff_src_h, pts_us, force_idr) {
                         Ok(Some(pkt)) => return Ok(Some(pkt)),
                         Ok(None) => {
                             if mf.is_stalled(hw_stall_limit) {
@@ -2408,7 +2532,7 @@ impl WindowsEncoder {
                     }
                 }
                 EncoderImpl::MfSw(mf) => {
-                    match mf.encode_bgra(bgra_tex, src_w, src_h, pts_us, force_idr) {
+                    match mf.encode_bgra(bgra_tex, eff_src_w, eff_src_h, pts_us, force_idr) {
                         Ok(Some(pkt)) => return Ok(Some(pkt)),
                         Ok(None) => {
                             if mf.is_stalled(SW_MFT_STALL_FRAME_LIMIT) {
@@ -2431,10 +2555,20 @@ impl WindowsEncoder {
                 }
                 #[cfg(feature = "sw-openh264")]
                 EncoderImpl::OpenH264(sw) => {
-                    return sw.encode_bgra(bgra_tex, src_w, src_h, pts_us, force_idr);
+                    return sw.encode_bgra(
+                        bgra_tex,
+                        eff_src_w,
+                        eff_src_h,
+                        self.width,
+                        self.height,
+                        pts_us,
+                        force_idr,
+                    );
                 }
                 EncoderImpl::Jpeg(jpg) => {
-                    return jpg.encode_bgra(bgra_tex, src_w, src_h).map(Some);
+                    return jpg
+                        .encode_bgra(bgra_tex, eff_src_w, eff_src_h, self.width, self.height)
+                        .map(Some);
                 }
             };
 
@@ -2646,6 +2780,40 @@ mod tests {
         assert_eq!(nv12.len(), 4 * 4 * 3 / 2);
         assert!(nv12[..16].iter().all(|&y| y == 16));
         assert!(nv12[16..].iter().all(|&uv| uv == 128));
+    }
+
+    #[test]
+    fn clamp_src_to_texture_prevents_out_of_bounds_src_rect() {
+        // Window grew to 1920x1080 while pre-Recreate pool texture is still 1280x720.
+        assert_eq!(clamp_src_to_texture(1920, 1080, 1280, 720), (1280, 720));
+        // Window shrank to 800x600 inside a 1280x720 texture -> keep 800x600 crop.
+        assert_eq!(clamp_src_to_texture(800, 600, 1280, 720), (800, 600));
+        // Zero descriptor dimensions fall back to requested dimensions (clamped >= 1).
+        assert_eq!(clamp_src_to_texture(640, 480, 0, 0), (640, 480));
+        assert_eq!(clamp_src_to_texture(0, 0, 640, 480), (1, 1));
+    }
+
+    #[test]
+    fn fallback_scalers_downsample_to_target_max_edge_dimensions() {
+        // 8x4 BGRA solid red (B=0, G=0, R=255, A=255) downscaled to 4x2.
+        let mut bgra = Vec::with_capacity(8 * 4 * 4);
+        for _ in 0..(8 * 4) {
+            bgra.extend_from_slice(&[0u8, 0u8, 255u8, 255u8]);
+        }
+
+        let mut rgb = Vec::new();
+        convert_bgra_to_rgb_scaled(&bgra, 8, 4, 4, 2, &mut rgb);
+        assert_eq!(rgb.len(), 4 * 2 * 3);
+        for px in rgb.as_chunks::<3>().0 {
+            assert_eq!(px, &[255, 0, 0]);
+        }
+
+        let mut scaled_bgra = Vec::new();
+        scale_bgra_buffer(&bgra, 8, 4, 4, 2, &mut scaled_bgra);
+        assert_eq!(scaled_bgra.len(), 4 * 2 * 4);
+        for px in scaled_bgra.as_chunks::<4>().0 {
+            assert_eq!(px, &[0, 0, 255, 255]);
+        }
     }
 
     /// Hardware/MF GPU integration test run on a real Windows host (P50) with `cargo test -- --ignored`:
