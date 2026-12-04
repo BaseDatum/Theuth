@@ -97,8 +97,9 @@ export type Entry =
   | { type: 'item'; key: string; item: AttentionItem }
   | { type: 'stack'; key: string; items: AttentionItem[] }
 
-/** `stack:<session>:<tool>` for an approval with both, else null. */
+/** `stack:<session>:<tool>` for a generic approval with both, else null (`env_access:` items resolve via `resolve_access_request`, never generic bulk approve). */
 export function stackKey(item: AttentionItem): string | null {
+  if (item.id.startsWith('env_access:')) return null
   return item.kind === 'approval' && item.session && item.tool ? `stack:${item.session}:${item.tool}` : null
 }
 
@@ -145,10 +146,10 @@ export function selectedIds(entries: readonly Entry[], selection: ReadonlySet<st
   return entries.flatMap(entryIds).filter((id) => selection.has(id))
 }
 
-/** True when the selection is non-empty and every selected item is an approval. */
+/** True when the selection is non-empty and every selected item is a generic approval (never `env_access:` access requests). */
 export function allApprovals(entries: readonly Entry[], selection: ReadonlySet<string>): boolean {
   const items = entries.flatMap(entryItems).filter((i) => selection.has(i.id))
-  return items.length > 0 && items.every((i) => i.kind === 'approval')
+  return items.length > 0 && items.every((i) => i.kind === 'approval' && !i.id.startsWith('env_access:'))
 }
 
 /** How much of an entry is selected: a stack whose newer members the user never saw is `some`. */

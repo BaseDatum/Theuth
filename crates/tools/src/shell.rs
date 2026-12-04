@@ -15,7 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::activity;
-use crate::jobs::{Jobs, PutBack, Start, StartReply, lock};
+use crate::jobs::{Jobs, PutBack, Start, StartReply, StartShell, lock};
 use crate::{Risk, Tool, ToolCx, ToolOutput};
 
 /// Interactive-only builtins we never register.
@@ -283,6 +283,7 @@ impl Tool for ShellTool {
 
     async fn call(&self, args: ShellArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
         let mut shell = self.session(cx.session).await?;
+        let overlay = crate::spawn_wrap::fetch_session_overlay(cx.session).await?;
         let per_call = args.cwd.is_some() || args.env.is_some();
         if let Some(cwd) = &args.cwd {
             let target = if cwd.is_absolute() {
@@ -306,15 +307,63 @@ impl Tool for ShellTool {
                 .set_working_dir(&target)
                 .map_err(|e| anyhow::anyhow!("cwd {}: {e}", target.display()))?;
         }
-        for (name, value) in args.env.iter().flatten() {
-            export(&mut shell, name, value)?;
-        }
+        let env_bound = overlay.is_some();
+        let (wrapped, overlay_keys): (Option<crate::spawn_wrap::WrappedCommand>, Vec<String>) =
+            match overlay {
+                None => {
+                    for (name, value) in args.env.iter().flatten() {
+                        export(&mut shell, name, value)?;
+                    }
+                    (None, Vec::new())
+                }
+                Some(ov) => {
+                    let mut merged_env = crate::spawn_wrap::resolved_overlay_env(&ov);
+                    if ov.guarded {
+                        let Some(wrap) = crate::spawn_wrap::spawn_wrap() else {
+                            anyhow::bail!(
+                                "environment requires guard: sandboxed, but no guard runtime (SpawnWrap) is installed"
+                            );
+                        };
+                        for (name, value) in args.env.iter().flatten() {
+                            merged_env.insert(name.clone(), value.clone());
+                        }
+                        let w = wrap
+                            .wrap_shell(
+                                cx.session,
+                                &args.command,
+                                shell.working_dir(),
+                                &merged_env,
+                                !per_call,
+                            )
+                            .await?;
+                        (Some(w), Vec::new())
+                    } else {
+                        let keys: Vec<String> = merged_env.keys().cloned().collect();
+                        for (name, value) in &merged_env {
+                            export(&mut shell, name, value)?;
+                        }
+                        for (name, value) in args.env.iter().flatten() {
+                            export(&mut shell, name, value)?;
+                        }
+                        (None, keys)
+                    }
+                }
+            };
         let sessions = Arc::clone(&self.sessions);
         let session = cx.session;
         // A clone carrying per-call overrides is discarded, so neither the
         // overrides nor a `cd` inside the command persist.
-        let put_back: PutBack = if per_call {
+        let put_back: PutBack = if per_call || wrapped.is_some() {
             Arc::new(|_| {})
+        } else if !overlay_keys.is_empty() {
+            Arc::new(move |mut shell| {
+                // Strip per-call environment overlay keys before storing back so
+                // they never leak once the environment is deactivated or into bare sessions.
+                for key in &overlay_keys {
+                    let _ = shell.env_mut().unset(key);
+                }
+                lock(&sessions).insert(session, shell);
+            })
         } else {
             Arc::new(move |shell| {
                 lock(&sessions).insert(session, shell);
@@ -323,18 +372,22 @@ impl Tool for ShellTool {
         let started = Instant::now();
         let reply = self
             .jobs
-            .ask(Start {
-                session,
-                command: args.command,
-                call_id: cx.call_id,
-                quiet: cx.quiet,
-                shell,
-                put_back,
-                root: cx.resources.root.clone(),
-                // This invocation stays admitted until the reply: the job's
-                // own admission happens under it, with no gap (47 §4.2 rule 3).
-                activity: activity::current(),
-                timeout: args.timeout_secs.map(Duration::from_secs),
+            .ask(StartShell {
+                start: Start {
+                    session,
+                    command: args.command,
+                    call_id: cx.call_id,
+                    quiet: cx.quiet,
+                    shell,
+                    put_back,
+                    root: cx.resources.root.clone(),
+                    // This invocation stays admitted until the reply: the job's
+                    // own admission happens under it, with no gap (47 §4.2 rule 3).
+                    activity: activity::current(),
+                    timeout: args.timeout_secs.map(Duration::from_secs),
+                },
+                env_bound,
+                wrapped,
             })
             .await
             .map_err(|e| anyhow::anyhow!("jobs actor: {e}"))?;
@@ -647,5 +700,150 @@ printf ' %s' "$(ps -o pgid= -p $$)""#,
         let plain =
             std::fs::read_to_string(crate::terminal_history::plain_txt_path(&fx.dir, &tid)).unwrap();
         assert!(plain.contains("recorded-shell"), "{plain:?}");
+    }
+
+    #[tokio::test]
+    async fn env_overlay_host_tier_and_guarded_fail_closed() {
+        use crate::spawn_wrap::{
+            EnvOverlay, GuardProfile, SessionOverlay, SpawnSpec, SpawnWrap, WrappedCommand,
+        };
+        use std::path::Path;
+
+        struct MapOverlay {
+            entries: std::sync::Mutex<HashMap<SessionId, SessionOverlay>>,
+        }
+
+        #[async_trait::async_trait]
+        impl EnvOverlay for MapOverlay {
+            async fn overlay(&self, session: SessionId) -> anyhow::Result<Option<SessionOverlay>> {
+                Ok(self.entries.lock().unwrap().get(&session).cloned())
+            }
+            async fn session_changed(
+                &self,
+                _session: SessionId,
+                _active: Vec<String>,
+            ) -> anyhow::Result<()> {
+                Ok(())
+            }
+        }
+
+        struct FakeWrap;
+
+        #[async_trait::async_trait]
+        impl SpawnWrap for FakeWrap {
+            async fn configure_session(&self, _profile: GuardProfile) -> anyhow::Result<()> {
+                Ok(())
+            }
+            async fn clear_session(&self, _session: SessionId) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn is_guarded(&self, _session: SessionId) -> bool {
+                true
+            }
+            async fn wrap_command(&self, spec: SpawnSpec) -> anyhow::Result<WrappedCommand> {
+                Ok(WrappedCommand {
+                    program: spec.program,
+                    args: spec.args,
+                    env: spec.env,
+                    policy_file: None,
+                })
+            }
+            async fn wrap_shell(
+                &self,
+                _session: SessionId,
+                script: &str,
+                _cwd: &Path,
+                per_call_env: &BTreeMap<String, String>,
+                _persist_state: bool,
+            ) -> anyhow::Result<WrappedCommand> {
+                let mut env = per_call_env.clone();
+                env.insert("WRAPPED_MARKER".to_owned(), "yes".to_owned());
+                Ok(WrappedCommand {
+                    program: PathBuf::from("/bin/sh"),
+                    args: vec!["-c".to_owned(), script.to_owned()],
+                    env,
+                    policy_file: None,
+                })
+            }
+        }
+
+        let (_fx, tool, cx) = harness(10, 60).await;
+        let map = Arc::new(MapOverlay {
+            entries: std::sync::Mutex::new(HashMap::new()),
+        });
+        crate::spawn_wrap::install_env_overlay(Arc::clone(&map) as Arc<dyn EnvOverlay>);
+        crate::spawn_wrap::clear_spawn_wrap();
+
+        // 1. Bare session: no overlay -> variable absent.
+        let out = run(&tool, &cx, args("printf '%s' \"${ACME_ENV:-none}\""))
+            .await
+            .unwrap();
+        assert_eq!(out.content, "none\nexit code: 0");
+
+        // 2. Host-tier overlay: env + config_dir-derived var applied per-call.
+        let cfg_dir = PathBuf::from("/tmp/theuth-test-env-dir");
+        let mut env = BTreeMap::new();
+        env.insert("ACME_ENV".to_owned(), "prod".to_owned());
+        env.insert(
+            "KUBECONFIG".to_owned(),
+            "{{env_file:kubeconfig}}".to_owned(),
+        );
+        map.entries.lock().unwrap().insert(
+            cx.session,
+            SessionOverlay {
+                env_names: vec!["acme-prod".to_owned()],
+                env,
+                config_dir: Some(cfg_dir.clone()),
+                guarded: false,
+                ..SessionOverlay::default()
+            },
+        );
+        let out = run(
+            &tool,
+            &cx,
+            args("printf '%s|%s|%s' \"$ACME_ENV\" \"$KUBECONFIG\" \"$THEUTH_ENV_DIR\""),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            out.content,
+            format!(
+                "prod|{}|{}\nexit code: 0",
+                cfg_dir.join("kubeconfig").display(),
+                cfg_dir.display()
+            )
+        );
+
+        // 3. Remove overlay -> previously injected vars must NOT leak into bare session.
+        map.entries.lock().unwrap().remove(&cx.session);
+        let out = run(&tool, &cx, args("printf '%s' \"${ACME_ENV:-none}\""))
+            .await
+            .unwrap();
+        assert_eq!(out.content, "none\nexit code: 0");
+
+        // 4. Guarded overlay with NO SpawnWrap installed -> must error, never silently unguarded.
+        map.entries.lock().unwrap().insert(
+            cx.session,
+            SessionOverlay {
+                env_names: vec!["acme-guarded".to_owned()],
+                guarded: true,
+                ..SessionOverlay::default()
+            },
+        );
+        let err = run(&tool, &cx, args("echo should-not-run"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("SpawnWrap"), "expected fail-closed error, got: {err}");
+
+        // 5. Guarded overlay WITH SpawnWrap installed -> runs wrapped child process.
+        crate::spawn_wrap::install_spawn_wrap(Arc::new(FakeWrap));
+        let out = run(&tool, &cx, args("printf '%s' \"$WRAPPED_MARKER\""))
+            .await
+            .unwrap();
+        assert_eq!(out.content, "yes\nexit code: 0");
+
+        crate::spawn_wrap::clear_spawn_wrap();
+        crate::spawn_wrap::clear_env_overlay();
     }
 }

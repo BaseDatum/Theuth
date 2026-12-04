@@ -478,7 +478,19 @@ impl Tool for SourceRefreshTool {
     }
 
     async fn call(&self, a: SourceIdArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
-        let s = ingest::source_refresh(&self.0.actor, doc_id(&a.id)?, agent(&cx)).await?;
+        let id = doc_id(&a.id)?;
+        if tools::spawn_wrap::cached_session_overlay(cx.session).is_some_and(|ov| ov.guarded) {
+            let existing = ingest::source_get(&self.0.actor, id.clone()).await?;
+            if let Err(msg) = ingest::check_source_origin_for_session(
+                cx.session,
+                &existing.origin,
+                None,
+                None,
+            ) {
+                return Ok(ToolOutput::err(msg));
+            }
+        }
+        let s = ingest::source_refresh(&self.0.actor, id, agent(&cx)).await?;
         Ok(structured(
             format!("source {} {:?} · {}\n", s.doc.id, s.doc.title, s.status),
             &s,

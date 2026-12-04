@@ -1,0 +1,51 @@
+[package]
+name = "environments"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Toggleable, composable per-session access bundles: YAML store, wildcard matcher, materializer, tools, and owner RPC (design doc 232)"
+
+[dependencies]
+access-rules = { path = "../access-rules" }
+runtime = { workspace = true }
+platform = { workspace = true }
+wire = { workspace = true }
+rpc-core = { workspace = true }
+rpc-core-macros = { workspace = true }
+jsonrpsee = { workspace = true }
+replica = { workspace = true }
+secrets = { workspace = true }
+tools = { workspace = true }
+agent = { workspace = true }
+roster = { workspace = true }
+kameo = { workspace = true }
+tokio = { workspace = true }
+async-trait = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+schemars = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }
+humantime = { workspace = true }
+globset = { workspace = true }
+dirs = { workspace = true }
+uuid = { workspace = true }
+parking_lot = { workspace = true }
+zeroize = { workspace = true }
+ipnet = "2"
+sha1 = "0.11"
+tempfile = "3"
+ts-rs = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[features]
+ts = ["dep:ts-rs", "runtime/ts", "tools/ts"]
+
+[lints]
+workspace = true

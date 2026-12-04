@@ -498,6 +498,26 @@ pub enum StartReply {
     },
 }
 
+/// Internal shell-start wrapper carrying environment overlay metadata (232 §6–7)
+/// so [`Start`] keeps its public fields unchanged for external callers and tests.
+#[cfg(not(target_os = "ios"))]
+pub(crate) struct StartShell {
+    pub(crate) start: Start,
+    /// True when the job was launched under an active session environment.
+    pub(crate) env_bound: bool,
+    /// When `Some`, execute this wrapped child command instead of in-process `brush`.
+    pub(crate) wrapped: Option<crate::spawn_wrap::WrappedCommand>,
+}
+
+/// `ask` → `usize`: kill every running env-bound job (shell or PTY) for
+/// `session` (232 §5 teardown when an environment is turned off). Returns how
+/// many running jobs were cancelled.
+#[derive(Clone, Copy, Debug)]
+pub struct KillEnvJobs {
+    /// Session whose env-bound jobs to terminate.
+    pub session: SessionId,
+}
+
 /// `ask` → `Vec<JobView>` for the session, oldest first; user-cell kernel
 /// jobs (`cell:` names) are omitted (171 §12.1 inv. 3).
 #[derive(Clone, Copy, Debug)]
@@ -1163,11 +1183,14 @@ pub(crate) struct Job {
     /// `send`, `wait`, or `show_pty` on it).
     #[cfg(not(target_os = "ios"))]
     pub(crate) watchers: Arc<Mutex<Vec<crate::pty::TerminalWatch>>>,
-    /// 232: durable terminal history ULID (`None` for cell kernels, promoted, quiet, or disabled).
+    /// 234: durable terminal history ULID (`None` for cell kernels, promoted, quiet, or disabled).
     pub(crate) terminal_id: Option<crate::terminal_history::TerminalRecordId>,
-    /// 232: active recorder handle for shutdown/lost finalization.
+    /// 234: active recorder handle for shutdown/lost finalization.
     #[cfg(not(target_os = "ios"))]
     pub(crate) recorder: Option<Arc<crate::terminal_log::TerminalRecorder>>,
+    /// 232 §5: started while an environment was active on the session; killed when
+    /// an environment is turned off.
+    pub(crate) env_bound: bool,
 }
 
 impl Job {
@@ -1668,25 +1691,47 @@ pub fn start(rt: &Runtime, grace: Duration, timeout: Duration) -> anyhow::Result
 impl Message<Start> for Jobs {
     type Reply = DelegatedReply<StartReply>;
 
-    async fn handle(&mut self, mut m: Start, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(&mut self, m: Start, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        Message::<StartShell>::handle(
+            self,
+            StartShell {
+                start: m,
+                env_bound: false,
+                wrapped: None,
+            },
+            ctx,
+        )
+        .await
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<StartShell> for Jobs {
+    type Reply = DelegatedReply<StartReply>;
+
+    async fn handle(
+        &mut self,
+        mut m: StartShell,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
         self.register_actor_id(ctx.actor_ref().id());
-        let quiet = m.quiet;
-        let dir = m.root.join("jobs").join(m.session.to_string());
+        let quiet = m.start.quiet;
+        let dir = m.start.root.join("jobs").join(m.start.session.to_string());
         // A quiet job takes no row and no id: it reuses the last number, which
         // nothing publishes or lists.
         let id = if quiet {
-            let sj = self.sessions.entry(m.session).or_default();
+            let sj = self.sessions.entry(m.start.session).or_default();
             JobId(format!("j{}", sj.next))
         } else {
-            self.alloc_job_id(m.session, &dir)
+            self.alloc_job_id(m.start.session, &dir)
         };
         let sink = self.activity.clone();
         let me = ctx.actor_ref().clone();
         let grace = self.grace;
         let journal = self.journal.clone();
-        let (session, call_id) = (m.session, m.call_id.clone());
+        let (session, call_id) = (m.start.session, m.start.call_id.clone());
         // Admission, then the grace wait, leave the mailbox so `ListJobs` /
         // `CancelJob` stay live. The caller's invocation stays admitted until
         // it gets this reply, so the job's admission opens no gap (47 §4.2 rule 3).
@@ -1694,9 +1739,9 @@ impl Message<Start> for Jobs {
             let fail =
                 |why: String| StartReply::Done(ToolOutput::err(format!("cannot start job: {why}")));
             let activity = match admit_job(
-                m.activity.take(),
+                m.start.activity.take(),
                 sink.as_ref(),
-                m.session,
+                m.start.session,
                 Kind::Job(id.clone()),
             )
             .await
@@ -1776,15 +1821,24 @@ impl Message<Start> for Jobs {
 }
 
 #[cfg(not(target_os = "ios"))]
-impl Message<Launch<Start>> for Jobs {
+impl Message<Launch<StartShell>> for Jobs {
     type Reply = Result<Running, String>;
 
     async fn handle(
         &mut self,
-        l: Launch<Start>,
+        l: Launch<StartShell>,
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        let Launch { m, id, activity } = l;
+        let Launch {
+            m:
+                StartShell {
+                    start: m,
+                    env_bound,
+                    wrapped,
+                },
+            id,
+            activity,
+        } = l;
         let quiet = m.quiet;
         let dir = m.root.join("jobs").join(m.session.to_string());
         let pgids: Arc<Mutex<Vec<ProcessTree>>> = Arc::default();
@@ -1851,9 +1905,39 @@ impl Message<Launch<Start>> for Jobs {
         let legacy_log_file =
             (!quiet && recorder.is_none() && !recorder_failed).then_some(log_path.as_path());
         let (pgid_tx, pgid_rx) = tokio::sync::mpsc::unbounded_channel();
+        let cwd = m.shell.working_dir().to_path_buf();
         // On `Err` the admitted guard drops here: settled `Finished`, no blocker.
-        let (file, params, out_r, err_r) =
-            setup(&dir, legacy_log_file, &m.shell, &pgids, pgid_tx).map_err(|e| format!("{e:#}"))?;
+        let (file, exec, out_r, err_r) = match wrapped {
+            Some(w) => {
+                let (file, child, policy_file, out_r, err_r) =
+                    setup_wrapped(&dir, legacy_log_file, &cwd, w, &pgids, pgid_tx)
+                        .map_err(|e| format!("{e:#}"))?;
+                (
+                    file,
+                    ShellExec::Wrapped {
+                        child,
+                        policy_file,
+                    },
+                    out_r,
+                    err_r,
+                )
+            }
+            None => {
+                let (file, params, out_r, err_r) =
+                    setup(&dir, legacy_log_file, &m.shell, &pgids, pgid_tx)
+                        .map_err(|e| format!("{e:#}"))?;
+                (
+                    file,
+                    ShellExec::Brush {
+                        shell: m.shell,
+                        put_back: m.put_back,
+                        params,
+                    },
+                    out_r,
+                    err_r,
+                )
+            }
+        };
         let log = match &recorder {
             Some(rec) => Arc::new(Mutex::new(Log::new_recorded(Arc::clone(rec), false))),
             None => Arc::new(Mutex::new(Log::new(file))),
@@ -1876,9 +1960,7 @@ impl Message<Launch<Start>> for Jobs {
             command: m.command,
             shown: shown.clone(),
             call_id: call_id.clone(),
-            shell: m.shell,
-            put_back: m.put_back,
-            params,
+            exec,
             out_r,
             err_r,
             log_path: log_path.clone(),
@@ -1927,6 +2009,7 @@ impl Message<Launch<Start>> for Jobs {
                     watchers: Arc::default(),
                     terminal_id,
                     recorder,
+                    env_bound,
                 },
             );
         }
@@ -2047,6 +2130,7 @@ impl Message<Launch<Adopt>> for Jobs {
                 terminal_id: None,
                 #[cfg(not(target_os = "ios"))]
                 recorder: None,
+                env_bound: false,
             },
         );
         Ok(id)
@@ -2423,6 +2507,25 @@ fn is_session_jobs_dir(dir: &Path, session: SessionId) -> bool {
             == Some("jobs")
 }
 
+impl Message<KillEnvJobs> for Jobs {
+    type Reply = usize;
+
+    async fn handle(&mut self, m: KillEnvJobs, _: &mut Context<Self, Self::Reply>) -> usize {
+        let Some(sj) = self.sessions.get(&m.session) else {
+            return 0;
+        };
+        let mut killed = 0;
+        for job in &sj.jobs {
+            if job.env_bound && job.exit.is_none() {
+                job.cancel.fire(CancelOrigin::Shutdown);
+                kill(&job.pgids);
+                killed += 1;
+            }
+        }
+        killed
+    }
+}
+
 impl Message<CloseSessions> for Jobs {
     type Reply = DelegatedReply<CloseAck>;
 
@@ -2732,6 +2835,7 @@ impl Message<Reaped> for Jobs {
                     terminal_id: None,
                     #[cfg(not(target_os = "ios"))]
                     recorder: None,
+                    env_bound: false,
                 },
             );
             if deliver.is_some() {
@@ -2896,6 +3000,84 @@ fn setup(
     Ok((file, params, out_r, err_r))
 }
 
+/// Spawn a `SpawnWrap::wrap_shell` command as a child process with pipes wired
+/// into the same log/drain machinery as in-process `brush` (232 §7).
+#[cfg(not(target_os = "ios"))]
+#[allow(clippy::type_complexity)]
+fn setup_wrapped(
+    dir: &Path,
+    log_path: Option<&Path>,
+    cwd: &Path,
+    wrapped: crate::spawn_wrap::WrappedCommand,
+    trees: &Arc<Mutex<Vec<ProcessTree>>>,
+    pgid_tx: tokio::sync::mpsc::UnboundedSender<u32>,
+) -> anyhow::Result<(
+    Option<std::fs::File>,
+    tokio::process::Child,
+    Option<PathBuf>,
+    std::io::PipeReader,
+    std::io::PipeReader,
+)> {
+    let file = match log_path {
+        Some(p) => {
+            std::fs::create_dir_all(dir)?;
+            Some(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(p)?,
+            )
+        }
+        None => None,
+    };
+    let (out_r, out_w) = std::io::pipe()?;
+    let (err_r, err_w) = std::io::pipe()?;
+    let mut cmd = tokio::process::Command::new(&wrapped.program);
+    cmd.args(&wrapped.args)
+        .current_dir(cwd)
+        .envs(&wrapped.env)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(out_w))
+        .stderr(std::process::Stdio::from(err_w));
+    #[cfg(unix)]
+    cmd.process_group(0);
+    platform::process::hide_console(cmd.as_std_mut());
+    let child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            if let Some(p) = &wrapped.policy_file {
+                let _ = std::fs::remove_file(p);
+            }
+            return Err(e.into());
+        }
+    };
+    if let Some(pid) = child.id() {
+        match ProcessTree::adopt(pid) {
+            Ok(t) => {
+                let _ = pgid_tx.send(pid);
+                lock(trees).push(t);
+            }
+            Err(e) => {
+                tracing::warn!(pid, "could not track wrapped shell process: {e}");
+            }
+        }
+    }
+    Ok((file, child, wrapped.policy_file, out_r, err_r))
+}
+
+#[cfg(not(target_os = "ios"))]
+enum ShellExec {
+    Brush {
+        shell: Shell,
+        put_back: PutBack,
+        params: ExecutionParameters,
+    },
+    Wrapped {
+        child: tokio::process::Child,
+        policy_file: Option<PathBuf>,
+    },
+}
+
 /// Everything one job task owns.
 #[cfg(not(target_os = "ios"))]
 struct Run {
@@ -2908,9 +3090,7 @@ struct Run {
     /// `command` with secrets scrubbed: the only copy that is published.
     shown: String,
     call_id: String,
-    shell: Shell,
-    put_back: PutBack,
-    params: ExecutionParameters,
+    exec: ShellExec,
     out_r: std::io::PipeReader,
     err_r: std::io::PipeReader,
     log_path: PathBuf,
@@ -3109,50 +3289,108 @@ async fn run(mut j: Run) {
 
     let out = drain(j.out_r, j.log.clone());
     let err = drain(j.err_r, j.log.clone());
-    let source = SourceInfo::from("shell");
-    let (exit, shell_err, killed, origin) = {
-        let mut run = pin!(j.shell.run_string(j.command.as_str(), &source, &j.params));
-        let mut deadline = pin!(tokio::time::sleep(j.timeout));
-        let mut cancelled = pin!(j.cancel.notified());
-        let mut tick = tokio::time::interval(OUTPUT_EVERY);
-        loop {
-            tokio::select! {
-                biased;
-                origin = &mut cancelled => {
-                    break (JobExit::Killed, None, Some(kill(&j.pgids)), Some(origin));
-                }
-                () = &mut deadline => break (JobExit::Timeout, None, Some(kill(&j.pgids)), None),
-                r = &mut run => break match r {
-                    Ok(r) => (JobExit::Exited(u8::from(r.exit_code)), None, None, None),
-                    Err(e) => (JobExit::Exited(1), Some(e.to_string()), None, None),
-                },
-                _ = tick.tick(), if !j.quiet => {
-                    if let Some(rec) = &j.recorder {
-                        rec.flush_carry_if_idle(crate::terminal_log::CARRY_IDLE_FLUSH);
+    let (exit, shell_err, killed, origin, bg, put_back_shell) = match j.exec {
+        ShellExec::Brush {
+            mut shell,
+            put_back,
+            params,
+        } => {
+            let source = SourceInfo::from("shell");
+            let (exit, shell_err, killed, origin) = {
+                let mut run = pin!(shell.run_string(j.command.as_str(), &source, &params));
+                let mut deadline = pin!(tokio::time::sleep(j.timeout));
+                let mut cancelled = pin!(j.cancel.notified());
+                let mut tick = tokio::time::interval(OUTPUT_EVERY);
+                loop {
+                    tokio::select! {
+                        biased;
+                        origin = &mut cancelled => {
+                            break (JobExit::Killed, None, Some(kill(&j.pgids)), Some(origin));
+                        }
+                        () = &mut deadline => break (JobExit::Timeout, None, Some(kill(&j.pgids)), None),
+                        r = &mut run => break match r {
+                            Ok(r) => (JobExit::Exited(u8::from(r.exit_code)), None, None, None),
+                            Err(e) => (JobExit::Exited(1), Some(e.to_string()), None, None),
+                        },
+                        _ = tick.tick(), if !j.quiet => {
+                            if let Some(rec) = &j.recorder {
+                                rec.flush_carry_if_idle(crate::terminal_log::CARRY_IDLE_FLUSH);
+                            }
+                            flush(&j.rt, j.session, &j.id, &j.log).await;
+                        }
+                        got = j.pgid_rx.recv(), if pgid_pending => {
+                            pgid_pending = false;
+                            if let (Some(pgid), Some(r)) = (got, row.as_mut()) {
+                                r.pgid = Some(i64::from(pgid));
+                                j.journal.job(r.clone()).await;
+                            }
+                        }
                     }
-                    flush(&j.rt, j.session, &j.id, &j.log).await;
                 }
-                got = j.pgid_rx.recv(), if pgid_pending => {
-                    pgid_pending = false;
-                    if let (Some(pgid), Some(r)) = (got, row.as_mut()) {
-                        r.pgid = Some(i64::from(pgid));
-                        j.journal.job(r.clone()).await;
+            };
+            // The `&` jobs the command left running. Every `shell` call runs on a
+            // fresh clone of the session shell, whose job table starts empty, so
+            // taking them changes nothing a later `wait`/`jobs` builtin could see.
+            let bg = std::mem::take(&mut shell.jobs_mut().jobs);
+            drop(params); // closes our pipe writers so the drains can finish
+            (exit, shell_err, killed, origin, bg, Some((put_back, shell)))
+        }
+        ShellExec::Wrapped {
+            mut child,
+            policy_file,
+        } => {
+            let (exit, shell_err, killed, origin) = {
+                let mut wait = pin!(child.wait());
+                let mut deadline = pin!(tokio::time::sleep(j.timeout));
+                let mut cancelled = pin!(j.cancel.notified());
+                let mut tick = tokio::time::interval(OUTPUT_EVERY);
+                loop {
+                    tokio::select! {
+                        biased;
+                        origin = &mut cancelled => {
+                            break (JobExit::Killed, None, Some(kill(&j.pgids)), Some(origin));
+                        }
+                        () = &mut deadline => {
+                            break (JobExit::Timeout, None, Some(kill(&j.pgids)), None);
+                        }
+                        r = &mut wait => break match r {
+                            Ok(status) => {
+                                let code = status.code().map(|c| c as u8).unwrap_or(1);
+                                (JobExit::Exited(code), None, None, None)
+                            }
+                            Err(e) => (JobExit::Exited(1), Some(e.to_string()), None, None),
+                        },
+                        _ = tick.tick(), if !j.quiet => {
+                            if let Some(rec) = &j.recorder {
+                                rec.flush_carry_if_idle(crate::terminal_log::CARRY_IDLE_FLUSH);
+                            }
+                            flush(&j.rt, j.session, &j.id, &j.log).await;
+                        }
+                        got = j.pgid_rx.recv(), if pgid_pending => {
+                            pgid_pending = false;
+                            if let (Some(pgid), Some(r)) = (got, row.as_mut()) {
+                                r.pgid = Some(i64::from(pgid));
+                                j.journal.job(r.clone()).await;
+                            }
+                        }
                     }
                 }
+            };
+            if killed.is_some() {
+                let _ = child.start_kill();
             }
+            if let Some(p) = policy_file {
+                let _ = std::fs::remove_file(p);
+            }
+            (exit, shell_err, killed, origin, Vec::new(), None)
         }
     };
-    // The `&` jobs the command left running. Every `shell` call runs on a
-    // fresh clone of the session shell, whose job table starts empty, so
-    // taking them changes nothing a later `wait`/`jobs` builtin could see.
-    let bg = std::mem::take(&mut j.shell.jobs_mut().jobs);
     // Killed: the groups just signalled, verified gone within `KILL_WAIT`.
     // Exited: every recorded group, waited for as long as it lives.
     let (groups, killed) = match killed {
         Some(g) => (g, true),
         None => (groups(&j.pgids), false),
     };
-    drop(j.params); // closes our pipe writers so the drains can finish
 
     // The result waits `SETTLE` for the tail; past that the tail is its own
     // operation and the output is what the readers collected so far (the log
@@ -3221,8 +3459,10 @@ async fn run(mut j: Run) {
     };
 
     // A killed shell was dropped mid-command; its state is not worth keeping.
-    if !matches!(exit, JobExit::Timeout | JobExit::Killed) {
-        (j.put_back)(j.shell);
+    if !matches!(exit, JobExit::Timeout | JobExit::Killed)
+        && let Some((put_back, shell)) = put_back_shell
+    {
+        (put_back)(shell);
     }
     // Claim the result (see `Start`); then the row update is queued before
     // anyone can react to the reply or the event. The model that called

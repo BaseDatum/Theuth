@@ -165,6 +165,10 @@ impl Provider for DuckDuckGo {
         META
     }
 
+    fn api_urls(&self) -> Vec<String> {
+        vec![self.html.clone()]
+    }
+
     async fn search(
         &self,
         client: &reqwest::Client,

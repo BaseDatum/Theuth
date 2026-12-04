@@ -7923,6 +7923,7 @@
             memory: Default::default(),
             observed: None,
             mesh_id: None,
+            environments: Vec::new(),
         }
     }
 

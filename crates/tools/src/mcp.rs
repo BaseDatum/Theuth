@@ -718,6 +718,126 @@ pub fn risk_from_hints(read_only: Option<bool>, destructive: Option<bool>) -> Ri
 
 type Service = Arc<RunningService<RoleClient, ()>>;
 
+/// Per-`(server, env_key)` MCP instances spawned for sessions with active
+/// environments (232 §6). Bare sessions never touch this pool.
+#[derive(Default)]
+struct EnvMcpPool {
+    inner: tokio::sync::Mutex<EnvMcpPoolInner>,
+}
+
+#[derive(Default)]
+struct EnvMcpPoolInner {
+    instances: HashMap<(String, String), EnvMcpEntry>,
+    /// Per-session invalidation generation bumped by [`EnvMcpPool::close_session`] (M6)
+    /// so an in-flight `connect_with_overlay` started before a reconcile cannot populate
+    /// the pool after `CloseSessionEnvMcp` has run.
+    generations: HashMap<runtime::SessionId, u64>,
+}
+
+struct EnvMcpEntry {
+    service: Service,
+    sessions: HashSet<runtime::SessionId>,
+    policy_file: Option<PathBuf>,
+}
+
+impl EnvMcpPool {
+    async fn get_or_connect(
+        &self,
+        server: &str,
+        spec: &ServerSpec,
+        auth_dir: &Path,
+        overlay: &crate::spawn_wrap::SessionOverlay,
+        session: runtime::SessionId,
+    ) -> anyhow::Result<Service> {
+        let env_key = if overlay.guarded {
+            format!("{}@{session}", overlay.env_names.join(","))
+        } else {
+            overlay.env_names.join(",")
+        };
+        let key = (server.to_owned(), env_key);
+        let gen_before = {
+            let mut guard = self.inner.lock().await;
+            if let Some(entry) = guard.instances.get_mut(&key) {
+                entry.sessions.insert(session);
+                return Ok(Arc::clone(&entry.service));
+            }
+            guard.generations.get(&session).copied().unwrap_or(0)
+        };
+        let (service, policy_file) = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            connect_with_overlay(server, spec, auth_dir, overlay, session),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("env MCP connect timed out after {CONNECT_TIMEOUT:?}"))??;
+        let mut guard = self.inner.lock().await;
+        let gen_now = guard.generations.get(&session).copied().unwrap_or(0);
+        if gen_now != gen_before {
+            if let Some(p) = policy_file {
+                let _ = std::fs::remove_file(p);
+            }
+            drop(service);
+            anyhow::bail!(
+                "environment changed while connecting MCP server `{server}`; retry the call"
+            );
+        }
+        match guard.instances.entry(key) {
+            std::collections::hash_map::Entry::Occupied(mut occ) => {
+                if let Some(p) = policy_file {
+                    let _ = std::fs::remove_file(p);
+                }
+                drop(service);
+                occ.get_mut().sessions.insert(session);
+                Ok(Arc::clone(&occ.get().service))
+            }
+            std::collections::hash_map::Entry::Vacant(vac) => {
+                let mut sessions = HashSet::new();
+                sessions.insert(session);
+                let svc = Arc::clone(&service);
+                vac.insert(EnvMcpEntry {
+                    service,
+                    sessions,
+                    policy_file,
+                });
+                Ok(svc)
+            }
+        }
+    }
+
+    async fn close_session(&self, session: runtime::SessionId) -> usize {
+        let mut guard = self.inner.lock().await;
+        let epoch = guard.generations.entry(session).or_insert(0);
+        *epoch = epoch.wrapping_add(1);
+        let mut removed = Vec::new();
+        for (key, entry) in guard.instances.iter_mut() {
+            entry.sessions.remove(&session);
+            if entry.sessions.is_empty() {
+                removed.push(key.clone());
+            }
+        }
+        let count = removed.len();
+        for key in removed {
+            if let Some(entry) = guard.instances.remove(&key) {
+                if let Some(p) = entry.policy_file {
+                    let _ = std::fs::remove_file(p);
+                }
+                drop(entry.service);
+            }
+        }
+        count
+    }
+
+    #[cfg(test)]
+    async fn generation_of(&self, session: runtime::SessionId) -> u64 {
+        self.inner
+            .lock()
+            .await
+            .generations
+            .get(&session)
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
 /// A remote tool. Holds the connection alive through `service`. Its
 /// `spec.risk` is the only thing the registry gates on (12 §5).
 struct McpTool {
@@ -729,6 +849,14 @@ struct McpTool {
     origin: String,
     /// `<data_dir>/mcp/images`; image blocks land in `<images>/<session>/`.
     images: PathBuf,
+    /// Owning MCP server name (for env overlay lookup).
+    server_name: String,
+    /// Owning server spec (for spawning per-env instances on demand).
+    server_spec: ServerSpec,
+    /// `<data_dir>/oauth/mcp` for per-env HTTP OAuth lookup.
+    auth_dir: PathBuf,
+    /// Shared per-`(server, env)` instance pool.
+    env_pool: Arc<EnvMcpPool>,
 }
 
 impl ErasedTool for McpTool {
@@ -753,7 +881,43 @@ impl ErasedTool for McpTool {
             };
             let params =
                 CallToolRequestParams::new(self.remote_name.clone()).with_arguments(arguments);
-            let result = self.service.call_tool(params).await?;
+            let service = match crate::spawn_wrap::fetch_session_overlay(cx.session).await? {
+                Some(ov) if ov.guarded => {
+                    if !ov.mcp_servers.iter().any(|s| s == &self.server_name) {
+                        let env_label = if ov.env_names.is_empty() {
+                            "environment".to_owned()
+                        } else {
+                            ov.env_names.join(", ")
+                        };
+                        anyhow::bail!(
+                            "denied by environment {env_label}: MCP server `{}` is not granted by active environments",
+                            self.server_name
+                        );
+                    }
+                    self.env_pool
+                        .get_or_connect(
+                            &self.server_name,
+                            &self.server_spec,
+                            &self.auth_dir,
+                            &ov,
+                            cx.session,
+                        )
+                        .await?
+                }
+                Some(ov) if ov.mcp_env.contains_key(&self.server_name) => {
+                    self.env_pool
+                        .get_or_connect(
+                            &self.server_name,
+                            &self.server_spec,
+                            &self.auth_dir,
+                            &ov,
+                            cx.session,
+                        )
+                        .await?
+                }
+                _ => Arc::clone(&self.service),
+            };
+            let result = service.call_tool(params).await?;
             Ok(output(result, &self.images.join(cx.session.to_string())))
         })
     }
@@ -901,6 +1065,8 @@ struct State {
     waiters: HashMap<String, Vec<ReplySender<Result<(), String>>>>,
     /// [`McpLogin`]s waiting on the browser, one per server; a second one ends the first.
     logins: ::oauth::Logins,
+    /// Per-`(server, env)` MCP instances for active session environments (232 §6).
+    env_pool: Arc<EnvMcpPool>,
 }
 
 /// 187: a failed start and when the next one may run.
@@ -969,6 +1135,43 @@ struct Reconcile;
 /// MCP tool; recompute registrations against the live non-MCP tool set so
 /// `r.tools` and [`McpToolInfo::registered`] match `<server>__<remote>`.
 pub(crate) struct ReRegister;
+
+/// `ask` → `usize`: close and drop any per-environment MCP instances held for
+/// `session` and bump the registry's hidden-tools epoch (232 §5, M6).
+#[derive(Clone, Copy, Debug)]
+pub struct CloseSessionEnvMcp {
+    /// Session whose per-env MCP instances should be torn down.
+    pub session: runtime::SessionId,
+}
+
+impl Message<CloseSessionEnvMcp> for Mcp {
+    type Reply = usize;
+
+    async fn handle(
+        &mut self,
+        m: CloseSessionEnvMcp,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> usize {
+        let closed = self.state.env_pool.close_session(m.session).await;
+        // M6: bump the registry hidden-tools epoch in lockstep with closing per-env MCP
+        // instances so any cached session tool list immediately reflects the new env set.
+        let _ = self.registry.tell(crate::BumpHiddenEpoch).await;
+        closed
+    }
+}
+
+/// M6 helper: trigger [`CloseSessionEnvMcp`] on the live [`Mcp`] actor (if running) and
+/// [`crate::BumpHiddenEpoch`] on the live [`ToolRegistry`] actor (if running).
+pub async fn invalidate_session_env_mcp(session: runtime::SessionId) -> usize {
+    let closed = match ActorRef::<Mcp>::lookup(crate::MCP_ACTOR) {
+        Ok(Some(mcp)) => mcp.ask(CloseSessionEnvMcp { session }).await.unwrap_or(0),
+        _ => 0,
+    };
+    if let Ok(Some(reg)) = ActorRef::<ToolRegistry>::lookup(crate::REGISTRY_ACTOR) {
+        let _ = reg.tell(crate::BumpHiddenEpoch).await;
+    }
+    closed
+}
 
 /// `ask` → `Vec<McpServer>`: every server the files want, sorted by name.
 /// With a session, [`McpToolInfo::hidden`] reflects its [`crate::SetHidden`] state.
@@ -1247,7 +1450,14 @@ impl Message<ReRegister> for Mcp {
     type Reply = ();
 
     async fn handle(&mut self, _: ReRegister, ctx: &mut Context<Self, Self::Reply>) {
-        register(&mut self.state, &self.dir, &self.registry, ctx.actor_ref()).await;
+        register(
+            &mut self.state,
+            &self.dir,
+            &self.auth_dir,
+            &self.registry,
+            ctx.actor_ref(),
+        )
+        .await;
     }
 }
 
@@ -1412,7 +1622,15 @@ impl Message<ListServers> for Mcp {
             .into_iter()
             .map(|name| {
                 let spec = want.get(&name);
-                self.server(name, spec, &hidden)
+                let mut srv = self.server(name, spec, &hidden);
+                if let Some(s) = m.session
+                    && crate::spawn_wrap::session_unhides_mcp_server(s, &srv.name)
+                {
+                    for tool in &mut srv.tools {
+                        tool.hidden = false;
+                    }
+                }
+                srv
             })
             .collect()
     }
@@ -1704,7 +1922,14 @@ impl Message<AddServer> for Mcp {
         self.state.running.remove(&m.name);
         self.state.pending.remove(&m.name);
         self.settle(m.name.clone(), spec, attempt_res, ctx.actor_ref());
-        register(&mut self.state, &self.dir, &self.registry, ctx.actor_ref()).await;
+        register(
+            &mut self.state,
+            &self.dir,
+            &self.auth_dir,
+            &self.registry,
+            ctx.actor_ref(),
+        )
+        .await;
         self.rt.publish(progress(&self.state)).await;
         // The watcher's reconcile then finds it running with the same spec.
         Ok(self.server(m.name, None, &HashSet::new()))
@@ -1986,7 +2211,7 @@ impl Mcp {
             });
         }
         if changed {
-            register(&mut self.state, &self.dir, &self.registry, me).await;
+            register(&mut self.state, &self.dir, &self.auth_dir, &self.registry, me).await;
             self.rt.publish(progress(&self.state)).await;
         }
         self.wake();
@@ -2288,7 +2513,14 @@ impl Message<Settled> for Mcp {
         let connected = m.result.is_ok();
         self.settle(m.name, m.spec, m.result, ctx.actor_ref());
         if connected {
-            register(&mut self.state, &self.dir, &self.registry, ctx.actor_ref()).await;
+            register(
+                &mut self.state,
+                &self.dir,
+                &self.auth_dir,
+                &self.registry,
+                ctx.actor_ref(),
+            )
+            .await;
         }
         self.rt.publish(progress(&self.state)).await;
         self.wake();
@@ -2727,6 +2959,211 @@ async fn connect(name: &str, spec: &ServerSpec, auth_dir: &Path) -> anyhow::Resu
     Ok(Arc::new(service))
 }
 
+/// Connect a per-environment MCP instance with `overlay` env overrides and
+/// (when `overlay.guarded`) wrapped via [`crate::spawn_wrap::SpawnWrap::wrap_command`]
+/// (232 §6–7). Never silently runs unguarded.
+async fn connect_with_overlay(
+    name: &str,
+    spec: &ServerSpec,
+    auth_dir: &Path,
+    overlay: &crate::spawn_wrap::SessionOverlay,
+    session: runtime::SessionId,
+) -> anyhow::Result<(Service, Option<PathBuf>)> {
+    let mut overlay_env = crate::spawn_wrap::resolved_overlay_env(overlay);
+    if let Some(server_env) = overlay.mcp_env.get(name) {
+        for (k, v) in server_env {
+            let resolved = match &overlay.config_dir {
+                Some(dir) => crate::spawn_wrap::expand_env_file_placeholders(v, dir),
+                None => v.clone(),
+            };
+            overlay_env.insert(k.clone(), resolved);
+        }
+    }
+    match &spec.transport {
+        #[cfg(not(target_os = "ios"))]
+        Transport::Stdio {
+            command,
+            args,
+            env,
+            cwd,
+        } => {
+            let expanded_cmd = expand(command).await?;
+            let mut expanded_args = Vec::with_capacity(args.len());
+            for a in args {
+                expanded_args.push(expand(a).await?);
+            }
+            let mut merged_env = expand_map(env).await?;
+            for (k, v) in overlay_env {
+                merged_env.insert(k, v);
+            }
+            let effective_cwd = cwd
+                .clone()
+                .or_else(|| crate::seat::seat_of(session).cwd)
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            let (program, final_args, final_env, policy_file) = if overlay.guarded {
+                let Some(wrap) = crate::spawn_wrap::spawn_wrap() else {
+                    anyhow::bail!(
+                        "environment requires guard: sandboxed, but no guard runtime (SpawnWrap) is installed"
+                    );
+                };
+                let wrapped = wrap
+                    .wrap_command(crate::spawn_wrap::SpawnSpec {
+                        session,
+                        program: PathBuf::from(expanded_cmd),
+                        args: expanded_args,
+                        cwd: effective_cwd.clone(),
+                        env: merged_env,
+                        is_pty: false,
+                    })
+                    .await?;
+                (
+                    wrapped.program,
+                    wrapped.args,
+                    wrapped.env,
+                    wrapped.policy_file,
+                )
+            } else {
+                (PathBuf::from(expanded_cmd), expanded_args, merged_env, None)
+            };
+            let mut cmd = tokio::process::Command::new(program);
+            cmd.args(final_args);
+            cmd.envs(final_env);
+            if let Some(cwd) = cwd {
+                cmd.current_dir(cwd);
+            }
+            platform::process::hide_console(cmd.as_std_mut());
+            let (transport, stderr) = match TokioChildProcess::builder(cmd)
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+            {
+                Ok(pair) => pair,
+                Err(e) => {
+                    if let Some(p) = policy_file {
+                        let _ = std::fs::remove_file(p);
+                    }
+                    return Err(e.into());
+                }
+            };
+            if let Some(stderr) = stderr {
+                let server = name.to_owned();
+                tokio::spawn(async move {
+                    use tokio::io::AsyncBufReadExt;
+                    let mut lines = tokio::io::BufReader::new(stderr).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        tracing::info!(server = %server, "mcp env stderr: {line}");
+                    }
+                });
+            }
+            let service = ().serve(transport).await?;
+            Ok((Arc::new(service), policy_file))
+        }
+        #[cfg(target_os = "ios")]
+        Transport::Stdio { .. } => {
+            anyhow::bail!(
+                "stdio MCP servers are not supported on iOS; use a remote HTTP MCP server"
+            );
+        }
+        Transport::Http { url, headers, .. } => {
+            // Substitute `{{env_file:...}}` and `${VAR}` / `$VAR` from the session's overlay
+            // before standard expansion, then verify the URL host against `overlay`'s fence and
+            // host rules and route/validate redirects and resolved IPs (232 §17.1 H2/H3).
+            let pre_url = substitute_overlay_vars(url, &overlay_env, overlay.config_dir.as_deref());
+            let expanded_url = expand(&pre_url).await?;
+            if let Err(msg) = crate::guard_gate::check_url_for_overlay(overlay, &expanded_url) {
+                anyhow::bail!("MCP server `{name}`: {msg}");
+            }
+            let mut expanded_headers = BTreeMap::new();
+            for (k, v) in headers {
+                let pre = substitute_overlay_vars(v, &overlay_env, overlay.config_dir.as_deref());
+                expanded_headers.insert(k.clone(), expand(&pre).await?);
+            }
+            let mut custom = HashMap::new();
+            for (k, v) in &expanded_headers {
+                custom.insert(k.parse()?, v.parse()?);
+            }
+            let cfg = StreamableHttpClientTransportConfig::with_uri(expanded_url.as_str())
+                .custom_headers(custom);
+            let http = crate::guard_gate::guarded_http_client(session, overlay)?;
+            let service = if expanded_headers
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case("authorization"))
+            {
+                ().serve_with_lifecycle(
+                    StreamableHttpClientTransport::with_client(http, cfg),
+                    http_lifecycle(),
+                )
+                .await?
+            } else {
+                let mut manager = AuthorizationManager::new(expanded_url.as_str()).await?;
+                manager.with_client(http.clone())?;
+                manager.set_credential_store(oauth::FileStore::new(
+                    auth_dir.join(format!("{name}.json")),
+                ));
+                manager.initialize_from_store().await?;
+                ().serve_with_lifecycle(
+                    StreamableHttpClientTransport::with_client(AuthClient::new(http, manager), cfg),
+                    http_lifecycle(),
+                )
+                .await?
+            };
+            Ok((Arc::new(service), None))
+        }
+    }
+}
+
+/// Replace `{{env_file:<filename>}}` and `$VAR` / `${VAR}` occurrences found in `overlay_env`
+/// before falling back to [`expand`].
+fn substitute_overlay_vars(
+    input: &str,
+    overlay_env: &BTreeMap<String, String>,
+    config_dir: Option<&Path>,
+) -> String {
+    let mut s = match config_dir {
+        Some(dir) => crate::spawn_wrap::expand_env_file_placeholders(input, dir),
+        None => input.to_owned(),
+    };
+    if !s.contains('$') || overlay_env.is_empty() {
+        return s;
+    }
+    // Replace `${KEY}` first, then `$KEY` (longest keys first to avoid prefix collisions).
+    let mut keys: Vec<&String> = overlay_env.keys().collect();
+    keys.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    for key in &keys {
+        if let Some(val) = overlay_env.get(*key) {
+            let braced = format!("${{{key}}}");
+            if s.contains(&braced) {
+                s = s.replace(&braced, val);
+            }
+        }
+    }
+    for key in &keys {
+        if let Some(val) = overlay_env.get(*key) {
+            let bare = format!("${key}");
+            if s.contains(&bare) {
+                let mut out = String::with_capacity(s.len());
+                let mut rest = s.as_str();
+                while let Some(idx) = rest.find(&bare) {
+                    out.push_str(&rest[..idx]);
+                    let after = &rest[idx + bare.len()..];
+                    let boundary = after
+                        .as_bytes()
+                        .first()
+                        .is_none_or(|b| !(b.is_ascii_alphanumeric() || *b == b'_'));
+                    if boundary {
+                        out.push_str(val);
+                    } else {
+                        out.push_str(&bare);
+                    }
+                    rest = after;
+                }
+                out.push_str(rest);
+                s = out;
+            }
+        }
+    }
+    s
+}
+
 /// The `*.json` files directly in `dir`, sorted by path. Non-recursive on
 /// purpose: `repos/` (git clones, full of package manifests) is never scanned,
 /// and `config.yaml` / `*.json.tmp` fall out of the extension test.
@@ -2871,6 +3308,7 @@ fn risk_of(gates: &Gates, server: &str, t: &rmcp::model::Tool) -> Risk {
 async fn register(
     state: &mut State,
     dir: &Path,
+    auth_dir: &Path,
     registry: &ActorRef<ToolRegistry>,
     me: &ActorRef<Mcp>,
 ) {
@@ -2934,6 +3372,10 @@ async fn register(
                     },
                     origin: r.spec.origin(server),
                     images: dir.join("images"),
+                    server_name: server.clone(),
+                    server_spec: r.spec.clone(),
+                    auth_dir: auth_dir.to_path_buf(),
+                    env_pool: Arc::clone(&state.env_pool),
                 },
             ));
         }
@@ -5591,5 +6033,27 @@ mod tests {
             err.contains("mcp_config_refs"),
             "expected mcp_config_refs error, got: {err}"
         );
+    }
+
+    #[tokio::test]
+    async fn m6_close_session_env_mcp_bumps_hidden_epoch_and_advances_pool_generation() {
+        let root = crate::test_dir("mcp-m6-close");
+        let (registry, mcp) = actor_with_registry(root.path());
+        let session = runtime::SessionId::new();
+
+        let epoch_before = registry.ask(crate::HiddenEpoch).await.unwrap();
+        let closed = mcp.ask(CloseSessionEnvMcp { session }).await.unwrap();
+        assert_eq!(closed, 0);
+        let epoch_after = registry.ask(crate::HiddenEpoch).await.unwrap();
+        assert!(
+            epoch_after > epoch_before,
+            "CloseSessionEnvMcp must bump registry HiddenEpoch ({epoch_before} -> {epoch_after})"
+        );
+
+        // Pool generation advances on close_session so stale in-flight connects cannot populate.
+        let pool = EnvMcpPool::default();
+        assert_eq!(pool.generation_of(session).await, 0);
+        assert_eq!(pool.close_session(session).await, 0);
+        assert_eq!(pool.generation_of(session).await, 1);
     }
 }

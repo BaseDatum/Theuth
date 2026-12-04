@@ -104,6 +104,8 @@ pub const SETTINGS_FORWARDABLE: &[&str] = &[
     "get_approval_ux_settings",
     "get_approvals",
     "get_communication",
+    "get_project_environments",
+    "get_session_environments",
     "handoffs_list",
     "info",
     "knowledge_harvester_effort",
@@ -204,10 +206,12 @@ pub const SETTINGS_FORWARDABLE: &[&str] = &[
     "set_polish_effort",
     "set_polish_enabled",
     "set_polish_model",
+    "set_project_environments",
     "set_prompt_section",
     "set_prompt_section_enabled",
     "set_pty_idle",
     "set_schedule_run_timeout",
+    "set_session_environments",
     "set_shape",
     "set_shape_enabled",
     "set_status_every",
@@ -528,6 +532,7 @@ pub fn needs_press(method: &str, params: &Value) -> bool {
                 .and_then(Value::as_bool)
                 == Some(false)
         }
+        "set_session_environments" | "set_project_environments" => true,
         _ => false,
     }
 }

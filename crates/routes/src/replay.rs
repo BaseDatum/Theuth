@@ -66,9 +66,12 @@ pub async fn call(
 
     let resp = tokio::time::timeout(
         Duration::from_millis(routes.cfg.call_timeout_ms),
-        routes
-            .fetcher
-            .request(&route.method, url.as_str(), &headers, None),
+        web::fetch::scope_session(
+            session,
+            routes
+                .fetcher
+                .request(&route.method, url.as_str(), &headers, None),
+        ),
     )
     .await
     .map_err(|_| {

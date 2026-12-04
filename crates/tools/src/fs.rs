@@ -772,8 +772,9 @@ impl Tool for Grep {
         crate::seat::refuse_cell_record(&cx.resources.root, &root)?;
         let limit = a.limit.unwrap_or(GREP_LIMIT).max(1) as usize;
         let data = cx.resources.root.clone();
+        let session = cx.session;
         let out = tokio::task::spawn_blocking(move || {
-            grep(&root, &data, &a.pattern, a.glob.as_deref(), limit)
+            grep_for_session(&root, &data, Some(session), &a.pattern, a.glob.as_deref(), limit)
         })
         .await??;
         Ok(ToolOutput::ok(out))
@@ -789,9 +790,21 @@ const GREP_LINE_CHARS: usize = 400;
 /// records under the data dir `data` pruned) and collect `path:line: text`
 /// matches for `pattern`, sorted by path then line, up to `limit`. Which
 /// matches survive the cap depends on thread timing.
+#[cfg(test)]
 fn grep(
     root: &Path,
     data: &Path,
+    pattern: &str,
+    glob: Option<&str>,
+    limit: usize,
+) -> anyhow::Result<String> {
+    grep_for_session(root, data, None, pattern, glob, limit)
+}
+
+fn grep_for_session(
+    root: &Path,
+    data: &Path,
+    session: Option<runtime::SessionId>,
     pattern: &str,
     glob: Option<&str>,
     limit: usize,
@@ -844,6 +857,15 @@ fn grep(
                     return Continue;
                 }
                 let path = entry.path();
+                if let Some(sid) = session
+                    && !crate::guard_gate::path_allowed_for_session_with_data_dir(
+                        sid,
+                        path,
+                        Some(data),
+                    )
+                {
+                    return Continue;
+                }
                 let shown = if is_dir {
                     path.strip_prefix(root).unwrap_or(path)
                 } else {

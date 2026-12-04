@@ -379,6 +379,40 @@ pub trait AgentToolingApi {
     /// The assembled system prompt; without `session` the peers section is omitted.
     #[method(name = "get_prompt", with_extensions)]
     async fn get_prompt(&self, session: Option<SessionId>) -> RpcResult<String>;
+    /// 232 §13.4 / §23.2: active, inherited, pending_off, running_jobs, and available
+    /// environments on `session`, answered by the session's owner.
+    #[method(name = "get_session_environments", with_extensions)]
+    async fn get_session_environments(
+        &self,
+        session: SessionId,
+    ) -> RpcResult<agent::env_hooks::SessionEnvironmentsResponse>;
+    /// 232 §13.4 / §17.4 L5 / §23.2: activate (`on: true`) or deactivate (`on: false`) an
+    /// approved environment on `session` on its owner. `when` is `"now"` (default) or
+    /// `"after_jobs"` (defers off-toggle until running session jobs/PTYs finish).
+    #[method(name = "set_session_environments", with_extensions)]
+    async fn set_session_environments(
+        &self,
+        session: SessionId,
+        name: String,
+        on: bool,
+        when: Option<String>,
+    ) -> RpcResult<agent::env_hooks::SessionEnvironmentsResponse>;
+    /// 232 §21.2 / §22 / §23.2: list project default environments (`[{ env, mode }]`).
+    #[method(name = "get_project_environments", with_extensions)]
+    async fn get_project_environments(
+        &self,
+        project: String,
+    ) -> RpcResult<agent::store::project_envs::ProjectEnvironmentsResponse>;
+    /// 232 §21.2 / §22 / §23.2: add/update (`on: true`, `mode: "on"|"available"`) or remove
+    /// (`on: false`) a project default environment. Owner press required for `on: true`.
+    #[method(name = "set_project_environments", with_extensions)]
+    async fn set_project_environments(
+        &self,
+        project: String,
+        env: String,
+        on: bool,
+        mode: Option<String>,
+    ) -> RpcResult<agent::store::project_envs::ProjectEnvironmentsResponse>;
 }
 
 #[async_trait]
@@ -669,6 +703,216 @@ impl AgentToolingApiServer for Server {
             )),
         }
     }
+
+    async fn get_session_environments(
+        &self,
+        ext: &Extensions,
+        session: SessionId,
+    ) -> RpcResult<agent::env_hooks::SessionEnvironmentsResponse> {
+        self.authorize_fwd(ext, session).await?;
+        if let Some(r) =
+            forward::route(ext, session, "get_session_environments", (session,)).await?
+        {
+            return Ok(r);
+        }
+        let store = ask::<agent::Agents, _>(agent::AGENT_ACTOR, agent::DurableStore).await?;
+        let active = store.session_environments(session).await.map_err(|e| {
+            ErrorObjectOwned::owned(
+                jsonrpsee::types::error::INTERNAL_ERROR_CODE,
+                format!("session environments: {e:#}"),
+                None::<()>,
+            )
+        })?;
+        session_environments_state(&store, session, &active).await
+    }
+
+    async fn set_session_environments(
+        &self,
+        ext: &Extensions,
+        session: SessionId,
+        name: String,
+        on: bool,
+        when: Option<String>,
+    ) -> RpcResult<agent::env_hooks::SessionEnvironmentsResponse> {
+        self.authorize_fwd(ext, session).await?;
+        let name = name.trim().to_owned();
+        let when_norm = match when.as_deref().map(str::trim) {
+            None | Some("") | Some("now") => "now",
+            Some("after_jobs") => "after_jobs",
+            Some(other) => {
+                return Err(ErrorObjectOwned::owned(
+                    jsonrpsee::types::error::INVALID_PARAMS_CODE,
+                    format!("invalid `when` value `{other}` (expected `now` or `after_jobs`)"),
+                    None::<()>,
+                ));
+            }
+        };
+        if let Some(r) = forward::route(
+            ext,
+            session,
+            "set_session_environments",
+            (session, &name, on, when.as_deref()),
+        )
+        .await?
+        {
+            return Ok(r);
+        }
+        if name.is_empty() {
+            return Err(ErrorObjectOwned::owned(
+                jsonrpsee::types::error::INVALID_PARAMS_CODE,
+                "environment name must not be empty",
+                None::<()>,
+            ));
+        }
+        let store = ask::<agent::Agents, _>(agent::AGENT_ACTOR, agent::DurableStore).await?;
+        let current = store.session_environments(session).await.map_err(|e| {
+            ErrorObjectOwned::owned(
+                jsonrpsee::types::error::INTERNAL_ERROR_CODE,
+                format!("session environments: {e:#}"),
+                None::<()>,
+            )
+        })?;
+        let overlay = tools::spawn_wrap::env_overlay();
+        if on {
+            agent::env_hooks::clear_pending_off(session, &name);
+            if let Some(ov) = &overlay {
+                ov.validate_activate(session, &name).await.map_err(|e| {
+                    ErrorObjectOwned::owned(
+                        jsonrpsee::types::error::INVALID_PARAMS_CODE,
+                        format!("{e:#}"),
+                        None::<()>,
+                    )
+                })?;
+            }
+            // 232 §9 / 219 §2.4 / B8: activating an environment needs the owner's press
+            // (desktop/app socket) or an already-approved `env_request` call naming the
+            // same environment and session, else a human-only card `env.activate`.
+            if !current.contains(&name) && !has_env_activate_press(ext, session, &name) {
+                let here = ext
+                    .get::<forward::Forwarded>()
+                    .map(|_| store.engine().to_owned());
+                confirm_env_activate(session, &name, here.as_deref()).await?;
+            }
+        } else {
+            // B8: turning an environment off can widen access to Machine — never allow an
+            // agent or non-press caller to toggle off silently (including `after_jobs`).
+            if current.contains(&name) && !secrets::rpc::human_press(ext) {
+                let here = ext
+                    .get::<forward::Forwarded>()
+                    .map(|_| store.engine().to_owned());
+                confirm_env_deactivate(session, &name, here.as_deref()).await?;
+            }
+            if when_norm == "after_jobs" && current.contains(&name) {
+                let running = agent::env_hooks::count_running_session_jobs(session).await;
+                if running > 0 {
+                    agent::env_hooks::mark_pending_off(session, &name);
+                    spawn_deferred_env_off(store.clone(), session, name.clone());
+                    return session_environments_state(&store, session, &current).await;
+                }
+            } else {
+                agent::env_hooks::clear_pending_off(session, &name);
+            }
+        }
+
+        let mut next = current.clone();
+        let turned_off = if on {
+            if !next.contains(&name) {
+                next.push(name);
+            }
+            false
+        } else {
+            let before = next.len();
+            next.retain(|n| n != &name);
+            next.len() != before
+        };
+        apply_session_env_change(&store, session, &current, &next, !on && turned_off).await?;
+        session_environments_state(&store, session, &next).await
+    }
+
+    async fn get_project_environments(
+        &self,
+        ext: &Extensions,
+        project: String,
+    ) -> RpcResult<agent::store::project_envs::ProjectEnvironmentsResponse> {
+        rpc_core::owner(ext)?;
+        let store = ask::<agent::Agents, _>(agent::AGENT_ACTOR, agent::DurableStore).await?;
+        let environments = store.project_environments(&project).await.map_err(|e| {
+            ErrorObjectOwned::owned(
+                jsonrpsee::types::error::INTERNAL_ERROR_CODE,
+                format!("project environments: {e:#}"),
+                None::<()>,
+            )
+        })?;
+        Ok(agent::store::project_envs::ProjectEnvironmentsResponse { environments })
+    }
+
+    async fn set_project_environments(
+        &self,
+        ext: &Extensions,
+        project: String,
+        env: String,
+        on: bool,
+        mode: Option<String>,
+    ) -> RpcResult<agent::store::project_envs::ProjectEnvironmentsResponse> {
+        rpc_core::owner(ext)?;
+        let project = project.trim().to_owned();
+        let env = env.trim().to_owned();
+        if project.is_empty() || env.is_empty() {
+            return Err(ErrorObjectOwned::owned(
+                jsonrpsee::types::error::INVALID_PARAMS_CODE,
+                "project and env must not be empty",
+                None::<()>,
+            ));
+        }
+        let validated_mode =
+            agent::store::project_envs::validate_mode(mode.as_deref()).map_err(|e| {
+                ErrorObjectOwned::owned(
+                    jsonrpsee::types::error::INVALID_PARAMS_CODE,
+                    e,
+                    None::<()>,
+                )
+            })?;
+        if on {
+            if let Some(ov) = tools::spawn_wrap::env_overlay() {
+                ov.validate_activate(SessionId(Uuid::nil()), &env)
+                    .await
+                    .map_err(|e| {
+                        ErrorObjectOwned::owned(
+                            jsonrpsee::types::error::INVALID_PARAMS_CODE,
+                            format!("{e:#}"),
+                            None::<()>,
+                        )
+                    })?;
+            }
+            if !secrets::rpc::human_press(ext) {
+                let store =
+                    ask::<agent::Agents, _>(agent::AGENT_ACTOR, agent::DurableStore).await?;
+                let here = ext
+                    .get::<forward::Forwarded>()
+                    .map(|_| store.engine().to_owned());
+                confirm_env_activate(SessionId(Uuid::nil()), &env, here.as_deref()).await?;
+            }
+        } else if !secrets::rpc::human_press(ext) {
+            // B8: turning off a project default environment can widen future sessions to Machine.
+            let store = ask::<agent::Agents, _>(agent::AGENT_ACTOR, agent::DurableStore).await?;
+            let here = ext
+                .get::<forward::Forwarded>()
+                .map(|_| store.engine().to_owned());
+            confirm_env_deactivate(SessionId(Uuid::nil()), &env, here.as_deref()).await?;
+        }
+        let store = ask::<agent::Agents, _>(agent::AGENT_ACTOR, agent::DurableStore).await?;
+        let environments = store
+            .set_project_environment(&project, &env, on, Some(validated_mode))
+            .await
+            .map_err(|e| {
+                ErrorObjectOwned::owned(
+                    jsonrpsee::types::error::INTERNAL_ERROR_CODE,
+                    format!("set project environments: {e:#}"),
+                    None::<()>,
+                )
+            })?;
+        Ok(agent::store::project_envs::ProjectEnvironmentsResponse { environments })
+    }
 }
 
 pub(super) fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
@@ -714,6 +958,372 @@ async fn confirm_removal(
             ))
         }
     }
+}
+
+/// Whether `set_session_environments(on: true)` already carries owner authorization:
+/// a direct human press on the local RPC socket, or an in-process call inside an
+/// already-approved owner-only `env_request` call naming the exact same `session` and `env_name`.
+fn has_env_activate_press(ext: &Extensions, session: SessionId, env_name: &str) -> bool {
+    if secrets::rpc::human_press(ext) {
+        return true;
+    }
+    if ext.get::<forward::Forwarded>().is_some() {
+        return false;
+    }
+    if !tools::approval::approved().is_some_and(|a| a.surface == "owner") {
+        return false;
+    }
+    tools::approval::approved_call().is_some_and(|call| {
+        call.tool == "env_request"
+            && call.session == session
+            && call
+                .args
+                .get("names")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|names| {
+                    names
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .any(|n| n.trim() == env_name)
+                })
+    })
+}
+
+/// 232 §9: the human-only card `env.activate` when a non-press caller activates
+/// an environment on a session or project.
+async fn confirm_env_activate(
+    session: SessionId,
+    name: &str,
+    forwarded_to: Option<&str>,
+) -> RpcResult<()> {
+    let req = tools::approval::RequestApproval {
+        session,
+        tool: "env.activate".to_owned(),
+        args: serde_json::json!({ "environment": name }),
+        risk: tools::Risk::Mutating,
+        call_id: None,
+        always_ask: None,
+        secret_reads: Vec::new(),
+        root_session: None,
+    };
+    match tools::ask_human_only(req).await {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            tracing::info!(environment = name, %session, "env activation refused: {e:#}");
+            let message = match forwarded_to {
+                Some(engine) => {
+                    let short = engine.get(..8).unwrap_or(engine);
+                    format!("environment: activating {name} needs approval on {short}")
+                }
+                None => format!("environment: activating {name} was not approved"),
+            };
+            Err(ErrorObjectOwned::owned(
+                jsonrpsee::types::error::INTERNAL_ERROR_CODE,
+                message,
+                None::<()>,
+            ))
+        }
+    }
+}
+
+/// 232 B8: the human-only card `env.deactivate` when a non-press caller turns off
+/// an environment on a session or project (turning an env off can widen access to Machine).
+async fn confirm_env_deactivate(
+    session: SessionId,
+    name: &str,
+    forwarded_to: Option<&str>,
+) -> RpcResult<()> {
+    let req = tools::approval::RequestApproval {
+        session,
+        tool: "env.deactivate".to_owned(),
+        args: serde_json::json!({ "environment": name }),
+        risk: tools::Risk::Destructive,
+        call_id: None,
+        always_ask: None,
+        secret_reads: Vec::new(),
+        root_session: None,
+    };
+    match tools::ask_human_only(req).await {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            tracing::info!(environment = name, %session, "env deactivation refused: {e:#}");
+            let message = match forwarded_to {
+                Some(engine) => {
+                    let short = engine.get(..8).unwrap_or(engine);
+                    format!("environment: turning off {name} needs approval on {short}")
+                }
+                None => format!("environment: turning off {name} was not approved"),
+            };
+            Err(ErrorObjectOwned::owned(
+                jsonrpsee::types::error::INTERNAL_ERROR_CODE,
+                message,
+                None::<()>,
+            ))
+        }
+    }
+}
+
+/// Dedicated internal `auto_off` deactivation path (232 R6 #6): invoked directly by the
+/// `environments` crate's expiry timer instead of routing through the human-press-gated
+/// `set_session_environments(on: false)` RPC.
+///
+/// Verifies `expires_at_ms <= now_ms`, reconciles overlay/guard state, persists the removal to
+/// `DurableStore`, and tears down session processes/proxy — with NO approval card.
+pub async fn auto_off_session_environment(
+    session: SessionId,
+    name: &str,
+    expires_at_ms: i64,
+    now_ms: i64,
+) -> anyhow::Result<bool> {
+    if expires_at_ms > now_ms {
+        anyhow::bail!(
+            "auto_off refused for `{name}` on session {session}: not expired yet ({expires_at_ms} > {now_ms})"
+        );
+    }
+    let store = ask::<agent::Agents, _>(agent::AGENT_ACTOR, agent::DurableStore)
+        .await
+        .map_err(|e| anyhow::anyhow!("durable store unavailable: {e}"))?;
+    auto_off_session_environment_with_store(&store, session, name, expires_at_ms, now_ms).await
+}
+
+/// Testable core of [`auto_off_session_environment`] operating on an explicit [`agent::store::Store`].
+pub async fn auto_off_session_environment_with_store(
+    store: &agent::store::Store,
+    session: SessionId,
+    name: &str,
+    expires_at_ms: i64,
+    now_ms: i64,
+) -> anyhow::Result<bool> {
+    if expires_at_ms > now_ms {
+        anyhow::bail!(
+            "auto_off refused for `{name}` on session {session}: not expired yet ({expires_at_ms} > {now_ms})"
+        );
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        anyhow::bail!("environment name must not be empty");
+    }
+    agent::env_hooks::clear_pending_off(session, name);
+    let current = store
+        .session_environments(session)
+        .await
+        .map_err(|e| anyhow::anyhow!("session environments: {e:#}"))?;
+    if !current.iter().any(|n| n == name) {
+        return Ok(false);
+    }
+    let mut next = current.clone();
+    next.retain(|n| n != name);
+    apply_session_env_change(store, session, &current, &next, true)
+        .await
+        .map_err(|e| anyhow::anyhow!("auto_off {name}: {}", e.message()))?;
+    Ok(true)
+}
+
+/// Reconcile overlay/guard FIRST, then persist `next` active environments (rolling back
+/// runtime state on error, M4), and tear down if `teardown`.
+async fn apply_session_env_change(
+    store: &agent::store::Store,
+    session: SessionId,
+    previous: &[String],
+    next: &[String],
+    teardown: bool,
+) -> RpcResult<()> {
+    let overlay = tools::spawn_wrap::env_overlay();
+    if overlay.is_none() && !next.is_empty() {
+        return Err(ErrorObjectOwned::owned(
+            jsonrpsee::types::error::INTERNAL_ERROR_CODE,
+            "apply session environments: environment runtime is not installed",
+            None::<()>,
+        ));
+    }
+    let materialized = if let Some(ov) = &overlay {
+        ov.session_changed(session, next.to_vec())
+            .await
+            .map_err(|e| {
+                ErrorObjectOwned::owned(
+                    jsonrpsee::types::error::INVALID_PARAMS_CODE,
+                    format!("apply session environments: {e:#}"),
+                    None::<()>,
+                )
+            })?;
+        match ov.overlay(session).await {
+            Ok(mat) => mat,
+            Err(e) => {
+                // Roll back the runtime reconciliation so DB and runtime stay in sync.
+                let _ = ov.session_changed(session, previous.to_vec()).await;
+                if let Ok(prev_mat) = ov.overlay(session).await {
+                    tools::spawn_wrap::sync_overlay_cache(session, prev_mat.as_ref());
+                }
+                return Err(ErrorObjectOwned::owned(
+                    jsonrpsee::types::error::INTERNAL_ERROR_CODE,
+                    format!("refresh session overlay: {e:#}"),
+                    None::<()>,
+                ));
+            }
+        }
+    } else {
+        None
+    };
+
+    if let Err(e) = store.set_session_environments(session, next).await {
+        // Persistence failed after reconcile succeeded: roll back runtime state.
+        if let Some(ov) = &overlay {
+            let _ = ov.session_changed(session, previous.to_vec()).await;
+            if let Ok(prev_mat) = ov.overlay(session).await {
+                tools::spawn_wrap::sync_overlay_cache(session, prev_mat.as_ref());
+            }
+        }
+        return Err(ErrorObjectOwned::owned(
+            jsonrpsee::types::error::INTERNAL_ERROR_CODE,
+            format!("persist session environments: {e:#}"),
+            None::<()>,
+        ));
+    }
+
+    tools::spawn_wrap::sync_overlay_cache(session, materialized.as_ref());
+    if let Ok(reg) = rpc_core::lookup::<ToolRegistry>(tools::REGISTRY_ACTOR) {
+        let _ = reg.tell(tools::BumpHiddenEpoch).await;
+    }
+    if teardown {
+        let _ = ask::<agent::Agents, _>(
+            agent::AGENT_ACTOR,
+            agent::TeardownEnvSession { session },
+        )
+        .await;
+        if next.is_empty()
+            && let Some(wrap) = tools::spawn_wrap::spawn_wrap()
+        {
+            let _ = wrap.clear_session(session).await;
+        }
+    }
+    Ok(())
+}
+
+/// 232 §17.4 L5: wait until running jobs/PTYs in `session` finish, then complete a deferred
+/// off-toggle for `env_name` (if it is still in `pending_off`).
+fn spawn_deferred_env_off(store: agent::store::Store, session: SessionId, env_name: String) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            if !agent::env_hooks::pending_off_for(session).contains(&env_name) {
+                return;
+            }
+            if agent::env_hooks::count_running_session_jobs(session).await == 0 {
+                agent::env_hooks::clear_pending_off(session, &env_name);
+                if let Ok(previous) = store.session_environments(session).await {
+                    let mut next = previous.clone();
+                    let before = next.len();
+                    next.retain(|n| n != &env_name);
+                    if next.len() != before
+                        && let Err(e) =
+                            apply_session_env_change(&store, session, &previous, &next, true).await
+                    {
+                        tracing::warn!(
+                            %session,
+                            env = %env_name,
+                            "deferred env off failed: {e}"
+                        );
+                    }
+                }
+                return;
+            }
+        }
+    });
+}
+
+/// Build the §13.4 / §23.2 wire response for `get_session_environments` / `set_session_environments`.
+async fn session_environments_state(
+    store: &agent::store::Store,
+    session: SessionId,
+    active_names: &[String],
+) -> RpcResult<agent::env_hooks::SessionEnvironmentsResponse> {
+    let active = if let Some(hook) = agent::env_hooks::env_runtime_hook() {
+        hook.describe_active(session, active_names)
+            .await
+            .map_err(|e| {
+                ErrorObjectOwned::owned(
+                    jsonrpsee::types::error::INTERNAL_ERROR_CODE,
+                    format!("describe session environments: {e:#}"),
+                    None::<()>,
+                )
+            })?
+    } else if let Some(ov) = tools::spawn_wrap::env_overlay() {
+        let paused_env = tools::registry::session_env_paused(session);
+        ov.describe_active(session, active_names)
+            .await
+            .map_err(|e| {
+                ErrorObjectOwned::owned(
+                    jsonrpsee::types::error::INTERNAL_ERROR_CODE,
+                    format!("describe session environments: {e:#}"),
+                    None::<()>,
+                )
+            })?
+            .into_iter()
+            .map(|s| agent::env_hooks::SessionActiveEnv {
+                paused: paused_env.as_deref() == Some(s.name.as_str()),
+                name: s.name,
+                title: s.title,
+                color: s.color,
+                rules: s.rules,
+                guard: s.guard,
+                expires_at_ms: s.expires_at_ms,
+                needs_login: false,
+                login_expires_at_ms: None,
+                parent: "machine".to_owned(),
+                fence: "open".to_owned(),
+                archived: false,
+            })
+            .collect()
+    } else {
+        let paused_env = tools::registry::session_env_paused(session);
+        active_names
+            .iter()
+            .map(|name| agent::env_hooks::SessionActiveEnv {
+                paused: paused_env.as_deref() == Some(name.as_str()),
+                name: name.clone(),
+                title: name.clone(),
+                color: "neutral".to_owned(),
+                rules: "normal".to_owned(),
+                guard: "off".to_owned(),
+                expires_at_ms: None,
+                needs_login: false,
+                login_expires_at_ms: None,
+                parent: "machine".to_owned(),
+                fence: "open".to_owned(),
+                archived: false,
+            })
+            .collect()
+    };
+    let mut inherited = Vec::new();
+    let row = store.session(session).await.ok().flatten();
+    if let Some(row) = &row
+        && let Some(parent) = row.parent
+        && let Ok(parent_envs) = store.session_environments(parent).await
+        && !parent_envs.is_empty()
+    {
+        for name in parent_envs {
+            if active_names.contains(&name) {
+                inherited.push(name);
+            }
+        }
+    }
+    let project = row.as_ref().and_then(|r| r.project.as_deref());
+    let lens = agent::env_hooks::session_created_lens(session);
+    let available = store
+        .resolve_new_session_environments(Some(active_names), project, lens.as_deref())
+        .await
+        .map(|r| r.available)
+        .unwrap_or_default();
+    let pending_off = agent::env_hooks::pending_off_for(session);
+    let running_jobs = agent::env_hooks::running_jobs_map(session, active_names).await;
+
+    Ok(agent::env_hooks::SessionEnvironmentsResponse {
+        active,
+        inherited,
+        pending_off,
+        running_jobs,
+        available,
+    })
 }
 
 #[cfg(test)]
@@ -1031,5 +1641,262 @@ mod tests {
                 "{name} (server={server:?}) should be allowed by --allow {pattern}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn env_request_owner_approval_scope_satisfies_activate_press() {
+        let session = SessionId::new();
+        let other_session = SessionId::new();
+        let bare = Extensions::new();
+        assert!(
+            !has_env_activate_press(&bare, session, "acme-prod"),
+            "unapproved internal call must still require env.activate confirmation"
+        );
+
+        let human_approved = tools::approval::Approved {
+            id: tools::ApprovalId(Uuid::now_v7()),
+            surface: "human",
+        };
+        let matching_call = tools::approval::ApprovedCall {
+            session,
+            tool: "env_request".to_owned(),
+            args: serde_json::json!({ "names": ["acme-prod"], "reason": "deploy" }),
+        };
+        let in_human_scope = tools::approval::approved_call_scope(
+            Some(human_approved),
+            Some(matching_call.clone()),
+            async { has_env_activate_press(&bare, session, "acme-prod") },
+        )
+        .await;
+        assert!(
+            !in_human_scope,
+            "ordinary non-human-only tool approval must not bypass env.activate"
+        );
+
+        let owner_approved = tools::approval::Approved {
+            id: tools::ApprovalId(Uuid::now_v7()),
+            surface: "owner",
+        };
+        // B8: owner-approved scope WITHOUT ApprovedCall metadata is refused.
+        let bare_owner_scope =
+            tools::approval::approved_scope(Some(owner_approved.clone()), async {
+                has_env_activate_press(&bare, session, "acme-prod")
+            })
+            .await;
+        assert!(
+            !bare_owner_scope,
+            "owner approval without env_request call metadata must not bypass env.activate"
+        );
+
+        // B8: owner-approved scope for a DIFFERENT tool (e.g. share_publish) is refused.
+        let other_tool_call = tools::approval::ApprovedCall {
+            session,
+            tool: "share_publish".to_owned(),
+            args: serde_json::json!({ "names": ["acme-prod"] }),
+        };
+        let wrong_tool = tools::approval::approved_call_scope(
+            Some(owner_approved.clone()),
+            Some(other_tool_call),
+            async { has_env_activate_press(&bare, session, "acme-prod") },
+        )
+        .await;
+        assert!(
+            !wrong_tool,
+            "owner approval for another tool must not authorize env activation"
+        );
+
+        // B8: owner-approved env_request naming a DIFFERENT env is refused.
+        let other_env_call = tools::approval::ApprovedCall {
+            session,
+            tool: "env_request".to_owned(),
+            args: serde_json::json!({ "names": ["acme-staging"], "reason": "test" }),
+        };
+        let wrong_env = tools::approval::approved_call_scope(
+            Some(owner_approved.clone()),
+            Some(other_env_call),
+            async { has_env_activate_press(&bare, session, "acme-prod") },
+        )
+        .await;
+        assert!(
+            !wrong_env,
+            "env_request naming another env must not authorize acme-prod"
+        );
+
+        // B8: owner-approved env_request for a DIFFERENT session is refused.
+        let wrong_session = tools::approval::approved_call_scope(
+            Some(owner_approved.clone()),
+            Some(matching_call.clone()),
+            async { has_env_activate_press(&bare, other_session, "acme-prod") },
+        )
+        .await;
+        assert!(
+            !wrong_session,
+            "env_request for another session must not authorize this session"
+        );
+
+        // B8: owner-approved env_request naming the exact same session and env succeeds.
+        let in_owner_scope = tools::approval::approved_call_scope(
+            Some(owner_approved.clone()),
+            Some(matching_call.clone()),
+            async { has_env_activate_press(&bare, session, "acme-prod") },
+        )
+        .await;
+        assert!(
+            in_owner_scope,
+            "owner-approved env_request naming the same session and env satisfies activate press"
+        );
+
+        let mut forwarded = Extensions::new();
+        forwarded.insert(forward::Forwarded(replica::PeerId("peer-1".to_owned())));
+        let forwarded_in_owner_scope = tools::approval::approved_call_scope(
+            Some(owner_approved),
+            Some(matching_call),
+            async { has_env_activate_press(&forwarded, session, "acme-prod") },
+        )
+        .await;
+        assert!(
+            !forwarded_in_owner_scope,
+            "forwarded calls must never reuse a local tool approval scope"
+        );
+
+        // B8: turning off an env without human press fails closed when no approval service runs.
+        let deact_err = confirm_env_deactivate(session, "acme-prod", None)
+            .await
+            .expect_err("deactivating without approval must fail closed");
+        assert!(
+            deact_err.message().contains("turning off acme-prod"),
+            "{}",
+            deact_err.message()
+        );
+
+        // B8: remote forwarding requires a human press for BOTH on:true and on:false.
+        assert!(crate::rpc_machines::needs_press(
+            "set_session_environments",
+            &serde_json::json!({ "on": false })
+        ));
+        assert!(crate::rpc_machines::needs_press(
+            "set_project_environments",
+            &serde_json::json!({ "on": false })
+        ));
+    }
+
+    #[tokio::test]
+    async fn m4_apply_session_env_change_does_not_persist_when_reconcile_fails() {
+        use std::sync::Arc;
+
+        struct FailingOverlay;
+
+        #[async_trait::async_trait]
+        impl tools::spawn_wrap::EnvOverlay for FailingOverlay {
+            async fn overlay(
+                &self,
+                _session: SessionId,
+            ) -> anyhow::Result<Option<tools::spawn_wrap::SessionOverlay>> {
+                Ok(None)
+            }
+
+            async fn session_changed(
+                &self,
+                _session: SessionId,
+                active: Vec<String>,
+            ) -> anyhow::Result<()> {
+                if active.iter().any(|n| n == "bad-env") {
+                    anyhow::bail!("var clash in bad-env");
+                }
+                Ok(())
+            }
+        }
+
+        let store = agent::store::Store::open_memory().await.unwrap();
+        let session = SessionId::new();
+        store
+            .create_session(session, "m4-test", None, None, None)
+            .await
+            .unwrap();
+        store
+            .set_session_environments(session, &["good-env".to_owned()])
+            .await
+            .unwrap();
+
+        tools::spawn_wrap::install_env_overlay(Arc::new(FailingOverlay));
+
+        let err = apply_session_env_change(
+            &store,
+            session,
+            &["good-env".to_owned()],
+            &["good-env".to_owned(), "bad-env".to_owned()],
+            false,
+        )
+        .await
+        .expect_err("reconcile failure must fail apply_session_env_change");
+        assert!(
+            err.message().contains("var clash in bad-env"),
+            "{}",
+            err.message()
+        );
+
+        // Persisted environments must remain unchanged at ["good-env"].
+        assert_eq!(
+            store.session_environments(session).await.unwrap(),
+            vec!["good-env".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn r6_auto_off_verifies_expiry_persists_without_human_card() {
+        let store = agent::store::Store::open_memory().await.unwrap();
+        let session = SessionId::new();
+        store
+            .create_session(session, "auto-off-test", None, None, None)
+            .await
+            .unwrap();
+        store
+            .set_session_environments(session, &["prod-temp".to_owned()])
+            .await
+            .unwrap();
+
+        // 1. Not expired yet (expires_at_ms > now_ms) -> refused, store untouched.
+        let err = auto_off_session_environment_with_store(
+            &store,
+            session,
+            "prod-temp",
+            2_000,
+            1_000,
+        )
+        .await
+        .expect_err("unexpired auto_off must be refused");
+        assert!(err.to_string().contains("not expired yet"), "{err}");
+        assert_eq!(
+            store.session_environments(session).await.unwrap(),
+            vec!["prod-temp".to_owned()]
+        );
+
+        // 2. Expired (expires_at_ms <= now_ms) -> removes prod-temp from DurableStore with NO card.
+        let removed = auto_off_session_environment_with_store(
+            &store,
+            session,
+            "prod-temp",
+            1_000,
+            1_000,
+        )
+        .await
+        .expect("expired auto_off must succeed without approval card");
+        assert!(removed);
+        assert!(
+            store.session_environments(session).await.unwrap().is_empty(),
+            "expired env must be persisted as removed"
+        );
+
+        // 3. Re-running auto_off for an already-removed env is a no-op returning Ok(false).
+        let again = auto_off_session_environment_with_store(
+            &store,
+            session,
+            "prod-temp",
+            1_000,
+            2_000,
+        )
+        .await
+        .unwrap();
+        assert!(!again);
     }
 }

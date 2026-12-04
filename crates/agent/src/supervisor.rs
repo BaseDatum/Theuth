@@ -114,6 +114,7 @@ use crate::{
 };
 use crate::{
     AdvisorConfig, DurableStore, GetPolishModel, SessionCostQuery, SessionKind, SetPolishModel,
+    TeardownEnvSession,
     SpendReportQuery, SubagentsConfig, UnloadSession,
 };
 use crate::{
@@ -1424,8 +1425,12 @@ impl Agents {
             .and_then(|r| r.parent)
             .or_else(|| parent.map(|(p, _)| p))
             .map_or_else(String::new, |p| p.to_string());
+        enum PendingTransport {
+            Process(acp::Entry),
+            Dial(Arc<dyn acp::Dialer>),
+        }
         let (
-            transport,
+            pending_transport,
             fallback_model,
             meta,
             model,
@@ -1532,18 +1537,20 @@ impl Agents {
                             .into_owned()
                     })
                     .unwrap_or_default();
-                let proc_cfg = entry_cfg
-                    .config()
-                    .env("THEUTH_SESSION_ID", id.to_string())
-                    .env(
-                        "THEUTH_DATA_DIR",
-                        abs_data_dir.to_string_lossy().into_owned(),
-                    )
-                    .env("THEUTH_BIN", theuth_bin)
-                    .env("THEUTH_HARNESS", engine.to_owned())
-                    .env("THEUTH_PARENT", parent_env);
+                entry_cfg
+                    .env
+                    .insert("THEUTH_SESSION_ID".to_owned(), id.to_string());
+                entry_cfg.env.insert(
+                    "THEUTH_DATA_DIR".to_owned(),
+                    abs_data_dir.to_string_lossy().into_owned(),
+                );
+                entry_cfg.env.insert("THEUTH_BIN".to_owned(), theuth_bin);
+                entry_cfg
+                    .env
+                    .insert("THEUTH_HARNESS".to_owned(), engine.to_owned());
+                entry_cfg.env.insert("THEUTH_PARENT".to_owned(), parent_env);
                 (
-                    acp::Transport::Process(proc_cfg),
+                    PendingTransport::Process(entry_cfg),
                     entry.model.clone(),
                     None,
                     pick.0.map(str::to_owned),
@@ -1564,6 +1571,28 @@ impl Agents {
             // A node: native there, or its own `harness`; either way the
             // instructions ride in `session/new` `_meta`.
             (_, _, Some(dialer)) => {
+                let (inherited_project, inherited_envs) = match parent {
+                    Some((parent_id, _)) => {
+                        let proj = self
+                            .store
+                            .session(parent_id)
+                            .await
+                            .ok()
+                            .flatten()
+                            .and_then(|r| r.project);
+                        let envs = self
+                            .store
+                            .session_environments(parent_id)
+                            .await
+                            .map_err(|e| {
+                                anyhow::anyhow!(
+                                    "load parent session {parent_id} environments: {e:#}"
+                                )
+                            })?;
+                        (proj, envs)
+                    }
+                    None => (None, Vec::new()),
+                };
                 let meta = acp::SessionMeta {
                     model: pick.0.map(str::to_owned),
                     effort: pick.1.map(str::to_owned),
@@ -1571,9 +1600,11 @@ impl Agents {
                     parent: parent.map(|p| p.0.to_string()),
                     parent_engine: dialer.caller_id(),
                     harness: harness.map(str::to_owned),
+                    project: inherited_project,
+                    environments: inherited_envs,
                 };
                 (
-                    acp::Transport::Dial(dialer),
+                    PendingTransport::Dial(dialer),
                     None,
                     Some(meta),
                     None,
@@ -1672,6 +1703,71 @@ impl Agents {
         }
         tools::seat::set_cwd(id, Some(cwd_path.clone()));
         self.mirror(id).await;
+        // 232 §6–7 / R6 #3: refuse to spawn any ACP/external harness child if environment
+        // restoration or guard setup paused the session (fail closed: never spawn unguarded).
+        refuse_if_session_env_paused(id)?;
+        // Apply session environment overlay (and SpawnWrap when guarded) after `inherit_approvals`
+        // has materialized any inherited environments.
+        let mut disable_inner_sandbox = false;
+        let transport = match pending_transport {
+            PendingTransport::Dial(dialer) => acp::Transport::Dial(dialer),
+            PendingTransport::Process(mut entry_cfg) => {
+                if let Some(ov) = tools::spawn_wrap::fetch_session_overlay(id).await? {
+                    let overlay_env = tools::spawn_wrap::resolved_overlay_env(&ov);
+                    for (k, v) in overlay_env {
+                        entry_cfg.env.insert(k, v);
+                    }
+                    if ov.guarded {
+                        let Some(wrap) = tools::spawn_wrap::spawn_wrap() else {
+                            anyhow::bail!(
+                                "environment requires guard: sandboxed, but no guard runtime (SpawnWrap) is installed"
+                            );
+                        };
+                        // 232 §8: disable inner harness sandboxes so theuth's outer OS guard is
+                        // the single kernel boundary (avoids macOS nested Seatbelt exit 71).
+                        // - Claude Code (`claude-agent-acp`): handled via `_meta.claudeCode.options`
+                        //   (`settings: {"sandbox":{"enabled":false}}` + `sandbox: {"enabled":false}`)
+                        //   inside `acp::Harness::connect_with_disable_inner_sandbox`.
+                        // - Codex (`codex-acp`): handled via ACP mode `agent-full-access` inside
+                        //   `connect_with_disable_inner_sandbox`; direct `codex` CLI gets `--sandbox`.
+                        disable_inner_sandbox = true;
+                        let kind = acp::HarnessKind::detect(
+                            Some(engine),
+                            Some(&entry_cfg.command),
+                            &entry_cfg.args,
+                            None,
+                        );
+                        if kind == Some(acp::HarnessKind::Codex) {
+                            let is_codex_acp = entry_cfg.command.contains("codex-acp")
+                                || entry_cfg.args.iter().any(|a| a.contains("codex-acp"));
+                            if !is_codex_acp
+                                && !entry_cfg
+                                    .args
+                                    .iter()
+                                    .any(|a| a == "--sandbox" || a.contains("sandbox_mode"))
+                            {
+                                entry_cfg.args.push("--sandbox".to_owned());
+                                entry_cfg.args.push("danger-full-access".to_owned());
+                            }
+                        }
+                        let wrapped = wrap
+                            .wrap_command(tools::spawn_wrap::SpawnSpec {
+                                session: id,
+                                program: PathBuf::from(&entry_cfg.command),
+                                args: entry_cfg.args.clone(),
+                                cwd: cwd_path.clone(),
+                                env: entry_cfg.env.clone(),
+                                is_pty: false,
+                            })
+                            .await?;
+                        entry_cfg.command = wrapped.program.to_string_lossy().into_owned();
+                        entry_cfg.args = wrapped.args;
+                        entry_cfg.env = wrapped.env;
+                    }
+                }
+                acp::Transport::Process(entry_cfg.config())
+            }
+        };
         // 176 A2: a child parked idle is back. Like `relaunch_acp_child`,
         // a cancelled last turn is not to be picked up from the replay.
         if let Some(at) = self.parked.remove(&id) {
@@ -1706,7 +1802,8 @@ impl Agents {
             mcp_servers,
         )
         .with_activity(self.cfg.activity)
-        .with_steer(steer);
+        .with_steer(steer)
+        .with_disable_inner_sandbox(disable_inner_sandbox);
         let child = match plugin_wire {
             Some((key, claude_dir)) => child.with_plugin(key, claude_dir),
             None => child,
@@ -1810,6 +1907,31 @@ impl Agents {
         {
             tools::seat::set_cwd(id, Some(cwd));
         }
+        // 232 §5 / §15: subagent environment inheritance (only envs with
+        // `policy.inherit_to_subagents == true`) and session overlay restore.
+        self.restore_session_environments(id, parent, reg.as_ref())
+            .await;
+    }
+
+    /// 232 §21.1 / §15 / B9: subagents inherit the parent session's active environment
+    /// set and may only narrow it (never re-resolve or widen), then materialize any
+    /// persisted active environments for `id` and refresh the sync policy/MCP caches.
+    /// Fails CLOSED on any error by pausing `id` so tools are refused with a clear reason.
+    async fn restore_session_environments(
+        &self,
+        id: SessionId,
+        parent: Option<SessionId>,
+        reg: Option<&ActorRef<ToolRegistry>>,
+    ) {
+        let overlay = tools::spawn_wrap::env_overlay();
+        restore_session_environments_with(
+            &self.store,
+            id,
+            parent,
+            reg,
+            overlay.as_deref(),
+        )
+        .await;
     }
 
     /// 219 §3.2: load `id`'s stored always-ask entries into the registry. A
@@ -10254,6 +10376,34 @@ impl Message<UnloadSession> for Agents {
     }
 }
 
+impl Message<TeardownEnvSession> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, m: TeardownEnvSession, _: &mut Context<Self, Self::Reply>) {
+        if let Some(jobs) = ActorRef::<tools::Jobs>::lookup(tools::JOBS_ACTOR)
+            .ok()
+            .flatten()
+        {
+            let _ = jobs.ask(tools::KillEnvJobs { session: m.session }).await;
+        }
+        if let Some(mcp) = ActorRef::<tools::Mcp>::lookup(tools::MCP_ACTOR)
+            .ok()
+            .flatten()
+        {
+            let _ = mcp
+                .ask(tools::CloseSessionEnvMcp { session: m.session })
+                .await;
+        }
+        #[cfg(not(target_os = "ios"))]
+        if matches!(
+            self.sessions.get(&m.session).map(|l| &l.actor),
+            Some(LiveActor::Acp(_))
+        ) {
+            self.unload_session(m.session).await;
+        }
+    }
+}
+
 impl Agents {
     /// As `DeleteSession` stops an actor (68 §4.2): cancel the turn, stop
     /// gracefully (139 D19: the cancel is processed, never dropped), forget
@@ -12127,6 +12277,8 @@ impl Message<DeleteSession> for Agents {
             // R3-1: a durable session's zoom scratch (a private one's goes
             // with its tree's scratch root).
             crate::loop_::endless_tools::forget(&self.rt.data_dir.join("zoom"), *id);
+            // 232 §17.4 L8: tear down session env dir, guard proxy, timers, and allow patterns.
+            crate::env_hooks::notify_session_ended(*id).await;
         }
         if let Ok(Some(jobs)) = ActorRef::<tools::Jobs>::lookup(tools::JOBS_ACTOR)
             && jobs.is_alive()
@@ -16215,6 +16367,17 @@ impl Message<CreateSession> for Agents {
                         .await
                         .map_err(|e| e.to_string())?;
                 }
+                // 232 §21.1 / §21.4 / B9: record lens provenance and resolve initial environments
+                // (fail closed on resolve or persist errors).
+                crate::env_hooks::set_session_created_lens(id, m.options.workspace.clone());
+                apply_initial_session_environments(
+                    &self.store,
+                    id,
+                    m.options.environments.as_deref(),
+                    project.as_deref(),
+                    m.options.workspace.as_deref(),
+                )
+                .await?;
                 return Ok(SessionOpen {
                     session: id,
                     root: id,
@@ -16276,6 +16439,17 @@ impl Message<CreateSession> for Agents {
                     .await
                     .map_err(|e| e.to_string())?;
             }
+            // 232 §21.1 / §21.4 / B9: record lens provenance and resolve initial environments
+            // (explicit > project default ∪ workspace default > machine; fail closed on errors).
+            crate::env_hooks::set_session_created_lens(id, m.options.workspace.clone());
+            apply_initial_session_environments(
+                &self.store,
+                id,
+                m.options.environments.as_deref(),
+                project.as_deref(),
+                m.options.workspace.as_deref(),
+            )
+            .await?;
             // The actor is attached by now: `set_mode` sets the column and
             // starts the (empty) tree, so the first turn is already endless.
             self.apply_durable_memory(id, memory).await?;
@@ -16770,6 +16944,164 @@ pub async fn spawn_engine_agents(
     let agents = Agents::spawn(a);
     notice_authority(&rt, &agents);
     agents
+}
+
+/// Fail closed before spawning any ACP/external harness child when environment restoration or
+/// guard configuration failed and marked `id` paused (232 R6 #3).
+fn refuse_if_session_env_paused(id: SessionId) -> anyhow::Result<()> {
+    if let Some(reason) = tools::registry::session_env_paused(id) {
+        anyhow::bail!(
+            "refusing to spawn ACP child for session {id}: session environment is paused ({reason})"
+        );
+    }
+    Ok(())
+}
+
+/// 232 §21.1 / §15 / B9: restore and materialize persisted environments for `id` (with
+/// narrow-only subagent inheritance from `parent`), failing CLOSED by pausing `id` on any
+/// read, persistence, runtime-availability, reconciliation, or overlay-materialization error.
+async fn restore_session_environments_with(
+    store: &Store,
+    id: SessionId,
+    parent: Option<SessionId>,
+    reg: Option<&ActorRef<ToolRegistry>>,
+    overlay: Option<&dyn tools::spawn_wrap::EnvOverlay>,
+) {
+    let pause = |reason: String| {
+        tracing::error!(session = %id, "{reason}");
+        tools::spawn_wrap::sync_overlay_cache(id, None);
+        tools::registry::set_session_env_paused(id, Some(format!("session paused: {reason}")));
+    };
+
+    let mut active = match store.session_environments(id).await {
+        Ok(v) => v,
+        Err(e) => {
+            pause(format!("failed to read session environments: {e:#}"));
+            return;
+        }
+    };
+    if let Some(parent_id) = parent {
+        let parent_envs = match store.session_environments(parent_id).await {
+            Ok(v) => v,
+            Err(e) => {
+                pause(format!(
+                    "failed to read parent session {parent_id} environments: {e:#}"
+                ));
+                return;
+            }
+        };
+        if !parent_envs.is_empty() {
+            if active.is_empty() {
+                // §21.1: inherit the parent session's active set by default; never drop guard.
+                if let Err(e) = store.set_session_environments(id, &parent_envs).await {
+                    pause(format!("failed to persist inherited environments: {e:#}"));
+                    return;
+                }
+                active = parent_envs;
+            } else {
+                // §21.1: child may only narrow its parent's active environment set.
+                let narrowed: Vec<String> = active
+                    .iter()
+                    .filter(|n| parent_envs.contains(n))
+                    .cloned()
+                    .collect();
+                if narrowed.len() != active.len() {
+                    tracing::warn!(
+                        session = %id,
+                        parent = %parent_id,
+                        "clamping child environments to parent subset (narrow-only)"
+                    );
+                    let effective = if narrowed.is_empty() {
+                        parent_envs
+                    } else {
+                        narrowed
+                    };
+                    if let Err(e) = store.set_session_environments(id, &effective).await {
+                        pause(format!("failed to persist narrowed environments: {e:#}"));
+                        return;
+                    }
+                    active = effective;
+                }
+            }
+        }
+    }
+    if active.is_empty() {
+        tools::spawn_wrap::sync_overlay_cache(id, None);
+        return;
+    }
+    let Some(overlay) = overlay else {
+        pause(format!(
+            "environment runtime unavailable for active environments [{}]",
+            active.join(", ")
+        ));
+        return;
+    };
+    if let Err(e) = overlay.session_changed(id, active.clone()).await {
+        pause(format!(
+            "failed to activate environments [{}]: {e:#}",
+            active.join(", ")
+        ));
+        return;
+    }
+    match overlay.overlay(id).await {
+        Ok(Some(ov)) => {
+            tools::spawn_wrap::sync_overlay_cache(id, Some(&ov));
+        }
+        Ok(None) => {
+            pause(format!(
+                "environment overlay missing after activating [{}]",
+                active.join(", ")
+            ));
+            return;
+        }
+        Err(e) => {
+            pause(format!(
+                "failed to fetch overlay for [{}]: {e:#}",
+                active.join(", ")
+            ));
+            return;
+        }
+    }
+    if let Some(reg) = reg {
+        let _ = reg.tell(tools::BumpHiddenEpoch).await;
+    }
+}
+
+/// 232 §21.1 / B9: resolve, persist, and activate initial environments for a newly created
+/// durable session, failing CLOSED (pausing the session and returning `Err`) on any resolve
+/// or persistence error.
+async fn apply_initial_session_environments(
+    store: &Store,
+    id: SessionId,
+    explicit: Option<&[String]>,
+    project: Option<&str>,
+    workspace: Option<&str>,
+) -> Result<(), String> {
+    let resolved = match store
+        .resolve_new_session_environments(explicit, project, workspace)
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            let msg = format!("resolve session environments: {e:#}");
+            tools::registry::set_session_env_paused(id, Some(format!("session paused: {msg}")));
+            return Err(msg);
+        }
+    };
+    if resolved.active.is_empty() {
+        return Ok(());
+    }
+    if let Err(e) = store.set_session_environments(id, &resolved.active).await {
+        let msg = format!("persist session environments: {e:#}");
+        tools::registry::set_session_env_paused(id, Some(format!("session paused: {msg}")));
+        return Err(msg);
+    }
+    let reg = ActorRef::<ToolRegistry>::lookup(REGISTRY_ACTOR)
+        .ok()
+        .flatten();
+    let overlay = tools::spawn_wrap::env_overlay();
+    restore_session_environments_with(store, id, None, reg.as_ref(), overlay.as_deref()).await;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -30290,5 +30622,131 @@ for line in sys.stdin:
                 .is_err(),
             "withdrawn input must not be prompted"
         );
+    }
+
+    #[tokio::test]
+    async fn b9_restore_session_environments_fails_closed_on_missing_overlay_or_errors() {
+        struct FailChangedOverlay;
+        #[async_trait::async_trait]
+        impl tools::spawn_wrap::EnvOverlay for FailChangedOverlay {
+            async fn overlay(
+                &self,
+                _session: SessionId,
+            ) -> anyhow::Result<Option<tools::spawn_wrap::SessionOverlay>> {
+                Ok(None)
+            }
+            async fn session_changed(
+                &self,
+                _session: SessionId,
+                _active: Vec<String>,
+            ) -> anyhow::Result<()> {
+                anyhow::bail!("guard init failed")
+            }
+        }
+
+        struct FailOverlayFetch;
+        #[async_trait::async_trait]
+        impl tools::spawn_wrap::EnvOverlay for FailOverlayFetch {
+            async fn overlay(
+                &self,
+                _session: SessionId,
+            ) -> anyhow::Result<Option<tools::spawn_wrap::SessionOverlay>> {
+                anyhow::bail!("materialize unreadable")
+            }
+            async fn session_changed(
+                &self,
+                _session: SessionId,
+                _active: Vec<String>,
+            ) -> anyhow::Result<()> {
+                Ok(())
+            }
+        }
+
+        let store = Store::open_memory().await.unwrap();
+
+        // 1. Missing EnvOverlay runtime pauses session instead of running unguarded.
+        let s1 = SessionId::new();
+        store.create_session(s1, "s1", None, None, None).await.unwrap();
+        store
+            .set_session_environments(s1, &["acme-prod".to_owned()])
+            .await
+            .unwrap();
+        restore_session_environments_with(&store, s1, None, None, None).await;
+        let paused1 = tools::registry::session_env_paused(s1)
+            .expect("missing overlay must pause session (fail closed)");
+        assert!(paused1.contains("environment runtime unavailable"), "{paused1}");
+        tools::registry::set_session_env_paused(s1, None);
+
+        // 2. session_changed error pauses session.
+        let s2 = SessionId::new();
+        store.create_session(s2, "s2", None, None, None).await.unwrap();
+        store
+            .set_session_environments(s2, &["acme-prod".to_owned()])
+            .await
+            .unwrap();
+        let fail_changed = FailChangedOverlay;
+        restore_session_environments_with(&store, s2, None, None, Some(&fail_changed)).await;
+        let paused2 = tools::registry::session_env_paused(s2)
+            .expect("session_changed error must pause session (fail closed)");
+        assert!(paused2.contains("guard init failed"), "{paused2}");
+        tools::registry::set_session_env_paused(s2, None);
+
+        // 3. overlay() fetch error pauses session.
+        let s3 = SessionId::new();
+        store.create_session(s3, "s3", None, None, None).await.unwrap();
+        store
+            .set_session_environments(s3, &["acme-prod".to_owned()])
+            .await
+            .unwrap();
+        let fail_fetch = FailOverlayFetch;
+        restore_session_environments_with(&store, s3, None, None, Some(&fail_fetch)).await;
+        let paused3 = tools::registry::session_env_paused(s3)
+            .expect("overlay fetch error must pause session (fail closed)");
+        assert!(paused3.contains("materialize unreadable"), "{paused3}");
+        tools::registry::set_session_env_paused(s3, None);
+
+        // 4. CreateSession initial env application fails closed when persistence fails (non-existent session).
+        let ghost = SessionId::new();
+        let err = apply_initial_session_environments(
+            &store,
+            ghost,
+            Some(&["acme-prod".to_owned()]),
+            None,
+            None,
+        )
+        .await
+        .expect_err("persist failure on CreateSession must fail closed");
+        assert!(err.contains("persist session environments"), "{err}");
+        assert!(
+            tools::registry::session_env_paused(ghost).is_some(),
+            "failed CreateSession env setup must also pause session"
+        );
+        tools::registry::set_session_env_paused(ghost, None);
+    }
+
+    #[tokio::test]
+    async fn r6_paused_session_refuses_acp_spawn_even_when_overlay_is_none() {
+        let store = Store::open_memory().await.unwrap();
+        let s = SessionId::new();
+        store.create_session(s, "acp-paused", None, None, None).await.unwrap();
+        store
+            .set_session_environments(s, &["acme-prod".to_owned()])
+            .await
+            .unwrap();
+
+        // Simulate failed restore (no EnvOverlay runtime): marks session paused while
+        // fetch_session_overlay returns Ok(None).
+        restore_session_environments_with(&store, s, None, None, None).await;
+        assert!(tools::registry::session_env_paused(s).is_some());
+
+        let err = refuse_if_session_env_paused(s)
+            .expect_err("paused session must refuse ACP child spawn");
+        assert!(
+            err.to_string().contains("session environment is paused"),
+            "{err}"
+        );
+
+        tools::registry::set_session_env_paused(s, None);
+        assert!(refuse_if_session_env_paused(s).is_ok());
     }
 }

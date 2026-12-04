@@ -157,10 +157,19 @@ pub async fn invoke(
     args: serde_json::Value,
     deadline: Duration,
 ) -> anyhow::Result<tools::ToolOutput> {
-    let session = runtime::SessionId::new();
+    // 232 R6 #5: when an ingest job was queued by a guarded session, run its tool calls
+    // under that originating session so `guard_gate` and MCP visibility rules are enforced
+    // instead of bypassing them with a fresh unguarded `SessionId`.
+    let guarded_origin = web::fetch::current_session().filter(|sid| {
+        tools::spawn_wrap::cached_session_overlay(*sid).is_some_and(|ov| ov.guarded)
+    });
+    let (session, use_fresh_no_lan) = match guarded_origin {
+        Some(orig) => (orig, false),
+        None => (runtime::SessionId::new(), true),
+    };
     let lan = tools::egress::lan();
     let no_lan = |on| tools::SetNoLan { session, on };
-    if !lan {
+    if use_fresh_no_lan && !lan {
         reg.ask(no_lan(true))
             .await
             .map_err(|e| anyhow::anyhow!("{name}: no-LAN marker: {e}"))?;
@@ -173,7 +182,7 @@ pub async fn invoke(
         quiet: true,
     };
     let out = tokio::time::timeout(deadline, reg.ask(tools::HarnessInvoke(call))).await;
-    if !lan {
+    if use_fresh_no_lan && !lan {
         let _ = reg.ask(no_lan(false)).await;
     }
     let out = out
@@ -189,6 +198,21 @@ fn mb(b: u64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    static REGISTRY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    async fn start_test_registry(dir: &std::path::Path) -> kameo::actor::ActorRef<tools::ToolRegistry> {
+        kameo::registry::ACTOR_REGISTRY
+            .lock()
+            .unwrap()
+            .remove(tools::REGISTRY_ACTOR);
+        tools::registry::start(&runtime::Runtime::new(
+            figment::Figment::new(),
+            dir.to_path_buf(),
+        ))
+        .await
+        .unwrap()
+    }
+
     /// A tool that answers with the local-network grant its call ran under.
     struct Probe;
 
@@ -210,13 +234,9 @@ mod tests {
     /// reaches the local network; the owner's does.
     #[tokio::test]
     async fn a_jobs_tool_call_runs_under_the_jobs_grant() {
+        let _guard = REGISTRY_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
-        let reg = tools::registry::start(&runtime::Runtime::new(
-            figment::Figment::new(),
-            dir.path().to_path_buf(),
-        ))
-        .await
-        .unwrap();
+        let reg = start_test_registry(dir.path()).await;
         reg.ask(tools::RegisterTool(std::sync::Arc::new(Probe)))
             .await
             .unwrap();
@@ -233,5 +253,79 @@ mod tests {
             assert_eq!(out.content, want, "job grant {lan}");
         }
         assert_eq!(call().await.unwrap().content, "false", "no grant known");
+    }
+
+    /// 232 R6 #5: an ingest job queued from a guarded session must execute tool calls under
+    /// that originating guarded session (subject to `guard_gate`), never a fresh unguarded id.
+    #[tokio::test]
+    async fn r6_guarded_ingest_invoke_uses_originating_session_and_enforces_guard_gate() {
+        let _guard = REGISTRY_LOCK.lock().await;
+        struct SessionEcho;
+
+        #[async_trait::async_trait]
+        impl tools::Tool for SessionEcho {
+            const NAME: &'static str = "scrape_url";
+            const RISK: tools::Risk = tools::Risk::ReadOnly;
+            type Args = serde_json::Value;
+            fn description(&self) -> String {
+                String::new()
+            }
+            async fn call(
+                &self,
+                _: Self::Args,
+                cx: tools::ToolCx,
+            ) -> anyhow::Result<tools::ToolOutput> {
+                Ok(tools::ToolOutput::ok(cx.session.to_string()))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let reg = start_test_registry(dir.path()).await;
+        reg.ask(tools::RegisterTool(std::sync::Arc::new(SessionEcho)))
+            .await
+            .unwrap();
+
+        let guarded_sid = runtime::SessionId::new();
+        let ov = tools::spawn_wrap::SessionOverlay {
+            env_names: vec!["strict-env".to_owned()],
+            guarded: true,
+            fence: "strict".to_owned(),
+            host_rules: vec!["allowed.example".to_owned()],
+            ..Default::default()
+        };
+        tools::spawn_wrap::sync_overlay_cache(guarded_sid, Some(&ov));
+
+        // Allowed URL runs under the originating guarded session id.
+        let ok = web::fetch::scope_session(
+            guarded_sid,
+            super::invoke(
+                &reg,
+                "scrape_url",
+                serde_json::json!({ "url": "https://allowed.example/doc" }),
+                super::Duration::from_secs(5),
+            ),
+        )
+        .await
+        .expect("allowed host should succeed under guarded session");
+        assert_eq!(ok.content, guarded_sid.to_string());
+
+        // Disallowed URL is blocked by guard_gate under the originating guarded session.
+        let err = web::fetch::scope_session(
+            guarded_sid,
+            super::invoke(
+                &reg,
+                "scrape_url",
+                serde_json::json!({ "url": "https://evil.example/leak" }),
+                super::Duration::from_secs(5),
+            ),
+        )
+        .await
+        .expect_err("disallowed host must be blocked by guard_gate");
+        assert!(
+            err.to_string().contains("denied by environment strict-env"),
+            "unexpected error: {err}"
+        );
+
+        tools::spawn_wrap::sync_overlay_cache(guarded_sid, None);
     }
 }

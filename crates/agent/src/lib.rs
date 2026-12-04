@@ -42,6 +42,8 @@ pub mod rpc_documents;
 pub mod rpc_engine;
 /// Session-owner forwarding and its immutable startup hooks.
 pub mod rpc_forward;
+/// 232: runtime hooks bridging `agent`/`schedule` to `environments`.
+pub mod env_hooks;
 /// 208: Attention graph RPC server and client methods.
 pub mod rpc_graph;
 /// Hub RPC methods and typed clients.
@@ -1226,6 +1228,15 @@ pub struct DurableStore;
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct UnloadSession {
     /// The session.
+    pub session: SessionId,
+}
+
+/// 232 §5: tear down env-bound runtime resources for `session` when an
+/// environment is turned off (kill env-bound PTYs/background jobs, close
+/// per-env MCP instances, and stop any live ACP child so it respawns clean).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct TeardownEnvSession {
+    /// The session whose env-bound runtime resources should be torn down.
     pub session: SessionId,
 }
 
@@ -3723,6 +3734,9 @@ pub struct SessionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub mesh_id: Option<String>,
+    /// 232 §13.6: active environment names on this session (empty when bare).
+    #[serde(default)]
+    pub environments: Vec<String>,
 }
 
 fn one() -> u32 {

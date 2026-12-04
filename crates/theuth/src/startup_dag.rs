@@ -32,6 +32,7 @@ pub const DEPS: &[(&str, &[&str])] = &[
     ("sessions", &["agent"]),
     ("roster", &["replica", "agent"]),
     ("decks", &["document", "tools", "mesh"]),
+    ("environments", &["guard", "tools"]),
 ];
 
 /// Interactive / stdio frontend plugins that start after `"rpc"`.

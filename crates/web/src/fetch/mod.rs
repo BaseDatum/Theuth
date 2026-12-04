@@ -36,6 +36,25 @@ pub const TIMEOUT: Duration = Duration::from_secs(8);
 /// Connect timeout.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
+tokio::task_local! {
+    static GUARD_SESSION: runtime::SessionId;
+}
+
+/// Run `fut` scoped to `session` so [`Fetcher`] enforces the session's guard host rules
+/// on every hop (initial URL + redirects) and every DNS resolution (232 B4).
+pub fn scope_session<F: std::future::Future>(
+    session: runtime::SessionId,
+    fut: F,
+) -> impl std::future::Future<Output = F::Output> {
+    GUARD_SESSION.scope(session, fut)
+}
+
+/// Active guard session set by [`scope_session`], if any.
+#[must_use]
+pub fn current_session() -> Option<runtime::SessionId> {
+    GUARD_SESSION.try_with(|s| *s).ok()
+}
+
 /// Output shape of fetched content.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -601,8 +620,17 @@ impl Fetcher {
         let started = Instant::now();
         let deadline = started + self.total_budget();
         let start = ssrf::parse_absolute(url)?;
+        let session = current_session();
+        let guarded_client = match session {
+            Some(sid) => client::guarded_reqwest_client_for_session(&self.cfg, sid)
+                .map_err(FetchError::from)?,
+            None => None,
+        };
         let mut notes = Vec::new();
-        let rungs = self.rungs(&mut notes);
+        let rungs: Vec<Arc<dyn HttpClient>> = match guarded_client {
+            Some(c) => vec![Arc::new(client::ReqwestClient::from_client(c))],
+            None => self.rungs(&mut notes),
+        };
         let mut attempts = 0u8;
         let mut first: Option<FetchResponse> = None;
         for (rung, http) in rungs.iter().enumerate() {
@@ -614,7 +642,7 @@ impl Fetcher {
                 })
             };
             let hop = match self
-                .attempts(http.as_ref(), &start, deadline, &mut attempts)
+                .attempts(http.as_ref(), &start, deadline, &mut attempts, session)
                 .await
             {
                 Ok(hop) => hop,
@@ -661,6 +689,7 @@ impl Fetcher {
         start: &Url,
         deadline: Instant,
         attempts: &mut u8,
+        session: Option<runtime::SessionId>,
     ) -> Result<Hop, FetchError> {
         let mut delay = RETRY_DELAYS[0];
         let mut last: Option<Result<Hop, FetchError>> = None;
@@ -672,8 +701,12 @@ impl Fetcher {
             tokio::time::sleep(delay).await;
             *attempts += 1;
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let attempt =
-                match tokio::time::timeout(remaining, self.attempt(http, start.clone())).await {
+            let attempt = match tokio::time::timeout(
+                remaining,
+                self.attempt(http, start.clone(), session),
+            )
+            .await
+            {
                     Ok(a) => a,
                     Err(_) => Attempt::Transient(FetchError::Failed(format!(
                         "fetch budget of {:.1}s exceeded",
@@ -697,10 +730,20 @@ impl Fetcher {
     }
 
     /// One attempt: the redirect loop under the guard, then the capped body.
-    async fn attempt(&self, http: &dyn HttpClient, mut current: Url) -> Attempt {
+    async fn attempt(
+        &self,
+        http: &dyn HttpClient,
+        mut current: Url,
+        session: Option<runtime::SessionId>,
+    ) -> Attempt {
         let headers = self.headers(http);
         let mut redirects = 0usize;
         loop {
+            if let Some(sid) = session
+                && let Err(msg) = tools::guard_gate::check_http_redirect_hop(sid, current.as_str())
+            {
+                return Attempt::Fatal(FetchError::Rejected(msg));
+            }
             if let Err(e) = ssrf::check_static(&current, &self.allow, self.private) {
                 return Attempt::Fatal(e);
             }
@@ -818,12 +861,23 @@ impl Fetcher {
         let mut method = reqwest::Method::from_bytes(method.as_bytes())
             .map_err(|_| FetchError::Rejected(format!("invalid method: {method}")))?;
         let mut current = ssrf::parse_absolute(url)?;
+        let session = current_session();
+        let guarded_client = match session {
+            Some(sid) => client::guarded_reqwest_client_for_session(&self.cfg, sid)
+                .map_err(FetchError::from)?,
+            None => None,
+        };
+        let http_client = guarded_client.as_ref().unwrap_or(&self.client);
         let origin = current.origin();
         let mut redirects = 0usize;
         loop {
+            if let Some(sid) = session {
+                tools::guard_gate::check_http_redirect_hop(sid, current.as_str())
+                    .map_err(FetchError::Rejected)?;
+            }
             ssrf::check_static(&current, &self.allow, self.private)?;
             tracing::debug!(url = %current, %method, redirects, "request hop");
-            let mut req = self.client.request(method.clone(), current.as_str());
+            let mut req = http_client.request(method.clone(), current.as_str());
             for (name, value) in headers {
                 if name.eq_ignore_ascii_case("host") || name.eq_ignore_ascii_case("content-length")
                 {
@@ -851,6 +905,10 @@ impl Fetcher {
                 current = current
                     .join(location)
                     .map_err(|e| FetchError::Failed(format!("invalid redirect Location: {e}")))?;
+                if let Some(sid) = session {
+                    tools::guard_gate::check_http_redirect_hop(sid, current.as_str())
+                        .map_err(FetchError::Rejected)?;
+                }
                 if !headers.is_empty() && current.origin() != origin {
                     return Err(FetchError::Rejected(format!(
                         "redirect to {current} leaves the request's origin; caller headers are not forwarded across origins"

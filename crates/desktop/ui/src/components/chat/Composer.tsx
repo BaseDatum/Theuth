@@ -119,6 +119,7 @@ import { PluginCommandCard } from '@/components/plugins/PluginSurface'
 import { usePluginCommands } from '@/lib/plugins'
 import { openTalkView } from '@/components/tiles/open'
 import { useTileHost } from '@/components/tiles/host'
+import { EnvironmentsMenuEntry, EnvironmentsSheet } from '@/components/environments/EnvironmentsSheet'
 
 /** New Chat options (51 §8.3, 137 §11.3): `private` selects memory-only retention; `project` is root metadata; `memory` selects the context mode (`epochs` | `endless` | `log`); `meshId` scopes a local chat to a paired mesh (Shape A). */
 export type DraftCreate = {
@@ -702,6 +703,8 @@ export function Composer({
   const [skillStep, setSkillStep] = useState(false)
   /** The `+` menu's Terminal step (`TerminalAttachMenu`). */
   const [terminalStep, setTerminalStep] = useState(false)
+  /** 232 §10: the `+` menu's Environments toggle sheet (`EnvironmentsSheet`). */
+  const [envSheetOpen, setEnvSheetOpen] = useState(false)
   const userTerminals = useUserTerminals((s) => s.terminals)
   const box = useRef<HTMLDivElement>(null)
   const qc = useQueryClient()
@@ -2067,6 +2070,13 @@ export function Composer({
                 >
                   <StickyNote /> New note
                 </Button>
+                <EnvironmentsMenuEntry
+                  session={session}
+                  onOpen={() => {
+                    setMenu(false)
+                    setEnvSheetOpen(true)
+                  }}
+                />
                 <SkillsEntry onOpen={() => setSkillStep(true)} />
                 <Button variant="ghost" className="w-full justify-start pointer-coarse:min-h-11" onClick={() => setSuffixStep('list')}>
                   <MessageSquarePlus /> Prompts
@@ -2075,6 +2085,7 @@ export function Composer({
               </>
             )}
           </ResponsivePopover>
+          <EnvironmentsSheet session={session} open={envSheetOpen} onOpenChange={setEnvSheetOpen} />
           {/* #4: this chat's MCP servers, beside `+`; a HUD or broadcast composer has no single chat, so it has none. */}
           {!readOnly && !resolveSession && !broadcast && <McpMenu session={session ?? ''} className={cn(stage !== 'idle' && 'hidden')} />}
           {/* How full this chat's context is, and compact / shake / clear: between tools and the shield. */}

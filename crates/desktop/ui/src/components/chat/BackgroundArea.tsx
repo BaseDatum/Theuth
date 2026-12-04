@@ -29,6 +29,7 @@ import { DocsCards, DocsDashes } from './DocsTray'
 import { useChatLinks } from '@/lib/chat-links'
 import { useSessionDocs } from '@/lib/chat-docs'
 import { DOC_DASH_KINDS } from '@/lib/chat-docs-types'
+import { EnvChipsBar } from '@/components/environments/EnvChipsBar'
 
 function useClock(enabled: boolean) {
   const [now, setNow] = useState(Date.now)
@@ -141,8 +142,15 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
     return () => document.removeEventListener('pointerdown', onPointerDown)
   }, [hasActivity, shown, session, store, shellRef])
 
+  const hasEnvs = tray.environments.length > 0
   if (!hasActivity && !showParent) {
-    return trailing ? <div className="mx-auto flex min-h-7 w-full shrink-0 select-none items-center justify-center px-4 text-xs text-fg-tertiary md:max-w-[768px]">{trailing}</div> : null
+    if (!hasEnvs && !trailing) return null
+    return (
+      <>
+        {hasEnvs && <EnvChipsBar session={session} active={tray.environments} inherited={tray.inheritedEnvironments} />}
+        {trailing && <div className="mx-auto flex min-h-7 w-full shrink-0 select-none items-center justify-center px-4 text-xs text-fg-tertiary md:max-w-[768px]">{trailing}</div>}
+      </>
+    )
   }
   const waiting = agents.filter((a) => a.state.state === 'approval').length
   const pending = [...(reminders ?? [])].map((id) => details?.get(id)).filter((r): r is PendingReminderView => !!r)
@@ -258,6 +266,7 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
           {trailing && <div className="flex shrink-0 items-center">{trailing}</div>}
         </div>
       </div>
+      {hasEnvs && <EnvChipsBar session={session} active={tray.environments} inherited={tray.inheritedEnvironments} />}
     </>
   )
 })

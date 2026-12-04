@@ -1003,6 +1003,7 @@ mod tests {
             parent: Some("p".into()),
             parent_engine: Some("e".into()),
             harness: None,
+            ..Default::default()
         }
         .to_meta();
         let o = new_session_options(&NewSessionRequest::new("/work").meta(meta)).unwrap();

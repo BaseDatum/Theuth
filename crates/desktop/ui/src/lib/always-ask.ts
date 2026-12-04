@@ -9,7 +9,17 @@ import { useQuerySupport } from '@/rpc/capabilities'
 import type { Api } from '@/rpc/bindings/client'
 import type { AlwaysAskState } from '@/rpc/bindings/method.agent.output'
 import type { AlwaysAskWhy } from '@/rpc/bindings/event.rpc_2estream.output'
+import type { EnvironmentAlwaysAskWhy } from '@/components/environments/types'
 import { backendLabel, parseAskKey } from '@/components/library/secrets/labels'
+
+/** 232 §13.2: extends generated `AlwaysAskWhy` with the `environment` variant until bindings regenerate. */
+export type AnyAlwaysAskWhy = AlwaysAskWhy | EnvironmentAlwaysAskWhy
+
+/** Extract the environment name when an approval was triggered by an active environment's policy. */
+export function environmentAlwaysAskName(why: AnyAlwaysAskWhy | null | undefined): string | null {
+  if (!why || why.kind !== 'environment') return null
+  return why.name
+}
 
 /** A tool row's control: not marked, marked for this chat, marked harness-wide. */
 export type AlwaysAskLevel = 'off' | 'session' | 'always'
@@ -82,7 +92,7 @@ export function alwaysAskSummary(entries: readonly string[]): string {
  * Why an always-ask card asks, for the card itself: the matching entries (and that `tool` is not one of them, when only
  * a secret connection or its server is), or the mandatory gate, which no switch turns off.
  */
-export function alwaysAskWhyText(why: AlwaysAskWhy, tool: string): string {
+export function alwaysAskWhyText(why: AnyAlwaysAskWhy, tool: string): string {
   switch (why.kind) {
     case 'entries': {
       const itself = why.entries.includes(tool) ? '' : `, not for ${tool} itself`
@@ -94,6 +104,8 @@ export function alwaysAskWhyText(why: AlwaysAskWhy, tool: string): string {
       return 'Always asks: it changes MCP servers, and always-ask entries exist (re-adding a server must not shed them).'
     case 'unreadable':
       return "Always asks: this chat's always-ask list could not be read, so every change asks until it can."
+    case 'environment':
+      return `Always asks: environment "${why.name}" requires approval for this call. Turn it off above the composer or edit it in Settings › Security › Environments.`
   }
 }
 

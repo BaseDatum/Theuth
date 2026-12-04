@@ -135,6 +135,10 @@ pub async fn download(
     let mut timer = Timer::new(opts);
     let mut redirects = 0usize;
     let response = loop {
+        if let Some(sid) = super::current_session() {
+            tools::guard_gate::check_http_redirect_hop(sid, current.as_str())
+                .map_err(DownloadError::Transport)?;
+        }
         check(&current, &opts.test_allow)?;
         tracing::debug!(url = %current, redirects, "download hop");
         let sent = timer.race(&opts.cancel, client.get(current.as_str()).send());
@@ -210,7 +214,10 @@ fn client(opts: &DownloadOpts) -> Result<reqwest::Client, DownloadError> {
         .user_agent(crate::engines::user_agent())
         .connect_timeout(opts.connect_timeout)
         .redirect(reqwest::redirect::Policy::none())
-        .dns_resolver(GuardedResolver { private: false })
+        .dns_resolver(GuardedResolver {
+            private: false,
+            session: super::current_session(),
+        })
         .no_proxy()
         .https_only(true);
     if let Some(pem) = &opts.test_root_pem {

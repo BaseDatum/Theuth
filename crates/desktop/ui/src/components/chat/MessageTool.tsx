@@ -29,6 +29,10 @@ import { DesktopHandoffCard } from './DesktopHandoffCard'
 import { SecretShowCard } from './SecretShowCard'
 import { SharePublishCard } from '@/components/public-share/SharePublishCard'
 import { toolCardFill } from './tool-card'
+import { EnvDraftCard } from '@/components/environments/EnvDraftCard'
+import { EnvLoginCard } from '@/components/environments/EnvLoginCard'
+import { EnvRequestCard } from '@/components/environments/EnvRequestCard'
+import { AccessRequestCard } from '@/components/environments/AccessRequestCard'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 
@@ -126,6 +130,14 @@ export const MessageTool = memo(function MessageTool({ tool, session, readOnly }
       <SharePublishCard tool={tool} session={session} />
     ) : tool.name === 'secret_show' ? (
       <SecretShowCard tool={tool} session={session} />
+    ) : tool.name === 'env_draft' ? (
+      <EnvDraftCard tool={tool} session={session} readOnly={readOnly} />
+    ) : tool.name === 'env_request' ? (
+      <EnvRequestCard tool={tool} session={session} readOnly={readOnly} />
+    ) : tool.name === 'env_login' ? (
+      <EnvLoginCard tool={tool} session={session} readOnly={readOnly} />
+    ) : tool.name === 'env_request_access' ? (
+      <AccessRequestCard tool={tool} session={session} readOnly={readOnly} />
     ) : tool.name === 'remind_me_in' ? (
       <ReminderCard tool={tool} session={session} />
     ) : isBoardCreate(tool) ? (

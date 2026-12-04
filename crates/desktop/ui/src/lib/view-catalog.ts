@@ -13,6 +13,7 @@ import { requirements as tasksRequirements } from '@/components/tasks/requiremen
 import { requirements as projectsRequirements } from '@/components/projects/requirements'
 import { requirements as whiteboardRequirements } from '@/components/whiteboard/requirements'
 import { requirements as deckRequirements } from '@/components/decks/requirements'
+import { environmentsRequirements } from '@/components/environments/api'
 import { nodeTerminalRequirements } from '@/components/cloud/requirements'
 import { searchRequirements } from '@/components/sidebar/requirements'
 import { placementsOf, pluginStore } from '@/lib/plugins'
@@ -199,6 +200,14 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     description: 'Application, model, provider, tool, and mesh settings',
     detail_template: '/settings/<tab>',
   },
+  {
+    path: '/settings/environments',
+    title: 'Environments',
+    group: 'settings',
+    description: 'Toggleable access bundles (variables, secrets, files, paths, hosts, MCP servers, and guard policy)',
+    detail_template: '/settings/environments/<name>',
+    required: environmentsRequirements,
+  },
 ]
 
 function stripRequired({ required: _required, ...entry }: BuiltinViewSpec): ViewCatalogEntry {
@@ -288,6 +297,7 @@ const VALID_PARAM_PATTERNS: readonly RegExp[] = [
   /^\/attention\/[^/]+$/,
   /^\/skills\/[^/]+$/,
   /^\/sources\/[^/]+$/,
+  /^\/settings\/environments\/[^/]+$/,
   /^\/settings\/[^/]+$/,
   /^\/tile\/plugin\/[^/]+$/,
 ]

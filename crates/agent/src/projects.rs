@@ -396,8 +396,9 @@ pub async fn delete_project(
         }
     }
     let had_row = store.delete_project_row(name).await?;
+    let cleared_envs = store.clear_project_environments(name).await?;
     anyhow::ensure!(
-        had_row || out != ProjectDeleted::default(),
+        had_row || cleared_envs > 0 || out != ProjectDeleted::default(),
         "no project {name:?}"
     );
     Ok(out)
@@ -877,6 +878,55 @@ mod tests {
         // An implicit project (no row) deletes by detaching.
         let d = delete_project(&store, "Beta", &sources).await.unwrap();
         assert_eq!(d.tasks, 1);
+    }
+
+    #[tokio::test]
+    async fn delete_project_tombstones_project_environments_rows() {
+        let (store, _dir) = open("projects-delete-envs").await;
+        store
+            .create_project("Gamma", &create("Gamma"))
+            .await
+            .unwrap();
+        store
+            .set_project_environment("Gamma", "prod", true, Some("on"))
+            .await
+            .unwrap();
+        store
+            .set_project_environment("Gamma", "staging", true, Some("available"))
+            .await
+            .unwrap();
+        store
+            .set_project_environment("Other", "prod", true, Some("on"))
+            .await
+            .unwrap();
+
+        assert_eq!(store.project_environments("Gamma").await.unwrap().len(), 2);
+
+        delete_project(&store, "Gamma", &[]).await.unwrap();
+
+        assert!(
+            store.project_environments("Gamma").await.unwrap().is_empty(),
+            "deleted project's project_environments must be tombstoned (present = 0)"
+        );
+        // Verify tombstone rows still exist with present = 0 (replicated record tombstone).
+        let active_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_environments WHERE project = ? AND present = 1",
+        )
+        .bind("Gamma")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(active_rows, 0);
+        let tombstone_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_environments WHERE project = ? AND present = 0",
+        )
+        .bind("Gamma")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(tombstone_rows, 2);
+        // Other projects' rows remain untouched.
+        assert_eq!(store.project_environments("Other").await.unwrap().len(), 1);
     }
 
     #[test]

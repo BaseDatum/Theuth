@@ -49,6 +49,18 @@ pub const MIN_REDACT: usize = 8;
 /// External values [`Vault::remember_external`] keeps for scrubbing (most recently used kept).
 pub const MAX_EXTERNAL: usize = 256;
 
+/// 232 §17.4 L7 / M9: maximum dynamically learned surfaced-secret values kept per session.
+pub const MAX_LEARNED_PER_SESSION: usize = 512;
+
+/// Maximum number of distinct sessions tracked in the per-session L7 learned-secret map.
+const MAX_LEARNED_SESSIONS: usize = 256;
+
+/// Minimum character length for entropy-based `KEY=VALUE` L7 secret learning (M9).
+const MIN_ENTROPY_LEN: usize = 16;
+
+/// Minimum Shannon entropy (bits/char) for entropy-based `KEY=VALUE` L7 secret learning (M9).
+const MIN_ENTROPY_BITS: f64 = 3.5;
+
 /// Regex source for a placeholder (221 §3.1). External: group 1 = backend, group 2 =
 /// `CONN/REF` (split and checked by [`crate::external::parse_ref`]), group 3 = `#KEY`. Local:
 /// group 4 = name. Both: group 5 = versions back (1..=4). Any `x/…` matches the external
@@ -366,12 +378,24 @@ struct Scrubber {
     held_max: usize,
 }
 
+/// Per-session dynamically learned L7 secrets with their own compiled scrubber automaton (M9).
+#[derive(Default)]
+struct SessionLearned {
+    entries: Vec<(String, Zeroizing<String>)>,
+    values: HashSet<String>,
+    scrubber: Option<Scrubber>,
+    rebuilds: usize,
+}
+
 struct Inner {
     entries: BTreeMap<String, Entry>,
     /// 221 §3.4: every external value fetched in this process, with its placeholder. Scrubbed
     /// for the life of the process; never persisted.
     external: Vec<(String, Zeroizing<String>)>,
     scrubber: Option<Scrubber>,
+    /// 232 §17.4 L7 / M9: surfaced secrets learned dynamically from tool output, scoped per
+    /// session (`SessionId(Uuid::nil())` for unscoped callers) with cap [`MAX_LEARNED_PER_SESSION`].
+    learned: HashMap<runtime::SessionId, SessionLearned>,
 }
 
 /// What [`Vault::delete_where`] checks inside its transaction.
@@ -498,6 +522,7 @@ impl Vault {
                 entries: BTreeMap::new(),
                 external: Vec::new(),
                 scrubber: None,
+                learned: HashMap::new(),
             }),
             changed: tokio::sync::watch::Sender::new(0),
         };
@@ -530,6 +555,7 @@ impl Vault {
         let mut g = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         g.entries.clear();
         g.external.clear();
+        g.learned.clear();
         g.scrubber = None;
     }
 
@@ -1182,22 +1208,173 @@ impl Vault {
     /// Every kept version of every value ≥ [`MIN_REDACT`] chars, and its
     /// standard base64, → `{{secret:NAME}}` (current) or `{{secret:NAME:-N}}`.
     /// One leftmost-longest pass; borrowed when nothing matches.
+    ///
+    /// Also learns surfaced secrets dynamically per design doc 232 §17.4 L7 / M9
+    /// (`KEY=VALUE` secret-named lines whose values look secret, Kubernetes `Secret`
+    /// base64 `data:`, and AWS STS `SecretAccessKey`/`SessionToken` fields), scoped to
+    /// the active redaction session (if any).
     pub fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
-        scrub(self.read().scrubber.as_ref(), text)
+        let session = ::tools::secrets::current_session()
+            .unwrap_or_else(|| runtime::SessionId(uuid::Uuid::nil()));
+        self.redact_for_session(session, text)
+    }
+
+    /// Session-scoped variant of [`Vault::redact`] (232 M9): any surfaced secrets learned
+    /// from `text` are stored and scrubbed only within `session`.
+    pub fn redact_for_session<'a>(
+        &self,
+        session: runtime::SessionId,
+        text: &'a str,
+    ) -> Cow<'a, str> {
+        self.learn_surfaced_secrets_for_session(session, text);
+        let g = self.read();
+        let after_global = scrub(g.scrubber.as_ref(), text);
+        let session_sc = g.learned.get(&session).and_then(|s| s.scrubber.as_ref());
+        match (after_global, session_sc) {
+            (Cow::Borrowed(s), Some(sc)) => scrub(Some(sc), s),
+            (Cow::Owned(s), Some(sc)) => match scrub(Some(sc), &s) {
+                Cow::Borrowed(_) => Cow::Owned(s),
+                Cow::Owned(o) => Cow::Owned(o),
+            },
+            (other, None) => other,
+        }
     }
 
     /// [`Vault::redact`] over every string in a JSON value.
     pub fn redact_value(&self, v: &mut serde_json::Value) {
-        let g = self.read();
-        let Some(sc) = g.scrubber.as_ref() else {
-            return;
-        };
+        let session = ::tools::secrets::current_session()
+            .unwrap_or_else(|| runtime::SessionId(uuid::Uuid::nil()));
+        self.redact_value_for_session(session, v);
+    }
+
+    /// Session-scoped variant of [`Vault::redact_value`] (232 M9).
+    pub fn redact_value_for_session(
+        &self,
+        session: runtime::SessionId,
+        v: &mut serde_json::Value,
+    ) {
+        let mut to_learn = Vec::new();
         let _ = strings(v, &mut |s| {
-            if let Cow::Owned(o) = scrub(Some(sc), s) {
+            to_learn.extend(extract_surfaced_secrets(s));
+            Ok(())
+        });
+        if !to_learn.is_empty() {
+            self.learn_batch_for_session(session, to_learn);
+        }
+        let g = self.read();
+        let global_sc = g.scrubber.as_ref();
+        let session_sc = g.learned.get(&session).and_then(|s| s.scrubber.as_ref());
+        if global_sc.is_none() && session_sc.is_none() {
+            return;
+        }
+        let _ = strings(v, &mut |s| {
+            if let Cow::Owned(o) = scrub(global_sc, s) {
+                *s = o;
+            }
+            if let Cow::Owned(o) = scrub(session_sc, s) {
                 *s = o;
             }
             Ok(())
         });
+    }
+
+    /// 232 §17.4 L7 / M9: scan tool output for newly surfaced secrets (`KEY=VALUE`
+    /// secret-named lines with secret-looking values, Kubernetes Secret base64 `data:`,
+    /// AWS STS `SecretAccessKey`/`SessionToken`) and remember them for the active session.
+    pub fn learn_surfaced_secrets(&self, text: &str) {
+        let session = ::tools::secrets::current_session()
+            .unwrap_or_else(|| runtime::SessionId(uuid::Uuid::nil()));
+        self.learn_surfaced_secrets_for_session(session, text);
+    }
+
+    /// Session-scoped variant of [`Vault::learn_surfaced_secrets`]. Only takes the write lock
+    /// and rebuilds the session's automaton when at least one genuinely new value is added.
+    /// Returns the number of newly learned values.
+    pub fn learn_surfaced_secrets_for_session(
+        &self,
+        session: runtime::SessionId,
+        text: &str,
+    ) -> usize {
+        let candidates = extract_surfaced_secrets(text);
+        if candidates.is_empty() {
+            return 0;
+        }
+        self.learn_batch_for_session(session, candidates)
+    }
+
+    /// Drop dynamically learned L7 secrets for `session` (e.g. on session end).
+    pub fn clear_learned_session(&self, session: runtime::SessionId) {
+        let has_session = self.read().learned.contains_key(&session);
+        if !has_session {
+            return;
+        }
+        let mut g = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+        g.learned.remove(&session);
+    }
+
+    fn learn_batch_for_session(
+        &self,
+        session: runtime::SessionId,
+        candidates: Vec<(String, String)>,
+    ) -> usize {
+        // Fast path under read lock: check if any candidate is genuinely new for this session.
+        let needs_write = {
+            let g = self.read();
+            match g.learned.get(&session) {
+                Some(sl) => candidates
+                    .iter()
+                    .any(|(_, val)| val.chars().count() >= MIN_REDACT && !sl.values.contains(val)),
+                None => candidates
+                    .iter()
+                    .any(|(_, val)| val.chars().count() >= MIN_REDACT),
+            }
+        };
+        if !needs_write {
+            return 0;
+        }
+
+        let mut g = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+        if !g.learned.contains_key(&session) && g.learned.len() >= MAX_LEARNED_SESSIONS {
+            // Evict one arbitrary other session when over the session table cap (prefer non-nil).
+            if let Some(evict) = g
+                .learned
+                .keys()
+                .copied()
+                .find(|k| *k != runtime::SessionId(uuid::Uuid::nil()))
+                .or_else(|| g.learned.keys().copied().next())
+            {
+                g.learned.remove(&evict);
+            }
+        }
+        let sl = g.learned.entry(session).or_default();
+        let mut added = 0usize;
+        for (ph, val) in candidates {
+            if val.chars().count() < MIN_REDACT || sl.values.contains(&val) {
+                continue;
+            }
+            if sl.entries.len() >= MAX_LEARNED_PER_SESSION
+                && !sl.entries.is_empty()
+            {
+                let (_, evicted) = sl.entries.remove(0);
+                sl.values.remove(evicted.as_str());
+            }
+            sl.values.insert(val.clone());
+            sl.entries.push((ph, Zeroizing::new(val)));
+            added += 1;
+        }
+        if added > 0 {
+            sl.scrubber = scrubber_from_pairs(&sl.entries);
+            sl.rebuilds += 1;
+        }
+        added
+    }
+
+    #[cfg(test)]
+    fn learned_stats(&self, session: runtime::SessionId) -> (usize, usize) {
+        let g = self.read();
+        g.learned
+            .get(&session)
+            .map_or((0, 0), |sl| (sl.entries.len(), sl.rebuilds))
     }
 
     /// Byte ranges [`Vault::redact`] would replace, ascending and
@@ -1652,6 +1829,432 @@ fn scrubber(
             None
         }
     }
+}
+
+/// Compile a standalone [`Scrubber`] for one session's dynamically learned L7 secrets (M9).
+fn scrubber_from_pairs(pairs: &[(String, Zeroizing<String>)]) -> Option<Scrubber> {
+    let mut patterns: Vec<Zeroizing<String>> = Vec::new();
+    let mut placeholders = Vec::new();
+    for (ph, value) in pairs.iter().rev() {
+        if value.chars().count() < MIN_REDACT {
+            continue;
+        }
+        for text in [value.clone(), Zeroizing::new(B64.encode(value.as_bytes()))] {
+            if !patterns.contains(&text) {
+                patterns.push(text);
+                placeholders.push(ph.clone());
+            }
+        }
+    }
+    if patterns.is_empty() {
+        return None;
+    }
+    let max_len = patterns.iter().map(|p| p.len()).max().unwrap_or(0);
+    let held: HashSet<String> = placeholders.iter().cloned().collect();
+    let held_max = held.iter().map(String::len).max().unwrap_or(0);
+    let ac = AhoCorasickBuilder::new()
+        .match_kind(MatchKind::LeftmostLongest)
+        .build(&patterns);
+    match ac {
+        Ok(ac) => Some(Scrubber {
+            ac,
+            placeholders,
+            max_len,
+            held,
+            held_max,
+        }),
+        Err(e) => {
+            tracing::warn!("secrets: building session redaction automaton failed: {e}");
+            None
+        }
+    }
+}
+
+/// 232 §17.4 L7: detect secrets surfacing dynamically in tool output so the scrubber
+/// redacts them immediately and remembers them for future output:
+/// 1. `KEY=VALUE` lines where `KEY` is a secret-named env var.
+/// 2. Kubernetes `Secret` manifests (`kind: Secret` in YAML or JSON): base64-decoded
+///    (and raw base64) values under `data:` / `stringData:`.
+/// 3. AWS STS JSON fields `SecretAccessKey` and `SessionToken`.
+fn extract_surfaced_secrets(text: &str) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut push = |ph: String, val: &str| {
+        let v = val.trim();
+        if v.chars().count() < MIN_REDACT {
+            return;
+        }
+        if v.contains("{{secret:") {
+            return;
+        }
+        if seen.insert(v.to_owned()) {
+            found.push((ph, v.to_owned()));
+        }
+    };
+
+    // 1. KEY=VALUE lines with secret-named env keys.
+    if text.contains('=') {
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            let line = line.strip_prefix("export ").map(str::trim_start).unwrap_or(line);
+            let Some((raw_key, raw_val)) = line.split_once('=') else {
+                continue;
+            };
+            let key = raw_key.trim();
+            if !is_secret_env_name(key) {
+                continue;
+            }
+            let val = strip_matching_quotes(raw_val.trim());
+            if is_non_secret_placeholder(val) || !looks_like_secret_value(val) {
+                continue;
+            }
+            push(format!("{{{{secret:surfaced.{}}}}}", sanitize_label(key)), val);
+        }
+    }
+
+    // 2. AWS STS JSON fields (`SecretAccessKey`, `SessionToken`).
+    if text.contains("SecretAccessKey") || text.contains("SessionToken") {
+        static STS_RE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r#""(SecretAccessKey|SessionToken)"\s*:\s*"([^"\\]{8,})""#)
+                .expect("sts secret regex")
+        });
+        for cap in STS_RE.captures_iter(text) {
+            let field = &cap[1];
+            let val = &cap[2];
+            push(format!("{{{{secret:sts.{field}}}}}"), val);
+        }
+    }
+
+    // 3. Kubernetes Secret manifests (JSON or YAML).
+    if text.contains("Secret")
+        && (text.contains("data:")
+            || text.contains("\"data\"")
+            || text.contains("stringData:")
+            || text.contains("\"stringData\""))
+    {
+        extract_k8s_secrets_json(text, &mut push);
+        extract_k8s_secrets_yaml(text, &mut push);
+    }
+
+    found
+}
+
+fn is_secret_env_name(key: &str) -> bool {
+    let bytes = key.as_bytes();
+    if bytes.len() < 4 || !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    {
+        return false;
+    }
+    let upper = key.to_ascii_uppercase();
+    // Avoid false positives on public keys or generic identifiers.
+    if upper.ends_with("_PUBLIC_KEY")
+        || upper.ends_with("_PUBKEY")
+        || upper.ends_with("_KEY_ID")
+        || upper.ends_with("_KEY_NAME")
+        || upper.ends_with("_KEY_PATH")
+        || upper.ends_with("_TOKEN_PATH")
+        || upper.ends_with("_TOKEN_FILE")
+    {
+        return false;
+    }
+    const EXACT: &[&str] = &[
+        "PASSWORD",
+        "PASSWD",
+        "SECRET",
+        "TOKEN",
+        "PGPASSWORD",
+        "MYSQL_PWD",
+        "DATABASE_URL",
+        "REDIS_URL",
+        "AMQP_URL",
+        "BEARER_TOKEN",
+        "AUTH_TOKEN",
+        "ACCESS_TOKEN",
+        "REFRESH_TOKEN",
+        "ID_TOKEN",
+        "API_KEY",
+        "API_SECRET",
+        "CLIENT_SECRET",
+        "PRIVATE_KEY",
+        "SIGNING_KEY",
+        "ENCRYPTION_KEY",
+        "MASTER_KEY",
+    ];
+    if EXACT.contains(&upper.as_str()) {
+        return true;
+    }
+    const SUFFIXES: &[&str] = &[
+        "_SECRET",
+        "_SECRET_KEY",
+        "_SECRET_ACCESS_KEY",
+        "_API_KEY",
+        "_API_SECRET",
+        "_ACCESS_KEY",
+        "_PRIVATE_KEY",
+        "_SIGNING_KEY",
+        "_ENCRYPTION_KEY",
+        "_MASTER_KEY",
+        "_AUTH_KEY",
+        "_TOKEN",
+        "_PASSWORD",
+        "_PASSWD",
+        "_PASS",
+        "_PAT",
+        "_CREDENTIAL",
+        "_CREDENTIALS",
+        "_AUTH",
+        "_DSN",
+    ];
+    SUFFIXES.iter().any(|s| upper.ends_with(s))
+}
+
+fn strip_matching_quotes(s: &str) -> &str {
+    if s.len() >= 2
+        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
+    {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
+fn is_non_secret_placeholder(val: &str) -> bool {
+    let lower = val.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "true" | "false" | "null" | "none" | "undefined" | "redacted" | "[redacted]"
+    ) || (val.starts_with('<') && val.ends_with('>'))
+        || val.starts_with('/') // file path, e.g. AWS_WEB_IDENTITY_TOKEN_FILE=/var/run/...
+}
+
+/// 232 M9: decide whether a `KEY=VALUE` value looks like a real secret rather than an ordinary
+/// config word/constant: matches a known secret prefix OR has length ≥ [`MIN_ENTROPY_LEN`] (16)
+/// and Shannon entropy ≥ [`MIN_ENTROPY_BITS`] (3.5 bits/char).
+fn looks_like_secret_value(val: &str) -> bool {
+    let trimmed = val.trim();
+    if trimmed.chars().count() < MIN_REDACT || trimmed.contains("{{secret:") {
+        return false;
+    }
+    if has_known_secret_prefix(trimmed) {
+        return true;
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    trimmed.chars().count() >= MIN_ENTROPY_LEN && shannon_entropy(trimmed) >= MIN_ENTROPY_BITS
+}
+
+fn has_known_secret_prefix(val: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "AKIA",
+        "ASIA",
+        "AIDA",
+        "AROA",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "glpat-",
+        "glrt-",
+        "sk-",
+        "sk_live_",
+        "sk_test_",
+        "rk_live_",
+        "pk_live_",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "xoxr-",
+        "xapp-",
+        "AIza",
+        "ya29.",
+        "eyJ",
+        "npm_",
+        "pypi-",
+        "hvs.",
+        "hvb.",
+        "dd_live_",
+        "dd_",
+        "SG.",
+        "hf_",
+        "dop_v1_",
+        "doo_v1_",
+        "-----BEGIN ",
+    ];
+    if PREFIXES.iter().any(|p| val.starts_with(p)) {
+        return true;
+    }
+    // Connection-string URLs carrying embedded credentials (`scheme://user:pass@host`).
+    const CRED_URL_SCHEMES: &[&str] = &[
+        "postgres://",
+        "postgresql://",
+        "mysql://",
+        "redis://",
+        "rediss://",
+        "amqp://",
+        "amqps://",
+        "mongodb://",
+        "mongodb+srv://",
+    ];
+    CRED_URL_SCHEMES
+        .iter()
+        .any(|scheme| val.starts_with(scheme) && val.contains('@'))
+}
+
+fn shannon_entropy(s: &str) -> f64 {
+    let mut counts: HashMap<char, usize> = HashMap::new();
+    let mut total = 0usize;
+    for ch in s.chars() {
+        *counts.entry(ch).or_insert(0) += 1;
+        total += 1;
+    }
+    if total == 0 {
+        return 0.0;
+    }
+    let n = total as f64;
+    counts.values().fold(0.0, |acc, &c| {
+        let p = (c as f64) / n;
+        acc - p * p.log2()
+    })
+}
+
+fn sanitize_label(raw: &str) -> String {
+    let out: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(48)
+        .collect();
+    if out.is_empty() {
+        "value".to_owned()
+    } else {
+        out
+    }
+}
+
+fn extract_k8s_secrets_json(text: &str, push: &mut impl FnMut(String, &str)) {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(text.trim()) else {
+        return;
+    };
+    visit_k8s_json_obj(&val, push);
+}
+
+fn visit_k8s_json_obj(val: &serde_json::Value, push: &mut impl FnMut(String, &str)) {
+    let Some(obj) = val.as_object() else {
+        return;
+    };
+    if obj.get("kind").and_then(|v| v.as_str()) == Some("Secret") {
+        if let Some(data) = obj.get("data").and_then(|v| v.as_object()) {
+            for (k, v) in data {
+                if let Some(b64) = v.as_str() {
+                    record_k8s_b64_entry(k, b64, push);
+                }
+            }
+        }
+        if let Some(data) = obj.get("stringData").and_then(|v| v.as_object()) {
+            for (k, v) in data {
+                if let Some(s) = v.as_str() {
+                    push(format!("{{{{secret:k8s.{}}}}}", sanitize_label(k)), s);
+                }
+            }
+        }
+    }
+    if let Some(items) = obj.get("items").and_then(|v| v.as_array()) {
+        for item in items {
+            visit_k8s_json_obj(item, push);
+        }
+    }
+}
+
+fn extract_k8s_secrets_yaml(text: &str, push: &mut impl FnMut(String, &str)) {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Section {
+        None,
+        Data(usize),
+        StringData(usize),
+    }
+
+    let mut in_secret = false;
+    let mut section = Section::None;
+
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed == "---" {
+            in_secret = false;
+            section = Section::None;
+            continue;
+        }
+        let indent = raw_line.len() - raw_line.trim_start_matches(' ').len();
+        let effective_trimmed = trimmed.strip_prefix("- ").map(str::trim_start).unwrap_or(trimmed);
+        if let Some(kind_val) = effective_trimmed.strip_prefix("kind:") {
+            let k = strip_matching_quotes(kind_val.trim());
+            in_secret = k == "Secret";
+            section = Section::None;
+            continue;
+        }
+        if !in_secret {
+            continue;
+        }
+        match section {
+            Section::Data(base_indent) | Section::StringData(base_indent) => {
+                if indent <= base_indent {
+                    section = Section::None;
+                } else if let Some((k, v)) = trimmed.split_once(':') {
+                    let key = strip_matching_quotes(k.trim());
+                    let val = strip_matching_quotes(v.trim());
+                    if !key.is_empty() && !val.is_empty() {
+                        if matches!(section, Section::Data(_)) {
+                            record_k8s_b64_entry(key, val, push);
+                        } else {
+                            push(format!("{{{{secret:k8s.{}}}}}", sanitize_label(key)), val);
+                        }
+                    }
+                    continue;
+                }
+            }
+            Section::None => {}
+        }
+        if effective_trimmed == "data:" {
+            section = Section::Data(indent);
+        } else if effective_trimmed == "stringData:" {
+            section = Section::StringData(indent);
+        }
+    }
+}
+
+fn record_k8s_b64_entry(key: &str, raw_b64: &str, push: &mut impl FnMut(String, &str)) {
+    let trimmed = raw_b64.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let ph = format!("{{{{secret:k8s.{}}}}}", sanitize_label(key));
+    if let Ok(decoded_bytes) = B64.decode(trimmed.as_bytes())
+        && let Ok(decoded_str) = std::str::from_utf8(&decoded_bytes)
+    {
+        let decoded_trimmed = decoded_str.trim();
+        if decoded_trimmed.chars().count() >= MIN_REDACT {
+            // Remembering the decoded string causes `scrubber` to scrub BOTH the plaintext and
+            // its base64 encoding; also push the exact raw b64 token (e.g. if trailing newline
+            // differed from trimmed).
+            push(ph.clone(), decoded_trimmed);
+        }
+    }
+    push(ph, trimmed);
 }
 
 fn mtime(path: &Path) -> Option<SystemTime> {
@@ -3019,5 +3622,91 @@ mod tests {
         assert_eq!(v.held_keys().len(), 2, "answer reused");
         v.retire(t + LEGACY_CHECK_MS + 1).await.unwrap();
         assert_eq!(v.held_keys().len(), 1, "rechecked");
+    }
+
+    #[tokio::test]
+    async fn l7_scrubber_learns_env_lines_k8s_secret_and_sts_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = open(dir.path()).await;
+
+        // 1. KEY=VALUE secret-named line
+        let env_out = "HOME=/Users/ops\nDATADOG_API_KEY=dd_live_secret_987654321\n";
+        let scrubbed_env = v.redact(env_out).into_owned();
+        assert!(scrubbed_env.contains("HOME=/Users/ops"));
+        assert!(!scrubbed_env.contains("dd_live_secret_987654321"));
+        // Remembered on subsequent plain output too
+        assert!(
+            !v.redact("echoed dd_live_secret_987654321 later")
+                .contains("dd_live_secret_987654321")
+        );
+
+        // 2. Kubernetes Secret YAML manifest (base64 data:)
+        let raw_pw = "super-secret-db-password-42";
+        let b64_pw = B64.encode(raw_pw.as_bytes());
+        let k8s_yaml = format!(
+            "apiVersion: v1\nkind: Secret\nmetadata:\n  name: app-db\ndata:\n  password: {b64_pw}\n"
+        );
+        let scrubbed_k8s = v.redact(&k8s_yaml).into_owned();
+        assert!(!scrubbed_k8s.contains(&b64_pw));
+        // Both base64 AND decoded plaintext are now scrubbed on future outputs
+        assert!(!v.redact(raw_pw).contains(raw_pw));
+
+        // 3. AWS STS SecretAccessKey / SessionToken JSON
+        let sts_json = r#"{"Credentials":{"AccessKeyId":"ASIAEXAMPLE123456","SecretAccessKey":"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY","SessionToken":"IQoJb3JpZ2luX2VjEC0aCXVzLWVhc3QtMSJHMEUCIQExampleSessionTokenValue"}}"#;
+        let scrubbed_sts = v.redact(sts_json).into_owned();
+        assert!(!scrubbed_sts.contains("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"));
+        assert!(
+            !scrubbed_sts
+                .contains("IQoJb3JpZ2luX2VjEC0aCXVzLWVhc3QtMSJHMEUCIQExampleSessionTokenValue")
+        );
+        assert!(scrubbed_sts.contains("ASIAEXAMPLE123456"));
+    }
+
+    #[tokio::test]
+    async fn m9_l7_learning_filters_by_prefix_or_entropy_scopes_per_session_caps_and_avoids_rebuilds() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = open(dir.path()).await;
+        let s1 = runtime::SessionId::new();
+        let s2 = runtime::SessionId::new();
+
+        // 1. Low-entropy or short KEY=VALUE lines are NOT learned (and trigger 0 rebuilds).
+        let boring = "API_KEY=aaaaaaaaaaaaaaaa\nPASSWORD=short123\nSECRET=development\nTOKEN=abababababababab\n";
+        let out = v.redact_for_session(s1, boring);
+        assert_eq!(out, boring);
+        assert_eq!(v.learned_stats(s1), (0, 0));
+
+        // 2. Known-prefix KEY=VALUE is learned even if < 16 chars; high-entropy >= 16 chars is learned.
+        let known_prefix = "ghp_12345678"; // 12 chars, known prefix
+        let high_entropy = "9xK4mPq2Z7vR8wL3nB6jT1yC"; // 24 chars, high entropy
+        let mixed = format!("GITHUB_TOKEN={known_prefix}\nCUSTOM_SECRET={high_entropy}\n");
+        let scrubbed = v.redact_for_session(s1, &mixed).into_owned();
+        assert!(!scrubbed.contains(known_prefix), "{scrubbed}");
+        assert!(!scrubbed.contains(high_entropy), "{scrubbed}");
+        assert_eq!(v.learned_stats(s1), (2, 1), "both added in one batch rebuild");
+
+        // 3. Repeating the exact same surfaced secret does NOT rebuild the automaton again.
+        let _ = v.redact_for_session(s1, &mixed);
+        let _ = v.redact_for_session(s1, "no secrets here at all");
+        assert_eq!(v.learned_stats(s1), (2, 1), "no spurious rebuilds on repeat or plain text");
+
+        // 4. Strict session scoping: s2 must NOT scrub values learned only in s1.
+        let in_s2 = v.redact_for_session(s2, high_entropy);
+        assert_eq!(in_s2, high_entropy);
+        assert_eq!(v.learned_stats(s2), (0, 0));
+
+        // 5. Per-session cap (512): inserting > 512 distinct high-entropy values caps at 512.
+        let s3 = runtime::SessionId::new();
+        let mut bulk = String::new();
+        for i in 0..(MAX_LEARNED_PER_SESSION + 20) {
+            bulk.push_str(&format!("APP_TOKEN=sk-tok{i:04}XyZ9qW8eR7tY6uI5\n"));
+        }
+        let _ = v.redact_for_session(s3, &bulk);
+        let (count, rebuilds) = v.learned_stats(s3);
+        assert_eq!(count, MAX_LEARNED_PER_SESSION);
+        assert_eq!(rebuilds, 1, "whole batch built automaton once");
+
+        // Oldest entry (0) was evicted; newest entry is retained and scrubbed.
+        let newest = format!("sk-tok{:04}XyZ9qW8eR7tY6uI5", MAX_LEARNED_PER_SESSION + 19);
+        assert!(!v.redact_for_session(s3, &newest).contains(&newest));
     }
 }

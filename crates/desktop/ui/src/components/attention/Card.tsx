@@ -6,6 +6,7 @@ import { Check, ChevronDown, Clock, EyeOff, Minus, Network } from 'lucide-react'
 import { type ComponentProps, type MouseEvent, type ReactNode, memo, useState } from 'react'
 import { DoubleChip } from '@/components/chat/DoubleChip'
 import { SecretRequestCard, eventFields } from '@/components/chat/SecretRequestCard'
+import { AccessRequestInboxItem } from '@/components/environments/AccessRequestCard'
 import { ATTENTION_KEY, SECRET_REQUESTS_KEY, useSecretRequestRows } from '@/components/hud/queries'
 import { useSandboxes } from '@/components/settings/sandbox-queries'
 import { age } from '@/components/tasks/helpers'
@@ -278,6 +279,12 @@ export const Card = memo(function Card({ open = false, ...props }: CardProps) {
           </div>
         )}
       </>
+    )
+  } else if (item.id.startsWith('env_access:')) {
+    actions = (
+      <div className="basis-full">
+        <AccessRequestInboxItem item={item} />
+      </div>
     )
   } else if (item.kind === 'ask' && !needsPane(item)) {
     actions = (

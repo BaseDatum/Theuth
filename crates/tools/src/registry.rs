@@ -43,6 +43,834 @@ use crate::{pty, shell};
 /// [`CloseTreeAll`]'s wait on one participant before its ack is `timeout`.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Maximum TTL for an environment command-prefix allow pattern (1 hour, 232 §23.2).
+pub const MAX_ENV_ALLOW_PATTERN_TTL_SECS: u64 = 3600;
+
+/// Per-session, per-environment command prefix allow pattern (232 §17.4 L6, §23.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct EnvAllowPattern {
+    /// Stable pattern id.
+    pub id: String,
+    /// Active environment slug this pattern applies to.
+    pub env: String,
+    /// Exact argv prefix (e.g. `"kubectl get pods"`).
+    pub prefix: String,
+    /// Unix epoch milliseconds when this allow pattern expires.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub expires_at_ms: i64,
+}
+
+static SESSION_ENV_PAUSED: std::sync::RwLock<Option<HashMap<SessionId, String>>> =
+    std::sync::RwLock::new(None);
+static SESSION_ENV_ALLOW_PATTERNS: std::sync::RwLock<Option<HashMap<SessionId, Vec<EnvAllowPattern>>>> =
+    std::sync::RwLock::new(None);
+
+/// 232 §21.3: mark `session` as paused because active environment `env_name` was archived
+/// or deleted (`None` unpauses). While paused, `ToolRegistry` refuses EVERY tool call with
+/// `environment <name> is archived — re-activate it or pick another`.
+pub fn set_session_env_paused(session: SessionId, env_name: Option<String>) {
+    let mut guard = SESSION_ENV_PAUSED
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match env_name {
+        Some(name) => {
+            guard.get_or_insert_with(HashMap::new).insert(session, name);
+        }
+        None => {
+            if let Some(map) = guard.as_mut() {
+                map.remove(&session);
+            }
+        }
+    }
+}
+
+/// 232 §21.3: return the archived/deleted active environment pausing `session`, if any.
+#[must_use]
+pub fn session_env_paused(session: SessionId) -> Option<String> {
+    SESSION_ENV_PAUSED
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .and_then(|m| m.get(&session).cloned())
+}
+
+/// 232 §17.4 L6 / §23.2: add a per-session, per-environment command-prefix allow pattern
+/// (TTL capped at [`MAX_ENV_ALLOW_PATTERN_TTL_SECS`]).
+pub fn add_env_allow_pattern(
+    session: SessionId,
+    env: String,
+    prefix: String,
+    ttl_secs: u64,
+) -> Result<EnvAllowPattern, String> {
+    let env = env.trim().to_owned();
+    let prefix = prefix.trim().to_owned();
+    if env.is_empty() {
+        return Err("environment name must not be empty".to_owned());
+    }
+    if tokenize_argv(&prefix).is_none_or(|t| t.is_empty()) {
+        return Err("allow pattern prefix must be a non-empty command prefix without shell chaining".to_owned());
+    }
+    let clamped_ttl = ttl_secs.clamp(1, MAX_ENV_ALLOW_PATTERN_TTL_SECS);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let expires_at_ms = now_ms.saturating_add(i64::try_from(clamped_ttl * 1000).unwrap_or(i64::MAX));
+    let pat = EnvAllowPattern {
+        id: format!("ap-{}", uuid::Uuid::now_v7().simple()),
+        env,
+        prefix,
+        expires_at_ms,
+    };
+    let mut guard = SESSION_ENV_ALLOW_PATTERNS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let list = guard.get_or_insert_with(HashMap::new).entry(session).or_default();
+    list.retain(|p| p.expires_at_ms > now_ms);
+    list.push(pat.clone());
+    Ok(pat)
+}
+
+/// 232 §23.2: list currently active (non-expired) allow patterns for `session`.
+#[must_use]
+pub fn list_env_allow_patterns(session: SessionId) -> Vec<EnvAllowPattern> {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    SESSION_ENV_ALLOW_PATTERNS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .and_then(|m| m.get(&session))
+        .map(|list| {
+            list.iter()
+                .filter(|p| p.expires_at_ms > now_ms)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 232 §23.2: revoke one allow pattern by `id` for `session`. Returns `true` if removed.
+pub fn revoke_env_allow_pattern(session: SessionId, id: &str) -> bool {
+    let mut guard = SESSION_ENV_ALLOW_PATTERNS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(map) = guard.as_mut() else {
+        return false;
+    };
+    let Some(list) = map.get_mut(&session) else {
+        return false;
+    };
+    let before = list.len();
+    list.retain(|p| p.id != id);
+    let removed = list.len() != before;
+    if list.is_empty() {
+        map.remove(&session);
+    }
+    removed
+}
+
+/// Replace/restore persisted allow patterns for `session` (dropping expired ones).
+pub fn restore_env_allow_patterns(session: SessionId, patterns: Vec<EnvAllowPattern>) {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let live: Vec<EnvAllowPattern> = patterns
+        .into_iter()
+        .filter(|p| p.expires_at_ms > now_ms)
+        .collect();
+    let mut guard = SESSION_ENV_ALLOW_PATTERNS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if live.is_empty() {
+        if let Some(map) = guard.as_mut() {
+            map.remove(&session);
+        }
+    } else {
+        guard.get_or_insert_with(HashMap::new).insert(session, live);
+    }
+}
+
+/// Remove all allow patterns for `session` (e.g. on teardown).
+pub fn clear_env_allow_patterns(session: SessionId) {
+    if let Some(map) = SESSION_ENV_ALLOW_PATTERNS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        map.remove(&session);
+    }
+}
+
+/// 232 §17.4 L6: standalone commands that are ALWAYS destructive and may never be waived by an
+/// allow-pattern (in addition to `mkfs.*` prefixes and `mv` onto an existing destination).
+pub const DESTRUCTIVE_STANDALONE_VERBS: &[&str] = &[
+    "sudo", "rm", "rmdir", "dd", "mkfs", "shred", "truncate",
+];
+
+/// 232 §17.4 L6: `<tool> <subcommand>` pairs that are ALWAYS destructive and may never be waived
+/// by an allow-pattern.
+pub const DESTRUCTIVE_SUBCOMMAND_VERBS: &[(&str, &[&str])] = &[
+    ("kubectl", &["delete", "drain", "cordon"]),
+    ("helm", &["uninstall", "delete"]),
+    ("terraform", &["destroy"]),
+    ("tofu", &["destroy"]),
+    ("pulumi", &["destroy"]),
+    ("docker", &["rm", "rmi"]),
+];
+
+/// 232 §17.4 L6: AWS CLI operation prefixes that are ALWAYS destructive.
+pub const DESTRUCTIVE_AWS_OP_PREFIXES: &[&str] = &[
+    "delete-",
+    "terminate-",
+    "remove-",
+    "deregister-",
+];
+
+/// 232 §17.4 L6: AWS CLI exact operation names that are ALWAYS destructive.
+pub const DESTRUCTIVE_AWS_EXACT_OPS: &[&str] = &["put-bucket-policy"];
+
+/// 232 §17.4 L6: SQL keywords considered destructive inside `psql -c` / `mysql -e`.
+pub const DESTRUCTIVE_SQL_KEYWORDS: &[&str] = &["DROP", "TRUNCATE"];
+
+/// True when `session`'s live allow-pattern for `env` matches `command` (exact argv prefix,
+/// no shell chaining/redirection metacharacters) AND the matched command does not contain any
+/// destructive verb from the L6 deny list.
+#[must_use]
+pub fn env_allow_pattern_matches(session: SessionId, env: &str, command: &str) -> bool {
+    let cwd = crate::seat::seat_of(session).cwd;
+    env_allow_pattern_matches_in_cwd(session, env, command, cwd.as_deref())
+}
+
+fn env_allow_pattern_matches_in_cwd(
+    session: SessionId,
+    env: &str,
+    command: &str,
+    cwd: Option<&std::path::Path>,
+) -> bool {
+    let Some(cmd_tokens) = tokenize_argv(command) else {
+        return false;
+    };
+    if cmd_tokens.is_empty() {
+        return false;
+    }
+    if command_tokens_are_destructive(&cmd_tokens, cwd) {
+        return false;
+    }
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let guard = SESSION_ENV_ALLOW_PATTERNS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(list) = guard.as_ref().and_then(|m| m.get(&session)) else {
+        return false;
+    };
+    list.iter().any(|p| {
+        p.env == env
+            && p.expires_at_ms > now_ms
+            && tokenize_argv(&p.prefix).is_some_and(|pref| {
+                !pref.is_empty()
+                    && cmd_tokens.len() >= pref.len()
+                    && cmd_tokens[..pref.len()] == pref[..]
+            })
+    })
+}
+
+fn cmd_basename(tok: &str) -> &str {
+    tok.rsplit('/').next().unwrap_or(tok)
+}
+
+fn is_env_assignment(tok: &str) -> bool {
+    let Some((key, _)) = tok.split_once('=') else {
+        return false;
+    };
+    !key.is_empty()
+        && key
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()))
+}
+
+/// Strip leading `VAR=val` assignments and transparent command wrappers (`env`, `command`,
+/// `exec`, `nohup`, `nice`, `time`, `timeout`, `stdbuf`, `ionice`, `xargs`) so destructive
+/// verbs cannot hide behind a wrapper.
+fn unwrap_command_head(tokens: &[String]) -> &[String] {
+    let mut i = 0;
+    while i < tokens.len() {
+        if is_env_assignment(&tokens[i]) {
+            i += 1;
+            continue;
+        }
+        let base = cmd_basename(&tokens[i]);
+        match base {
+            "env" => {
+                i += 1;
+                while i < tokens.len() {
+                    let t = tokens[i].as_str();
+                    if t == "--" {
+                        i += 1;
+                        break;
+                    }
+                    if matches!(t, "-u" | "--unset" | "-C" | "--chdir" | "-S" | "--split-string") {
+                        i += 2;
+                    } else if t.starts_with('-') || is_env_assignment(t) {
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            "command" | "exec" | "nohup" | "time" => {
+                i += 1;
+                while i < tokens.len() && tokens[i].starts_with('-') {
+                    if tokens[i] == "--" {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            "nice" | "ionice" => {
+                i += 1;
+                while i < tokens.len() && tokens[i].starts_with('-') {
+                    let t = tokens[i].as_str();
+                    if t == "--" {
+                        i += 1;
+                        break;
+                    }
+                    if matches!(t, "-n" | "--adjustment" | "-c" | "--class") {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            "timeout" => {
+                i += 1;
+                while i < tokens.len() && tokens[i].starts_with('-') {
+                    let t = tokens[i].as_str();
+                    if t == "--" {
+                        i += 1;
+                        break;
+                    }
+                    if matches!(t, "-k" | "--kill-after" | "-s" | "--signal") {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                // Skip duration positional argument.
+                if i < tokens.len() {
+                    i += 1;
+                }
+            }
+            "xargs" => {
+                i += 1;
+                while i < tokens.len() && tokens[i].starts_with('-') {
+                    let t = tokens[i].as_str();
+                    if t == "--" {
+                        i += 1;
+                        break;
+                    }
+                    if matches!(t, "-I" | "-J" | "-L" | "-n" | "-P" | "-s" | "-d" | "-E" | "-a") {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            _ => break,
+        }
+    }
+    &tokens[i.min(tokens.len())..]
+}
+
+/// Find the first non-flag subcommand token and the remaining arguments after it, skipping
+/// leading flags (and the following value token for flags in `value_flags`).
+fn first_subcommand<'a>(
+    args: &'a [String],
+    value_flags: &[&str],
+) -> Option<(&'a str, &'a [String])> {
+    let mut i = 0;
+    while i < args.len() {
+        let t = args[i].as_str();
+        if t == "--" {
+            return args.get(i + 1).map(|s| (s.as_str(), &args[i + 2..]));
+        }
+        if t.starts_with('-') {
+            if value_flags.contains(&t) {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        return Some((t, &args[i + 1..]));
+    }
+    None
+}
+
+/// True when `mv` would overwrite an existing file/directory entry (or has an ambiguous
+/// destination such as an unexpanded `$VAR` or glob).
+fn mv_overwrites_existing(args: &[String], cwd: Option<&std::path::Path>) -> bool {
+    let mut no_clobber = false;
+    let mut target_dir: Option<&str> = None;
+    let mut operands: Vec<&str> = Vec::new();
+    let mut stop_opts = false;
+    let mut i = 0;
+    while i < args.len() {
+        let t = args[i].as_str();
+        if !stop_opts && t == "--" {
+            stop_opts = true;
+            i += 1;
+            continue;
+        }
+        if !stop_opts && t.starts_with('-') && t.len() > 1 {
+            if t == "--no-clobber" {
+                no_clobber = true;
+            } else if t == "--force" {
+                no_clobber = false;
+            } else if t == "-t" || t == "--target-directory" {
+                if let Some(dir) = args.get(i + 1) {
+                    target_dir = Some(dir.as_str());
+                }
+                i += 2;
+                continue;
+            } else if let Some(dir) = t.strip_prefix("--target-directory=") {
+                target_dir = Some(dir);
+            } else if t == "-S" || t == "--suffix" {
+                i += 2;
+                continue;
+            } else if !t.starts_with("--") {
+                for ch in t[1..].chars() {
+                    if ch == 'n' {
+                        no_clobber = true;
+                    } else if ch == 'f' {
+                        no_clobber = false;
+                    }
+                }
+            }
+            i += 1;
+            continue;
+        }
+        operands.push(t);
+        i += 1;
+    }
+
+    if no_clobber {
+        return false;
+    }
+
+    let (sources, dest): (&[&str], &str) = if let Some(dir) = target_dir {
+        if operands.is_empty() {
+            return true;
+        }
+        (&operands[..], dir)
+    } else if operands.len() >= 2 {
+        (&operands[..operands.len() - 1], operands[operands.len() - 1])
+    } else {
+        return true;
+    };
+
+    if dest.contains('$') || dest.contains('*') || dest.contains('?') {
+        return true;
+    }
+
+    let dest_path = if dest == "~" || dest.starts_with("~/") {
+        access_rules::normalize_path_with_home(dest, None)
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(dest))
+    } else if std::path::Path::new(dest).is_absolute() {
+        PathBuf::from(dest)
+    } else if let Some(base) = cwd {
+        base.join(dest)
+    } else {
+        std::env::current_dir()
+            .map(|d| d.join(dest))
+            .unwrap_or_else(|_| PathBuf::from(dest))
+    };
+
+    if dest_path.is_dir() {
+        for src in sources {
+            if src.contains('$') || src.contains('*') || src.contains('?') {
+                return true;
+            }
+            if let Some(name) = std::path::Path::new(src).file_name()
+                && std::fs::symlink_metadata(dest_path.join(name)).is_ok()
+            {
+                return true;
+            }
+        }
+        false
+    } else {
+        std::fs::symlink_metadata(&dest_path).is_ok()
+    }
+}
+
+fn contains_sql_keyword(sql: &str, keywords: &[&str]) -> bool {
+    sql.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|word| !word.is_empty() && keywords.iter().any(|kw| word.eq_ignore_ascii_case(kw)))
+}
+
+fn has_short_flag_char(arg: &str, needle: char) -> bool {
+    arg.starts_with('-') && !arg.starts_with("--") && arg.len() >= 2 && arg[1..].contains(needle)
+}
+
+/// 232 §17.4 L6: return `true` if the tokenized command contains a destructive verb/operation
+/// that can never be waived by an allow-pattern.
+#[must_use]
+pub fn command_tokens_are_destructive(tokens: &[String], cwd: Option<&std::path::Path>) -> bool {
+    if tokens.is_empty() {
+        return false;
+    }
+    // Any `sudo` anywhere in argv is never waived.
+    if tokens.iter().any(|t| cmd_basename(t) == "sudo") {
+        return true;
+    }
+
+    let head = unwrap_command_head(tokens);
+    let Some(first) = head.first() else {
+        return false;
+    };
+    let prog = cmd_basename(first);
+    let args = &head[1..];
+
+    if DESTRUCTIVE_STANDALONE_VERBS.contains(&prog) || prog.starts_with("mkfs.") {
+        return true;
+    }
+
+    match prog {
+        "mv" => mv_overwrites_existing(args, cwd),
+        "kubectl" => {
+            const KUBECTL_VALUE_FLAGS: &[&str] = &[
+                "-n",
+                "--namespace",
+                "--context",
+                "--kubeconfig",
+                "--cluster",
+                "--user",
+                "-s",
+                "--server",
+                "--as",
+                "--as-group",
+                "--as-uid",
+                "--request-timeout",
+                "-v",
+                "--v",
+                "--cache-dir",
+                "--certificate-authority",
+                "--client-certificate",
+                "--client-key",
+                "--token",
+                "--tls-server-name",
+            ];
+            let Some((sub, rest)) = first_subcommand(args, KUBECTL_VALUE_FLAGS) else {
+                return false;
+            };
+            if DESTRUCTIVE_SUBCOMMAND_VERBS
+                .iter()
+                .any(|(tool, subs)| *tool == "kubectl" && subs.contains(&sub))
+            {
+                return true;
+            }
+            if sub == "scale" {
+                return rest.iter().enumerate().any(|(i, a)| {
+                    a == "--replicas=0"
+                        || (a == "--replicas" && rest.get(i + 1).is_some_and(|v| v == "0"))
+                });
+            }
+            if sub == "apply" {
+                return rest
+                    .iter()
+                    .any(|a| a == "--prune" || a.eq_ignore_ascii_case("--prune=true"));
+            }
+            false
+        }
+        "helm" => {
+            const HELM_VALUE_FLAGS: &[&str] = &[
+                "-n",
+                "--namespace",
+                "--kube-context",
+                "--kubeconfig",
+                "--kube-apiserver",
+                "--kube-token",
+                "--registry-config",
+                "--repository-cache",
+                "--repository-config",
+            ];
+            let Some((sub, _)) = first_subcommand(args, HELM_VALUE_FLAGS) else {
+                return false;
+            };
+            DESTRUCTIVE_SUBCOMMAND_VERBS
+                .iter()
+                .any(|(tool, subs)| *tool == "helm" && subs.contains(&sub))
+        }
+        "terraform" | "tofu" => {
+            const TF_VALUE_FLAGS: &[&str] = &["-chdir"];
+            let Some((sub, rest)) = first_subcommand(args, TF_VALUE_FLAGS) else {
+                return false;
+            };
+            if DESTRUCTIVE_SUBCOMMAND_VERBS
+                .iter()
+                .any(|(tool, subs)| *tool == prog && subs.contains(&sub))
+            {
+                return true;
+            }
+            sub == "apply" && rest.iter().any(|a| a == "-destroy" || a == "--destroy")
+        }
+        "pulumi" => {
+            const PULUMI_VALUE_FLAGS: &[&str] =
+                &["-C", "--cwd", "-s", "--stack", "--config-file", "-c", "--color"];
+            let Some((sub, _)) = first_subcommand(args, PULUMI_VALUE_FLAGS) else {
+                return false;
+            };
+            DESTRUCTIVE_SUBCOMMAND_VERBS
+                .iter()
+                .any(|(tool, subs)| *tool == "pulumi" && subs.contains(&sub))
+        }
+        "aws" => {
+            const AWS_VALUE_FLAGS: &[&str] = &[
+                "--profile",
+                "--region",
+                "--output",
+                "--endpoint-url",
+                "--ca-bundle",
+                "--cli-read-timeout",
+                "--cli-connect-timeout",
+                "--color",
+            ];
+            let Some((_service, after_service)) = first_subcommand(args, AWS_VALUE_FLAGS) else {
+                return false;
+            };
+            let Some((op, _)) = first_subcommand(after_service, AWS_VALUE_FLAGS) else {
+                return false;
+            };
+            DESTRUCTIVE_AWS_OP_PREFIXES
+                .iter()
+                .any(|pref| op.starts_with(pref))
+                || DESTRUCTIVE_AWS_EXACT_OPS.contains(&op)
+        }
+        "gcloud" | "az" => {
+            const CLOUD_VALUE_FLAGS: &[&str] = &[
+                "--project",
+                "--account",
+                "--configuration",
+                "--format",
+                "--filter",
+                "--zone",
+                "--region",
+                "--impersonate-service-account",
+                "-g",
+                "--resource-group",
+                "--subscription",
+                "-n",
+                "--name",
+                "-o",
+                "--output",
+                "--query",
+            ];
+            let mut i = 0;
+            while i < args.len() {
+                let t = args[i].as_str();
+                if t == "--" {
+                    break;
+                }
+                if t.starts_with('-') {
+                    if CLOUD_VALUE_FLAGS.contains(&t) {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                    continue;
+                }
+                if t == "delete" {
+                    return true;
+                }
+                i += 1;
+            }
+            false
+        }
+        "docker" => {
+            const DOCKER_VALUE_FLAGS: &[&str] = &[
+                "-H",
+                "--host",
+                "-c",
+                "--context",
+                "--config",
+                "-l",
+                "--log-level",
+                "--tlscacert",
+                "--tlscert",
+                "--tlskey",
+            ];
+            let Some((sub, rest)) = first_subcommand(args, DOCKER_VALUE_FLAGS) else {
+                return false;
+            };
+            if DESTRUCTIVE_SUBCOMMAND_VERBS
+                .iter()
+                .any(|(tool, subs)| *tool == "docker" && subs.contains(&sub))
+            {
+                return true;
+            }
+            sub == "system" && first_subcommand(rest, &[]).is_some_and(|(s, _)| s == "prune")
+        }
+        "git" => {
+            const GIT_VALUE_FLAGS: &[&str] = &[
+                "-C",
+                "-c",
+                "--git-dir",
+                "--work-tree",
+                "--namespace",
+                "--super-prefix",
+                "--config-env",
+            ];
+            let Some((sub, rest)) = first_subcommand(args, GIT_VALUE_FLAGS) else {
+                return false;
+            };
+            let before_sep: &[String] = rest
+                .iter()
+                .position(|a| a == "--")
+                .map_or(rest, |idx| &rest[..idx]);
+            match sub {
+                "push" => before_sep.iter().any(|a| {
+                    a == "--force"
+                        || a == "--force-with-lease"
+                        || a.starts_with("--force=")
+                        || a.starts_with("--force-with-lease=")
+                        || has_short_flag_char(a, 'f')
+                }),
+                "reset" => before_sep.iter().any(|a| a == "--hard"),
+                "clean" => before_sep
+                    .iter()
+                    .any(|a| a == "--force" || has_short_flag_char(a, 'f')),
+                _ => false,
+            }
+        }
+        "psql" => {
+            let mut i = 0;
+            while i < args.len() {
+                let t = args[i].as_str();
+                if t == "-c" || t == "--command" {
+                    if let Some(sql) = args.get(i + 1)
+                        && contains_sql_keyword(sql, DESTRUCTIVE_SQL_KEYWORDS)
+                    {
+                        return true;
+                    }
+                    i += 2;
+                    continue;
+                }
+                if let Some(sql) = t.strip_prefix("--command=").or_else(|| {
+                    (t.starts_with("-c") && t.len() > 2).then(|| &t[2..])
+                }) && contains_sql_keyword(sql, DESTRUCTIVE_SQL_KEYWORDS)
+                {
+                    return true;
+                }
+                i += 1;
+            }
+            false
+        }
+        "mysql" => {
+            let mut i = 0;
+            while i < args.len() {
+                let t = args[i].as_str();
+                if t == "-e" || t == "--execute" {
+                    if let Some(sql) = args.get(i + 1)
+                        && contains_sql_keyword(sql, DESTRUCTIVE_SQL_KEYWORDS)
+                    {
+                        return true;
+                    }
+                    i += 2;
+                    continue;
+                }
+                if let Some(sql) = t.strip_prefix("--execute=").or_else(|| {
+                    (t.starts_with("-e") && t.len() > 2).then(|| &t[2..])
+                }) && contains_sql_keyword(sql, DESTRUCTIVE_SQL_KEYWORDS)
+                {
+                    return true;
+                }
+                i += 1;
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Split a simple shell command into argv tokens, returning `None` if it contains any unquoted
+/// shell chaining, subshell, pipeline, redirection, or newline metacharacters (`;`, `|`, `&`,
+/// `` ` ``, `$(`, `>`, `<`, `\n`) so an allow-prefix can never bypass a chained command.
+fn tokenize_argv(input: &str) -> Option<Vec<String>> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_single {
+            if c == '\'' {
+                in_single = false;
+            } else {
+                cur.push(c);
+            }
+            continue;
+        }
+        if in_double {
+            match c {
+                '"' => in_double = false,
+                '\\' => {
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    }
+                }
+                '`' => return None,
+                '$' if chars.peek() == Some(&'(') => return None,
+                _ => cur.push(c),
+            }
+            continue;
+        }
+        match c {
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '\\' => {
+                if let Some(next) = chars.next() {
+                    cur.push(next);
+                }
+            }
+            ';' | '|' | '&' | '`' | '>' | '<' | '\n' | '\r' => return None,
+            '$' if chars.peek() == Some(&'(') => return None,
+            ch if ch.is_ascii_whitespace() => {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(c),
+        }
+    }
+    if in_single || in_double {
+        return None;
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+    Some(tokens)
+}
+
+fn is_shell_allow_tool(name: &str) -> bool {
+    matches!(name, "shell" | "start" | "start_job")
+}
+
+fn extract_shell_command_arg<'a>(name: &str, args: Option<&'a serde_json::Value>) -> Option<&'a str> {
+    if !is_shell_allow_tool(name) {
+        return None;
+    }
+    let obj = args?.as_object()?;
+    obj.get("command")
+        .or_else(|| obj.get("cmd"))
+        .and_then(|v| v.as_str())
+}
+
+fn extract_shell_cwd_arg(args: Option<&serde_json::Value>) -> Option<PathBuf> {
+    let raw = args?.as_object()?.get("cwd")?.as_str()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(raw))
+}
+
 /// The registry actor. Look up with `ActorRef::<ToolRegistry>::lookup(REGISTRY_ACTOR)`.
 /// `policy` is the only permission input; a tool's `ToolSpec.risk` is the
 /// only key into it (12 §5).
@@ -227,6 +1055,11 @@ pub fn mcp_server_key(server: &str) -> String {
 /// runtime function set, direct tools) before its next model call.
 #[derive(Clone, Copy, Debug)]
 pub struct HiddenEpoch;
+
+/// `tell`: bump [`HiddenEpoch`] after a session's active environments change so
+/// running turns re-list tools (unhiding / re-hiding env-bound MCP servers).
+#[derive(Clone, Copy, Debug)]
+pub struct BumpHiddenEpoch;
 
 /// `ask` → `HashSet<String>`: what [`SetHidden`] hid for the session or an ancestor.
 #[derive(Clone, Copy, Debug)]
@@ -1457,7 +2290,16 @@ impl ToolRegistry {
 
     /// [`Self::is_hidden`] without the builtin switch: what a [`HarnessInvoke`] honours.
     fn hidden_apart_from_switch(&self, mut id: SessionId, name: &str) -> bool {
-        if self.mcp_hidden(id, name) || !self.allowlist_admits(id, name) {
+        if !self.allowlist_admits(id, name) {
+            return true;
+        }
+        // 232 §6 & §17.1 H3: in a guarded session, ONLY MCP servers explicitly listed
+        // by active environments are visible (global MCP instances are hidden). In unguarded
+        // sessions, listed MCP servers are unhidden as before.
+        if let Some(hidden) = self.env_mcp_visibility(id, name) {
+            return hidden;
+        }
+        if self.mcp_hidden(id, name) {
             return true;
         }
         // The server key, resolved on the first set that names any server.
@@ -2056,6 +2898,21 @@ impl ToolRegistry {
         !self.contact_scoped(id) && !self.no_lan.contains(&id)
     }
 
+    /// 232 §6 & §17.1 H3: environment-driven MCP visibility override for `name` on `id`.
+    /// - `Some(false)`: explicitly visible (unhidden by an active environment).
+    /// - `Some(true)`: hidden because `id` is guarded and active environments do not list this MCP server.
+    /// - `None`: no environment override (not an MCP tool, or unguarded session without this server listed).
+    fn env_mcp_visibility(&self, id: SessionId, name: &str) -> Option<bool> {
+        let tool = self.tools.get(name)?;
+        let ToolSource::Mcp { server, .. } = tool.source() else {
+            return None;
+        };
+        if crate::spawn_wrap::session_is_guarded(id) {
+            return Some(!crate::spawn_wrap::session_unhides_mcp_server(id, &server));
+        }
+        crate::spawn_wrap::session_unhides_mcp_server(id, &server).then_some(false)
+    }
+
     /// 67 §6.3: an MCP tool outside the allowlist of the agent `id` works for.
     /// The source resolves descendants itself (it learns of every child), so
     /// one question per session suffices. The registered name is the server's
@@ -2172,12 +3029,18 @@ impl ToolRegistry {
         forced: Option<&AlwaysAskWhy>,
         args: Option<&serde_json::Value>,
     ) -> PolicyAction {
+        if session.is_some_and(|s| session_env_paused(s).is_some()) {
+            return PolicyAction::Deny;
+        }
         if session.is_some_and(|s| self.capped(s, name, risk).is_some()) {
+            return PolicyAction::Deny;
+        }
+        if session.is_some_and(|s| self.env_read_only(s, risk).is_some()) {
             return PolicyAction::Deny;
         }
         let tool = self.tools.get(name);
         let human_only = self.human_only(session, name, args);
-        let always = self.always(session, name, risk, forced).is_some();
+        let always = self.always_with_args(session, name, risk, forced, args).is_some();
         if (human_only || always) && session.is_some_and(|s| self.owner_absent(s)) {
             return PolicyAction::Deny;
         }
@@ -2200,6 +3063,15 @@ impl ToolRegistry {
         if human_only || always {
             return action.max(PolicyAction::Ask);
         }
+        // 232 §17.4 L6: an active per-session/per-env allow pattern waives the Ask prompt
+        // for matching non-destructive shell/start commands (never Destructive, human_only,
+        // always_ask, or secret reads).
+        if action == PolicyAction::Ask
+            && !secret_read_ask
+            && self.env_allow_waived(session, name, risk, args)
+        {
+            return PolicyAction::Allow;
+        }
         if action == PolicyAction::Ask
             && !session
                 .and_then(|s| self.pinned(s))
@@ -2221,13 +3093,91 @@ impl ToolRegistry {
         risk: Risk,
         forced: Option<&AlwaysAskWhy>,
     ) -> Option<AlwaysAskWhy> {
+        self.always_with_args(session, name, risk, forced, None)
+    }
+
+    fn always_with_args(
+        &self,
+        session: Option<SessionId>,
+        name: &str,
+        risk: Risk,
+        forced: Option<&AlwaysAskWhy>,
+        args: Option<&serde_json::Value>,
+    ) -> Option<AlwaysAskWhy> {
         forced
             .cloned()
             .or_else(|| self.always_ask_match(session, name))
+            .or_else(|| self.env_always(session, name, risk, args))
             .or_else(|| {
                 (risk >= Risk::Mutating && session.is_some_and(|s| self.always_ask_unknown(s)))
                     .then_some(AlwaysAskWhy::Unreadable)
             })
+    }
+
+    /// 232 §6: an active environment with `policy.rules == read_only` denies
+    /// `Mutating` and `Destructive` calls.
+    fn env_read_only(&self, session: SessionId, risk: Risk) -> Option<String> {
+        if risk < Risk::Mutating {
+            return None;
+        }
+        let (rules, env_name) = crate::spawn_wrap::session_rules(session)?;
+        (rules == "read_only").then_some(env_name)
+    }
+
+    /// 232 §17.4 L6 / §23.2: true if a `shell`/`start`/`start_job` command matches a live allow
+    /// pattern for the session's active `ask_all`/`ask_writes` environment (regardless of static
+    /// risk, provided the matched command has no destructive verb from the L6 deny list).
+    /// Non-shell tools keep `risk < Risk::Destructive`.
+    fn env_allow_waived(
+        &self,
+        session: Option<SessionId>,
+        name: &str,
+        risk: Risk,
+        args: Option<&serde_json::Value>,
+    ) -> bool {
+        if !is_shell_allow_tool(name) && risk >= Risk::Destructive {
+            return false;
+        }
+        let Some(session) = session else {
+            return false;
+        };
+        let Some((rules, env_name)) = crate::spawn_wrap::session_rules(session) else {
+            return false;
+        };
+        if !matches!(rules.as_str(), "ask_all" | "ask_writes") {
+            return false;
+        }
+        let Some(cmd) = extract_shell_command_arg(name, args) else {
+            return false;
+        };
+        let cwd = extract_shell_cwd_arg(args).or_else(|| crate::seat::seat_of(session).cwd);
+        env_allow_pattern_matches_in_cwd(session, &env_name, cmd, cwd.as_deref())
+    }
+
+    /// 232 §6 & §17.4 L6: an active environment with `ask_all` (non-loop-local tools) or
+    /// `ask_writes` (`risk >= Mutating`) forces human approval via 219's choke point,
+    /// unless waived by a matching non-destructive L6 allow pattern.
+    fn env_always(
+        &self,
+        session: Option<SessionId>,
+        name: &str,
+        risk: Risk,
+        args: Option<&serde_json::Value>,
+    ) -> Option<AlwaysAskWhy> {
+        let session = session?;
+        let (rules, env_name) = crate::spawn_wrap::session_rules(session)?;
+        if self.env_allow_waived(Some(session), name, risk, args) {
+            return None;
+        }
+        match rules.as_str() {
+            "ask_all" if !LOOP_LOCAL_TOOLS.contains(&name) => {
+                Some(AlwaysAskWhy::Environment { name: env_name })
+            }
+            "ask_writes" if risk >= Risk::Mutating => {
+                Some(AlwaysAskWhy::Environment { name: env_name })
+            }
+            _ => None,
+        }
     }
 
     /// `id` or an ancestor is in [`Self::always_ask_unreadable`].
@@ -2289,14 +3239,28 @@ impl ToolRegistry {
         forced: Option<&AlwaysAskWhy>,
         args: &serde_json::Value,
     ) -> String {
+        if let Some(reason_or_env) = session_env_paused(session) {
+            if reason_or_env.starts_with("session paused:") || reason_or_env.contains(" — ") {
+                return reason_or_env;
+            }
+            return format!(
+                "environment {reason_or_env} is archived — re-activate it or pick another"
+            );
+        }
         match self.capped(session, name, risk) {
             Some(cap) => format!("denied: subagent is capped at {cap}"),
+            None if self.env_read_only(session, risk).is_some() => {
+                let env_name = self.env_read_only(session, risk).unwrap_or_default();
+                format!("environment {env_name} is read-only")
+            }
             None if self.human_only(Some(session), name, Some(args))
                 && self.owner_absent(session) =>
             {
                 "denied: only the owner can approve this, and this conversation is not the owner's (a contact's turn or a non-owner chat thread)".to_owned()
             }
-            None if self.always(Some(session), name, risk, forced).is_some() && self.owner_absent(session) => {
+            None if self.always_with_args(Some(session), name, risk, forced, Some(args)).is_some()
+                && self.owner_absent(session) =>
+            {
                 format!(
                     "always ask: {name} needs the owner's approval and the owner is not in this conversation"
                 )
@@ -2437,7 +3401,13 @@ impl ToolRegistry {
             &call.args,
             &secret_reads,
         );
-        let always = self.always(Some(call.session), name, spec.risk, forced.as_ref());
+        let always = self.always_with_args(
+            Some(call.session),
+            name,
+            spec.risk,
+            forced.as_ref(),
+            Some(&call.args),
+        );
         let mut card = None;
         match self.effective(
             Some(call.session),
@@ -2514,6 +3484,7 @@ impl ToolRegistry {
         let journal = self.journal.clone();
         let resources = self.resources_for(call.session);
         let inflight = self.inflight.clone();
+        let data_dir = self.config_path.parent().map(std::path::Path::to_path_buf);
         // 16 §5 (2026-11-11): only an owner's call may reach the local network.
         let lan = self.lan_allowed(call.session);
         let kind = Kind::Invoke {
@@ -2562,6 +3533,7 @@ impl ToolRegistry {
                     promote_after,
                     inflight,
                     lan,
+                    data_dir,
                 ))
                 .await;
             drop(running);
@@ -2735,7 +3707,7 @@ impl Message<ExternalApproval> for ToolRegistry {
             }
         };
         let human_only = self.human_only(Some(m.session), &m.tool, Some(&m.args));
-        let always_ask = self.always(Some(m.session), &m.tool, m.risk, None);
+        let always_ask = self.always_with_args(Some(m.session), &m.tool, m.risk, None, Some(&m.args));
         tokio::spawn(async move {
             let req = RequestApproval {
                 session: m.session,
@@ -2812,6 +3784,14 @@ impl Message<HiddenEpoch> for ToolRegistry {
 
     async fn handle(&mut self, _: HiddenEpoch, _: &mut Context<Self, Self::Reply>) -> u64 {
         self.hidden_epoch
+    }
+}
+
+impl Message<BumpHiddenEpoch> for ToolRegistry {
+    type Reply = ();
+
+    async fn handle(&mut self, _: BumpHiddenEpoch, _: &mut Context<Self, Self::Reply>) {
+        self.hidden_epoch += 1;
     }
 }
 
@@ -4005,7 +4985,13 @@ impl ToolRegistry {
         ) {
             Ok(a) => a.map(|approval| Card {
                 approval,
-                always_ask: self.always(Some(call.session), &call.name, spec.risk, forced.as_ref()),
+                always_ask: self.always_with_args(
+                    Some(call.session),
+                    &call.name,
+                    spec.risk,
+                    forced.as_ref(),
+                    Some(&call.args),
+                ),
                 secret_reads,
                 root_session,
             }),
@@ -4218,11 +5204,30 @@ async fn invoke(
     promote_after: Option<Duration>,
     inflight: Arc<Mutex<HashMap<(SessionId, String), CancellationToken>>>,
     lan: bool,
+    data_dir: Option<PathBuf>,
 ) -> ToolOutput {
     let session = call.session;
     let call_id = call.id.clone();
+    // 232 §17.1 H1/H2/H4: enforce in-daemon filesystem, network, browser-proxy, and
+    // host-automation gates for guarded sessions before approval cards or execution.
+    let guard_overlay = match crate::spawn_wrap::fetch_session_overlay(session).await {
+        Ok(ov) => ov.filter(|o| o.guarded),
+        Err(e) => return ToolOutput::err(format!("{}: environment overlay error: {e:#}", spec.name)),
+    };
+    if let Some(ov) = &guard_overlay
+        && let Err(why) =
+            crate::guard_gate::check_call(session, &spec.name, &call.args, ov, data_dir.as_deref())
+    {
+        return ToolOutput::err(why);
+    }
+    let filter_args = if guard_overlay.is_some() && matches!(spec.name.as_str(), "grep" | "glob") {
+        Some(call.args.clone())
+    } else {
+        None
+    };
     let suspend = || gate.as_ref().and_then(|g| g.suspend(session));
     let mut approved = None;
+    let mut approved_call_meta = None;
     if let Some(Card {
         approval,
         always_ask,
@@ -4271,6 +5276,11 @@ async fn invoke(
                 approved = Some(crate::approval::Approved {
                     id: r.id,
                     surface: if human_only { "owner" } else { "human" },
+                });
+                approved_call_meta = Some(crate::approval::ApprovedCall {
+                    session,
+                    tool: spec.name.clone(),
+                    args: call.args.clone(),
                 });
             }
             // Denied / timed out / unavailable: the suspension drops
@@ -4321,6 +5331,19 @@ async fn invoke(
         if let Err(e) = crate::secrets::expand_with(&mut call.args, &fetched) {
             return ToolOutput::err(e);
         }
+        // Re-check guard rules after secret expansion so placeholders cannot smuggle a
+        // denied path or URL past the pre-approval check.
+        if let Some(ov) = &guard_overlay
+            && let Err(why) = crate::guard_gate::check_call(
+                session,
+                &spec.name,
+                &call.args,
+                ov,
+                data_dir.as_deref(),
+            )
+        {
+            return ToolOutput::err(why);
+        }
     }
     let cancel = CancellationToken::new();
     let promote_after = promote_after.filter(|_| tool.promotable());
@@ -4348,12 +5371,17 @@ async fn invoke(
     // unknown), a gated tool reads *this* admission at dispatch rather than
     // a fresh generation minted by an off→on since the check above (50 §8),
     // and the web tools read the session's `egress::lan()`.
+    let effective_lan = lan
+        && !guard_overlay
+            .as_ref()
+            .is_some_and(|ov| crate::guard_gate::effective_fence(ov) != access_rules::Fence::Open);
     let body = activity.scope(communication::scope(
         admitted,
         crate::egress::scope(
-            lan,
-            crate::approval::approved_scope(
+            effective_lan,
+            crate::approval::approved_call_scope(
                 approved,
+                approved_call_meta,
                 async move { tool.call(call.args, cx).await },
             ),
         ),
@@ -4398,8 +5426,19 @@ async fn invoke(
         // batch's accounting back (a cancelled turn makes it a no-op).
         w.resume().await;
     }
+    // 232 §17.1 H1 & §20.3: filter grep/glob results outside grants (or under deny_paths/data_dir).
+    if let (Some(ov), Some(orig_args)) = (&guard_overlay, &filter_args) {
+        crate::guard_gate::filter_output_with_data_dir(
+            session,
+            &name,
+            orig_args,
+            ov,
+            data_dir.as_deref(),
+            &mut out,
+        );
+    }
     // Every arm: an error string may echo the expanded args.
-    crate::secrets::redact_output(&mut out);
+    crate::secrets::redact_output_for_session(session, &mut out);
     // 109 §3.3 step 7: the result row is per call, committed as it returns.
     journal.call_finished(session, &call_id, &out).await;
     out
@@ -10257,5 +11296,965 @@ pub(crate) mod tests {
                 .is_err()
         );
         assert_eq!(reg.ask(GetApprovalUxSettings).await.unwrap(), updated);
+    }
+
+    #[test]
+    fn env_policy_effective_and_always_with_approvals_off() {
+        let mut r = build(vec![Arc::new(Echo)], None);
+        r.approvals = false;
+        let session = SessionId::new();
+        r.pin.insert(session, false);
+
+        // Bare session: no env rules -> normal no-op with approvals off.
+        assert_eq!(
+            r.effective(Some(session), "echo", Risk::ReadOnly, false, &[], None, None),
+            PolicyAction::Allow
+        );
+        assert_eq!(
+            r.effective(Some(session), "edit", Risk::Mutating, false, &[], None, None),
+            PolicyAction::Allow
+        );
+        assert_eq!(
+            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, None),
+            PolicyAction::Allow
+        );
+        assert_eq!(r.always(Some(session), "shell", Risk::Destructive, None), None);
+
+        // ask_all: every non-loop-local call asks, even ReadOnly and with approvals off.
+        crate::spawn_wrap::set_session_rules(
+            session,
+            Some(("ask_all".to_owned(), "acme-prod".to_owned())),
+        );
+        assert_eq!(
+            r.effective(Some(session), "echo", Risk::ReadOnly, false, &[], None, None),
+            PolicyAction::Ask
+        );
+        assert_eq!(
+            r.always(Some(session), "echo", Risk::ReadOnly, None),
+            Some(AlwaysAskWhy::Environment {
+                name: "acme-prod".to_owned(),
+            })
+        );
+        assert_eq!(
+            AlwaysAskWhy::Environment {
+                name: "acme-prod".to_owned(),
+            }
+            .to_string(),
+            "environment acme-prod"
+        );
+        assert_eq!(
+            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, None),
+            PolicyAction::Ask
+        );
+        // Loop-local tool is not forced by ask_all.
+        assert_eq!(
+            r.always(Some(session), LOOP_LOCAL_TOOLS[0], Risk::ReadOnly, None),
+            None
+        );
+
+        // Owner absent + ask_all => Deny.
+        r.non_owner_thread.insert(session);
+        assert_eq!(
+            r.effective(Some(session), "echo", Risk::ReadOnly, false, &[], None, None),
+            PolicyAction::Deny
+        );
+        r.non_owner_thread.remove(&session);
+
+        // ask_writes: ReadOnly allowed, Mutating/Destructive ask with AlwaysAskWhy::Environment.
+        crate::spawn_wrap::set_session_rules(
+            session,
+            Some(("ask_writes".to_owned(), "acme-stage".to_owned())),
+        );
+        assert_eq!(
+            r.effective(Some(session), "echo", Risk::ReadOnly, false, &[], None, None),
+            PolicyAction::Allow
+        );
+        assert_eq!(r.always(Some(session), "echo", Risk::ReadOnly, None), None);
+        assert_eq!(
+            r.effective(Some(session), "edit", Risk::Mutating, false, &[], None, None),
+            PolicyAction::Ask
+        );
+        assert_eq!(
+            r.always(Some(session), "edit", Risk::Mutating, None),
+            Some(AlwaysAskWhy::Environment {
+                name: "acme-stage".to_owned(),
+            })
+        );
+        assert_eq!(
+            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, None),
+            PolicyAction::Ask
+        );
+
+        // read_only: ReadOnly allowed, Mutating/Destructive denied with environment reason.
+        crate::spawn_wrap::set_session_rules(
+            session,
+            Some(("read_only".to_owned(), "acme-ro".to_owned())),
+        );
+        assert_eq!(
+            r.effective(Some(session), "echo", Risk::ReadOnly, false, &[], None, None),
+            PolicyAction::Allow
+        );
+        assert_eq!(
+            r.effective(Some(session), "edit", Risk::Mutating, false, &[], None, None),
+            PolicyAction::Deny
+        );
+        assert_eq!(
+            r.denied(session, "edit", Risk::Mutating, None, &serde_json::json!({})),
+            "environment acme-ro is read-only"
+        );
+        assert_eq!(
+            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, None),
+            PolicyAction::Deny
+        );
+
+        // Clear back to bare session: returns to Allow.
+        crate::spawn_wrap::set_session_rules(session, None);
+        assert_eq!(
+            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, None),
+            PolicyAction::Allow
+        );
+    }
+
+    #[test]
+    fn paused_archived_env_refuses_every_tool_with_exact_message() {
+        let mut r = build(vec![], None);
+        r.approvals = false;
+        let session = SessionId::new();
+
+        set_session_env_paused(session, Some("acme-prod".to_owned()));
+        for (tool, risk) in [
+            ("read_file", Risk::ReadOnly),
+            ("edit", Risk::Mutating),
+            ("shell", Risk::Destructive),
+            (LOOP_LOCAL_TOOLS[0], Risk::ReadOnly),
+        ] {
+            assert_eq!(
+                r.effective(Some(session), tool, risk, false, &[], None, None),
+                PolicyAction::Deny,
+                "paused session must refuse {tool}"
+            );
+            assert_eq!(
+                r.denied(session, tool, risk, None, &serde_json::json!({})),
+                "environment acme-prod is archived — re-activate it or pick another"
+            );
+        }
+
+        set_session_env_paused(session, None);
+        assert_eq!(
+            r.effective(Some(session), "read_file", Risk::ReadOnly, false, &[], None, None),
+            PolicyAction::Allow
+        );
+    }
+
+    #[test]
+    fn l6_allow_pattern_waives_shell_regardless_of_static_risk_unless_destructive_verb() {
+        let mut r = build(vec![], None);
+        r.approvals = true;
+        let session = SessionId::new();
+
+        crate::spawn_wrap::set_session_rules(
+            session,
+            Some(("ask_all".to_owned(), "acme-prod".to_owned())),
+        );
+        let pat = add_env_allow_pattern(
+            session,
+            "acme-prod".to_owned(),
+            "kubectl".to_owned(),
+            3600,
+        )
+        .unwrap();
+
+        // ShellTool / StartTool are statically Risk::Destructive: a safe command matching the
+        // allow prefix MUST be waived.
+        let ok_args = serde_json::json!({ "command": "kubectl get pods -n default" });
+        for tool in ["shell", "start", "start_job"] {
+            assert_eq!(
+                r.effective(
+                    Some(session),
+                    tool,
+                    Risk::Destructive,
+                    false,
+                    &[],
+                    None,
+                    Some(&ok_args),
+                ),
+                PolicyAction::Allow,
+                "{tool} with safe kubectl get must be waived"
+            );
+        }
+
+        // Chained command NEVER matches prefix.
+        let chained = serde_json::json!({ "command": "kubectl get pods && rm -rf /tmp/x" });
+        assert_eq!(
+            r.effective(
+                Some(session),
+                "shell",
+                Risk::Destructive,
+                false,
+                &[],
+                None,
+                Some(&chained),
+            ),
+            PolicyAction::Ask
+        );
+
+        // Destructive verb after the matched prefix is NEVER waived.
+        let k_delete = serde_json::json!({ "command": "kubectl delete pod web-0 -n prod" });
+        assert_eq!(
+            r.effective(
+                Some(session),
+                "shell",
+                Risk::Destructive,
+                false,
+                &[],
+                None,
+                Some(&k_delete),
+            ),
+            PolicyAction::Ask
+        );
+
+        // Non-shell tool with Risk::Destructive is NEVER waived.
+        assert_eq!(
+            r.effective(
+                Some(session),
+                "delete_database",
+                Risk::Destructive,
+                false,
+                &[],
+                None,
+                Some(&ok_args),
+            ),
+            PolicyAction::Ask
+        );
+
+        // Revoking restores ask_all prompt.
+        assert!(revoke_env_allow_pattern(session, &pat.id));
+        assert_eq!(
+            r.effective(
+                Some(session),
+                "shell",
+                Risk::Destructive,
+                false,
+                &[],
+                None,
+                Some(&ok_args),
+            ),
+            PolicyAction::Ask
+        );
+
+        crate::spawn_wrap::set_session_rules(session, None);
+        clear_env_allow_patterns(session);
+    }
+
+    #[test]
+    fn l6_destructive_verb_list_blocks_all_specified_verbs_and_allows_safe_counterparts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let existing = tmp.path().join("existing.txt");
+        let existing_dir = tmp.path().join("dest_dir");
+        std::fs::create_dir_all(&existing_dir).unwrap();
+        std::fs::write(&existing, "keep").unwrap();
+        std::fs::write(existing_dir.join("src.txt"), "keep").unwrap();
+        let cwd = Some(tmp.path());
+
+        let is_destructive = |cmd: &str| {
+            let tokens = tokenize_argv(cmd).expect("valid argv");
+            command_tokens_are_destructive(&tokens, cwd)
+        };
+
+        // Every required destructive pattern must return true.
+        for cmd in [
+            "rm -rf /tmp/foo",
+            "/bin/rm file.txt",
+            "rmdir empty_dir",
+            "mv src.txt existing.txt",
+            "mv src.txt dest_dir",
+            "dd if=/dev/zero of=/tmp/out bs=1M count=1",
+            "mkfs /dev/sdb1",
+            "mkfs.ext4 /dev/sdb1",
+            "shred secret.txt",
+            "truncate -s 0 app.log",
+            "kubectl delete pod foo -n prod",
+            "kubectl -n prod drain node-1",
+            "kubectl --context prod cordon node-1",
+            "kubectl scale deployment/web --replicas=0",
+            "kubectl -n prod scale deployment/web --replicas 0",
+            "kubectl apply -f deploy.yaml --prune",
+            "kubectl apply --prune=true -f deploy.yaml",
+            "helm uninstall my-release -n prod",
+            "helm -n prod delete my-release",
+            "terraform destroy -auto-approve",
+            "terraform -chdir=infra apply -destroy",
+            "tofu destroy",
+            "tofu apply --destroy",
+            "pulumi destroy --yes",
+            "aws ec2 terminate-instances --instance-ids i-1234",
+            "aws --profile prod s3api delete-object --bucket b --key k",
+            "aws iam remove-role-from-instance-profile --role-name r",
+            "aws ecs deregister-task-definition --task-definition app:1",
+            "aws s3api put-bucket-policy --bucket b --policy file://p.json",
+            "gcloud compute instances delete vm-1 --zone us-central1-a",
+            "gcloud --project my-proj sql instances delete db-1",
+            "az vm delete -g my-rg -n vm-1 --yes",
+            "docker rm -f c1",
+            "docker rmi myimage:latest",
+            "docker system prune -af",
+            "git push --force origin main",
+            "git push -f origin main",
+            "git -C repo push -fu origin main",
+            "git reset --hard HEAD~1",
+            "git clean -f",
+            "git clean -fdx",
+            "psql -c 'DROP TABLE users;'",
+            "psql -U postgres --command='truncate orders;'",
+            "mysql -e 'DROP DATABASE prod'",
+            "mysql --execute 'TRUNCATE TABLE sessions'",
+            "sudo ls /root",
+            "sudo kubectl get pods",
+            "env FOO=1 sudo id",
+            "kubectl get pods sudo",
+            "env FOO=bar rm foo.txt",
+            "xargs rm -f",
+        ] {
+            assert!(is_destructive(cmd), "expected destructive: `{cmd}`");
+        }
+
+        // Safe counterparts must return false.
+        for cmd in [
+            "kubectl get pods -n prod",
+            "kubectl describe deployment web",
+            "kubectl scale deployment/web --replicas=3",
+            "kubectl apply -f deploy.yaml",
+            "helm list -n prod",
+            "terraform plan",
+            "terraform apply -auto-approve",
+            "tofu plan",
+            "pulumi preview",
+            "aws ec2 describe-instances",
+            "aws --profile prod s3api list-objects-v2 --bucket b",
+            "gcloud compute instances list",
+            "az vm list -g my-rg",
+            "docker ps",
+            "docker logs c1",
+            "docker system df",
+            "git status",
+            "git push origin feat/ok",
+            "git reset --soft HEAD~1",
+            "git clean -n",
+            "psql -c 'SELECT count(*) FROM users;'",
+            "psql -c 'SELECT dropout, truncated_at FROM metrics;'",
+            "mysql -e 'SHOW TABLES;'",
+            "mv src.txt brand_new_name.txt",
+            "mv -n src.txt existing.txt",
+            "mv other_new.txt dest_dir",
+        ] {
+            assert!(!is_destructive(cmd), "expected safe (non-destructive): `{cmd}`");
+        }
+    }
+
+    #[test]
+    fn env_unhides_mcp_server_for_session_only() {
+        struct FakeMcpTool;
+        impl crate::ErasedTool for FakeMcpTool {
+            fn spec(&self) -> ToolSpec {
+                ToolSpec {
+                    name: "k8s_pods".into(),
+                    description: "list pods".into(),
+                    schema: serde_json::json!({"type": "object"}),
+                    risk: Risk::ReadOnly,
+                    direct: false,
+                    returns: "str".into(),
+                }
+            }
+            fn source(&self) -> ToolSource {
+                ToolSource::Mcp {
+                    server: "kubernetes".into(),
+                    entry: crate::McpEntry::Stdio {
+                        command: "k8s-mcp".into(),
+                        args: vec![],
+                        cwd: None,
+                        env: vec![],
+                        repo: None,
+                    },
+                }
+            }
+            fn call(
+                &self,
+                _: serde_json::Value,
+                _: ToolCx,
+            ) -> futures::future::BoxFuture<'_, anyhow::Result<ToolOutput>> {
+                Box::pin(async { Ok(ToolOutput::ok("ok")) })
+            }
+        }
+
+        let mut r = build(vec![Arc::new(FakeMcpTool)], None);
+        let session = SessionId::new();
+        let other = SessionId::new();
+        // Hide the server on both sessions.
+        r.hidden
+            .entry(session)
+            .or_default()
+            .insert(mcp_server_key("kubernetes"));
+        r.hidden
+            .entry(other)
+            .or_default()
+            .insert(mcp_server_key("kubernetes"));
+        assert!(r.is_hidden(session, "k8s_pods"));
+        assert!(r.is_hidden(other, "k8s_pods"));
+
+        // Active env unhides `kubernetes` for `session` only.
+        crate::spawn_wrap::set_session_mcp_servers(session, vec!["kubernetes".to_owned()]);
+        assert!(!r.is_hidden(session, "k8s_pods"));
+        assert!(r.is_hidden(other, "k8s_pods"));
+
+        // Turning env off re-hides it.
+        crate::spawn_wrap::set_session_mcp_servers(session, Vec::new());
+        assert!(r.is_hidden(session, "k8s_pods"));
+    }
+
+    /// Minimal stub tool with configurable name, risk, and source for H1–H4 registry tests.
+    struct NamedStubTool {
+        name: &'static str,
+        risk: Risk,
+        source: ToolSource,
+    }
+
+    impl NamedStubTool {
+        fn native(name: &'static str, risk: Risk) -> DynTool {
+            Arc::new(Self {
+                name,
+                risk,
+                source: ToolSource::native(),
+            })
+        }
+
+        fn mcp(name: &'static str, server: &str) -> DynTool {
+            Arc::new(Self {
+                name,
+                risk: Risk::ReadOnly,
+                source: ToolSource::Mcp {
+                    server: server.to_owned(),
+                    entry: crate::McpEntry::Stdio {
+                        command: format!("{server}-mcp"),
+                        args: vec![],
+                        cwd: None,
+                        env: vec![],
+                        repo: None,
+                    },
+                },
+            })
+        }
+    }
+
+    impl crate::ErasedTool for NamedStubTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: self.name.to_owned(),
+                description: format!("stub {}", self.name),
+                schema: serde_json::json!({"type": "object"}),
+                risk: self.risk,
+                direct: false,
+                returns: "str".into(),
+            }
+        }
+
+        fn source(&self) -> ToolSource {
+            self.source.clone()
+        }
+
+        fn call(
+            &self,
+            _: serde_json::Value,
+            _: ToolCx,
+        ) -> futures::future::BoxFuture<'_, anyhow::Result<ToolOutput>> {
+            let name = self.name;
+            Box::pin(async move { Ok(ToolOutput::ok(format!("ran:{name}"))) })
+        }
+    }
+
+    fn no_prompt_registry(tools: Vec<DynTool>) -> ActorRef<ToolRegistry> {
+        let mut r = build(tools, None);
+        r.approvals = false;
+        r.communication = Some(Switch::new(true));
+        ToolRegistry::spawn(r)
+    }
+
+    fn call_with(name: &str, session: SessionId, args: serde_json::Value) -> ToolCall {
+        ToolCall {
+            id: "1".into(),
+            name: name.into(),
+            args,
+            session,
+            quiet: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn guarded_h1_file_tools_deny_ungranted_and_allow_granted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let allowed_dir = tmp.path().join("allowed");
+        let denied_dir = tmp.path().join("denied");
+        std::fs::create_dir_all(&allowed_dir).unwrap();
+        std::fs::create_dir_all(&denied_dir).unwrap();
+        let allowed_file = allowed_dir.join("ok.txt");
+        let denied_file = denied_dir.join("secret.txt");
+        std::fs::write(&allowed_file, "hello").unwrap();
+        std::fs::write(&denied_file, "topsecret").unwrap();
+
+        let reg = no_prompt_registry(vec![
+            Arc::new(crate::fs::ReadFile),
+            Arc::new(crate::fs::WriteFile),
+            NamedStubTool::native("show_diff", Risk::ReadOnly),
+        ]);
+
+        let guarded = SessionId::new();
+        let bare = SessionId::new();
+        crate::spawn_wrap::sync_overlay_cache(
+            guarded,
+            Some(&crate::spawn_wrap::SessionOverlay {
+                env_names: vec!["acme-prod".to_owned()],
+                guarded: true,
+                fence: "strict".to_owned(),
+                path_grants: vec![crate::spawn_wrap::GuardPathGrant {
+                    glob: format!("{}/**", allowed_dir.display()),
+                    write: false,
+                }],
+                ..Default::default()
+            }),
+        );
+
+        // Guarded read_file ~/.aws/credentials -> denied without touching disk.
+        let out = reg
+            .ask(Invoke(call_with(
+                "read_file",
+                guarded,
+                serde_json::json!({ "path": "~/.aws/credentials" }),
+            )))
+            .await
+            .unwrap();
+        assert!(out.is_error, "expected deny, got: {}", out.content);
+        assert!(
+            out.content.contains("denied by environment acme-prod"),
+            "unexpected error: {}",
+            out.content
+        );
+
+        // Guarded read_file on ungranted sibling file -> denied.
+        let out = reg
+            .ask(Invoke(call_with(
+                "read_file",
+                guarded,
+                serde_json::json!({ "path": denied_file }),
+            )))
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(out.content.contains("denied by environment acme-prod"));
+
+        // Guarded read_file on granted file -> allowed.
+        let out = reg
+            .ask(Invoke(call_with(
+                "read_file",
+                guarded,
+                serde_json::json!({ "path": allowed_file }),
+            )))
+            .await
+            .unwrap();
+        assert!(!out.is_error, "expected allow, got: {}", out.content);
+        assert!(out.content.contains("hello"));
+
+        // Guarded write_file on read-only granted path -> denied.
+        let out = reg
+            .ask(Invoke(call_with(
+                "write_file",
+                guarded,
+                serde_json::json!({ "path": allowed_file, "content": "nope" }),
+            )))
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(out.content.contains("denied by environment acme-prod"));
+
+        // Guarded show_diff with ungranted file_b -> denied.
+        let out = reg
+            .ask(Invoke(call_with(
+                "show_diff",
+                guarded,
+                serde_json::json!({ "file_a": allowed_file, "file_b": denied_file }),
+            )))
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(out.content.contains("denied by environment acme-prod"));
+
+        // Bare session is unaffected and can read denied_file.
+        let out = reg
+            .ask(Invoke(call_with(
+                "read_file",
+                bare,
+                serde_json::json!({ "path": denied_file }),
+            )))
+            .await
+            .unwrap();
+        assert!(!out.is_error, "bare session failed: {}", out.content);
+        assert!(out.content.contains("topsecret"));
+
+        crate::spawn_wrap::sync_overlay_cache(guarded, None);
+    }
+
+    #[tokio::test]
+    async fn guarded_h1_grep_and_glob_filter_results_outside_grants() {
+        let tmp = tempfile::tempdir().unwrap();
+        let allowed_dir = tmp.path().join("allowed");
+        let denied_dir = tmp.path().join("denied");
+        std::fs::create_dir_all(&allowed_dir).unwrap();
+        std::fs::create_dir_all(&denied_dir).unwrap();
+        std::fs::write(allowed_dir.join("ok.txt"), "needle in allowed\n").unwrap();
+        std::fs::write(denied_dir.join("secret.txt"), "needle in denied\n").unwrap();
+
+        let reg = no_prompt_registry(vec![
+            Arc::new(crate::fs::Grep),
+            Arc::new(crate::glob::Glob),
+        ]);
+
+        let guarded = SessionId::new();
+        let bare = SessionId::new();
+        crate::spawn_wrap::sync_overlay_cache(
+            guarded,
+            Some(&crate::spawn_wrap::SessionOverlay {
+                env_names: vec!["acme-prod".to_owned()],
+                guarded: true,
+                fence: "strict".to_owned(),
+                path_grants: vec![crate::spawn_wrap::GuardPathGrant {
+                    glob: format!("{}/**", allowed_dir.display()),
+                    write: false,
+                }],
+                ..Default::default()
+            }),
+        );
+
+        // Guarded grep over parent dir returns only granted match (filtered, not errored).
+        let out = reg
+            .ask(Invoke(call_with(
+                "grep",
+                guarded,
+                serde_json::json!({ "pattern": "needle", "path": tmp.path() }),
+            )))
+            .await
+            .unwrap();
+        assert!(!out.is_error, "grep errored: {}", out.content);
+        assert!(out.content.contains("ok.txt"), "got: {}", out.content);
+        assert!(!out.content.contains("secret.txt"), "leaked: {}", out.content);
+        assert!(!out.content.contains("denied"), "leaked: {}", out.content);
+
+        // Guarded glob over parent dir returns only granted file (text + structured).
+        let out = reg
+            .ask(Invoke(call_with(
+                "glob",
+                guarded,
+                serde_json::json!({ "pattern": "*.txt", "path": tmp.path() }),
+            )))
+            .await
+            .unwrap();
+        assert!(!out.is_error, "glob errored: {}", out.content);
+        assert!(out.content.contains("ok.txt"), "got: {}", out.content);
+        assert!(!out.content.contains("secret.txt"), "leaked: {}", out.content);
+
+        // Bare session sees both matches.
+        let out = reg
+            .ask(Invoke(call_with(
+                "grep",
+                bare,
+                serde_json::json!({ "pattern": "needle", "path": tmp.path() }),
+            )))
+            .await
+            .unwrap();
+        assert!(!out.is_error);
+        assert!(out.content.contains("ok.txt"));
+        assert!(out.content.contains("secret.txt"));
+
+        crate::spawn_wrap::sync_overlay_cache(guarded, None);
+    }
+
+    #[tokio::test]
+    async fn guarded_h2_network_tools_enforced_against_host_rules() {
+        let reg = no_prompt_registry(vec![
+            NamedStubTool::native("http_request", Risk::ReadOnly),
+            NamedStubTool::native("read_url", Risk::ReadOnly),
+            NamedStubTool::native("search_web", Risk::ReadOnly),
+            NamedStubTool::native("search_x", Risk::ReadOnly),
+            NamedStubTool::native("site_call", Risk::ReadOnly),
+            NamedStubTool::native("browser_open", Risk::ReadOnly),
+        ]);
+
+        let guarded = SessionId::new();
+        let bare = SessionId::new();
+        crate::spawn_wrap::sync_overlay_cache(
+            guarded,
+            Some(&crate::spawn_wrap::SessionOverlay {
+                env_names: vec!["acme-prod".to_owned()],
+                guarded: true,
+                fence: "strict".to_owned(),
+                host_rules: vec![
+                    "*.allowed.example:443".to_owned(),
+                    "crates.io:443".to_owned(),
+                ],
+                ..Default::default()
+            }),
+        );
+
+        // Ungranted host denied.
+        let out = reg
+            .ask(Invoke(call_with(
+                "http_request",
+                guarded,
+                serde_json::json!({ "url": "https://evil.example/data", "method": "GET" }),
+            )))
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(out.content.contains("denied by environment acme-prod"));
+
+        // Metadata IP denied.
+        let out = reg
+            .ask(Invoke(call_with(
+                "read_url",
+                guarded,
+                serde_json::json!({ "url": "http://169.254.169.254/latest/meta-data/" }),
+            )))
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(out.content.contains("denied by environment acme-prod"));
+
+        // Granted host allowed.
+        let out = reg
+            .ask(Invoke(call_with(
+                "http_request",
+                guarded,
+                serde_json::json!({ "url": "https://api.allowed.example/v1", "method": "GET" }),
+            )))
+            .await
+            .unwrap();
+        assert!(!out.is_error, "expected allow, got: {}", out.content);
+        assert_eq!(out.content, "ran:http_request");
+
+        // site_call allowed for granted domain, denied for ungranted.
+        let out = reg
+            .ask(Invoke(call_with(
+                "site_call",
+                guarded,
+                serde_json::json!({ "route": "crates.io:GET:/api/v1/crates" }),
+            )))
+            .await
+            .unwrap();
+        assert!(!out.is_error, "expected site_call allow, got: {}", out.content);
+
+        let out = reg
+            .ask(Invoke(call_with(
+                "site_call",
+                guarded,
+                serde_json::json!({ "route": "evil.org:GET:/secret" }),
+            )))
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(out.content.contains("denied by environment acme-prod"));
+
+        // search_web and search_x denied when provider hosts are not granted.
+        let out = reg
+            .ask(Invoke(call_with(
+                "search_web",
+                guarded,
+                serde_json::json!({ "query": "rust" }),
+            )))
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(out.content.contains("denied by environment acme-prod"));
+
+        let out = reg
+            .ask(Invoke(call_with(
+                "search_x",
+                guarded,
+                serde_json::json!({ "query": "rust" }),
+            )))
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(out.content.contains("denied by environment acme-prod"));
+
+        // browser_open denied in guarded session when no per-session guard proxy is exposed.
+        let out = reg
+            .ask(Invoke(call_with(
+                "browser_open",
+                guarded,
+                serde_json::json!({ "url": "https://api.allowed.example/" }),
+            )))
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(out.content.contains("denied by environment acme-prod"));
+
+        // Bare session is unaffected.
+        let out = reg
+            .ask(Invoke(call_with(
+                "http_request",
+                bare,
+                serde_json::json!({ "url": "https://evil.example/data", "method": "GET" }),
+            )))
+            .await
+            .unwrap();
+        assert!(!out.is_error);
+        assert_eq!(out.content, "ran:http_request");
+
+        crate::spawn_wrap::sync_overlay_cache(guarded, None);
+    }
+
+    #[tokio::test]
+    async fn guarded_h3_mcp_listing_shows_only_env_granted_servers() {
+        let reg = no_prompt_registry(vec![
+            NamedStubTool::mcp("k8s_pods", "kubernetes"),
+            NamedStubTool::mcp("gh_issues", "github"),
+            NamedStubTool::native("echo", Risk::ReadOnly),
+        ]);
+
+        let guarded = SessionId::new();
+        let bare = SessionId::new();
+        crate::spawn_wrap::sync_overlay_cache(
+            guarded,
+            Some(&crate::spawn_wrap::SessionOverlay {
+                env_names: vec!["acme-prod".to_owned()],
+                guarded: true,
+                mcp_servers: vec!["kubernetes".to_owned()],
+                ..Default::default()
+            }),
+        );
+
+        // Guarded session sees `kubernetes` (and native `echo`), NOT global `github`.
+        let guarded_names: Vec<String> = reg
+            .ask(ListTools(Some(guarded)))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert!(guarded_names.contains(&"k8s_pods".to_owned()));
+        assert!(guarded_names.contains(&"echo".to_owned()));
+        assert!(!guarded_names.contains(&"gh_issues".to_owned()));
+
+        // Calling the ungranted MCP tool fails as unknown/hidden.
+        let out = reg
+            .ask(Invoke(call_with("gh_issues", guarded, serde_json::json!({}))))
+            .await
+            .unwrap();
+        assert!(out.is_error);
+
+        // Bare session still sees both MCP servers.
+        let bare_names: Vec<String> = reg
+            .ask(ListTools(Some(bare)))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert!(bare_names.contains(&"k8s_pods".to_owned()));
+        assert!(bare_names.contains(&"gh_issues".to_owned()));
+
+        crate::spawn_wrap::sync_overlay_cache(guarded, None);
+    }
+
+    #[tokio::test]
+    async fn guarded_h4_host_automation_and_remote_spawns_denied_unless_opted_in() {
+        let reg = no_prompt_registry(vec![
+            NamedStubTool::native("computer_screenshot", Risk::ReadOnly),
+            NamedStubTool::native("applescript", Risk::Destructive),
+            NamedStubTool::native("sandbox_create", Risk::Mutating),
+            NamedStubTool::native("node_shell", Risk::Destructive),
+            NamedStubTool::native("send", Risk::Mutating),
+            NamedStubTool::native("spawn_subagent", Risk::ReadOnly),
+        ]);
+
+        let guarded = SessionId::new();
+        let guarded_allowed = SessionId::new();
+        let bare = SessionId::new();
+        crate::spawn_wrap::sync_overlay_cache(
+            guarded,
+            Some(&crate::spawn_wrap::SessionOverlay {
+                env_names: vec!["acme-prod".to_owned()],
+                guarded: true,
+                allow_host_automation: false,
+                ..Default::default()
+            }),
+        );
+        crate::spawn_wrap::sync_overlay_cache(
+            guarded_allowed,
+            Some(&crate::spawn_wrap::SessionOverlay {
+                env_names: vec!["acme-desktop".to_owned()],
+                guarded: true,
+                allow_host_automation: true,
+                ..Default::default()
+            }),
+        );
+
+        for (tool, args) in [
+            ("computer_screenshot", serde_json::json!({})),
+            ("applescript", serde_json::json!({ "script": "return 1" })),
+            ("sandbox_create", serde_json::json!({})),
+            ("node_shell", serde_json::json!({ "command": "id" })),
+            ("send", serde_json::json!({ "id": "remote:t1", "text": "hi" })),
+            (
+                "spawn_subagent",
+                serde_json::json!({ "task": "hi", "agent": "claude@mac-studio" }),
+            ),
+        ] {
+            let out = reg
+                .ask(Invoke(call_with(tool, guarded, args)))
+                .await
+                .unwrap();
+            assert!(out.is_error, "expected {tool} denied, got: {}", out.content);
+            assert!(
+                out.content.contains("denied by environment acme-prod"),
+                "unexpected error for {tool}: {}",
+                out.content
+            );
+        }
+
+        // Local theuth subagent (no `agent` field) is still allowed (inherits guard).
+        let out = reg
+            .ask(Invoke(call_with(
+                "spawn_subagent",
+                guarded,
+                serde_json::json!({ "task": "local child" }),
+            )))
+            .await
+            .unwrap();
+        assert!(!out.is_error, "local subagent denied: {}", out.content);
+
+        // With `allow_host_automation: true`, computer_screenshot is permitted.
+        let out = reg
+            .ask(Invoke(call_with(
+                "computer_screenshot",
+                guarded_allowed,
+                serde_json::json!({}),
+            )))
+            .await
+            .unwrap();
+        assert!(!out.is_error, "expected allowed, got: {}", out.content);
+        assert_eq!(out.content, "ran:computer_screenshot");
+
+        // Bare session is unaffected.
+        let out = reg
+            .ask(Invoke(call_with(
+                "computer_screenshot",
+                bare,
+                serde_json::json!({}),
+            )))
+            .await
+            .unwrap();
+        assert!(!out.is_error);
+        assert_eq!(out.content, "ran:computer_screenshot");
+
+        crate::spawn_wrap::sync_overlay_cache(guarded, None);
+        crate::spawn_wrap::sync_overlay_cache(guarded_allowed, None);
     }
 }

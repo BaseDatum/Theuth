@@ -215,6 +215,10 @@ impl Provider for Firecrawl {
         Some(self.timeout)
     }
 
+    fn api_urls(&self) -> Vec<String> {
+        vec![self.base.clone()]
+    }
+
     fn meta(&self) -> ProviderMeta {
         ProviderMeta {
             name: NAME,

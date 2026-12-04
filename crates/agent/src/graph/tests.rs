@@ -37,6 +37,7 @@ fn row(parent: Option<SessionId>, updated: u64) -> SessionSummary {
         memory: Default::default(),
         observed: None,
         mesh_id: None,
+        environments: Vec::new(),
     }
 }
 

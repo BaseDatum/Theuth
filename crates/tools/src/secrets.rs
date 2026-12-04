@@ -402,6 +402,29 @@ pub fn max_literal_len() -> usize {
     active().map_or(0, |s| s.max_literal_len())
 }
 
+std::thread_local! {
+    static REDACT_SESSION: std::cell::Cell<Option<SessionId>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` with `session` active as the redaction/L7-learning scope for this thread (232 M9).
+pub fn with_session<R>(session: SessionId, f: impl FnOnce() -> R) -> R {
+    struct Reset(Option<SessionId>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            REDACT_SESSION.with(|c| c.set(self.0));
+        }
+    }
+    let prev = REDACT_SESSION.with(|c| c.replace(Some(session)));
+    let _reset = Reset(prev);
+    f()
+}
+
+/// Active redaction session set by [`with_session`], if any.
+#[must_use]
+pub fn current_session() -> Option<SessionId> {
+    REDACT_SESSION.with(std::cell::Cell::get)
+}
+
 /// [`redact`] over `content` and every string in `structured`.
 pub fn redact_output(out: &mut ToolOutput) {
     let Some(s) = active() else { return };
@@ -411,6 +434,12 @@ pub fn redact_output(out: &mut ToolOutput) {
     if let Some(v) = out.structured.as_mut() {
         s.redact_value(v);
     }
+}
+
+/// [`redact_output`] scoped to `session` so any L7 surfaced secrets learned from `out`
+/// remain isolated to `session` (232 M9).
+pub fn redact_output_for_session(session: SessionId, out: &mut ToolOutput) {
+    with_session(session, || redact_output(out));
 }
 
 #[cfg(test)]

@@ -236,16 +236,17 @@ impl Tool for ScrapeUrlTool {
     async fn call(&self, a: ScrapeUrlArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
         let url = parse_url(&a.url)?;
         let prog = progress(&cx);
-        let page = self
-            .0
-            .scrape_url(
+        let page = web::fetch::scope_session(
+            cx.session,
+            self.0.scrape_url(
                 &url,
                 a.rendered.unwrap_or(false),
                 a.only_main_content.unwrap_or(true),
                 a.source.unwrap_or_default(),
                 Some(&prog),
-            )
-            .await?;
+            ),
+        )
+        .await?;
         let formats = a.formats.unwrap_or_else(|| vec![PageFormat::Markdown]);
         let via = page.via.clone();
         let resp = scrape_response(
@@ -454,7 +455,11 @@ impl Tool for CrawlTool {
         opts.only_main_content = a.only_main_content.unwrap_or(true);
         opts.max_chars_per_page = a.max_chars_per_page.map_or(PAGE_CAP, |n| n as usize).max(1);
         let prog = progress(&cx);
-        let crawled = self.0.crawl(url, opts, Some(&prog)).await?;
+        let crawled = web::fetch::scope_session(
+            cx.session,
+            self.0.crawl(url, opts, Some(&prog)),
+        )
+        .await?;
         let format = a.format.unwrap_or_default();
         let result = crawl_result(crawled, format);
         let text = crawl_text(&result, format);
@@ -580,10 +585,11 @@ impl Tool for MapTool {
         opts.allow_subdomains = a.include_subdomains.unwrap_or(true);
         opts.ignore_query_parameters = a.ignore_query_parameters.unwrap_or(true);
         let prog = progress(&cx);
-        let hits = self
-            .0
-            .map(url, opts, a.search.as_deref(), Some(&prog))
-            .await?;
+        let hits = web::fetch::scope_session(
+            cx.session,
+            self.0.map(url, opts, a.search.as_deref(), Some(&prog)),
+        )
+        .await?;
         let mut text = String::new();
         let mut rows = Vec::with_capacity(hits.len());
         for h in &hits {
@@ -792,5 +798,143 @@ mod tests {
             ..hit
         };
         assert_eq!(map_line(&bare), "https://e.com/  [frontier]");
+    }
+
+    #[tokio::test]
+    async fn b4_scrape_crawl_and_map_refuse_redirects_to_metadata_or_denied_host() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/to-meta"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", "http://169.254.169.254/latest/meta-data/"),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/to-evil"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", "https://evil.example/secret"),
+            )
+            .mount(&server)
+            .await;
+
+        let addr = *server.address();
+        let fetcher = web::fetch::Fetcher::new("theuth-test", 2_097_152, 5)
+            .unwrap()
+            .allowing(vec![addr]);
+        let scrape = Arc::new(Scrape::new(fetcher, crate::ScrapeConfig::default()));
+
+        let guarded_session = runtime::SessionId::new();
+        tools::spawn_wrap::sync_overlay_cache(
+            guarded_session,
+            Some(&tools::spawn_wrap::SessionOverlay {
+                env_names: vec!["acme-prod".to_owned()],
+                guarded: true,
+                fence: "strict".to_owned(),
+                host_rules: vec![format!("127.0.0.1:{}", addr.port())],
+                ..Default::default()
+            }),
+        );
+
+        let mk_cx = || ToolCx {
+            session: guarded_session,
+            call_id: "c".into(),
+            quiet: false,
+            resources: tools::SessionResources::durable_arc(&std::env::temp_dir()),
+            cancel: tools::CancellationToken::new(),
+            promote_after: None,
+        };
+
+        // 1. scrape_url refuses redirect to 169.254.169.254 and to denied host.
+        let scrape_tool = ScrapeUrlTool(Arc::clone(&scrape));
+        for target in ["/to-meta", "/to-evil"] {
+            let err = scrape_tool
+                .call(
+                    ScrapeUrlArgs {
+                        url: format!("{}{target}", server.uri()),
+                        formats: None,
+                        only_main_content: None,
+                        max_chars: None,
+                        rendered: Some(false),
+                        offset: None,
+                        compact: None,
+                        source: Some(web::tools::Source::Page),
+                    },
+                    mk_cx(),
+                )
+                .await
+                .expect_err("scrape_url must refuse guarded redirect");
+            assert!(
+                err.to_string().contains("denied by environment acme-prod"),
+                "scrape_url {target} expected guard denial, got: {err:#}"
+            );
+        }
+
+        // 2. crawl skips redirect to denied host with guard denial (0 pages fetched).
+        let crawl_tool = CrawlTool(Arc::clone(&scrape));
+        let crawled = crawl_tool
+            .call(
+                CrawlArgs {
+                    url: format!("{}/to-evil", server.uri()),
+                    limit: Some(2),
+                    max_depth: Some(1),
+                    ignore_paths: None,
+                    include_paths: None,
+                    same_domain: Some(true),
+                    sitemap: Some(SitemapMode::Skip),
+                    crawl_entire_domain: None,
+                    allow_subdomains: None,
+                    regex_on_full_url: None,
+                    ignore_query_parameters: None,
+                    delay_ms: Some(0),
+                    only_main_content: None,
+                    format: None,
+                    max_chars_per_page: None,
+                },
+                mk_cx(),
+            )
+            .await
+            .unwrap();
+        let structured = crawled.structured.expect("crawl structured");
+        assert!(structured["pages"].as_array().unwrap().is_empty());
+        let skipped = structured["skipped"].as_array().unwrap();
+        assert!(
+            skipped.iter().any(|s| s["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("denied by environment acme-prod")),
+            "crawl skipped must report guard denial: {skipped:?}"
+        );
+
+        // 3. map_site does not follow redirect to 169.254.169.254.
+        let map_tool = MapTool(Arc::clone(&scrape));
+        let mapped = map_tool
+            .call(
+                MapArgs {
+                    url: format!("{}/to-meta", server.uri()),
+                    limit: Some(5),
+                    search: None,
+                    include_subdomains: None,
+                    ignore_query_parameters: None,
+                },
+                mk_cx(),
+            )
+            .await
+            .unwrap();
+        let rows = mapped.structured.expect("map structured");
+        let rows = rows.as_array().unwrap();
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r["url"].as_str().unwrap_or("").contains("169.254.169.254")),
+            "map_site must never reach 169.254.169.254: {rows:?}"
+        );
+
+        tools::spawn_wrap::sync_overlay_cache(guarded_session, None);
     }
 }

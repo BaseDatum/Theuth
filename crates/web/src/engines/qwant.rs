@@ -64,6 +64,10 @@ impl Provider for Qwant {
         META
     }
 
+    fn api_urls(&self) -> Vec<String> {
+        vec![self.api.clone()]
+    }
+
     async fn search(
         &self,
         client: &reqwest::Client,

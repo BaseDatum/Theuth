@@ -274,12 +274,15 @@ impl Tool for HttpRequestTool {
             .to_owned()
     }
 
-    async fn call(&self, a: HttpRequestArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
+    async fn call(&self, a: HttpRequestArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
         let p = match prepare(&a) {
             Ok(p) => p,
             Err(e) => return Ok(ToolOutput::err(e)),
         };
-        let sent = self.fetcher.request(p.method, &a.url, &p.headers, p.body);
+        let sent = crate::fetch::scope_session(
+            cx.session,
+            self.fetcher.request(p.method, &a.url, &p.headers, p.body),
+        );
         match tokio::time::timeout(self.deadline, sent).await {
             Ok(Ok(raw)) => Ok(respond(p.method, raw)),
             Ok(Err(e)) => Ok(ToolOutput::err(e.to_string())),

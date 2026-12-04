@@ -664,6 +664,8 @@ pub struct Spec {
     /// `cap:` — the run's tool risk ceiling (136 D4): `read_only | mutating |
     /// destructive` → `tools::SetCap` on every fire; `None` = unchanged.
     pub cap: Option<::tools::Risk>,
+    /// `environments:` — environment names activated on the run's session at fire start (232 §17.4 L3).
+    pub environments: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -699,6 +701,7 @@ struct FrontMatter {
     run_timeout: Option<String>,
     budget: Option<String>,
     cap: Option<String>,
+    environments: Option<Vec<String>>,
 }
 
 /// Parse one file's text. `Err` is the user-facing reason (`cron: …`,
@@ -1023,6 +1026,13 @@ pub fn parse(name: &str, text: &str) -> Result<Spec, String> {
         run_timeout,
         budget,
         cap,
+        environments: fm
+            .environments
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| e.trim().to_string())
+            .filter(|e| !e.is_empty())
+            .collect(),
     })
 }
 
@@ -1260,6 +1270,8 @@ pub struct FileArgs<'a> {
     pub budget: Option<&'a str>,
     /// `cap:` — written only when present (136 D4).
     pub cap: Option<&'a str>,
+    /// `environments:` — written only when non-empty (232 §17.4 L3).
+    pub environments: &'a [String],
     /// Body.
     pub prompt: &'a str,
 }
@@ -1340,6 +1352,10 @@ pub struct ScheduleFile {
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub cap: Option<String>,
+    /// `environments:` as written (232 §17.4 L3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub environments: Vec<String>,
     /// Body, trimmed.
     pub prompt: String,
 }
@@ -1383,6 +1399,13 @@ impl ScheduleFile {
             run_timeout: fm.run_timeout,
             budget: fm.budget,
             cap: fm.cap,
+            environments: fm
+                .environments
+                .unwrap_or_default()
+                .into_iter()
+                .map(|e| e.trim().to_string())
+                .filter(|e| !e.is_empty())
+                .collect(),
             prompt: parsed.content.trim().to_string(),
         })
     }
@@ -1422,6 +1445,7 @@ impl ScheduleFile {
             run_timeout: some(&self.run_timeout),
             budget: some(&self.budget),
             cap: some(&self.cap),
+            environments: &self.environments,
             prompt: &self.prompt,
         }
     }
@@ -1594,6 +1618,18 @@ pub fn render(a: &FileArgs<'_>) -> String {
     }
     if let Some(v) = a.engine {
         s.push_str(&format!("engine: {}\n", v.trim()));
+    }
+    if !a.environments.is_empty() {
+        let items: Vec<String> = a
+            .environments
+            .iter()
+            .map(|e| e.trim())
+            .filter(|e| !e.is_empty())
+            .map(yaml_str)
+            .collect();
+        if !items.is_empty() {
+            s.push_str(&format!("environments: [{}]\n", items.join(", ")));
+        }
     }
     s.push_str("---\n\n");
     s.push_str(a.prompt.trim());
@@ -1806,6 +1842,7 @@ mod tests {
         run_timeout: None,
         budget: None,
         cap: None,
+        environments: &[],
         prompt: "p",
     };
 
@@ -2740,5 +2777,22 @@ mod tests {
             .unwrap_err()
             .contains("unknown operator")
         );
+    }
+
+    #[test]
+    fn environments_front_matter_parses_and_round_trips() {
+        let text = md("every: 1h\nenvironments: [acme-staging, metrics-ro]", "Check metrics.");
+        let spec = parse("health", &text).expect("parse environments front matter");
+        assert_eq!(spec.environments, vec!["acme-staging", "metrics-ro"]);
+
+        let sf = ScheduleFile::read("health", &text).expect("read ScheduleFile");
+        assert_eq!(sf.environments, vec!["acme-staging", "metrics-ro"]);
+        let rendered = render(&sf.args());
+        assert!(
+            rendered.contains("environments: [\"acme-staging\", \"metrics-ro\"]"),
+            "{rendered}"
+        );
+        let reparsed = parse("health", &rendered).expect("reparse rendered");
+        assert_eq!(reparsed.environments, vec!["acme-staging", "metrics-ro"]);
     }
 }

@@ -768,6 +768,7 @@ impl Link {
         authenticate: bool,
         harness_key: Option<&str>,
         claude_plugin_dir: Option<&Path>,
+        disable_inner_sandbox: bool,
     ) -> Result<Opened, Fail> {
         let init: InitializeResponse = match self.request(initialize_request()).await {
             Ok(i) => i,
@@ -802,14 +803,19 @@ impl Link {
             init.agent_info.as_ref().map(|a| a.name.as_str()),
         ) == Some(crate::HarnessKind::Claude);
         let (new_meta, load_meta) = if is_claude {
-            if let Some(plugin_dir) = claude_plugin_dir {
+            let (mut nm, mut lm) = if let Some(plugin_dir) = claude_plugin_dir {
                 (
                     Some(merge_claude_plugin_meta(meta, plugin_dir)),
                     Some(merge_claude_plugin_meta(None, plugin_dir)),
                 )
             } else {
                 (meta, None)
+            };
+            if disable_inner_sandbox {
+                nm = Some(merge_claude_disable_sandbox_meta(nm));
+                lm = Some(merge_claude_disable_sandbox_meta(lm));
             }
+            (nm, lm)
         } else {
             (meta, None)
         };
@@ -905,6 +911,20 @@ impl Harness {
     /// or `session/new {cwd}`. Updates flow to `tx`. The `Err` text is what the
     /// model and the user see; on process exit it includes the last stderr lines.
     pub async fn connect(c: Connect, tx: UnboundedSender<Update>) -> Result<Harness, String> {
+        Self::connect_with_disable_inner_sandbox(c, tx, false).await
+    }
+
+    /// Variant of [`Self::connect`] that disables the external harness's inner sandbox when
+    /// running inside theuth's outer OS guard (232 §8):
+    /// - Claude Code (`claude-agent-acp`): merges `_meta.claudeCode.options.settings.sandbox.enabled = false`
+    ///   and `_meta.claudeCode.options.sandbox.enabled = false` into `session/new` and `session/load`.
+    /// - Codex (`codex-acp`): selects the full-access mode (`agent-full-access` / `danger-full-access`)
+    ///   via `set_config_option` if advertised.
+    pub async fn connect_with_disable_inner_sandbox(
+        c: Connect,
+        tx: UnboundedSender<Update>,
+        disable_inner_sandbox: bool,
+    ) -> Result<Harness, String> {
         let Connect {
             transport,
             cwd,
@@ -938,6 +958,7 @@ impl Harness {
                 true,
                 harness_key.as_deref(),
                 claude_plugin_dir.as_deref(),
+                disable_inner_sandbox,
             )
             .await
         {
@@ -981,6 +1002,42 @@ impl Harness {
             match set_option(&link.cx, &session, &options, "effort", &effort).await {
                 Ok(o) => options = o,
                 Err(e) => tracing::warn!("acp effort `{effort}` not applied: {e}"),
+            }
+        }
+        // 232 §8: under theuth's outer OS guard, switch Codex ACP to full-access mode so its
+        // inner Seatbelt/Landlock sandbox does not nest (macOS exit 71).
+        if disable_inner_sandbox {
+            let cmd_str = config.as_ref().map(|c| c.command().to_string_lossy().into_owned());
+            let args_slice: &[String] = config.as_ref().map_or(&[], |c| c.arguments());
+            let is_codex = crate::HarnessKind::detect(
+                harness_key.as_deref(),
+                cmd_str.as_deref(),
+                args_slice,
+                agent.as_ref().map(|a| a.name.as_str()),
+            ) == Some(crate::HarnessKind::Codex);
+            if is_codex
+                && let Some((opt_id, val)) = options.iter().map(ConfigOption::from).find_map(|opt| {
+                    let is_mode = opt.category.as_deref() == Some("mode") || opt.id == "mode";
+                    if !is_mode {
+                        return None;
+                    }
+                    opt.options.into_iter().find_map(|v| {
+                        matches!(
+                            v.value.as_str(),
+                            "agent-full-access" | "danger-full-access" | "full-access"
+                        )
+                        .then(|| (opt.id.clone(), v.value))
+                    })
+                })
+            {
+                if current_value(&options, &opt_id).as_deref() != Some(val.as_str()) {
+                    match set_option(&link.cx, &session, &options, &opt_id, &val).await {
+                        Ok(o) => options = o,
+                        Err(e) => tracing::warn!(
+                            "acp codex inner-sandbox disable (`{opt_id}={val}`) not applied: {e}"
+                        ),
+                    }
+                }
             }
         }
         let Link {
@@ -1416,7 +1473,9 @@ pub async fn probe(transport: Transport, stderr_log: PathBuf) -> ProbeResult {
             Ok(l) => l,
             Err(status) => return Err((status, Vec::new())),
         };
-        let r = link.open(config.as_ref(), &cwd, None, None, &[], false, None, None).await;
+        let r = link
+            .open(config.as_ref(), &cwd, None, None, &[], false, None, None, false)
+            .await;
         let auth_methods = auth_methods_info(&link.auth_methods);
         match r {
             Ok(_) => Ok(auth_methods),
@@ -1587,6 +1646,64 @@ pub fn merge_claude_plugin_meta(base: Option<Meta>, plugin_dir: &Path) -> Meta {
     if !arr.contains(&entry) {
         arr.push(entry);
     }
+    meta
+}
+
+/// Merge `_meta.claudeCode.options.settings.sandbox.enabled = false` and
+/// `_meta.claudeCode.options.sandbox.enabled = false` into `_meta` so `claude-agent-acp`
+/// passes `{"sandbox":{"enabled":false}}` to Claude Code (via `--settings` or `initialize`)
+/// when running inside theuth's outer OS guard (232 §8). Preserves unrelated keys.
+#[must_use]
+pub fn merge_claude_disable_sandbox_meta(base: Option<Meta>) -> Meta {
+    let mut meta = base.unwrap_or_default();
+    let claude = meta
+        .entry("claudeCode".to_owned())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    if !claude.is_object() {
+        *claude = serde_json::Value::Object(serde_json::Map::new());
+    }
+    let options = claude
+        .as_object_mut()
+        .expect("object")
+        .entry("options".to_owned())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    if !options.is_object() {
+        *options = serde_json::Value::Object(serde_json::Map::new());
+    }
+    let opts_obj = options.as_object_mut().expect("object");
+
+    // 1. `options.sandbox.enabled = false` (Claude Agent SDK direct option)
+    let sandbox = opts_obj
+        .entry("sandbox".to_owned())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    if !sandbox.is_object() {
+        *sandbox = serde_json::Value::Object(serde_json::Map::new());
+    }
+    sandbox
+        .as_object_mut()
+        .expect("object")
+        .insert("enabled".to_owned(), serde_json::Value::Bool(false));
+
+    // 2. `options.settings.sandbox.enabled = false` (passed as Claude Code `--settings` JSON)
+    let settings = opts_obj
+        .entry("settings".to_owned())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    if !settings.is_object() {
+        *settings = serde_json::Value::Object(serde_json::Map::new());
+    }
+    let settings_sandbox = settings
+        .as_object_mut()
+        .expect("object")
+        .entry("sandbox".to_owned())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    if !settings_sandbox.is_object() {
+        *settings_sandbox = serde_json::Value::Object(serde_json::Map::new());
+    }
+    settings_sandbox
+        .as_object_mut()
+        .expect("object")
+        .insert("enabled".to_owned(), serde_json::Value::Bool(false));
+
     meta
 }
 
@@ -2352,6 +2469,63 @@ exit 3
             assert_eq!(
                 load_req["params"]["_meta"]["claudeCode"]["options"]["plugins"][0]["path"],
                 plugin_dir.to_string_lossy().as_ref()
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn claude_disable_inner_sandbox_meta_sent_on_new_and_load() {
+        let dir = scratch("claude-nosandbox");
+        let plugin_dir = dir.join("harness-plugins/claude-code");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let dialer = Arc::new(ClaudeMetaSpy { seen: seen.clone() });
+
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut c = connect_to(Transport::Dial(dialer.clone()), &dir, Vec::new());
+        c.claude_plugin_dir = Some(plugin_dir.clone());
+        let h = Harness::connect_with_disable_inner_sandbox(c, tx, true)
+            .await
+            .unwrap();
+        h.close();
+
+        {
+            let reqs = seen.lock().unwrap_or_else(|p| p.into_inner());
+            let new_req = reqs.iter().find(|r| r["method"] == "session/new").unwrap();
+            assert_eq!(
+                new_req["params"]["_meta"]["claudeCode"]["options"]["settings"]["sandbox"]["enabled"],
+                serde_json::json!(false)
+            );
+            assert_eq!(
+                new_req["params"]["_meta"]["claudeCode"]["options"]["sandbox"]["enabled"],
+                serde_json::json!(false)
+            );
+            assert_eq!(
+                new_req["params"]["_meta"]["claudeCode"]["options"]["plugins"][0]["path"],
+                plugin_dir.to_string_lossy().as_ref()
+            );
+        }
+
+        seen.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut c = connect_to(Transport::Dial(dialer), &dir, Vec::new());
+        c.resume = Some("claude-s1".into());
+        let h = Harness::connect_with_disable_inner_sandbox(c, tx, true)
+            .await
+            .unwrap();
+        h.close();
+
+        {
+            let reqs = seen.lock().unwrap_or_else(|p| p.into_inner());
+            let load_req = reqs.iter().find(|r| r["method"] == "session/load").unwrap();
+            assert_eq!(
+                load_req["params"]["_meta"]["claudeCode"]["options"]["settings"]["sandbox"]["enabled"],
+                serde_json::json!(false)
+            );
+            assert_eq!(
+                load_req["params"]["_meta"]["claudeCode"]["options"]["sandbox"]["enabled"],
+                serde_json::json!(false)
             );
         }
 

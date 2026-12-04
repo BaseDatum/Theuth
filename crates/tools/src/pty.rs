@@ -2231,6 +2231,58 @@ impl Message<StartPty> for Jobs {
             let ready = m.args.ready.take();
             let name = m.args.name.clone();
             let ready_timeout = m.ready_timeout;
+            // 232 §6–7: apply session environment overlay (and SpawnWrap when guarded)
+            // before handing off to `Launch`. Bare sessions and user cells stay untouched.
+            let mut env_bound = false;
+            let mut policy_file: Option<PathBuf> = None;
+            if !cell {
+                let overlay = match crate::spawn_wrap::fetch_session_overlay(m.session).await {
+                    Ok(ov) => ov,
+                    Err(e) => return tx.send(fail(format!("environment overlay: {e:#}"))),
+                };
+                if let Some(ov) = overlay {
+                    env_bound = true;
+                    let mut merged = crate::spawn_wrap::resolved_overlay_env(&ov);
+                    for (k, v) in m.args.env.iter().flatten() {
+                        merged.insert(k.clone(), v.clone());
+                    }
+                    if ov.guarded {
+                        let Some(wrap) = crate::spawn_wrap::spawn_wrap() else {
+                            return tx.send(fail(
+                                "environment requires guard: sandboxed, but no guard runtime (SpawnWrap) is installed"
+                                    .to_owned(),
+                            ));
+                        };
+                        let (program, argv) = match m.program.take() {
+                            Some((p, a)) => (p, a),
+                            None => {
+                                let (p, a) =
+                                    platform::pty_command(&m.args.command, m.pty_shell.as_deref());
+                                (PathBuf::from(p), a)
+                            }
+                        };
+                        let wrapped = match wrap
+                            .wrap_command(crate::spawn_wrap::SpawnSpec {
+                                session: m.session,
+                                program,
+                                args: argv,
+                                cwd: m.cwd.clone(),
+                                env: merged,
+                                is_pty: true,
+                            })
+                            .await
+                        {
+                            Ok(w) => w,
+                            Err(e) => return tx.send(fail(format!("guard wrap_command: {e:#}"))),
+                        };
+                        policy_file = wrapped.policy_file;
+                        m.program = Some((wrapped.program, wrapped.args));
+                        m.args.env = Some(wrapped.env);
+                    } else {
+                        m.args.env = Some(merged);
+                    }
+                }
+            }
             let Running {
                 mut done,
                 claimable,
@@ -2239,7 +2291,11 @@ impl Message<StartPty> for Jobs {
                 log,
             } = match me
                 .ask(Launch {
-                    m,
+                    m: LaunchPty {
+                        m,
+                        env_bound,
+                        policy_file,
+                    },
                     id: id.clone(),
                     activity,
                 })
@@ -2328,15 +2384,31 @@ impl Message<StartPty> for Jobs {
 }
 
 #[cfg(not(target_os = "ios"))]
-impl Message<Launch<StartPty>> for Jobs {
+struct LaunchPty {
+    m: StartPty,
+    env_bound: bool,
+    policy_file: Option<PathBuf>,
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<Launch<LaunchPty>> for Jobs {
     type Reply = Result<Running, String>;
 
     async fn handle(
         &mut self,
-        l: Launch<StartPty>,
+        l: Launch<LaunchPty>,
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        let Launch { m, id, activity } = l;
+        let Launch {
+            m:
+                LaunchPty {
+                    m,
+                    env_bound,
+                    policy_file,
+                },
+            id,
+            activity,
+        } = l;
         // Checked here, serialized with the push, so two concurrent `start`s
         // cannot both take a name. On `Err` the admitted guard drops: settled
         // `Finished`, no blocker.
@@ -2430,7 +2502,7 @@ impl Message<Launch<StartPty>> for Jobs {
             self.history_config.shell_integration,
         );
         let resolved_program = (wrapped.program, wrapped.args);
-        let s = spawn(
+        let s = match spawn(
             &dir,
             legacy_log,
             &m.args,
@@ -2438,8 +2510,15 @@ impl Message<Launch<StartPty>> for Jobs {
             &resolved_program,
             &wrapped.extra_env,
             cell,
-        )
-        .map_err(|e| format!("{e:#}"))?;
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                if let Some(p) = policy_file {
+                    let _ = std::fs::remove_file(p);
+                }
+                return Err(format!("{e:#}"));
+            }
+        };
         self.pty_bytes += RESERVE;
         let pty = Arc::new(PtyHandle {
             writer: Mutex::new(Some(s.writer)),
@@ -2538,6 +2617,7 @@ impl Message<Launch<StartPty>> for Jobs {
                 watchers,
                 terminal_id,
                 recorder,
+                env_bound,
             },
         );
         Ok(Running {

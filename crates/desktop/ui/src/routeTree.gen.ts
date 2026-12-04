@@ -75,6 +75,7 @@ import { Route as PtySessionJobRouteImport } from './routes/pty.$session.$job'
 import { Route as RoutinesNameIndexRouteImport } from './routes/routines.$name.index'
 import { Route as RoutinesNameSectionRouteImport } from './routes/routines.$name.$section'
 import { Route as RoutinesNameGraphRouteImport } from './routes/routines.$name.graph'
+import { Route as SettingsEnvironmentsNameRouteImport } from './routes/settings.environments.$name'
 import { Route as TerminalEngineShellRouteImport } from './routes/terminal.$engine.$shell'
 import { Route as TileKindSessionRouteImport } from './routes/tile.$kind.$session'
 
@@ -408,6 +409,12 @@ const RoutinesNameGraphRoute = RoutinesNameGraphRouteImport.update({
   path: '/routines/$name/graph',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsEnvironmentsNameRoute =
+  SettingsEnvironmentsNameRouteImport.update({
+    id: '/settings/environments/$name',
+    path: '/settings/environments/$name',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const TerminalEngineShellRoute = TerminalEngineShellRouteImport.update({
   id: '/terminal/$engine/$shell',
   path: '/terminal/$engine/$shell',
@@ -484,6 +491,7 @@ export interface FileRoutesByFullPath {
   '/pty/$session/$job': typeof PtySessionJobRoute
   '/routines/$name/$section': typeof RoutinesNameSectionRoute
   '/routines/$name/graph': typeof RoutinesNameGraphRoute
+  '/settings/environments/$name': typeof SettingsEnvironmentsNameRoute
   '/terminal/$engine/$shell': typeof TerminalEngineShellRoute
   '/tile/$kind/$session': typeof TileKindSessionRoute
   '/agents/$name/': typeof AgentsNameIndexRoute
@@ -553,6 +561,7 @@ export interface FileRoutesByTo {
   '/pty/$session/$job': typeof PtySessionJobRoute
   '/routines/$name/$section': typeof RoutinesNameSectionRoute
   '/routines/$name/graph': typeof RoutinesNameGraphRoute
+  '/settings/environments/$name': typeof SettingsEnvironmentsNameRoute
   '/terminal/$engine/$shell': typeof TerminalEngineShellRoute
   '/tile/$kind/$session': typeof TileKindSessionRoute
   '/agents/$name': typeof AgentsNameIndexRoute
@@ -624,6 +633,7 @@ export interface FileRoutesById {
   '/pty/$session/$job': typeof PtySessionJobRoute
   '/routines/$name/$section': typeof RoutinesNameSectionRoute
   '/routines/$name/graph': typeof RoutinesNameGraphRoute
+  '/settings/environments/$name': typeof SettingsEnvironmentsNameRoute
   '/terminal/$engine/$shell': typeof TerminalEngineShellRoute
   '/tile/$kind/$session': typeof TileKindSessionRoute
   '/agents/$name/': typeof AgentsNameIndexRoute
@@ -696,6 +706,7 @@ export interface FileRouteTypes {
     | '/pty/$session/$job'
     | '/routines/$name/$section'
     | '/routines/$name/graph'
+    | '/settings/environments/$name'
     | '/terminal/$engine/$shell'
     | '/tile/$kind/$session'
     | '/agents/$name/'
@@ -765,6 +776,7 @@ export interface FileRouteTypes {
     | '/pty/$session/$job'
     | '/routines/$name/$section'
     | '/routines/$name/graph'
+    | '/settings/environments/$name'
     | '/terminal/$engine/$shell'
     | '/tile/$kind/$session'
     | '/agents/$name'
@@ -835,6 +847,7 @@ export interface FileRouteTypes {
     | '/pty/$session/$job'
     | '/routines/$name/$section'
     | '/routines/$name/graph'
+    | '/settings/environments/$name'
     | '/terminal/$engine/$shell'
     | '/tile/$kind/$session'
     | '/agents/$name/'
@@ -900,6 +913,7 @@ export interface RootRouteChildren {
   PtySessionJobRoute: typeof PtySessionJobRoute
   RoutinesNameSectionRoute: typeof RoutinesNameSectionRoute
   RoutinesNameGraphRoute: typeof RoutinesNameGraphRoute
+  SettingsEnvironmentsNameRoute: typeof SettingsEnvironmentsNameRoute
   TerminalEngineShellRoute: typeof TerminalEngineShellRoute
   TileKindSessionRoute: typeof TileKindSessionRoute
   AgentsNameIndexRoute: typeof AgentsNameIndexRoute
@@ -1370,6 +1384,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof RoutinesNameGraphRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings/environments/$name': {
+      id: '/settings/environments/$name'
+      path: '/settings/environments/$name'
+      fullPath: '/settings/environments/$name'
+      preLoaderRoute: typeof SettingsEnvironmentsNameRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/terminal/$engine/$shell': {
       id: '/terminal/$engine/$shell'
       path: '/terminal/$engine/$shell'
@@ -1498,6 +1519,7 @@ const rootRouteChildren: RootRouteChildren = {
   PtySessionJobRoute: PtySessionJobRoute,
   RoutinesNameSectionRoute: RoutinesNameSectionRoute,
   RoutinesNameGraphRoute: RoutinesNameGraphRoute,
+  SettingsEnvironmentsNameRoute: SettingsEnvironmentsNameRoute,
   TerminalEngineShellRoute: TerminalEngineShellRoute,
   TileKindSessionRoute: TileKindSessionRoute,
   AgentsNameIndexRoute: AgentsNameIndexRoute,

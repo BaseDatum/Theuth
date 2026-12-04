@@ -97,6 +97,10 @@ dreaming = { path = "crates/dreaming" }  # nightly own-context routine: knowledg
 autoresearch = { path = "crates/autoresearch" }  # measured experiment loop: noise gate, evaluator custody, git ratchet (140)
 cells = { path = "crates/cells" }  # user-run code cells: kernels, run store, RPC (171)
 decks = { path = "crates/decks" }  # native collaborative live Decks (229)
+environments = { path = "crates/environments" }  # toggleable per-session access bundles (232)
+guard = { path = "crates/guard" }  # OS sandbox + filtering proxy for guard: sandboxed (232)
+access-rules = { path = "crates/access-rules" }  # shared path/host access matcher (232 §19.2)
+nono = "0.82"  # 232: Seatbelt/Landlock OS sandboxing for guard-exec
 evalcore = { path = "crates/evalcore" }  # 159 §13.1 the eval core prompt studies and dreaming share: split, judge, paired gate, rows
 codeindex = { path = "crates/codeindex" }  # tree-sitter tags → sqlite symbol/reference index per repo root (60)
 # Code index (design doc 60 §2.B): tree-sitter core + tags runner and the four grammar crates (each depends
