@@ -49,6 +49,7 @@ use crate::{
 };
 
 mod client;
+pub mod media;
 mod oauth;
 mod tools;
 
@@ -748,8 +749,11 @@ struct McpTool {
     source: ToolSource,
     /// [`ServerSpec::origin`] of the owning server; private to the identity hash.
     origin: String,
-    /// `<data_dir>/mcp/images`; image blocks land in `<images>/<session>/`.
+    /// `<data_dir>/mcp/images`; validated ≤ 5 MiB image blocks land in `<images>/<session>/`.
     images: PathBuf,
+    /// `<data_dir>/mcp/media`; audio, embedded blobs, > 5 MiB or degraded images,
+    /// and materialized `resource_link`s land in `<media>/<session>/`.
+    media: PathBuf,
 }
 
 impl ErasedTool for McpTool {
@@ -776,13 +780,26 @@ impl ErasedTool for McpTool {
                 CallToolRequestParams::new(self.remote_name.clone()).with_arguments(arguments);
             let result =
                 client::call_tool(&self.service, &self.server, params, self.timeouts, &cx).await?;
-            Ok(output(result, &self.images.join(cx.session.to_string())))
+            let session = cx.session.to_string();
+            Ok(materialize_output(
+                result,
+                &self.images.join(&session),
+                &self.media.join(&session),
+                Some(&self.service),
+                &cx,
+            )
+            .await)
         })
     }
 }
 
 /// Longest base64 text that can decode to [`images::MAX_IMAGE_BYTES`].
 const MAX_IMAGE_BASE64: usize = (images::MAX_IMAGE_BYTES as usize).div_ceil(3) * 4;
+/// Largest inline binary payload (audio, embedded blob, or >5 MiB image) decoded
+/// from a single MCP content block (256 MiB).
+const MAX_MEDIA_BYTES: usize = 256 * 1024 * 1024;
+/// Longest base64 text that can decode to [`MAX_MEDIA_BYTES`].
+const MAX_MEDIA_BASE64: usize = MAX_MEDIA_BYTES.div_ceil(3) * 4;
 
 /// Decode one image block (52 §7.1): size is bounded on the encoded text
 /// before anything is allocated; content is validated by [`images::save`].
@@ -797,13 +814,36 @@ fn image_block(data: &str, mime: &str, dir: &Path) -> anyhow::Result<PathBuf> {
     images::save(&bytes, mime, dir)
 }
 
-/// Replace every string in `v` that is exactly one of `payloads` (an image
+/// Decode a base64 media payload (bounded by [`MAX_MEDIA_BASE64`] before allocation)
+/// and materialize it under `media_dir` with a magic-byte-sniffed extension.
+fn decode_and_save_media(
+    data: &str,
+    declared_mime: Option<&str>,
+    media_dir: &Path,
+) -> anyhow::Result<(PathBuf, String, media::MediaKind, usize)> {
+    if data.len() > MAX_MEDIA_BASE64 {
+        anyhow::bail!("exceeds {} MB", MAX_MEDIA_BYTES >> 20);
+    }
+    let bytes = BASE64
+        .decode(data)
+        .map_err(|_| anyhow::anyhow!("data is not base64"))?;
+    let len = bytes.len();
+    let (path, mime, kind) = media::save_media_blob(&bytes, declared_mime, media_dir)?;
+    Ok((path, mime, kind, len))
+}
+
+/// `true` when `uri` parses as an absolute `http` or `https` URL.
+fn is_http_url(uri: &str) -> bool {
+    reqwest::Url::parse(uri).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
+}
+
+/// Replace every string in `v` that is exactly one of `payloads` (a media
 /// block's base64 the server repeated in `structuredContent`) with the
 /// matching file path. Exact known strings only; nothing is scanned for.
-fn replace_payloads(v: &mut Value, payloads: &[(&str, &Path)]) {
+fn replace_payloads(v: &mut Value, payloads: &[(String, PathBuf)]) {
     match v {
         Value::String(s) => {
-            if let Some((_, p)) = payloads.iter().find(|(d, _)| *d == s.as_str()) {
+            if let Some((_, p)) = payloads.iter().find(|(d, _)| d == s) {
                 *s = p.display().to_string();
             }
         }
@@ -813,66 +853,333 @@ fn replace_payloads(v: &mut Value, payloads: &[(&str, &Path)]) {
     }
 }
 
-/// The model-facing form of a `tools/call` result (52 §7.1). Text blocks and
-/// text resources pass through; image blocks become validated files under
-/// `dir`, in source order, each leaving a path line where the block was;
-/// audio and blob resources leave a placeholder instead of their base64;
-/// anything else keeps the JSON dump. A malformed image block makes the
-/// whole result an error naming the block, with no payload text. Base64 the
-/// server repeated verbatim in `structuredContent` is replaced by the path.
-fn output(result: rmcp::model::CallToolResult, dir: &Path) -> ToolOutput {
-    let mut files = Vec::new();
-    let mut lines = Vec::with_capacity(result.content.len());
+/// Merge materialized file metadata and downloadable `resource_link` URLs into
+/// `structured` without clobbering server-supplied fields.
+fn attach_structured_media(
+    structured: &mut Option<Value>,
+    files: &[PathBuf],
+    materialized: Vec<Value>,
+    downloadable_urls: Vec<Value>,
+) {
+    if materialized.is_empty() && downloadable_urls.is_empty() {
+        return;
+    }
+    let files_json: Vec<Value> = files
+        .iter()
+        .map(|p| Value::String(p.display().to_string()))
+        .collect();
+    let obj = match structured {
+        Some(Value::Object(map)) => map,
+        Some(other) => {
+            let prev = other.take();
+            let mut map = serde_json::Map::new();
+            map.insert("result".to_owned(), prev);
+            *structured = Some(Value::Object(map));
+            match structured.as_mut() {
+                Some(Value::Object(m)) => m,
+                _ => unreachable!(),
+            }
+        }
+        None => {
+            *structured = Some(Value::Object(serde_json::Map::new()));
+            match structured.as_mut() {
+                Some(Value::Object(m)) => m,
+                _ => unreachable!(),
+            }
+        }
+    };
+    if !files_json.is_empty() {
+        obj.entry("files".to_owned())
+            .or_insert_with(|| Value::Array(files_json));
+    }
+    if !materialized.is_empty() {
+        obj.entry("media".to_owned())
+            .or_insert_with(|| Value::Array(materialized));
+    }
+    if !downloadable_urls.is_empty() {
+        obj.entry("downloadable_urls".to_owned())
+            .or_insert_with(|| Value::Array(downloadable_urls));
+    }
+}
+
+/// Materialize one `BlobResourceContents` into `media_dir`.
+#[allow(clippy::too_many_arguments)]
+fn materialize_blob_resource(
+    uri: &str,
+    declared_mime: Option<&str>,
+    blob: &str,
+    media_dir: &Path,
+    lines: &mut Vec<String>,
+    files: &mut Vec<PathBuf>,
+    materialized: &mut Vec<Value>,
+    payloads: &mut Vec<(String, PathBuf)>,
+) {
+    match decode_and_save_media(blob, declared_mime, media_dir) {
+        Ok((path, mime, kind, bytes)) => {
+            lines.push(format!("resource {uri} saved to {}", path.display()));
+            files.push(path.clone());
+            materialized.push(serde_json::json!({
+                "path": path.display().to_string(),
+                "mime": mime,
+                "bytes": bytes,
+                "kind": kind.as_str(),
+                "uri": uri,
+            }));
+            payloads.push((blob.to_owned(), path));
+        }
+        Err(e) => {
+            lines.push(format!("[resource {uri} could not be saved: {e}]"));
+        }
+    }
+}
+
+/// The model-facing form of a `tools/call` result:
+/// - Text blocks and text resources pass through.
+/// - Valid images ≤ 5 MiB land in `images_dir`; oversized (> 5 MiB) or invalid
+///   images degrade to a saved file in `media_dir` instead of failing the call.
+/// - Audio blocks and embedded blob resources land in `media_dir` with sniffed
+///   extensions and are returned in both `ToolOutput.files` and `structured`.
+/// - `resource_link` blocks with `http(s)` schemes are surfaced as downloadable
+///   URLs in `structured["downloadable_urls"]`; non-`http(s)` links are fetched
+///   from the same server via `resources/read` and materialized.
+/// - Base64 payloads repeated verbatim in `structuredContent` are replaced by
+///   their saved file paths.
+async fn materialize_output(
+    result: rmcp::model::CallToolResult,
+    images_dir: &Path,
+    media_dir: &Path,
+    service: Option<&Service>,
+    cx: &ToolCx,
+) -> ToolOutput {
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut lines: Vec<String> = Vec::with_capacity(result.content.len());
+    let mut materialized: Vec<Value> = Vec::new();
+    let mut downloadable_urls: Vec<Value> = Vec::new();
+    let mut payloads: Vec<(String, PathBuf)> = Vec::new();
+
     for (i, block) in result.content.iter().enumerate() {
         match block {
             ContentBlock::Text(t) => lines.push(t.text.clone()),
-            ContentBlock::Image(img) => match image_block(&img.data, &img.mime_type, dir) {
+            ContentBlock::Image(img) => match image_block(&img.data, &img.mime_type, images_dir) {
                 Ok(path) => {
+                    let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                     lines.push(format!("image saved to {}", path.display()));
-                    files.push(path);
+                    files.push(path.clone());
+                    materialized.push(serde_json::json!({
+                        "path": path.display().to_string(),
+                        "mime": img.mime_type,
+                        "bytes": bytes,
+                        "kind": "image",
+                    }));
+                    payloads.push((img.data.clone(), path));
                 }
-                Err(e) => {
-                    return ToolOutput::err(format!(
-                        "content block {i}: invalid {} image: {e}",
-                        img.mime_type
-                    ));
+                Err(reason) => {
+                    // Degrade this one block to a saved file under `media_dir`
+                    // instead of failing the whole tool call.
+                    let saved = decode_and_save_media(&img.data, Some(&img.mime_type), media_dir)
+                        .or_else(|_| {
+                            if img.data.len() > MAX_MEDIA_BYTES {
+                                anyhow::bail!("exceeds {} MB", MAX_MEDIA_BYTES >> 20);
+                            }
+                            let raw = img.data.as_bytes();
+                            let (path, mime, kind) = media::save_media_blob(
+                                raw,
+                                Some("application/octet-stream"),
+                                media_dir,
+                            )?;
+                            Ok((path, mime, kind, raw.len()))
+                        });
+                    match saved {
+                        Ok((path, mime, kind, bytes)) => {
+                            lines.push(format!(
+                                "image saved to {} (saved as file: {reason})",
+                                path.display()
+                            ));
+                            files.push(path.clone());
+                            materialized.push(serde_json::json!({
+                                "path": path.display().to_string(),
+                                "mime": mime,
+                                "bytes": bytes,
+                                "kind": kind.as_str(),
+                                "degraded": true,
+                                "note": reason.to_string(),
+                            }));
+                            payloads.push((img.data.clone(), path));
+                        }
+                        Err(save_err) => {
+                            lines.push(format!(
+                                "[content block {i}: {} image could not be saved ({reason}; {save_err})]",
+                                img.mime_type
+                            ));
+                        }
+                    }
                 }
             },
-            ContentBlock::Audio(a) => lines.push(format!("[audio {} omitted]", a.mime_type)),
+            ContentBlock::Audio(a) => {
+                match decode_and_save_media(&a.data, Some(&a.mime_type), media_dir) {
+                    Ok((path, mime, _, bytes)) => {
+                        lines.push(format!("audio saved to {}", path.display()));
+                        files.push(path.clone());
+                        materialized.push(serde_json::json!({
+                            "path": path.display().to_string(),
+                            "mime": mime,
+                            "bytes": bytes,
+                            "kind": "audio",
+                        }));
+                        payloads.push((a.data.clone(), path));
+                    }
+                    Err(e) => {
+                        lines.push(format!(
+                            "[content block {i}: audio {} could not be saved: {e}]",
+                            a.mime_type
+                        ));
+                    }
+                }
+            }
             ContentBlock::Resource(r) => match &r.resource {
                 rmcp::model::ResourceContents::TextResourceContents { text, .. } => {
                     lines.push(text.clone());
                 }
-                rmcp::model::ResourceContents::BlobResourceContents { uri, mime_type, .. } => {
-                    lines.push(format!(
-                        "[resource {uri} ({}) omitted]",
-                        mime_type.as_deref().unwrap_or("application/octet-stream")
-                    ));
+                rmcp::model::ResourceContents::BlobResourceContents {
+                    uri,
+                    mime_type,
+                    blob,
+                    ..
+                } => {
+                    materialize_blob_resource(
+                        uri,
+                        mime_type.as_deref(),
+                        blob,
+                        media_dir,
+                        &mut lines,
+                        &mut files,
+                        &mut materialized,
+                        &mut payloads,
+                    );
                 }
                 _ => lines.push(serde_json::to_string(block).unwrap_or_default()),
             },
+            ContentBlock::ResourceLink(link) => {
+                if is_http_url(&link.uri) {
+                    let mut entry = serde_json::Map::new();
+                    entry.insert("url".to_owned(), Value::String(link.uri.clone()));
+                    entry.insert("name".to_owned(), Value::String(link.name.clone()));
+                    if let Some(title) = &link.title {
+                        entry.insert("title".to_owned(), Value::String(title.clone()));
+                    }
+                    if let Some(desc) = &link.description {
+                        entry.insert("description".to_owned(), Value::String(desc.clone()));
+                    }
+                    if let Some(mime) = &link.mime_type {
+                        entry.insert("mime_type".to_owned(), Value::String(mime.clone()));
+                    }
+                    if let Some(size) = link.size {
+                        entry.insert("size".to_owned(), Value::from(size));
+                    }
+                    downloadable_urls.push(Value::Object(entry));
+                    match link.mime_type.as_deref() {
+                        Some(mime) => lines.push(format!(
+                            "resource link (downloadable URL, {mime}): {}",
+                            link.uri
+                        )),
+                        None => lines.push(format!(
+                            "resource link (downloadable URL): {}",
+                            link.uri
+                        )),
+                    }
+                } else if let Some(svc) = service {
+                    let req = rmcp::model::ReadResourceRequestParams::new(link.uri.clone());
+                    let read_res = tokio::select! {
+                        biased;
+                        () = cx.cancel.cancelled() => Err(anyhow::anyhow!("cancelled")),
+                        r = svc.read_resource(req) => r.map_err(anyhow::Error::from),
+                    };
+                    match read_res {
+                        Ok(res) => {
+                            for content in res.contents {
+                                match content {
+                                    rmcp::model::ResourceContents::TextResourceContents {
+                                        text,
+                                        ..
+                                    } => lines.push(text),
+                                    rmcp::model::ResourceContents::BlobResourceContents {
+                                        uri,
+                                        mime_type,
+                                        blob,
+                                        ..
+                                    } => {
+                                        let effective_mime =
+                                            mime_type.as_deref().or(link.mime_type.as_deref());
+                                        materialize_blob_resource(
+                                            &uri,
+                                            effective_mime,
+                                            &blob,
+                                            media_dir,
+                                            &mut lines,
+                                            &mut files,
+                                            &mut materialized,
+                                            &mut payloads,
+                                        );
+                                    }
+                                    other => {
+                                        lines.push(
+                                            serde_json::to_string(&other).unwrap_or_default(),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!(uri = %link.uri, error = %e, "mcp resources/read failed");
+                            lines.push(format!(
+                                "[resource_link {} could not be read: {e}]",
+                                link.uri
+                            ));
+                        }
+                    }
+                } else {
+                    lines.push(serde_json::to_string(block).unwrap_or_default());
+                }
+            }
             other => lines.push(serde_json::to_string(other).unwrap_or_default()),
         }
     }
+
     let mut structured = result.structured_content;
-    if let Some(s) = structured.as_mut().filter(|_| !files.is_empty()) {
-        let payloads: Vec<(&str, &Path)> = result
-            .content
-            .iter()
-            .filter_map(|b| match b {
-                ContentBlock::Image(img) => Some(img.data.as_str()),
-                _ => None,
-            })
-            .zip(files.iter().map(PathBuf::as_path))
-            .collect();
+    if let Some(s) = structured.as_mut().filter(|_| !payloads.is_empty()) {
         replace_payloads(s, &payloads);
     }
+    attach_structured_media(&mut structured, &files, materialized, downloadable_urls);
+
     ToolOutput {
         content: lines.join("\n"),
         is_error: result.is_error.unwrap_or(false),
         structured,
         files,
     }
+}
+
+/// Synchronous result materializer used by unit tests without a live MCP server.
+#[cfg(test)]
+fn output(result: rmcp::model::CallToolResult, dir: &Path) -> ToolOutput {
+    output_with_dirs(result, dir, &dir.join("media"))
+}
+
+#[cfg(test)]
+fn output_with_dirs(
+    result: rmcp::model::CallToolResult,
+    images_dir: &Path,
+    media_dir: &Path,
+) -> ToolOutput {
+    let cx = ToolCx {
+        session: runtime::SessionId::new(),
+        call_id: "test".into(),
+        quiet: false,
+        resources: crate::resources::SessionResources::durable_arc(images_dir),
+        cancel: tokio_util::sync::CancellationToken::new(),
+        promote_after: None,
+    };
+    futures::executor::block_on(materialize_output(result, images_dir, media_dir, None, &cx))
 }
 
 /// A connected server. Dropping `service` ends the child process / session.
@@ -2964,6 +3271,7 @@ async fn register(
                     },
                     origin: r.spec.origin(server),
                     images: dir.join("images"),
+                    media: dir.join("media"),
                 },
             ));
         }
@@ -3109,34 +3417,49 @@ mod tests {
     }
 
     #[test]
-    fn output_turns_image_blocks_into_files_in_source_order() {
+    fn output_turns_image_audio_and_blob_blocks_into_files_in_source_order() {
         use image::ImageFormat;
         let guard = crate::test_dir("mcp-img");
         let dir = guard.path().to_path_buf();
+        let media_dir = dir.join("media");
         let (png, jpg) = (
             b64(&images::tests::encoded(ImageFormat::Png, 2, 2, 1)),
             b64(&images::tests::encoded(ImageFormat::Jpeg, 2, 2, 1)),
         );
-        let out = output(
+        let wav = b64(b"RIFF\x24\x00\x00\x00WAVEfmt ");
+        let mp4 = b64(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00");
+        let out = output_with_dirs(
             call_result(serde_json::json!({
                 "content": [
                     { "type": "text", "text": "before" },
                     { "type": "image", "data": png, "mimeType": "image/png" },
-                    { "type": "audio", "data": "AAAA", "mimeType": "audio/wav" },
+                    { "type": "audio", "data": wav, "mimeType": "audio/wav" },
                     { "type": "resource", "resource": { "uri": "file:///r.txt", "text": "embedded" } },
-                    { "type": "resource", "resource": { "uri": "file:///r.bin", "blob": "AAAA" } },
+                    { "type": "resource", "resource": { "uri": "file:///r.bin", "blob": mp4 } },
                     { "type": "image", "data": jpg, "mimeType": "image/jpeg" },
                     { "type": "text", "text": "after" },
                 ],
-                "structuredContent": { "shot": png, "nested": [ { "again": png } ], "other": "kept" },
+                "structuredContent": {
+                    "shot": png,
+                    "audio": wav,
+                    "nested": [ { "again": png } ],
+                    "other": "kept"
+                },
             })),
             &dir,
+            &media_dir,
         );
         assert!(!out.is_error);
-        assert_eq!(out.files.len(), 2);
+        assert_eq!(out.files.len(), 4);
         assert_eq!(out.files[0].extension().unwrap(), "png");
-        assert_eq!(out.files[1].extension().unwrap(), "jpg");
-        assert!(out.files.iter().all(|f| f.starts_with(&dir) && f.is_file()));
+        assert!(out.files[0].starts_with(&dir));
+        assert_eq!(out.files[1].extension().unwrap(), "wav");
+        assert!(out.files[1].starts_with(&media_dir));
+        assert_eq!(out.files[2].extension().unwrap(), "mp4");
+        assert!(out.files[2].starts_with(&media_dir));
+        assert_eq!(out.files[3].extension().unwrap(), "jpg");
+        assert!(out.files[3].starts_with(&dir));
+        assert!(out.files.iter().all(|f| f.is_file()));
         let lines: Vec<&str> = out.content.lines().collect();
         assert_eq!(lines.len(), 7);
         assert_eq!(lines[0], "before");
@@ -3144,15 +3467,18 @@ mod tests {
             lines[1],
             format!("image saved to {}", out.files[0].display())
         );
-        assert_eq!(lines[2], "[audio audio/wav omitted]");
+        assert_eq!(
+            lines[2],
+            format!("audio saved to {}", out.files[1].display())
+        );
         assert_eq!(lines[3], "embedded");
         assert_eq!(
             lines[4],
-            "[resource file:///r.bin (application/octet-stream) omitted]"
+            format!("resource file:///r.bin saved to {}", out.files[2].display())
         );
         assert_eq!(
             lines[5],
-            format!("image saved to {}", out.files[1].display())
+            format!("image saved to {}", out.files[3].display())
         );
         assert_eq!(lines[6], "after");
         // No base64 anywhere the model reads; exact repeats in structured
@@ -3160,64 +3486,180 @@ mod tests {
         let structured = out.structured.unwrap();
         let dump = serde_json::to_string(&structured).unwrap();
         assert!(!out.content.contains(&png) && !out.content.contains(&jpg));
-        assert!(!dump.contains(&png));
+        assert!(!out.content.contains(&wav) && !out.content.contains(&mp4));
+        assert!(!dump.contains(&png) && !dump.contains(&wav));
         let path = out.files[0].display().to_string();
         assert_eq!(structured["shot"], path);
+        assert_eq!(structured["audio"], out.files[1].display().to_string());
         assert_eq!(structured["nested"][0]["again"], path);
         assert_eq!(structured["other"], "kept");
+        assert_eq!(structured["files"].as_array().unwrap().len(), 4);
+        assert_eq!(structured["media"].as_array().unwrap().len(), 4);
     }
 
     #[test]
-    fn output_rejects_malformed_images_without_echoing_them() {
+    fn output_degrades_oversized_or_bad_images_without_failing_call_or_echoing_payload() {
         use image::ImageFormat;
-        // Uncreated on purpose: the test asserts a rejected image leaves no dir.
         let guard = crate::test_dir("mcp-bad");
-        let dir = guard.path().join("out");
+        let img_dir = guard.path().join("images");
+        let media_dir = guard.path().join("media");
         let png = images::tests::encoded(ImageFormat::Png, 2, 2, 1);
-        let check = |data: String, mime: &str, needle: &str| {
-            let out = output(
+
+        let check = |data: String, mime: &str, expected_ext: &str, needle: &str| {
+            let out = output_with_dirs(
                 call_result(serde_json::json!({
                     "content": [
                         { "type": "text", "text": "ok" },
                         { "type": "image", "data": data, "mimeType": mime },
                     ],
                 })),
-                &dir,
+                &img_dir,
+                &media_dir,
             );
-            assert!(out.is_error, "{mime}: {}", out.content);
-            assert!(
-                out.content.starts_with("content block 1: invalid"),
-                "{}",
-                out.content
-            );
+            assert!(!out.is_error, "bad/oversized image must not fail call: {}", out.content);
+            assert!(out.content.starts_with("ok\nimage saved to "), "{}", out.content);
             assert!(out.content.contains(needle), "{}", out.content);
             assert!(
                 !out.content.contains(&data[..8]),
                 "payload leaked: {}",
                 out.content
             );
-            assert!(out.files.is_empty());
+            assert_eq!(out.files.len(), 1);
+            assert!(out.files[0].starts_with(&media_dir), "{:?}", out.files[0]);
+            assert_eq!(out.files[0].extension().unwrap(), expected_ext);
+            assert!(out.files[0].is_file());
+            let structured = out.structured.expect("structured media metadata");
+            assert_eq!(structured["media"][0]["degraded"], true);
         };
+
         check(
             b64(&png),
             "image/jpeg",
+            "png",
             "content is image/png but was labeled image/jpeg",
         );
         check(
             b64(b"not an image at all"),
             "image/png",
+            "png",
             "not a recognized image",
         );
-        check(b64(&png[..png.len() / 2]), "image/png", "invalid image/png");
-        check("%%%not base64%%%".into(), "image/png", "not base64");
-        check(b64(&png), "image/bmp", "not a supported image type");
-        // Oversize is refused on the encoded length, before decoding.
         check(
-            "A".repeat(MAX_IMAGE_BASE64 + 4),
+            b64(&png[..png.len() / 2]),
             "image/png",
-            "exceeds 5 MB",
+            "png",
+            "invalid image/png",
         );
-        assert!(!dir.exists());
+        check("%%%not base64%%%".into(), "image/png", "bin", "not base64");
+        check(b64(&png), "image/bmp", "png", "not a supported image type");
+
+        // Oversized (> 5 MiB) PNG degrades cleanly to a saved file in `media_dir` with sniffed `.png`.
+        let mut big_png = png.clone();
+        big_png.resize(images::MAX_IMAGE_BYTES as usize + 128, 0);
+        check(b64(&big_png), "image/png", "png", "exceeds 5 MB");
+    }
+
+    #[tokio::test]
+    async fn materialize_resource_link_reports_http_url_and_reads_non_http_resource() {
+        use rmcp::model::{
+            ListToolsResult, ReadResourceRequestParams, ReadResourceResult, Resource,
+            ResourceContents, ServerCapabilities, ServerConfig,
+        };
+        use rmcp::service::{RequestContext, RoleServer, ServiceExt};
+        use rmcp::{ErrorData, ServerHandler};
+
+        #[derive(Clone)]
+        struct ResourceServer;
+
+        impl ServerHandler for ResourceServer {
+            fn get_info(&self) -> ServerConfig {
+                ServerConfig::new(
+                    ServerCapabilities::builder()
+                        .enable_tools()
+                        .enable_resources()
+                        .build(),
+                )
+            }
+
+            async fn list_tools(
+                &self,
+                _request: Option<rmcp::model::PaginatedRequestParams>,
+                _context: RequestContext<RoleServer>,
+            ) -> Result<ListToolsResult, ErrorData> {
+                Ok(ListToolsResult::with_all_items(Vec::new()))
+            }
+
+            async fn read_resource(
+                &self,
+                request: ReadResourceRequestParams,
+                _context: RequestContext<RoleServer>,
+            ) -> Result<rmcp::model::ReadResourceResponse, ErrorData> {
+                if request.uri == "mcp://renders/clip-1" {
+                    let mp4 = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00moov";
+                    return Ok(ReadResourceResult::new(vec![
+                        ResourceContents::blob(b64(mp4), request.uri)
+                            .with_mime_type("video/mp4"),
+                    ])
+                    .into());
+                }
+                Err(ErrorData::resource_not_found("missing", None))
+            }
+        }
+
+        let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+        let server_task = tokio::spawn(async move {
+            if let Ok(running) = ResourceServer.serve(server_io).await {
+                let _ = running.waiting().await;
+            }
+        });
+        let service = Arc::new(
+            client::McpClientHandler::new("res-srv".into())
+                .serve(client_io)
+                .await
+                .unwrap(),
+        );
+
+        let guard = crate::test_dir("mcp-reslink");
+        let img_dir = guard.path().join("images");
+        let media_dir = guard.path().join("media");
+        let cx = ToolCx {
+            session: runtime::SessionId::new(),
+            call_id: "c1".into(),
+            quiet: false,
+            resources: crate::resources::SessionResources::durable_arc(guard.path()),
+            cancel: tokio_util::sync::CancellationToken::new(),
+            promote_after: None,
+        };
+
+        let mut http_link = Resource::new("https://cdn.example/out/video.mp4", "video.mp4");
+        http_link.mime_type = Some("video/mp4".into());
+        let mut server_link = Resource::new("mcp://renders/clip-1", "clip-1");
+        server_link.mime_type = Some("video/mp4".into());
+
+        let result = rmcp::model::CallToolResult::success(vec![
+            ContentBlock::ResourceLink(http_link),
+            ContentBlock::ResourceLink(server_link),
+        ]);
+
+        let out = materialize_output(result, &img_dir, &media_dir, Some(&service), &cx).await;
+        assert!(!out.is_error, "{}", out.content);
+        // Non-http link was fetched via resources/read and materialized to media_dir.
+        assert_eq!(out.files.len(), 1);
+        assert!(out.files[0].starts_with(&media_dir));
+        assert_eq!(out.files[0].extension().unwrap(), "mp4");
+        assert!(out.files[0].is_file());
+
+        // Http link was reported in structured["downloadable_urls"].
+        let structured = out.structured.expect("structured output");
+        let urls = structured["downloadable_urls"].as_array().unwrap();
+        assert_eq!(urls.len(), 1);
+        assert_eq!(urls[0]["url"], "https://cdn.example/out/video.mp4");
+        assert_eq!(urls[0]["mime_type"], "video/mp4");
+        assert_eq!(
+            structured["media"][0]["uri"],
+            "mcp://renders/clip-1"
+        );
+        server_task.abort();
     }
 
     #[test]

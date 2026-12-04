@@ -25,11 +25,38 @@ use super::{Fetcher, primary_type};
 const MAX_REDIRECTS: usize = 5;
 /// Disk write batch; the only per-download buffer besides one body frame.
 const WRITE_BUF: usize = 1 << 20;
+/// Leading bytes captured while streaming for magic-byte sniffing.
+const HEAD_CAP: usize = 64 * 1024;
+
+/// Whether `name` is an authentication or credential header that must be
+/// stripped when a redirect crosses to a different origin.
+#[must_use]
+pub fn is_auth_header(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "authorization"
+            | "proxy-authorization"
+            | "cookie"
+            | "x-api-key"
+            | "api-key"
+            | "x-goog-api-key"
+            | "xi-api-key"
+            | "x-auth-token"
+            | "x-access-token"
+            | "x-amz-security-token"
+    ) || lower.contains("auth")
+        || lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("key")
+        || lower.contains("cookie")
+        || lower.contains("credential")
+}
 
 /// Limits of one [`download`].
 #[derive(Clone, Debug)]
 pub struct DownloadOpts {
-    /// Largest body accepted, declared or streamed.
+    /// Largest body accepted, declared or streamed (`u64::MAX` = uncapped).
     pub max_bytes: u64,
     /// TCP + TLS connect timeout per hop.
     pub connect_timeout: Duration,
@@ -39,6 +66,14 @@ pub struct DownloadOpts {
     pub deadline: Option<Instant>,
     /// Cancelling ends the download and removes the partial file.
     pub cancel: CancellationToken,
+    /// Optional request headers sent to the initial origin; auth/credential
+    /// headers ([`is_auth_header`]) are stripped on cross-origin redirects.
+    pub headers: Vec<(String, String)>,
+    /// Allow private LAN addresses (loopback, RFC 1918, `.local`). Cloud
+    /// metadata endpoints stay blocked either way. Default `false` (public only).
+    pub allow_private: bool,
+    /// Allow plain `http://` in addition to `https://`. Default `false` (HTTPS only).
+    pub allow_http: bool,
     /// Test hook: these exact blocked `ip:port` literals pass the guard (loopback). Not reachable from config.
     #[doc(hidden)]
     pub test_allow: Vec<SocketAddr>,
@@ -55,6 +90,9 @@ impl Default for DownloadOpts {
             idle_timeout: Duration::from_secs(60),
             deadline: None,
             cancel: CancellationToken::new(),
+            headers: Vec::new(),
+            allow_private: false,
+            allow_http: false,
             test_allow: Vec::new(),
             test_root_pem: None,
         }
@@ -68,10 +106,14 @@ pub struct Downloaded {
     pub bytes: u64,
     /// BLAKE3 of the bytes, lowercase hex.
     pub blake3: String,
+    /// SHA-256 of the bytes, lowercase hex.
+    pub sha256: String,
     /// Lowercased primary `Content-Type`, unvalidated: for display only.
     pub media_type: Option<String>,
     /// URL that served the body, after redirects.
     pub final_url: String,
+    /// Leading bytes (up to 64 KiB) captured while streaming for magic-byte sniffing.
+    pub head: Vec<u8>,
 }
 
 /// Why a [`download`] failed. `Display` is short enough for a file card.
@@ -131,13 +173,25 @@ pub async fn download(
     opts: &DownloadOpts,
 ) -> Result<Downloaded, DownloadError> {
     let mut current = Url::parse(url.trim()).map_err(|_| DownloadError::InvalidUrl)?;
+    let initial_origin = current.origin();
+    let mut same_origin = true;
     let client = client(opts)?;
     let mut timer = Timer::new(opts);
     let mut redirects = 0usize;
     let response = loop {
-        check(&current, &opts.test_allow)?;
-        tracing::debug!(url = %current, redirects, "download hop");
-        let sent = timer.race(&opts.cancel, client.get(current.as_str()).send());
+        check(&current, opts)?;
+        tracing::debug!(url = %current, redirects, same_origin, "download hop");
+        let mut req = client.get(current.as_str());
+        for (name, value) in &opts.headers {
+            if name.eq_ignore_ascii_case("host") || name.eq_ignore_ascii_case("content-length") {
+                continue;
+            }
+            if !same_origin && is_auth_header(name) {
+                continue;
+            }
+            req = req.header(name.as_str(), value.as_str());
+        }
+        let sent = timer.race(&opts.cancel, req.send());
         let response = sent.await?.map_err(|e| transport(&e))?;
         timer.progress();
         let status = response.status();
@@ -155,12 +209,16 @@ pub async fn download(
         current = current
             .join(location)
             .map_err(|_| DownloadError::InvalidUrl)?;
+        if current.origin() != initial_origin {
+            same_origin = false;
+        }
         redirects += 1;
     };
     if !response.status().is_success() {
         return Err(DownloadError::HttpStatus(response.status().as_u16()));
     }
-    if let Some(len) = response.content_length()
+    if opts.max_bytes < u64::MAX
+        && let Some(len) = response.content_length()
         && len > opts.max_bytes
     {
         return Err(DownloadError::TooLarge {
@@ -174,20 +232,27 @@ pub async fn download(
     let mut file = tokio::io::BufWriter::with_capacity(WRITE_BUF, file);
     let mut body = response.bytes_stream();
     let mut hasher = blake3::Hasher::new();
+    let mut sha = tools::mcp::media::StreamingSha256::new();
+    let mut head = Vec::new();
     let mut bytes = 0u64;
     while let Some(frame) = timer.race(&opts.cancel, body.next()).await? {
         let frame = frame.map_err(|e| transport(&e))?;
         if frame.is_empty() {
             continue;
         }
-        bytes += frame.len() as u64;
-        if bytes > opts.max_bytes {
+        bytes = bytes.saturating_add(frame.len() as u64);
+        if opts.max_bytes < u64::MAX && bytes > opts.max_bytes {
             return Err(DownloadError::TooLarge {
                 max: opts.max_bytes,
                 declared: None,
             });
         }
+        if head.len() < HEAD_CAP {
+            let take = (HEAD_CAP - head.len()).min(frame.len());
+            head.extend_from_slice(&frame[..take]);
+        }
         hasher.update(&frame);
+        sha.update(&frame);
         file.write_all(&frame).await?;
         timer.progress();
     }
@@ -197,22 +262,26 @@ pub async fn download(
     Ok(Downloaded {
         bytes,
         blake3: hasher.finalize().to_hex().to_string(),
+        sha256: sha.finalize_hex(),
         media_type,
         final_url: current.to_string(),
+        head,
     })
 }
 
-/// The per-download client: guarded public-only resolver, no redirects, no
-/// proxy (a proxy would resolve the target itself), HTTPS only, connect
-/// timeout only — no whole-request timeout. No cookie store, no credentials.
+/// The per-download client: guarded resolver, no redirects, no proxy (a proxy
+/// would resolve the target itself), connect timeout only — no whole-request
+/// timeout. No cookie store, no credentials.
 fn client(opts: &DownloadOpts) -> Result<reqwest::Client, DownloadError> {
     let mut builder = reqwest::Client::builder()
         .user_agent(crate::engines::user_agent())
         .connect_timeout(opts.connect_timeout)
         .redirect(reqwest::redirect::Policy::none())
-        .dns_resolver(GuardedResolver { private: false })
+        .dns_resolver(GuardedResolver {
+            private: opts.allow_private,
+        })
         .no_proxy()
-        .https_only(true);
+        .https_only(!opts.allow_http);
     if let Some(pem) = &opts.test_root_pem {
         let root = reqwest::Certificate::from_pem(pem)
             .map_err(|e| DownloadError::Transport(e.to_string()))?;
@@ -223,11 +292,15 @@ fn client(opts: &DownloadOpts) -> Result<reqwest::Client, DownloadError> {
         .map_err(|e| DownloadError::Transport(e.to_string()))
 }
 
-/// Every hop: `https`, no userinfo, then the public-only static guard
-/// (denylisted hostnames, blocked IP literals). Hostnames are vetted again at
-/// connect time by [`GuardedResolver`].
-fn check(url: &Url, allow: &[SocketAddr]) -> Result<(), DownloadError> {
-    if url.scheme() != "https" {
+/// Every hop: scheme check, no userinfo, then the static SSRF guard (denylisted
+/// hostnames, blocked IP literals). Hostnames are vetted again at connect time
+/// by [`GuardedResolver`].
+fn check(url: &Url, opts: &DownloadOpts) -> Result<(), DownloadError> {
+    if opts.allow_http {
+        if !matches!(url.scheme(), "https" | "http") {
+            return Err(DownloadError::NotHttps);
+        }
+    } else if url.scheme() != "https" {
         return Err(DownloadError::NotHttps);
     }
     if !url.username().is_empty() || url.password().is_some() {
@@ -236,7 +309,7 @@ fn check(url: &Url, allow: &[SocketAddr]) -> Result<(), DownloadError> {
     if url.host().is_none() {
         return Err(DownloadError::InvalidUrl);
     }
-    ssrf::check_static(url, allow, false).map_err(|e| {
+    ssrf::check_static(url, &opts.test_allow, opts.allow_private).map_err(|e| {
         tracing::debug!(%url, error = %e, "download refused");
         DownloadError::NotPublic
     })
