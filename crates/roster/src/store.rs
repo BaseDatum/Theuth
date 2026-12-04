@@ -36,6 +36,11 @@ impl Store {
         platform::startup::migrate::run("roster", &sqlx::migrate!("./migrations"), &pool)
             .await
             .context("run migrations")?;
+        if let Err(e) =
+            platform::startup::ensure_incremental_auto_vacuum(&pool, path, "roster").await
+        {
+            tracing::warn!("roster: auto_vacuum migration failed: {e:#}; continuing");
+        }
         Ok(Self { pool })
     }
 

@@ -163,6 +163,11 @@ impl Store {
         platform::startup::migrate::run("webhooks", &sqlx::migrate!("./migrations"), &pool)
             .await
             .context("run webhooks migrations")?;
+        if let Err(e) =
+            platform::startup::ensure_incremental_auto_vacuum(&pool, path, "webhooks").await
+        {
+            tracing::warn!("webhooks: auto_vacuum migration failed: {e:#}; continuing");
+        }
         Ok(Self { pool })
     }
 

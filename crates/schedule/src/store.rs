@@ -87,6 +87,11 @@ impl Store {
         platform::startup::migrate::run("schedule", &sqlx::migrate!("./migrations"), &pool)
             .await
             .context("run migrations")?;
+        if let Err(e) =
+            platform::startup::ensure_incremental_auto_vacuum(&pool, path, "schedule").await
+        {
+            tracing::warn!("schedule: auto_vacuum migration failed: {e:#}; continuing");
+        }
         let orphans: Vec<(i64, String, Option<String>, String)> = sqlx::query_as(
             "SELECT id, name, session, fired_at FROM runs WHERE finished_at IS NULL",
         )
