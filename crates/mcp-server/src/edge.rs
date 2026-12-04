@@ -131,7 +131,7 @@ pub fn generate_token() -> anyhow::Result<Zeroizing<String>> {
         .map_err(|e| anyhow::anyhow!("OS CSPRNG unavailable: {e}"))?;
     Ok(Zeroizing::new(format!(
         "{EDGE_TOKEN_PREFIX}{}",
-        hex::encode(&*bytes)
+        hex::encode(bytes.as_slice())
     )))
 }
 
@@ -148,6 +148,7 @@ pub fn edge_config(public_host: &str, cancel: CancellationToken) -> StreamableHt
     StreamableHttpServerConfig::default()
         .with_allowed_hosts([host.clone(), format!("{host}:443")])
         .with_allowed_origins(std::iter::empty::<&str>())
+        .enforce_origin_validation()
         .with_sse_keep_alive(Some(Duration::from_secs(15)))
         .with_json_response(false)
         .with_cancellation_token(cancel)
@@ -206,6 +207,12 @@ impl FailureLimiter {
     }
 
     fn record_failure(&mut self, ip: IpAddr, now: Instant) {
+        let key = IpKey::from_ip(ip);
+        if let Some(q) = self.buckets.get_mut(&key) {
+            Self::prune_bucket(q, now);
+            q.push_back(now);
+            return;
+        }
         if self.buckets.len() >= MAX_LIMITER_BUCKETS {
             self.buckets.retain(|_, q| {
                 Self::prune_bucket(q, now);
@@ -223,9 +230,9 @@ impl FailureLimiter {
                 }
             }
         }
-        let q = self.buckets.entry(IpKey::from_ip(ip)).or_default();
-        Self::prune_bucket(q, now);
+        let mut q = VecDeque::new();
         q.push_back(now);
+        self.buckets.insert(key, q);
     }
 }
 
@@ -272,6 +279,7 @@ impl EdgeMcpHandler {
         h
     }
 
+    #[cfg(test)]
     fn install_active(
         &self,
         share_id: String,
@@ -285,20 +293,56 @@ impl EdgeMcpHandler {
             Arc::new(LocalSessionManager::default()),
             edge_config(&host, cancel.clone()),
         ));
+        let mut active = self.active.lock();
         self.generation.fetch_add(1, Ordering::SeqCst);
-        let old = self.active.lock().replace(ActiveEdge {
+        let old = active.replace(ActiveEdge {
             share_id,
             token: Arc::new(token),
             svc,
             cancel,
         });
+        drop(active);
         // Dropping `old` cancels its CancellationToken and terminates all sessions on the old token.
         drop(old);
     }
 
+    fn install_active_if_unchanged(
+        &self,
+        expected_gen: u64,
+        share_id: String,
+        host: String,
+        token: Zeroizing<String>,
+        catalog: Catalog,
+        cancel: CancellationToken,
+    ) -> bool {
+        let svc: Arc<Svc> = Arc::new(StreamableHttpService::new(
+            move || Ok(catalog.clone()),
+            Arc::new(LocalSessionManager::default()),
+            edge_config(&host, cancel.clone()),
+        ));
+        let mut active = self.active.lock();
+        if self.generation.load(Ordering::SeqCst) != expected_gen {
+            cancel.cancel();
+            return false;
+        }
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        let old = active.replace(ActiveEdge {
+            share_id,
+            token: Arc::new(token),
+            svc,
+            cancel,
+        });
+        drop(active);
+        // Dropping `old` cancels its CancellationToken and terminates all sessions on the old token.
+        drop(old);
+        true
+    }
+
     fn clear_active(&self) -> u64 {
+        let mut active = self.active.lock();
         let epoch = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let old = self.active.lock().take();
+        let old = active.take();
+        drop(active);
         drop(old);
         epoch
     }
@@ -337,10 +381,13 @@ impl EdgeMcpHandler {
             .active
             .lock()
             .as_ref()
-            .map(|a| (a.token.clone(), a.svc.clone()));
-        let Some((token, svc)) = snapshot else {
+            .map(|a| (a.token.clone(), a.svc.clone(), a.cancel.clone()));
+        let Some((token, svc, cancel)) = snapshot else {
             return share::proxy::text(StatusCode::SERVICE_UNAVAILABLE, "edge MCP not enabled");
         };
+        if cancel.is_cancelled() {
+            return share::proxy::text(StatusCode::SERVICE_UNAVAILABLE, "edge MCP unavailable");
+        }
         if !bearer_matches(req.headers(), token.as_str()) {
             self.limiter.lock().record_failure(visitor.ip(), now);
             let mut resp = share::proxy::text(StatusCode::UNAUTHORIZED, "unauthorized");
@@ -350,8 +397,18 @@ impl EdgeMcpHandler {
             );
             return resp;
         }
-        let resp = svc.handle(req).await;
-        resp.map(|b| b.map_err(|e| match e {}).boxed_unsync())
+        if cancel.is_cancelled() {
+            return share::proxy::text(StatusCode::SERVICE_UNAVAILABLE, "edge MCP unavailable");
+        }
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                share::proxy::text(StatusCode::SERVICE_UNAVAILABLE, "edge MCP unavailable")
+            }
+            resp = svc.handle(req) => {
+                resp.map(|b| b.map_err(|e| match e {}).boxed_unsync())
+            }
+        }
     }
 }
 
@@ -372,10 +429,14 @@ impl McpHandler for EdgeMcpHandler {
             && let Ok(handle) = tokio::runtime::Handle::try_current()
         {
             handle.spawn(async move {
+                let _guard = EDGE_LOCK.lock().await;
                 if HANDLER
                     .get()
                     .is_some_and(|h| h.generation.load(Ordering::SeqCst) == epoch)
                     && let Some(vault) = secrets::handle(&rt).await
+                    && HANDLER
+                        .get()
+                        .is_some_and(|h| h.generation.load(Ordering::SeqCst) == epoch)
                 {
                     let _ = vault.delete_local_prefix(EDGE_TOKEN_SECRET).await;
                 }
@@ -393,6 +454,11 @@ fn handler() -> Arc<EdgeMcpHandler> {
         .clone()
 }
 
+fn share_is_active_id(info: &McpShareInfo, share_id: &str) -> bool {
+    McpEdgeState::from_share_state(&info.state) != McpEdgeState::Off
+        && info.share_id.as_deref() == Some(share_id)
+}
+
 /// Register the process-wide edge MCP handler with `share::mcp` at engine boot.
 ///
 /// Always runs in [`crate::boot`], independent of `mcp_server.enabled`.
@@ -401,6 +467,18 @@ pub fn boot(rt: &Runtime) {
     let _ = h.rt.set(rt.clone());
     if !share::mcp::install_handler(h) {
         tracing::debug!("mcp-server: share MCP handler was already installed");
+    }
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        let rt = rt.clone();
+        handle.spawn(async move {
+            let _guard = EDGE_LOCK.lock().await;
+            if share::mcp::status().await.state == "off"
+                && let Some(vault) = secrets::handle(&rt).await
+                && !vault.is_sealed()
+            {
+                let _ = vault.delete_local_prefix(EDGE_TOKEN_SECRET).await;
+            }
+        });
     }
 }
 
@@ -499,6 +577,8 @@ pub async fn enable(
     let edge_catalog = catalog(rt, EDGE_TRANSPORT).await?;
 
     let info = share::mcp::enable(press, expiry, name).await?;
+    let h = handler();
+    let gen_snapshot = h.generation.load(Ordering::SeqCst);
     let share_id = info
         .share_id
         .clone()
@@ -508,7 +588,6 @@ pub async fn enable(
         .clone()
         .ok_or_else(|| anyhow::anyhow!("edge MCP share did not return a host"))?;
 
-    let h = handler();
     // If share::mcp::enable returned an already-active share for which we already hold a token,
     // keep the live token and sessions intact.
     if let Some((cur_id, cur_tok)) = h.active_share_and_token()
@@ -536,14 +615,22 @@ pub async fn enable(
 
     let token_plain = tok.as_str().to_owned();
     let preview = token_preview(&tok);
-    h.install_active(
-        share_id,
-        host,
-        tok,
-        edge_catalog,
-        CancellationToken::new(),
-    );
-    let status = status_from_share(rt, info, Some(preview));
+    let current = share::mcp::status().await;
+    if !share_is_active_id(&current, &share_id)
+        || !h.install_active_if_unchanged(
+            gen_snapshot,
+            share_id,
+            host,
+            tok,
+            edge_catalog,
+            CancellationToken::new(),
+        )
+    {
+        h.clear_active();
+        let _ = vault.delete_local_prefix(EDGE_TOKEN_SECRET).await;
+        anyhow::bail!("edge MCP share stopped while enabling");
+    }
+    let status = status_from_share(rt, current, Some(preview));
     Ok(McpEdgeEnabled {
         status,
         token: token_plain,
@@ -581,6 +668,8 @@ pub async fn disable(rt: &Runtime) -> anyhow::Result<McpEdgeStatus> {
 pub async fn rotate_token(rt: &Runtime, _press: OwnerPress) -> anyhow::Result<McpEdgeToken> {
     let _guard = EDGE_LOCK.lock().await;
     let info = share::mcp::status().await;
+    let h = handler();
+    let gen_snapshot = h.generation.load(Ordering::SeqCst);
     if McpEdgeState::from_share_state(&info.state) == McpEdgeState::Off {
         anyhow::bail!("Edge MCP is not enabled");
     }
@@ -593,19 +682,30 @@ pub async fn rotate_token(rt: &Runtime, _press: OwnerPress) -> anyhow::Result<Mc
     let vault = secrets::handle(rt)
         .await
         .ok_or_else(|| anyhow::anyhow!("secrets vault unavailable"))?;
+    if vault.is_sealed() {
+        anyhow::bail!("the vault is sealed — unlock it before rotating the edge MCP token");
+    }
     let edge_catalog = catalog(rt, EDGE_TRANSPORT).await?;
 
     let tok = generate_token()?;
     persist_token(&vault, &tok).await?;
     let token_plain = tok.as_str().to_owned();
     let preview = token_preview(&tok);
-    handler().install_active(
-        share_id,
-        host,
-        tok,
-        edge_catalog,
-        CancellationToken::new(),
-    );
+    let current = share::mcp::status().await;
+    if !share_is_active_id(&current, &share_id)
+        || !h.install_active_if_unchanged(
+            gen_snapshot,
+            share_id,
+            host,
+            tok,
+            edge_catalog,
+            CancellationToken::new(),
+        )
+    {
+        h.clear_active();
+        let _ = vault.delete_local_prefix(EDGE_TOKEN_SECRET).await;
+        anyhow::bail!("Edge MCP share stopped while rotating token");
+    }
     Ok(McpEdgeToken {
         token: token_plain,
         token_preview: preview,
@@ -998,5 +1098,181 @@ mod tests {
             assert_eq!(serde_json::to_string(&st).unwrap(), s);
             assert_eq!(serde_json::from_str::<McpEdgeState>(s).unwrap(), st);
         }
+    }
+
+    #[test]
+    fn limiter_existing_key_does_not_evict_at_capacity() {
+        let mut limiter = FailureLimiter::default();
+        let t0 = Instant::now();
+        for i in 0..MAX_LIMITER_BUCKETS {
+            let ip = IpAddr::V4(std::net::Ipv4Addr::new(
+                10,
+                0,
+                ((i >> 8) & 0xff) as u8,
+                (i & 0xff) as u8,
+            ));
+            limiter.record_failure(ip, t0 + Duration::from_millis(i as u64));
+        }
+        assert_eq!(limiter.buckets.len(), MAX_LIMITER_BUCKETS);
+
+        let oldest = IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 0));
+        let existing = IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 1));
+        assert!(limiter.buckets.contains_key(&IpKey::from_ip(oldest)));
+
+        // Recording another failure for an already-tracked key must NOT evict the oldest bucket.
+        limiter.record_failure(existing, t0 + Duration::from_secs(10));
+        assert_eq!(limiter.buckets.len(), MAX_LIMITER_BUCKETS);
+        assert!(limiter.buckets.contains_key(&IpKey::from_ip(oldest)));
+        assert_eq!(limiter.buckets[&IpKey::from_ip(existing)].len(), 2);
+
+        // Recording a failure for a brand-new key at capacity evicts the oldest bucket.
+        let fresh = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 1));
+        limiter.record_failure(fresh, t0 + Duration::from_secs(10));
+        assert_eq!(limiter.buckets.len(), MAX_LIMITER_BUCKETS);
+        assert!(!limiter.buckets.contains_key(&IpKey::from_ip(oldest)));
+        assert!(limiter.buckets.contains_key(&IpKey::from_ip(fresh)));
+    }
+
+    struct PendingBody {
+        polled: Arc<tokio::sync::Notify>,
+    }
+
+    impl hyper::body::Body for PendingBody {
+        type Data = Bytes;
+        type Error = Box<dyn std::error::Error + Send + Sync>;
+
+        fn poll_frame(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+            self.polled.notify_one();
+            std::task::Poll::Pending
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_request_rejected_before_and_during_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cat, _) = test_catalog(dir.path()).await;
+        let tok = generate_token().unwrap();
+        let valid_auth = format!("Bearer {}", tok.as_str());
+        let visitor: SocketAddr = "203.0.113.11:40000".parse().unwrap();
+        let t0 = Instant::now();
+
+        // 1. Pre-cancelled token is rejected immediately without reaching rmcp.
+        let cancel1 = CancellationToken::new();
+        let h1 = EdgeMcpHandler::with_active_for_test(
+            "mcp.sky.tun.zip",
+            tok.clone(),
+            cat.clone(),
+            cancel1.clone(),
+        );
+        cancel1.cancel();
+        let init_body = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#;
+        let resp = h1
+            .handle_at(
+                req_with(
+                    Method::POST,
+                    "/mcp",
+                    "mcp.sky.tun.zip",
+                    Some(&valid_auth),
+                    None,
+                    init_body,
+                ),
+                visitor,
+                t0,
+            )
+            .await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // 2. An in-flight request inside `svc.handle` is aborted when `clear_active()` cancels it.
+        let cancel2 = CancellationToken::new();
+        let h2 = Arc::new(EdgeMcpHandler::with_active_for_test(
+            "mcp.sky.tun.zip",
+            tok,
+            cat,
+            cancel2,
+        ));
+        let polled = Arc::new(tokio::sync::Notify::new());
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/mcp")
+            .header(header::HOST, "mcp.sky.tun.zip")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, &valid_auth)
+            .body(
+                PendingBody {
+                    polled: polled.clone(),
+                }
+                .boxed_unsync(),
+            )
+            .unwrap();
+
+        let h2_task = h2.clone();
+        let task = tokio::spawn(async move { h2_task.handle_at(req, visitor, t0).await });
+        polled.notified().await;
+        h2.clear_active();
+        let resp = task.await.unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn edge_config_enforces_origin_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cat, _) = test_catalog(dir.path()).await;
+        let svc: Svc = StreamableHttpService::new(
+            move || Ok(cat.clone()),
+            Arc::new(LocalSessionManager::default()),
+            edge_config("mcp.sky.tun.zip", CancellationToken::new()),
+        );
+        let init_body = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#;
+        let resp = svc
+            .handle(req_with(
+                Method::POST,
+                "/mcp",
+                "mcp.sky.tun.zip",
+                None,
+                Some("https://evil.example"),
+                init_body,
+            ))
+            .await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn install_active_if_unchanged_rejects_stale_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cat, _) = test_catalog(dir.path()).await;
+        let h = EdgeMcpHandler::new();
+        let gen_before = h.generation.load(Ordering::SeqCst);
+        h.clear_active();
+
+        let stale_cancel = CancellationToken::new();
+        let installed = h.install_active_if_unchanged(
+            gen_before,
+            "sh-1".into(),
+            "mcp.sky.tun.zip".into(),
+            generate_token().unwrap(),
+            cat.clone(),
+            stale_cancel.clone(),
+        );
+        assert!(!installed);
+        assert!(stale_cancel.is_cancelled());
+        assert!(h.active_token().is_none());
+
+        let gen_current = h.generation.load(Ordering::SeqCst);
+        let live_cancel = CancellationToken::new();
+        let installed = h.install_active_if_unchanged(
+            gen_current,
+            "sh-1".into(),
+            "mcp.sky.tun.zip".into(),
+            generate_token().unwrap(),
+            cat,
+            live_cancel.clone(),
+        );
+        assert!(installed);
+        assert!(!live_cancel.is_cancelled());
+        assert!(h.active_token().is_some());
     }
 }
