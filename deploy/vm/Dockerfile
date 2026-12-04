@@ -75,6 +75,10 @@ FROM desktop
 ARG THEUTH_PUBKEY=dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEVBNTk5MEMwMkQ0RjcwRjEKUldUeGNFOHR3SkJaNmxORnpCUHlRUHYwMlV5bHhlUnoxbTQxRmROOWhlbis1ZVlNMTFOakMxU0sK
 ARG THEUTH_MANIFEST=https://s3.rwx.dev/theuth/releases/latest.json
 ARG THEUTH_T_URL=
+# The release being built (release.yml passes it). Declared so every release busts the cache of the
+# RUN below: undeclared, the S3 buildx cache kept serving the first `t` layer it saw (v2.37.0, v2.38.0
+# shipped a stale `t`). Empty for local builds, which take whatever the manifest says.
+ARG THEUTH_VERSION=
 
 RUN set -eu; \
     case "$(dpkg --print-architecture)" in amd64) a=x86_64 ;; arm64) a=aarch64 ;; *) echo "unsupported arch" >&2; exit 1 ;; esac; \
@@ -89,4 +93,7 @@ RUN set -eu; \
     minisign -Vq -P "$pub" -m /tmp/t.tar.gz -x /tmp/t.minisig; \
     tar -xzf /tmp/t.tar.gz -C /usr/local/bin; \
     rm -f /tmp/t.tar.gz /tmp/t.sig /tmp/t.minisig; \
-    /usr/local/bin/t --version
+    got="$(/usr/local/bin/t --version)"; echo "$got"; \
+    if [ -n "$THEUTH_VERSION" ] && [ "$got" != "t $THEUTH_VERSION" ]; then \
+      echo "installed '$got' but THEUTH_VERSION=$THEUTH_VERSION (stale manifest?)" >&2; exit 1; \
+    fi
