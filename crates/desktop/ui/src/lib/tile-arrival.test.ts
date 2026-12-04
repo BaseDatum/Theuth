@@ -2,7 +2,9 @@ import '../components/settings/test-dom'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { openWhiteboardTile } from '@/components/tiles/open'
 import type * as Open from '@/components/tiles/open'
-import { tileLeaf, usePanes } from './panes'
+import { useNotices } from '@/store/notices'
+import { clearPendingTileArrivals, pendingTileArrivalCount } from './cross-space'
+import { DEFAULT_WORKSPACE_ID, tileLeaf, usePanes } from './panes'
 import { tileIds, tileProps, tiling, untile } from './panes.testing'
 import { diffViewOpened, fileViewOpened, noteViewOpened, ptyViewOpened, whiteboardViewOpened, windowViewOpened } from './tile-arrival'
 import { tileId, tiles } from './tiles'
@@ -30,10 +32,14 @@ const onScreen = (session: string) => {
 }
 
 beforeEach(() => {
+  clearPendingTileArrivals()
+  useNotices.getState().clear()
   tiling(['s1'])
   useWebViews.setState({ views: {} })
 })
 afterEach(() => {
+  clearPendingTileArrivals()
+  useNotices.getState().clear()
   untile()
   document.body.innerHTML = ''
 })
@@ -194,10 +200,69 @@ test('240: a visible, tileable chat gets the window tile keyed by windowId or en
   })
 })
 
-test('240: windowViewOpened opens nothing when hidden or outside a tiling pane', () => {
+test('240: windowViewOpened opens nothing immediately when hidden or outside a tiling pane', () => {
   onScreen('s1')
   windowViewOpened({ session: 's1', window_id: 'w-42', title: 'TextEdit', app: 'TextEdit', interactive: true }, false)
+  expect(pendingTileArrivalCount('s1')).toBe(1)
   document.body.innerHTML = ''
   windowViewOpened({ session: 's1', window_id: 'w-42', title: 'TextEdit', app: 'TextEdit', interactive: true }, true)
+  expect(tileIds()).toEqual([])
+})
+
+test('240+233: window arrival in a hidden Space is queued with full payload and opens when that Space becomes visible', () => {
+  // Set up a second Space holding chat `s2`, then switch back to Main (`s1`).
+  const bg = usePanes.getState().createWorkspace('Background')
+  usePanes.getState().place('', 's2', 'right')
+  usePanes.getState().switchWorkspace(DEFAULT_WORKSPACE_ID)
+  onScreen('s1')
+  expect(tree()).toEqual(['s1'])
+
+  // Local and remote window arrivals for `s2` while Background Space is hidden.
+  windowViewOpened(
+    { session: 's2', window_id: 'w-42', title: 'Draft.txt', app: 'TextEdit', interactive: true },
+    false,
+  )
+  // Re-arriving with the same `(engine, window_id)` dedupes in the queue and keeps the latest payload.
+  windowViewOpened(
+    { session: 's2', window_id: 'w-42', title: 'Untitled.txt', app: 'TextEdit', interactive: false },
+    false,
+  )
+  // Same `window_id` on a remote engine stays distinct from the local window.
+  windowViewOpened(
+    { session: 's2', window_id: 'w-42', title: 'Notepad', app: 'Notepad', engine: 'p50', interactive: true },
+    false,
+  )
+
+  // Nothing opens in the currently visible Main Space; both distinct arrivals wait in the pending queue.
+  expect(tree()).toEqual(['s1'])
+  expect(tileIds()).toEqual([])
+  expect(pendingTileArrivalCount('s2')).toBe(2)
+  expect(useNotices.getState().current?.text).toContain('Notepad')
+
+  // Switching to Background Space mounts `s2` and drains its queued window arrivals.
+  document.body.innerHTML = ''
+  onScreen('s2')
+  usePanes.getState().switchWorkspace(bg.id)
+
+  const localId = tileId('window', 's2', 'w-42')
+  const remoteId = tileId('window', 's2', 'p50:w-42')
+  expect(pendingTileArrivalCount('s2')).toBe(0)
+  expect(tree()).toEqual(['s2', tileLeaf(localId), tileLeaf(remoteId)])
+  expect(tile(localId)).toMatchObject({
+    kind: 'window',
+    session: 's2',
+    props: { windowId: 'w-42', title: 'Untitled.txt', app: 'TextEdit', interactive: false },
+  })
+  expect(tileProps(remoteId)).toEqual({
+    windowId: 'w-42',
+    title: 'Notepad',
+    app: 'Notepad',
+    engine: 'p50',
+    interactive: true,
+  })
+
+  // Switching back to Main leaves Main untouched.
+  usePanes.getState().switchWorkspace(DEFAULT_WORKSPACE_ID)
+  expect(tree()).toEqual(['s1'])
   expect(tileIds()).toEqual([])
 })

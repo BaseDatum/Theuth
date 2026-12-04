@@ -96,17 +96,26 @@ export function diffViewOpened(e: { session: string; id: string; title: string; 
   open()
 }
 
-/** `WindowViewOpened` (240 §4.1): a `show_window` live native window tile beside `session`'s chat when visible and tileable. */
+/** `WindowViewOpened` (240 §4.1): a `show_window` live native window tile beside `session`'s chat when visible and
+ * tileable; when hidden or in another Space, queue the arrival so it opens once that Space becomes visible. */
 export function windowViewOpened(
   e: { session: string; window_id: string; title: string; app: string; engine?: string | null; interactive?: boolean },
   visible: boolean,
 ): void {
-  if (!visible || !tileable(e.session)) return
-  openWindowTile(e.session, {
-    windowId: e.window_id,
-    title: e.title,
-    app: e.app,
-    ...(e.engine ? { engine: e.engine } : {}),
-    ...(e.interactive !== undefined ? { interactive: e.interactive } : {}),
-  })
+  const open = () => {
+    if (!tileable(e.session)) return
+    openWindowTile(e.session, {
+      windowId: e.window_id,
+      title: e.title,
+      app: e.app,
+      ...(e.engine ? { engine: e.engine } : {}),
+      ...(e.interactive !== undefined ? { interactive: e.interactive } : {}),
+    })
+  }
+  if (!visible) {
+    const key = e.engine ? `window:${e.engine}:${e.window_id}` : `window:${e.window_id}`
+    queuePendingTileArrival(e.session, key, open, { title: e.title || e.app })
+    return
+  }
+  open()
 }
