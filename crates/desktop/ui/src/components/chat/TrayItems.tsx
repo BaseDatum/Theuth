@@ -5,7 +5,7 @@
 
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { type ReactNode, useMemo } from 'react'
+import { type ReactNode, useMemo, useState } from 'react'
 import { requirements as artifactRequirements } from '@/components/artifacts/requirements'
 import { CodeMapButton, useCodemapAvailable } from '@/components/codemap/CodeMapHost'
 import { requirements as codemapRequirements } from '@/components/codemap/requirements'
@@ -14,8 +14,10 @@ import { useTileHost } from '@/components/tiles/host'
 import { openBrowserTile, openTerminalsTile, openVmTile, showArtifact } from '@/components/tiles/open'
 import { requirements as vmRequirements } from '@/components/vm/requirements'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { backgroundColors } from '@/lib/background-colors'
+import { useKeyboardInset } from '@/lib/mobile'
 import { canPopout, openPopout, popoutOpen } from '@/lib/popout'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { nativeWebViews } from '@/lib/web-view-native'
@@ -98,8 +100,62 @@ export function useTray(session: string): Tray {
 /** The tray has something besides the background work `BackgroundArea` counts itself. */
 export const trayHasItems = (t: Tray): boolean => t.terminals || !!t.browsers.length || !!t.artifacts.length || !!t.vm || t.codemap
 
+function ArtifactsSheet({
+  open,
+  onOpenChange,
+  session,
+  artifacts,
+  trigger,
+}: {
+  open: boolean
+  onOpenChange(open: boolean): void
+  session: string
+  artifacts: Artifact[]
+  trigger: ReactNode
+}) {
+  const inset = useKeyboardInset()
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetTrigger asChild>{trigger}</SheetTrigger>
+      <SheetContent
+        side="bottom"
+        showCloseButton={false}
+        style={inset > 0 ? { bottom: inset } : undefined}
+        onOpenAutoFocus={(e) => e.preventDefault()}
+        className="flex max-h-[min(75dvh,calc(var(--visible-band,100dvh)-2rem))] flex-col gap-0 rounded-t-2xl px-0 pt-0 pb-[calc(0.75rem+var(--safe-bottom))]"
+      >
+        <div className="mx-auto mt-2 mb-1 h-1 w-10 shrink-0 rounded-full bg-border" aria-hidden="true" />
+        <SheetTitle className="px-4 py-2 text-sm font-semibold">Artifacts ({artifacts.length})</SheetTitle>
+        <SheetDescription className="sr-only">Choose an artifact to open</SheetDescription>
+        <ul className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2" aria-label="Artifacts">
+          {artifacts.map((a) => (
+            <li key={a.call_id}>
+              <button
+                type="button"
+                className="flex min-h-11 w-full flex-col items-start justify-center rounded-lg px-3 py-2 text-left text-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={() => {
+                  onOpenChange(false)
+                  showArtifact(session, a.call_id)
+                }}
+              >
+                <span className="w-full truncate font-medium">{a.title}</span>
+                <span className="w-full truncate text-xs text-fg-tertiary">
+                  {metaLine(a)}
+                  {a.version > 1 ? ` · v${a.version}` : ''}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </SheetContent>
+    </Sheet>
+  )
+}
+
 /** The artifacts, newest first: one opens on a click, several list first (the header's `▣ N` dropdown). */
 export function ArtifactsButton({ session, artifacts, className, children }: { session: string; artifacts: Artifact[]; className?: string; children: ReactNode }) {
+  const mobile = useIsMobile()
+  const [menu, setMenu] = useState(false)
   const only = artifacts.length === 1 ? artifacts[0] : undefined
   const drag = only ? artifactDrag(session, only.call_id, only.title) : null
   const dragProps = usePayloadDrag(drag?.payload ?? null, drag?.title ?? '')
@@ -110,23 +166,29 @@ export function ArtifactsButton({ session, artifacts, className, children }: { s
       </button>
     )
   }
+  const trigger = (
+    <button type="button" className={className} title={`Artifacts (${artifacts.length})`}>
+      {children}
+    </button>
+  )
+  if (mobile) {
+    return <ArtifactsSheet open={menu} onOpenChange={setMenu} session={session} artifacts={artifacts} trigger={trigger} />
+  }
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button type="button" className={className} title={`Artifacts (${artifacts.length})`}>
-          {children}
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-72">
-        {artifacts.map((a) => (
-          <DropdownMenuItem key={a.call_id} className="flex-col items-start gap-0" onSelect={() => showArtifact(session, a.call_id)}>
-            <span className="w-full truncate">{a.title}</span>
-            <span className="w-full truncate text-xs text-fg-tertiary">
-              {metaLine(a)}
-              {a.version > 1 ? ` · v${a.version}` : ''}
-            </span>
-          </DropdownMenuItem>
-        ))}
+    <DropdownMenu open={menu} onOpenChange={setMenu}>
+      <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="start" collisionPadding={8} className="w-72 max-w-[calc(100vw-1rem)]">
+        <div className="max-h-[min(20rem,calc(var(--visible-band,100dvh)-10rem))] overflow-y-auto">
+          {artifacts.map((a) => (
+            <DropdownMenuItem key={a.call_id} className="flex-col items-start gap-0 pointer-coarse:min-h-11" onSelect={() => showArtifact(session, a.call_id)}>
+              <span className="w-full truncate">{a.title}</span>
+              <span className="w-full truncate text-xs text-fg-tertiary">
+                {metaLine(a)}
+                {a.version > 1 ? ` · v${a.version}` : ''}
+              </span>
+            </DropdownMenuItem>
+          ))}
+        </div>
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -134,7 +196,7 @@ export function ArtifactsButton({ session, artifacts, className, children }: { s
 
 /** A tile: one full-width row like a card header — its dash, name, one line of detail and the count at the end. */
 const TILE =
-  'tray-float flex min-h-9 w-full min-w-0 shrink-0 items-center gap-2 rounded-xl border px-3 py-1.5 text-left outline-none hover:bg-layer-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-expanded:bg-layer-2'
+  'tray-float flex min-h-9 w-full min-w-0 shrink-0 items-center gap-2 rounded-xl border px-3 py-1.5 text-left outline-none hover:bg-layer-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-expanded:bg-layer-2 pointer-coarse:min-h-11'
 
 function TileBody({ color, name, detail, count }: { color: string; name: string; detail: string; count: number }) {
   return (

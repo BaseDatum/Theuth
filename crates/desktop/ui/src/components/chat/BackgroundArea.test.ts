@@ -796,3 +796,53 @@ test('watch-only (observed) subagent does not duplicate Open parent in Backgroun
   expect(document.querySelector('a[aria-label^="Open parent:"]')).toBeNull()
 })
 
+test('outside-tap dismisses open tray while ignoring taps inside tray, dash row, and portaled Radix layers', async () => {
+  populate()
+  await mount()
+  const outside = document.createElement('div')
+  document.body.append(outside)
+  await click('Show background activity')
+  expect(useSessions.getState().sessions.s1?.todosShown).toBe(true)
+
+  // Tapping inside the tray shell keeps it open.
+  const panel = document.getElementById('background-s1')!
+  const cardTrigger = panel.querySelector('button[data-slot="collapsible-trigger"]')!
+  await run(() => cardTrigger.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })))
+  expect(useSessions.getState().sessions.s1?.todosShown).toBe(true)
+
+  // Tapping inside portaled Radix poppers, sheets, sheet overlays, or dialogs does not prematurely close the tray.
+  for (const attr of ['data-radix-popper-content-wrapper', 'data-slot="sheet-content"', 'data-slot="sheet-overlay"', 'data-slot="dialog-content"']) {
+    const portal = document.createElement('div')
+    const [k, v] = attr.split('=')
+    portal.setAttribute(k!, v ? v.replace(/"/g, '') : '')
+    const childBtn = document.createElement('button')
+    portal.append(childBtn)
+    document.body.append(portal)
+    await run(() => childBtn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })))
+    expect(useSessions.getState().sessions.s1?.todosShown).toBe(true)
+    portal.remove()
+  }
+
+  // Tapping outside (e.g. transcript area) dismisses the tray.
+  await run(() => outside.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })))
+  expect(useSessions.getState().sessions.s1?.todosShown).toBe(false)
+})
+
+test('mobile touch hit-area expanders on grabber/dashes and 16px LinksCard search input prevent iOS zoom', async () => {
+  Element.prototype.scrollIntoView = vi.fn()
+  populate()
+  setReplies(replies(10))
+  await mount()
+  const grabber = button('Show background activity')
+  expect(grabber.className).toContain('after:-inset-y-2.5')
+  const dash = document.querySelector<HTMLElement>('[data-links-dash]')!
+  expect(dash.className).toContain('after:-inset-y-2.5')
+  await run(() => dash.click())
+  const search = document.querySelector<HTMLInputElement>('input[aria-label="Filter links"]')!
+  expect(search.className).toContain('text-base')
+  expect(search.className).toContain('md:text-xs')
+  const jump = document.querySelector<HTMLButtonElement>('[data-links-card] button[title="Jump to message"]')!
+  expect(jump.className).toContain('pointer-coarse:size-10')
+  expect(jump.className).toContain('after:-inset-1.5')
+})
+

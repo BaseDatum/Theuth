@@ -197,7 +197,7 @@ function InkTools({ store, onActivity, onOpenChange }: { store: WbStore; onActiv
           {face.icon}
         </ClusterButton>
       </PopoverTrigger>
-      <PopoverContent side="left" align="start" className="wb-glass w-auto rounded-2xl border-0 p-2" onPointerDown={onActivity}>
+      <PopoverContent side="left" align="start" collisionPadding={12} className="wb-glass w-auto max-w-[calc(100vw-1.5rem)] rounded-2xl border-0 p-2" onPointerDown={onActivity}>
         <InkPanel store={store} onActivity={onActivity} />
       </PopoverContent>
     </Popover>
@@ -228,8 +228,8 @@ export function ClusterActions(p: ClusterProps & { side: 'left' | 'top'; sep: Re
           </ClusterButton>
         </PopoverTrigger>
         {/* No focus return to the trigger on close: the chosen kind may focus what it made (a new sticky's text). */}
-        <PopoverContent side={p.side} align="start" className="wb-glass w-60 rounded-2xl border-0 p-1.5" onPointerDown={p.onActivity} onCloseAutoFocus={(e) => e.preventDefault()}>
-          <ul className="flex flex-col" aria-label="Add to the whiteboard">
+        <PopoverContent side={p.side} align="start" collisionPadding={12} className="wb-glass w-60 max-w-[calc(100vw-1.5rem)] rounded-2xl border-0 p-1.5" onPointerDown={p.onActivity} onCloseAutoFocus={(e) => e.preventDefault()}>
+          <ul className="flex max-h-[min(24rem,calc(var(--visible-band,100dvh)-10rem))] flex-col overflow-y-auto overscroll-contain" aria-label="Add to the whiteboard">
             {ADD.map((a) => (
               <li key={a.kind}>
                 <button
@@ -293,11 +293,12 @@ export function ClusterActions(p: ClusterProps & { side: 'left' | 'top'; sep: Re
         <PopoverContent
           side={p.side}
           align="end"
-          className="wb-glass max-h-[70vh] w-72 overflow-y-auto rounded-2xl border-0 p-1.5"
+          collisionPadding={12}
+          className="wb-glass w-72 max-w-[calc(100vw-1.5rem)] rounded-2xl border-0 p-1.5"
           onPointerDown={p.onActivity}
           onOpenAutoFocus={coarse ? (e) => e.preventDefault() : undefined}
         >
-          {p.more}
+          <div className="max-h-[min(70dvh,calc(var(--visible-band,100dvh)-8rem))] overflow-y-auto overscroll-contain">{p.more}</div>
         </PopoverContent>
       </Popover>
     </>
@@ -350,7 +351,7 @@ export function ToolsMenu(p: Omit<ClusterProps, 'onHold'>) {
         </button>
       </PopoverTrigger>
       <PopoverContent side="top" align="start" collisionPadding={12} className="wb-glass w-auto max-w-[calc(100vw-24px)] rounded-2xl border-0 p-2">
-        <div className="flex flex-col gap-2">
+        <div className="flex max-h-[min(80dvh,calc(var(--visible-band,100dvh)-8rem))] flex-col gap-2 overflow-y-auto overscroll-contain">
           <InkPanel store={p.store} onActivity={p.onActivity} />
           <div className="h-px bg-current opacity-10" aria-hidden />
           <div role="toolbar" aria-label="Whiteboard controls" className="grid grid-cols-5 gap-1" onClick={(e) => e.target !== e.currentTarget && (e.target as Element).closest('[aria-haspopup]') === null && setOpen(false)}>

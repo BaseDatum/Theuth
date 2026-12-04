@@ -110,6 +110,7 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
 
   const now = useClock(hasActivity && shown)
   const { mounted, phase, shellRef, stageRef, pillRef } = useHorizonWarp(session, hasActivity && shown)
+  const dashRowRef = useRef<HTMLDivElement>(null)
   const focused = usePanes((s) => s.focused === session)
   useEffect(() => {
     if (!focused) return
@@ -119,6 +120,26 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
     window.addEventListener('theuth:open', on)
     return () => window.removeEventListener('theuth:open', on)
   }, [session, store, focused])
+
+  useEffect(() => {
+    if (!hasActivity || !shown) return
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Element | null
+      if (!target) return
+      if (shellRef.current?.contains(target)) return
+      if (dashRowRef.current?.contains(target)) return
+      if (
+        target.closest(
+          '[data-dash-row], [data-radix-popper-content-wrapper], [data-slot="sheet-content"], [data-slot="sheet-overlay"], [data-slot="dialog-content"], [data-slot="dialog-overlay"]',
+        )
+      ) {
+        return
+      }
+      store.getState().setTodosShown(session, false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => document.removeEventListener('pointerdown', onPointerDown)
+  }, [hasActivity, shown, session, store, shellRef])
 
   if (!hasActivity && !showParent) {
     return trailing ? <div className="mx-auto flex min-h-7 w-full shrink-0 select-none items-center justify-center px-4 text-xs text-fg-tertiary md:max-w-[768px]">{trailing}</div> : null
@@ -165,7 +186,7 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
                   <ul>
                     {agents.map((row) => (
                       <li key={row.id}>
-                        <SubagentLink row={row} className="flex min-h-8 items-center gap-2 rounded py-1 outline-none hover:bg-layer-2 focus-visible:ring-2 focus-visible:ring-ring">
+                        <SubagentLink row={row} className="flex min-h-8 items-center gap-2 rounded py-1 outline-none hover:bg-layer-2 focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11">
                           <CategoryMark color={backgroundColors[row.state.state === 'approval' ? 'approval' : 'subagents'].bg} />
                           <span className="min-w-0 flex-1"><span className="block truncate font-medium">{row.name}</span><span className="block truncate text-fg-tertiary">{modelLabel(row)}</span></span>
                           <span className="text-fg-secondary">{row.state.state === 'approval' ? 'waiting on approval' : row.state.state === 'awaiting' ? 'waiting on peer' : 'running'}</span>
@@ -202,7 +223,7 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
           (`flex-wrap-reverse`): the first dashes stay on the bottom row, level with the bar (`items-end`), the rest
           stack above in the same order; nothing overflows the pane sideways. Their -m-3 lets the dashes (and the
           subagent's up-to-parent circle) reach into the button's padding so they sit a dash-gap from the bar's ends. */}
-      <div data-dash-row="" data-open={hasActivity && shown ? 'true' : undefined} className="mx-auto grid min-h-6 w-full max-w-[768px] shrink-0 select-none grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end px-4 text-xs text-fg-tertiary">
+      <div ref={dashRowRef} data-dash-row="" data-open={hasActivity && shown ? 'true' : undefined} className="mx-auto grid min-h-6 w-full max-w-[768px] shrink-0 select-none grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end px-4 text-xs text-fg-tertiary">
         <div className="pointer-events-none -mr-3 flex min-w-0 items-end justify-end gap-1.5">
           {showParent && <ParentUpButton id={parentId!} name={parentName} />}
           {hasActivity && agents.length > 0 && (
@@ -220,7 +241,7 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
               for (const kind of DOC_DASH_KINDS) st.setBackgroundExpanded(session, kind, false)
             }
             store.getState().setTodosShown(session, !shown)
-          }} className="group flex h-6 w-20 shrink-0 cursor-pointer touch-manipulation select-none items-center justify-center rounded-md outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
+          }} className="group relative flex h-6 w-20 shrink-0 cursor-pointer touch-manipulation select-none items-center justify-center rounded-md outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 after:absolute after:-inset-y-2.5 after:-inset-x-1">
             <span ref={pillRef} className="tray-grabber-pill h-[5px] w-12 rounded-full bg-fg-tertiary/40 group-hover:bg-fg-secondary group-active:bg-fg-secondary" />
           </button>
         ) : (
@@ -429,11 +450,11 @@ function JobsRows({ session, active }: { session: string; active: boolean }) {
             <CategoryMark color={backgroundColors.jobs.bg} />
             <span className="min-w-0 flex-1 truncate font-mono" title={job.command}>{job.command}</span>
             <span className="shrink-0 text-fg-tertiary tabular-nums">{fmtThought(Number(job.secs) * 1000 + Math.max(0, now - query.dataUpdatedAt)) ?? '0s'}</span>
-            {canKill && <button type="button" disabled={killing !== null} onClick={() => void kill(job.id)} className="shrink-0 rounded border px-1.5 py-0.5 hover:bg-layer-2 disabled:opacity-50">{killing === job.id ? 'Killing…' : 'Kill'}</button>}
+            {canKill && <button type="button" disabled={killing !== null} onClick={() => void kill(job.id)} className="relative shrink-0 touch-manipulation rounded border px-1.5 py-0.5 hover:bg-layer-2 disabled:opacity-50 pointer-coarse:min-h-10 pointer-coarse:px-2.5 after:absolute after:-inset-y-1.5 after:-inset-x-1">{killing === job.id ? 'Killing…' : 'Kill'}</button>}
           </li>
         ))}</ul>
       )}
-      <button type="button" className="mt-1 block w-full text-right text-fg-tertiary hover:text-foreground" onClick={() => { usePanes.getState().focus(session); openSurface('jobs') }}>All jobs in ⋯ › Jobs</button>
+      <button type="button" className="mt-1 block w-full text-right text-fg-tertiary hover:text-foreground pointer-coarse:min-h-10" onClick={() => { usePanes.getState().focus(session); openSurface('jobs') }}>All jobs in ⋯ › Jobs</button>
     </>
   )
 }
@@ -459,7 +480,7 @@ function ReminderRow({ session, id, reminder, now }: { session: string; id: stri
       <CategoryMark color={backgroundColors.reminders.bg} />
       <span className="min-w-0 flex-1 break-words">{reminder?.message ?? `${id} · details unavailable`}</span>
       <span className="shrink-0 text-fg-tertiary tabular-nums" title={reminder ? new Date(reminder.fires_at * 1000).toLocaleString() : undefined}>{reminder ? countdown(reminder.fires_at, now) : '—'}</span>
-      {canCancel && <button type="button" disabled={cancelling} onClick={() => void cancel()} className="shrink-0 rounded border px-1.5 py-0.5 hover:bg-layer-2 disabled:opacity-50">{cancelling ? 'Cancelling…' : 'Cancel'}</button>}
+      {canCancel && <button type="button" disabled={cancelling} onClick={() => void cancel()} className="relative shrink-0 touch-manipulation rounded border px-1.5 py-0.5 hover:bg-layer-2 disabled:opacity-50 pointer-coarse:min-h-10 pointer-coarse:px-2.5 after:absolute after:-inset-y-1.5 after:-inset-x-1">{cancelling ? 'Cancelling…' : 'Cancel'}</button>}
     </li>
   )
 }

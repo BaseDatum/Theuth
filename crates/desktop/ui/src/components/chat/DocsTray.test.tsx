@@ -174,6 +174,9 @@ test('DocsCards shows search filter only past 8 items and filters matching rows'
   await mount(createElement(DocsCards, { session: 's1', docs: { ...emptyDocs(), note: nine }, settled: true }))
   const input = document.querySelector<HTMLInputElement>('input[aria-label="Filter notes"]')!
   expect(input).not.toBeNull()
+  // 16px on mobile prevents iOS Safari focus-zoom.
+  expect(input.className).toContain('text-base')
+  expect(input.className).toContain('md:text-xs')
 
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
   await run(() => {

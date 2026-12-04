@@ -188,7 +188,7 @@ function DocCard({
             onChange={(e) => setQuery(e.target.value)}
             placeholder={`Filter ${meta.plural}`}
             aria-label={`Filter ${meta.plural}`}
-            className="mb-1 h-7 w-full rounded-md border bg-transparent px-2 text-xs outline-none placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-ring"
+            className="mb-1 h-9 w-full rounded-md border bg-transparent px-2 text-base outline-none placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-ring md:h-7 md:text-xs"
           />
         )}
         {/* 5.5 rows of 36px: the half row says there is more below. */}
@@ -206,11 +206,11 @@ function DocCard({
 function DocRow({ session, doc, openDoc }: { session: string; doc: SessionDoc; openDoc(doc: SessionDoc): void }) {
   const Icon = DOC_KIND_META[doc.kind].icon
   return (
-    <li className="flex min-h-9 items-center gap-1">
+    <li className="flex min-h-9 items-center gap-1 pointer-coarse:min-h-11">
       <button
         type="button"
         title={doc.title}
-        className="flex min-w-0 flex-1 items-center gap-2 rounded py-1 pr-1 text-left outline-none hover:bg-layer-2 focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex min-w-0 flex-1 items-center gap-2 rounded py-1 pr-1 text-left outline-none hover:bg-layer-2 focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
         onClick={() => openDoc(doc)}
       >
         <Icon aria-hidden className="size-4 shrink-0 text-fg-tertiary" />
@@ -222,7 +222,7 @@ function DocRow({ session, doc, openDoc }: { session: string; doc: SessionDoc; o
           type="button"
           title="Jump to message"
           aria-label={`Jump to the message with ${doc.title}`}
-          className="flex size-7 shrink-0 items-center justify-center rounded text-fg-tertiary outline-none hover:bg-layer-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          className="relative flex size-7 shrink-0 touch-manipulation items-center justify-center rounded text-fg-tertiary outline-none hover:bg-layer-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:size-10 after:absolute after:-inset-1.5"
           onClick={() => useTranscriptJump.getState().request(session, doc.entryId!)}
         >
           <MessageSquareText className="size-3.5" />

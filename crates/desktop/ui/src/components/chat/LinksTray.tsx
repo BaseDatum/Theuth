@@ -82,7 +82,7 @@ export function LinksCard({ session, links, settled }: { session: string; links:
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Filter links"
             aria-label="Filter links"
-            className="mb-1 h-7 w-full rounded-md border bg-transparent px-2 text-xs outline-none placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-ring"
+            className="mb-1 h-9 w-full rounded-md border bg-transparent px-2 text-base outline-none placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-ring md:h-7 md:text-xs"
           />
         )}
         {/* 5.5 rows of 36px: the half row says there is more below. */}
@@ -99,11 +99,11 @@ function LinkRow({ session, link, openLink }: { session: string; link: ChatLink;
   const cite = link.internal ? parseTheuthHref(link.href) : null
   const where = link.internal ? (cite ? KIND_WORD[cite.kind] : 'theuth') : hostOf(link.href)
   return (
-    <li className="flex min-h-9 items-center gap-1">
+    <li className="flex min-h-9 items-center gap-1 pointer-coarse:min-h-11">
       <a
         href={link.href}
         title={link.href}
-        className="flex min-w-0 flex-1 items-center gap-2 rounded py-1 pr-1 outline-none hover:bg-layer-2 focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex min-w-0 flex-1 items-center gap-2 rounded py-1 pr-1 outline-none hover:bg-layer-2 focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
         onClick={(e) => {
           if (openLink(link.href)) e.preventDefault()
         }}
@@ -116,7 +116,7 @@ function LinkRow({ session, link, openLink }: { session: string; link: ChatLink;
         type="button"
         title="Jump to message"
         aria-label={`Jump to the message with ${link.text}`}
-        className="flex size-7 shrink-0 items-center justify-center rounded text-fg-tertiary outline-none hover:bg-layer-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        className="relative flex size-7 shrink-0 touch-manipulation items-center justify-center rounded text-fg-tertiary outline-none hover:bg-layer-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:size-10 after:absolute after:-inset-1.5"
         onClick={() => useTranscriptJump.getState().request(session, link.entryId)}
       >
         <MessageSquareText className="size-3.5" />
