@@ -120,6 +120,11 @@ impl Store {
         Ok((Self { pool }, kept))
     }
 
+    /// The underlying pool (for `replica::files::mirror`).
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
     /// Insert a fire (`result: None`, finished later by [`Store::finish_run`])
     /// or a skip (`result: Some("skipped: busy")`, finished at `fired_at`).
     /// Returns the row id.

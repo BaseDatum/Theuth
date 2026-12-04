@@ -140,9 +140,8 @@ impl Index {
         }
         #[cfg(not(target_os = "ios"))]
         register_vec();
-        let db_path = root.join(FILE);
         let opts = SqliteConnectOptions::new()
-            .filename(&db_path)
+            .filename(root.join(FILE))
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
@@ -179,11 +178,6 @@ impl Index {
             )))
             .execute(&db)
             .await?;
-        }
-        if let Err(e) =
-            platform::startup::ensure_incremental_auto_vacuum(&db, &db_path, "document-index").await
-        {
-            tracing::warn!("document-index: auto_vacuum migration failed: {e:#}; continuing");
         }
         let ix = Index { db, dims };
         POOLS.lock().insert(root.to_path_buf(), ix.clone());
