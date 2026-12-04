@@ -715,7 +715,8 @@ impl AgentToolingApiServer for Server {
         {
             return Ok(r);
         }
-        let store = ask::<agent::Agents, _>(agent::AGENT_ACTOR, agent::DurableStore).await?;
+        let store = ask::<agent::Agents, _>(agent::AGENT_ACTOR, agent::StoreFor(session)).await?;
+        let durable = ask::<agent::Agents, _>(agent::AGENT_ACTOR, agent::DurableStore).await?;
         let active = store.session_environments(session).await.map_err(|e| {
             ErrorObjectOwned::owned(
                 jsonrpsee::types::error::INTERNAL_ERROR_CODE,
@@ -723,7 +724,7 @@ impl AgentToolingApiServer for Server {
                 None::<()>,
             )
         })?;
-        session_environments_state(&store, session, &active).await
+        session_environments_state(&store, &durable, session, &active).await
     }
 
     async fn set_session_environments(
@@ -764,7 +765,8 @@ impl AgentToolingApiServer for Server {
                 None::<()>,
             ));
         }
-        let store = ask::<agent::Agents, _>(agent::AGENT_ACTOR, agent::DurableStore).await?;
+        let store = ask::<agent::Agents, _>(agent::AGENT_ACTOR, agent::StoreFor(session)).await?;
+        let durable = ask::<agent::Agents, _>(agent::AGENT_ACTOR, agent::DurableStore).await?;
         let current = store.session_environments(session).await.map_err(|e| {
             ErrorObjectOwned::owned(
                 jsonrpsee::types::error::INTERNAL_ERROR_CODE,
@@ -807,7 +809,7 @@ impl AgentToolingApiServer for Server {
                 if running > 0 {
                     agent::env_hooks::mark_pending_off(session, &name);
                     spawn_deferred_env_off(store.clone(), session, name.clone());
-                    return session_environments_state(&store, session, &current).await;
+                    return session_environments_state(&store, &durable, session, &current).await;
                 }
             } else {
                 agent::env_hooks::clear_pending_off(session, &name);
@@ -826,7 +828,7 @@ impl AgentToolingApiServer for Server {
             next.len() != before
         };
         apply_session_env_change(&store, session, &current, &next, !on && turned_off).await?;
-        session_environments_state(&store, session, &next).await
+        session_environments_state(&store, &durable, session, &next).await
     }
 
     async fn get_project_environments(
@@ -1234,6 +1236,7 @@ fn spawn_deferred_env_off(store: agent::store::Store, session: SessionId, env_na
 /// Build the §13.4 / §23.2 wire response for `get_session_environments` / `set_session_environments`.
 async fn session_environments_state(
     store: &agent::store::Store,
+    config_store: &agent::store::Store,
     session: SessionId,
     active_names: &[String],
 ) -> RpcResult<agent::env_hooks::SessionEnvironmentsResponse> {
@@ -1309,7 +1312,7 @@ async fn session_environments_state(
     }
     let project = row.as_ref().and_then(|r| r.project.as_deref());
     let lens = agent::env_hooks::session_created_lens(session);
-    let available = store
+    let available = config_store
         .resolve_new_session_environments(Some(active_names), project, lens.as_deref())
         .await
         .map(|r| r.available)

@@ -1225,6 +1225,11 @@ pub struct ListSessions;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DurableStore;
 
+/// `ask` → the [`store::Store`] that owns `session` (the private tree's in-memory store
+/// for a private session, else the durable store).
+#[derive(Clone, Copy, Debug)]
+pub struct StoreFor(pub SessionId);
+
 /// `ask` → whether a live actor was stopped. Stop the session's actor
 /// without touching its rows (68 §4.2 release / §4.3 demote): the
 /// transcript stays readable; the next input respawns an actor, whose

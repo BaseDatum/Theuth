@@ -1735,6 +1735,7 @@ impl Agents {
                 };
                 resolve_and_persist_initial_session_environments(
                     &self.store,
+                    &self.store,
                     id,
                     init.environments.as_deref(),
                     init.project.as_deref(),
@@ -1968,7 +1969,7 @@ impl Agents {
         // prompt's "Working directory"), as its create and a take seat it;
         // a seat set already (a schedule's `cwd:`, a worktree) wins.
         if tools::seat::seat_of(id).cwd.is_none()
-            && let Ok(Some(row)) = self.store.session(id).await
+            && let Ok(Some(row)) = self.store_for(id).session(id).await
             && let Some(cwd) = row.cwd.map(PathBuf::from).filter(|c| c.is_dir())
         {
             tools::seat::set_cwd(id, Some(cwd));
@@ -1991,7 +1992,7 @@ impl Agents {
     ) {
         let overlay = tools::spawn_wrap::env_overlay();
         restore_session_environments_with(
-            &self.store,
+            self.store_for(id),
             id,
             parent,
             reg,
@@ -10473,6 +10474,14 @@ impl Message<DurableStore> for Agents {
     }
 }
 
+impl Message<crate::StoreFor> for Agents {
+    type Reply = Store;
+
+    async fn handle(&mut self, m: crate::StoreFor, _: &mut Context<Self, Self::Reply>) -> Store {
+        self.store_for(m.0).clone()
+    }
+}
+
 impl Message<UnloadSession> for Agents {
     type Reply = bool;
 
@@ -16318,6 +16327,7 @@ impl Agents {
                 live.actor.kill().await;
             }
             self.endless.detach(id);
+            crate::env_hooks::notify_session_ended(id).await;
         }
         self.expire_waits("session closed", |w| members.contains(&w.session));
         self.rt
@@ -16634,23 +16644,49 @@ impl Message<CreateSession> for Agents {
                 .await
                 .map_err(|e| e.to_string())?;
         }
-        // Before the actor attaches (below): it reads the mode from this store.
+        // Before the actor attaches (below): it reads the mode and initial environments
+        // from this private store (defaults resolve against the durable store, joint review #5).
         if memory == MemoryMode::Endless {
             store
                 .set_session_memory(root, memory)
                 .await
                 .map_err(|e| e.to_string())?;
         }
-        let secret = PrivateOwner::mint_secret();
-        self.open_private(
+        let env_workspace = if m.options.system {
+            None
+        } else {
+            crate::env_hooks::set_session_created_lens(root, m.options.workspace.clone());
+            m.options.workspace.as_deref()
+        };
+        if let Err(e) = resolve_and_persist_initial_session_environments(
+            &self.store,
+            &store,
             root,
-            Arc::new(store),
-            (view, peer, peer_closed, secret.clone()),
-            ctx.actor_ref().clone(),
+            m.options.environments.as_deref(),
+            project.as_deref(),
+            env_workspace,
         )
-        .await?;
+        .await
+        {
+            crate::env_hooks::notify_session_ended(root).await;
+            return Err(e);
+        }
+        let secret = PrivateOwner::mint_secret();
+        if let Err(e) = self
+            .open_private(
+                root,
+                Arc::new(store),
+                (view, peer, peer_closed, secret.clone()),
+                ctx.actor_ref().clone(),
+            )
+            .await
+        {
+            crate::env_hooks::notify_session_ended(root).await;
+            return Err(e);
+        }
         // The loop actor over the private store, so the first input never
-        // races the tree's registration above.
+        // races the tree's registration above (and `inherit_approvals` restores
+        // the persisted environments from `self.store_for(root)`).
         if let Err(e) = self.session(Some(root), None, None, (None, None)).await {
             self.close_private(root, ctx.actor_ref().clone()).await;
             return Err(format!("{e:#}"));
@@ -17209,10 +17245,12 @@ async fn restore_session_environments_with(
     }
 }
 
-/// 232 §21.1 / B9: resolve and persist initial environments for a newly created session,
+/// 232 §21.1 / B9: resolve initial environments against `config_store` (durable projects /
+/// workspaces) and persist them into `session_store` (durable or private in-memory store),
 /// failing CLOSED (pausing the session and returning `Err`) on any resolve or persistence error.
 async fn resolve_and_persist_initial_session_environments(
-    store: &Store,
+    config_store: &Store,
+    session_store: &Store,
     id: SessionId,
     explicit: Option<&[String]>,
     project: Option<&str>,
@@ -17220,7 +17258,10 @@ async fn resolve_and_persist_initial_session_environments(
 ) -> Result<Vec<String>, String> {
     let (active, _available, skipped) =
         match crate::workspaces::resolve_environment_defaults_with_skipped(
-            store, workspace, project, explicit,
+            config_store,
+            workspace,
+            project,
+            explicit,
         )
         .await
         {
@@ -17241,7 +17282,7 @@ async fn resolve_and_persist_initial_session_environments(
     if active.is_empty() {
         return Ok(Vec::new());
     }
-    if let Err(e) = store.set_session_environments(id, &active).await {
+    if let Err(e) = session_store.set_session_environments(id, &active).await {
         let msg = format!("persist session environments: {e:#}");
         tools::registry::set_session_env_paused(id, Some(format!("session paused: {msg}")));
         return Err(msg);
@@ -17260,7 +17301,7 @@ async fn apply_initial_session_environments(
     workspace: Option<&str>,
 ) -> Result<(), String> {
     let active = resolve_and_persist_initial_session_environments(
-        store, id, explicit, project, workspace,
+        store, store, id, explicit, project, workspace,
     )
     .await?;
     if active.is_empty() {
@@ -31285,5 +31326,95 @@ for line in sys.stdin:
             store.list_sessions().await.unwrap().is_empty(),
             "store must have no leaked session row after failed external-harness CreateSession"
         );
+    }
+
+    /// Regression (joint review #5): private sessions inherit project/workspace default
+    /// environments, persist/update them via `StoreFor(session)` instead of `DurableStore`,
+    /// and release env state via `notify_session_ended` on `close_private`.
+    #[tokio::test]
+    async fn private_session_initial_environments_store_for_and_cleanup() {
+        let _g = crate::workspace_focus::ARCHIVE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        let (_scratch, a) = agents().await;
+        let durable = a.store.clone();
+        durable
+            .create_project("Alpha", &crate::store::projects::ProjectPatch::default())
+            .await
+            .unwrap();
+        durable
+            .set_project_environment("Alpha", "proj-on", true, Some("on"))
+            .await
+            .unwrap();
+        durable
+            .create_workspace(
+                "ws-priv",
+                "Private Space",
+                &["Alpha".into()],
+                None,
+                None,
+                None,
+                1000,
+            )
+            .await
+            .unwrap();
+        durable
+            .set_workspace_environment("ws-priv", "ws-on", true, "on")
+            .await
+            .unwrap();
+
+        let agents = Agents::spawn(a);
+        let peer_closed = CancellationToken::new();
+        let opened = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    retention: Retention::Private,
+                    view: Some("view-1".into()),
+                    project: Some("Alpha".into()),
+                    workspace: Some("ws-priv".into()),
+                    ..Default::default()
+                },
+                peer: Some((42, peer_closed.clone())),
+            })
+            .await
+            .unwrap();
+        assert_eq!(opened.retention, Retention::Private);
+
+        // `StoreFor` returns the private session's store containing the resolved defaults,
+        // while the durable store does not contain the private session row.
+        let priv_store = agents.ask(crate::StoreFor(opened.session)).await.unwrap();
+        assert_eq!(
+            priv_store.session_environments(opened.session).await.unwrap(),
+            vec!["proj-on", "ws-on"]
+        );
+        assert!(
+            durable.session(opened.session).await.unwrap().is_none(),
+            "private session must not be written to durable store"
+        );
+        // Updating environments on the private store succeeds (no `session not found`).
+        priv_store
+            .set_session_environments(opened.session, &["proj-on".into()])
+            .await
+            .unwrap();
+        assert_eq!(
+            priv_store.session_environments(opened.session).await.unwrap(),
+            vec!["proj-on"]
+        );
+        assert_eq!(
+            crate::env_hooks::session_created_lens(opened.session).as_deref(),
+            Some("ws-priv")
+        );
+
+        // Leaving/closing the private tree triggers `notify_session_ended`, clearing lens & pause.
+        let _ = agents
+            .ask(LeaveSession {
+                session: opened.session,
+                lease_secret: opened.lease_secret,
+                peer: 42,
+            })
+            .await
+            .unwrap();
+        assert_eq!(crate::env_hooks::session_created_lens(opened.session), None);
+        assert_eq!(tools::registry::session_env_paused(opened.session), None);
     }
 }
