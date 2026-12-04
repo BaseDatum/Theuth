@@ -9,9 +9,13 @@ use sha2::{Digest as _, Sha256};
 /// Broad media category for sniffing and `expected_kind` checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaKind {
+    /// Raster or vector image payload.
     Image,
+    /// Audio payload.
     Audio,
+    /// Video container payload.
     Video,
+    /// Non-media binary or document payload.
     Other,
 }
 
@@ -30,8 +34,11 @@ impl MediaKind {
 /// Sniffed binary format from magic bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sniffed {
+    /// Canonical MIME type inferred from magic bytes.
     pub mime: &'static str,
+    /// Canonical lowercase file extension without leading dot.
     pub ext: &'static str,
+    /// Broad media category.
     pub kind: MediaKind,
 }
 
@@ -41,14 +48,17 @@ pub struct Sniffed {
 pub struct StreamingSha256(Sha256);
 
 impl StreamingSha256 {
+    /// Create a fresh incremental SHA-256 hasher.
     pub fn new() -> Self {
         Self(Sha256::new())
     }
 
+    /// Feed a chunk of bytes into the running digest.
     pub fn update(&mut self, bytes: &[u8]) {
         self.0.update(bytes);
     }
 
+    /// Finalize the digest and return lowercase hexadecimal.
     pub fn finalize_hex(self) -> String {
         hex::encode(self.0.finalize())
     }

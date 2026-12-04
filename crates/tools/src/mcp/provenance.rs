@@ -73,10 +73,8 @@ pub fn host_of_url(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    if let Ok(u) = reqwest::Url::parse(trimmed)
-        && let Some(host) = u.host_str()
-    {
-        return Some(match u.port() {
+    if let Ok(u) = reqwest::Url::parse(trimmed) {
+        return u.host_str().filter(|h| !h.is_empty()).map(|host| match u.port() {
             Some(port) => format!("{host}:{port}"),
             None => host.to_owned(),
         });
@@ -175,6 +173,35 @@ impl Provenance {
             source_host: source_url.and_then(host_of_url),
             inputs,
             created_at: Some(Utc::now().to_rfc3339()),
+        }
+    }
+
+    /// Fill any missing top-level generation metadata (`provider`, `model`,
+    /// `seed`, `request_id`, `cost`) from an MCP tool's `structuredContent`
+    /// object, redacting secrets. Existing fields on `self` are preserved.
+    pub fn enrich_from_structured(&mut self, structured: Option<&Value>) {
+        let Some(obj) = structured.and_then(Value::as_object) else {
+            return;
+        };
+        let str_field = |k: &str| {
+            obj.get(k)
+                .and_then(Value::as_str)
+                .map(|s| secrets::redact(s).into_owned())
+        };
+        if self.provider.is_none() {
+            self.provider = str_field("provider");
+        }
+        if self.model.is_none() {
+            self.model = str_field("model");
+        }
+        if self.seed.is_none() {
+            self.seed = obj.get("seed").map(redact_value);
+        }
+        if self.request_id.is_none() {
+            self.request_id = str_field("request_id").or_else(|| str_field("requestId"));
+        }
+        if self.cost.is_none() {
+            self.cost = obj.get("cost").map(redact_value);
         }
     }
 
@@ -282,6 +309,8 @@ mod tests {
             host_of_url("cdn.example.com/path?sig=123"),
             Some("cdn.example.com".into())
         );
+        assert_eq!(host_of_url("file:///tmp/out.mp4"), None);
+        assert_eq!(host_of_url("data:image/png;base64,AAAA"), None);
         assert_eq!(host_of_url("   "), None);
     }
 

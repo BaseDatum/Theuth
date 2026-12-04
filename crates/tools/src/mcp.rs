@@ -51,6 +51,7 @@ use crate::{
 mod client;
 pub mod media;
 mod oauth;
+pub mod provenance;
 mod tools;
 
 /// A server that has not finished its lifecycle (`server/discover`, or the
@@ -776,16 +777,22 @@ impl ErasedTool for McpTool {
                 Value::Null => Default::default(),
                 other => anyhow::bail!("arguments must be a JSON object, got {other}"),
             };
-            let params =
-                CallToolRequestParams::new(self.remote_name.clone()).with_arguments(arguments);
+            let params = CallToolRequestParams::new(self.remote_name.clone())
+                .with_arguments(arguments.clone());
             let result =
                 client::call_tool(&self.service, &self.server, params, self.timeouts, &cx).await?;
             let session = cx.session.to_string();
+            let prov_ctx = ProvenanceContext {
+                server: &self.server,
+                tool: &self.remote_name,
+                args: &arguments,
+            };
             Ok(materialize_output(
                 result,
                 &self.images.join(&session),
                 &self.media.join(&session),
                 Some(&self.service),
+                Some(&prov_ctx),
                 &cx,
             )
             .await)
@@ -902,6 +909,14 @@ fn attach_structured_media(
     }
 }
 
+/// Invocation metadata passed into [`materialize_output`] so every saved file
+/// receives a `<file>.provenance.json` sidecar.
+struct ProvenanceContext<'a> {
+    server: &'a str,
+    tool: &'a str,
+    args: &'a serde_json::Map<String, Value>,
+}
+
 /// Materialize one `BlobResourceContents` into `media_dir`.
 #[allow(clippy::too_many_arguments)]
 fn materialize_blob_resource(
@@ -913,11 +928,13 @@ fn materialize_blob_resource(
     files: &mut Vec<PathBuf>,
     materialized: &mut Vec<Value>,
     payloads: &mut Vec<(String, PathBuf)>,
+    prov_targets: &mut Vec<(PathBuf, Option<String>)>,
 ) {
     match decode_and_save_media(blob, declared_mime, media_dir) {
         Ok((path, mime, kind, bytes)) => {
             lines.push(format!("resource {uri} saved to {}", path.display()));
             files.push(path.clone());
+            prov_targets.push((path.clone(), Some(uri.to_owned())));
             materialized.push(serde_json::json!({
                 "path": path.display().to_string(),
                 "mime": mime,
@@ -942,6 +959,8 @@ fn materialize_blob_resource(
 /// - `resource_link` blocks with `http(s)` schemes are surfaced as downloadable
 ///   URLs in `structured["downloadable_urls"]`; non-`http(s)` links are fetched
 ///   from the same server via `resources/read` and materialized.
+/// - Every saved file receives a `<file>.provenance.json` sidecar when
+///   `prov_ctx` is provided.
 /// - Base64 payloads repeated verbatim in `structuredContent` are replaced by
 ///   their saved file paths.
 async fn materialize_output(
@@ -949,6 +968,7 @@ async fn materialize_output(
     images_dir: &Path,
     media_dir: &Path,
     service: Option<&Service>,
+    prov_ctx: Option<&ProvenanceContext<'_>>,
     cx: &ToolCx,
 ) -> ToolOutput {
     let mut files: Vec<PathBuf> = Vec::new();
@@ -956,6 +976,7 @@ async fn materialize_output(
     let mut materialized: Vec<Value> = Vec::new();
     let mut downloadable_urls: Vec<Value> = Vec::new();
     let mut payloads: Vec<(String, PathBuf)> = Vec::new();
+    let mut prov_targets: Vec<(PathBuf, Option<String>)> = Vec::new();
 
     for (i, block) in result.content.iter().enumerate() {
         match block {
@@ -965,6 +986,7 @@ async fn materialize_output(
                     let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                     lines.push(format!("image saved to {}", path.display()));
                     files.push(path.clone());
+                    prov_targets.push((path.clone(), None));
                     materialized.push(serde_json::json!({
                         "path": path.display().to_string(),
                         "mime": img.mime_type,
@@ -996,6 +1018,7 @@ async fn materialize_output(
                                 path.display()
                             ));
                             files.push(path.clone());
+                            prov_targets.push((path.clone(), None));
                             materialized.push(serde_json::json!({
                                 "path": path.display().to_string(),
                                 "mime": mime,
@@ -1020,6 +1043,7 @@ async fn materialize_output(
                     Ok((path, mime, _, bytes)) => {
                         lines.push(format!("audio saved to {}", path.display()));
                         files.push(path.clone());
+                        prov_targets.push((path.clone(), None));
                         materialized.push(serde_json::json!({
                             "path": path.display().to_string(),
                             "mime": mime,
@@ -1055,6 +1079,7 @@ async fn materialize_output(
                         &mut files,
                         &mut materialized,
                         &mut payloads,
+                        &mut prov_targets,
                     );
                 }
                 _ => lines.push(serde_json::to_string(block).unwrap_or_default()),
@@ -1119,6 +1144,7 @@ async fn materialize_output(
                                             &mut files,
                                             &mut materialized,
                                             &mut payloads,
+                                            &mut prov_targets,
                                         );
                                     }
                                     other => {
@@ -1149,6 +1175,28 @@ async fn materialize_output(
     if let Some(s) = structured.as_mut().filter(|_| !payloads.is_empty()) {
         replace_payloads(s, &payloads);
     }
+
+    if let Some(ctx) = prov_ctx {
+        for (path, source_url) in &prov_targets {
+            let mut prov = provenance::Provenance::from_mcp_call(
+                ctx.server,
+                ctx.tool,
+                ctx.args,
+                source_url.as_deref(),
+            );
+            prov.enrich_from_structured(structured.as_ref());
+            if let Err(e) = provenance::write_sidecar(path, &prov) {
+                tracing::warn!(
+                    path = %path.display(),
+                    server = %ctx.server,
+                    tool = %ctx.tool,
+                    error = %e,
+                    "mcp: failed to write provenance sidecar"
+                );
+            }
+        }
+    }
+
     attach_structured_media(&mut structured, &files, materialized, downloadable_urls);
 
     ToolOutput {
@@ -1179,7 +1227,9 @@ fn output_with_dirs(
         cancel: tokio_util::sync::CancellationToken::new(),
         promote_after: None,
     };
-    futures::executor::block_on(materialize_output(result, images_dir, media_dir, None, &cx))
+    futures::executor::block_on(materialize_output(
+        result, images_dir, media_dir, None, None, &cx,
+    ))
 }
 
 /// A connected server. Dropping `service` ends the child process / session.
@@ -3641,13 +3691,44 @@ mod tests {
             ContentBlock::ResourceLink(server_link),
         ]);
 
-        let out = materialize_output(result, &img_dir, &media_dir, Some(&service), &cx).await;
+        let mut call_args = serde_json::Map::new();
+        call_args.insert("model".into(), Value::String("veo-3".into()));
+        call_args.insert("prompt".into(), Value::String("stormy sea".into()));
+        call_args.insert("seed".into(), Value::from(7));
+        let prov_ctx = ProvenanceContext {
+            server: "res-srv",
+            tool: "render_clip",
+            args: &call_args,
+        };
+
+        let out = materialize_output(
+            result,
+            &img_dir,
+            &media_dir,
+            Some(&service),
+            Some(&prov_ctx),
+            &cx,
+        )
+        .await;
         assert!(!out.is_error, "{}", out.content);
         // Non-http link was fetched via resources/read and materialized to media_dir.
         assert_eq!(out.files.len(), 1);
         assert!(out.files[0].starts_with(&media_dir));
         assert_eq!(out.files[0].extension().unwrap(), "mp4");
         assert!(out.files[0].is_file());
+
+        // Provenance sidecar written beside the materialized resource_link blob.
+        let sidecar = provenance::sidecar_path(&out.files[0]);
+        assert!(sidecar.is_file(), "expected provenance sidecar at {:?}", sidecar);
+        let prov: provenance::Provenance =
+            serde_json::from_str(&std::fs::read_to_string(&sidecar).unwrap()).unwrap();
+        assert_eq!(prov.server.as_deref(), Some("res-srv"));
+        assert_eq!(prov.tool.as_deref(), Some("render_clip"));
+        assert_eq!(prov.model.as_deref(), Some("veo-3"));
+        assert_eq!(prov.prompt.as_deref(), Some("stormy sea"));
+        assert_eq!(prov.seed, Some(Value::from(7)));
+        assert_eq!(prov.source_host.as_deref(), Some("renders"));
+        assert!(prov.created_at.is_some());
 
         // Http link was reported in structured["downloadable_urls"].
         let structured = out.structured.expect("structured output");
@@ -3660,6 +3741,77 @@ mod tests {
             "mcp://renders/clip-1"
         );
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn materialize_writes_provenance_for_audio_blob_and_degraded_images() {
+        let guard = crate::test_dir("mcp-prov");
+        let img_dir = guard.path().join("images");
+        let media_dir = guard.path().join("media");
+        let cx = ToolCx {
+            session: runtime::SessionId::new(),
+            call_id: "c2".into(),
+            quiet: false,
+            resources: crate::resources::SessionResources::durable_arc(guard.path()),
+            cancel: tokio_util::sync::CancellationToken::new(),
+            promote_after: None,
+        };
+
+        let wav = b"RIFF\x24\x00\x00\x00WAVEfmt ";
+        let mp4 = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00moov";
+        let result = call_result(serde_json::json!({
+            "content": [
+                { "type": "audio", "data": b64(wav), "mimeType": "audio/wav" },
+                {
+                    "type": "resource",
+                    "resource": {
+                        "uri": "https://cdn.provider.example/clip.mp4?X-Amz-Signature=top-secret",
+                        "mimeType": "video/mp4",
+                        "blob": b64(mp4),
+                    }
+                },
+            ],
+            "structuredContent": {
+                "provider": "elevenlabs",
+                "request_id": "req-99",
+                "cost": { "usd": 0.12 },
+            }
+        }));
+
+        let mut call_args = serde_json::Map::new();
+        call_args.insert("model".into(), Value::String("sfx-v2".into()));
+        call_args.insert("prompt".into(), Value::String("thunderclap".into()));
+        call_args.insert("duration".into(), Value::from(4));
+        let prov_ctx = ProvenanceContext {
+            server: "audio-srv",
+            tool: "make_sfx",
+            args: &call_args,
+        };
+
+        let out = materialize_output(result, &img_dir, &media_dir, None, Some(&prov_ctx), &cx).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(out.files.len(), 2);
+
+        // Check audio provenance sidecar.
+        let audio_sidecar = provenance::sidecar_path(&out.files[0]);
+        let audio_prov: provenance::Provenance =
+            serde_json::from_str(&std::fs::read_to_string(&audio_sidecar).unwrap()).unwrap();
+        assert_eq!(audio_prov.provider.as_deref(), Some("elevenlabs"));
+        assert_eq!(audio_prov.server.as_deref(), Some("audio-srv"));
+        assert_eq!(audio_prov.tool.as_deref(), Some("make_sfx"));
+        assert_eq!(audio_prov.model.as_deref(), Some("sfx-v2"));
+        assert_eq!(audio_prov.prompt.as_deref(), Some("thunderclap"));
+        assert_eq!(audio_prov.request_id.as_deref(), Some("req-99"));
+        assert_eq!(audio_prov.cost, Some(serde_json::json!({ "usd": 0.12 })));
+        assert_eq!(audio_prov.params, Some(serde_json::json!({ "duration": 4 })));
+
+        // Check embedded blob provenance sidecar: query string must be stripped.
+        let blob_sidecar = provenance::sidecar_path(&out.files[1]);
+        let raw_blob = std::fs::read_to_string(&blob_sidecar).unwrap();
+        assert!(!raw_blob.contains("top-secret"), "query string leaked: {raw_blob}");
+        let blob_prov: provenance::Provenance = serde_json::from_str(&raw_blob).unwrap();
+        assert_eq!(blob_prov.source_host.as_deref(), Some("cdn.provider.example"));
+        assert_eq!(blob_prov.request_id.as_deref(), Some("req-99"));
     }
 
     #[test]
