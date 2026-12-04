@@ -633,14 +633,28 @@ impl Message<search::SearchArtifactsScoped> for ArtifactActor {
 }
 
 impl Message<GetRecord> for ArtifactActor {
-    type Reply = Result<Artifact, String>;
+    type Reply = DelegatedReply<Result<Artifact, String>>;
 
-    async fn handle(&mut self, m: GetRecord, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        any(self.stores.all(), Result::is_ok, |s| {
-            let call_id = m.call_id.clone();
-            async move { s.record(&call_id).await }
-        })
-        .await
+    async fn handle(
+        &mut self,
+        m: GetRecord,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let states = self.stores.all();
+        // Leaves the mailbox: `State::record` hydrates projects via `Agents::ListSessions`
+        // and `DocumentActor`, avoiding a two-actor deadlock with `CloseTree` (joint review #7).
+        tokio::spawn(async move {
+            tx.send(
+                any(states, Result::is_ok, |s| {
+                    let call_id = m.call_id.clone();
+                    async move { s.record(&call_id).await }
+                })
+                .await,
+            );
+        });
+        reply
     }
 }
 
