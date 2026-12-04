@@ -12,9 +12,14 @@ import { sessionLabel } from '@/components/artifacts/List'
 import { MermaidView } from '@/components/artifacts/MermaidView'
 import { Model3DView } from '@/components/model3d/Model3DView'
 import { classifyArtifactRoute } from '@/components/model3d/rpc'
+import { MediaPlayerCard } from '@/components/media/player/MediaPlayerCard'
+import { classifyMediaArtifact } from '@/components/media/player/types'
 import type { Scene3d } from '@/components/model3d/useScene'
 
 const LazyScene3DView = lazy(() => import('@/components/model3d/Scene3DView'))
+const LazyImageMediaCard = lazy(() =>
+  import('@/components/media/image/ImageMediaCard').then((m) => ({ default: m.ImageMediaCard })),
+)
 import { ArtifactMenu, PopoutButton, RevealButton, TEXT_KINDS, metaLine, saveAs, useText } from '@/components/chat/ArtifactCard'
 import { Img, useDocumentUrl, useFileUrl } from '@/components/chat/Attachments'
 import { HtmlPage } from '@/components/chat/HtmlPage'
@@ -553,7 +558,14 @@ function Body({ a, fill, popped }: { a: Artifact; fill: boolean; popped: boolean
   const text = useText(TEXT_KINDS[a.kind] && a.kind !== 'app' ? a.path : null, owner, textRetry)
   // The explorer addresses one version: the view is pinned to it (46 §3.3), unlike the chat panel's latest mode.
   if (a.kind === 'app') return <AppView session={a.session} artifact={a} className="h-full" />
-  if (a.kind === 'image' || a.kind === 'svg') {
+  if (a.kind === 'image') {
+    return (
+      <Suspense fallback={<div className="m-6 h-64 animate-pulse rounded-xl bg-layer-2" />}>
+        <LazyImageMediaCard artifact={a} fill={fill} />
+      </Suspense>
+    )
+  }
+  if (a.kind === 'svg') {
     if (isIosDevice()) {
       return (
         <PinchZoom
@@ -580,6 +592,13 @@ function Body({ a, fill, popped }: { a: Artifact; fill: boolean; popped: boolean
   if (a.kind === 'archive') return <ArchiveView a={a} />
   if (classifyArtifactRoute(a.kind) === 'model') return <ModelBody a={a} fill={fill} owner={owner} />
   if (classifyArtifactRoute(a.kind) === 'scene') return <SceneBody a={a} fill={fill} owner={owner} />
+  if (classifyMediaArtifact(a)) {
+    return (
+      <div className={cn(fill ? 'flex h-full min-h-0 flex-col p-3' : 'p-4')}>
+        <MediaPlayerCard artifact={a} fill={fill} />
+      </div>
+    )
+  }
   // 144 §10: an audio overview (`overview.mp3`, `audio/mpeg`) is a `file` with an audio mime — a player, not a download button.
   if (a.kind === 'file' && a.mime.startsWith('audio/')) return <AudioBody a={a} />
   if (a.kind === 'file') {
