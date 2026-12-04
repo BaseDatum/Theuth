@@ -16,6 +16,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { motionAllowed } from '@/lib/animations'
 import { isApple } from '@/lib/chord'
 import { deleteSpace, MAIN_ID, restoreSpace, switchSpace, updateSpace } from '@/lib/lens'
+import { notify } from '@/lib/notify'
 import { activeSpacesOf, usePanes, workspaceColorClass, type WorkspaceRecord } from '@/lib/panes'
 import { cn } from '@/lib/utils'
 
@@ -215,7 +216,9 @@ export function WorkspaceChip() {
   const commitRename = (e?: FormEvent) => {
     e?.preventDefault()
     if (renamingId && renamingId !== MAIN_ID && renameValue.trim()) {
-      void updateSpace(renamingId, { name: renameValue.trim() })
+      void updateSpace(renamingId, { name: renameValue.trim() }).catch((err) =>
+        notify.error(err instanceof Error ? err.message : String(err)),
+      )
     }
     setRenamingId(null)
   }
@@ -224,13 +227,15 @@ export function WorkspaceChip() {
     setActionId(null)
     if (ws.id === MAIN_ID) return
     const wasActive = ws.id === usePanes.getState().activeWorkspaceId
-    void deleteSpace(ws.id).then((ok) => {
-      if (ok && wasActive) {
-        const next = usePanes.getState()
-        const activeRec = next.workspaces.find((w) => w.id === next.activeWorkspaceId)
-        if (activeRec) navigateToWorkspace(navigate, activeRec)
-      }
-    })
+    void deleteSpace(ws.id)
+      .then((ok) => {
+        if (ok && wasActive) {
+          const next = usePanes.getState()
+          const activeRec = next.workspaces.find((w) => w.id === next.activeWorkspaceId)
+          if (activeRec) navigateToWorkspace(navigate, activeRec)
+        }
+      })
+      .catch((err) => notify.error(err instanceof Error ? err.message : String(err)))
   }
 
   const onRowPointerDown = (ws: WorkspaceRecord, e: ReactPointerEvent<HTMLButtonElement>) => {
@@ -462,7 +467,11 @@ export function WorkspaceChip() {
                     <button
                       type="button"
                       aria-label={`Restore ${ws.name}`}
-                      onClick={() => void restoreSpace(ws.id)}
+                      onClick={() =>
+                        void restoreSpace(ws.id).catch((err) =>
+                          notify.error(err instanceof Error ? err.message : String(err)),
+                        )
+                      }
                       className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-fg-secondary hover:bg-accent hover:text-foreground"
                     >
                       <RotateCcw className="size-3" aria-hidden /> Restore

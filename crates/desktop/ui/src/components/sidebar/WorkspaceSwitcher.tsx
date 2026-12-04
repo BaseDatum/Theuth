@@ -533,7 +533,11 @@ export function WorkspaceSwitcherDialog({
                       <button
                         type="button"
                         aria-label={`Restore ${ws.name}`}
-                        onClick={() => void restoreSpace(ws.id)}
+                        onClick={() =>
+                          void restoreSpace(ws.id).catch((err) =>
+                            notify.error(err instanceof Error ? err.message : String(err)),
+                          )
+                        }
                         className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-xs text-fg-secondary hover:bg-accent hover:text-fg-primary"
                       >
                         <RotateCcw className="size-3" aria-hidden /> Restore
@@ -616,7 +620,9 @@ export function WorkspaceSwitcherDialog({
                 size="sm"
                 className="max-w-48"
                 onChange={(c) => {
-                  void updateSpace(contextRecord.id, { color: c ?? null })
+                  void updateSpace(contextRecord.id, { color: c ?? null }).catch((err) =>
+                    notify.error(err instanceof Error ? err.message : String(err)),
+                  )
                   setContextMenu(null)
                 }}
               />

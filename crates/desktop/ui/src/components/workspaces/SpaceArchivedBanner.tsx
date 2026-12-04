@@ -1,6 +1,7 @@
 import { Archive, RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { MAIN_ID, restoreSpace, switchSpace, useSpacesUi } from '@/lib/lens'
+import { notify } from '@/lib/notify'
 import { usePanes } from '@/lib/panes'
 
 /**
@@ -50,7 +51,11 @@ export function SpaceArchivedBanner({
           variant="ghost"
           size="sm"
           className="h-6 px-2 text-[11px]"
-          onClick={() => void restoreSpace(activeRec.id)}
+          onClick={() =>
+            void restoreSpace(activeRec.id).catch((err) =>
+              notify.error(err instanceof Error ? err.message : String(err)),
+            )
+          }
         >
           <RotateCcw className="size-3" /> Restore
         </Button>

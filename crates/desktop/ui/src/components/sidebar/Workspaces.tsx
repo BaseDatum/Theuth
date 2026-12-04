@@ -6,6 +6,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, useSidebar } from '@/components/ui/sidebar'
 import { isApple } from '@/lib/chord'
 import { MAIN_ID, restoreSpace, switchSpace } from '@/lib/lens'
+import { notify } from '@/lib/notify'
 import { activeSpacesOf, usePanes, workspaceColorClass, workspacePaneCount, type WorkspaceRecord } from '@/lib/panes'
 import { cn } from '@/lib/utils'
 import { CLOSE_DELAY } from './Rail'
@@ -242,7 +243,10 @@ export function SpacesPopoverBody({
                   className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-fg-secondary hover:bg-accent hover:text-foreground"
                   onClick={() => {
                     if (onRestore) onRestore(ws)
-                    else void restoreSpace(ws.id)
+                    else
+                      void restoreSpace(ws.id).catch((err) =>
+                        notify.error(err instanceof Error ? err.message : String(err)),
+                      )
                   }}
                 >
                   <RotateCcw className="size-3" aria-hidden /> Restore
