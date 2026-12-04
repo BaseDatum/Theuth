@@ -827,3 +827,111 @@ async fn repair_park_seq_persists_across_restart_without_dropping_batches() {
         ]
     );
 }
+
+/// `apply_repair` enforces the `MAX_SKEW` gate: in-bounds changes apply and
+/// advance the clock, while far-future changes are partitioned into `skewed`
+/// (incrementing `Stats.skewed`) and apply once local time catches up without
+/// polluting `outbox` with a synthetic `'__repair__'` origin.
+#[tokio::test]
+async fn apply_repair_partitions_future_skewed_and_applies_in_bounds_only() {
+    let b = make_node(TASKS_SCHEMA, &["tasks"]).await;
+    let peer = PeerId("peer-skewed".into());
+    let now = now_ms();
+    let future_wall = now + 3_600_000;
+
+    let changes = vec![
+        crate::Change {
+            table: "tasks".into(),
+            pk: "ok-1".into(),
+            column: Some("title".into()),
+            value: crate::value::Val::Text("in bounds".into()).encode(),
+            hlc: crate::Hlc {
+                wall_ms: now,
+                counter: 1,
+                origin: peer.clone(),
+            },
+            deleted: false,
+        },
+        crate::Change {
+            table: "tasks".into(),
+            pk: "ok-1".into(),
+            column: Some("state".into()),
+            value: crate::value::Val::Text("open".into()).encode(),
+            hlc: crate::Hlc {
+                wall_ms: now,
+                counter: 1,
+                origin: peer.clone(),
+            },
+            deleted: false,
+        },
+        crate::Change {
+            table: "tasks".into(),
+            pk: "future-1".into(),
+            column: Some("title".into()),
+            value: crate::value::Val::Text("from future".into()).encode(),
+            hlc: crate::Hlc {
+                wall_ms: future_wall,
+                counter: 0,
+                origin: peer.clone(),
+            },
+            deleted: false,
+        },
+        crate::Change {
+            table: "tasks".into(),
+            pk: "future-1".into(),
+            column: Some("state".into()),
+            value: crate::value::Val::Text("pinned".into()).encode(),
+            hlc: crate::Hlc {
+                wall_ms: future_wall,
+                counter: 0,
+                origin: peer.clone(),
+            },
+            deleted: false,
+        },
+    ];
+
+    b.engine.apply_repair(&changes).await.unwrap();
+
+    // Only the in-bounds row landed; the future-skewed row is parked in `skewed`.
+    assert_eq!(
+        task_rows(&b.pool).await,
+        vec![("ok-1".into(), "in bounds".into(), Some("open".into()))]
+    );
+    assert!(
+        b.engine.clock.snapshot().0 < future_wall,
+        "local clock must not observe future-skewed repair HLC"
+    );
+    assert!(
+        b.engine.clock.snapshot().0 >= now,
+        "local clock must observe in-bounds repair HLC"
+    );
+    assert_eq!(b.engine.stats().await.unwrap().skewed, 1);
+    let skewed_rows: Vec<(String, i64)> =
+        sqlx::query_as("SELECT origin, seq FROM skewed ORDER BY seq")
+            .fetch_all(b.engine.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(skewed_rows, vec![("__repair__".to_owned(), 1)]);
+
+    // Advance local time by 1 hour: retry_skewed applies the parked repair changes
+    // without inserting a synthetic `'__repair__'` origin into `outbox`.
+    b.engine.advance_now(Duration::from_secs(3600));
+    assert_eq!(b.engine.retry_skewed().await.unwrap(), 1);
+    assert_eq!(
+        task_rows(&b.pool).await,
+        vec![
+            ("future-1".into(), "from future".into(), Some("pinned".into())),
+            ("ok-1".into(), "in bounds".into(), Some("open".into())),
+        ]
+    );
+    assert!(b.engine.clock.snapshot().0 >= future_wall);
+    let repair_outbox: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM outbox WHERE origin = '__repair__'")
+            .fetch_one(b.engine.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        repair_outbox, 0,
+        "retrying skewed repair must not pollute outbox with '__repair__'"
+    );
+}

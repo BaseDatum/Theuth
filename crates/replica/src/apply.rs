@@ -343,7 +343,12 @@ impl Engine {
                     if batch_max > cur_max_allowed {
                         continue;
                     }
-                    match self.apply_locked(&batch).await {
+                    let res = if batch.origin.0 == REPAIR_ORIGIN {
+                        self.apply_repair_locked(&batch.changes).await
+                    } else {
+                        self.apply_locked(&batch).await
+                    };
+                    match res {
                         Ok(applied) => {
                             store::delete_skewed(self.store.pool(), &row.origin, row.seq).await?;
                             if applied {
@@ -1128,14 +1133,61 @@ impl Engine {
     /// reconciliation. Uses the normal per-column LWW and tombstone rules,
     /// without `has_batch` or `outbox` bookkeeping (repair frames are not
     /// origin/seq batches).
+    ///
+    /// Changes whose `hlc.wall_ms > now + MAX_SKEW` are partitioned out and
+    /// parked in `skewed` (incrementing `counters.skewed` and logging via
+    /// `warn_skew`) without advancing the local clock; only in-bounds changes
+    /// are applied and observed.
     pub async fn apply_repair(&self, changes: &[Change]) -> anyhow::Result<()> {
         if changes.is_empty() {
             return Ok(());
         }
         let _guard = self.write_lock.lock().await;
+        if let Err(e) = self.retry_skewed_locked_except(None).await {
+            tracing::warn!("replica: retry skewed: {e:#}");
+        }
+        self.apply_repair_locked(changes).await?;
+        Ok(())
+    }
+
+    /// Core `apply_repair` body; caller holds `write_lock`. Returns `true` when
+    /// at least one in-bounds change was processed.
+    async fn apply_repair_locked(&self, changes: &[Change]) -> anyhow::Result<bool> {
+        if changes.is_empty() {
+            return Ok(false);
+        }
+        let now = self.now_ms();
+        let max_allowed = now.saturating_add(self.max_skew_ms());
+        let mut in_bounds: Vec<Change> = Vec::with_capacity(changes.len());
+        let mut future_skewed: Vec<Change> = Vec::new();
+        for c in changes {
+            if c.hlc.wall_ms > max_allowed {
+                future_skewed.push(c.clone());
+            } else {
+                in_bounds.push(c.clone());
+            }
+        }
+
+        let repair_origin = crate::PeerId(REPAIR_ORIGIN.into());
+        if !future_skewed.is_empty() {
+            let max_wall = future_skewed
+                .iter()
+                .map(|c| c.hlc.wall_ms)
+                .max()
+                .unwrap_or(0);
+            let synthetic = ChangeBatch {
+                origin: repair_origin.clone(),
+                seq: self.next_repair_seq(),
+                changes: future_skewed,
+            };
+            self.park_skewed(&synthetic, max_wall, now).await?;
+        }
+        if in_bounds.is_empty() {
+            return Ok(false);
+        }
 
         let mut by_table: BTreeMap<&str, BTreeMap<&str, Vec<&Change>>> = BTreeMap::new();
-        for c in changes {
+        for c in &in_bounds {
             by_table
                 .entry(c.table.as_str())
                 .or_default()
@@ -1156,11 +1208,10 @@ impl Engine {
                 {}
             }
         }
-        for c in changes {
-            self.clock.observe(&c.hlc);
+        for c in &in_bounds {
+            self.clock.observe_at(&c.hlc, now);
         }
 
-        let repair_origin = crate::PeerId(REPAIR_ORIGIN.into());
         let mut reannounce: Vec<(Attached, String, String)> = Vec::new();
         let mut parked: Vec<String> = Vec::new();
         let mut book = self.store.pool().begin_with("BEGIN IMMEDIATE").await?;
@@ -1216,10 +1267,17 @@ impl Engine {
         store::save_clock(&mut *book, wall, counter).await?;
         book.commit().await?;
 
-        self.count_applied(changes);
+        self.count_applied(&in_bounds);
+        let touched_owned: Vec<String> = by_table
+            .keys()
+            .filter(|t| !parked.iter().any(|p| p == **t))
+            .map(|t| (*t).to_owned())
+            .collect();
+        drop(by_table);
+
         // Notify local feed subscribers (e.g. file mirror projection) with seq=0;
         // live sync streams ignore seq=0 so repair changes are not re-broadcast as batches.
-        let feed_origin = changes
+        let feed_origin = in_bounds
             .first()
             .map(|c| c.hlc.origin.clone())
             .filter(|o| *o != self.origin)
@@ -1227,14 +1285,10 @@ impl Engine {
         let _ = self.feed.send(ChangeBatch {
             origin: feed_origin,
             seq: 0,
-            changes: changes.to_vec(),
+            changes: in_bounds,
         });
 
-        let touched: Vec<&str> = by_table
-            .keys()
-            .copied()
-            .filter(|t| !parked.iter().any(|p| p == t))
-            .collect();
+        let touched: Vec<&str> = touched_owned.iter().map(String::as_str).collect();
         match self.retry_parked_locked(&touched).await {
             Ok(again) => reannounce.extend(again),
             Err(e) => tracing::warn!("replica: retry parked {touched:?}: {e:#}"),
@@ -1252,6 +1306,6 @@ impl Engine {
                 Err(e) => tracing::warn!("replica: re-announce {table} pk {pk}: {e:#}"),
             }
         }
-        Ok(())
+        Ok(true)
     }
 }
