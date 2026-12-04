@@ -516,7 +516,7 @@ interface BinaryWindowSocket {
   onmessage: ((ev: MessageEvent) => void) | null
   onerror: ((ev: Event) => void) | null
   onclose: ((ev: CloseEvent) => void) | null
-  send(data: ArrayBuffer | ArrayBufferView | string): void
+  send(data: ArrayBuffer | ArrayBufferView<ArrayBuffer> | string): void
   close(code?: number, reason?: string): void
 }
 

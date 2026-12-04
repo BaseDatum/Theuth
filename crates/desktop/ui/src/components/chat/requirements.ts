@@ -1,3 +1,4 @@
+import type { MethodMap } from '@/rpc/bindings/client'
 import type { Requirements } from '@/rpc/discovery'
 
 export const broadcastRequirements = { methods: ['broadcast', 'list_sessions'] } as const satisfies Requirements
@@ -20,3 +21,8 @@ export const browserRequirements = {"methods":["browser_screenshot"],"topics":["
 export const approvalsRequirements = {"methods":["list_sessions","resolve_approval"],"topics":[]} as const satisfies Requirements
 export const modelRequirements = {"methods":["advisor_status","list_models","list_sessions","set_advisor","set_effort","set_model","set_model_favorite"],"topics":["agent.events@1"]} as const satisfies Requirements
 export const sessionMenuRequirements = {"methods":["cancel_job","get_approvals","get_communication","get_prompt","list_jobs","list_sessions","load_session","rename_session","set_approvals","set_communication"],"topics":[]} as const satisfies Requirements
+// 240 §5: window RPCs are cast until Lane 7 regenerates `src/rpc/bindings/**`.
+export const windowRequirements = {
+  methods: ['window_open', 'window_input', 'window_resize', 'window_focus', 'window_control_mode'] as unknown as readonly (keyof MethodMap)[],
+  topics: [],
+} as const satisfies Requirements
