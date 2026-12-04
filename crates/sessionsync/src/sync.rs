@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -45,12 +45,9 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{Notify, OwnedMutexGuard, broadcast, mpsc};
 use tokio_util::codec::{Framed, FramedParts, LengthDelimitedCodec};
 
-use crate::apply::{Applied, apply_log_row};
+use crate::apply::{Applied, apply_log_row_offloaded};
 use crate::snapshot::{self, AppliedSession};
-use crate::types::{
-    LogRow, MAX_FRAME, Msg, PeerSync, SnapshotCheckpoint, SnapshotCursor, schema_behind,
-    schema_label,
-};
+use crate::types::{LogRow, MAX_FRAME, Msg, PeerSync, schema_behind, schema_label};
 
 /// Rows per [`Msg::Log`] frame during catch-up (and per log page read);
 /// also how many rows of a relayed origin may wait behind a gap.
@@ -195,14 +192,12 @@ pub struct Node {
     /// connections without touching `Store::write` (seeded from `rt.data_dir()`
     /// when a runtime is present, or resolved once lazily otherwise).
     db_path: Mutex<Option<std::path::PathBuf>>,
-    /// Receiver side: last committed resumable snapshot progress per origin,
-    /// kept across reconnects so a broken stream does not restart from zero.
-    snapshot_progress: Mutex<HashMap<PeerId, SnapshotProgress>>,
-    /// Sender side: resumable snapshot checkpoints each peer advertised in its
-    /// last `Hello`, keyed by `(remote, origin)`.
-    peer_resumes: Mutex<HashMap<(PeerId, PeerId), SnapshotCheckpoint>>,
+    /// Sender side: highest seq per `(remote, origin)` actually confirmed by
+    /// `remote` via `Msg::Hello` or `Msg::Ack` (distinct from `held`, which
+    /// also advances optimistically when sending).
+    peer_confirmed: Mutex<HashMap<(PeerId, PeerId), u64>>,
     /// Sender side: per-`(remote, origin)` circuit breaker backing off
-    /// exponentially when snapshot attempts fail or are interrupted.
+    /// exponentially when snapshot attempts fail, time out, or go unacked.
     snapshot_backoff: Mutex<HashMap<(PeerId, PeerId), SnapshotBackoff>>,
     /// `(min, max)` bounds for [`Self::snapshot_backoff`].
     snapshot_backoff_bounds: Mutex<(Duration, Duration)>,
@@ -220,16 +215,6 @@ pub struct Node {
     snapshot_part_bytes: AtomicU64,
 }
 
-/// Receiver-side progress of an in-flight resumable snapshot, surviving
-/// stream drops and reconnects until the empty terminator lands.
-#[derive(Clone)]
-struct SnapshotProgress {
-    base_seq: u64,
-    cursor: SnapshotCursor,
-    fenced: HashSet<String>,
-    sessions: Vec<AppliedSession>,
-}
-
 /// Sender-side circuit breaker state for `(remote, origin)` snapshot attempts.
 #[derive(Clone, Debug)]
 struct SnapshotBackoff {
@@ -237,6 +222,13 @@ struct SnapshotBackoff {
     delay: Duration,
     next_allowed: Instant,
     last_warned_delay: Option<Duration>,
+    /// Snapshot `current_to_seq` that must be confirmed by `Msg::Ack` or
+    /// `Msg::Hello` before this circuit breaker resets.
+    target_seq: u64,
+    /// `true` after the snapshot terminator was written to the transport while
+    /// awaiting the peer's `Msg::Ack` (suppresses an immediate WARN unless the
+    /// stream ends or reconnects without confirming `target_seq`).
+    awaiting_ack: bool,
 }
 
 /// Rows from one origin that arrived ahead of the cursor, keyed by seq, and when the first did.
@@ -292,8 +284,7 @@ impl Node {
             harness_ttl,
             schema: AtomicU32::new(agent::store::SESSIONS_WIRE_SCHEMA),
             db_path: Mutex::new(db_path),
-            snapshot_progress: Mutex::default(),
-            peer_resumes: Mutex::default(),
+            peer_confirmed: Mutex::default(),
             snapshot_backoff: Mutex::default(),
             snapshot_backoff_bounds: Mutex::new((SNAPSHOT_BACKOFF_MIN, SNAPSHOT_BACKOFF_MAX)),
             #[cfg(test)]
@@ -341,50 +332,62 @@ impl Node {
         Ok(resolved)
     }
 
-    /// Snapshot resume checkpoints to include in our next `Hello`, dropping any
-    /// origin whose local applied cursor already caught up to `base_seq`.
-    fn snapshot_checkpoints(
-        &self,
-        ours: &[(PeerId, u64)],
-        omit: &HashSet<PeerId>,
-    ) -> Vec<SnapshotCheckpoint> {
-        let mut progress = self.snapshot_progress.lock();
-        progress.retain(|origin, p| {
-            let applied = ours.iter().find(|(o, _)| o == origin).map(|(_, s)| *s);
-            applied.is_none_or(|c| c < p.base_seq)
-        });
-        progress
-            .iter()
-            .filter(|(origin, _)| !omit.contains(*origin))
-            .map(|(origin, p)| SnapshotCheckpoint {
-                origin: origin.clone(),
-                base_seq: p.base_seq,
-                table_idx: p.cursor.table_idx,
-                last_rowid: p.cursor.last_rowid,
-            })
-            .collect()
-    }
-
-    /// Replace the sender-side snapshot resume checkpoints advertised by `remote`.
-    fn learn_resumes(&self, remote: &PeerId, checkpoints: &[SnapshotCheckpoint]) {
-        let mut resumes = self.peer_resumes.lock();
-        resumes.retain(|(r, _), _| r != remote);
-        for cp in checkpoints {
-            resumes.insert((remote.clone(), cp.origin.clone()), cp.clone());
+    /// Record what `remote` authoritatively holds from its `Hello`, resetting
+    /// any snapshot circuit breaker whose `target_seq` is now confirmed, and
+    /// warning once for any previously sent snapshot that was never confirmed.
+    fn learn_confirmed_hello(&self, remote: &PeerId, theirs: &[(PeerId, u64)]) {
+        let mut to_warn: Vec<(PeerId, u32, Duration)> = Vec::new();
+        {
+            let mut confirmed = self.peer_confirmed.lock();
+            confirmed.retain(|(r, _), _| r != remote);
+            for (origin, seq) in theirs {
+                confirmed.insert((remote.clone(), origin.clone()), *seq);
+            }
+            let mut map = self.snapshot_backoff.lock();
+            for (origin, seq) in theirs {
+                if map
+                    .get(&(remote.clone(), origin.clone()))
+                    .is_some_and(|e| *seq >= e.target_seq)
+                {
+                    map.remove(&(remote.clone(), origin.clone()));
+                }
+            }
+            for ((r, origin), entry) in map.iter_mut() {
+                if r == remote && entry.awaiting_ack {
+                    entry.awaiting_ack = false;
+                    if entry.last_warned_delay != Some(entry.delay) {
+                        entry.last_warned_delay = Some(entry.delay);
+                        to_warn.push((origin.clone(), entry.failures, entry.delay));
+                    }
+                }
+            }
+        }
+        for (origin, failures, delay) in to_warn {
+            self.emit_snapshot_backoff_warn(
+                remote,
+                &origin,
+                failures,
+                delay,
+                "snapshot was not acknowledged before peer reconnected",
+            );
         }
     }
 
-    fn peer_resume(&self, remote: &PeerId, origin: &PeerId) -> Option<SnapshotCheckpoint> {
-        self.peer_resumes
-            .lock()
-            .get(&(remote.clone(), origin.clone()))
-            .cloned()
-    }
-
-    fn clear_peer_resume(&self, remote: &PeerId, origin: &PeerId) {
-        self.peer_resumes
-            .lock()
-            .remove(&(remote.clone(), origin.clone()));
+    /// Record a `Msg::Ack { origin, seq }` from `remote`, resetting any
+    /// snapshot circuit breaker whose `target_seq` is now covered. Returns
+    /// `true` if `seq` strictly advanced `remote`'s confirmed cursor (or
+    /// confirmed an initial cursor for `origin`).
+    fn record_confirmed_ack(&self, remote: &PeerId, origin: &PeerId, seq: u64) -> bool {
+        let key = (remote.clone(), origin.clone());
+        let mut confirmed = self.peer_confirmed.lock();
+        let prev = confirmed.get(&key).copied();
+        let advanced = prev.is_none_or(|p| seq > p);
+        confirmed.insert(key.clone(), prev.map_or(seq, |p| p.max(seq)));
+        let mut map = self.snapshot_backoff.lock();
+        if map.get(&key).is_some_and(|e| seq >= e.target_seq) {
+            map.remove(&key);
+        }
+        advanced
     }
 
     /// Remaining circuit-breaker backoff for snapshotting `origin` to `remote`,
@@ -395,10 +398,16 @@ impl Node {
         entry.next_allowed.checked_duration_since(Instant::now())
     }
 
-    /// Record a failed or interrupted snapshot attempt: double the backoff
-    /// delay (min → max) and log one `WARN` per backoff step rather than per
-    /// attempt.
-    fn record_snapshot_failure(&self, remote: &PeerId, origin: &PeerId, reason: &str) {
+    /// Record a failed, timed-out, or interrupted snapshot attempt: double the
+    /// backoff delay (min → max) and log one `WARN` per backoff step rather
+    /// than per attempt.
+    fn record_snapshot_failure(
+        &self,
+        remote: &PeerId,
+        origin: &PeerId,
+        target_seq: u64,
+        reason: &str,
+    ) {
         let (min, max) = *self.snapshot_backoff_bounds.lock();
         let (failures, delay, warn) = {
             let mut map = self.snapshot_backoff.lock();
@@ -409,6 +418,8 @@ impl Node {
                     delay: min,
                     next_allowed: Instant::now(),
                     last_warned_delay: None,
+                    target_seq,
+                    awaiting_ack: false,
                 });
             entry.failures = entry.failures.saturating_add(1);
             entry.delay = if entry.failures == 1 {
@@ -417,6 +428,8 @@ impl Node {
                 entry.delay.saturating_mul(2).min(max)
             };
             entry.next_allowed = Instant::now() + entry.delay;
+            entry.target_seq = target_seq;
+            entry.awaiting_ack = false;
             let should_warn = entry.last_warned_delay != Some(entry.delay);
             if should_warn {
                 entry.last_warned_delay = Some(entry.delay);
@@ -424,14 +437,7 @@ impl Node {
             (entry.failures, entry.delay, should_warn)
         };
         if warn {
-            #[cfg(test)]
-            self.snapshot_warns.fetch_add(1, Ordering::Relaxed);
-            tracing::warn!(
-                "sessions: snapshot of {origin} to {remote} failed (attempt {failures}, {reason}); \
-                 backing off {} s before next snapshot attempt [{}]",
-                delay.as_secs(),
-                self.cursors_line(remote)
-            );
+            self.emit_snapshot_backoff_warn(remote, origin, failures, delay, reason);
         } else {
             tracing::debug!(
                 "sessions: snapshot of {origin} to {remote} failed (attempt {failures}, {reason}); \
@@ -442,12 +448,82 @@ impl Node {
         }
     }
 
-    /// Reset the snapshot circuit breaker for `(remote, origin)` after a
-    /// completed snapshot.
-    fn record_snapshot_success(&self, remote: &PeerId, origin: &PeerId) {
-        self.snapshot_backoff
-            .lock()
-            .remove(&(remote.clone(), origin.clone()));
+    /// Called once the snapshot terminator has been written to the stream.
+    /// Does NOT reset the circuit breaker yet: keeps backoff armed until the
+    /// peer confirms `current_to_seq` via `Msg::Ack` or a subsequent `Hello`
+    /// (unless a fast `Ack` already confirmed it before this call ran).
+    fn record_snapshot_sent(&self, remote: &PeerId, origin: &PeerId, current_to_seq: u64) {
+        let (min, max) = *self.snapshot_backoff_bounds.lock();
+        let key = (remote.clone(), origin.clone());
+        let confirmed = self.peer_confirmed.lock();
+        let mut map = self.snapshot_backoff.lock();
+        if confirmed.get(&key).is_some_and(|&c| c >= current_to_seq) {
+            map.remove(&key);
+            return;
+        }
+        let entry = map.entry(key).or_insert_with(|| SnapshotBackoff {
+            failures: 0,
+            delay: min,
+            next_allowed: Instant::now(),
+            last_warned_delay: None,
+            target_seq: current_to_seq,
+            awaiting_ack: true,
+        });
+        entry.failures = entry.failures.saturating_add(1);
+        entry.delay = if entry.failures == 1 {
+            min
+        } else {
+            entry.delay.saturating_mul(2).min(max)
+        };
+        entry.next_allowed = Instant::now() + entry.delay;
+        entry.target_seq = current_to_seq;
+        entry.awaiting_ack = true;
+    }
+
+    /// Called when a stream with `remote` ends: any snapshot whose terminator
+    /// was written on this stream without a confirming `Msg::Ack` stays backed
+    /// off and emits its step `WARN` once.
+    fn warn_unacked_snapshots(&self, remote: &PeerId) {
+        let mut to_warn: Vec<(PeerId, u32, Duration)> = Vec::new();
+        {
+            let mut map = self.snapshot_backoff.lock();
+            for ((r, origin), entry) in map.iter_mut() {
+                if r == remote && entry.awaiting_ack {
+                    entry.awaiting_ack = false;
+                    if entry.last_warned_delay != Some(entry.delay) {
+                        entry.last_warned_delay = Some(entry.delay);
+                        to_warn.push((origin.clone(), entry.failures, entry.delay));
+                    }
+                }
+            }
+        }
+        for (origin, failures, delay) in to_warn {
+            self.emit_snapshot_backoff_warn(
+                remote,
+                &origin,
+                failures,
+                delay,
+                "stream ended before peer acknowledged snapshot",
+            );
+        }
+    }
+
+    fn emit_snapshot_backoff_warn(
+        &self,
+        remote: &PeerId,
+        origin: &PeerId,
+        failures: u32,
+        delay: Duration,
+        reason: &str,
+    ) {
+        #[cfg(test)]
+        self.snapshot_warns.fetch_add(1, Ordering::Relaxed);
+        tracing::warn!(
+            "sessions: snapshot of {origin} to {remote} failed (attempt {failures}, {reason}); \
+             backing off {} s before next snapshot attempt [{}]",
+            delay.as_secs(),
+            self.cursors_line(remote)
+        );
     }
 
     /// Wake every stream to ship whatever is unshipped.
@@ -911,22 +987,26 @@ impl Out {
 }
 
 /// RAII guard for one outbound snapshot attempt: records a circuit-breaker
-/// failure on drop unless [`Self::succeeded`] was called, so both errors and
+/// failure on drop unless [`Self::sent`] was called, so both errors and
 /// `tokio::select!` cancellation (peer closed mid-snapshot) back off.
+/// Calling [`Self::sent`] does NOT reset the circuit breaker: it keeps backoff
+/// armed until the peer confirms `current_to_seq` via `Msg::Ack` or `Hello`.
 struct SnapshotAttemptGuard {
     node: Arc<Node>,
     remote: PeerId,
     origin: PeerId,
+    target_seq: u64,
     done: bool,
     reason: &'static str,
 }
 
 impl SnapshotAttemptGuard {
-    fn new(node: &Arc<Node>, remote: &PeerId, origin: &PeerId) -> Self {
+    fn new(node: &Arc<Node>, remote: &PeerId, origin: &PeerId, target_seq: u64) -> Self {
         Self {
             node: node.clone(),
             remote: remote.clone(),
             origin: origin.clone(),
+            target_seq,
             done: false,
             reason: "stream closed before completion",
         }
@@ -936,17 +1016,22 @@ impl SnapshotAttemptGuard {
         self.reason = reason;
     }
 
-    fn succeeded(&mut self) {
+    fn sent(&mut self, current_to_seq: u64) {
         self.done = true;
-        self.node.record_snapshot_success(&self.remote, &self.origin);
+        self.node
+            .record_snapshot_sent(&self.remote, &self.origin, current_to_seq);
     }
 }
 
 impl Drop for SnapshotAttemptGuard {
     fn drop(&mut self) {
         if !self.done {
-            self.node
-                .record_snapshot_failure(&self.remote, &self.origin, self.reason);
+            self.node.record_snapshot_failure(
+                &self.remote,
+                &self.origin,
+                self.target_seq,
+                self.reason,
+            );
         }
     }
 }
@@ -990,6 +1075,16 @@ pub async fn run_stream(
     remote: PeerId,
     stream: Box<dyn ByteStream>,
 ) -> anyhow::Result<()> {
+    run_stream_tracked(node, remote, stream).await.0
+}
+
+/// [`run_stream`] also returning `true` when at least one `Msg::Ack` advanced
+/// a cursor (either direction) during the stream's lifetime.
+pub(crate) async fn run_stream_tracked(
+    node: &Arc<Node>,
+    remote: PeerId,
+    stream: Box<dyn ByteStream>,
+) -> (anyhow::Result<()>, bool) {
     run(node, remote, crate::events::framed(stream), None).await
 }
 
@@ -1001,7 +1096,7 @@ pub async fn run_from(
     framed: Stream,
     first: Msg,
 ) -> anyhow::Result<()> {
-    run(node, remote, framed, Some(first)).await
+    run(node, remote, framed, Some(first)).await.0
 }
 
 /// [`stream`], its end reported ([`Node::ended`]).
@@ -1010,14 +1105,18 @@ async fn run(
     remote: PeerId,
     framed: Stream,
     first: Option<Msg>,
-) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        !node.me.0.is_empty(),
-        "lone engine (no engine id): nothing ships"
-    );
-    let r = stream(node, &remote, framed, first).await;
+) -> (anyhow::Result<()>, bool) {
+    if node.me.0.is_empty() {
+        return (
+            Err(anyhow::anyhow!("lone engine (no engine id): nothing ships")),
+            false,
+        );
+    }
+    let progressed = Arc::new(AtomicBool::new(false));
+    let r = stream(node, &remote, framed, first, &progressed).await;
+    node.warn_unacked_snapshots(&remote);
     node.ended(&remote, &r);
-    r
+    (r, progressed.load(Ordering::Relaxed))
 }
 
 async fn stream(
@@ -1025,6 +1124,7 @@ async fn stream(
     remote: &PeerId,
     mut framed: Stream,
     first: Option<Msg>,
+    progressed: &Arc<AtomicBool>,
 ) -> anyhow::Result<()> {
     // Subscribe before reading the cursors so nothing falls between.
     let mut relay = node.relay.subscribe();
@@ -1040,13 +1140,11 @@ async fn stream(
     // `apply_failed`, `take_resnap`).
     let asked = node.take_resnap(remote);
     let ours = node.held_here(&asked).await.context(Phase::Hello)?;
-    let snapshot_resume = node.snapshot_checkpoints(&ours, &asked);
     framed
         .send(
             Msg::Hello {
                 cursors: ours.clone(),
                 schema: Some(ours_schema),
-                snapshot_resume,
             }
             .encode()?,
         )
@@ -1067,7 +1165,6 @@ async fn stream(
     let Msg::Hello {
         cursors: theirs,
         schema,
-        snapshot_resume: their_resumes,
     } = first
     else {
         return Err(
@@ -1075,7 +1172,7 @@ async fn stream(
         );
     };
     node.learn(remote, &theirs);
-    node.learn_resumes(remote, &their_resumes);
+    node.learn_confirmed_hello(remote, &theirs);
     let acked = theirs.iter().find(|(o, _)| *o == node.me).map(|(_, s)| *s);
     if let Some(seq) = acked {
         node.store
@@ -1128,7 +1225,7 @@ async fn stream(
         replies: queued,
         written,
     };
-    let reader = read(node, remote, inbound, replies);
+    let reader = read(node, remote, inbound, replies, progressed);
     let writer = async {
         // Origins whose shipping failed on this stream: retried on `retry`,
         // their live relay skipped meanwhile.
@@ -1234,6 +1331,7 @@ async fn read(
     remote: &PeerId,
     mut inbound: SplitStream<Stream>,
     replies: mpsc::Sender<Msg>,
+    progressed: &Arc<AtomicBool>,
 ) -> anyhow::Result<()> {
     let mut inflight: HashMap<PeerId, InFlight> = HashMap::new();
     while let Some(bytes) = inbound.next().await {
@@ -1257,6 +1355,7 @@ async fn read(
                     .await
                     .map_err(|e| phased(e, Phase::Apply))?;
                 if let Some(seq) = moved {
+                    progressed.store(true, Ordering::Relaxed);
                     if origin == *remote {
                         node.track(remote, |s| s.applied = Some(seq));
                     }
@@ -1264,12 +1363,18 @@ async fn read(
                 }
             }
             part @ Msg::Snapshot { .. } => {
-                receive_snapshot(node, remote, part, &mut inflight, &replies)
+                if receive_snapshot(node, remote, part, &mut inflight, &replies)
                     .await
                     .map_err(|e| phased(e, Phase::Apply))?
+                {
+                    progressed.store(true, Ordering::Relaxed);
+                }
             }
             Msg::Ack { origin, seq } => {
                 node.mark(remote, &origin, seq);
+                if node.record_confirmed_ack(remote, &origin, seq) {
+                    progressed.store(true, Ordering::Relaxed);
+                }
                 if origin == node.me {
                     node.track(remote, |s| s.acked = Some(s.acked.unwrap_or(0).max(seq)));
                     node.store
@@ -1603,10 +1708,10 @@ impl snapshot::PartSink for Out {
 }
 
 /// Stream the snapshot of `origin` in bounded parts from a dedicated read
-/// transaction, honoring the per-`(remote, origin)` circuit breaker and any
-/// resumable checkpoint the peer advertised in `Hello`.
+/// transaction, honoring the per-`(remote, origin)` circuit breaker.
 ///
-/// Returns `Ok(false)` when skipped due to active circuit-breaker backoff.
+/// Returns `Ok(false)` when skipped due to active circuit-breaker backoff or
+/// when post-snapshot `ship_log` cannot cover concurrent writes.
 async fn send_snapshot(
     node: &Arc<Node>,
     remote: &PeerId,
@@ -1622,8 +1727,12 @@ async fn send_snapshot(
     }
     #[cfg(test)]
     node.snapshot_builds.fetch_add(1, Ordering::Relaxed);
-    let resume = node.peer_resume(remote, origin);
-    let mut attempt = SnapshotAttemptGuard::new(node, remote, origin);
+    let expected_seq = if *origin == node.me {
+        u64::try_from(node.store.log_head()).unwrap_or(0)
+    } else {
+        node.cursor(origin).await?.unwrap_or(0)
+    };
+    let mut attempt = SnapshotAttemptGuard::new(node, remote, origin, expected_seq);
     #[cfg(test)]
     let part_bytes = {
         let v = node.snapshot_part_bytes.load(Ordering::Relaxed);
@@ -1637,15 +1746,19 @@ async fn send_snapshot(
         &node.store,
         Some(&db_path),
         origin,
-        resume.as_ref(),
         500,
         part_bytes,
+        snapshot::READ_TX_MAX_LIFETIME,
         out,
     )
     .await
     {
         Ok(r) => r,
         Err(e) => {
+            if e.downcast_ref::<snapshot::ReadTxExpired>().is_some() {
+                attempt.set_reason("read-tx lifetime cap exceeded");
+                return Err(Broken(e.to_string()).into());
+            }
             if e.downcast_ref::<Broken>().is_some() {
                 attempt.set_reason("stream broken during transfer");
                 return Err(e);
@@ -1654,14 +1767,14 @@ async fn send_snapshot(
             return Err(e.context(format!("building the snapshot of {origin}")));
         }
     };
-    attempt.succeeded();
-    node.clear_peer_resume(remote, origin);
     let seq = report.current_to_seq;
+    // Keep the circuit breaker armed until the peer confirms `seq` via
+    // `Msg::Ack` (or a subsequent `Hello`), not merely on writing the terminator.
+    attempt.sent(seq);
     node.mark(remote, origin, seq);
     tracing::info!(
-        "sessions: snapshot of {origin} (to seq {seq}, {} parts{}) sent to {remote}",
+        "sessions: snapshot of {origin} (to seq {seq}, {} parts) sent to {remote}",
         report.parts_sent,
-        if report.resumed { ", resumed" } else { "" }
     );
     if report.left_out > 0 {
         // ponytail: the wire has no field for it, so only this side's status shows it.
@@ -1675,10 +1788,12 @@ async fn send_snapshot(
             "the peer lacks them until they change",
         );
     }
-    // A resumed snapshot moves the peer's cursor to `base_seq`; immediately
-    // ship any log rows committed after `base_seq` while the peer was away.
-    if *origin == node.me && seq < report.head_seq {
-        let _ = ship_log(node, remote, out, seq).await?;
+    // Immediately ship any log rows committed after `seq` while the snapshot
+    // was streaming; propagate `Ok(false)` so the caller marks `origin` failed
+    // and retries catch-up if the log was pruned or hit an unshippable row.
+    let head = u64::try_from(node.store.log_head()).unwrap_or(0);
+    if *origin == node.me && seq < head && !ship_log(node, remote, out, seq).await? {
+        return Ok(false);
     }
     Ok(true)
 }
@@ -1741,7 +1856,7 @@ async fn receive_log(
                 Some(b) => b.clone(),
                 None => node.store.owner(session).await?,
             };
-            let applied = apply_log_row(&node.store, origin, &row).await?;
+            let applied = apply_log_row_offloaded(&node.store, origin, &row).await?;
             anyhow::Ok((session, before, applied))
         }
         .await;
@@ -1812,64 +1927,45 @@ async fn receive_log(
 /// One part of a snapshot from `remote`. The first part takes the origin's
 /// lock, which the empty terminator releases after moving the cursor. A
 /// part that fails to apply ends the stream; the next stream retries from
-/// the cursor (a snapshot is not asked again: see [`Node::apply_failed`]).
+/// scratch (a snapshot is not asked again: see [`Node::apply_failed`]).
+/// Returns `true` when the terminator landed and advanced our cursor.
 async fn receive_snapshot(
     node: &Arc<Node>,
     remote: &PeerId,
     part: Msg,
     inflight: &mut HashMap<PeerId, InFlight>,
     replies: &mpsc::Sender<Msg>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let Msg::Snapshot {
         origin,
         current_to_seq,
         tables,
-        resume,
     } = &part
     else {
-        return Ok(());
+        return Ok(false);
     };
     if *origin == node.me {
-        return Ok(());
+        return Ok(false);
     }
     let last = tables.is_empty();
     if !inflight.contains_key(origin) {
         let guard = node.origin_lock(origin).lock_owned().await;
-        let saved = node.snapshot_progress.lock().get(origin).cloned();
-        let continuing = saved.as_ref().is_some_and(|p| {
-            p.base_seq == *current_to_seq
-                && (last
-                    || resume.is_some_and(|c| {
-                        (c.table_idx, c.last_rowid) > (p.cursor.table_idx, p.cursor.last_rowid)
-                    }))
-        });
-        let (mut fenced, sessions) = if continuing {
-            let p = saved.expect("checked above");
-            (p.fenced, p.sessions)
-        } else {
-            node.snapshot_progress.lock().remove(origin);
-            (HashSet::new(), Vec::new())
-        };
-        if continuing {
-            let db_path = node.snapshot_db_path().await?;
-            snapshot::refresh_fenced(&node.store, Some(&db_path), &sessions, &mut fenced).await?;
-        }
         inflight.insert(
             origin.clone(),
             InFlight {
                 _guard: guard,
-                fenced,
-                sessions,
+                fenced: HashSet::new(),
+                sessions: Vec::new(),
             },
         );
     }
     let state = inflight.get_mut(origin).expect("inserted above");
-    if node
+    let behind = node
         .cursor(origin)
         .await?
-        .is_none_or(|c| c < *current_to_seq)
-    {
-        let applied = snapshot::apply(&node.store, &part, &mut state.fenced, last)
+        .is_none_or(|c| c < *current_to_seq);
+    if behind {
+        let applied = snapshot::apply_offloaded(&node.store, &part, &mut state.fenced, last)
             .await
             .map_err(|e| {
                 e.context(format!(
@@ -1881,21 +1977,9 @@ async fn receive_snapshot(
         state.sessions.extend(applied);
     }
     if !last {
-        if let Some(cursor) = *resume {
-            node.snapshot_progress.lock().insert(
-                origin.clone(),
-                SnapshotProgress {
-                    base_seq: *current_to_seq,
-                    cursor,
-                    fenced: state.fenced.clone(),
-                    sessions: state.sessions.clone(),
-                },
-            );
-        }
-        return Ok(());
+        return Ok(false);
     }
     let state = inflight.remove(origin).expect("present");
-    node.snapshot_progress.lock().remove(origin);
     node.mark(remote, origin, *current_to_seq);
     if origin == remote {
         node.track(remote, |s| {
@@ -1920,7 +2004,7 @@ async fn receive_snapshot(
             node.owner_changed(session, owner, epoch).await;
         }
     }
-    Ok(())
+    Ok(behind)
 }
 
 #[cfg(test)]
@@ -2733,7 +2817,6 @@ mod tests {
             crate::types::Msg::Hello {
                 cursors,
                 schema,
-                snapshot_resume: Vec::new(),
             }
             .encode()
             .unwrap(),
@@ -3188,7 +3271,6 @@ mod tests {
             origin: z.clone(),
             current_to_seq: 9,
             tables: vec![("not_replicated".into(), vec![1])],
-            resume: None,
         };
         let mut hellos = Vec::new();
         for _ in 0..9 {
@@ -3590,9 +3672,9 @@ mod tests {
             &store_a,
             Some(&dir.path().join("a.sqlite")),
             &origin,
-            None,
             4,
             4096,
+            crate::snapshot::READ_TX_MAX_LIFETIME,
             &mut sink,
         )
         .await
@@ -3750,223 +3832,141 @@ mod tests {
         assert_eq!(texts(&b.store, id).await.len(), 26);
     }
 
-    /// A snapshot interrupted mid-transfer saves its committed `SnapshotCursor`
-    /// on the receiver, advertises `SnapshotCheckpoint` in the next `Hello`,
-    /// resumes from that rowid instead of restarting from zero, and immediately
-    /// replays log rows written during the disconnect.
+    /// A snapshot whose read transaction exceeds its lifetime cap (e.g. a
+    /// stalled peer sink) aborts promptly with `ReadTxExpired`, rolls back and
+    /// closes its dedicated read connection, and leaves the store usable.
     #[tokio::test]
-    async fn resumable_snapshot_continues_after_mid_transfer_disconnect_and_replays_delta() {
-        use futures::{SinkExt as _, StreamExt as _};
-
+    async fn snapshot_read_tx_lifetime_cap_aborts_stalled_stream_and_releases_wal() {
         let dir = tempfile::tempdir().unwrap();
-        let store_a = Store::open(&dir.path().join("a.sqlite"), Some(PeerId("A".into()).into()))
+        let origin = PeerId("A".into());
+        let db_path = dir.path().join("a.sqlite");
+        let store = Store::open(&db_path, Some(origin.clone().into()))
             .await
             .unwrap();
-        let store_b = Store::open(&dir.path().join("b.sqlite"), Some(PeerId("B".into()).into()))
+        let s1 = SessionId::new();
+        store
+            .create_session(s1, "m", None, None, None)
             .await
             .unwrap();
+        for n in 0..8 {
+            store.append(s1, &user(&big(2048, n))).await.unwrap();
+        }
+
+        struct StallSink(usize);
+        impl crate::snapshot::PartSink for StallSink {
+            async fn send_part(&mut self, _part: crate::types::Msg) -> anyhow::Result<()> {
+                self.0 += 1;
+                if self.0 >= 2 {
+                    // Simulate a peer that stops reading for longer than the read-tx cap.
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+                Ok(())
+            }
+        }
+
+        let started = std::time::Instant::now();
+        let mut sink = StallSink(0);
+        let err = crate::snapshot::stream_parts_with_limits(
+            &store,
+            Some(&db_path),
+            &origin,
+            2,
+            2048,
+            Duration::from_millis(80),
+            &mut sink,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.downcast_ref::<crate::snapshot::ReadTxExpired>().is_some(),
+            "expected ReadTxExpired, got {err:#}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "read-tx lifetime cap must abort promptly without waiting for stalled sink"
+        );
+        // Store remains fully writable and readable after the aborted read-tx.
+        store.append(s1, &asst("after cap")).await.unwrap();
+        assert_eq!(texts(&store, s1).await.len(), 9);
+        store.close().await;
+    }
+
+    /// Public `apply_log_row` and `apply_snapshot` must never panic even when
+    /// invoked from a `tokio::task::LocalSet` / `spawn_local` on a
+    /// multi-threaded runtime (where `tokio::task::block_in_place` panics).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn apply_log_row_and_snapshot_do_not_panic_inside_local_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = PeerId("A".into());
+        let store_a = Store::open(&dir.path().join("a.sqlite"), Some(origin.clone().into()))
+            .await
+            .unwrap();
+        let store_b = Store::open(
+            &dir.path().join("b.sqlite"),
+            Some(PeerId("B".into()).into()),
+        )
+        .await
+        .unwrap();
+        let store_c = Store::open(
+            &dir.path().join("c.sqlite"),
+            Some(PeerId("C".into()).into()),
+        )
+        .await
+        .unwrap();
         let id = SessionId::new();
         store_a
             .create_session(id, "m", None, None, None)
             .await
             .unwrap();
-        for n in 0..30 {
-            store_a
-                .append(id, &user(&big(1024, n)))
-                .await
-                .unwrap();
-        }
-        let base_head = u64::try_from(store_a.log_head()).unwrap();
-        // Prune A's log so B (at cursor 1) must bootstrap via snapshot.
+        // > 32 KiB payload so `BLOCKING_SCAN_MIN` threshold is exceeded too.
         store_a
-            .prune_log_below(i64::try_from(base_head).unwrap())
+            .append(id, &user(&big(40 * 1024, 0)))
             .await
             .unwrap();
-        store_b.set_cursor("A", "", 1).await.unwrap();
-
-        let node_a = super::Node::new(store_a.clone(), None, Duration::from_secs(60));
-        let node_b = super::Node::new(store_b.clone(), None, Duration::from_secs(60));
-        // Small part size so the snapshot splits into many resumable parts.
-        node_a.set_snapshot_part_bytes(4096);
-        node_a.set_snapshot_backoff(Duration::from_millis(10), Duration::from_millis(40));
-
-        // Attempt 1: connect A and B through a proxy that forwards Hello + the
-        // first 2 non-empty Snapshot parts, then drops the stream mid-snapshot.
-        let (a_io, mut proxy_a) = {
-            let (l, r) = tokio::io::duplex(1 << 20);
-            (Box::new(l) as Box<dyn ByteStream>, crate::events::framed(Box::new(r)))
-        };
-        let (b_io, mut proxy_b) = {
-            let (l, r) = tokio::io::duplex(1 << 20);
-            (Box::new(l) as Box<dyn ByteStream>, crate::events::framed(Box::new(r)))
-        };
-        let run_a1 = tokio::spawn({
-            let node_a = node_a.clone();
-            async move { super::run_stream(&node_a, PeerId("B".into()), a_io).await }
-        });
-        let run_b1 = tokio::spawn({
-            let node_b = node_b.clone();
-            async move { super::run_stream(&node_b, PeerId("A".into()), b_io).await }
-        });
-
-        // Exchange Hellos through the proxy.
-        let hello_a = proxy_a.next().await.unwrap().unwrap();
-        let hello_b = proxy_b.next().await.unwrap().unwrap();
-        proxy_b.send(hello_a.freeze()).await.unwrap();
-        proxy_a.send(hello_b.freeze()).await.unwrap();
-
-        // Forward 2 non-empty snapshot parts, then sever the stream.
-        let mut forwarded_parts = 0usize;
-        while forwarded_parts < 2 {
-            let frame = proxy_a.next().await.unwrap().unwrap();
-            let msg = crate::types::Msg::decode(&frame).unwrap();
-            if let crate::types::Msg::Snapshot { tables, resume, .. } = &msg {
-                assert!(!tables.is_empty(), "expected non-empty part before cut");
-                assert!(resume.is_some(), "streamed part must carry resume cursor");
-                forwarded_parts += 1;
-            }
-            proxy_b.send(frame.freeze()).await.unwrap();
-        }
-        // Wait until B has committed at least those 2 parts into `snapshot_progress`.
-        until("B saved resumable snapshot progress", || async {
-            node_b
-                .snapshot_progress
-                .lock()
-                .get(&PeerId("A".into()))
-                .is_some_and(|p| p.base_seq == base_head)
-        })
-        .await;
-        let saved_cursor = node_b
-            .snapshot_progress
-            .lock()
-            .get(&PeerId("A".into()))
+        let rows: Vec<LogRow> = store_a
+            .log_after(0)
+            .await
             .unwrap()
-            .cursor;
-        // Cut both sides mid-snapshot.
-        drop(proxy_a);
-        drop(proxy_b);
-        let _ = run_a1.await;
-        let _ = run_b1.await;
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        let snap = crate::apply::build_snapshot(&store_a, &origin)
+            .await
+            .unwrap();
 
-        assert_eq!(
-            acked(&store_b, "A", "").await,
-            Some(1),
-            "cursor must not advance before terminator"
-        );
-
-        // While disconnected, A commits 3 more messages (post-base_head delta).
-        for n in 30..33 {
-            store_a
-                .append(id, &asst(&format!("delta-{n}")))
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                tokio::task::spawn_local(async move {
+                    for row in &rows {
+                        assert_eq!(
+                            apply_log_row(&store_b, &origin, row).await.unwrap(),
+                            Applied::Applied
+                        );
+                    }
+                    crate::apply::apply_snapshot(&store_c, &snap)
+                        .await
+                        .unwrap();
+                    assert_eq!(texts(&store_b, id).await.len(), 1);
+                    assert_eq!(texts(&store_c, id).await.len(), 1);
+                    store_b.close().await;
+                    store_c.close().await;
+                })
                 .await
                 .unwrap();
-        }
-        let final_head = u64::try_from(store_a.log_head()).unwrap();
-
-        // Wait past the tiny test backoff before Attempt 2.
-        tokio::time::sleep(Duration::from_millis(30)).await;
-
-        // Attempt 2: proxy inspects B's Hello to verify `snapshot_resume` and
-        // verifies A only sends parts strictly past `saved_cursor`, then delta logs.
-        let (a_io2, mut proxy_a2) = {
-            let (l, r) = tokio::io::duplex(1 << 20);
-            (Box::new(l) as Box<dyn ByteStream>, crate::events::framed(Box::new(r)))
-        };
-        let (b_io2, mut proxy_b2) = {
-            let (l, r) = tokio::io::duplex(1 << 20);
-            (Box::new(l) as Box<dyn ByteStream>, crate::events::framed(Box::new(r)))
-        };
-        let run_a2 = tokio::spawn({
-            let node_a = node_a.clone();
-            async move { super::run_stream(&node_a, PeerId("B".into()), a_io2).await }
-        });
-        let run_b2 = tokio::spawn({
-            let node_b = node_b.clone();
-            async move { super::run_stream(&node_b, PeerId("A".into()), b_io2).await }
-        });
-
-        let hello_a2 = proxy_a2.next().await.unwrap().unwrap();
-        let hello_b2 = proxy_b2.next().await.unwrap().unwrap();
-        let decoded_b2 = crate::types::Msg::decode(&hello_b2).unwrap();
-        match &decoded_b2 {
-            crate::types::Msg::Hello {
-                snapshot_resume, ..
-            } => {
-                assert_eq!(snapshot_resume.len(), 1, "{snapshot_resume:?}");
-                assert_eq!(snapshot_resume[0].origin, PeerId("A".into()));
-                assert_eq!(snapshot_resume[0].base_seq, base_head);
-                assert_eq!(snapshot_resume[0].table_idx, saved_cursor.table_idx);
-                assert_eq!(snapshot_resume[0].last_rowid, saved_cursor.last_rowid);
-            }
-            other => panic!("expected Hello, got {other:?}"),
-        }
-        proxy_b2.send(hello_a2.freeze()).await.unwrap();
-        proxy_a2.send(hello_b2.freeze()).await.unwrap();
-
-        // Pump both directions until B catches up to `final_head`, asserting
-        // every resumed Snapshot part advances strictly past `saved_cursor`.
-        let pump = tokio::spawn(async move {
-            let (mut a_tx, mut a_rx) = proxy_a2.split();
-            let (mut b_tx, mut b_rx) = proxy_b2.split();
-            let a_to_b = async {
-                let mut resumed_parts = 0usize;
-                while let Some(Ok(frame)) = a_rx.next().await {
-                    if let Ok(crate::types::Msg::Snapshot {
-                        current_to_seq,
-                        tables,
-                        resume: Some(c),
-                        ..
-                    }) = crate::types::Msg::decode(&frame)
-                    {
-                        assert_eq!(current_to_seq, base_head);
-                        assert!(!tables.is_empty());
-                        assert!(
-                            (c.table_idx, c.last_rowid)
-                                > (saved_cursor.table_idx, saved_cursor.last_rowid),
-                            "resumed snapshot must not resend already-committed rows: {c:?} <= {saved_cursor:?}"
-                        );
-                        resumed_parts += 1;
-                    }
-                    if b_tx.send(frame.freeze()).await.is_err() {
-                        break;
-                    }
-                }
-                resumed_parts
-            };
-            let b_to_a = async {
-                while let Some(Ok(frame)) = b_rx.next().await {
-                    if a_tx.send(frame.freeze()).await.is_err() {
-                        break;
-                    }
-                }
-            };
-            tokio::join!(a_to_b, b_to_a).0
-        });
-
-        until("B converged through resumed snapshot + delta log", || async {
-            acked(&store_b, "A", "").await == Some(i64::try_from(final_head).unwrap())
-        })
-        .await;
-        assert!(
-            node_b.snapshot_progress.lock().is_empty(),
-            "completed snapshot cleared progress"
-        );
-        assert_eq!(texts(&store_b, id).await, texts(&store_a, id).await);
-        assert_eq!(texts(&store_b, id).await.len(), 33);
-
-        pump.abort();
-        run_a2.abort();
-        run_b2.abort();
+            })
+            .await;
         store_a.close().await;
-        store_b.close().await;
     }
 
-    /// Repeated interrupted snapshot attempts back off exponentially (doubling
-    /// to cap), skip rebuilding during backoff windows, emit one WARN per
-    /// backoff step (not per attempt), and reset on completion.
+    /// Repeated interrupted or unacked snapshot attempts back off exponentially
+    /// (doubling to cap), skip rebuilding during backoff windows, emit one WARN
+    /// per backoff step (not per attempt), do NOT reset merely when the
+    /// terminator is written, and reset only when `Msg::Ack` or `Msg::Hello`
+    /// confirms the peer's cursor reached `current_to_seq`.
     #[tokio::test]
-    async fn snapshot_circuit_breaker_backs_off_exponentially_warns_once_per_step_and_resets_on_success() {
-        use futures::StreamExt as _;
+    async fn snapshot_circuit_breaker_backs_off_exponentially_warns_once_per_step_and_resets_on_ack_or_hello() {
+        use futures::{SinkExt as _, StreamExt as _};
 
         let (store, _dir, id) = engine_a().await;
         for n in 0..20 {
@@ -3991,10 +3991,9 @@ mod tests {
             let node = node.clone();
             let a = a.clone();
             async move {
-                use futures::SinkExt as _;
                 let (mine, theirs) = tokio::io::duplex(4096);
                 let run = tokio::spawn(async move {
-                    super::run_stream(&node, PeerId("Z".into()), Box::new(mine)).await
+                    super::run_stream_tracked(&node, PeerId("Z".into()), Box::new(mine)).await
                 });
                 let mut z = crate::events::framed(Box::new(theirs));
                 let _hello = crate::types::Msg::decode(&z.next().await.unwrap().unwrap()).unwrap();
@@ -4002,7 +4001,6 @@ mod tests {
                     crate::types::Msg::Hello {
                         cursors: vec![(a, 1)],
                         schema: ours,
-                        snapshot_resume: Vec::new(),
                     }
                     .encode()
                     .unwrap(),
@@ -4017,66 +4015,108 @@ mod tests {
                 );
                 // Close mid-snapshot before reading remaining parts / terminator.
                 drop(z);
-                let _ = run.await;
+                let (_r, progressed) = run.await.unwrap();
+                assert!(
+                    !progressed,
+                    "interrupted snapshot with no Ack must not report progress"
+                );
             }
         };
 
         // Failure 1 -> backoff 80ms, 1 WARN.
         fail_once().await;
-        assert_eq!(node.snapshot_builds.load(std::sync::atomic::Ordering::Relaxed), 1);
-        assert_eq!(node.snapshot_warns.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(
+            node.snapshot_builds
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        assert_eq!(
+            node.snapshot_warns
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
 
         // Reconnect immediately during the 80ms backoff window: NO rebuild, NO extra WARN.
         let (mut z_skip, run_skip, _, _) = raw_on(node.clone(), ours, vec![(a.clone(), 1)]).await;
         assert!(
-            drain(&mut z_skip, Duration::from_millis(30)).await.is_empty(),
+            drain(&mut z_skip, Duration::from_millis(30))
+                .await
+                .is_empty(),
             "snapshot must be skipped during backoff window"
         );
         drop(z_skip);
         let _ = run_skip.await;
-        assert_eq!(node.snapshot_builds.load(std::sync::atomic::Ordering::Relaxed), 1);
-        assert_eq!(node.snapshot_warns.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(
+            node.snapshot_builds
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        assert_eq!(
+            node.snapshot_warns
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
 
         // Wait past 80ms -> Failure 2 -> backoff doubles to 160ms, 2nd WARN.
         tokio::time::sleep(Duration::from_millis(90)).await;
         fail_once().await;
-        assert_eq!(node.snapshot_builds.load(std::sync::atomic::Ordering::Relaxed), 2);
-        assert_eq!(node.snapshot_warns.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert_eq!(
+            node.snapshot_builds
+                .load(std::sync::atomic::Ordering::Relaxed),
+            2
+        );
+        assert_eq!(
+            node.snapshot_warns
+                .load(std::sync::atomic::Ordering::Relaxed),
+            2
+        );
 
         // Still backed off at 100ms (< 160ms): skipped, no extra WARN.
         tokio::time::sleep(Duration::from_millis(60)).await;
         let (mut z_skip2, run_skip2, _, _) =
             raw_on(node.clone(), ours, vec![(a.clone(), 1)]).await;
-        assert!(drain(&mut z_skip2, Duration::from_millis(30)).await.is_empty());
+        assert!(
+            drain(&mut z_skip2, Duration::from_millis(30))
+                .await
+                .is_empty()
+        );
         drop(z_skip2);
         let _ = run_skip2.await;
-        assert_eq!(node.snapshot_builds.load(std::sync::atomic::Ordering::Relaxed), 2);
-        assert_eq!(node.snapshot_warns.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert_eq!(
+            node.snapshot_builds
+                .load(std::sync::atomic::Ordering::Relaxed),
+            2
+        );
+        assert_eq!(
+            node.snapshot_warns
+                .load(std::sync::atomic::Ordering::Relaxed),
+            2
+        );
 
         // Wait past 160ms -> Failure 3 -> backoff caps at 320ms, 3rd WARN.
         tokio::time::sleep(Duration::from_millis(120)).await;
         fail_once().await;
-        assert_eq!(node.snapshot_builds.load(std::sync::atomic::Ordering::Relaxed), 3);
-        assert_eq!(node.snapshot_warns.load(std::sync::atomic::Ordering::Relaxed), 3);
-
-        // Wait past 320ms -> Failure 4 -> stays capped at 320ms, NO 4th WARN (same step!).
-        tokio::time::sleep(Duration::from_millis(340)).await;
-        fail_once().await;
-        assert_eq!(node.snapshot_builds.load(std::sync::atomic::Ordering::Relaxed), 4);
         assert_eq!(
-            node.snapshot_warns.load(std::sync::atomic::Ordering::Relaxed),
-            3,
-            "capped backoff step must not emit duplicate WARNs"
+            node.snapshot_builds
+                .load(std::sync::atomic::Ordering::Relaxed),
+            3
+        );
+        assert_eq!(
+            node.snapshot_warns
+                .load(std::sync::atomic::Ordering::Relaxed),
+            3
         );
 
-        // Wait past 320ms -> Peer reads full snapshot to terminator -> succeeds & resets backoff!
+        // Wait past 320ms -> Peer reads full snapshot to terminator, but drops
+        // WITHOUT sending `Msg::Ack`: breaker must NOT reset (stays capped at
+        // 320ms, NO 4th WARN since delay step is unchanged).
         tokio::time::sleep(Duration::from_millis(340)).await;
-        let (mut z_ok, run_ok, _, _) = raw_on(node.clone(), ours, vec![(a.clone(), 1)]).await;
+        let (mut z_no_ack, run_no_ack, _, _) =
+            raw_on(node.clone(), ours, vec![(a.clone(), 1)]).await;
         let mut saw_terminator = false;
-        while let Some(Ok(frame)) =
-            tokio::time::timeout(Duration::from_secs(5), z_ok.next())
-                .await
-                .unwrap()
+        while let Some(Ok(frame)) = tokio::time::timeout(Duration::from_secs(5), z_no_ack.next())
+            .await
+            .unwrap()
         {
             if let crate::types::Msg::Snapshot { tables, .. } =
                 crate::types::Msg::decode(&frame).unwrap()
@@ -4086,22 +4126,151 @@ mod tests {
                 break;
             }
         }
-        assert!(saw_terminator, "snapshot completed to terminator");
-        drop(z_ok);
-        let _ = run_ok.await;
-        assert_eq!(node.snapshot_builds.load(std::sync::atomic::Ordering::Relaxed), 5);
+        assert!(saw_terminator, "snapshot reached terminator");
+        drop(z_no_ack);
+        let _ = run_no_ack.await;
+        assert_eq!(
+            node.snapshot_builds
+                .load(std::sync::atomic::Ordering::Relaxed),
+            4
+        );
+        assert_eq!(
+            node.snapshot_warns
+                .load(std::sync::atomic::Ordering::Relaxed),
+            3,
+            "capped backoff step must not emit duplicate WARNs"
+        );
         assert!(
             node.snapshot_backoff
                 .lock()
                 .get(&(PeerId("Z".into()), a.clone()))
-                .is_none(),
-            "successful snapshot resets circuit breaker"
+                .is_some(),
+            "writing terminator without peer Ack must NOT reset circuit breaker"
+        );
+
+        // Wait past 320ms -> Peer reads full snapshot to terminator AND sends
+        // `Msg::Ack` covering `current_to_seq` -> breaker resets & stream reports progress!
+        tokio::time::sleep(Duration::from_millis(340)).await;
+        let (mine, theirs) = tokio::io::duplex(1 << 20);
+        let run_ok = tokio::spawn({
+            let node = node.clone();
+            async move { super::run_stream_tracked(&node, PeerId("Z".into()), Box::new(mine)).await }
+        });
+        let mut z_ok = crate::events::framed(Box::new(theirs));
+        let _hello = crate::types::Msg::decode(&z_ok.next().await.unwrap().unwrap()).unwrap();
+        z_ok.send(
+            crate::types::Msg::Hello {
+                cursors: vec![(a.clone(), 1)],
+                schema: ours,
+            }
+            .encode()
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let mut snap_seq = None;
+        while let Some(Ok(frame)) = tokio::time::timeout(Duration::from_secs(5), z_ok.next())
+            .await
+            .unwrap()
+        {
+            if let crate::types::Msg::Snapshot {
+                current_to_seq,
+                tables,
+                ..
+            } = crate::types::Msg::decode(&frame).unwrap()
+                && tables.is_empty()
+            {
+                snap_seq = Some(current_to_seq);
+                break;
+            }
+        }
+        let snap_seq = snap_seq.expect("snapshot completed to terminator");
+        assert_eq!(snap_seq, head);
+        // An Ack below `snap_seq` must NOT reset the breaker.
+        z_ok.send(
+            crate::types::Msg::Ack {
+                origin: a.clone(),
+                seq: snap_seq - 1,
+            }
+            .encode()
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        // Wait for A to process the partial Ack (updates session_cursors).
+        until("A processed partial Ack", || async {
+            acked(&store, "A", "Z").await == Some(i64::try_from(snap_seq - 1).unwrap())
+        })
+        .await;
+        assert!(
+            node.snapshot_backoff
+                .lock()
+                .get(&(PeerId("Z".into()), a.clone()))
+                .is_some(),
+            "Ack below current_to_seq must not reset breaker"
+        );
+        // Ack at `snap_seq` resets the breaker.
+        z_ok.send(
+            crate::types::Msg::Ack {
+                origin: a.clone(),
+                seq: snap_seq,
+            }
+            .encode()
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        until("breaker reset on confirming Ack", || async {
+            node.snapshot_backoff
+                .lock()
+                .get(&(PeerId("Z".into()), a.clone()))
+                .is_none()
+        })
+        .await;
+        drop(z_ok);
+        let (_r, progressed) = run_ok.await.unwrap();
+        assert!(progressed, "confirming Ack must mark stream as progressed");
+        assert_eq!(
+            node.snapshot_builds
+                .load(std::sync::atomic::Ordering::Relaxed),
+            5
         );
 
         // Next failure starts fresh at min (80ms) and logs a new WARN (step 1 again).
         fail_once().await;
-        assert_eq!(node.snapshot_builds.load(std::sync::atomic::Ordering::Relaxed), 6);
-        assert_eq!(node.snapshot_warns.load(std::sync::atomic::Ordering::Relaxed), 4);
+        assert_eq!(
+            node.snapshot_builds
+                .load(std::sync::atomic::Ordering::Relaxed),
+            6
+        );
+        assert_eq!(
+            node.snapshot_warns
+                .load(std::sync::atomic::Ordering::Relaxed),
+            4
+        );
+        assert!(
+            node.snapshot_backoff
+                .lock()
+                .get(&(PeerId("Z".into()), a.clone()))
+                .is_some()
+        );
+
+        // A subsequent `Msg::Hello` with cursor >= `head` (e.g. caught up via
+        // relay) also resets the circuit breaker.
+        let (z_hello, run_hello, _, _) =
+            raw_on(node.clone(), ours, vec![(a.clone(), head)]).await;
+        until(
+            "Hello with cursor >= target_seq must reset circuit breaker",
+            || async {
+                node.snapshot_backoff
+                    .lock()
+                    .get(&(PeerId("Z".into()), a.clone()))
+                    .is_none()
+            },
+        )
+        .await;
+        drop(z_hello);
+        let _ = run_hello.await;
         store.close().await;
     }
 }
