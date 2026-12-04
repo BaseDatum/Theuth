@@ -13324,6 +13324,7 @@ dependencies = [
  "bytes",
  "chrono",
  "document",
+ "hex",
  "http 1.5.0",
  "http-body-util",
  "hyper",
@@ -13333,6 +13334,8 @@ dependencies = [
  "meeting",
  "parking_lot",
  "platform",
+ "rand 0.10.3",
+ "replica",
  "rmcp",
  "rpc-core",
  "rpc-core-macros",
@@ -13341,6 +13344,8 @@ dependencies = [
  "secrets",
  "serde",
  "serde_json",
+ "share",
+ "subtle",
  "tasks",
  "tempfile",
  "tokio",
@@ -13349,6 +13354,7 @@ dependencies = [
  "tracing",
  "ts-rs",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

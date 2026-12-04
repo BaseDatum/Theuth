@@ -14,6 +14,7 @@ rpc-core-macros = { workspace = true }
 agent = { workspace = true }
 tools = { workspace = true }
 secrets = { workspace = true }  # vault row `mcp.server.token`, `Vault::redact_value` over results
+share = { workspace = true }  # design 237: in-process MCP over the public share edge
 # Argument schemas of the write tools are the RPCs' own payload types (158 §12.4: thin calls).
 meeting = { workspace = true }
 tasks = { workspace = true }
@@ -30,6 +31,10 @@ parking_lot = { workspace = true }
 async-trait = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
+rand = { workspace = true }
+hex = { workspace = true }
+zeroize = { workspace = true }
+subtle = "2"
 # The `Rpc` seam is jsonrpsee's `ClientT`: `rpc::client::Local` in the engine, `WsClient` in `t mcp`.
 jsonrpsee = { workspace = true, features = ["client-core"] }
 # 158 §12.2: `server` + `transport-streamable-http-server` come from the workspace line.
@@ -44,10 +49,11 @@ ts-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest", "transport-io"] }
+replica = { workspace = true }
 tempfile = "3"
 
 [features]
-ts = ["dep:ts-rs", "runtime/ts"]
+ts = ["dep:ts-rs", "runtime/ts", "share/ts"]
 
 [lints]
 workspace = true

@@ -93,6 +93,40 @@ pub trait McpApi {
         args: serde_json::Value,
         client: String,
     ) -> RpcResult<mcp_server::McpCallResult>;
+    /// 237: status of this engine's public edge MCP exposure.
+    #[method(name = "mcp_edge_status")]
+    async fn mcp_edge_status(&self) -> RpcResult<mcp_server::McpEdgeStatus>;
+    /// 237: expose theuth's MCP server over the public share edge (`expiry` defaults to `8h`);
+    /// owner human press only. Returns the status and the newly minted bearer token once.
+    #[method(name = "mcp_edge_enable", with_extensions)]
+    async fn mcp_edge_enable(
+        &self,
+        expiry: Option<share::Expiry>,
+        name: Option<String>,
+    ) -> RpcResult<mcp_server::McpEdgeEnabled>;
+    /// 237: stop this engine's edge MCP share and delete its bearer token. Never gated.
+    #[method(name = "mcp_edge_disable")]
+    async fn mcp_edge_disable(&self) -> RpcResult<mcp_server::McpEdgeStatus>;
+    /// 237: mint a new edge MCP bearer token and drop all open remote sessions; owner human press
+    /// only. Errors if edge MCP is not enabled.
+    #[method(name = "mcp_edge_rotate_token", with_extensions)]
+    async fn mcp_edge_rotate_token(&self) -> RpcResult<mcp_server::McpEdgeToken>;
+    /// 237: reveal the active edge MCP bearer token; owner human press only. Errors if edge MCP
+    /// is not enabled.
+    #[method(name = "mcp_edge_reveal_token", with_extensions)]
+    async fn mcp_edge_reveal_token(&self) -> RpcResult<mcp_server::McpEdgeToken>;
+}
+
+fn edge_owner_press(ext: &Extensions) -> RpcResult<share::receiver::OwnerPress> {
+    rpc_core::owner(ext)?;
+    if ext.get::<forward::Forwarded>().is_some() {
+        return Err(rpc_core::failed("owner human press required"));
+    }
+    let via = ext
+        .get::<rpc_core::Client>()
+        .map(|c| c.0)
+        .unwrap_or("settings");
+    share::receiver::OwnerPress::from_rpc(ext, via).map_err(rpc_core::failed)
 }
 
 #[async_trait]
@@ -204,10 +238,78 @@ impl McpApiServer for Server {
                 )
             })
     }
+
+    async fn mcp_edge_status(&self) -> RpcResult<mcp_server::McpEdgeStatus> {
+        Ok(mcp_server::edge::status(&self.rt).await)
+    }
+
+    async fn mcp_edge_enable(
+        &self,
+        ext: &Extensions,
+        expiry: Option<share::Expiry>,
+        name: Option<String>,
+    ) -> RpcResult<mcp_server::McpEdgeEnabled> {
+        let press = edge_owner_press(ext)?;
+        mcp_server::edge::enable(&self.rt, press, expiry, name)
+            .await
+            .map_err(stub_err)
+    }
+
+    async fn mcp_edge_disable(&self) -> RpcResult<mcp_server::McpEdgeStatus> {
+        mcp_server::edge::disable(&self.rt).await.map_err(stub_err)
+    }
+
+    async fn mcp_edge_rotate_token(&self, ext: &Extensions) -> RpcResult<mcp_server::McpEdgeToken> {
+        let press = edge_owner_press(ext)?;
+        mcp_server::edge::rotate_token(&self.rt, press)
+            .await
+            .map_err(stub_err)
+    }
+
+    async fn mcp_edge_reveal_token(&self, ext: &Extensions) -> RpcResult<mcp_server::McpEdgeToken> {
+        let press = edge_owner_press(ext)?;
+        mcp_server::edge::reveal_token(&self.rt, press)
+            .await
+            .map_err(stub_err)
+    }
 }
 
 /// Build this domain's RPC module.
 pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
     rpc_core::DescribedModule::new(McpApiServer::into_rpc(server), rpc_descriptors())
         .expect("mcp-server RPC descriptors")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edge_owner_press_admits_owner_and_refuses_agent_guest_and_forwarded() {
+        let (owner, _g1) = rpc_core::RpcPeer::open();
+        let mut ext = Extensions::new();
+        ext.insert(owner);
+        assert!(edge_owner_press(&ext).is_ok());
+
+        // Forwarded peer is refused even if paired with an owner peer.
+        let mut fwd = Extensions::new();
+        let (owner2, _g2) = rpc_core::RpcPeer::open();
+        fwd.insert(owner2);
+        fwd.insert(forward::Forwarded(replica::PeerId("peer-a".into())));
+        assert!(edge_owner_press(&fwd).is_err());
+
+        // Internal (agent/MCP/ACP) peer is refused.
+        let mut agent = Extensions::new();
+        agent.insert(rpc_core::RpcPeer::internal());
+        assert!(edge_owner_press(&agent).is_err());
+
+        // Share guest is refused.
+        let (guest, _g3) = rpc_core::RpcPeer::open_guest([1; 32], [2; 32]);
+        let mut g_ext = Extensions::new();
+        g_ext.insert(guest);
+        assert!(edge_owner_press(&g_ext).is_err());
+
+        // Unauthenticated is refused.
+        assert!(edge_owner_press(&Extensions::new()).is_err());
+    }
 }

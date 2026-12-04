@@ -67,6 +67,23 @@ impl Audit {
             .take(limit)
             .collect())
     }
+
+    /// Unix ms of the newest audit line matching `transport`, or `None` when none exists.
+    pub fn last_call_ms(&self, transport: &str) -> Option<u64> {
+        let text = std::fs::read_to_string(&self.path).ok()?;
+        for line in text.lines().rev() {
+            let Ok(entry) = serde_json::from_str::<AuditLine>(line) else {
+                continue;
+            };
+            if entry.transport == transport
+                && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&entry.at)
+                && let Ok(ms) = u64::try_from(dt.timestamp_millis())
+            {
+                return Some(ms);
+            }
+        }
+        None
+    }
 }
 
 /// SHA-256 hex of the arguments with object keys sorted at every level, so the same call hashes
@@ -149,5 +166,26 @@ mod tests {
         audit.append(&line("x"));
         assert!(dir.path().join("server-audit.jsonl.1").exists());
         assert_eq!(audit.tail(10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn last_call_ms_picks_newest_matching_transport() {
+        let dir = tempfile::tempdir().unwrap();
+        let audit = Audit::at(dir.path().join("server-audit.jsonl"));
+        assert_eq!(audit.last_call_ms("edge"), None);
+        audit.append(&AuditLine {
+            at: "2026-12-01T10:00:00Z".into(),
+            transport: "edge".into(),
+            ..line("meeting_list")
+        });
+        audit.append(&AuditLine {
+            at: "2026-12-01T12:00:00Z".into(),
+            transport: "http".into(),
+            ..line("task_get")
+        });
+        let expected = chrono::DateTime::parse_from_rfc3339("2026-12-01T10:00:00Z")
+            .unwrap()
+            .timestamp_millis() as u64;
+        assert_eq!(audit.last_call_ms("edge"), Some(expected));
     }
 }

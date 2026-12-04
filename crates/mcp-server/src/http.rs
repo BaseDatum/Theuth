@@ -16,13 +16,26 @@ use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
+use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use crate::Catalog;
 
-/// The one path a client pastes: `http://127.0.0.1:<port>/mcp`.
+/// The one path a client pastes: `http://127.0.0.1:<port>/mcp` (and `https://mcp.<name>.<domain>/mcp`).
 pub const PATH: &str = "/mcp";
+
+/// Constant-time check of `Authorization: Bearer <token>` against `expected`.
+pub(crate) fn bearer_matches(headers: &http::HeaderMap, expected: &str) -> bool {
+    let Some(provided) = headers
+        .get(http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+    else {
+        return false;
+    };
+    bool::from(provided.as_bytes().ct_eq(expected.as_bytes()))
+}
 
 type Svc = StreamableHttpService<Catalog, LocalSessionManager>;
 
@@ -86,14 +99,7 @@ async fn handle(
     if req.uri().path() != PATH {
         return Ok(plain(StatusCode::NOT_FOUND, "not found"));
     }
-    // ponytail: plain `==` like the RPC layer; loopback-only bind, timing side channel out of scope.
-    let ok = req
-        .headers()
-        .get(http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|t| t == &*token);
-    if !ok {
+    if !bearer_matches(req.headers(), &token) {
         return Ok(plain(StatusCode::UNAUTHORIZED, "unauthorized"));
     }
     Ok(svc.handle(req).await)
@@ -104,4 +110,33 @@ fn plain(status: StatusCode, text: &'static str) -> Response<BoxBody<Bytes, Infa
         .status(status)
         .body(Full::new(Bytes::from_static(text.as_bytes())).boxed())
         .expect("static response")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constant_time_bearer_check() {
+        let mut h = http::HeaderMap::new();
+        assert!(!bearer_matches(&h, "secret123"));
+
+        h.insert(
+            http::header::AUTHORIZATION,
+            http::HeaderValue::from_static("Basic secret123"),
+        );
+        assert!(!bearer_matches(&h, "secret123"));
+
+        h.insert(
+            http::header::AUTHORIZATION,
+            http::HeaderValue::from_static("Bearer secret124"),
+        );
+        assert!(!bearer_matches(&h, "secret123"));
+
+        h.insert(
+            http::header::AUTHORIZATION,
+            http::HeaderValue::from_static("Bearer secret123"),
+        );
+        assert!(bearer_matches(&h, "secret123"));
+    }
 }

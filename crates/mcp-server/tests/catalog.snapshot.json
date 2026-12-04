@@ -1658,7 +1658,7 @@
           ]
         },
         "Kind": {
-          "description": "What a reference points at. `id` is whatever the read tool for the kind\naccepts: `DocId`, concept id (optionally `@<commit>`), artifact `call_id`,\n`SessionId`, `MeetingId`, `attachments/<sha16>[.<ext>]` for a local file, or\n`<engine>:<shell>` for an open terminal.",
+          "description": "What a reference points at. `id` is whatever the read tool for the kind\naccepts: `DocId`, concept id (optionally `@<commit>`), artifact `call_id`,\n`SessionId`, `MeetingId`, `attachments/<sha16>[.<ext>]` for a local file, or\n`<engine>:<id>` for an open terminal.",
           "oneOf": [
             {
               "description": "A free-standing note (`DocId`).",
@@ -1706,7 +1706,7 @@
               "const": "file"
             },
             {
-              "description": "An open owner-created node terminal (`<engine>:<shell>`).",
+              "description": "An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.",
               "type": "string",
               "const": "terminal"
             }
@@ -2032,7 +2032,7 @@
           ]
         },
         "Kind": {
-          "description": "What a reference points at. `id` is whatever the read tool for the kind\naccepts: `DocId`, concept id (optionally `@<commit>`), artifact `call_id`,\n`SessionId`, `MeetingId`, `attachments/<sha16>[.<ext>]` for a local file, or\n`<engine>:<shell>` for an open terminal.",
+          "description": "What a reference points at. `id` is whatever the read tool for the kind\naccepts: `DocId`, concept id (optionally `@<commit>`), artifact `call_id`,\n`SessionId`, `MeetingId`, `attachments/<sha16>[.<ext>]` for a local file, or\n`<engine>:<id>` for an open terminal.",
           "oneOf": [
             {
               "description": "A free-standing note (`DocId`).",
@@ -2080,7 +2080,7 @@
               "const": "file"
             },
             {
-              "description": "An open owner-created node terminal (`<engine>:<shell>`).",
+              "description": "An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.",
               "type": "string",
               "const": "terminal"
             }

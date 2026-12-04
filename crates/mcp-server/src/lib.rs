@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 pub mod audit;
 pub mod catalog;
+pub mod edge;
 pub mod http;
 /// MCP RPC server and client traits.
 pub mod rpc;
@@ -29,6 +30,7 @@ pub use rpc::rpc_module;
 
 pub use audit::Audit;
 pub use catalog::{Bridge, Catalog, McpCallResult};
+pub use edge::{McpEdgeEnabled, McpEdgeState, McpEdgeStatus, McpEdgeToken};
 
 /// Config section `mcp_server` (158 §15.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -85,7 +87,7 @@ pub struct McpServerStatus {
 pub struct AuditLine {
     /// RFC 3339.
     pub at: String,
-    /// `http` | `stdio`.
+    /// `http` | `stdio` | `edge`.
     pub transport: String,
     /// MCP `clientInfo.name`.
     pub client: String,
@@ -172,6 +174,7 @@ pub fn config(rt: &Runtime) -> McpServerConfig {
 /// failure is a warning here (a second engine on the same data dir, 63 §6.4), an error in [`set`].
 pub async fn boot(rt: &Runtime, rpc: Arc<dyn Rpc>) {
     let _ = RPC.set(rpc);
+    edge::boot(rt);
     if let Err(e) = start(rt).await {
         tracing::warn!(error = %e, "mcp server: not started");
     }
