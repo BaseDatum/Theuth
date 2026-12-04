@@ -41,6 +41,7 @@ import {
   EnvColorDot,
   EnvFenceBadge,
   EnvRulesBadge,
+  EnvSandboxedBadge,
   EnvStatusBadge,
   LoginStatusBadge,
 } from './Badges'
@@ -355,6 +356,7 @@ function EnvRow({
             <span className="truncate text-sm font-medium text-foreground group-hover:underline">{env.title}</span>
             {env.title !== env.name && <span className="font-mono text-xs text-fg-tertiary">{env.name}</span>}
             <EnvStatusBadge status={archived ? 'archived' : env.status} />
+            <EnvSandboxedBadge guard={env.guard} />
             <EnvRulesBadge rules={env.rules} />
             <EnvFenceBadge fence={env.fence} />
             {env.needs_login && !archived && <LoginStatusBadge state="expired" />}

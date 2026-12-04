@@ -9,6 +9,7 @@ import {
   LogIn,
   Plus,
   Settings2,
+  Shield,
 } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { usePickedMachine } from '@/components/settings/machine-target'
@@ -32,7 +33,7 @@ import {
   useSessionEnvironmentsSupport,
   useSessionOwnerEngine,
 } from './api'
-import { EnvColorDot, EnvFenceBadge, EnvRulesBadge, LoginStatusBadge } from './Badges'
+import { EnvColorDot, EnvFenceBadge, EnvRulesBadge, EnvSandboxedBadge, LoginStatusBadge } from './Badges'
 import { formatAutoOffCountdown, summarizePrimitiveCounts } from './helpers'
 import { NewFromParentDialog } from './NewFromParentDialog'
 import { ToggleOffDialog, type ToggleOffPrompt } from './ToggleOffDialog'
@@ -249,6 +250,9 @@ export function EnvironmentsPanel({
   const isArchived = (e: (typeof all)[number]) => e.status === 'archived' || Boolean(e.archived)
   const approved = all.filter((e) => !isArchived(e) && e.status === 'approved')
   const drafts = all.filter((e) => !isArchived(e) && e.status === 'draft')
+  const anyActiveSandboxed = session
+    ? activeList.some((a) => a.guard === 'sandboxed' || a.guard === 'vm')
+    : approved.some((e) => draftActiveSet.has(e.name) && (e.guard === 'sandboxed' || e.guard === 'vm'))
 
   // Pinned `available` environments from project/workspace defaults (§22).
   const availableEnvs = useMemo(() => {
@@ -467,6 +471,7 @@ export function EnvironmentsPanel({
                         >
                           {env.title}
                         </Link>
+                        <EnvSandboxedBadge guard={active?.guard ?? env.guard} />
                         <EnvRulesBadge rules={env.rules} />
                         <EnvFenceBadge fence={env.fence} />
                         {needsLogin && <LoginStatusBadge state="expired" />}
@@ -563,6 +568,7 @@ export function EnvironmentsPanel({
                       >
                         <EnvColorDot color={d.color} />
                         <span className="min-w-0 flex-1 truncate font-medium text-foreground">{d.title}</span>
+                        <EnvSandboxedBadge guard={d.guard} />
                         <EnvRulesBadge rules={d.rules} />
                         <EnvFenceBadge fence={d.fence} />
                         <ChevronRight className="size-3.5 text-fg-tertiary" />
@@ -574,6 +580,16 @@ export function EnvironmentsPanel({
             </div>
           )}
         </div>
+
+        {anyActiveSandboxed && (
+          <div
+            data-environments-confined-footnote=""
+            className="flex shrink-0 items-center gap-1.5 border-t border-border-subtle bg-info-bg/40 px-3 py-1.5 text-[11px] text-fg-secondary"
+          >
+            <Shield className="size-3 shrink-0 text-info" />
+            <span>This chat is confined to its environments.</span>
+          </div>
+        )}
 
         <div className="flex shrink-0 items-center justify-between gap-1.5 border-t border-border-subtle px-2.5 py-2">
           <div className="flex items-center gap-1">

@@ -252,10 +252,10 @@ export function NewFromParentDialog({
             </div>
           </div>
 
-          {/* Fence dial (§20.2) */}
+          {/* Network fence dial (§20.2) */}
           <div className="grid gap-1.5">
-            <Label>Fence</Label>
-            <div className="inline-flex w-fit overflow-hidden rounded-lg border border-border-subtle bg-layer-1">
+            <Label>Network</Label>
+            <div className="inline-flex w-fit flex-wrap overflow-hidden rounded-lg border border-border-subtle bg-layer-1">
               {FENCE_ORDER.map((f) => {
                 const active = fence === f
                 const disallowed = fenceRank(f) < fenceRank(minFence)
@@ -264,7 +264,7 @@ export function NewFromParentDialog({
                     key={f}
                     type="button"
                     disabled={disallowed}
-                    title={disallowed ? `Parent requires at least ${FENCE_META[minFence].label}` : FENCE_META[f].description}
+                    title={disallowed ? `Parent requires at least ${FENCE_META[minFence].dialLabel}` : FENCE_META[f].description}
                     onClick={() => !disallowed && setFence(f)}
                     className={cn(
                       'border-r border-border-subtle px-3 py-1.5 text-xs font-medium transition-colors last:border-r-0 disabled:cursor-not-allowed disabled:opacity-40',

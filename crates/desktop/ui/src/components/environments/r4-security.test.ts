@@ -176,7 +176,7 @@ describe('M10: non-Machine environments never save guard: off', () => {
     )
     try {
       const openBtn = Array.from(mounted.container.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('Open (default)'),
+        b.textContent?.includes('Network: normal'),
       )
       expect(openBtn).toBeDefined()
       await act(async () => {

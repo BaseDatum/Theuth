@@ -6,6 +6,8 @@ import {
   ArchiveRestore,
   ArrowLeft,
   Check,
+  ChevronDown,
+  ChevronRight,
   Clock,
   ExternalLink,
   FileCode2,
@@ -22,6 +24,7 @@ import {
   RefreshCw,
   Save,
   Server,
+  Shield,
   ShieldAlert,
   ShieldCheck,
   Terminal,
@@ -71,7 +74,7 @@ import {
   useInvalidateEnvironments,
   useMachineInventory,
 } from './api'
-import { EnvColorDot, EnvFenceBadge, EnvRulesBadge, EnvStatusBadge, LoginStatusBadge } from './Badges'
+import { EnvColorDot, EnvFenceBadge, EnvRulesBadge, EnvSandboxedBadge, EnvStatusBadge, LoginStatusBadge } from './Badges'
 import {
   FENCE_META,
   MACHINE_ENV_NAME,
@@ -97,6 +100,7 @@ import type {
   Environment,
   ExplainResult,
   ExplainTarget,
+  GuardMode,
   InventoryItem,
   LoginOutcome,
   Primitive,
@@ -275,6 +279,9 @@ function ChildEnvironmentDetailPage({ name }: { name: string }) {
   const env = detail.data
   const archived = env.status === 'archived'
   const fence = resolveFence(env.policy.fence)
+  const effectiveGuard: GuardMode =
+    env.name === MACHINE_ENV_NAME ? 'off' : (env.guard ?? summary?.guard ?? 'off')
+  const hiddenPaths = env.hidden_paths ?? summary?.hidden_paths ?? []
   const minFence = parentIsMachine ? 'open' : resolveFence(parentEnvQuery.data?.policy.fence)
   const minRules = parentIsMachine ? 'normal' : (parentEnvQuery.data?.policy.rules ?? 'normal')
 
@@ -310,6 +317,7 @@ function ChildEnvironmentDetailPage({ name }: { name: string }) {
           <h1 className="text-base font-semibold text-foreground">{env.title}</h1>
           {env.title !== env.name && <span className="font-mono text-xs text-fg-tertiary">{env.name}</span>}
           <EnvStatusBadge status={env.status} />
+          <EnvSandboxedBadge guard={effectiveGuard} />
           <EnvRulesBadge rules={env.policy.rules} />
           <EnvFenceBadge fence={fence} />
 
@@ -457,6 +465,8 @@ function ChildEnvironmentDetailPage({ name }: { name: string }) {
               ) : (
                 <CompositionTab
                   env={env}
+                  effectiveGuard={effectiveGuard}
+                  hiddenPaths={hiddenPaths}
                   parentEnv={parentIsMachine ? null : (parentEnvQuery.data ?? null)}
                   machineItems={parentIsMachine ? (machineInventoryQuery.data?.items ?? null) : null}
                   chatSession={chatSession}
@@ -522,17 +532,22 @@ function ChildEnvironmentDetailPage({ name }: { name: string }) {
 
 function CompositionTab({
   env,
+  effectiveGuard,
+  hiddenPaths,
   parentEnv,
   machineItems,
   chatSession,
   onEdit,
 }: {
   env: Environment
+  effectiveGuard: GuardMode
+  hiddenPaths: readonly string[]
   parentEnv: Environment | null
   machineItems: readonly InventoryItem[] | null
   chatSession: string | null
   onEdit: () => void
 }) {
+  const [hiddenOpen, setHiddenOpen] = useState(false)
   const machines = useSettingsMachines()
   const remoteTarget = isRemote(machines?.target ?? null) ? machines!.target : null
   const remoteTip = remoteTarget ? remotePressTooltip(remoteTarget.name) : undefined
@@ -890,14 +905,29 @@ function CompositionTab({
       )}
 
       {/* Policy summary footer */}
-      <section className="rounded-xl border border-border-subtle bg-layer-1/40 p-3.5 text-xs">
+      <section data-env-policy-card="" className="rounded-xl border border-border-subtle bg-layer-1/40 p-3.5 text-xs">
         <div className="mb-1.5 text-[11px] font-semibold tracking-wider text-fg-tertiary uppercase">Policy</div>
+        <div data-env-confinement="" className="mb-2 flex items-center gap-1.5 text-xs font-medium text-foreground">
+          {effectiveGuard === 'sandboxed' ? (
+            <>
+              <Shield className="size-3.5 shrink-0 text-info" />
+              <span>Sandboxed — a chat with this on is confined to it</span>
+            </>
+          ) : effectiveGuard === 'vm' ? (
+            <>
+              <Shield className="size-3.5 shrink-0 text-info" />
+              <span>VM — a chat with this on runs inside a sandbox VM</span>
+            </>
+          ) : (
+            <span className="text-fg-secondary">Not sandboxed</span>
+          )}
+        </div>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-fg-secondary">
           <span>
             Rules: <strong className="font-medium text-foreground">{POLICY_RULES_LABEL[env.policy.rules]}</strong>
           </span>
           <span>
-            Fence: <strong className="font-medium text-foreground">{FENCE_META[fence].dialLabel}</strong>
+            Network: <strong className="font-medium text-foreground">{FENCE_META[fence].label}</strong>
           </span>
           <span>
             Auto-off: <strong className="font-medium text-foreground">{env.policy.auto_off ?? 'none'}</strong>
@@ -907,6 +937,39 @@ function CompositionTab({
           </span>
         </div>
         <p className="mt-1.5 text-[11px] text-fg-tertiary">{FENCE_META[fence].description}</p>
+        {hiddenPaths.length > 0 && (
+          <div data-env-hidden-paths="" className="mt-3 border-t border-border-subtle pt-2.5">
+            <button
+              type="button"
+              aria-expanded={hiddenOpen}
+              onClick={() => setHiddenOpen((v) => !v)}
+              className="flex w-full items-center gap-1.5 text-left text-xs font-medium text-foreground hover:text-foreground/80"
+            >
+              {hiddenOpen ? (
+                <ChevronDown className="size-3.5 shrink-0 text-fg-tertiary" />
+              ) : (
+                <ChevronRight className="size-3.5 shrink-0 text-fg-tertiary" />
+              )}
+              <span>Hidden from the chat</span>
+              <span className="font-mono text-[11px] font-normal text-fg-tertiary">({hiddenPaths.length})</span>
+            </button>
+            <p className="mt-1 pl-5 text-[11px] text-fg-tertiary">
+              Credential locations on this machine this environment doesn&apos;t list. Add a path to keep one.
+            </p>
+            {hiddenOpen && (
+              <ul className="mt-2 ml-5 flex flex-wrap gap-1.5">
+                {hiddenPaths.map((p) => (
+                  <li
+                    key={p}
+                    className="rounded border border-border-subtle bg-layer-2/60 px-1.5 py-0.5 font-mono text-[11px] text-fg-secondary"
+                  >
+                    {p}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
       </section>
     </div>
   )

@@ -1,4 +1,4 @@
-import { Archive, Check, KeyRound, Lock, Shield, ShieldCheck, ShieldOff, X } from 'lucide-react'
+import { Archive, Check, Globe, KeyRound, Lock, Shield, ShieldCheck, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 import {
@@ -56,7 +56,7 @@ export function EnvStatusBadge({ status, className }: { status: EnvStatus; class
   )
 }
 
-/** 232 §20.2: Fence dial badge (Open / Standard / Strict) shown everywhere badges appear. */
+/** 232 §20.2: Network fence badge (normal / public only / listed hosts only) shown everywhere badges appear. */
 export function EnvFenceBadge({
   fence,
   full = false,
@@ -68,7 +68,7 @@ export function EnvFenceBadge({
 }) {
   const resolved = resolveFence(fence)
   const meta = FENCE_META[resolved]
-  const Icon = resolved === 'strict' ? Lock : resolved === 'standard' ? ShieldCheck : Shield
+  const Icon = resolved === 'strict' ? Lock : resolved === 'standard' ? ShieldCheck : Globe
   return (
     <Badge
       variant="outline"
@@ -110,21 +110,57 @@ export function EnvRulesBadge({ rules, className }: { rules: PolicyRules; classN
   )
 }
 
-export function EnvGuardBadge({ guard, full = false, className }: { guard: GuardMode; full?: boolean; className?: string }) {
-  const Icon = guard === 'off' ? ShieldOff : Shield
+/** Effective confinement badge driven by the derived `guard` field (never stored `policy.guard`). Renders nothing for `off` / Machine. */
+export function EnvSandboxedBadge({
+  guard,
+  compact = false,
+  className,
+}: {
+  guard: GuardMode | null | undefined
+  compact?: boolean
+  className?: string
+}) {
+  if (guard !== 'sandboxed' && guard !== 'vm') return null
+  const label = GUARD_MODE_SHORT[guard]
+  const title = GUARD_MODE_LABEL[guard]
+  if (compact) {
+    return (
+      <span
+        data-env-sandboxed-badge=""
+        title={title}
+        className={cn(
+          'inline-flex items-center gap-0.5 rounded-full border border-info-border bg-info-bg px-1.5 py-0 text-[10px] font-medium text-info',
+          className,
+        )}
+      >
+        <Shield className="size-2.5 shrink-0" />
+        {label}
+      </span>
+    )
+  }
   return (
     <Badge
       variant="outline"
-      title={GUARD_MODE_LABEL[guard]}
-      className={cn(
-        'gap-1 text-[11px] font-medium',
-        guard === 'sandboxed'
-          ? 'border-info-border bg-info-bg text-info'
-          : 'border-border-subtle bg-transparent text-fg-tertiary',
-        className,
-      )}
+      data-env-sandboxed-badge=""
+      title={title}
+      className={cn('gap-1 border-info-border bg-info-bg text-[11px] font-medium text-info', className)}
     >
-      <Icon className="size-3" />
+      <Shield className="size-3" />
+      {label}
+    </Badge>
+  )
+}
+
+export function EnvGuardBadge({ guard, full = false, className }: { guard: GuardMode; full?: boolean; className?: string }) {
+  if (guard === 'off') return null
+  return (
+    <Badge
+      variant="outline"
+      data-env-sandboxed-badge=""
+      title={GUARD_MODE_LABEL[guard]}
+      className={cn('gap-1 border-info-border bg-info-bg text-[11px] font-medium text-info', className)}
+    >
+      <Shield className="size-3" />
       {full ? GUARD_MODE_LABEL[guard] : GUARD_MODE_SHORT[guard]}
     </Badge>
   )

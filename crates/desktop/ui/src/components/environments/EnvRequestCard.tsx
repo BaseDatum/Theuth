@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import type { Entry } from '@/store/sessions'
 import { useEnvironmentsList, useSessionOwnerEngine } from './api'
-import { ASK_ALL_BAND_CLASS, EnvColorDot, EnvFenceBadge, EnvRulesBadge } from './Badges'
+import { ASK_ALL_BAND_CLASS, EnvColorDot, EnvFenceBadge, EnvRulesBadge, EnvSandboxedBadge } from './Badges'
 import {
   formatEnvRequestAllowLabel,
   parseEnvRequestArgs,
@@ -121,6 +121,7 @@ export function EnvRequestApproval({
                 )}
                 {summary && (
                   <>
+                    <EnvSandboxedBadge guard={summary.guard} />
                     <EnvRulesBadge rules={summary.rules} />
                     <EnvFenceBadge fence={summary.fence} />
                   </>
@@ -283,6 +284,7 @@ export function EnvRequestCard({
                 </Link>
                 {summary && (
                   <>
+                    <EnvSandboxedBadge guard={summary.guard} />
                     <EnvRulesBadge rules={summary.rules} />
                     <EnvFenceBadge fence={summary.fence} />
                   </>

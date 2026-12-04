@@ -66,18 +66,18 @@ export const POLICY_RULES_LABEL: Record<PolicyRules, string> = {
 }
 
 export const GUARD_MODE_LABEL: Record<GuardMode, string> = {
-  off: 'Unconfined (policy + overlay only)',
-  sandboxed: 'guard: sandboxed',
-  vm: 'guard: vm (reserved)',
+  off: 'Not sandboxed',
+  sandboxed: 'Sandboxed — a chat with this on is confined to it',
+  vm: 'VM — a chat with this on runs inside a sandbox VM',
 }
 
 export const GUARD_MODE_SHORT: Record<GuardMode, string> = {
-  off: 'unconfined',
-  sandboxed: 'guard: sandboxed',
-  vm: 'guard: vm',
+  off: 'Not sandboxed',
+  sandboxed: 'Sandboxed',
+  vm: 'VM',
 }
 
-/** 232 §20.2: Fence dial order, labels, and one-line explanations. */
+/** 232 §20.2: Network fence dial order, labels, and one-line explanations. */
 export const FENCE_ORDER: readonly Fence[] = ['open', 'standard', 'strict'] as const
 
 export const FENCE_META: Record<
@@ -85,25 +85,25 @@ export const FENCE_META: Record<
   { label: string; dialLabel: string; shortLabel: string; description: string }
 > = {
   open: {
-    label: 'Open',
-    dialLabel: 'Open (default)',
-    shortLabel: 'fence: open',
+    label: 'normal',
+    dialLabel: 'Network: normal',
+    shortLabel: 'network: normal',
     description:
-      'Normal files and network except credentials you remove — nothing else breaks (recommended for most environments).',
+      'Normal network access. Unlisted credential locations on this machine stay hidden from the chat.',
   },
   standard: {
-    label: 'Standard',
-    dialLabel: 'Standard',
-    shortLabel: 'fence: standard',
+    label: 'public only (no LAN)',
+    dialLabel: 'Network: public only (no LAN)',
+    shortLabel: 'network: public only (no LAN)',
     description:
-      'Removed credentials blocked; public internet allowed, private LAN/Tailscale and cloud metadata denied unless listed.',
+      'Public internet allowed; private LAN/Tailscale and cloud metadata are blocked unless listed. Unlisted credentials stay hidden.',
   },
   strict: {
-    label: 'Strict',
-    dialLabel: 'Strict',
-    shortLabel: 'fence: strict',
+    label: 'listed hosts only',
+    dialLabel: 'Network: listed hosts only',
+    shortLabel: 'network: listed hosts only',
     description:
-      'Allow-list only: only listed paths (plus repo & toolchain caches) and listed hosts are reachable.',
+      'Allow-list only: only listed hosts are reachable, and only listed paths (plus repo & toolchain caches) are accessible.',
   },
 }
 

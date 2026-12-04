@@ -80,6 +80,10 @@ export interface Environment {
   checks: CheckReport | null
   revision?: number
   approved_revision?: number | null
+  /** Effective derived guard mode on this machine (`off` | `sandboxed`). */
+  guard?: GuardMode
+  /** Credential/data locations hidden from chats using this environment (`~/…`, `"theuth data"`). */
+  hidden_paths?: string[]
 }
 
 export type ExplainTarget =
@@ -130,6 +134,7 @@ export interface EnvironmentSummary {
   rules: PolicyRules
   fence?: Fence
   guard: GuardMode
+  hidden_paths?: string[]
   auto_off: string | null
   primitive_counts: PrimitiveCounts
   checks_passed: boolean | null

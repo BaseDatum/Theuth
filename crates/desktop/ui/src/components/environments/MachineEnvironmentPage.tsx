@@ -10,7 +10,7 @@ import { notify } from '@/lib/notify'
 import { Unavailable } from '@/rpc/capabilities'
 import { isEnvUnsupported, useInvalidateEnvironments, useMachineInventory } from './api'
 import { EnvFenceBadge } from './Badges'
-import { MACHINE_ENV_NAME, RESCAN_MACHINE_PROMPT, groupInventoryItems } from './helpers'
+import { FENCE_META, MACHINE_ENV_NAME, RESCAN_MACHINE_PROMPT, groupInventoryItems } from './helpers'
 import { NewFromParentDialog } from './NewFromParentDialog'
 
 /**
@@ -179,6 +179,21 @@ export function MachineEnvironmentPage() {
               </div>
             </section>
           ))}
+
+          <section data-env-policy-card="" className="rounded-xl border border-border-subtle bg-layer-1/40 p-3.5 text-xs">
+            <div className="mb-1.5 text-[11px] font-semibold tracking-wider text-fg-tertiary uppercase">Policy</div>
+            <div data-env-confinement="" className="mb-2 text-xs font-medium text-fg-secondary">
+              Not sandboxed
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-fg-secondary">
+              <span>
+                Network: <strong className="font-medium text-foreground">{FENCE_META.open.label}</strong>
+              </span>
+            </div>
+            <p className="mt-1.5 text-[11px] text-fg-tertiary">
+              Everything on this computer is accessible — no credential locations are hidden in Machine.
+            </p>
+          </section>
         </div>
       </div>
 

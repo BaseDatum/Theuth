@@ -36,11 +36,12 @@ import {
 import {
   ASK_ALL_CHIP_CLASS,
   EnvColorDot,
+  EnvSandboxedBadge,
   NEEDS_LOGIN_CHIP_CLASS,
   PAUSED_CHIP_CLASS,
 } from './Badges'
 import { EnvironmentsPopover } from './EnvironmentsPopover'
-import { FENCE_META, getEnvChipState, resolveFence } from './helpers'
+import { FENCE_META, MACHINE_ENV_NAME, getEnvChipState, resolveFence } from './helpers'
 import { ToggleOffDialog, type ToggleOffPrompt } from './ToggleOffDialog'
 import type { ActiveEnvSummary, EnvironmentSummary, ToggleOffWhen } from './types'
 
@@ -244,6 +245,7 @@ export function EnvChipsBar({
               title={[
                 env.title,
                 isDraft ? 'switches on when you send the first message' : null,
+                env.guard === 'sandboxed' ? 'Sandboxed' : null,
                 env.rules !== 'normal' ? env.rules.replace('_', ' ') : null,
                 FENCE_META[fence].shortLabel,
                 isInherited ? 'inherited from parent session' : null,
@@ -277,6 +279,8 @@ export function EnvChipsBar({
               >
                 {env.title || env.name}
               </Link>
+
+              {!paused && env.name !== MACHINE_ENV_NAME && <EnvSandboxedBadge guard={env.guard} compact />}
 
               {paused && (
                 <>
@@ -474,7 +478,7 @@ export function DraftEnvChipsBar({
       color: env?.color ?? 'neutral',
       rules: env?.rules ?? 'normal',
       fence: env?.fence,
-      guard: env?.guard ?? 'sandboxed',
+      guard: env?.guard ?? (name === MACHINE_ENV_NAME ? 'off' : 'sandboxed'),
       expires_at_ms: null,
       needs_login: env?.needs_login,
     }

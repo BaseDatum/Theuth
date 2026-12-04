@@ -27,15 +27,17 @@ describe('fence copy & narrowing helpers (232 §20.1, §20.2)', () => {
     expect(resolveFence('standard')).toBe('standard')
     expect(resolveFence('strict')).toBe('strict')
 
-    expect(FENCE_META.open.dialLabel).toBe('Open (default)')
-    expect(FENCE_META.open.shortLabel).toBe('fence: open')
-    expect(FENCE_META.open.description.toLowerCase()).toContain('credentials you remove')
+    expect(FENCE_META.open.dialLabel).toBe('Network: normal')
+    expect(FENCE_META.open.shortLabel).toBe('network: normal')
+    expect(FENCE_META.open.description.toLowerCase()).toContain('hidden')
 
-    expect(FENCE_META.standard.shortLabel).toBe('fence: standard')
+    expect(FENCE_META.standard.dialLabel).toBe('Network: public only (no LAN)')
+    expect(FENCE_META.standard.shortLabel).toBe('network: public only (no LAN)')
     expect(FENCE_META.standard.description.toLowerCase()).toContain('public internet')
     expect(FENCE_META.standard.description.toLowerCase()).toContain('metadata')
 
-    expect(FENCE_META.strict.shortLabel).toBe('fence: strict')
+    expect(FENCE_META.strict.dialLabel).toBe('Network: listed hosts only')
+    expect(FENCE_META.strict.shortLabel).toBe('network: listed hosts only')
     expect(FENCE_META.strict.description.toLowerCase()).toContain('allow-list')
   })
 

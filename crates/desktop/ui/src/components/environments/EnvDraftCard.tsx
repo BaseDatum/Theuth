@@ -16,7 +16,7 @@ import {
   useRemoteMachineLabel,
   useSessionOwnerEngine,
 } from './api'
-import { EnvChecksBadge, EnvColorDot, EnvFenceBadge, EnvRulesBadge, EnvStatusBadge } from './Badges'
+import { EnvChecksBadge, EnvColorDot, EnvFenceBadge, EnvRulesBadge, EnvSandboxedBadge, EnvStatusBadge } from './Badges'
 import { parseEnvDraftResult, summarizePrimitiveCounts } from './helpers'
 import type { EnvironmentSummary } from './types'
 
@@ -215,6 +215,7 @@ export function EnvDraftCard({
                     <td className="px-2.5 py-2">
                       {summary ? (
                         <div className="flex flex-wrap items-center gap-1">
+                          <EnvSandboxedBadge guard={summary.guard} />
                           <EnvRulesBadge rules={summary.rules} />
                           <EnvFenceBadge fence={summary.fence} />
                         </div>

@@ -12,7 +12,7 @@ import {
   useProjectEnvironments,
   useProjectEnvironmentsSupport,
 } from './api'
-import { EnvColorDot, EnvFenceBadge, EnvRulesBadge } from './Badges'
+import { EnvColorDot, EnvFenceBadge, EnvRulesBadge, EnvSandboxedBadge } from './Badges'
 import type { ProjectEnvMode } from './types'
 
 type PickerState = 'off' | ProjectEnvMode
@@ -110,6 +110,7 @@ export function ProjectEnvironmentsSection({ project }: { project: string }) {
                   >
                     {env.title}
                   </Link>
+                  <EnvSandboxedBadge guard={env.guard} />
                   <EnvRulesBadge rules={env.rules} />
                   <EnvFenceBadge fence={env.fence} />
                 </div>
