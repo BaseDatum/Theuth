@@ -62,6 +62,7 @@ plugins = { path = "crates/plugins" }  # 216: external plugins (child processes,
 # over the same endpoint; iroh-mdns-address-lookup = LAN discovery (split out of iroh in 1.0); data-encoding =
 # base32 pairing strings (already in the graph under iroh).
 iroh = { version = "1.2", default-features = false, features = ["tls-aws-lc-rs"] }  # 67
+iroh-blobs = { version = "0.105", default-features = false, features = ["fs-store"] }
 iroh-gossip = { version = "0.101", default-features = false, features = ["net"] }  # 67
 iroh-mdns-address-lookup = "0.6"  # 67
 data-encoding = "2"  # 67

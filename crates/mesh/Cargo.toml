@@ -40,6 +40,7 @@ ts-rs = { workspace = true, optional = true }
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 iroh = { workspace = true }
+iroh-blobs = { workspace = true }
 iroh-gossip = { workspace = true }
 iroh-mdns-address-lookup = { workspace = true }
 # 183 §6.8: Nearby advertise + browse of `_theuth-mesh._udp` (already in the tree via the line above).
