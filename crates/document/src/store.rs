@@ -921,10 +921,10 @@ impl Store {
                     .encode_state_as_update_v1(&StateVector::default())
             };
             fs::create_dir_all(dir.join(SNAPSHOTS))?;
-            write_atomic(&dir.join(META), meta_raw)?;
             write_atomic(&dir.join(SNAPSHOT), &snap_out)?;
             File::create(dir.join(LOG))?;
             if is_mirror_snapshot {
+                write_atomic(&dir.join(META), meta_raw)?;
                 let mut projected = self.projected.lock().unwrap_or_else(|p| p.into_inner());
                 projected.insert(mirror::file_name(id, MirrorFile::Meta), sha256(meta_raw));
                 projected.insert(
@@ -932,10 +932,12 @@ impl Store {
                     sha256(&snap_out),
                 );
             } else {
-                // Docsync bootstrap: insert a stand-in `docs` index row (HLC sorts below any real
-                // write so the origin's replicated row wins if/when replica delivers it) so a
-                // fresh engine with no replica traffic yet can list/lookup/open the document.
+                // Docsync bootstrap: insert the stand-in `docs` index row BEFORE writing
+                // `meta.json` (the visibility commit point for `read_meta`/`lookup`), under
+                // `Hlc::stand_in()` so the origin's real replicated row wins if/when replica
+                // delivers it.
                 self.ensure_stand_in_row(&meta, snap_out.len()).await?;
+                write_atomic(&dir.join(META), meta_raw)?;
                 if self.mirror_snapshots_enabled() {
                     self.mirror_write(id)?;
                 }
@@ -1174,7 +1176,15 @@ impl Store {
             fs::create_dir_all(dir.join(SNAPSHOTS))?;
             write_atomic(&dir.join(SNAPSHOTS).join(format!("{name}.yjs")), &bytes)?;
         }
-        self.mirror_write(id)?;
+        if self.mirror_snapshots_enabled() {
+            self.mirror_write(id)?;
+        } else if !self
+            .mirror_dir()
+            .join(mirror::file_name(id, MirrorFile::Meta))
+            .is_file()
+        {
+            self.mirror_write_meta(id)?;
+        }
         Ok(bytes.len())
     }
 
