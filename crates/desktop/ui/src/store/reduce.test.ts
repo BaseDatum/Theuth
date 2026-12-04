@@ -461,7 +461,9 @@ test('InputInjected moves the steer into the transcript and suppresses its echo'
 test('a user row keeps its channel origin from history, TurnStarted and a queued steer that is injected', () => {
   const slack = { via: 'slack', chat: 'group', title: 'ops', from: 'Jane' } as const
   const telegram = { via: 'telegram', chat: 'dm' } as const
+  const whatsapp = { via: 'whatsapp', chat: 'dm', from: 'Ana' } as const
   expect(fromHistory({ role: 'user', text: '[slack channel]\nhi', turn: 3, channel: slack })[0]).toMatchObject({ kind: 'user', text: '[slack channel]\nhi', channel: slack })
+  expect(fromHistory({ role: 'user', text: 'Ana: hey', turn: 4, channel: whatsapp })[0]).toMatchObject({ kind: 'user', text: 'Ana: hey', channel: whatsapp })
   expect(fromHistory({ role: 'user', text: 'typed', turn: 4 })[0]).not.toHaveProperty('channel')
   const live = run([{ type: 'TurnStarted', session: S, turn: T, text: 'hey', model: 'm', turn_seq: 1, channel: telegram }])
   expect(live.entries[0]).toMatchObject({ kind: 'user', text: 'hey', turn: 1, channel: telegram })

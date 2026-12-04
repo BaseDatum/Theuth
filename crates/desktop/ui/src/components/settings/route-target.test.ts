@@ -94,7 +94,7 @@ test('S4: a hidden tab lands on its category’s first shown tab, else Appearanc
   expect(routeTarget('vms', {})).toEqual({ kind: 'tab', tab: 'cloud-nodes', search: {} })
   hide('vms', 'cloud-nodes')
   expect(routeTarget('vms', {})).toEqual({ kind: 'tab', tab: 'appearance', search: {} })
-  hide('signal', 'slack', 'telegram')
+  hide('signal', 'slack', 'telegram', 'whatsapp')
   expect(routeTarget('telegram', {})).toEqual({ kind: 'tab', tab: 'appearance', search: {} })
 })
 

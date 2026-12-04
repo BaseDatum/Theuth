@@ -1,4 +1,4 @@
-// 172 D4/D5: where a user row came from (Slack, Signal, Telegram) and the Slack shared-message blocks in its text.
+// 172 D4/D5: where a user row came from (Slack, Signal, Telegram, WhatsApp) and the Slack shared-message blocks in its text.
 import type { ChannelOrigin } from "@/rpc/bindings/method.agent.output"
 
 /** The 110 §7.1 marker line Slack puts first for the model (`crates/slack/src/channel.rs`, `handle_message`). */
@@ -64,14 +64,18 @@ export function stripSnippet<R extends { start: number; end: number }>(text: str
   }
 }
 
-/** The chip label (172 D4): `Slack · #general`, `Signal`, `Telegram · DM · from ops`. */
+/** The chip label (172 D4): `Slack · #general`, `Signal`, `WhatsApp`, `Telegram · DM · from ops`. */
 export function originLabel(o: ChannelOrigin): string {
   const where =
     o.via === 'slack'
       ? `Slack · ${o.chat === 'dm' ? 'DM' : o.title ? `#${o.title}` : 'channel'}`
       : o.via === 'signal'
         ? 'Signal'
-        : `Telegram · ${o.chat === 'dm' ? 'DM' : o.title || 'group'}`
+        : o.via === 'whatsapp'
+          ? o.chat === 'group'
+            ? `WhatsApp · ${o.title || 'group'}`
+            : 'WhatsApp'
+          : `Telegram · ${o.chat === 'dm' ? 'DM' : o.title || 'group'}`
   return o.from ? `${where} · from ${o.from}` : where
 }
 

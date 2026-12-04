@@ -5,6 +5,7 @@ import type { DeviceInfo } from '@/rpc/bindings/method.nodes.output'
 import type { SignalStatus } from '@/rpc/bindings/method.signal.output'
 import type { SlackStatus } from '@/rpc/bindings/method.slack.output'
 import type { TelegramStatus } from '@/rpc/bindings/method.telegram.output'
+import type { WhatsAppStatus } from '@/rpc/bindings/method.whatsapp.output'
 import type { ChecklistId, OnboardingState } from './state'
 
 export type ChecklistItem = { id: ChecklistId; label: string; optional?: true }
@@ -17,7 +18,7 @@ export const CHECKLIST_ITEMS: readonly ChecklistItem[] = [
   { id: 'costs', label: 'See costs and your plan' },
   { id: 'library', label: 'Open your Library' },
   { id: 'phone', label: 'Link your phone' },
-  { id: 'channel', label: 'Connect Slack, Telegram or Signal', optional: true },
+  { id: 'channel', label: 'Connect Slack, Telegram, Signal or WhatsApp', optional: true },
 ]
 
 export type ChecklistInputs = {
@@ -30,6 +31,7 @@ export type ChecklistInputs = {
   slack?: SlackStatus | null
   telegram?: TelegramStatus | null
   signal?: SignalStatus | null
+  whatsapp?: WhatsAppStatus | null
 }
 
 /** A paired phone or browser: a live (non-revoked) device that is not another theuth node. */
@@ -39,6 +41,7 @@ export const slackConnected = (s: SlackStatus | null | undefined): boolean => s?
 export const telegramConnected = (s: TelegramStatus | null | undefined): boolean =>
   s?.state?.type === 'Connected' || s?.state?.type === 'Identity' || s?.state?.type === 'StreamFallback' || s?.state?.type === 'Paired'
 export const signalConnected = (s: SignalStatus | null | undefined): boolean => !!s?.registered || s?.state?.type === 'Connected' || s?.state?.type === 'Linked'
+export const whatsappConnected = (s: WhatsAppStatus | null | undefined): boolean => !!s?.registered || s?.state?.type === 'Connected' || s?.state?.type === 'Linked'
 
 export function checklistDone(x: ChecklistInputs): Record<ChecklistId, boolean> {
   return {
@@ -48,7 +51,7 @@ export function checklistDone(x: ChecklistInputs): Record<ChecklistId, boolean> 
     costs: !!x.visited.costs,
     library: !!x.visited.library,
     phone: phoneLinked(x.devices),
-    channel: slackConnected(x.slack) || telegramConnected(x.telegram) || signalConnected(x.signal),
+    channel: slackConnected(x.slack) || telegramConnected(x.telegram) || signalConnected(x.signal) || whatsappConnected(x.whatsapp),
   }
 }
 

@@ -101,7 +101,7 @@ export type Entry = { id: string; context?: ContextEntry; at?: number } & (
       echo?: true;
       /** Seq of this row when it opens a turn (29 §5.1); steers and engine notes have none. */
       turn?: number;
-      /** 172 D3: the channel that delivered it (Slack, Signal, Telegram); absent for desktop input and rows stored before 172. */
+      /** 172 D3: the channel that delivered it (Slack, Signal, Telegram, WhatsApp); absent for desktop input and rows stored before 172. */
       channel?: ChannelOrigin;
       /** 171F B4: the parked cell results this message carried into its turn (live `splitLeading`, reload `foldCells`). */
       cells?: CellResultInput[];

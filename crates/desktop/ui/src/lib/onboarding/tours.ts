@@ -57,7 +57,7 @@ export const TOURS: Readonly<Record<SpotlightTour, Tour>> = {
       {
         anchor: 'nav-settings',
         title: 'Settings',
-        body: 'Model providers and defaults, your devices, Slack, Telegram and Signal, approvals and appearance.',
+        body: 'Model providers and defaults, your devices, Slack, Telegram, Signal and WhatsApp, approvals and appearance.',
         side: 'right',
         align: 'end',
       },

@@ -97,6 +97,7 @@ const base: Record<string, (...a: never[]) => Promise<unknown>> = {
   slack_status: () => ok({ connected: false }),
   telegram_status: () => ok({ connected: false }),
   signal_status: () => ok({ registered: false }),
+  whatsapp_status: () => ok({ registered: false }),
 }
 const api = new Proxy(base as unknown as Api, {
   get: (t, name: string) =>

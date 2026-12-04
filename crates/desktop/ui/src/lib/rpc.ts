@@ -145,6 +145,7 @@ export const queryKeys = {
   /** `slack_manifest()` (170 D1): static per engine build; not under `slack` so channel events never refetch it. */
   slackManifest: ['slack-manifest'] as const,
   telegram: ['telegram'] as const,
+  whatsapp: ['whatsapp'] as const,
   computer: ['computer'] as const,
   /** `web_profile_sites()` (209 §6): Settings › Browser; refreshed on `WebProfileChanged`. */
   webProfileSites: ['web-profile-sites'] as const,

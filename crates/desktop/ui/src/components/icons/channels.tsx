@@ -55,10 +55,22 @@ export const TelegramIcon = (props: Props) => (
   </svg>
 )
 
+/** Simple original speech-bubble and handset glyph for WhatsApp in its brand green. */
+export const WhatsAppIcon = (props: Props) => (
+  <svg {...svg(props)}>
+    <path
+      fill="#25D366"
+      fillRule="evenodd"
+      clipRule="evenodd"
+      d="M4.22 16.95A9.5 9.5 0 1 1 7.99 20.11L3 21.5Zm4.68-9.55c.4-.4 1-.3 1.3.2l.9 1.5c.2.4.2.9-.1 1.3l-.6.7c.6 1.2 1.6 2.2 2.8 2.8l.7-.6c.4-.3.9-.3 1.3-.1l1.5.9c.5.3.6.9.2 1.3l-.8.8c-.7.7-1.8.9-2.8.4-2.5-1.2-4.6-3.3-5.8-5.8-.5-1-.3-2.1.4-2.8Z"
+    />
+  </svg>
+)
+
 /** 216 §10.3: a plugin's `input` request carries `via: plugin`; no brand mark, the generic plugin glyph. */
 export const PluginChannelIcon = (props: Props) => <Puzzle aria-hidden focusable={false} {...props} />
 
-const ICONS = { slack: SlackIcon, signal: SignalIcon, telegram: TelegramIcon, plugin: PluginChannelIcon } satisfies Record<ChannelVia, unknown>
+const ICONS = { slack: SlackIcon, signal: SignalIcon, telegram: TelegramIcon, whatsapp: WhatsAppIcon, plugin: PluginChannelIcon } satisfies Record<ChannelVia, unknown>
 
 export const ChannelIcon = ({ via, ...props }: Props & { via: ChannelVia }) => {
   const Icon = ICONS[via]

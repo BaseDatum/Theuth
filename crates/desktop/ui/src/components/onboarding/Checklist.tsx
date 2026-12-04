@@ -52,6 +52,7 @@ function Card() {
   const canSlack = useQuerySupport(['slack_status'])
   const canTelegram = useQuerySupport(['telegram_status'])
   const canSignal = useQuerySupport(['signal_status'])
+  const canWhatsApp = useQuerySupport(['whatsapp_status'])
   const canSessions = useQuerySupport(['list_sessions'])
   const models = useModels()
   const live = useSessions((s) => Object.keys(s.sessions).length)
@@ -61,6 +62,7 @@ function Card() {
   const slack = useQuery({ enabled: canSlack, queryKey: queryKeys.slack, queryFn: () => api.slack_status(), staleTime: STALE, retry: false })
   const telegram = useQuery({ enabled: canTelegram, queryKey: queryKeys.telegram, queryFn: () => api.telegram_status(), staleTime: STALE, retry: false })
   const signal = useQuery({ enabled: canSignal, queryKey: queryKeys.signal, queryFn: () => api.signal_status(), staleTime: STALE, retry: false })
+  const whatsapp = useQuery({ enabled: canWhatsApp, queryKey: queryKeys.whatsapp, queryFn: () => api.whatsapp_status(), staleTime: STALE, retry: false })
   useEffect(() => {
     const refresh = () => void qc.invalidateQueries({ queryKey: DEVICES })
     const offs = [on('link.events@1', 'DevicePaired', refresh), on('link.events@1', 'DevicesChanged', refresh)]
@@ -74,7 +76,7 @@ function Card() {
     costs: useSupported(costsRequirements),
     library: GROUPS.library.some((t) => supports(discovery, t.required)),
     phone: canDevices,
-    channel: canSlack || canTelegram || canSignal,
+    channel: canSlack || canTelegram || canSignal || canWhatsApp,
   }
   const view = checklistView(
     checklistDone({
@@ -85,6 +87,7 @@ function Card() {
       slack: slack.data,
       telegram: telegram.data,
       signal: signal.data,
+      whatsapp: whatsapp.data,
     }),
     available,
   )

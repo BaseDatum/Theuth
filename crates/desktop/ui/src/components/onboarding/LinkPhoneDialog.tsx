@@ -40,7 +40,7 @@ export function LinkPhoneDialog() {
             <Monitor /> Another computer
           </Button>
           <Button variant="outline" size="sm" onClick={() => go('slack')}>
-            <MessagesSquare /> Slack, Telegram or Signal
+            <MessagesSquare /> Slack, Telegram, Signal or WhatsApp
           </Button>
         </DialogFooter>
       </DialogContent>
