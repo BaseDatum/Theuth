@@ -335,7 +335,8 @@ impl Store {
                 .fetch_all(&db)
                 .await?;
         let docsync_peers: HashSet<String> = proven_rows.into_iter().map(|(p,)| p).collect();
-        let cache_rows: Vec<(String, i64, i64, i64, i64, i64, i64, Vec<u8>, i64)> = sqlx::query_as(
+        type ManifestCacheRow = (String, i64, i64, i64, i64, i64, i64, Vec<u8>, i64);
+        let cache_rows: Vec<ManifestCacheRow> = sqlx::query_as(
             "SELECT doc, snap_mtime_ns, snap_size, snap_ino, \
                  log_mtime_ns, log_size, log_ino, sv, ds_hash \
                  FROM docsync_manifest_cache",

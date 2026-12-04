@@ -5,7 +5,7 @@
 //!
 //! 1. **Connect & manifest** (lower peer id dials, as other mesh protocols do): both sides
 //!    concurrently exchange a compact manifest of live documents (`DocId` → Yjs v1 `StateVector`
-//!    + canonical `DeleteSet` hash). Once both manifests arrive, the peer is persisted as
+//!    and canonical `DeleteSet` hash). Once both manifests arrive, the peer is persisted as
 //!    docsync-capable in `docsync_peers`.
 //! 2. **Catch-up**: each side sends, for every document where the peer is behind,
 //!    `encode_state_as_update_v1(&peer_sv)` (a diff), and for documents the peer lacks, the full
@@ -313,7 +313,8 @@ impl Hub {
         self.peers
             .lock()
             .iter()
-            .filter_map(|(id, p)| p.ready.then(|| id.clone()))
+            .filter(|(_, p)| p.ready)
+            .map(|(id, _)| id.clone())
             .collect()
     }
 
@@ -437,13 +438,10 @@ impl Message<DocSyncEncode> for DocumentActor {
             return DocSyncEncodeReply::Closed;
         };
         let (our_sv, our_ds_hash) = store::doc_state_summary(&o.doc);
-        let peer_sv = match &m.peer_sv {
-            Some(raw) => match StateVector::decode_v1(raw) {
-                Ok(sv) => Some(sv),
-                Err(_) => None,
-            },
-            None => None,
-        };
+        let peer_sv = m
+            .peer_sv
+            .as_deref()
+            .and_then(|raw| StateVector::decode_v1(raw).ok());
         if let (Some(psv), Some(pds)) = (&peer_sv, m.peer_ds_hash)
             && !needs_send(&our_sv, our_ds_hash, psv, pds)
         {
