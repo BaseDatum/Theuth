@@ -1314,16 +1314,12 @@ impl Store {
                             && let Err(e) =
                                 store.terminal_reindex_from_replicated(&affected_ids).await
                         {
-                            tracing::warn!(
-                                "234 replica: terminal_reindex_from_replicated: {e:#}"
-                            );
+                            tracing::warn!("234 replica: terminal_reindex_from_replicated: {e:#}");
                         }
                         if has_cmd_delete
                             && let Err(e) = store.terminal_reconcile_command_fts().await
                         {
-                            tracing::warn!(
-                                "234 replica: terminal_reconcile_command_fts: {e:#}"
-                            );
+                            tracing::warn!("234 replica: terminal_reconcile_command_fts: {e:#}");
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
@@ -4682,25 +4678,27 @@ impl Store {
     /// Pending reminders for one session, ordered by fire time (uses the
     /// `(session, id)` primary-key prefix).
     pub async fn reminders_for(&self, session: SessionId) -> anyhow::Result<Vec<ReminderRow>> {
-        Ok(sqlx::query_as::<_, (String, String, String, i64, i64, i64)>(
-            "SELECT id, session, message, set_at, fires_at, seconds \
+        Ok(
+            sqlx::query_as::<_, (String, String, String, i64, i64, i64)>(
+                "SELECT id, session, message, set_at, fires_at, seconds \
              FROM reminders WHERE session = ? ORDER BY fires_at, id",
-        )
-        .bind(session.to_string())
-        .fetch_all(&self.read)
-        .await?
-        .into_iter()
-        .filter_map(|(id, session, message, set_at, fires_at, seconds)| {
-            Some(ReminderRow {
-                id,
-                session: session.parse().ok()?,
-                message,
-                set_at,
-                fires_at,
-                seconds: u64::try_from(seconds).unwrap_or(0),
+            )
+            .bind(session.to_string())
+            .fetch_all(&self.read)
+            .await?
+            .into_iter()
+            .filter_map(|(id, session, message, set_at, fires_at, seconds)| {
+                Some(ReminderRow {
+                    id,
+                    session: session.parse().ok()?,
+                    message,
+                    set_at,
+                    fires_at,
+                    seconds: u64::try_from(seconds).unwrap_or(0),
+                })
             })
-        })
-        .collect())
+            .collect(),
+        )
     }
 }
 
@@ -6918,7 +6916,10 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
         store.endless_ledger_put(src, &ledger_json).await.unwrap();
 
         let fork = store.fork(src, None, None).await.unwrap();
-        assert_eq!(store.session_memory(fork).await.unwrap(), MemoryMode::Endless);
+        assert_eq!(
+            store.session_memory(fork).await.unwrap(),
+            MemoryMode::Endless
+        );
         assert_eq!(
             store.endless_meta(fork).await.unwrap(),
             EndlessMeta {
@@ -6944,8 +6945,20 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
         );
         let fork_gen = store.endless_generation(fork).await.unwrap().unwrap();
         assert_eq!(
-            (fork_gen.n, fork_gen.t_cut, fork_gen.first_seq, fork_gen.blocks, fork_gen.ledger),
-            (gen_row.n, gen_row.t_cut, gen_row.first_seq, gen_row.blocks, gen_row.ledger)
+            (
+                fork_gen.n,
+                fork_gen.t_cut,
+                fork_gen.first_seq,
+                fork_gen.blocks,
+                fork_gen.ledger
+            ),
+            (
+                gen_row.n,
+                gen_row.t_cut,
+                gen_row.first_seq,
+                gen_row.blocks,
+                gen_row.ledger
+            )
         );
         assert_eq!(
             store.endless_ledger(fork).await.unwrap().as_deref(),
@@ -6962,7 +6975,12 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
         append_all(
             &store,
             src,
-            [ChatMessage::user("u1"), asst("a1"), ChatMessage::user("u2"), asst("a2")],
+            [
+                ChatMessage::user("u1"),
+                asst("a1"),
+                ChatMessage::user("u2"),
+                asst("a2"),
+            ],
         )
         .await;
         store
@@ -6976,7 +6994,10 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
         };
         store.set_endless_tail(src, Some(tail)).await.unwrap();
         store
-            .endless_ledger_put(src, r#"{"next":1,"entries":[],"suggested":[],"artefacts":[],"notes":[],"scanned":0}"#)
+            .endless_ledger_put(
+                src,
+                r#"{"next":1,"entries":[],"suggested":[],"artefacts":[],"notes":[],"scanned":0}"#,
+            )
             .await
             .unwrap();
 
@@ -6997,9 +7018,9 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
 
     #[tokio::test]
     async fn fork_mid_history_drops_endless_state_beyond_cut() {
+        use crate::endless::MemoryMode;
         use crate::endless::ledger::{Ledger, Section, Suggestion};
         use crate::endless::tree::{Kind, Node};
-        use crate::endless::MemoryMode;
         use crate::store::endless::{GenerationRow, UnitRow};
 
         let (store, src, _dir) = fresh().await;
@@ -7020,10 +7041,38 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
             .unwrap();
 
         let units = vec![
-            UnitRow { i: 0, seq: 0, part: 0, kind: Kind::User, size: 8, turn: 1 },
-            UnitRow { i: 1, seq: 1, part: 0, kind: Kind::Talk, size: 8, turn: 1 },
-            UnitRow { i: 2, seq: 2, part: 0, kind: Kind::User, size: 8, turn: 2 },
-            UnitRow { i: 3, seq: 3, part: 0, kind: Kind::Talk, size: 8, turn: 2 },
+            UnitRow {
+                i: 0,
+                seq: 0,
+                part: 0,
+                kind: Kind::User,
+                size: 8,
+                turn: 1,
+            },
+            UnitRow {
+                i: 1,
+                seq: 1,
+                part: 0,
+                kind: Kind::Talk,
+                size: 8,
+                turn: 1,
+            },
+            UnitRow {
+                i: 2,
+                seq: 2,
+                part: 0,
+                kind: Kind::User,
+                size: 8,
+                turn: 2,
+            },
+            UnitRow {
+                i: 3,
+                seq: 3,
+                part: 0,
+                kind: Kind::Talk,
+                size: 8,
+                turn: 2,
+            },
         ];
         store.endless_units_put(src, &units).await.unwrap();
 
@@ -7099,7 +7148,10 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
 
         // Fork through turn 1 (seq 0): keeps seq 0, 1 only (end = 2).
         let fork = store.fork(src, Some(0), None).await.unwrap();
-        assert_eq!(store.session_memory(fork).await.unwrap(), MemoryMode::Endless);
+        assert_eq!(
+            store.session_memory(fork).await.unwrap(),
+            MemoryMode::Endless
+        );
         assert_eq!(store.endless_units(fork).await.unwrap(), units[..2]);
         let fork_nodes = store.endless_nodes(fork).await.unwrap();
         let node_coords: Vec<(u8, u64)> = fork_nodes.iter().map(|n| (n.l, n.i)).collect();
@@ -7109,7 +7161,11 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
             "level-0 units >= 2 and higher-level merges spanning >= 2 must be dropped"
         );
         assert_eq!(
-            store.endless_recall(fork, "kept_one", 8).await.unwrap().len(),
+            store
+                .endless_recall(fork, "kept_one", 8)
+                .await
+                .unwrap()
+                .len(),
             1
         );
         assert!(
@@ -7191,13 +7247,62 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
             .await
             .unwrap();
         let units = vec![
-            UnitRow { i: 0, seq: 0, part: 0, kind: Kind::User, size: 8, turn: 1 },
-            UnitRow { i: 1, seq: 1, part: 0, kind: Kind::Talk, size: 14, turn: 1 },
-            UnitRow { i: 2, seq: 1, part: 1, kind: Kind::Tool, size: 20, turn: 1 },
-            UnitRow { i: 3, seq: 2, part: 0, kind: Kind::Echo, size: 8, turn: 1 },
-            UnitRow { i: 4, seq: 3, part: 0, kind: Kind::Talk, size: 10, turn: 1 },
-            UnitRow { i: 5, seq: 4, part: 0, kind: Kind::User, size: 8, turn: 2 },
-            UnitRow { i: 6, seq: 5, part: 0, kind: Kind::Talk, size: 8, turn: 2 },
+            UnitRow {
+                i: 0,
+                seq: 0,
+                part: 0,
+                kind: Kind::User,
+                size: 8,
+                turn: 1,
+            },
+            UnitRow {
+                i: 1,
+                seq: 1,
+                part: 0,
+                kind: Kind::Talk,
+                size: 14,
+                turn: 1,
+            },
+            UnitRow {
+                i: 2,
+                seq: 1,
+                part: 1,
+                kind: Kind::Tool,
+                size: 20,
+                turn: 1,
+            },
+            UnitRow {
+                i: 3,
+                seq: 2,
+                part: 0,
+                kind: Kind::Echo,
+                size: 8,
+                turn: 1,
+            },
+            UnitRow {
+                i: 4,
+                seq: 3,
+                part: 0,
+                kind: Kind::Talk,
+                size: 10,
+                turn: 1,
+            },
+            UnitRow {
+                i: 5,
+                seq: 4,
+                part: 0,
+                kind: Kind::User,
+                size: 8,
+                turn: 2,
+            },
+            UnitRow {
+                i: 6,
+                seq: 5,
+                part: 0,
+                kind: Kind::Talk,
+                size: 8,
+                turn: 2,
+            },
         ];
         store.endless_units_put(src, &units).await.unwrap();
         let mk = |l: u8, i: u64, text: &str| Node {
@@ -7245,7 +7350,10 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
 
         // Mid-turn fork strips tool call from seq 1 => units/nodes/generation covering seq 1 are dropped.
         let mid = store.fork(src, Some(0), Some(0)).await.unwrap();
-        assert_eq!(store.session_memory(mid).await.unwrap(), MemoryMode::Endless);
+        assert_eq!(
+            store.session_memory(mid).await.unwrap(),
+            MemoryMode::Endless
+        );
         assert_eq!(store.endless_units(mid).await.unwrap(), units[..1]);
         let mid_coords: Vec<(u8, u64)> = store
             .endless_nodes(mid)
@@ -7270,7 +7378,16 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
             .collect();
         assert_eq!(
             cut_coords,
-            vec![(0, 0), (0, 1), (0, 2), (0, 3), (0, 4), (1, 0), (1, 1), (2, 0)]
+            vec![
+                (0, 0),
+                (0, 1),
+                (0, 2),
+                (0, 3),
+                (0, 4),
+                (1, 0),
+                (1, 1),
+                (2, 0)
+            ]
         );
         let g = store
             .endless_generation(cut)
@@ -8592,7 +8709,13 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
             store.reminders_for(b).await.unwrap(),
             [row(b, 1_000_000_000)]
         );
-        assert!(store.reminders_for(SessionId::new()).await.unwrap().is_empty());
+        assert!(
+            store
+                .reminders_for(SessionId::new())
+                .await
+                .unwrap()
+                .is_empty()
+        );
         store.delete_reminder(a, "r2").await.unwrap();
         store.delete_reminder(b, "r1").await.unwrap();
         assert_eq!(store.reminders().await.unwrap(), [row(a, 2_000_000_000)]);

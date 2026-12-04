@@ -1622,9 +1622,12 @@ mod tests {
         // Extensionless attachment round-trip via fetch_attachment_via.
         let bare_bytes = b"extensionless Makefile content".to_vec();
         let bare_name = platform::sha256::hex(&bare_bytes)[..16].to_owned();
-        tokio::fs::write(attachments_dir(owner_dir.path()).join(&bare_name), &bare_bytes)
-            .await
-            .unwrap();
+        tokio::fs::write(
+            attachments_dir(owner_dir.path()).join(&bare_name),
+            &bare_bytes,
+        )
+        .await
+        .unwrap();
         let fetched_bare = fetch_attachment_via(
             rt_.as_ref(),
             &attachments_dir(replica_dir.path()),

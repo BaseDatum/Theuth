@@ -2445,15 +2445,19 @@ mod tests {
         )
         .await;
         let id1 = actor.ask(remote_16k()).await.expect("start first");
-        until(&mut rx, Duration::from_secs(3), |e| {
-            matches!(e, VoiceEvent::DictationStarted { id } if *id == id1)
-        })
+        until(
+            &mut rx,
+            Duration::from_secs(3),
+            |e| matches!(e, VoiceEvent::DictationStarted { id } if *id == id1),
+        )
         .await
         .expect("first started");
         push(&actor, id1, 2, true).await;
-        until(&mut rx, Duration::from_secs(3), |e| {
-            matches!(e, VoiceEvent::DictationText { id, is_final: true, .. } if *id == id1)
-        })
+        until(
+            &mut rx,
+            Duration::from_secs(3),
+            |e| matches!(e, VoiceEvent::DictationText { id, is_final: true, .. } if *id == id1),
+        )
         .await
         .expect("first final");
 
@@ -2495,9 +2499,11 @@ mod tests {
             Some(id2)
         );
         push(&actor, id2, 2, true).await;
-        let e = until(&mut rx, Duration::from_secs(3), |e| {
-            matches!(e, VoiceEvent::DictationText { id, is_final: true, .. } if *id == id2)
-        })
+        let e = until(
+            &mut rx,
+            Duration::from_secs(3),
+            |e| matches!(e, VoiceEvent::DictationText { id, is_final: true, .. } if *id == id2),
+        )
         .await
         .expect("second final");
         let VoiceEvent::DictationText { text, .. } = e else {
@@ -2544,9 +2550,11 @@ mod tests {
             Some(id1)
         );
         actor.ask(StopDictation { id: id1 }).await.expect("stop");
-        until(&mut rx, Duration::from_secs(3), |e| {
-            matches!(e, VoiceEvent::DictationFinished { id, .. } if *id == id1)
-        })
+        until(
+            &mut rx,
+            Duration::from_secs(3),
+            |e| matches!(e, VoiceEvent::DictationFinished { id, .. } if *id == id1),
+        )
         .await
         .expect("finished");
     }

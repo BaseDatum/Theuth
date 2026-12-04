@@ -778,10 +778,7 @@ impl Engine {
 
     /// True when at least one active stream speaks `theuth/records/2`.
     pub(crate) fn has_connected_v2_peers(&self) -> bool {
-        self.active_streams
-            .lock()
-            .values()
-            .any(|s| s.is_records2())
+        self.active_streams.lock().values().any(|s| s.is_records2())
     }
 
     /// Queue `changes` to be streamed as `TAG_REPAIR` chunks to every active

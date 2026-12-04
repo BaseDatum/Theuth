@@ -319,7 +319,9 @@ mod tests {
     #[tokio::test]
     async fn list_agents_round_trips_parsed_agent_file() {
         let tmp = tempfile::tempdir().unwrap();
-        let store = Store::open(&tmp.path().join("roster.sqlite")).await.unwrap();
+        let store = Store::open(&tmp.path().join("roster.sqlite"))
+            .await
+            .unwrap();
         let alice = crate::file::parse(
             "alice",
             "---\ntitle: Engineer\nmodel: claude-sonnet\ntools: mutating\n---\nShip reliable software.\n",
@@ -330,4 +332,3 @@ mod tests {
         assert_eq!(listed, vec![alice]);
     }
 }
-

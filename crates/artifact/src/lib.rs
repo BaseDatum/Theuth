@@ -96,8 +96,7 @@ pub const MAX_PNG_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Optional preview renderer hook registered by `theuth-3d` so `show{path: "*.glb"}`
 /// can synthesize `<id>.preview.png` without creating a crate cycle.
-pub type ModelPreviewFn =
-    Arc<dyn Fn(&[u8], &str) -> Result<Vec<u8>, String> + Send + Sync>;
+pub type ModelPreviewFn = Arc<dyn Fn(&[u8], &str) -> Result<Vec<u8>, String> + Send + Sync>;
 
 static MODEL_PREVIEW: OnceLock<ModelPreviewFn> = OnceLock::new();
 

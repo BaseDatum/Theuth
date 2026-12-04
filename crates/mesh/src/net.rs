@@ -652,7 +652,7 @@ impl Net {
                 refreshing: tokio::sync::Mutex::new(()),
                 presence: Mutex::new(HashMap::new()),
                 outbound: tokio::sync::Mutex::new(HashMap::new()),
-            outbound_dialing: Mutex::new(HashMap::new()),
+                outbound_dialing: Mutex::new(HashMap::new()),
                 events,
                 peers_gen,
                 inbound,
@@ -3391,12 +3391,7 @@ pub(crate) mod tests {
             "existing peer b should learn newly paired node c from acceptor push_peers"
         );
         assert!(
-            b.store
-                .peers()
-                .await
-                .unwrap()
-                .iter()
-                .any(|p| p.id == c.id),
+            b.store.peers().await.unwrap().iter().any(|p| p.id == c.id),
             "b persisted c in its peer store"
         );
 
@@ -3633,11 +3628,7 @@ pub(crate) mod tests {
                 id: a.endpoint.id(),
                 addrs: a_addrs.iter().map(|s| TransportAddr::Ip(*s)).collect(),
             };
-            let c = b
-                .endpoint
-                .connect(addr, ALPN_A2A.as_bytes())
-                .await
-                .unwrap();
+            let c = b.endpoint.connect(addr, ALPN_A2A.as_bytes()).await.unwrap();
             inbound_held.push(c);
         }
         // Wait until `a` has tracked all `A2A_CONNS_MAX` inbound connections.

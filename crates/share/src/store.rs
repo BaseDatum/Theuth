@@ -353,13 +353,14 @@ impl Store {
     /// host, path, source, access and expiry. A row replicated from elsewhere (or altered
     /// there) is not.
     pub async fn locally_approved(&self, s: &Share) -> anyhow::Result<bool> {
-        let row: Option<(String, String)> = sqlx::query_as(
-            "SELECT approval_id, binding FROM share_approvals WHERE share = ?",
-        )
-        .bind(&s.id)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.is_some_and(|(a, b)| a == s.approved_by.approval_id && b == binding(s).unwrap_or_default()))
+        let row: Option<(String, String)> =
+            sqlx::query_as("SELECT approval_id, binding FROM share_approvals WHERE share = ?")
+                .bind(&s.id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.is_some_and(|(a, b)| {
+            a == s.approved_by.approval_id && b == binding(s).unwrap_or_default()
+        }))
     }
 
     /// This engine took `before` (pending, locally approved) live as `after` (its expiry now
@@ -516,7 +517,10 @@ mod tests {
     async fn receiver_source_and_nullable_request_expiry_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
         let st = Store::open(&dir.path().join("share.sqlite")).await.unwrap();
-        assert_eq!(serde_json::to_string(&Source::Receiver).unwrap(), "\"receiver\"");
+        assert_eq!(
+            serde_json::to_string(&Source::Receiver).unwrap(),
+            "\"receiver\""
+        );
         assert_eq!(
             serde_json::from_str::<Source>("\"receiver\"").unwrap(),
             Source::Receiver

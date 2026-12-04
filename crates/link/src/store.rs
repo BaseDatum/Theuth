@@ -558,7 +558,10 @@ mod tests {
                 .fetch_all(store.pool())
                 .await
                 .unwrap();
-        assert_eq!(raw_turns, vec![(id_pushed.clone(), 1), (id_plain.clone(), 1)]);
+        assert_eq!(
+            raw_turns,
+            vec![(id_pushed.clone(), 1), (id_plain.clone(), 1)]
+        );
 
         // Startup Devices::open loads push_turns = true for the upgraded row.
         let devices = crate::devices::Devices::open(store.clone()).await;
@@ -567,7 +570,13 @@ mod tests {
             pushed_row.push.as_ref().expect("push reg present").turns,
             "0003 migration defaults existing rows to push_turns = 1 (true)"
         );
-        assert!(devices.by_id(&id_plain).expect("plain device").push.is_none());
+        assert!(
+            devices
+                .by_id(&id_plain)
+                .expect("plain device")
+                .push
+                .is_none()
+        );
 
         // Persisting turns = false survives a fresh Store::open + Devices::open startup load.
         let mut flipped = pushed_row.push.clone().unwrap();

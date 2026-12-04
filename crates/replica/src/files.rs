@@ -256,10 +256,7 @@ impl Engine {
                 tokio::spawn(async move {
                     let _watcher = watcher;
                     if let Err(e) = m.scan().await {
-                        tracing::warn!(
-                            "replica: mirror {}: initial scan: {e:#}",
-                            m.dir.display()
-                        );
+                        tracing::warn!("replica: mirror {}: initial scan: {e:#}", m.dir.display());
                     }
                     while rx.recv().await.is_some() {
                         tokio::time::sleep(DEBOUNCE).await;
@@ -278,10 +275,7 @@ impl Engine {
                 let m = m.clone();
                 tokio::spawn(async move {
                     if let Err(e) = m.scan().await {
-                        tracing::warn!(
-                            "replica: mirror {}: initial scan: {e:#}",
-                            m.dir.display()
-                        );
+                        tracing::warn!("replica: mirror {}: initial scan: {e:#}", m.dir.display());
                     }
                 });
             }
@@ -508,13 +502,12 @@ impl Mirror {
 
         let _io = self.io.lock().await;
         // Fetch metadata for every row in one query (no BLOB reads).
-        let rows: Vec<ScanRow> =
-            sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "SELECT path, mtime_ms, length(bytes), deleted, hlc FROM {}",
-                quote(&self.table)
-            )))
-            .fetch_all(self.pool())
-            .await?;
+        let rows: Vec<ScanRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT path, mtime_ms, length(bytes), deleted, hlc FROM {}",
+            quote(&self.table)
+        )))
+        .fetch_all(self.pool())
+        .await?;
         let existing: HashMap<String, RowMeta> = rows
             .into_iter()
             .map(|(path, mtime_ms, byte_len, deleted, hlc)| {
@@ -1445,4 +1438,3 @@ mod tests {
         assert!(mirror.handle.flush().await.unwrap().is_some());
     }
 }
-

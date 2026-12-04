@@ -584,10 +584,7 @@ fn regenerate_indexes_from_rows(
 
     for (rel_path, type_, title, description) in rows {
         let normalized = rel_path.replace('\\', "/");
-        if normalized
-            .split('/')
-            .any(|seg| seg.starts_with('.'))
-        {
+        if normalized.split('/').any(|seg| seg.starts_with('.')) {
             continue;
         }
         let (dir, name) = match normalized.rsplit_once('/') {
@@ -639,7 +636,13 @@ fn regenerate_indexes_from_rows(
 
     let mut dirs: Vec<String> = all_dirs.into_iter().collect();
     dirs.sort_by(|a, b| {
-        let depth = |s: &str| if s.is_empty() { 0 } else { s.split('/').count() };
+        let depth = |s: &str| {
+            if s.is_empty() {
+                0
+            } else {
+                s.split('/').count()
+            }
+        };
         depth(b).cmp(&depth(a)).then_with(|| a.cmp(b))
     });
 
@@ -1024,10 +1027,7 @@ impl Knowledge {
             }
             Ok(_) => {}
             Err(e) => {
-                tracing::warn!(
-                    error = format!("{e:#}"),
-                    "knowledge background sync failed"
-                );
+                tracing::warn!(error = format!("{e:#}"), "knowledge background sync failed");
             }
         }
         self.reconcile_if_unborn().await;
@@ -2188,11 +2188,10 @@ impl Knowledge {
 
     async fn remove_rows(&self, id: &str) -> anyhow::Result<()> {
         let mut tx = self.db.begin().await?;
-        let paths: Vec<(String,)> =
-            sqlx::query_as("SELECT path FROM concept_files WHERE id = ?")
-                .bind(id)
-                .fetch_all(&mut *tx)
-                .await?;
+        let paths: Vec<(String,)> = sqlx::query_as("SELECT path FROM concept_files WHERE id = ?")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
         sqlx::query("DELETE FROM concepts WHERE id = ?")
             .bind(id)
             .execute(&mut *tx)
@@ -4889,10 +4888,12 @@ mod tests {
         k.put(put("facts/third", "Third", "body 4"), Source::Model)
             .await
             .unwrap();
-        let updated_facts =
-            std::fs::read_to_string(k.root().join("facts").join(INDEX_MD)).unwrap();
+        let updated_facts = std::fs::read_to_string(k.root().join("facts").join(INDEX_MD)).unwrap();
         assert!(updated_facts.contains("third.md"), "{updated_facts}");
         let updated_root = std::fs::read_to_string(k.root().join(INDEX_MD)).unwrap();
-        assert!(updated_root.contains("[notes](notes/index.md)"), "{updated_root}");
+        assert!(
+            updated_root.contains("[notes](notes/index.md)"),
+            "{updated_root}"
+        );
     }
 }

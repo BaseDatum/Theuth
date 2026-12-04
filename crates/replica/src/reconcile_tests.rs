@@ -920,7 +920,11 @@ async fn apply_repair_partitions_future_skewed_and_applies_in_bounds_only() {
     assert_eq!(
         task_rows(&b.pool).await,
         vec![
-            ("future-1".into(), "from future".into(), Some("pinned".into())),
+            (
+                "future-1".into(),
+                "from future".into(),
+                Some("pinned".into())
+            ),
             ("ok-1".into(), "in bounds".into(), Some("open".into())),
         ]
     );
@@ -1018,8 +1022,16 @@ async fn build_state_omits_unattached_tables_and_late_attach_pushes_repair() {
     // A retries parked rows from B and pushes A's `t1` + `t2` tombstone to B.
     let _ha = a.attach(&pool_a, &["tasks"]).await.unwrap();
     let want = vec![
-        ("b1".to_owned(), "from B".to_owned(), Some("open".to_owned())),
-        ("t1".to_owned(), "from A".to_owned(), Some("done".to_owned())),
+        (
+            "b1".to_owned(),
+            "from B".to_owned(),
+            Some("open".to_owned()),
+        ),
+        (
+            "t1".to_owned(),
+            "from A".to_owned(),
+            Some("done".to_owned()),
+        ),
     ];
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {

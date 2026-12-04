@@ -212,10 +212,9 @@ impl Store {
 
     /// Load each remote peer's highest negotiated replication protocol version.
     pub async fn load_peer_protos(&self) -> anyhow::Result<HashMap<PeerId, u8>> {
-        let rows: Vec<(String, i64)> =
-            sqlx::query_as("SELECT peer, protocol FROM peer_proto")
-                .fetch_all(&self.pool)
-                .await?;
+        let rows: Vec<(String, i64)> = sqlx::query_as("SELECT peer, protocol FROM peer_proto")
+            .fetch_all(&self.pool)
+            .await?;
         Ok(rows
             .into_iter()
             .map(|(peer, proto)| (PeerId(peer), proto.clamp(0, u8::MAX as i64) as u8))

@@ -497,12 +497,11 @@ impl Store {
         now_ms: u64,
     ) -> anyhow::Result<Option<u64>> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let row = sqlx::query(
-            "SELECT secret_version, rotated_ms FROM endpoint_meta WHERE endpoint = ?1",
-        )
-        .bind(endpoint)
-        .fetch_optional(&mut *tx)
-        .await?;
+        let row =
+            sqlx::query("SELECT secret_version, rotated_ms FROM endpoint_meta WHERE endpoint = ?1")
+                .bind(endpoint)
+                .fetch_optional(&mut *tx)
+                .await?;
 
         let (prev_v, prev_rot): (u32, Option<u64>) = match row {
             Some(r) => {

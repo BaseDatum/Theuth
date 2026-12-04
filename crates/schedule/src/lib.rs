@@ -220,7 +220,9 @@ pub struct FireWith {
 }
 
 /// What a [`FireTrigger`] or [`DispatchEvent`] call dispatched into.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply,
+)]
 pub enum TriggerTarget {
     /// The routine's session received the trigger prompt.
     Session(SessionId),
@@ -3551,7 +3553,8 @@ impl Schedule {
             match spec.mode {
                 file::Mode::Skip => {}
                 file::Mode::Queue => {
-                    self.pending_events.insert(name.to_owned(), block.to_owned());
+                    self.pending_events
+                        .insert(name.to_owned(), block.to_owned());
                     self.row(name, now, "queued").await;
                     return EventMatch {
                         routine: name.to_owned(),
@@ -6853,7 +6856,10 @@ mod event_dispatch_tests {
         assert_eq!(dry[3].routine, "d-expired");
         assert_eq!(dry[3].outcome, "skipped");
         assert_eq!(dry[3].reason.as_deref(), Some("expired"));
-        assert!(rec.calls.lock().unwrap().is_empty(), "dry_run must not fire");
+        assert!(
+            rec.calls.lock().unwrap().is_empty(),
+            "dry_run must not fire"
+        );
         assert!(
             dir.path().join("schedules/d-expired.md").exists(),
             "dry_run must not remove expired file"
@@ -6892,7 +6898,10 @@ mod event_dispatch_tests {
         );
         assert!(prompt.contains("[UNTRUSTED WEBHOOK DATA"), "{prompt}");
         assert!(prompt.contains("\"number\":12"), "{prompt}");
-        assert!(!prompt.contains("secret"), "non-pass field leaked: {prompt}");
+        assert!(
+            !prompt.contains("secret"),
+            "non-pass field leaked: {prompt}"
+        );
 
         // 3. `only` restricts to one routine and includes no_match with reason even when dry_run=false.
         let closed = ev(
@@ -7183,7 +7192,11 @@ mod event_dispatch_tests {
             .await;
         assert_eq!(cooled[0].outcome, "skipped");
         assert!(
-            cooled[0].reason.as_deref().unwrap().starts_with("cooldown:"),
+            cooled[0]
+                .reason
+                .as_deref()
+                .unwrap()
+                .starts_with("cooldown:"),
             "{cooled:?}"
         );
 
@@ -7272,7 +7285,12 @@ mod event_dispatch_tests {
             let r = s
                 .dispatch_event(
                     DispatchEvent {
-                        event: ev("hook", "push", &format!("ev_{i}"), json!({ "k": format!("key-{i}") })),
+                        event: ev(
+                            "hook",
+                            "push",
+                            &format!("ev_{i}"),
+                            json!({ "k": format!("key-{i}") }),
+                        ),
                         dry_run: false,
                         only: None,
                     },
@@ -7283,7 +7301,10 @@ mod event_dispatch_tests {
             assert_eq!(r[0].outcome, "debounced", "slot {i}");
         }
         assert_eq!(s.debounced.len(), DEBOUNCE_MAX_SLOTS_PER_ROUTINE);
-        assert!(s.debounced.contains_key(&("deb".to_owned(), "key-0".to_owned())));
+        assert!(
+            s.debounced
+                .contains_key(&("deb".to_owned(), "key-0".to_owned()))
+        );
 
         // 257th distinct key drops oldest (key-0), keeps total at 256, and reports outcome "throttled".
         let r_over = s
@@ -7301,11 +7322,18 @@ mod event_dispatch_tests {
         assert_eq!(r_over[0].outcome, "throttled");
         assert_eq!(s.debounced.len(), DEBOUNCE_MAX_SLOTS_PER_ROUTINE);
         assert!(
-            !s.debounced.contains_key(&("deb".to_owned(), "key-0".to_owned())),
+            !s.debounced
+                .contains_key(&("deb".to_owned(), "key-0".to_owned())),
             "oldest slot key-0 must be evicted"
         );
-        assert!(s.debounced.contains_key(&("deb".to_owned(), "key-1".to_owned())));
-        assert!(s.debounced.contains_key(&("deb".to_owned(), "key-overflow".to_owned())));
+        assert!(
+            s.debounced
+                .contains_key(&("deb".to_owned(), "key-1".to_owned()))
+        );
+        assert!(
+            s.debounced
+                .contains_key(&("deb".to_owned(), "key-overflow".to_owned()))
+        );
 
         // Updating an already-present key does NOT evict or throttle.
         let r_upd = s
@@ -7360,7 +7388,10 @@ mod event_dispatch_tests {
         )
         .unwrap();
         s.rescan(t0).await;
-        assert!(s.debounced.is_empty(), "debounced must clear when on: changes");
+        assert!(
+            s.debounced.is_empty(),
+            "debounced must clear when on: changes"
+        );
         assert!(
             s.pending_events.is_empty(),
             "pending_events must clear when on: changes"
