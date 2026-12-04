@@ -987,4 +987,110 @@ mod tests {
             );
         }
     }
+
+    fn parse_observation_faces(obs: &str) -> Option<usize> {
+        let (_, tail) = obs.split_once("F=")?;
+        let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+        digits.parse().ok()
+    }
+
+    #[tokio::test]
+    async fn forma_fork_supports_high_segs_and_tol() {
+        let (tool, dir) = test_eval_tool().await;
+        let session = SessionId::new();
+
+        // 1. segs=1024 evaluates cleanly with no clamp warning and >= 1024 side faces.
+        let out_segs = tool
+            .call(
+                ModelEvalArgs {
+                    script: "c = cyl(1, 1, segs=1024)".to_owned(),
+                    dialect: None,
+                    strict: Some(true),
+                    unit: None,
+                    base: None,
+                    title: Some("High Segs Cyl".into()),
+                    render: Some(false),
+                    size: None,
+                },
+                test_cx(session, "call-fork-segs-1024", dir.path()),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !out_segs.is_error,
+            "cyl(1, 1, segs=1024) should evaluate cleanly: {}",
+            out_segs.content
+        );
+        let r_segs: Receipt = serde_json::from_value(out_segs.structured.unwrap()).unwrap();
+        assert!(r_segs.ok);
+        assert!(
+            !r_segs.notes.iter().any(|w| w.contains(" clamped to ")),
+            "expected no clamp warning for segs=1024, got: {:?}",
+            r_segs.notes
+        );
+        let obs_segs = r_segs
+            .observation
+            .as_deref()
+            .expect("observation present for segs=1024");
+        assert!(
+            !obs_segs.contains("WARNING: resolution clamped"),
+            "unexpected clamp banner in observation: {obs_segs}"
+        );
+        let obs_faces = parse_observation_faces(obs_segs)
+            .unwrap_or_else(|| panic!("expected F=<count> in observation: {obs_segs}"));
+        assert!(
+            obs_faces >= 1024,
+            "expected >= 1024 faces in observation F=, got {obs_faces} ({obs_segs})"
+        );
+        assert!(
+            r_segs.faces.unwrap_or(0) >= 1024,
+            "expected >= 1024 triangulated faces in receipt, got {:?}",
+            r_segs.faces
+        );
+
+        // 2. tol=0.0001 evaluates cleanly without error.
+        let out_tol = tool
+            .call(
+                ModelEvalArgs {
+                    script: "t = cyl(0.7, 3, tol=0.0001)".to_owned(),
+                    dialect: None,
+                    strict: Some(true),
+                    unit: None,
+                    base: None,
+                    title: Some("Tol Cyl".into()),
+                    render: Some(false),
+                    size: None,
+                },
+                test_cx(session, "call-fork-tol", dir.path()),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !out_tol.is_error,
+            "cyl(0.7, 3, tol=0.0001) should evaluate cleanly: {}",
+            out_tol.content
+        );
+        let r_tol: Receipt = serde_json::from_value(out_tol.structured.unwrap()).unwrap();
+        assert!(r_tol.ok);
+        assert!(
+            !r_tol.notes.iter().any(|w| w.contains(" clamped to ")),
+            "expected no clamp warning for tol=0.0001, got: {:?}",
+            r_tol.notes
+        );
+        let obs_tol = r_tol
+            .observation
+            .as_deref()
+            .expect("observation present for tol=0.0001");
+        assert!(
+            !obs_tol.contains("WARNING: resolution clamped"),
+            "unexpected clamp banner in observation: {obs_tol}"
+        );
+        let tol_faces = parse_observation_faces(obs_tol)
+            .unwrap_or_else(|| panic!("expected F=<count> in observation: {obs_tol}"));
+        assert!(
+            tol_faces > 0 && r_tol.faces.unwrap_or(0) > 0,
+            "expected positive face counts for tol=0.0001, got F={tol_faces}, receipt.faces={:?}",
+            r_tol.faces
+        );
+    }
 }
