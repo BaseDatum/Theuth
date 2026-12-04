@@ -6,7 +6,7 @@ import { fromGetter, setterField } from '@/components/settings/copy/fields'
 import { Row, Section, useAction } from '@/components/settings/shared'
 import { queryKeys, useApi } from '@/lib/rpc'
 
-/** 188 A5: Settings › Models › Helpers — the cheap side-call models: chat titles, the vision fallback, the oracle's escalation, the knowledge harvest. */
+/** 188 A5: Settings › Models › Helpers — the cheap side-call models: chat titles, the vision fallback, the oracle's escalation, the approval explainer, the knowledge harvest. */
 export function Helpers() {
   const canQuery1 = useQuerySupport(["title_model"])
   const canQuery1_2 = useQuerySupport(["title_effort"])
@@ -14,6 +14,8 @@ export function Helpers() {
   const canQuery1_4 = useQuerySupport(["vision_effort"])
   const canQuery1_5 = useQuerySupport(["escalate_model"])
   const canQuery1_6 = useQuerySupport(["escalate_effort"])
+  const canApproval = useQuerySupport(["approval_model"])
+  const canApprovalEffort = useQuerySupport(["approval_effort"])
   const canHarvester = useQuerySupport(["knowledge_harvester_model"])
   const canHarvesterEffort = useQuerySupport(["knowledge_harvester_effort"])
   const api = useApi()
@@ -31,7 +33,7 @@ export function Helpers() {
 
   // 194 D4c/D4d: a model change may drop the stored effort (Off clears it), so its key refetches too.
   const setTitleModel = useAction((id: string) => api.set_title_model(id === 'off' ? null : id), {
-    keys: [queryKeys.titleModel, queryKeys.titleEffort, queryKeys.escalateModel],
+    keys: [queryKeys.titleModel, queryKeys.titleEffort, queryKeys.escalateModel, queryKeys.approvalModel],
   })
   const setTitleEffort = useAction((level: string | null) => api.set_title_effort(level), { keys: [queryKeys.titleEffort] })
   const setVisionModel = useAction((id: string) => api.set_vision_model(id === 'off' ? null : id), {
@@ -48,6 +50,22 @@ export function Helpers() {
     keys: [queryKeys.escalateModel, queryKeys.escalateEffort],
   })
   const setEscalateEffort = useAction((level: string | null) => api.set_escalate_effort(level), { keys: [queryKeys.escalateEffort] })
+  const approvalModel = useQuery({
+    enabled: canApproval,
+    queryKey: queryKeys.approvalModel,
+    queryFn: () => api.approval_model(),
+  })
+  const approvalEffort = useQuery({
+    enabled: canApprovalEffort,
+    queryKey: queryKeys.approvalEffort,
+    queryFn: () => api.approval_effort(),
+  })
+  const setApprovalModel = useAction((id: string) => api.set_approval_model(id === 'off' ? null : id), {
+    keys: [queryKeys.approvalModel, queryKeys.approvalEffort],
+  })
+  const setApprovalEffort = useAction((level: string | null) => api.set_approval_effort(level), {
+    keys: [queryKeys.approvalEffort],
+  })
   const harvesterModel = useQuery({ enabled: canHarvester, queryKey: queryKeys.knowledgeHarvesterModel, queryFn: () => api.knowledge_harvester_model() })
   const harvesterEffort = useQuery({ enabled: canHarvesterEffort, queryKey: queryKeys.knowledgeHarvesterEffort, queryFn: () => api.knowledge_harvester_effort() })
   const setHarvesterModel = useAction((id: string) => api.set_knowledge_harvester_model(id === 'off' ? null : id), {
@@ -62,6 +80,7 @@ export function Helpers() {
   const title = models.data?.find((m) => m.id === titleModel.data?.id)
   const visionInfo = visionModels.find((m) => m.id === vision?.id)
   const escalate = models.data?.find((m) => m.id === escalateModel.data?.model?.id)
+  const approval = models.data?.find((m) => m.id === approvalModel.data?.model?.id)
   const harvester = models.data?.find((m) => m.id === harvesterModel.data?.id)
   // A saved selection whose provider went away stays visible as unavailable, never as Off.
   const unavailable =
@@ -69,12 +88,19 @@ export function Helpers() {
 
   // 227: each helper model copies to the other machines (the model only; `null` is Off).
   const modelName = (id: string | null) => (id ? (models.data?.find((m) => m.id === id)?.name ?? id) : 'Off')
-  const helper = (id: string, label: string, q: { isSuccess: boolean }, value: string | null, method: 'set_title_model' | 'set_vision_model' | 'set_escalate_model' | 'set_knowledge_harvester_model', getter: 'title_model' | 'vision_model' | 'escalate_model' | 'knowledge_harvester_model') =>
+  const helper = (
+    id: string,
+    label: string,
+    q: { isSuccess: boolean },
+    value: string | null,
+    method: 'set_title_model' | 'set_vision_model' | 'set_escalate_model' | 'set_approval_model' | 'set_knowledge_harvester_model',
+    getter: 'title_model' | 'vision_model' | 'escalate_model' | 'approval_model' | 'knowledge_harvester_model',
+  ) =>
     setterField(id, label, q.isSuccess ? value : undefined, method, {
       format: modelName,
       read: fromGetter(getter, (raw) => {
         const r = raw as { id?: string; model?: { id?: string } | null } | null
-        return (getter === 'escalate_model' ? r?.model?.id : r?.id) ?? null
+        return (getter === 'escalate_model' || getter === 'approval_model' ? r?.model?.id : r?.id) ?? null
       }),
     })
   return (
@@ -137,6 +163,31 @@ export function Helpers() {
           effort={escalate && escalate.efforts.length > 0 ? { levels: escalate.efforts, current: escalateEffort.data, onSelect: (level) => setEscalateEffort.mutate(level) } : undefined}
           disabled={!escalateModel.isSuccess || setEscalateModel.isPending || setEscalateEffort.isPending}
           onChange={(v) => setEscalateModel.mutate(v ?? 'off')}
+        />
+      </Row>
+      <Row
+        stack
+        label="Approval explainer"
+        copy={helper('approval-model', 'Approval explainer', approvalModel, approvalModel.data?.model?.id ?? null, 'set_approval_model', 'approval_model')}
+        description={
+          approvalModel.isError
+            ? `Could not read the approval explainer model: ${approvalModel.error.message}`
+            : `Explains pending tool approvals in plain language. Unset = same as titles${
+                approvalModel.data?.model === null && approvalModel.data.effective
+                  ? ` (${approvalModel.data.effective.id})`
+                  : ", then the session's model"
+              }. Turn explanations off in Settings › Agent › Approvals.`
+        }
+      >
+        <ModelCombobox
+          aria-label="Approval explainer"
+          className="max-w-64 max-md:w-full max-md:max-w-none"
+          models={models.data ?? []}
+          value={approvalModel.data?.model?.id}
+          none={{ label: approvalModel.data?.effective ? `Same as titles (${approvalModel.data.effective.id})` : 'Same as titles' }}
+          effort={approval && approval.efforts.length > 0 ? { levels: approval.efforts, current: approvalEffort.data, onSelect: (level) => setApprovalEffort.mutate(level) } : undefined}
+          disabled={!approvalModel.isSuccess || setApprovalModel.isPending || setApprovalEffort.isPending}
+          onChange={(v) => setApprovalModel.mutate(v ?? 'off')}
         />
       </Row>
       <Row

@@ -132,6 +132,10 @@ export const queryKeys = {
   escalateModel: ['escalate-model'] as const,
   /** `escalate_effort()` (194); refetched with `escalateModel`. */
   escalateEffort: ['escalate-effort'] as const,
+  /** `approval_model()` (239); Settings › Models › Helpers Approval explainer row. */
+  approvalModel: ['approval-model'] as const,
+  /** `approval_effort()` (239); refetched with `approvalModel`. */
+  approvalEffort: ['approval-effort'] as const,
   /** `knowledge_harvester_model()`: the knowledge harvester's default (Settings › Models › Helpers). */
   knowledgeHarvesterModel: ['knowledge-harvester-model'] as const,
   /** `knowledge_harvester_effort()`; refetched with `knowledgeHarvesterModel` (a model change may drop it). */
@@ -299,6 +303,7 @@ export function useInvalidateOn(): void {
       void qc.invalidateQueries({ queryKey: queryKeys.theuthAgentModel })
       void qc.invalidateQueries({ queryKey: queryKeys.visionModel })
       void qc.invalidateQueries({ queryKey: queryKeys.escalateModel })
+      void qc.invalidateQueries({ queryKey: queryKeys.approvalModel })
     }
     window.addEventListener('theuth:reload-session', models)
     const offs = [

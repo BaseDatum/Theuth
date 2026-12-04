@@ -4,13 +4,12 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, expect, test, vi } from 'vitest'
 import type * as Rpc from '@/lib/rpc'
 import { queryKeys } from '@/lib/rpc'
-import type { EscalateModel } from "@/rpc/bindings/method.agent.output"
-import type { ModelInfo } from "@/rpc/bindings/method.agent.output"
+import type { ApprovalModel, EscalateModel, ModelInfo } from "@/rpc/bindings/method.agent.output"
 import { Helpers } from './Helpers'
 
 // The picker itself is ModelCombobox's own suite; here only what each row hands it.
 type Effort = { levels: string[]; current?: string | null; onSelect: (level: string | null) => void }
-type Props = { 'aria-label': string; value?: string; effort?: Effort; onChange: (v: string | null) => void }
+type Props = { 'aria-label': string; value?: string; none?: { label: string }; effort?: Effort; onChange: (v: string | null) => void }
 const pickers: Record<string, Props> = {}
 vi.mock('@/components/chat/ModelCombobox', () => ({
   ModelCombobox: (p: Props) => {
@@ -23,6 +22,7 @@ const think = { id: 'p/think', name: 'Think', image: true, efforts: ['off', 'low
 const plain = { id: 'p/plain', name: 'Plain', image: true, efforts: [] as string[] } as ModelInfo
 let title: ModelInfo | null = think
 let escalate: EscalateModel = { model: think, effective: think }
+let approval: ApprovalModel = { model: think, effective: think }
 let harvester: ModelInfo | null = null
 const api = {
   list_models: vi.fn(async () => [think, plain]),
@@ -32,12 +32,16 @@ const api = {
   vision_effort: vi.fn(async (): Promise<string | null> => null),
   escalate_model: vi.fn(async () => escalate),
   escalate_effort: vi.fn(async (): Promise<string | null> => 'low'),
+  approval_model: vi.fn(async () => approval),
+  approval_effort: vi.fn(async (): Promise<string | null> => 'low'),
   set_title_model: vi.fn(async () => null),
   set_title_effort: vi.fn(async (e: string | null) => e),
   set_vision_model: vi.fn(async () => null),
   set_vision_effort: vi.fn(async (e: string | null) => e),
   set_escalate_model: vi.fn(async () => null),
   set_escalate_effort: vi.fn(async (e: string | null) => e),
+  set_approval_model: vi.fn(async () => null),
+  set_approval_effort: vi.fn(async (e: string | null) => e),
   knowledge_harvester_model: vi.fn(async () => harvester),
   knowledge_harvester_effort: vi.fn(async (): Promise<string | null> => 'low'),
   set_knowledge_harvester_model: vi.fn(async () => null),
@@ -73,6 +77,7 @@ beforeEach(() => {
   for (const k of Object.keys(pickers)) delete pickers[k]
   title = think
   escalate = { model: think, effective: think }
+  approval = { model: think, effective: think }
   harvester = null
 })
 
@@ -131,4 +136,29 @@ test('Knowledge harvester model: unset reads the chat’s own model; a pick carr
   expect(api.set_knowledge_harvester_effort).toHaveBeenLastCalledWith('high')
   expect(api.set_knowledge_harvester_model).toHaveBeenLastCalledWith(null)
   expect(qc.getQueryState(queryKeys.knowledgeHarvesterEffort)?.isInvalidated).toBe(true)
+})
+
+test('239: Approval explainer row carries its levels & effort, falls back to "Same as titles", and refetches effort on change', async () => {
+  await render()
+  expect(pickers['Approval explainer']).toBeDefined()
+  expect(pickers['Approval explainer']?.value).toBe('p/think')
+  expect(pickers['Approval explainer']?.effort).toMatchObject({ levels: think.efforts, current: 'low' })
+  expect(pickers['Approval explainer']?.none?.label).toBe('Same as titles (p/think)')
+
+  // Unset approval model inherits title model: no effort chips of its own, fallback label says "Same as titles".
+  approval = { model: null, effective: null }
+  await render()
+  expect(pickers['Approval explainer']?.value).toBeUndefined()
+  expect(pickers['Approval explainer']?.effort).toBeUndefined()
+  expect(pickers['Approval explainer']?.none?.label).toBe('Same as titles')
+
+  approval = { model: think, effective: think }
+  const qc = await render()
+  const done = settled(qc)
+  pickers['Approval explainer']?.effort?.onSelect('high')
+  pickers['Approval explainer']?.onChange(null)
+  await done
+  expect(api.set_approval_effort).toHaveBeenLastCalledWith('high')
+  expect(api.set_approval_model).toHaveBeenLastCalledWith(null)
+  expect(qc.getQueryState(queryKeys.approvalEffort)?.isInvalidated).toBe(true)
 })

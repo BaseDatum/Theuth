@@ -135,13 +135,13 @@ test('239 single-card explanation states 1-6: explaining shimmer, ready, caution
     // State 1: Explaining shimmer + buttons remain live (never disabled).
     dispatch([
       {
-        key: 'tools.approval-explained@1' as never,
+        key: 'tools.approval-explained@1',
         event: {
           type: 'ApprovalExplained',
           id: ap.id,
           session: ap.session,
           state: 'explaining',
-        } as never,
+        },
       },
     ])
     const s1 = renderCard()
@@ -153,7 +153,7 @@ test('239 single-card explanation states 1-6: explaining shimmer, ready, caution
     // State 2: Explained sentence + muted `title model` source tag.
     dispatch([
       {
-        key: 'tools.approval-explained@1' as never,
+        key: 'tools.approval-explained@1',
         event: {
           type: 'ApprovalExplained',
           id: ap.id,
@@ -161,7 +161,7 @@ test('239 single-card explanation states 1-6: explaining shimmer, ready, caution
           state: 'ready',
           text: 'Stops git tracking .orig files older than a week.',
           source: 'title model',
-        } as never,
+        },
       },
     ])
     const s2 = renderCard()
@@ -172,7 +172,7 @@ test('239 single-card explanation states 1-6: explaining shimmer, ready, caution
     // State 3: Caution red text + bold prefix.
     dispatch([
       {
-        key: 'tools.approval-explained@1' as never,
+        key: 'tools.approval-explained@1',
         event: {
           type: 'ApprovalExplained',
           id: ap.id,
@@ -181,7 +181,7 @@ test('239 single-card explanation states 1-6: explaining shimmer, ready, caution
           caution: 'Public',
           text: 'Publishes release v0.42.0 immediately.',
           source: 'title model',
-        } as never,
+        },
       },
     ])
     const s3 = renderCard()
@@ -193,13 +193,13 @@ test('239 single-card explanation states 1-6: explaining shimmer, ready, caution
     // State 4: Obvious -> no explanation line rendered.
     dispatch([
       {
-        key: 'tools.approval-explained@1' as never,
+        key: 'tools.approval-explained@1',
         event: {
           type: 'ApprovalExplained',
           id: ap.id,
           session: ap.session,
           state: 'obvious',
-        } as never,
+        },
       },
     ])
     const s4 = renderCard()
@@ -214,14 +214,14 @@ test('239 single-card explanation states 1-6: explaining shimmer, ready, caution
     }
     dispatch([
       {
-        key: 'tools.approval-explained@1' as never,
+        key: 'tools.approval-explained@1',
         event: {
           type: 'ApprovalExplained',
           id: ap.id,
           session: ap.session,
           state: 'failed',
           error: 'model timed out',
-        } as never,
+        },
       },
     ])
     const host = document.createElement('div')
@@ -255,8 +255,8 @@ test('239 single-card explanation states 1-6: explaining shimmer, ready, caution
     dispatch([
       { key: 'tools.approval-requested@1', event: ap },
       {
-        key: 'tools.approval-explained@1' as never,
-        event: { type: 'ApprovalExplained', id: ap.id, session: ap.session, state: 'cancelled' } as never,
+        key: 'tools.approval-explained@1',
+        event: { type: 'ApprovalExplained', id: ap.id, session: ap.session, state: 'cancelled' },
       },
       {
         key: 'tools.approval-resolved@1',

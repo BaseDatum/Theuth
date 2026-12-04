@@ -121,7 +121,7 @@ const later = <T>(v: T, ms: number) => new Promise<T>((resolve) => setTimeout(()
 let removed = false
 
 /** 194: the stored efforts by setting, and the advisor defaults once a setter replaced the engine's `Info.advisor`. */
-const efforts: Record<'title' | 'polish' | 'vision' | 'escalate' | 'subagent' | 'theuth', string | null> = { title: null, polish: null, vision: null, escalate: null, subagent: null, theuth: null }
+const efforts: Record<'title' | 'polish' | 'vision' | 'escalate' | 'approval' | 'subagent' | 'theuth', string | null> = { title: null, polish: null, vision: null, escalate: null, approval: 'low', subagent: null, theuth: null }
 let advisor: AdvisorDefaults | null = null
 const keep = <K extends keyof typeof efforts>(k: K) => (e: string | null = null) => Promise.resolve((efforts[k] = e))
 
@@ -161,6 +161,8 @@ export function localFixture(api: Api): Api {
     set_vision_effort: keep('vision'),
     escalate_effort: () => Promise.resolve(efforts.escalate),
     set_escalate_effort: keep('escalate'),
+    approval_effort: () => Promise.resolve(efforts.approval),
+    set_approval_effort: keep('approval'),
     subagent_effort: () => Promise.resolve(efforts.subagent),
     set_subagent_effort: keep('subagent'),
     theuth_agent_effort: () => Promise.resolve(efforts.theuth),

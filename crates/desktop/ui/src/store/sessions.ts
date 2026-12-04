@@ -1371,6 +1371,7 @@ export function dispatch(events: TopicEvent[], st: Stores = active()): void {
         }
         break;
       case 'tools.approval-requested@1': approvals.add(item.event); break;
+      case 'tools.approval-explained@1': st.approvalExplain.getState().apply(item.event); break;
       case 'tools.approval-resolved@1':
         approvals.resolve(item.event.id);
         st.approvalGroups.getState().recordResolution(item.event);
@@ -1396,10 +1397,6 @@ export function dispatch(events: TopicEvent[], st: Stores = active()): void {
         break;
       }
       default:
-        // 239: handle `tools.approval-explained@1` both before and after regenerated bindings add it to TopicEvent.
-        if ((item.key as string) === 'tools.approval-explained@1') {
-          st.approvalExplain.getState().apply(item.event as never);
-        }
         break;
     }
     if (!live) continue;
