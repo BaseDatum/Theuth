@@ -93,7 +93,7 @@ What a source may not be:
 - "Only you can answer this, in person: not the agent, your double, an app or another chat user."
 - **Deny** and **Publish for 8 hours** (or the chosen expiry).
 
-Who can answer: you, on a surface you control: the desktop, web or iOS client, the terminal UI, or your own Slack, Telegram or Signal account. Who cannot: another user in a chat thread (on Slack and Telegram only the owner's click counts; Signal's `/approve` is owner-only), [your double](/docs/automation/double) (the local model that can answer routine approvals for you never answers or learns from these), an app's button press, a policy switch, and the agent itself. While such a card is pending, the agent's `computer_*` input into theuth's own windows, `applescript` and `shortcuts`, and acting `browser_*` calls on theuth's own web-client origins are refused with `refused: theuth's own window can't be driven while your approval is pending`.
+Who can answer: you, on a surface you control: the desktop, web or iOS client, the terminal UI, or your own Slack, Telegram, Signal or WhatsApp account. Who cannot: another user in a chat thread (on Slack and Telegram only the owner's click counts; Signal and WhatsApp's `/approve` is owner-only), [your double](/docs/automation/double) (the local model that can answer routine approvals for you never answers or learns from these), an app's button press, a policy switch, and the agent itself. While such a card is pending, the agent's `computer_*` input into theuth's own windows, `applescript` and `shortcuts`, and acting `browser_*` calls on theuth's own web-client origins are refused with `refused: theuth's own window can't be driven while your approval is pending`.
 
 An unanswered card is denied after `tools.approval_timeout_secs` (300 s). A card's preview stays usable for 30 minutes; a call approved later is refused with `the approval card for this call has expired; publish again`.
 
@@ -187,7 +187,7 @@ The master switch and the edge choice are **not** config keys: they live in the 
 |---|---|
 | Terminal UI | `/share` or `/share list`; `/share stop [id\|all]` (no id stops all) |
 | Slack | `/theuth share [list \| stop [<id>\|all]]` |
-| Telegram, Signal | `/share [list \| stop [<id>\|all]]`, owner-only |
+| Telegram, Signal, WhatsApp | `/share [list \| stop [<id>\|all]]`, owner-only |
 
 Publishing is not a chat command: from a channel you ask the agent, and the owner-only card comes to you.
 
@@ -287,7 +287,7 @@ A ticket pins the edge's key, so a spoofed edge cannot pose as it. An engine sto
 - [Mesh](/docs/automation/mesh): pairing machines, the hub and the iroh relay
 - [Contacts](/docs/automation/contacts): sharing chats, agents and files with other people's theuth
 - [Notebooks](/docs/workspace/notebooks): sharing notes with members and links
-- [Channels](/docs/automation/channels): Slack, Telegram and Signal, where cards reach you
+- [Channels](/docs/automation/channels): Slack, Telegram, Signal and WhatsApp, where cards reach you
 - [Tools and permissions](/docs/reference/tools-permissions): risk levels and approvals
 - [Secrets](/docs/reference/secrets): the vault that holds name keys
 - [Security](/docs/reference/security): the full security model

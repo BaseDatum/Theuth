@@ -52,7 +52,7 @@ what [sandboxes](/docs/automation/sandboxes) are for.
 | `spawn_subagent` (direct) | read_only | only while agent messaging is on (`agent.communication` unset = on once a machine is paired; explicit `true`/`false` wins); `tools:` caps the child |
 | `stop_subagent` | mutating | cancels a direct subagent (and its descendants/queued spawns); exempt from risk caps so a `read_only` parent can still stop children |
 | `send_message` (direct), `discover_peers`, `peer_message`, `wait_peer` | mutating, read_only, read_only, read_only | same gate; `send_message` asks under the default policy |
-| `message_user` (direct) | read_only | text and files to you on Slack, Signal or Telegram |
+| `message_user` (direct) | read_only | text and files to you on Slack, Signal, Telegram or WhatsApp |
 | `list_models`, `session_read` | read_only | |
 | `load_skill` | read_only | see [Skills](/docs/reference/skills) |
 | `add_skill`, `add_skill_repo`, `sync_skills` | mutating | |
@@ -144,8 +144,8 @@ and [Web views](/docs/workspace/web-views).
 | roster | `agent_propose`, `agent_put` | mutating |
 | routes | `site_learn`, `site_routes`, `site_call` | read_only |
 | mesh | `mesh_peers` | read_only |
-| signal, slack, telegram | `signal_status`, `slack_status`, `telegram_status` | read_only |
-| signal, telegram | `signal_link`, `telegram_link` | mutating |
+| signal, slack, telegram, whatsapp | `signal_status`, `slack_status`, `telegram_status`, `whatsapp_status` | read_only |
+| signal, telegram, whatsapp | `signal_link`, `telegram_link`, `whatsapp_link` | mutating |
 
 Voice and talk expose RPC methods and desktop controls, not model tools.
 
@@ -258,7 +258,7 @@ For every call the registry computes an action in this order:
    above it: `deny` (`send_message` and `stop_subagent` are exempt from caps).
 2. If the tool is human-only or matches an **always-ask** rule and the owner is
    not the one in this conversation (a contact's turn, or a session bound to a
-   non-owner's Slack, Signal or Telegram thread): `deny`.
+   non-owner's Slack, Signal, Telegram or WhatsApp thread): `deny`.
 3. `tools.policy.<risk>` (with per-call risk raises, such as `secret_request`
    with an external `destination` raising to `mutating`).
 4. If any string argument contains a `{{secret:` placeholder and the tool
@@ -372,7 +372,7 @@ passing the registry; mark the runtime functions `python` invokes (such as
 | `/approvals off always` | every session | yes: `tools.approvals: false` |
 | `/approvals on always` | every session | yes: `tools.approvals: true` |
 
-The same command exists on Signal and Telegram (`/approvals on|off [always]`, owner only;
+The same command exists on Signal, Telegram and WhatsApp (`/approvals on|off [always]`, owner only;
 Telegram's reply is a panel with the three states as buttons) and Slack
 (`/theuth approvals on|off [always]`, owner only; its settings modal offers
 the same three states), and **Settings › Agent › Approvals** has an approvals
@@ -390,13 +390,13 @@ hidden tools, always-ask entries and cap.
 | Print mode / piped stdin | a line `y` | a line `n`; stdin closed = deny (`denied: stdin closed`) |
 | Desktop | Allow button on the card | Deny button |
 | Slack | **Allow** block button | **Deny**; the card updates to `✅ tool allowed`, `❌ tool denied` or `⌛ tool timed out (denied)` |
-| Signal | react 👍 / ✅ / 👌, or `/approve <code>` | react 👎 / ❌ / 🚫, or `/deny <code>` |
+| Signal / WhatsApp | react 👍 / ✅ / 👌, or `/approve <code>` | react 👎 / ❌ / 🚫, or `/deny <code>` |
 | Telegram | **Allow** inline button | **Deny**; the card updates to `✓ tool allowed by <name>`, `✗ tool denied` or `⌛ tool timed out` and the buttons collapse into one disabled verdict |
 | ACP editors | the client's `allow` option | anything else |
 
 Slack sessions started elsewhere send their approvals to the owner's DM when
 `slack.approvals: all`, and nowhere when `threads`; Telegram does the same with
-`telegram.approvals` and the owner's chat. On Signal, approvals for unbound
+`telegram.approvals` and the owner's chat. On Signal and WhatsApp, approvals for unbound
 sessions go to the owner.
 
 ### Dismissing an approval
@@ -406,7 +406,7 @@ Deny) neither runs nor refuses the call: it is **left to the agent**. The
 model is told the call was not run and to find a way that needs no approval
 or explain why it needs one; nothing is recorded as a denial by you. Slack and
 Telegram rewrite the card to `<tool> left to the agent (not run, not
-refused)`, and Signal sends that line. For an external ACP harness the
+refused)`, and Signal and WhatsApp send that line. For an external ACP harness the
 dismissal goes back as a one-time rejection marked as left to the agent.
 
 ### Human-only tools
@@ -419,7 +419,7 @@ a non-UI caller (`always_ask.remove`). For these:
 
 - Only the owner, in person, can answer: in the desktop, web or iOS client, in
   a real terminal, or (for session tool cards) from the owner's own Slack,
-  Telegram or Signal account. On channels the card says `Only the owner can
+  Telegram, Signal or WhatsApp account. On channels the card says `Only the owner can
   answer this.`
 - Not another allowed chat user, not the double, not a click in an
   [app](/docs/workspace/apps) (`<tool>: only the owner can approve this tool, in theuth itself; an app cannot run it`),
@@ -525,7 +525,7 @@ raise the secret gate. See [Secrets](/docs/reference/secrets).
 - [Security and privacy](/docs/reference/security): the security model behind approvals, always-ask, external plugins and human-only tools
 - [The Owner's Double](/docs/automation/double): automatic approval learning and its exclusion of human-only and always-ask cards
 - [Plugins](/docs/reference/plugins): external plugin tools, grants and `plugin.*` risk gates
-- [Channels](/docs/automation/channels): answering approvals from Slack, Signal and Telegram
+- [Channels](/docs/automation/channels): answering approvals from Slack, Signal, Telegram and WhatsApp
 - [Sharing](/docs/automation/sharing): `share_publish` and its owner-only approval
 - [Secrets](/docs/reference/secrets): placeholders, external backends and scrubbing
 - [AI agent statistics: permissions and secrets](/statistics#permissions-secrets): documented approval and permission controls across 16 products

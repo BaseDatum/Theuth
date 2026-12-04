@@ -100,7 +100,7 @@ reusable pieces. `/prompt` shows the assembled prompt.
 |---|---|
 | TUI | `/skills` then Enter on a row; or `/<skill> [words]` (for example `/commit fix the typo`); `s` shows the body |
 | Desktop | the Skills page (`/skills`) with Use, New skill, Repos and an `always` switch for local skills; the composer's `+` › Skills picker (searchable); the same chat slash commands. Every pick (and every `/skill:<name>`) adds a chip, so one message can carry several skills |
-| Slack, Signal, Telegram | `/theuth skills` and `/skills` list and manage; the model still loads skills itself with `load_skill` |
+| Slack, Signal, Telegram, WhatsApp | `/theuth skills` and `/skills` list and manage; the model still loads skills itself with `load_skill` |
 | RPC | `use_skill{name, args}`; `use_skills{names, args}` for several at once |
 
 Using a skill injects `<skill name="…">body</skill>` plus your words as your
@@ -138,7 +138,7 @@ Git is your `git` binary; without one the repo operations report that and
 everything else works. The same operations exist over RPC (`list_skills`,
 `load_skill`, `use_skill`, `use_skills`, `add_skill`, `remove_skill`, `add_skill_repo`,
 `remove_skill_repo`, `sync_skills`), on Slack as
-`/theuth skills [add <url>|rm <name>|sync]` and on Signal and Telegram as
+`/theuth skills [add <url>|rm <name>|sync]` and on Signal, Telegram and WhatsApp as
 `/skills [add <url>|rm <name>|sync]`.
 
 ## Bundled skills

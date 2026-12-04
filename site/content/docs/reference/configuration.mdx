@@ -58,7 +58,7 @@ Nothing else is ever overwritten.
 | `meetings.sqlite`, `meetings/` | meetings, transcripts and audio | live |
 | `autoresearch/`, `autoresearch.sqlite` | study worktrees and ledgers; see [Autoresearch](/docs/automation/autoresearch) | live |
 | `dreaming/`, `double.sqlite` | dreaming ledgers; the double's examples, predictions and versions | live |
-| `agents/`, `decisions/`, `models/`, `sandbox/`, `signal/`, `telegram/`, `link/` | roster agents, decision logs, local speech, decision and embedding models, sandbox VM state, Signal linked-device state and inbox, Telegram thread bindings (`threads.json`) and inbox, link identity | plugin-specific |
+| `agents/`, `decisions/`, `models/`, `sandbox/`, `signal/`, `telegram/`, `whatsapp/`, `link/` | roster agents, decision logs, local speech, decision and embedding models, sandbox VM state, Signal linked-device state and inbox, Telegram thread bindings (`threads.json`) and inbox, WhatsApp linked-device state (`wa.db`) and inbox, link identity | plugin-specific |
 | `*.sqlite` (`mesh`, `replica`, `link`, `mcp`, `skills`, `tasks`, `roster`, `cells`) | replication and plugin state | live |
 
 Deleting `knowledge.sqlite` is safe; it is a derived index and is rebuilt.
@@ -108,7 +108,7 @@ memory at the same time:
 
 | Command | Key written |
 |---|---|
-| Settings › Models › Defaults (desktop); `/model <id>` on Slack, Signal or Telegram outside a thread | `agent.model`, `agent.effort`, `agent.subagents.model`, `agent.subagents.effort`, `roster.theuth_model`, `roster.theuth_effort` |
+| Settings › Models › Defaults (desktop); `/model <id>` on Slack, Signal, Telegram or WhatsApp outside a thread | `agent.model`, `agent.effort`, `agent.subagents.model`, `agent.subagents.effort`, `roster.theuth_model`, `roster.theuth_effort` |
 | Star a model in any model picker | `agent.favorite_models` |
 | Settings › Models › Helpers; `/vision <model\|off>`, `/title <model\|off>`; desktop `/subagent <model>` | `agent.title_model`, `agent.vision_model`, `agent.escalate_model` and their `*_effort`; `agent.subagents.model` |
 | Settings › Models › Providers (AWS); `/aws <profile\|clear>` | `agent.aws_profile` |
@@ -132,7 +132,7 @@ memory at the same time:
 | Settings › Voice › Dictation | `voice.polish_enabled`, `voice.polish_model`, `voice.polish_effort`, `voice.stt_engine`, `voice.shape`, `voice.end_commands`, `voice.input_devices` |
 | `/link on\|off`, `/link relay <url>`, `/link name <n>` | `link.enabled`, `link.relay`, `link.name` |
 | `t mesh hub <mode>`; Settings › Network › This machine | `mesh.hub`, `mesh.name`, `mesh.nearby` |
-| `t --slack-setup`, `t --link-signal`, `t --telegram-setup` | `slack.owner`, `slack.enabled`, `signal.owner`, `signal.device_name`, `telegram.owner`, `telegram.enabled` |
+| `t --slack-setup`, `t --link-signal`, `t --link-whatsapp`, `t --telegram-setup` | `slack.owner`, `slack.enabled`, `signal.owner`, `signal.device_name`, `whatsapp.owner`, `whatsapp.device_name`, `telegram.owner`, `telegram.enabled` |
 | Telegram pairing (`/start <code>`, `telegram_link`), `/telegram allow\|rm\|group add\|group rm`, Settings › Channels › Telegram | `telegram.owner`, `telegram.allowed`, `telegram.groups` |
 
 The rewrite is line-level: it replaces the first `key:` line inside the
@@ -434,7 +434,7 @@ Role-based subsystem gating lets headless, cloud, sandbox or non-hub engines ski
 | Key | Default | Auto rule |
 |---|---|---|
 | `subsystems.dreaming` | `auto` | runs only while this engine holds the mesh hub lease |
-| `subsystems.signal` / `slack` / `telegram` | `auto` | channel listeners follow the mesh hub lease (control-only in terminal mode or off the hub) |
+| `subsystems.signal` / `slack` / `telegram` / `whatsapp` | `auto` | channel listeners follow the mesh hub lease (control-only in terminal mode or off the hub) |
 | `subsystems.meeting` | `auto` | requires an interactive host with a display and audio device (skipped on `t --headless` servers) |
 | `subsystems.voice` / `talk` | `auto` | requires an interactive host with an audio device |
 | `subsystems.computer` | `auto` | requires a reachable display (X11/Wayland/Xvfb on Linux; always on macOS and Windows) |
@@ -529,7 +529,7 @@ The full `autoresearch` section, including `defaults.*`, `models.*`,
 | `sessions.takeover_secs` / `release_wait_secs` / `orphan_keep_days` | `300` / `10` / `7` | transcript replication across mesh engines |
 | `sessions.harness_outbox_ttl_secs` | `604800` | an input for a session owned elsewhere waits this long before it is dropped with a local note |
 
-### signal, slack, telegram
+### signal, slack, telegram, whatsapp
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -544,6 +544,9 @@ The full `autoresearch` section, including `defaults.*`, `models.*`,
 | `telegram.owner` / `allowed` / `groups` | unset / `[]` / `[]` | owner's numeric user id (written by `--telegram-setup` or pairing); more user ids; chat ids where mentions and commands are honoured (empty = private chats only) |
 | `telegram.tools` / `reasoning` / `approvals` | `all` / `true` / `all` | activity cards per tool batch (`all`, `errors`, `none`); reasoning text in the expandable quote; where approvals for unbound sessions go (`all` = owner chat, `threads` = nowhere) |
 | `telegram.pictures` | `true` | diagrams as pictures; `false` = text fallback |
+| `whatsapp.enabled` | `true` | the daemon starts the channel when a device is linked (`--headless` only) |
+| `whatsapp.device_name` / `owner` / `allowed` | `theuth` / `""` / `[]` | linked-device name; owner E.164 (written by `--link-whatsapp`); more numbers |
+| `whatsapp.pictures` | `true` | diagrams go out as PNG attachments drawn by a connected desktop or web client; `false` sends the text fallback |
 
 ## A compact config.yaml
 
@@ -574,7 +577,7 @@ rpc:
 # secrets: {key_store: auto, tools: true}
 # plugins: {enabled: true, dir: plugins, watch: true, dev: false}
 # decks: {enabled: true}
-# subsystems: {dreaming: auto, signal: auto, slack: auto, telegram: auto, meeting: auto, voice: auto, talk: auto, computer: auto}
+# subsystems: {dreaming: auto, signal: auto, slack: auto, telegram: auto, whatsapp: auto, meeting: auto, voice: auto, talk: auto, computer: auto}
 # knowledge: {enabled: true, peek: true}
 # advisor: {max_consults: 6}
 # web: {engines: [google, brave, qwant, duckduckgo, wikipedia, arxiv, github], allow_private_network: true}

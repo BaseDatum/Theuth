@@ -8,7 +8,7 @@ const STEPS = [
   },
   {
     step: "you approve",
-    body: "The card shows the exact URL, source, expiry and access. Only you can press Allow, in person: in the app, the terminal or your own Slack, Signal or Telegram. No answer in five minutes is a no.",
+    body: "The card shows the exact URL, source, expiry and access. Only you can press Allow, in person: in the app, the terminal or your own Slack, Signal, Telegram or WhatsApp. No answer in five minutes is a no.",
   },
   {
     step: "it is live",

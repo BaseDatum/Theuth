@@ -76,7 +76,7 @@ const CHANNELS: [string, string, string][] = [
   ],
   [
     "publishing",
-    "share_publish is human-only: you approve it in person, on a screen you own or in your own Slack, Signal or Telegram. Another user, the double or a policy switch cannot. Public sharing ships off on every machine.",
+    "share_publish is human-only: you approve it in person, on a screen you own or in your own Slack, Signal, Telegram or WhatsApp. Another user, the double or a policy switch cannot. Public sharing ships off on every machine.",
     "Anyone with a public link can read it; that is what public means. Add a password, keep the 8 hour expiry or press Stop.",
   ],
 ];
