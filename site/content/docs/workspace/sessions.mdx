@@ -173,11 +173,11 @@ Fractal context is a memory mode in which the session's log is the memory: nothi
 - **Recall prefetch** adds up to 2,000 bytes of recall hits for your new message after the tail, so older detail arrives without the agent asking.
 - **Images** that leave the tail get a one-line description; `zoom` brings the original back.
 
-**Turning it on.** It is off by default for new chats and on by default for desks.
+**Turning it on.** It is off by default for new chats. Agent desks start in [log mode](#log-mode) unless their agent file or your settings pick another mode (see [Agents](/docs/automation/agents#context-of-a-desk)).
 
 - Desktop: the `∞` switch on the **New chat** view (it starts at Settings › Agent › Context › **New chats use fractal context**), or `/fractal on` / `/fractal off` in an idle session.
 - Terminal: `/fractal on`, `/fractal off` (the old name `/endless` still works).
-- An agent file's `memory: endless` or `memory: epochs` sets it for that desk's sessions.
+- An agent file's `memory: fractal` (or `endless`), `epochs` or `log` sets the mode for that desk's sessions. Without it, `agent.memory_default.desk` applies, then the legacy `agent.endless.default_desk` (false by default: `true` makes desks fractal).
 
 Switching on in an existing session backfills its history (at most the last 2,000 units). Switching off installs the current view as the head of a new epoch, with no model call, and the session continues with classic compaction.
 
@@ -199,7 +199,7 @@ Switching on in an existing session backfills its history (at most the last 2,00
 agent:
   endless:
     default_chat: false          # ∞ switch on new chats
-    default_desk: true           # desks without an explicit memory: field
+    default_desk: false          # legacy: true = desks without a memory: key use fractal (default false: log mode)
     default_meeting: false       # meeting sessions
     view_bytes: 128000           # summary view size (16000..256000)
     model: null                  # compactor; unset = title model, else the session's model

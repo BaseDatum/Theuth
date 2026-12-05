@@ -141,7 +141,7 @@ and [Web views](/docs/workspace/web-views).
 |---|---|---|
 | meeting | `meeting_topic` (direct), `meeting_brief` (direct), `meeting_read`, `meeting_search`, `meeting_speakers`, `meeting_list`, `meeting_suggest_speakers`, `brief_search`, `brief_list`, `brief_put`, `brief_delete` | read_only |
 | tasks | `task_inbox`, `task_waiting_on_user` | read_only |
-| tasks | `task_create`, `task_checkout`, `task_update`, `task_move`, `task_move_home`, `task_reassign`, `task_note`, `task_place`, `escalate`, `decide` | mutating |
+| tasks | `task_create`, `task_checkout`, `task_update`, `task_move`, `task_move_home`, `task_reassign`, `task_note`, `task_place`, `escalate`, `decide` (a manager answering an escalation; see the note below) | mutating |
 | projects | `project_list` | read_only |
 | projects | `project_create`, `project_update` | mutating |
 | projects | `project_delete` | destructive |
@@ -170,13 +170,15 @@ Voice and talk expose RPC methods and desktop controls, not model tools.
 | notebooks | `notebook_create`, `notebook_add`, `notebook_remove`, `notebook_overview_run`, `source_add`, `source_refresh`, `insight_run`, `insight_promote` | mutating |
 | autoresearch | `autoresearch_status`, `autoresearch_draft`, `autoresearch_launch_card` | read_only |
 | autoresearch | `autoresearch_start`, `autoresearch_control`, `autoresearch_discard`, `autoresearch_probe`, `autoresearch_launch`, `experiment_begin`, `experiment_run`, `experiment_log`, `experiment_notes` | mutating |
-| decisions | `decide_many`, `decide_label`, `double_status`, `double_class`, `double_classes` | read_only |
+| decisions | `decide` (one question to the local decision model; see the note below), `decide_many`, `decide_label`, `double_status`, `double_class`, `double_classes` | read_only |
 | decisions | `double_cap`, `double_pause`, `double_rollback`, `double_train` | mutating |
 | decisions | `double_forget` | destructive |
 | dreaming | `dreaming_state`, `case_list`, `replay_case` | read_only |
 | dreaming | `dreaming_journal`, `dreaming_ledger`, `dreaming_undo`, `case_put`, `skill_learned_edit`, `preferences_set` | mutating |
 | share | `share_list`, `share_stop` | read_only |
 | share | `share_publish` | destructive, **human-only** (below) |
+
+Two different tools are registered under the name `decide`. The tasks one is mutating: a manager answers a decision a report escalated (`decision`, `answer`; it clears the blocker and re-wakes the asker). The decision-model one is read-only: it asks the local model one typed question and returns a probability per label (`decide_many` does the same for a list). The tool registry keeps one tool per name and the later registration replaces the earlier, so a session sees only one of them, whichever registered last; `decide_many` and `decide_label` are unambiguous. Both are in the **decisions** category for Settings › Tools › Categories.
 
 Each feature's page covers its tools: [Notebooks](/docs/workspace/notebooks),
 [Projects](/docs/workspace/projects), [Web views](/docs/workspace/web-views),
