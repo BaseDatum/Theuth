@@ -10060,231 +10060,235 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
-    #[tokio::test]
-    async fn theuth_put_agent_persists_runtime_and_refuses_identity_changes() {
-        use figment::providers::Format;
-        let data = tmp("theuth-put");
-        std::fs::write(data.join("prompt.md"), "Root charter.\n").unwrap();
-        let r = roster(&data).await;
-        let actor = Roster::spawn(r);
+    #[test]
+    fn theuth_put_agent_persists_runtime_and_refuses_identity_changes() {
+        with_engine_lock(async {
+            use figment::providers::Format;
+            let data = tmp("theuth-put");
+            std::fs::write(data.join("prompt.md"), "Root charter.\n").unwrap();
+            let r = roster(&data).await;
+            let actor = Roster::spawn(r);
 
-        let mut f = actor.ask(GetAgent("theuth".into())).await.unwrap();
-        assert_eq!(f.body, "Root charter.");
-        assert_eq!(f.budget, Budget::None);
+            let mut f = actor.ask(GetAgent("theuth".into())).await.unwrap();
+            assert_eq!(f.body, "Root charter.");
+            assert_eq!(f.budget, Budget::None);
 
-        f.budget = Budget::Monthly {
-            amount: 5.0,
-            currency: "USD".into(),
-        };
-        f.tools = Some("mutating".into());
-        f.mcp = Some(vec!["grafana".into()]);
-        f.memory = Some(agent::MemoryMode::Log);
-        f.memory_model = Some("test/compactor".into());
-        f.streams = 3;
-        f.view_bytes = Some(64_000);
-        f.tail_mode = Some(agent::TailMode::Scaled);
-        f.tail_low_share = Some(0.10);
-        f.tail_high_share = Some(0.30);
-
-        actor.ask(PutAgent(f.clone())).await.unwrap();
-
-        let yaml = std::fs::read_to_string(data.join("config.yaml")).unwrap();
-        assert!(yaml.contains("theuth:"), "{yaml}");
-        assert!(yaml.contains("budget: 5 USD/month"), "{yaml}");
-        assert!(yaml.contains("tools: mutating"), "{yaml}");
-        assert!(yaml.contains("grafana"), "{yaml}");
-
-        // Reads back live through the roster.
-        let got = actor.ask(GetAgent("theuth".into())).await.unwrap();
-        assert_eq!(
-            got.budget,
-            Budget::Monthly {
+            f.budget = Budget::Monthly {
                 amount: 5.0,
                 currency: "USD".into(),
-            }
-        );
-        assert_eq!(got.tools.as_deref(), Some("mutating"));
-        assert_eq!(got.mcp.as_deref(), Some(&["grafana".to_owned()][..]));
-        assert_eq!(got.memory, Some(agent::MemoryMode::Log));
-        assert_eq!(got.memory_model.as_deref(), Some("test/compactor"));
-        assert_eq!(got.streams, 3);
-        assert_eq!(got.view_bytes, Some(64_000));
-        assert_eq!(got.tail_mode, Some(agent::TailMode::Scaled));
-        assert_eq!(got.tail_low_share, Some(0.10));
-        assert_eq!(got.tail_high_share, Some(0.30));
+            };
+            f.tools = Some("mutating".into());
+            f.mcp = Some(vec!["grafana".into()]);
+            f.memory = Some(agent::MemoryMode::Log);
+            f.memory_model = Some("test/compactor".into());
+            f.streams = 3;
+            f.view_bytes = Some(64_000);
+            f.tail_mode = Some(agent::TailMode::Scaled);
+            f.tail_low_share = Some(0.10);
+            f.tail_high_share = Some(0.30);
 
-        // Reads back from config.yaml on a fresh Roster reload.
-        let fig = figment::Figment::new()
-            .merge(figment::providers::Yaml::file(data.join("config.yaml")));
-        let cfg: RosterConfig = fig.extract_inner("roster").unwrap();
-        let store2 = store::Store::open(&data.join(DB)).await.unwrap();
-        let reloaded = Roster::load(
-            Runtime::new(fig, data.clone()),
-            cfg,
-            data.join(file::DIR),
-            store2,
-            Arc::new(Shared::default()),
-        )
-        .await;
-        let reloaded_theuth = reloaded.shared.file("theuth").unwrap();
-        assert_eq!(reloaded_theuth.budget, got.budget);
-        assert_eq!(reloaded_theuth.tools, got.tools);
-        assert_eq!(reloaded_theuth.mcp, got.mcp);
-        assert_eq!(reloaded_theuth.streams, 3);
+            actor.ask(PutAgent(f.clone())).await.unwrap();
 
-        // Refusals: changing body, paused, or reports_to must error and write nothing.
-        let yaml_before = std::fs::read_to_string(data.join("config.yaml")).unwrap();
+            let yaml = std::fs::read_to_string(data.join("config.yaml")).unwrap();
+            assert!(yaml.contains("theuth:"), "{yaml}");
+            assert!(yaml.contains("budget: 5 USD/month"), "{yaml}");
+            assert!(yaml.contains("tools: mutating"), "{yaml}");
+            assert!(yaml.contains("grafana"), "{yaml}");
 
-        let mut bad_body = got.clone();
-        bad_body.body = "Modified charter.".into();
-        let err = actor.ask(PutAgent(bad_body)).await.unwrap_err().to_string();
-        assert!(err.contains("prompt.md") || err.contains("charter"), "{err}");
+            // Reads back live through the roster.
+            let got = actor.ask(GetAgent("theuth".into())).await.unwrap();
+            assert_eq!(
+                got.budget,
+                Budget::Monthly {
+                    amount: 5.0,
+                    currency: "USD".into(),
+                }
+            );
+            assert_eq!(got.tools.as_deref(), Some("mutating"));
+            assert_eq!(got.mcp.as_deref(), Some(&["grafana".to_owned()][..]));
+            assert_eq!(got.memory, Some(agent::MemoryMode::Log));
+            assert_eq!(got.memory_model.as_deref(), Some("test/compactor"));
+            assert_eq!(got.streams, 3);
+            assert_eq!(got.view_bytes, Some(64_000));
+            assert_eq!(got.tail_mode, Some(agent::TailMode::Scaled));
+            assert_eq!(got.tail_low_share, Some(0.10));
+            assert_eq!(got.tail_high_share, Some(0.30));
 
-        let mut bad_paused = got.clone();
-        bad_paused.paused = true;
-        let err = actor
-            .ask(PutAgent(bad_paused))
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("paused"), "{err}");
+            // Reads back from config.yaml on a fresh Roster reload.
+            let fig = figment::Figment::new()
+                .merge(figment::providers::Yaml::file(data.join("config.yaml")));
+            let cfg: RosterConfig = fig.extract_inner("roster").unwrap();
+            let store2 = store::Store::open(&data.join(DB)).await.unwrap();
+            let reloaded = Roster::load(
+                Runtime::new(fig, data.clone()),
+                cfg,
+                data.join(file::DIR),
+                store2,
+                Arc::new(Shared::default()),
+            )
+            .await;
+            let reloaded_theuth = reloaded.shared.file("theuth").unwrap();
+            assert_eq!(reloaded_theuth.budget, got.budget);
+            assert_eq!(reloaded_theuth.tools, got.tools);
+            assert_eq!(reloaded_theuth.mcp, got.mcp);
+            assert_eq!(reloaded_theuth.streams, 3);
 
-        let mut bad_reports_to = got.clone();
-        bad_reports_to.reports_to = "ops".into();
-        let err = actor
-            .ask(PutAgent(bad_reports_to))
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("reports_to"), "{err}");
+            // Refusals: changing body, paused, or reports_to must error and write nothing.
+            let yaml_before = std::fs::read_to_string(data.join("config.yaml")).unwrap();
 
-        assert_eq!(
-            std::fs::read_to_string(data.join("config.yaml")).unwrap(),
-            yaml_before,
-            "refused puts must not modify config.yaml"
-        );
-        assert!(!actor.ask(GetAgent("theuth".into())).await.unwrap().paused);
+            let mut bad_body = got.clone();
+            bad_body.body = "Modified charter.".into();
+            let err = actor.ask(PutAgent(bad_body)).await.unwrap_err().to_string();
+            assert!(err.contains("prompt.md") || err.contains("charter"), "{err}");
 
-        actor.kill();
-        let _ = std::fs::remove_dir_all(&data);
+            let mut bad_paused = got.clone();
+            bad_paused.paused = true;
+            let err = actor
+                .ask(PutAgent(bad_paused))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("paused"), "{err}");
+
+            let mut bad_reports_to = got.clone();
+            bad_reports_to.reports_to = "ops".into();
+            let err = actor
+                .ask(PutAgent(bad_reports_to))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("reports_to"), "{err}");
+
+            assert_eq!(
+                std::fs::read_to_string(data.join("config.yaml")).unwrap(),
+                yaml_before,
+                "refused puts must not modify config.yaml"
+            );
+            assert!(!actor.ask(GetAgent("theuth".into())).await.unwrap().paused);
+
+            actor.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
     }
 
-    #[tokio::test]
-    async fn theuth_budget_hard_stop_never_pauses_holds_wakes_and_posts_attention() {
-        let data = tmp("theuth-budget-stop");
-        let mut r = roster(&data).await;
-        let mut f = r.theuth_file();
-        f.budget = Budget::Monthly {
-            amount: 5.0,
-            currency: "USD".into(),
-        };
-        r.put_theuth(f.clone()).await.unwrap();
+    #[test]
+    fn theuth_budget_hard_stop_never_pauses_holds_wakes_and_posts_attention() {
+        with_engine_lock(async {
+            let data = tmp("theuth-budget-stop");
+            let mut r = roster(&data).await;
+            let mut f = r.theuth_file();
+            f.budget = Budget::Monthly {
+                amount: 5.0,
+                currency: "USD".into(),
+            };
+            r.put_theuth(f.clone()).await.unwrap();
 
-        let f = r.shared.theuth().unwrap();
-        assert!(!r.root_budget_held().await);
+            let f = r.shared.theuth().unwrap();
+            assert!(!r.root_budget_held().await);
 
-        // Cross 100% of the root's monthly budget.
-        r.apply_charge(AgentName::DEFAULT, &f, 5.0, "USD", 5.0)
-            .await;
+            // Cross 100% of the root's monthly budget.
+            r.apply_charge(AgentName::DEFAULT, &f, 5.0, "USD", 5.0)
+                .await;
 
-        // Root is NEVER paused.
-        let after = r.shared.theuth().unwrap();
-        assert!(!after.paused, "root must never be paused on budget cap");
-        assert!(!r.shared.is_paused(AgentName::DEFAULT));
-        assert!(
-            r.root_budget_held().await,
-            "new wakes to root must be held at budget cap"
-        );
+            // Root is NEVER paused.
+            let after = r.shared.theuth().unwrap();
+            assert!(!after.paused, "root must never be paused on budget cap");
+            assert!(!r.shared.is_paused(AgentName::DEFAULT));
+            assert!(
+                r.root_budget_held().await,
+                "new wakes to root must be held at budget cap"
+            );
 
-        // Attention inbox posts one budget:theuth item (scored as Yours, not paused).
-        let summary = r.summary(after).await;
-        assert_ne!(summary.status, AgentStatus::Paused);
-        assert!((summary.spent_month - 5.0).abs() < 1e-6);
-        let items = attention::derive(
-            &attention::Inputs {
-                agents: vec![summary],
-                ..Default::default()
-            },
-            &HashMap::new(),
-            now_ms(),
-        );
-        let budget_items: Vec<_> = items
-            .iter()
-            .filter(|i| i.kind == attention::AttentionKind::Budget)
-            .collect();
-        assert_eq!(budget_items.len(), 1, "expected one budget attention item");
-        assert_eq!(budget_items[0].id, "budget:theuth");
-        assert_eq!(budget_items[0].agent.as_deref(), Some("theuth"));
-        assert!(
-            budget_items[0]
-                .detail
-                .as_deref()
-                .is_some_and(|d| d.starts_with("wakes held")),
-            "detail: {:?}",
-            budget_items[0].detail
-        );
-        assert_eq!(
-            score::base_class(budget_items[0]),
-            score::BaseClass::Yours
-        );
-
-        // DeliverWake to theuth is held while at the cap.
-        let actor = Roster::spawn(r);
-        let err = actor
-            .ask(DeliverWake {
-                agent: AgentName::DEFAULT.to_owned(),
-                wake: tasks::Wake {
-                    id: "w-root-cap".into(),
-                    agent: AgentName::DEFAULT.to_owned(),
-                    task: None,
-                    reason: tasks::WakeReason::Assigned,
-                    key: "k-root-cap".into(),
-                    count: 1,
-                    claimed_by: None,
-                    created_ms: now_ms(),
+            // Attention inbox posts one budget:theuth item (scored as Yours, not paused).
+            let summary = r.summary(after).await;
+            assert_ne!(summary.status, AgentStatus::Paused);
+            assert!((summary.spent_month - 5.0).abs() < 1e-6);
+            let items = attention::derive(
+                &attention::Inputs {
+                    agents: vec![summary],
+                    ..Default::default()
                 },
-                task: None,
-            })
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("held") && err.contains("budget"),
-            "expected wake held for budget cap, got: {err}"
-        );
+                &HashMap::new(),
+                now_ms(),
+            );
+            let budget_items: Vec<_> = items
+                .iter()
+                .filter(|i| i.kind == attention::AttentionKind::Budget)
+                .collect();
+            assert_eq!(budget_items.len(), 1, "expected one budget attention item");
+            assert_eq!(budget_items[0].id, "budget:theuth");
+            assert_eq!(budget_items[0].agent.as_deref(), Some("theuth"));
+            assert!(
+                budget_items[0]
+                    .detail
+                    .as_deref()
+                    .is_some_and(|d| d.starts_with("wakes held")),
+                "detail: {:?}",
+                budget_items[0].detail
+            );
+            assert_eq!(
+                score::base_class(budget_items[0]),
+                score::BaseClass::Yours
+            );
 
-        // Raising the budget lifts the hold.
-        let mut raised = actor.ask(GetAgent("theuth".into())).await.unwrap();
-        raised.budget = Budget::Monthly {
-            amount: 20.0,
-            currency: "USD".into(),
-        };
-        actor.ask(PutAgent(raised)).await.unwrap();
-        // Now DeliverWake is no longer held by budget (fails only because no agent actor runs).
-        let err_after = actor
-            .ask(DeliverWake {
-                agent: AgentName::DEFAULT.to_owned(),
-                wake: tasks::Wake {
-                    id: "w-root-after".into(),
+            // DeliverWake to theuth is held while at the cap.
+            let actor = Roster::spawn(r);
+            let err = actor
+                .ask(DeliverWake {
                     agent: AgentName::DEFAULT.to_owned(),
+                    wake: tasks::Wake {
+                        id: "w-root-cap".into(),
+                        agent: AgentName::DEFAULT.to_owned(),
+                        task: None,
+                        reason: tasks::WakeReason::Assigned,
+                        key: "k-root-cap".into(),
+                        count: 1,
+                        claimed_by: None,
+                        created_ms: now_ms(),
+                    },
                     task: None,
-                    reason: tasks::WakeReason::Assigned,
-                    key: "k-root-after".into(),
-                    count: 1,
-                    claimed_by: None,
-                    created_ms: now_ms(),
-                },
-                task: None,
-            })
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(
-            !err_after.contains("budget"),
-            "raising budget should lift wake hold, got: {err_after}"
-        );
+                })
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("held") && err.contains("budget"),
+                "expected wake held for budget cap, got: {err}"
+            );
 
-        actor.kill();
-        let _ = std::fs::remove_dir_all(&data);
+            // Raising the budget lifts the hold.
+            let mut raised = actor.ask(GetAgent("theuth".into())).await.unwrap();
+            raised.budget = Budget::Monthly {
+                amount: 20.0,
+                currency: "USD".into(),
+            };
+            actor.ask(PutAgent(raised)).await.unwrap();
+            // Now DeliverWake is no longer held by budget (fails only because no agent actor runs).
+            let err_after = actor
+                .ask(DeliverWake {
+                    agent: AgentName::DEFAULT.to_owned(),
+                    wake: tasks::Wake {
+                        id: "w-root-after".into(),
+                        agent: AgentName::DEFAULT.to_owned(),
+                        task: None,
+                        reason: tasks::WakeReason::Assigned,
+                        key: "k-root-after".into(),
+                        count: 1,
+                        claimed_by: None,
+                        created_ms: now_ms(),
+                    },
+                    task: None,
+                })
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                !err_after.contains("budget"),
+                "raising budget should lift wake hold, got: {err_after}"
+            );
+
+            actor.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
     }
 }
