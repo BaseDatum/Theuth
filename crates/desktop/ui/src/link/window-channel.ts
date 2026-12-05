@@ -92,6 +92,7 @@ export class LinkWindowChannel {
   #hsV3: { rsMldsa: Uint8Array<ArrayBuffer>; identity: Identity } | null = null
   #pendingAuth: { session: Session; hello: SessionHello; rsMldsa: Uint8Array<ArrayBuffer>; identity: Identity } | null = null
   #session: Session | null = null
+  #sessionV3 = false
   #acked = false
   #asm = new Reassembler()
   /** Strictly serializes Noise decrypt/reassembly and encrypt/send so nonces stay in lockstep. */
@@ -181,6 +182,7 @@ export class LinkWindowChannel {
 
   #drop(): void {
     this.#session = null
+    this.#sessionV3 = false
     this.#hs = null
     this.#hsV3 = null
     this.#pendingAuth = null
@@ -333,7 +335,7 @@ export class LinkWindowChannel {
       this.#opts.onClose?.(f.reason)
       if (f.reason === CLOSE_REFUSED) {
         if (this.#session && !this.#acked) {
-          this.#fail(UPDATE_ENGINE_WINDOW_REASON, true)
+          this.#fail(this.#sessionV3 ? 'Window connection refused by engine' : UPDATE_ENGINE_WINDOW_REASON, true)
         } else if (this.#hs || this.#pendingAuth) {
           this.#fail('Window connection refused by engine', true)
         } else {
@@ -421,6 +423,7 @@ export class LinkWindowChannel {
       if (this.#ws !== ws || this.#closed) return
       ws.send(encodeData(deviceAuthCt))
       this.#session = pendingAuth.session
+      this.#sessionV3 = true
       // Re-arm watchdog to match server `WINDOW_OPEN_TIMEOUT` (30 s) while the engine opens the window stream.
       this.#arm(ws, this.#opts.openMs ?? WINDOW_OPEN_MS, 'Timed out waiting for window open')
       this.#enqueueSend(utf8.encode(JSON.stringify(this.#openReq)))

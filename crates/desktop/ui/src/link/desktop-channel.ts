@@ -70,6 +70,7 @@ export class LinkDesktopChannel {
   #hsV3: { rsMldsa: Uint8Array<ArrayBuffer>; identity: Identity } | null = null
   #pendingAuth: { session: Session; hello: SessionHello; rsMldsa: Uint8Array<ArrayBuffer>; identity: Identity } | null = null
   #session: Session | null = null
+  #sessionV3 = false
   #acked = false
   #asm = new Reassembler()
   /** Strictly serialises Noise decrypt/reassembly and encrypt/send so nonces stay in lockstep. */
@@ -161,6 +162,7 @@ export class LinkDesktopChannel {
 
   #drop(): void {
     this.#session = null
+    this.#sessionV3 = false
     this.#hs = null
     this.#hsV3 = null
     this.#pendingAuth = null
@@ -313,7 +315,7 @@ export class LinkDesktopChannel {
       this.#opts.onClose?.(f.reason)
       if (f.reason === CLOSE_REFUSED) {
         if (this.#session && !this.#acked) {
-          this.#fail(UPDATE_ENGINE_REASON, true)
+          this.#fail(this.#sessionV3 ? 'Desktop connection refused by engine' : UPDATE_ENGINE_REASON, true)
         } else if (this.#hs || this.#pendingAuth) {
           this.#fail('Desktop connection refused by engine', true)
         } else {
@@ -395,6 +397,7 @@ export class LinkDesktopChannel {
       if (this.#ws !== ws || this.#closed) return
       ws.send(encodeData(deviceAuthCt))
       this.#session = pendingAuth.session
+      this.#sessionV3 = true
       this.#enqueueSend(utf8.encode(JSON.stringify({ engine: this.#targetEngine })))
       return
     }

@@ -1075,3 +1075,69 @@ test('no-downgrade: pinned engine.mldsaPub never falls back to link-2 or link-1 
   expect(h.seenMsg1Lengths).toEqual([])
   t3.close()
 })
+
+test('v3 session: CLOSE_REFUSED after DeviceAuth before first app frame marks refused without reconnect flap', async () => {
+  const h = await new FakeEngine().ready()
+  FakeSocket.engine = h
+  const device = await generateIdentity()
+  const devId = b64url(device.pub)
+  h.enrolled.push(devId)
+  // Engine has a DIFFERENT ML-DSA key pinned for this device, so msg1/msg2/EngineAuth succeed
+  // and the engine replies CLOSE_REFUSED when DeviceAuth arrives.
+  const otherDsa = mldsaKeypairFromSeed(new Uint8Array(32).fill(0xab))
+  h.enrolledMldsa.set(devId, otherDsa.mldsaPub)
+
+  const engine = {
+    id: h.id,
+    name: 'Refusing V3 Mac',
+    relayHost: 'relay.test',
+    secure: false,
+    pairedAt: 1,
+    lastSeen: 1,
+    order: 0,
+    kind: 'engine' as const,
+    mlkemPub: h.mlkemPubB64,
+    mldsaPub: h.mldsaPubB64,
+  }
+  useEngines.getState().add(engine)
+
+  const closedReasons: number[] = []
+  const t = new LinkTransport(engine, {
+    ws: WS,
+    identity: () => Promise.resolve(device),
+    onClose: (r) => closedReasons.push(r),
+  })
+  const client = new RpcClient(t)
+  const states: string[] = []
+  client.onState((s) => states.push(s))
+
+  await client.connect().catch(() => undefined)
+  await until(() => closedReasons.includes(3))
+  await until(() => states.at(-1) === 'closed')
+
+  expect(useEngines.getState().presence[h.id]).toBe('refused')
+  expect(useEngines.getState().link[h.id]).toMatchObject({ phase: 'lost', sticky: 'revoked' })
+  const attemptsAfterClose = h.attempts
+  // No reconnect flap: RpcClient stays closed rather than cycling open <-> reconnecting.
+  await new Promise((r) => setTimeout(r, 600))
+  expect(h.attempts).toBe(attemptsAfterClose)
+  expect(useEngines.getState().presence[h.id]).toBe('refused')
+  expect(states).not.toContain('reconnecting')
+  client.close()
+
+  // Once the engine accepts DeviceAuth and sends a decrypted app frame, `#awaitingFirstApp` clears
+  // and presence flips to 'online'; a subsequent CLOSE_REFUSED is not classified as handshake refusal.
+  h.enrolledMldsa.set(devId, device.mldsaPub)
+  const tOk = new LinkTransport(engine, { ws: WS, identity: () => Promise.resolve(device) })
+  const cOk = new RpcClient(tOk)
+  await cOk.connect()
+  expect(await cOk.call('list_sessions', [])).toEqual([])
+  expect(useEngines.getState().presence[h.id]).toBe('online')
+  expect(useEngines.getState().link[h.id]).toMatchObject({ phase: 'ready', sticky: null })
+  const sock = [...h.sockets][0]!
+  sock.deliver(Uint8Array.of(0x03, 3))
+  await until(() => useEngines.getState().link[h.id]?.phase === 'lost')
+  expect(useEngines.getState().link[h.id]?.sticky).not.toBe('revoked')
+  expect(useEngines.getState().presence[h.id]).toBe('offline')
+  cOk.close()
+})

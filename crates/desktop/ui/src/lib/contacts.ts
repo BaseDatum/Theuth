@@ -15,14 +15,14 @@ export const NOT_A_CONTACT = 'That QR code is not a theuth contact code. Scan th
 /**
  * 191: what a scanned contact code dials: Add contact › Invite's `theuth-contact:` ticket, or an http(s) agent-card URL
  * (another vendor's agent). `null`: anything else — a web page's QR, or a device pairing key (`https://relay…/link#1.…`,
- * an https URL too, but never a card).
+ * `#2.…`, `#3.…`, an https URL too, but never a card).
  */
 export function contactTarget(raw: string): ContactTarget | null {
   const v = raw.trim()
   if (/^theuth-contact:\S+$/.test(v)) return { kind: 'ticket', ticket: v }
   try {
     const u = new URL(v)
-    if ((u.protocol === 'http:' || u.protocol === 'https:') && !u.hash.startsWith('#1.')) return { kind: 'card_url', url: v }
+    if ((u.protocol === 'http:' || u.protocol === 'https:') && !/^#[123]\./.test(u.hash)) return { kind: 'card_url', url: v }
   } catch {
     // not a URL
   }

@@ -52,6 +52,8 @@ export class LinkTransport implements Transport {
   #hsV3: { rsMldsa: Uint8Array<ArrayBuffer>; identity: Identity } | null = null
   /** Awaiting Responder Transport Record #0 (`EngineAuth`) on `theuth-link-3` before emitting `open`. */
   #pendingAuth: { session: Session; hello: SessionHello; rsMldsa: Uint8Array<ArrayBuffer>; identity: Identity } | null = null
+  /** True on `theuth-link-3` after sending `DeviceAuth` until the first decrypted app frame arrives. */
+  #awaitingFirstApp = false
   /** Pinned base64url ML-KEM-768 public key; once set, never downgrades to link-1 (241 §3.4). */
   #mlkemPub: string | undefined
   /** Pinned base64url ML-DSA-65 public key; once set, never downgrades to link-2 or link-1 (241 §2.3 C.3). */
@@ -186,6 +188,7 @@ export class LinkTransport implements Transport {
     this.#ws = null
     this.#disarm()
     this.#refused = !opened
+    const refusedAfterAuth = this.#rejected && this.#awaitingFirstApp
     this.#drop()
     const pending = this.#pending
     this.#pending = null
@@ -196,14 +199,14 @@ export class LinkTransport implements Transport {
       // ponytail: no probe request from the app shell; add one if 429 on iOS ever needs naming.
       this.#event({ type: 'lost', at: Date.now(), opened, reachable: globalThis.location?.host === this.engine.relayHost })
       this.#presence('offline')
-      this.#report('reconnecting')
+      this.#report(refusedAfterAuth ? 'closed' : 'reconnecting')
     }
     pending?.reject(err instanceof Error ? err : err !== undefined ? new Error(String(err)) : new Error('link: socket closed'))
   }
 
   #presence(p: 'online' | 'offline' | 'connecting' | 'refused'): void {
-    // A refusal outlives the retry loop's `connecting` flickers; only a successful handshake clears it.
-    if (this.#rejected && p === 'connecting') return
+    // A refusal outlives the retry loop's `connecting` and `offline` flickers; only a confirmed session clears it.
+    if (this.#rejected && (p === 'connecting' || p === 'offline')) return
     useEngines.getState().setPresence(this.engine.id, p)
   }
 
@@ -218,6 +221,7 @@ export class LinkTransport implements Transport {
     this.#hsVersion = 1
     this.#hsV3 = null
     this.#pendingAuth = null
+    this.#awaitingFirstApp = false
     this.#asm.reset()
   }
 
@@ -314,10 +318,11 @@ export class LinkTransport implements Transport {
         if (this.#last !== 'reconnecting') this.#report('reconnecting')
       }
     } else if (f.op === 'close') {
-      // `refused` while our handshake is out = the engine does not know this device (revoked, or its
-      // devices.yaml is gone). Every other reason — idle, engine gone (4), hub moved (5, 69 decision 6) —
-      // is transient; the client retries against the same id and the new hub answers.
-      const inHandshake = this.#hs !== null || this.#pendingAuth !== null
+      // `refused` while our handshake (including v3 `DeviceAuth` before the first app frame) is out =
+      // the engine refused this device (revoked, ML-DSA mismatch, or its device list is gone). Every
+      // other reason — idle, engine gone (4), hub moved (5, 69 decision 6) — is transient; the client
+      // retries against the same id and the new hub answers.
+      const inHandshake = this.#hs !== null || this.#pendingAuth !== null || this.#awaitingFirstApp
       this.#event({ type: 'close', reason: f.reason, at: Date.now(), handshake: inHandshake })
       if (f.reason === CLOSE_REFUSED && inHandshake) {
         this.#rejected = true
@@ -328,6 +333,12 @@ export class LinkTransport implements Transport {
     } else if (this.#session) {
       const plain = await this.#session.recv.decrypt(EMPTY, f.payload)
       if (this.#ws !== ws) return
+      if (this.#awaitingFirstApp) {
+        this.#awaitingFirstApp = false
+        this.#rejected = false
+        this.#event({ type: 'ready', at: Date.now() })
+        this.#presence('online')
+      }
       const whole = this.#asm.push(plain)
       if (whole) this.#message(text.decode(whole))
     } else if (this.#pendingAuth) {
@@ -341,7 +352,8 @@ export class LinkTransport implements Transport {
       })
       if (this.#ws !== ws) return
       // EngineAuth verified over final h. Send DeviceAuth as initiator transport record #0 (nonce 0),
-      // then mark open so application records pipeline from nonce 1+.
+      // then mark open so application records pipeline from nonce 1+; keep `#awaitingFirstApp` armed
+      // until the first decrypted app frame proves the engine accepted `DeviceAuth`.
       const needPk = pendingAuth.hello.need_mldsa_pub === true
       const deviceAuthPt = buildDeviceAuth(
         pendingAuth.session.handshakeHash,
@@ -351,6 +363,7 @@ export class LinkTransport implements Transport {
       const deviceAuthCt = await pendingAuth.session.send.encrypt(EMPTY, deviceAuthPt)
       if (this.#ws !== ws) return
       ws.send(encodeData(deviceAuthCt))
+      this.#awaitingFirstApp = true
       this.#finishOpen(pendingAuth.session, pendingAuth.hello, 3)
     } else if (this.#hs) {
       const hs = this.#hs
@@ -414,9 +427,11 @@ export class LinkTransport implements Transport {
       ...(mlkemPub !== undefined ? { mlkemPub } : {}),
       ...(mldsaPub !== undefined ? { mldsaPub } : {}),
     })
-    this.#rejected = false
-    this.#event({ type: 'ready', at: Date.now() })
-    this.#presence('online')
+    if (wasVersion !== 3) {
+      this.#rejected = false
+      this.#event({ type: 'ready', at: Date.now() })
+      this.#presence('online')
+    }
     this.#report('open')
     this.#pending?.resolve()
     this.#pending = null

@@ -601,3 +601,44 @@ test('v3 desktop channel aborts permanently on invalid EngineAuth and never down
   expect(ws2.sent).toEqual([])
   expect(badDsa.failure).toEqual({ reason: 'Invalid stored ML-DSA public key', permanent: true })
 })
+
+test('v3 desktop channel: CLOSE_REFUSED after DeviceAuth before ack reports connection refused, not update-engine', async () => {
+  const clientId = await generateIdentity()
+  const serverId = await generateIdentity()
+  const engine: Engine = {
+    id: b64url(serverId.pub),
+    name: '333',
+    relayHost: 'relay.test',
+    secure: true,
+    pairedAt: 1,
+    lastSeen: 1,
+    order: 0,
+    kind: 'engine',
+    mlkemPub: b64url(serverId.mlkemPub),
+    mldsaPub: b64url(serverId.mldsaPub),
+  }
+  const ch = new LinkDesktopChannel(engine, 'sky-do-v3', {
+    ws: ScriptedSocket as unknown as typeof WebSocket,
+    identity: async () => clientId,
+  })
+  let closed = false
+  ch.onclose = () => {
+    closed = true
+  }
+  await vi.waitFor(() => expect(ScriptedSocket.instances.length).toBeGreaterThan(0))
+  const ws = ScriptedSocket.last
+  await vi.waitFor(() => expect(ws.readyState).toBe(1))
+
+  ws.deliver(Uint8Array.of(OP_PRESENCE, 1))
+  await vi.waitFor(() => expect(ws.sent.length).toBe(1))
+  const msg1Frame = decodeFrame(ws.sent[0]!) as { op: 'data'; payload: Uint8Array<ArrayBuffer> }
+  const resp = await respondV3Session(msg1Frame.payload, serverId)
+  ws.deliver(encodeData(resp.msg2))
+  ws.deliver(encodeData(resp.engineAuthCt))
+  await vi.waitFor(() => expect(ws.sent.length).toBe(3))
+
+  // Engine rejects DeviceAuth with CLOSE_REFUSED before sending desktop ack.
+  ws.deliver(Uint8Array.of(OP_CLOSE, CLOSE_REFUSED))
+  await vi.waitFor(() => expect(closed).toBe(true))
+  expect(ch.failure).toEqual({ reason: 'Desktop connection refused by engine', permanent: true })
+})
