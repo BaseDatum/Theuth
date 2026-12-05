@@ -16,7 +16,9 @@ use std::path::PathBuf;
 
 use access_rules::Fence;
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::compile::CompiledPolicy;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::policy::GuardPolicy;
 
 /// Exit code for unsupported platform / sandbox refusal / trampoline errors.

@@ -25,7 +25,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
-use std::str::FromStr;
 
 use access_rules::Fence;
 use anyhow::Context;
@@ -85,13 +84,7 @@ pub struct GitWorktreeDirs {
     pub git_dir: PathBuf,
 }
 
-/// Parse a profile's `fence` string (empty defaults to [`Fence::Open`]).
-pub fn parse_profile_fence(raw: &str) -> anyhow::Result<Fence> {
-    if raw.trim().is_empty() {
-        return Ok(Fence::Open);
-    }
-    Fence::from_str(raw).map_err(|e| anyhow::anyhow!(e))
-}
+pub use crate::portable::parse_profile_fence;
 
 /// Convenience helper: compile a [`GuardProfile`] directly into a [`CompiledPolicy`].
 ///

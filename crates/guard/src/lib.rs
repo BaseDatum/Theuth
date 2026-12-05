@@ -22,22 +22,30 @@
 //! - [`wrap`]: [`wrap::GuardSpawnWrap`] implementing [`tools::spawn_wrap::SpawnWrap`]
 //!   (`proxy_url`, `relays`, per-fence proxy/relay lifecycle, and `HISTFILE=/dev/null`).
 
+// `compile`, `linux_ns` and `seatbelt` build the OS sandbox on `nono`, which is Unix-only; the wrap,
+// proxy, relays and [`GuardPlugin`] build everywhere (Windows refuses `guard: sandboxed`, fail closed).
+#[cfg(unix)]
 pub mod compile;
 pub mod exec;
+#[cfg(unix)]
 pub mod linux_ns;
 pub mod policy;
+pub mod portable;
 pub mod presets;
 pub mod proxy;
 pub mod relay;
 pub mod rules;
+#[cfg(unix)]
 pub mod seatbelt;
 pub mod shell_state;
 pub mod wrap;
 
 use std::sync::Arc;
 
+#[cfg(unix)]
 pub use compile::{CompiledPolicy, GitWorktreeDirs, compile_policy, compile_profile};
 pub use exec::ALLOW_WEAK_NET_ENV;
+#[cfg(unix)]
 pub use linux_ns::{LinuxMaskPlan, build_linux_mask_plan, compute_home_siblings_minus_denies};
 pub use policy::{CA_BUNDLE_ENV_VARS, DirectAllow, GuardPolicy, POLICY_VERSION};
 pub use presets::{PRESET_TOOLCHAIN_CACHES, PresetGrant, expand_preset};
@@ -47,6 +55,7 @@ pub use rules::{
     Decision, DirectRuleCandidates, Fence, HostEvalResult, HostRule, HostRuleSet, RelayTarget,
     RuleParseError,
 };
+#[cfg(unix)]
 pub use seatbelt::generate_permissive_seatbelt_profile;
 pub use wrap::{DNS_REFRESH_INTERVAL, GuardSpawnWrap};
 

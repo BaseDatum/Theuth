@@ -23,7 +23,7 @@ use parking_lot::{Mutex, RwLock};
 use runtime::SessionId;
 use tools::spawn_wrap::{GuardPathGrant, GuardProfile, RelayInfo, SpawnSpec, SpawnWrap, WrappedCommand};
 
-use crate::compile::parse_profile_fence;
+use crate::portable::parse_profile_fence;
 use crate::exec::ensure_guard_supported_for_fence;
 use crate::policy::{
     DirectAllow, GuardPolicy, POLICY_VERSION, collect_ca_bundle_paths, default_data_dir,
@@ -371,10 +371,21 @@ fn compute_session_diagnostics(fence: Fence, direct_allows: &[DirectAllow]) -> V
                 ));
             }
         }
-    } else if let Some(d) = crate::linux_ns::probe_linux_userns_diagnostic() {
+    } else if let Some(d) = linux_userns_diagnostic() {
         diags.push(d);
     }
     diags
+}
+
+/// Linux user-namespace diagnostic for [`compute_session_diagnostics`]; `linux_ns` (and `nono`) are Unix-only.
+#[cfg(unix)]
+fn linux_userns_diagnostic() -> Option<String> {
+    crate::linux_ns::probe_linux_userns_diagnostic()
+}
+
+#[cfg(not(unix))]
+fn linux_userns_diagnostic() -> Option<String> {
+    None
 }
 
 /// Inject `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` (both upper and lower case).
@@ -688,7 +699,7 @@ fn validate_loaded_cwd(
     .into_iter()
     .flatten()
     {
-        let f_canon = crate::seatbelt::canonicalize_best_effort(forbidden);
+        let f_canon = crate::portable::canonicalize_best_effort(forbidden);
         if cand_canon.starts_with(forbidden) || cand_canon.starts_with(&f_canon) {
             return None;
         }
@@ -696,8 +707,8 @@ fn validate_loaded_cwd(
 
     // Never allow cwd inside read-only config_dir (except its writable `tmp` subdir).
     let tmp_dir = profile.config_dir.join("tmp");
-    let cfg_canon = crate::seatbelt::canonicalize_best_effort(&profile.config_dir);
-    let tmp_canon = crate::seatbelt::canonicalize_best_effort(&tmp_dir);
+    let cfg_canon = crate::portable::canonicalize_best_effort(&profile.config_dir);
+    let tmp_canon = crate::portable::canonicalize_best_effort(&tmp_dir);
     if (cand_canon.starts_with(&profile.config_dir) || cand_canon.starts_with(&cfg_canon))
         && !(cand_canon.starts_with(&tmp_dir) || cand_canon.starts_with(&tmp_canon))
     {
@@ -708,7 +719,7 @@ fn validate_loaded_cwd(
     if !profile.keychain
         && let Some(h) = &home
     {
-        let kc = crate::seatbelt::canonicalize_best_effort(&h.join("Library/Keychains"));
+        let kc = crate::portable::canonicalize_best_effort(&h.join("Library/Keychains"));
         if cand_canon.starts_with(&kc) {
             return None;
         }
@@ -723,13 +734,13 @@ fn validate_loaded_cwd(
         if let Ok(norm) = access_rules::normalize_path_with_home(s, home.as_deref()) {
             let p = PathBuf::from(norm);
             if !p.to_string_lossy().contains(['*', '?', '[', '{']) {
-                denied_roots.push(crate::seatbelt::canonicalize_best_effort(&p));
+                denied_roots.push(crate::portable::canonicalize_best_effort(&p));
             }
         }
     }
     if fence == Fence::Strict {
         for p in protected_paths(home.as_deref(), data_dir.as_deref()) {
-            denied_roots.push(crate::seatbelt::canonicalize_best_effort(&p));
+            denied_roots.push(crate::portable::canonicalize_best_effort(&p));
         }
     }
 
@@ -743,7 +754,7 @@ fn validate_loaded_cwd(
                     return false;
                 };
                 let lit = PathBuf::from(norm.trim_end_matches("/**"));
-                let lit_canon = crate::seatbelt::canonicalize_best_effort(&lit);
+                let lit_canon = crate::portable::canonicalize_best_effort(&lit);
                 lit_canon != *deny_root
                     && lit_canon.starts_with(deny_root)
                     && access_rules::check_path_with_home(
@@ -765,7 +776,7 @@ fn validate_loaded_cwd(
         let mut grants: Vec<GuardPathGrant> = profile.paths.clone();
         for base in [session_cwd, profile.cwd.as_path(), tmp_dir.as_path()] {
             if !base.as_os_str().is_empty() && base.is_absolute() {
-                let base_canon = crate::seatbelt::canonicalize_best_effort(base);
+                let base_canon = crate::portable::canonicalize_best_effort(base);
                 let inside_denied = denied_roots.iter().any(|d| base_canon.starts_with(d));
                 if !inside_denied {
                     grants.push(GuardPathGrant {
@@ -779,7 +790,7 @@ fn validate_loaded_cwd(
         for preset in &profile.presets {
             if let Some(pgrants) = crate::presets::expand_preset(preset, home.as_deref(), eff_tmp) {
                 for pg in pgrants {
-                    let p_canon = crate::seatbelt::canonicalize_best_effort(&pg.path);
+                    let p_canon = crate::portable::canonicalize_best_effort(&pg.path);
                     let inside_denied = denied_roots.iter().any(|d| p_canon.starts_with(d));
                     if !inside_denied {
                         grants.push(GuardPathGrant {

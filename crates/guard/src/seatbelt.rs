@@ -65,34 +65,7 @@ fn escape_seatbelt_regex_literal(s: &str) -> String {
     out
 }
 
-/// Canonicalize `path` if it exists; otherwise canonicalize the longest existing ancestor
-/// and re-append the non-existent suffix.
-///
-/// Essential on macOS where `/var` → `/private/var` and `/tmp` → `/private/tmp`: Seatbelt
-/// matches against kernel-canonical paths even for paths that do not exist yet.
-#[must_use]
-pub fn canonicalize_best_effort(path: &Path) -> PathBuf {
-    if let Ok(canon) = std::fs::canonicalize(path) {
-        return canon;
-    }
-    let mut missing = Vec::new();
-    let mut cur = path;
-    while let Some(name) = cur.file_name() {
-        missing.push(name.to_os_string());
-        let Some(parent) = cur.parent() else {
-            break;
-        };
-        if let Ok(canon_parent) = std::fs::canonicalize(parent) {
-            let mut out = canon_parent;
-            for part in missing.into_iter().rev() {
-                out.push(part);
-            }
-            return out;
-        }
-        cur = parent;
-    }
-    path.to_path_buf()
-}
+pub use crate::portable::canonicalize_best_effort;
 
 /// Return lexical + best-effort canonical variants of `path` (deduplicated, in stable order).
 #[must_use]
