@@ -61,6 +61,11 @@ pub fn set_hub(hub: bool) {
     HUB.store(hub, Ordering::Relaxed);
 }
 
+/// Whether this engine currently holds the hub lease ([`set_hub`]).
+pub fn is_hub() -> bool {
+    HUB.load(Ordering::Relaxed)
+}
+
 /// How a [`callback`] wait ends when a newer [`callback`] takes its port: the error starts with this.
 pub const CANCELLED: &str = "sign-in cancelled";
 
