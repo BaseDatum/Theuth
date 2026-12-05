@@ -3,8 +3,10 @@
 @import "@fontsource-variable/geist/wght.css";
 @import "@fontsource-variable/geist-mono/wght.css";
 
-/* theuth palette (docs/design/25-desktop.md §2.4). Dark is the default: bone on soot. Light is the alternate.
-   No #000, no #FFF, no blue. Accent only on focus rings, the active install tab, the primary button, the pen bar of the Θ mark. */
+/* theuth palette: the desktop app's tokens (crates/desktop/ui/src/styles.css, docs/design/25-desktop.md §2.4), one for one.
+   Dark is the default: bone on soot. Light is the alternate. No #000, no #FFF; the accent is Egyptian blue (app --fg-accent).
+   Ladder: --page/--raised/--well/--char = app --bg-page/--bg-layer-1/--bg-layer-2/--bg-layer-3; --fg = --fg-primary,
+   --fg-2 = --fg-secondary, --fg-3 = --fg-tertiary (light uses --fg-secondary: the app's #8f7f6a dust is 2.9:1 on bone). */
 :root {
   color-scheme: dark;
   --page: #12100e;
@@ -14,9 +16,14 @@
   --fg: #e8dcc8;
   --fg-2: #c9b89a;
   --fg-3: #9a8b72;
-  --accent: #c47a2c;
-  --accent-hover: #a36220;
+  --accent: #52a2cc;
+  --accent-hover: #408cb5;
   --accent-fg: #12100e;
+  /* app status tones (--status-*-fg) and the share amber */
+  --danger: #d95038;
+  --info: #5b8f8a;
+  --success: #4f9c7c;
+  --amber: #d99a2b;
   /* pyramid: polished Tura casing, the sand it stands on lit by a low sun, the shadow it casts */
   --casing: 240 232 216;
   --sand: 132 100 62;
@@ -32,11 +39,15 @@
     --well: #d4c4a8;
     --char: #c9b48a;
     --fg: #1a1612;
-    --fg-2: #2c2620;
+    --fg-2: #6b5e4f;
     --fg-3: #6b5e4f;
-    --accent: #b4531e;
-    --accent-hover: #8a3e16;
+    --accent: #1d5f82;
+    --accent-hover: #154863;
     --accent-fg: #f3eadf;
+    --danger: #8f2f1f;
+    --info: #3d6b66;
+    --success: #265c47;
+    --amber: #a86b14;
     --casing: 246 240 228;
     --sand: 222 198 156;
     --shadow-rgb: 44 38 32;
@@ -76,7 +87,7 @@ body {
 }
 
 ::selection {
-  background: rgb(196 122 44 / 0.35);
+  background: color-mix(in oklab, var(--accent) 30%, transparent);
 }
 
 :focus-visible {

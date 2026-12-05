@@ -1,13 +1,15 @@
-/* Fumadocs UI on the theuth palette. styles.css owns the tokens (dark default, light via prefers-color-scheme);
-   this file only maps Fumadocs' `--color-fd-*` onto them and squares the chrome. Nothing here targets homepage markup. */
+/* Fumadocs UI on the theuth palette. styles.css owns the tokens (dark default, light via prefers-color-scheme), which are
+   the desktop app's; this file maps Fumadocs' `--color-fd-*` onto them the way the app maps its shadcn variables
+   (muted/secondary/accent = layer-2, card/popover = layer-1, ring = Egyptian blue) and squares the chrome.
+   Nothing here targets homepage markup. */
 @import "./styles.css";
 @import "fumadocs-ui/css/preset.css";
 
 @theme inline {
   --color-fd-background: var(--page);
   --color-fd-foreground: var(--fg);
-  --color-fd-muted: var(--raised);
-  --color-fd-muted-foreground: var(--fg-3);
+  --color-fd-muted: var(--well);
+  --color-fd-muted-foreground: var(--fg-2);
   --color-fd-popover: var(--raised);
   --color-fd-popover-foreground: var(--fg);
   --color-fd-card: var(--raised);
@@ -23,17 +25,18 @@
   --color-fd-overlay: rgb(var(--shadow-rgb) / 0.6);
 }
 
-/* Semantic tones Fumadocs' preset references (callouts, diff lines); neutral.css normally supplies them. Warm-shifted. */
+/* Semantic tones Fumadocs' preset references (callouts, diff lines): the app's status colours. As in the app, soft
+   cautions are Egyptian blue and risk is carnelian. */
 @theme static {
-  --color-fd-info: #8a7a5e;
-  --color-fd-warning: #c47a2c;
-  --color-fd-error: #b4531e;
-  --color-fd-success: #7a8a5e;
-  --color-fd-idea: #c9a24a;
-  --color-fd-diff-remove: rgb(180 83 30 / 0.12);
-  --color-fd-diff-remove-symbol: #b4531e;
-  --color-fd-diff-add: rgb(122 138 94 / 0.14);
-  --color-fd-diff-add-symbol: #7a8a5e;
+  --color-fd-info: var(--info);
+  --color-fd-warning: var(--accent);
+  --color-fd-error: var(--danger);
+  --color-fd-success: var(--success);
+  --color-fd-idea: var(--amber);
+  --color-fd-diff-remove: color-mix(in oklab, var(--danger) 14%, transparent);
+  --color-fd-diff-remove-symbol: var(--danger);
+  --color-fd-diff-add: color-mix(in oklab, var(--success) 15%, transparent);
+  --color-fd-diff-add-symbol: var(--success);
 }
 
 /* Shape lock: every corner on the site is square. The homepage uses no rounded-* utilities, so zeroing the scale is safe. */
@@ -72,9 +75,9 @@
   font-family: var(--font-mono);
 }
 .prose {
-  --tw-prose-body: var(--fg-2);
+  --tw-prose-body: var(--fg);
   --tw-prose-headings: var(--fg);
-  --tw-prose-links: var(--fg);
+  --tw-prose-links: var(--accent);
   --tw-prose-bold: var(--fg);
   --tw-prose-code: var(--fg);
   --tw-prose-quotes: var(--fg-2);
@@ -83,24 +86,42 @@
   --tw-prose-th-borders: var(--well);
   --tw-prose-td-borders: var(--well);
 }
+/* Links as in the app's notes: Egyptian blue, a 42% underline that fills on hover. */
 .prose a {
-  text-decoration-color: var(--accent);
+  font-weight: 500;
+  text-decoration-color: color-mix(in oklab, var(--accent) 42%, transparent);
   text-underline-offset: 3px;
 }
 .prose a:hover {
-  color: var(--accent);
+  color: var(--accent-hover);
+  text-decoration-color: currentColor;
 }
 
-/* The ochre accent only on the active sidebar item. */
-#nd-sidebar [data-active="true"] {
+/* Inline code and tables: the app's note editor treatment (layer-2 washes over the card). */
+.prose :not(pre) > code {
+  background: color-mix(in oklab, var(--well) 65%, transparent);
+  border: 1px solid color-mix(in oklab, var(--well) 60%, transparent);
   color: var(--fg);
-  box-shadow: inset 2px 0 0 var(--accent);
+}
+.prose th {
+  background-color: color-mix(in oklab, var(--well) 48%, var(--raised));
+  color: var(--fg);
 }
 
-/* Code blocks: the dual shiki themes are keyed off `html.dark`, set from prefers-color-scheme in root.tsx. */
+/* Sidebar items as the app's lists: layer-2 on hover, layer-3 for the current page, ink text. */
+#nd-sidebar a:hover {
+  background-color: var(--well);
+}
+#nd-sidebar [data-active="true"],
+#nd-sidebar [data-active="true"]:hover {
+  color: var(--fg);
+  background-color: var(--char);
+}
+
+/* Code blocks: the app's code well. The dual shiki themes are keyed off `html.dark`, set from prefers-color-scheme in root.tsx. */
 .shiki {
-  background-color: var(--raised) !important;
-  border-color: var(--well);
+  background-color: color-mix(in oklab, var(--well) 52%, var(--raised)) !important;
+  border-color: color-mix(in oklab, var(--well) 60%, transparent);
 }
 
 /* Prevent layout shift when Radix locks body scroll behind dialogs. */
