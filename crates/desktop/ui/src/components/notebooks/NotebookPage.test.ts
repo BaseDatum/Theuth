@@ -13,7 +13,8 @@ vi.mock('@tanstack/react-router', () => ({
   Link: ({ children, ...p }: { children?: unknown; 'aria-label'?: string }) => createElement('a', p, children as never),
   getRouteApi: () => ({ useParams: () => ({ id: 'nb1' }), useSearch: () => env.search }),
   useNavigate: () => vi.fn(),
-  useRouterState: () => '/notebooks/nb1',
+  useRouterState: ({ select }: { select: (s: { location: { pathname: string; search: object } }) => unknown }) =>
+    select({ location: { pathname: '/notebooks/nb1', search: {} } }),
 }))
 vi.mock('@/lib/popout', async (original) => ({ ...(await original<typeof Popout>()), isPopout: () => env.popped, isSoloPopout: () => env.popped }))
 vi.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => false }))

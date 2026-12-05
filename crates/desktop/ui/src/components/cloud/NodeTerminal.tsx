@@ -10,6 +10,7 @@ import { useOptionalSidebar } from '@/components/ui/sidebar'
 import { useEngineLabel } from '@/lib/owner'
 import { closePopout, isPopout, popoutLabel, registerNodeTerminalPopout, takeNodeTerminalPopout } from '@/lib/popout'
 import { useApi } from '@/lib/rpc'
+import { libraryReturnSearch, useLibraryOrigin } from '@/components/library/origin'
 import { headerToggle } from '@/lib/sidebar-corner'
 import { isTauri } from '@/lib/tauri'
 import { useConnection } from '@/store/connection'
@@ -37,6 +38,8 @@ export function NodeTerminal({ engine, shell, name }: { engine: string; shell: s
   const sidebar = useOptionalSidebar()
   const router = useRouter()
   const navigate = useNavigate()
+  // Opened from the Library: the shell's Library band is above this header (with the sidebar toggle); x returns there.
+  const fromLibrary = useLibraryOrigin()
 
   const [attempt, setAttempt] = useState(0)
   const [exited, setExited] = useState(false)
@@ -81,7 +84,9 @@ export function NodeTerminal({ engine, shell, name }: { engine: string; shell: s
       tileClose()
       return
     }
-    if (window.history.length > 1) {
+    if (fromLibrary) {
+      void navigate({ to: '/library', search: libraryReturnSearch() })
+    } else if (window.history.length > 1) {
       router.history.back()
     } else {
       void navigate({ to: '/new' })
@@ -109,7 +114,7 @@ export function NodeTerminal({ engine, shell, name }: { engine: string; shell: s
     <div className="flex h-full min-h-0 flex-1 flex-col bg-[#12100e]">
       {!popped && !inTile && (
         <header data-terminal-header="" className="flex h-[52px] shrink-0 items-center gap-1 border-b bg-background px-2 text-foreground">
-          {sidebar && headerToggle(sidebar) && <SidebarToggle />}
+          {sidebar && !fromLibrary && headerToggle(sidebar) && <SidebarToggle />}
           <div className="flex min-w-0 flex-1 flex-col justify-center px-1">
             <span className="truncate text-sm font-medium" title={title}>
               {title}

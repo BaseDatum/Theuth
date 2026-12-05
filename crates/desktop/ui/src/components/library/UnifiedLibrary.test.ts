@@ -82,8 +82,8 @@ vi.mock('@tanstack/react-router', async (original) => ({
   Link: ({ to, children, ...rest }: { to: string; children?: ReactNode; [k: string]: unknown }) =>
     h('a', { href: to, ...rest }, children),
   useNavigate: () => mocks.navigate,
-  useRouterState: ({ select }: { select: (s: { location: { pathname: string } }) => unknown }) =>
-    select({ location: { pathname: '/library' } }),
+  useRouterState: ({ select }: { select: (s: { location: { pathname: string; search: object } }) => unknown }) =>
+    select({ location: { pathname: '/library', search: {} } }),
 }))
 
 vi.mock('@/components/library/useLibraryItems', () => ({

@@ -3,6 +3,7 @@ import { ChevronDown, ChevronLeft } from 'lucide-react'
 import { type ComponentType, type ReactNode, type Ref } from 'react'
 import { Editor as BlockEditor } from '@/components/editor/Editor'
 import type { LiveDocument } from '@/components/editor/useDocument'
+import { libraryReturnSearch, useLibraryOrigin } from '@/components/library/origin'
 import { SectionBand } from '@/components/nav/SectionBand'
 import { SectionRow } from '@/components/nav/SectionRow'
 import { useItemNotebooks, useNotebook } from '@/components/notebooks/useNotebook'
@@ -70,6 +71,8 @@ export function Frame({
   children: ReactNode
 }) {
   const backClass = backAlways ? undefined : 'md:hidden'
+  // Opened from the full Library: the phone chevron goes back there (the shell's Library band does so on desktop).
+  const fromLibrary = useLibraryOrigin()
   return (
     <article className="flex min-h-0 min-w-0 flex-1 flex-col">
       {isSoloPopout() ? (
@@ -95,7 +98,15 @@ export function Frame({
       ) : (
         <>
           {band && <SectionBand group={groupOf(backTo) ?? 'library'} />}
-          <SectionRow back={back ? undefined : { to: backTo, label: backLabel, className: backClass }}>
+          <SectionRow
+            back={
+              back
+                ? undefined
+                : fromLibrary
+                  ? { to: '/library', label: 'Back to Library', search: libraryReturnSearch(), className: backClass }
+                  : { to: backTo, label: backLabel, className: backClass }
+            }
+          >
             {back && (
               <Button asChild variant="ghost" size="sm" className="-ml-1 shrink-0 px-1.5" aria-label={back.label} data-testid="notebook-back">
                 <Link to={back.to} params={back.params} search={back.search}>

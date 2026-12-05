@@ -28,6 +28,8 @@ const {
 }))
 
 vi.mock('@tanstack/react-router', () => ({
+  useRouterState: ({ select }: { select: (s: { location: { pathname: string; search: object } }) => unknown }) =>
+    select({ location: { pathname: '/', search: {} } }),
   useRouter: () => ({ history: { back: backMock } }),
   useNavigate: () => navigateMock,
 }))

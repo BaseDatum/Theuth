@@ -5,7 +5,6 @@ import { nodeTerminalRequirements } from '@/components/cloud/requirements'
 import {
   createUserTerminal,
   formatTerminalError,
-  openTerminalPane,
   terminalNodes,
 } from '@/components/sidebar/CreateTerminal'
 import { keys as taskKeys } from '@/components/tasks/queries'
@@ -75,7 +74,14 @@ export const terminalsSource: LibrarySource = {
           updatedAt: terminalSortMs(t, idx),
           statusTone: 'live',
           badge: 'active',
-          open: () => openTerminalPane(t, ctx.navigate),
+          // Full page (`/terminal/$engine/$shell`), never `openTerminalPane`: that opens a pane inset beside an
+          // unrelated chat on desktop and replaces the Library with it.
+          open: () =>
+            void ctx.navigate({
+              to: '/terminal/$engine/$shell',
+              params: { engine: t.engine, shell: t.shell },
+              search: { name: t.name },
+            }),
           popout: ctx.canPopout
             ? () =>
                 void openPopout({
@@ -108,7 +114,15 @@ export const terminalsSource: LibrarySource = {
             open: () => {
               if (!node.reachable || launchingNode !== null) return
               setLaunchingNode(nodeKey)
-              void createUserTerminal(ctx.api, node, ctx.navigate)
+              void createUserTerminal(ctx.api, node, undefined, { skipOpen: true })
+                .then(
+                  (t) =>
+                    void ctx.navigate({
+                      to: '/terminal/$engine/$shell',
+                      params: { engine: t.engine, shell: t.shell },
+                      search: { name: t.name },
+                    }),
+                )
                 .catch((e: unknown) => toast.error(formatTerminalError(e, node)))
                 .finally(() => setLaunchingNode(null))
             },

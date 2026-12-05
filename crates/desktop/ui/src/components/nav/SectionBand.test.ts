@@ -5,15 +5,16 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { Contact, Monitor } from 'lucide-react'
 import { expect, test, vi } from 'vitest'
 import { InsideTileProvider } from '@/components/tiles/tile-context'
-import { SectionBand, TabBand } from './SectionBand'
+import { rememberLibraryReturn, resetLibraryReturn } from '@/components/library/origin'
+import { LibraryOriginBand, SectionBand, TabBand } from './SectionBand'
 
-type State = { location: { pathname: string } }
-const env = vi.hoisted(() => ({ pathname: '/agents', popout: null as { kind: string } | null, open: true, isMobile: false, mac: false, rail: false }))
+type State = { location: { pathname: string; search: Record<string, unknown> } }
+const env = vi.hoisted(() => ({ pathname: '/agents', popout: null as { kind: string } | null, open: true, isMobile: false, mac: false, rail: false, search: {} as Record<string, unknown> }))
 vi.mock('@tanstack/react-router', () => ({
-  Link: ({ to, children, ...rest }: { to: string; children?: React.ReactNode; [k: string]: unknown }) =>
-    createElement('a', { href: to, ...rest }, children),
+  Link: ({ to, search, children, ...rest }: { to: string; search?: Record<string, string>; children?: React.ReactNode; [k: string]: unknown }) =>
+    createElement('a', { href: search && Object.keys(search).length ? `${to}?${new URLSearchParams(search)}` : to, ...rest }, children),
   useNavigate: () => () => Promise.resolve(),
-  useRouterState: ({ select }: { select: (s: State) => string }) => select({ location: { pathname: env.pathname } }),
+  useRouterState: ({ select }: { select: (s: State) => string }) => select({ location: { pathname: env.pathname, search: env.search } }),
 }))
 vi.mock('@/components/ui/sidebar', () => ({
   useSidebar: () => ({ open: env.open, isMobile: env.isMobile, rail: env.rail, toggleSidebar: () => {} }),
@@ -194,4 +195,74 @@ test('inside a tile, SectionBand suppresses SidebarLead, cornerPad, and data-tau
   expect(html).toContain('data-drag-row="true"')
   env.mac = false
   env.open = true
+})
+
+// 695f: a page opened from the full Library (`?from=library`) shows the Library band once, whatever the page.
+const ORIGIN_PAGES = [
+  '/decks/d1',
+  '/whiteboards/w1',
+  '/artifacts/call-1',
+  '/skills/my-skill',
+  '/meetings/m1',
+  '/ask/s1',
+  '/knowledge/a/b',
+  '/notes/n1',
+  '/notebooks/nb1',
+  '/meetings/briefs',
+  '/terminals/h1',
+  '/terminal/self/term-1',
+]
+const renderOrigin = (pathname: string, search: Record<string, unknown>) => {
+  env.pathname = pathname
+  env.search = search
+  return renderToStaticMarkup(createElement(LibraryOriginBand))
+}
+
+test.each(ORIGIN_PAGES)('695f %s: Library band when opened from the Library, none otherwise', (path) => {
+  resetLibraryReturn()
+  const withOrigin = renderOrigin(path, { from: 'library' })
+  expect(withOrigin).toContain('data-library-back-band')
+  expect(withOrigin).toContain('href="/library"')
+  expect(renderOrigin(path, {})).toBe('')
+  expect(renderOrigin(path, { from: 'search' })).toBe('')
+  env.search = {}
+})
+
+test('695f Back keeps the Library chips and search (the remembered filter rides on the link)', () => {
+  rememberLibraryReturn({ q: 'type:artifact sub:pdf budget', sort: 'name' })
+  const html = renderOrigin('/terminal/self/term-1', { from: 'library' })
+  const href = /href="([^"]+)"/.exec(html)![1]!.replaceAll('&amp;', '&')
+  const url = new URL(href, 'http://x')
+  expect(url.pathname).toBe('/library')
+  expect(url.searchParams.get('q')).toBe('type:artifact sub:pdf budget')
+  expect(url.searchParams.get('sort')).toBe('name')
+  resetLibraryReturn()
+  env.search = {}
+})
+
+test('695f a page that draws its own Library SectionBand defers to the shell band when opened from the Library', () => {
+  env.pathname = '/notes/n1'
+  env.search = { from: 'library' }
+  expect(render('library')).toBe('')
+  env.search = {}
+  expect(render('library')).toContain('data-library-back-band')
+})
+
+test('695f the origin band stays out of every pop-out; LibraryBackBand itself stays null in non-page pop-outs', () => {
+  env.popout = { kind: 'artifact' }
+  expect(renderOrigin('/artifacts/call-1', { from: 'library' })).toBe('')
+  expect(render('library')).toBe('')
+  env.popout = { kind: 'page' }
+  expect(renderOrigin('/artifacts/call-1', { from: 'library' })).toBe('')
+  expect(render('library')).toContain('data-library-back-band')
+  env.popout = null
+  env.search = {}
+})
+
+test('695f inside a view tile there is no origin band, and a page SectionBand keeps its own', () => {
+  env.pathname = '/decks/d1'
+  env.search = { from: 'library' }
+  expect(renderToStaticMarkup(createElement(InsideTileProvider, null, createElement(LibraryOriginBand)))).toBe('')
+  expect(renderToStaticMarkup(createElement(InsideTileProvider, null, createElement(SectionBand, { group: 'library' })))).toContain('data-library-back-band')
+  env.search = {}
 })
