@@ -91,7 +91,8 @@ See [Plugins](/docs/reference/plugins) and [MCP](/docs/reference/mcp).
 |---|---|---|
 | browser | `browser_open`, `browser_read`, `browser_elements`, `browser_click`, `browser_fill`, `browser_type`, `browser_press`, `browser_select`, `browser_scroll`, `browser_wait`, `browser_eval`, `browser_back`, `browser_screenshot`, `browser_tabs`, `browser_close`, `browser_show`, `browser_attach` | read_only (the browser is an isolated headless instance per session) |
 | browser | `browser_list_profiles` | read_only; only with `browser.import_cookies: true` |
-| browser | `browser_import_cookies`, `browser_run`, `browser_show_element` | mutating |
+| browser | `browser_import_cookies`, `browser_run` | mutating |
+| browser | `browser_show_element` (direct) | mutating |
 | computer | `computer_screenshot` | read_only |
 | computer | `computer_move`, `computer_click`, `computer_drag`, `computer_scroll`, `computer_type`, `computer_key`, `computer_open`, `applescript`, `shortcuts` (macOS), `powershell` (Windows) | mutating; macOS Screen Recording and Accessibility permissions are the consent |
 
@@ -101,15 +102,19 @@ See [Browser and desktop](/docs/automation/browser-desktop) for usage.
 
 | Group | Tools | Risk |
 |---|---|---|
-| output / panes | `show` (direct), `artifact_read`, `show_web`, `web_views`, `show_note` (direct), `show_file`, `show_diff`, `show_view` (direct), `pane_manage` (direct), `pane_list`, `page_preview` | read_only |
-| output / panes | `doc_export`, `show_pty` (direct) | mutating |
+| output / panes | `show` (direct), `artifact_read`, `show_web` (direct), `web_views`, `show_note` (direct), `show_file` (direct), `show_diff` (direct), `show_view` (direct), `show_whiteboard` (direct), `pane_manage` (direct), `pane_list`, `page_preview` (direct), `render_visual` (direct) | read_only |
+| output / panes | `doc_export`, `show_pty` (direct), `show_window` (direct) | mutating |
+| media | `media_control`, `media_notes` | read_only; drive and read annotations on a shown video, audio or image card |
+| media | `media_notes_add` | mutating |
+| graphics | `svg_build`, `svg_verify`, `svg_export`, `svg_trace`, `svg_animate`, `svg_frames`, `image_edit`, `model_eval`, `model_render`, `model_export`, `scene3d_build` | read_only; they write artifacts, not your files |
+| download | `download_file` | mutating; streams a URL to a local file |
 | app | `app` (direct), `task_draft`, `agent_draft` | read_only; `app` never expands secret placeholders in its source |
-| document | `doc_read` | read_only |
-| document | `doc_insert`, `doc_replace`, `doc_delete`, `doc_move`, `doc_create` | mutating |
-| whiteboards | `wb_read`, `wb_card`, `wb_crop`, `show_whiteboard` (direct) | read_only |
+| document | `doc_read`, `doc_list`, `doc_read_attachment`, `doc_snapshots`, `doc_snapshot_read` | read_only |
+| document | `doc_insert`, `doc_replace`, `doc_delete`, `doc_move`, `doc_create`, `doc_attach`, `doc_snapshot_create`, `doc_restore`, `doc_undo` | mutating |
+| whiteboards | `wb_read`, `wb_card`, `wb_crop` | read_only |
 | whiteboards | `wb_create`, `wb_place`, `wb_update`, `wb_link`, `wb_frame`, `wb_dim`, `wb_resolve`, `wb_remove`, `wb_focus`, `wb_export` | mutating |
-| decks | `deck_list`, `deck_read`, `deck_section_history`, `deck_focus`, `deck_script_read`, `show_deck` (direct) | read_only |
-| decks | `deck_create`, `deck_section_add`, `deck_section_patch`, `deck_section_move`, `deck_section_archive`, `deck_script_propose`, `deck_script_run`, `deck_runtime`, `deck_interact` | mutating |
+| decks | `deck_list`, `deck_read`, `deck_section_history`, `deck_focus`, `deck_script_read`, `deck_script_check`, `deck_render` (direct), `show_deck` (direct) | read_only |
+| decks | `deck_create`, `deck_section_add`, `deck_section_patch`, `deck_section_move`, `deck_section_archive`, `deck_section_delete`, `deck_archived_purge`, `deck_script_propose`, `deck_script_run`, `deck_runtime`, `deck_interact` | mutating |
 
 See [Whiteboards](/docs/workspace/whiteboards), [Decks](/docs/workspace/decks)
 and [Web views](/docs/workspace/web-views).
@@ -118,7 +123,7 @@ and [Web views](/docs/workspace/web-views).
 
 | Group | Tools | Risk |
 |---|---|---|
-| secrets (local) | `secret_list`, `secret_request` (direct; `mutating` when `destination` targets an external manager), `secret_request_form` (direct), `secret_capture`, `secret_restore` | read_only; none returns a value |
+| secrets (local) | `secret_list`, `secret_show`, `secret_request` (direct; `mutating` when `destination` targets an external manager), `secret_request_form` (direct), `secret_capture`, `secret_restore` | read_only; none returns a value |
 | secrets (local) | `secret_delete` | destructive (always-ask by default) |
 | secrets (external) | `secret_external_list`, `secret_external_describe`, `secret_external_import`, `secret_send_list` | read_only |
 | secrets (external) | `secret_external_create`, `secret_send_revoke` | mutating |
@@ -144,6 +149,11 @@ and [Web views](/docs/workspace/web-views).
 | roster | `agent_propose`, `agent_put` | mutating |
 | routes | `site_learn`, `site_routes`, `site_call` | read_only |
 | mesh | `mesh_peers` | read_only |
+| environments | `env_list`, `env_get`, `env_search_access`, `env_draft` | read_only |
+| environments | `env_put`, `env_test`, `env_inventory_put`, `env_request_access` | mutating |
+| environments | `env_request`, `env_login` | mutating, **human-only** (below) |
+| webhooks | `event_endpoint_list`, `event_log`, `event_dry_run` | read_only |
+| webhooks | `event_endpoint_create`, `event_replay` | mutating; a new endpoint file stays inactive until you approve it |
 | signal, slack, telegram, whatsapp | `signal_status`, `slack_status`, `telegram_status`, `whatsapp_status` | read_only |
 | signal, telegram, whatsapp | `signal_link`, `telegram_link`, `whatsapp_link` | mutating |
 
@@ -302,6 +312,20 @@ tools:
     - mcp:kubernetes
 ```
 
+Other `tools.*` keys that shape tool behaviour (defaults in parentheses):
+
+| Key | Effect |
+|---|---|
+| `job_grace_secs` (3) | how long `shell` waits for a command before answering with a job stub; `0` makes every command a job |
+| `job_timeout_secs` (1800) | a job running longer has its process group killed |
+| `ask_timeout_secs` (1800) | how long `ask_user` waits for answers |
+| `reminder_max_secs` (86400) | longest delay `remind_me_in` accepts |
+| `pty_ready_timeout_secs` (30), `pty_idle_secs` (60) | `start` readiness deadline; seconds of unchanged screen before a `<job_idle>` wake-up |
+| `pty_shell` | program for `start` jobs instead of `$SHELL` |
+| `login_path` (true) | seed each session shell's `PATH` from your login shell |
+| `tx.enabled` (true), `tx.max_entries` (500), `tx.max_bytes` (256 MiB), `tx.max_age_days` (30) | before `edit`, `write_file`, `move_text`, `copy_text` and `indent` replace a file, its pre-image is snapshotted so the change can be undone; these cap what is kept (`max_age_days: 0` turns off age eviction) |
+| `approval_ux.*` | how pending approvals are grouped and explained: `group_similar` (true), `min_group_size` (3), `collect_window_ms` (1500), `collapse_after` (5), `explain_mode` (`group` \| `each` \| `off`), `explain_flagged` (true), `skip_obvious` (true) |
+
 ## Always-ask
 
 Marking a tool, MCP server or external secret direction as **always ask**
@@ -412,7 +436,8 @@ dismissal goes back as a one-time rejection marked as left to the agent.
 ### Human-only tools
 
 Some actions act for you in a way the agent must never approve for itself:
-`share_publish` (public sharing), accepting sharing terms, `secret_send_create`
+`share_publish` (public sharing), accepting sharing terms, `env_request` and
+`env_login` (activating an environment, signing it in), `secret_send_create`
 (by default when `send_owner_only: true`), external plugin approval
 (`plugin_approve` / `t plugin approve`), and removing an always-ask entry from
 a non-UI caller (`always_ask.remove`). For these:
