@@ -23,7 +23,8 @@ use runtime::Runtime;
 
 use crate::LinkActor;
 use crate::devices::Row;
-use crate::identity::{Identity, now_ms};
+use crate::identity::{Identity, MLKEM768_SEED_LEN, now_ms};
+use zeroize::Zeroizing;
 use crate::mesh_uplink::MeshUplink;
 use crate::state::Ctx;
 use crate::store::{Op, PendingRow, Store};
@@ -107,17 +108,34 @@ impl Message<secrets::SecretsEvent> for LinkActor {
         if !matches!(m, secrets::SecretsEvent::Changed) {
             return;
         }
-        let cached = self.ctx.lock().mesh_identity.as_ref().map(|i| i.private);
+        let cached = self.ctx.lock().mesh_identity.as_ref().map(|i| {
+            let mlkem = i.mlkem_seed().map(|s| {
+                let mut z = Zeroizing::new([0u8; MLKEM768_SEED_LEN]);
+                z.copy_from_slice(s);
+                z
+            });
+            (Zeroizing::new(i.private), mlkem)
+        });
         let me = ctx.actor_ref().clone();
         match cached {
             None => self.sync_mesh(me).await,
-            // 183 D11: another engine reset `mesh/device_key`; serve the new identity.
-            Some(private) => {
+            // 183 D11 + 241 §3.5: watch both `mesh/device_key` and `mesh/device_mlkem_key`.
+            Some((private, cached_mlkem)) => {
                 if let Ok(Some(k)) = secrets::mesh_device_key_existing(&self.ctx.rt).await
-                    && *k != private
+                    && k.as_ref() != private.as_ref()
                 {
                     tracing::info!("mesh device key reset: the mesh uplink restarts under it");
                     self.revoke_all_devices().await;
+                    self.drop_mesh_identity(me).await;
+                    return;
+                }
+                if let Ok(vault_mlkem) =
+                    secrets::mesh_device_mlkem_key_existing(&self.ctx.rt).await
+                    && vault_mlkem.as_deref() != cached_mlkem.as_deref()
+                {
+                    tracing::info!(
+                        "mesh ML-KEM device key updated: the mesh uplink restarts under it"
+                    );
                     self.drop_mesh_identity(me).await;
                 }
             }
@@ -211,7 +229,19 @@ impl LinkActor {
             )
         };
         match (want, self.mesh.take()) {
-            (true, Some(up)) => self.mesh = Some(up),
+            (true, Some(up)) => match identity {
+                Some(id) if id.mlkem.is_some() != up.has_mlkem() => {
+                    tracing::info!(
+                        id = %id.id,
+                        %relay,
+                        "mesh uplink restarting with updated ML-KEM identity"
+                    );
+                    up.stop();
+                    let token = self.ctx.rt.shutdown.child_token();
+                    self.mesh = Some(MeshUplink::start(self.ctx.clone(), id, relay, token));
+                }
+                _ => self.mesh = Some(up),
+            },
             (true, None) => match identity {
                 Some(id) => {
                     tracing::info!(id = %id.id, %relay, "mesh uplink starting: this engine is the hub");
@@ -438,6 +468,8 @@ mod tests {
             last_seen_ms: 0,
             revoked_ms: None,
             push: None,
+            mlkem_pub: None,
+            v2_confirmed_ms: None,
         };
         assert!(
             reload_devices(&ctx, vec![row.clone()]),
@@ -495,6 +527,8 @@ mod tests {
                 last_seen_ms: 0,
                 revoked_ms: None,
                 push: None,
+                mlkem_pub: None,
+                v2_confirmed_ms: None,
             })
             .collect();
         assert!(reload_devices(&ctx, rows.clone()));
@@ -533,6 +567,8 @@ mod tests {
                 last_seen_ms: 0,
                 revoked_ms: None,
                 push: None,
+                mlkem_pub: None,
+                v2_confirmed_ms: None,
             });
             let (tx, _rx) = tokio::sync::mpsc::channel(1);
             let cancel = tokio_util::sync::CancellationToken::new();
@@ -609,6 +645,8 @@ mod tests {
                 last_seen_ms: 0,
                 revoked_ms: None,
                 push: None,
+                mlkem_pub: None,
+                v2_confirmed_ms: None,
             })
             .collect();
         for r in &rows {
@@ -664,6 +702,8 @@ mod tests {
             last_seen_ms: 0,
             revoked_ms: None,
             push: None,
+            mlkem_pub: None,
+            v2_confirmed_ms: None,
         });
         let mut actor = LinkActor {
             ctx: ctx.clone(),

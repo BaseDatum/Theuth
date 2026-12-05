@@ -4,8 +4,8 @@
 import { container } from '@/lib/platform'
 import { CLOSE_REASON, Reassembler, decodeFrame, encodeData, splitRecords } from './frames'
 import { type Engine, useEngines } from './engines'
-import { type Identity, b64url, getIdentity, unb64url } from './keys'
-import { type Session, handshakeIKpsk2, prologue } from './noise'
+import { type Identity, b64url, getIdentity, isValidMlkemPub, unb64url } from './keys'
+import { type Session, handshakeIKpsk2, handshakeV2Pair, prologue } from './noise'
 
 /** Everything the string carries plus the derived relay socket location. */
 export type PairingKey = {
@@ -16,12 +16,16 @@ export type PairingKey = {
   engineId: string
   secret: Uint8Array<ArrayBuffer>
   name: string
-  /** The `pending` row id of a mesh pairing (69 decision 4): the string's 4th part; sent in `PairHello`. */
+  /** The `pending` row id of a mesh pairing (69 decision 4): sent in `PairHello`. */
   pending?: string
+  /** Responder's ML-KEM-768 encapsulation key (1,184 bytes) from a `#2.` pairing string (241 §4.1). */
+  mlkemPub?: Uint8Array<ArrayBuffer>
 }
 
-/** WebSocket subprotocol both relay sockets negotiate. */
+/** WebSocket subprotocols offered to the relay, newest first (241 §4.1). */
 export const SUBPROTOCOL = 'theuth-link-1'
+export const SUBPROTOCOL_V2 = 'theuth-link-2'
+export const SUBPROTOCOLS = [SUBPROTOCOL_V2, SUBPROTOCOL] as const
 
 /** Test/script seams: a WebSocket constructor and a device identity (the script has no IndexedDB); `onClose` sees every relay `CLOSE` reason (the guest page keys its copy on `3`). */
 export type LinkOptions = {
@@ -34,9 +38,9 @@ export type LinkOptions = {
 export const wsUrl = (h: Pick<Engine, 'relayHost' | 'secure' | 'id'>): string => `${h.secure ? 'wss' : 'ws'}://${h.relayHost}/h/${h.id}`
 
 /**
- * `https://host[:port]/link#1.<b64url(pub ‖ secret)>.<b64url(name)>[.<b64url(pending id)>]`
- * or the bare `1.<…>.<…>` (then the relay is the page's own origin). 3 parts pair with
- * an engine, 4 with a mesh (69 §5); anything else is `null`.
+ * Parse a v1 (`#1.<keys>.<name>[.<pending>]`, 3 or 4 parts) or v2
+ * (`#2.<keys>.<name>[.<pending>].<mlkem_pub>`, 4 or 5 parts) pairing string
+ * (or the bare fragment without URL, using the page's own origin); anything else is `null`.
  */
 export function parsePairingKey(s: string): PairingKey | null {
   let relayHost: string | undefined
@@ -59,16 +63,25 @@ export function parsePairingKey(s: string): PairingKey | null {
   }
   if (!relayHost) return null
   const parts = frag.split('.')
-  if ((parts.length !== 3 && parts.length !== 4) || parts[0] !== '1') return null
+  const ver = parts[0]
+  if (ver !== '1' && ver !== '2') return null
+  if (ver === '1' && parts.length !== 3 && parts.length !== 4) return null
+  if (ver === '2' && parts.length !== 4 && parts.length !== 5) return null
   const keys = unb64url(parts[1] as string)
   const name = unb64url(parts[2] as string)
   if (!keys || keys.length !== 64 || !name) return null
   const enginePub = keys.slice(0, 32)
   const k: PairingKey = { relayHost, secure, enginePub, engineId: b64url(enginePub), secret: keys.slice(32), name: new TextDecoder().decode(name) }
-  if (parts.length === 4) {
+  const hasPending = (ver === '1' && parts.length === 4) || (ver === '2' && parts.length === 5)
+  if (hasPending) {
     const pending = unb64url(parts[3] as string)
     if (!pending || pending.length === 0) return null
     k.pending = new TextDecoder().decode(pending)
+  }
+  if (ver === '2') {
+    const mlkemPub = unb64url(parts[parts.length - 1] as string)
+    if (!mlkemPub || !isValidMlkemPub(mlkemPub)) return null
+    k.mlkemPub = mlkemPub
   }
   return k
 }
@@ -115,10 +128,10 @@ export class FrameQueue {
   }
 }
 
-/** `new WS(url, [SUBPROTOCOL])`, resolved once open; rejects with `relay unreachable`. */
+/** `new WS(url, [...SUBPROTOCOLS])`, resolved once open; rejects with `relay unreachable`. */
 export function openSocket(url: string, WS: typeof WebSocket = globalThis.WebSocket): Promise<WebSocket> {
   const { promise, resolve, reject } = Promise.withResolvers<WebSocket>()
-  const ws = new WS(url, [SUBPROTOCOL])
+  const ws = new WS(url, [...SUBPROTOCOLS])
   ws.binaryType = 'arraybuffer'
   ws.onopen = () => resolve(ws)
   ws.onerror = ws.onclose = () => reject(new Error('relay unreachable'))
@@ -131,10 +144,10 @@ const REPLY_WAIT_MS = 15_000
 const FIRST_REQUEST = '{"jsonrpc":"2.0","id":1,"method":"info","params":[]}'
 
 /**
- * Pair with the engine in `key`: wait for it to be online, run IKpsk2 with
- * `{ name, platform, pending? }`, read `PairAccept`, send one `info` request (the
- * record that enrols us) and await its reply. Adds the engine to the store and
- * returns it. A 4-part key pairs this device's per-mesh identity with a mesh (69 §4).
+ * Pair with the engine in `key`: wait for it to be online, run v2 hybrid `IKpsk2`
+ * (when `#2.` carries `mlkemPub`, else link-1 `IKpsk2`) with `{ name, platform, pending?, mlkem_pub }`,
+ * read `PairAccept`, send one `info` request (the record that enrols us) and await its reply.
+ * Adds the engine to the store and returns it. Mesh keys pair this device's per-mesh identity (69 §4).
  * Throws `Error('expired or used key' | 'node offline' | 'relay unreachable')`.
  */
 export async function pair(key: string, deviceName: string, opts: LinkOptions = {}): Promise<Engine> {
@@ -152,15 +165,31 @@ export async function pair(key: string, deviceName: string, opts: LinkOptions = 
       if (d?.op === 'presence' && d.online) break
       if (d?.op === 'close') throw new Error(`relay closed: ${CLOSE_REASON[d.reason] ?? d.reason}`)
     }
-    const hs = await handshakeIKpsk2(
-      {
-        s: identity,
-        rs: k.enginePub,
-        prologue: prologue(k.engineId),
-        payload: new TextEncoder().encode(JSON.stringify({ name: deviceName, platform: container(), pending: k.pending })),
-      },
-      k.secret,
+    const hello = new TextEncoder().encode(
+      JSON.stringify({
+        name: deviceName,
+        platform: container(),
+        ...(k.pending !== undefined ? { pending: k.pending } : {}),
+        mlkem_pub: b64url(identity.mlkemPub),
+      }),
     )
+    const hs = k.mlkemPub
+      ? await handshakeV2Pair({
+          s: identity,
+          rs: k.enginePub,
+          rsMlkem: k.mlkemPub,
+          pairingPsk: k.secret,
+          hello,
+        })
+      : await handshakeIKpsk2(
+          {
+            s: identity,
+            rs: k.enginePub,
+            prologue: prologue(k.engineId),
+            payload: hello,
+          },
+          k.secret,
+        )
     ws.send(encodeData(hs.message))
     const msg2 = await nextData(frames, 'expired or used key')
     let session: Session
@@ -189,6 +218,7 @@ export async function pair(key: string, deviceName: string, opts: LinkOptions = 
       kind: k.pending === undefined ? 'engine' : 'mesh',
     }
     if (h.kind === 'mesh') h.meshName = k.name
+    if (k.mlkemPub) h.mlkemPub = b64url(k.mlkemPub)
     add(h)
     return h
   } finally {

@@ -367,24 +367,25 @@ async fn socket(
         return StatusCode::FORBIDDEN.into_response();
     }
     let ws = ws
-        .protocols([relay::PROTOCOL])
+        .protocols([relay::PROTOCOL_V2, relay::PROTOCOL])
         .max_message_size(frame::MAX_MESSAGE)
         .max_frame_size(frame::MAX_MESSAGE)
         .read_buffer_size(4096);
-    if ws.selected_protocol().is_none() {
+    let Some(selected) = ws.selected_protocol() else {
         return (
             StatusCode::BAD_REQUEST,
-            "Sec-WebSocket-Protocol: theuth-link-1 required",
+            "Sec-WebSocket-Protocol: theuth-link-2 or theuth-link-1 required",
         )
             .into_response();
-    }
+    };
+    let v2 = selected == relay::PROTOCOL_V2;
     let harness = query
         .as_deref()
         .is_some_and(|q| q.split('&').any(|kv| kv == "role=harness"));
     let relay = app.relay.clone();
     ws.on_upgrade(move |sock| async move {
         if harness {
-            relay::uplink(relay, id, sock).await
+            relay::uplink(relay, id, v2, sock).await
         } else {
             relay::device(relay, id, sock).await
         }

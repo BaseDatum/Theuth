@@ -27,7 +27,7 @@ use kameo::message::{Context, Message};
 use kameo::reply::DelegatedReply;
 use link::LinkEvent;
 use link::conn::PairHello;
-use link::identity::{Identity, b64, now_ms};
+use link::identity::{Identity, MLKEM768_PK_LEN, b64, decode_mlkem_pub, now_ms};
 use link::pairing::Parsed;
 use runtime::Runtime;
 use tokio::time::Instant;
@@ -60,6 +60,10 @@ const REVOKE_TIMEOUT: Duration = Duration::from_secs(3);
 const KEEPALIVE: Duration = Duration::from_secs(300);
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// Retry backoff when a peer with a pinned ML-KEM key answers `CLOSE 3` (Refused):
+/// a mixed-version hub failover (241 §5.5) can transiently refuse v2 handshakes, so
+/// keep retrying slowly (capped at 5 min) instead of permanently terminating `control()`.
+const PINNED_REFUSED_BACKOFF: Duration = Duration::from_secs(5 * 60);
 const STABLE_AFTER: Duration = Duration::from_secs(60);
 
 /// The plugin.
@@ -143,6 +147,13 @@ impl Ctx {
         if row.revoked {
             return None;
         }
+        let mlkem_pub = match row.mlkem_pub_bytes() {
+            Ok(pk) => pk,
+            Err(e) => {
+                tracing::warn!("node {}: {e}; refusing to downgrade to link-1", row.name);
+                return None;
+            }
+        };
         let live = st.live.get(id)?;
         Some(RegisterNode {
             name: row.name.clone(),
@@ -151,6 +162,7 @@ impl Ctx {
                 name: row.name.clone(),
                 relay: row.relay.clone(),
                 harness_pub: row.key,
+                mlkem_pub,
                 identity: self.identity.clone(),
                 online: live.online.clone(),
                 children: live.children.clone(),
@@ -238,8 +250,12 @@ fn start_control(ctx: &Arc<Ctx>, id: String) {
 enum Ended {
     /// Relay or node closed; `Some` = when the session came up.
     Closed(Option<Instant>),
-    /// `CLOSE 3` at the handshake: the node no longer knows us.
+    /// `CLOSE 3` at the handshake without a pinned ML-KEM key: the node no longer knows us.
     Revoked,
+    /// `CLOSE 3` at the handshake while `mlkem_pub` is pinned: may be a transient mixed-version
+    /// hub failover (241 §5.5) rather than true revocation; retry with long backoff instead of
+    /// terminating `control()`.
+    RefusedPinned,
 }
 
 /// One node's control conn for the process lifetime: park, `IK` mode 0,
@@ -248,10 +264,17 @@ async fn control(ctx: Arc<Ctx>, id: String, cancel: CancellationToken) {
     ctx.register(&id).await;
     let mut backoff = BACKOFF_MIN;
     while !cancel.is_cancelled() {
+        let mut pinned_refused = false;
         match session(&ctx, &id, &cancel).await {
             Ok(Ended::Revoked) => {
                 revoked(&ctx, &id).await;
                 return;
+            }
+            Ok(Ended::RefusedPinned) => {
+                tracing::warn!(
+                    "node {id}: handshake refused (CLOSE 3) with pinned ML-KEM key; retrying in {PINNED_REFUSED_BACKOFF:?}"
+                );
+                pinned_refused = true;
             }
             Ok(Ended::Closed(since)) => {
                 if since.is_some_and(|t| t.elapsed() >= STABLE_AFTER) {
@@ -264,25 +287,32 @@ async fn control(ctx: Arc<Ctx>, id: String, cancel: CancellationToken) {
         if cancel.is_cancelled() {
             break;
         }
-        let jitter = backoff.mul_f64(rand::random_range(0.8..1.2));
+        let wait = if pinned_refused {
+            PINNED_REFUSED_BACKOFF
+        } else {
+            backoff
+        };
+        let jitter = wait.mul_f64(rand::random_range(0.8..1.2));
         tokio::select! {
             _ = cancel.cancelled() => break,
             _ = tokio::time::sleep(jitter) => {}
         }
-        backoff = (backoff * 2).min(BACKOFF_MAX);
+        if !pinned_refused {
+            backoff = (backoff * 2).min(BACKOFF_MAX);
+        }
     }
 }
 
 /// One socket: park until `PRESENCE 1`, handshake, `info`, then hold until
 /// the conn closes or `cancel`.
 async fn session(ctx: &Arc<Ctx>, id: &str, cancel: &CancellationToken) -> anyhow::Result<Ended> {
-    let (relay, key) = {
+    let (relay, key, mlkem_pub) = {
         let st = ctx.lock();
         let row = st
             .store
             .by_id(id)
             .ok_or_else(|| anyhow::anyhow!("row gone"))?;
-        (row.relay.clone(), row.key)
+        (row.relay.clone(), row.key, row.mlkem_pub_bytes()?)
     };
     let mut sock = tokio::select! {
         _ = cancel.cancelled() => return Ok(Ended::Closed(None)),
@@ -299,11 +329,28 @@ async fn session(ctx: &Arc<Ctx>, id: &str, cancel: &CancellationToken) -> anyhow
             None => anyhow::bail!("relay closed the socket while parked"),
         }
     }
-    let (transport, _) = match conn::handshake(&mut sock, &ctx.identity, &key, 0).await {
-        Ok(t) => t,
-        Err(HandshakeError::Refused) => return Ok(Ended::Revoked),
-        Err(HandshakeError::Offline) => return Ok(Ended::Closed(None)),
-        Err(HandshakeError::Other(e)) => return Err(e),
+    let (transport, hello_bytes) =
+        match conn::handshake(&mut sock, &ctx.identity, &key, mlkem_pub.as_ref(), 0).await {
+            Ok(t) => t,
+            Err(HandshakeError::Refused) => {
+                return Ok(if mlkem_pub.is_some() {
+                    Ended::RefusedPinned
+                } else {
+                    Ended::Revoked
+                });
+            }
+            Err(HandshakeError::Offline) => return Ok(Ended::Closed(None)),
+            Err(HandshakeError::Other(e)) => return Err(e),
+        };
+    // 241 §3.4: opportunistically learn `mlkem_pub` on a link-1 session (never overwrite an
+    // already pinned key).
+    let learned_mlkem = if mlkem_pub.is_none() {
+        serde_json::from_slice::<conn::SessionHello>(&hello_bytes)
+            .ok()
+            .and_then(|h| h.mlkem_pub)
+            .filter(|s| decode_mlkem_pub(s).is_some())
+    } else {
+        None
     };
     let rpc = Arc::new(Rpc::new(Channel::new(sock, transport)));
     let info = rpc.info().await.map_err(anyhow::Error::msg)?;
@@ -317,6 +364,12 @@ async fn session(ctx: &Arc<Ctx>, id: &str, cancel: &CancellationToken) -> anyhow
         row.platform = info.platform;
         row.version = info.version;
         row.revoked = false;
+        if row.mlkem_pub.is_none()
+            && let Some(pk) = learned_mlkem
+        {
+            tracing::info!("node {}: learned ML-KEM key from SessionHello; upgrading to link-2", row.name);
+            row.mlkem_pub = Some(pk);
+        }
         let pending = row.revoke_pending.clone();
         if let Err(e) = store.save() {
             tracing::warn!("nodes.yaml: {e}");
@@ -403,8 +456,8 @@ fn precheck(
     key: &str,
     given: Option<&str>,
 ) -> Result<(Parsed, String), String> {
-    let parsed =
-        link::pairing::parse(key).ok_or("not a pairing key (expected https://<relay>/link#1.…)")?;
+    let parsed = link::pairing::parse(key)
+        .ok_or("not a pairing key (expected https://<relay>/link#1.… or #2.…)")?;
     if parsed.relay_host.is_empty() {
         return Err("pairing key has no relay host".into());
     }
@@ -453,6 +506,7 @@ async fn add(ctx: Arc<Ctx>, m: Add) -> Result<Node, String> {
         name: ctx.hello_name.clone(),
         platform: "theuth".to_owned(),
         pending: parsed.pending.clone(),
+        mlkem_pub: ctx.identity.mlkem.as_ref().map(|m| m.public_b64()),
     };
     let (transport, accept) = match conn::pair(&mut sock, &ctx.identity, &parsed, &hello).await {
         Ok(x) => x,
@@ -466,7 +520,7 @@ async fn add(ctx: Arc<Ctx>, m: Add) -> Result<Node, String> {
         .info()
         .await
         .map_err(|e| format!("pairing failed: {e}"))?;
-    // The control task opens its own IK session; this pairing conn is done.
+    // The control task opens its own session; this pairing conn is done.
     drop(rpc);
     let row = Row {
         id: b64(&parsed.harness_pub),
@@ -478,6 +532,7 @@ async fn add(ctx: Arc<Ctx>, m: Add) -> Result<Node, String> {
         paired_at_ms: now_ms(),
         last_seen_ms: 0,
         revoke_pending: Vec::new(),
+        mlkem_pub: parsed.mlkem_pub.as_ref().map(|pk| b64(pk)),
         revoked: false,
     };
     let node = row.node(false, 0);
@@ -493,12 +548,17 @@ async fn add(ctx: Arc<Ctx>, m: Add) -> Result<Node, String> {
 }
 
 /// A one-off mode-0 client for a node without a live control conn.
-async fn fresh_rpc(ctx: &Ctx, relay: &str, key: &[u8; 32]) -> Result<Rpc, String> {
+async fn fresh_rpc(
+    ctx: &Ctx,
+    relay: &str,
+    key: &[u8; 32],
+    mlkem_pub: Option<&[u8; MLKEM768_PK_LEN]>,
+) -> Result<Rpc, String> {
     let mut sock = conn::open(relay, key).await.map_err(|e| format!("{e:#}"))?;
     if conn::presence(&mut sock).await != Some(true) {
         return Err("offline".into());
     }
-    let (transport, _) = conn::handshake(&mut sock, &ctx.identity, key, 0)
+    let (transport, _) = conn::handshake(&mut sock, &ctx.identity, key, mlkem_pub, 0)
         .await
         .map_err(|e| e.to_string())?;
     Ok(Rpc::new(Channel::new(sock, transport)))
@@ -507,20 +567,24 @@ async fn fresh_rpc(ctx: &Ctx, relay: &str, key: &[u8; 32]) -> Result<Rpc, String
 /// `Remove` off the mailbox: self-revoke on the node (best effort), then row,
 /// task, registration, event.
 async fn remove(ctx: Arc<Ctx>, id: String) -> Result<(), String> {
-    let (name, live, relay, key) = {
+    let (name, live, relay, key, mlkem_pub) = {
         let mut st = ctx.lock();
         let row = st
             .store
             .by_id(&id)
             .ok_or_else(|| format!("unknown node {id}"))?;
+        let mlkem_pub = row.mlkem_pub_bytes();
         let (name, relay, key) = (row.name.clone(), row.relay.clone(), row.key);
-        (name, st.live.remove(&id), relay, key)
+        (name, st.live.remove(&id), relay, key, mlkem_pub)
     };
     let our = link::devices::device_id(&ctx.identity.public);
     let revoke = async {
         let rpc = match live.as_ref().and_then(|l| l.rpc.clone()) {
             Some(r) => r,
-            None => Arc::new(fresh_rpc(&ctx, &relay, &key).await?),
+            None => {
+                let pk = mlkem_pub.map_err(|e| e.to_string())?;
+                Arc::new(fresh_rpc(&ctx, &relay, &key, pk.as_ref()).await?)
+            }
         };
         rpc.link_revoke_device(&our).await
     };
@@ -804,6 +868,7 @@ mod tests {
             paired_at_ms: 0,
             last_seen_ms: 0,
             revoke_pending: vec![],
+            mlkem_pub: None,
             revoked: false,
         };
         assert_eq!(describe(&row, false), "offline");

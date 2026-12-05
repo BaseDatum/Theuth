@@ -123,11 +123,10 @@ fn decode_key(s: &str) -> anyhow::Result<Zeroizing<[u8; 32]>> {
             .decode(s.to_ascii_uppercase().as_bytes())
             .context("vault key: not base32")?,
     );
-    let key: [u8; 32] = bytes
-        .as_slice()
-        .try_into()
-        .context("vault key: expected 32 bytes")?;
-    Ok(Zeroizing::new(key))
+    anyhow::ensure!(bytes.len() == 32, "vault key: expected 32 bytes");
+    let mut key = Zeroizing::new([0u8; 32]);
+    key.copy_from_slice(&bytes);
+    Ok(key)
 }
 
 /// The legacy key's info: what an engine without `mesh_key_info` holds (§9.5).
@@ -869,32 +868,178 @@ impl Vault {
         (names, grants)
     }
 
-    /// D11: a new `mesh/device_key` value (a new version of the row, sealed under the current
-    /// mesh key, so it replicates to the remaining machines only). `Ok(false)` = there was none.
+    /// D11 + 241 §3.5: a new `mesh/device_key` value (and `mesh/device_mlkem_key` when present),
+    /// each a new version of its row sealed under the current mesh key in one atomic transaction,
+    /// so both rotate together or neither does, with a single cache refresh and change event.
+    /// `Ok(false)` = neither key existed.
     pub async fn rotate_device_key(&self) -> anyhow::Result<bool> {
-        let Some((v, _)) = self.get_versioned(Self::MESH_DEVICE_KEY) else {
+        self.rotate_device_key_tx(false).await
+    }
+
+    async fn rotate_device_key_tx(&self, clear_reset_pending: bool) -> anyhow::Result<bool> {
+        let (dev_ver, dev_note, mlkem_ver, mlkem_note) = {
+            let g = self.read();
+            let read = |name: &str| {
+                g.entries
+                    .get(name)
+                    .and_then(|e| e.versions.first().map(|v| (v.v, e.note.clone())))
+            };
+            let dev = read(Self::MESH_DEVICE_KEY);
+            let mlkem = read(Self::MESH_DEVICE_MLKEM_KEY);
+            (
+                dev.as_ref().map(|(v, _)| *v),
+                dev.map(|(_, n)| n).unwrap_or_default(),
+                mlkem.as_ref().map(|(v, _)| *v),
+                mlkem.map(|(_, n)| n).unwrap_or_default(),
+            )
+        };
+
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        if dev_ver.is_none() {
             // 183 R4: a row this engine cannot open is not "none": the reset stays pending.
             let (rows,): (i64,) = sqlx::query_as("SELECT count(*) FROM vault WHERE name = ?")
                 .bind(Self::MESH_DEVICE_KEY)
-                .fetch_one(&self.pool)
+                .fetch_one(&mut *tx)
                 .await?;
             anyhow::ensure!(
                 rows == 0,
                 "mesh/device_key: the row opens under no held key"
             );
-            return Ok(false);
+        }
+        if mlkem_ver.is_none() {
+            let (rows,): (i64,) = sqlx::query_as("SELECT count(*) FROM vault WHERE name = ?")
+                .bind(Self::MESH_DEVICE_MLKEM_KEY)
+                .fetch_one(&mut *tx)
+                .await?;
+            anyhow::ensure!(
+                rows == 0,
+                "mesh/device_mlkem_key: the row opens under no held key"
+            );
+        }
+
+        let wrote = dev_ver.is_some() || mlkem_ver.is_some();
+        if wrote {
+            // Verify both expected versions inside the transaction before writing either row.
+            let check_ver = |cur: Option<i64>, expected: u32, name: &str| -> anyhow::Result<()> {
+                if cur != Some(i64::from(expected)) {
+                    anyhow::bail!("{name}: concurrent write; retry");
+                }
+                Ok(())
+            };
+            if let Some(v) = dev_ver {
+                let cur: Option<i64> =
+                    sqlx::query_scalar("SELECT version FROM vault_current WHERE name = ?")
+                        .bind(Self::MESH_DEVICE_KEY)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                check_ver(cur, v, Self::MESH_DEVICE_KEY)?;
+            }
+            if let Some(v) = mlkem_ver {
+                let cur: Option<i64> =
+                    sqlx::query_scalar("SELECT version FROM vault_current WHERE name = ?")
+                        .bind(Self::MESH_DEVICE_MLKEM_KEY)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                check_ver(cur, v, Self::MESH_DEVICE_MLKEM_KEY)?;
+            }
+
+            let now = now_ms();
+            let (key, key_id) = self.current();
+
+            let mut plans: Vec<(&str, u32, String, Zeroizing<String>)> = Vec::with_capacity(2);
+            if let Some(v) = dev_ver {
+                let mut fresh = Zeroizing::new([0u8; 32]);
+                rand::fill(&mut *fresh);
+                let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(fresh.as_slice()));
+                plans.push((Self::MESH_DEVICE_KEY, v, dev_note, encoded));
+            }
+            if let Some(v) = mlkem_ver {
+                let mut fresh = Zeroizing::new([0u8; 64]);
+                rand::fill(&mut *fresh);
+                let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(fresh.as_slice()));
+                plans.push((Self::MESH_DEVICE_MLKEM_KEY, v, mlkem_note, encoded));
+            }
+
+            for (name, prev_ver, note, encoded) in plans {
+                let version = prev_ver + 1;
+                let id = store::id(name, version);
+                sqlx::query(
+                    "INSERT INTO vault (id, name, version, ciphertext, note, source, updated_ms, key_id, expires_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+                )
+                .bind(&id)
+                .bind(name)
+                .bind(i64::from(version))
+                .bind(seal(&key, id.as_bytes(), encoded.as_bytes()))
+                .bind(&note)
+                .bind("reset")
+                .bind(now as i64)
+                .bind(&key_id)
+                .execute(&mut *tx)
+                .await?;
+                let moved = sqlx::query(
+                    "UPDATE vault_current SET version = ? WHERE name = ? AND version = ?",
+                )
+                .bind(i64::from(version))
+                .bind(name)
+                .bind(i64::from(prev_ver))
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+                if moved != 1 {
+                    anyhow::bail!("{name}: concurrent write; retry");
+                }
+                sqlx::query("DELETE FROM vault WHERE name = ? AND version <= ?")
+                    .bind(name)
+                    .bind(i64::from(version) - KEEP as i64)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+
+        // Persist `device_reset_pending = false` in the same transaction so a crash after commit
+        // cannot re-run `finish_device_reset()` and rotate the device key twice.
+        let cleared_rotation = if clear_reset_pending {
+            self.rotation().map(|mut r| {
+                r.device_reset_pending = false;
+                r
+            })
+        } else {
+            None
         };
-        let fresh: Zeroizing<[u8; 32]> = Zeroizing::new(rand::random());
-        let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(*fresh));
-        self.set_if_version(Self::MESH_DEVICE_KEY, &encoded, "reset", Some(v))
-            .await
-            .map_err(|e| anyhow::anyhow!("mesh/device_key: {e}"))?
-            .ok_or_else(|| anyhow::anyhow!("mesh/device_key: concurrent write; retry"))?;
-        Ok(true)
+        if let Some(state) = &cleared_rotation {
+            sqlx::query(
+                "INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            )
+            .bind(ROTATION)
+            .bind(serde_json::to_vec(state)?)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        tx.commit().await?;
+
+        if clear_reset_pending {
+            self.rotation.send_if_modified(|r| {
+                let Some(r) = r.as_mut() else {
+                    return false;
+                };
+                if !r.device_reset_pending {
+                    return false;
+                }
+                r.device_reset_pending = false;
+                true
+            });
+        }
+        if wrote {
+            self.refresh().await?;
+        }
+        Ok(wrote)
     }
 
     /// 183 R1 (D11): finish a pending device-key reset the current rotation recorded: a new
-    /// `mesh/device_key` version, then the flag cleared. `Ok(true)` = a key was written.
+    /// `mesh/device_key` (and `mesh/device_mlkem_key`) version, then the flag cleared in the same
+    /// transaction so retries and post-commit restarts never rotate twice.
+    /// `Ok(true)` = a key was written.
     pub async fn finish_device_reset(&self) -> anyhow::Result<bool> {
         let pending = || {
             self.rotation()
@@ -908,9 +1053,6 @@ impl Vault {
         if !pending() {
             return Ok(false);
         }
-        let wrote = self.rotate_device_key().await?;
-        self.update_rotation(|r| r.device_reset_pending = false)
-            .await;
-        Ok(wrote)
+        self.rotate_device_key_tx(true).await
     }
 }

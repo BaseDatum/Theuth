@@ -46,19 +46,32 @@ export const needsLink = (node: CloudNode | null): node is CloudNode & { link: N
  */
 export async function linkNode(deps: LinkDeps, name: string, password: string): Promise<{ engine: Engine; vault: VaultOutcome }> {
   const key = await deps.api.cloud_link_pairing(name)
-  const engine = await deps.pair(key, deps.deviceName)
+  let engine = await deps.pair(key, deps.deviceName)
   await deps.api.cloud_link_paired(name)
   if (!password) return { engine, vault: 'none' }
   let vault: VaultOutcome = 'failed'
   try {
-    const c = await deps.open(engine)
+    let c: Awaited<ReturnType<LinkDeps['open']>> | null = await deps.open(engine)
     try {
+      // 241 review fix 6: phone-only claims pair via #1 (no mlkemPub). If the first session
+      // learned the node's mlkem_pub from SessionHello (persisted into useEngines by
+      // LinkTransport), close and reconnect once over theuth-link-2 before transmitting the
+      // vault master password. Unupgraded nodes that never offer mlkem_pub stay on link-1.
+      if (!engine.mlkemPub) {
+        const upgraded = useEngines.getState().engines.find((e) => e.id === engine.id)
+        if (upgraded?.mlkemPub) {
+          engine = upgraded
+          c.close()
+          c = null
+          c = await deps.open(engine)
+        }
+      }
       await vaultApi(c).addPassword(null, password)
       vault = 'set'
     } catch (e) {
       vault = isUnsupported(e) ? 'unsupported' : 'failed'
     } finally {
-      c.close()
+      c?.close()
     }
   } catch {
     vault = 'failed'

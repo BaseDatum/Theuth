@@ -120,8 +120,8 @@ function Pairing({ onDone }: { onDone(): void }) {
         <DialogDescription className="text-[15px] leading-relaxed">Reach your agents from anywhere. Scan the code with your phone's camera.</DialogDescription>
       </DialogHeader>
       <div className="flex flex-col items-center gap-4">
-        <div className={`flex size-[236px] items-center justify-center rounded-xl p-2 ${p ? 'bg-white' : 'bg-layer-2'} ${expired ? 'opacity-30' : ''}`}>
-          {p ? <QRCodeSVG value={p.string} size={220} marginSize={2} aria-label="Pairing code" role="img" /> : start.isError ? null : <LoaderCircle className="size-6 animate-spin text-fg-tertiary motion-reduce:animate-none" aria-label="Making a code" />}
+        <div className={`flex size-[316px] items-center justify-center rounded-xl p-2 ${p ? 'bg-white' : 'bg-layer-2'} ${expired ? 'opacity-30' : ''}`}>
+          {p ? <QRCodeSVG value={p.string} size={300} level="L" marginSize={2} aria-label="Pairing code" role="img" /> : start.isError ? null : <LoaderCircle className="size-6 animate-spin text-fg-tertiary motion-reduce:animate-none" aria-label="Making a code" />}
         </div>
         {start.isError && (
           <div role="alert" className="flex flex-col items-center gap-2 text-center text-[13px] text-danger">

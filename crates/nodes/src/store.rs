@@ -35,12 +35,27 @@ pub struct Row {
     /// Device ids revoked here while the node was offline (32 §8.4).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub revoke_pending: Vec<String>,
+    /// Node's pinned ML-KEM-768 encapsulation key (base64url, 1579 chars, 241 §3.5);
+    /// `None` until paired via v2 or learned opportunistically from a link-1 `SessionHello`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mlkem_pub: Option<String>,
     /// The node refused our `IK` (32 §6.3). Not persisted: the next start retries.
     #[serde(skip)]
     pub revoked: bool,
 }
 
 impl Row {
+    /// Decode and FIPS 203-validate the stored `mlkem_pub` if present.
+    /// Returns `Err` when a stored value is malformed so callers never silently downgrade to link-1.
+    pub fn mlkem_pub_bytes(&self) -> anyhow::Result<Option<[u8; link::identity::MLKEM768_PK_LEN]>> {
+        match &self.mlkem_pub {
+            None => Ok(None),
+            Some(s) => link::identity::decode_mlkem_pub(s)
+                .map(Some)
+                .ok_or_else(|| anyhow::anyhow!("stored mlkem_pub for node {} is invalid", self.id)),
+        }
+    }
+
     /// UI shape with the live bits supplied by the caller.
     pub fn node(&self, online: bool, children: u32) -> Node {
         Node {
@@ -159,20 +174,38 @@ mod tests {
             paired_at_ms: 1,
             last_seen_ms: 0,
             revoke_pending: vec!["abcdefgh".into()],
+            mlkem_pub: None,
             revoked: true,
         })
         .unwrap();
         let text = std::fs::read_to_string(dir.join("nodes.yaml")).unwrap();
         assert!(text.contains(&format!("pub: {}", b64(&key))), "{text}");
         assert!(!text.contains("revoked"), "{text}");
+        assert!(!text.contains("mlkem_pub"), "{text}");
         let again = Store::load(&dir);
         let r = again.by_id(&b64(&key)).unwrap();
         assert_eq!(
-            (r.key, r.name.as_str(), r.revoked),
-            (key, "build-box", false)
+            (r.key, r.name.as_str(), r.revoked, r.mlkem_pub.as_deref()),
+            (key, "build-box", false, None)
         );
         assert_eq!(r.revoke_pending, ["abcdefgh"]);
+
+        // Persist optional mlkem_pub and verify round-trip.
         let mut again = again;
+        let pk_b64 = link::identity::MlKemIdentity::generate().public_b64();
+        again.by_id_mut(&b64(&key)).unwrap().mlkem_pub = Some(pk_b64.clone());
+        again.save().unwrap();
+        let reloaded = Store::load(&dir);
+        let r = reloaded.by_id(&b64(&key)).unwrap();
+        assert_eq!(r.mlkem_pub.as_deref(), Some(pk_b64.as_str()));
+        assert!(r.mlkem_pub_bytes().unwrap().is_some());
+
+        // Corrupt stored mlkem_pub must fail rather than silently downgrading to None.
+        let mut corrupt = r.clone();
+        corrupt.mlkem_pub = Some("not-a-valid-mlkem-key".into());
+        assert!(corrupt.mlkem_pub_bytes().is_err());
+
+        let mut again = reloaded;
         assert!(again.remove(&b64(&key)).unwrap().is_some());
         assert!(Store::load(&dir).rows().is_empty());
         let _ = std::fs::remove_dir_all(&dir);

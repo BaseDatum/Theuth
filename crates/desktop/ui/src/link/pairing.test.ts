@@ -1,13 +1,27 @@
 // `parsePairingKey` cases, then pairing and a session over an in-process fake
 // relay + engine (Noise responder built from the same primitives, so this is a
 // protocol-flow check; the byte-level check against published vectors is noise.test.ts).
+import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
 import { expect, test, vi } from 'vitest'
 import { RpcClient } from '@/rpc/client'
 import { OP_PRESENCE, Reassembler, decodeFrame, encodeData, recordMax, splitRecords } from './frames'
 import { useEngines } from './engines'
-import { type Identity, b64url, generateIdentity, unb64url } from './keys'
-import { type CipherState, SymmetricState, concat, dh, prologue } from './noise'
-import { pair, parsePairingKey } from './pairing'
+import { type Identity, MLKEM768_CT_LEN, b64url, generateIdentity, isValidMlkemPub, mlkemKeypairFromSeed, unb64url } from './keys'
+import {
+  type CipherState,
+  LINK2_INFO_PAIR,
+  LINK2_INFO_SESSION,
+  LINK2_KIND_PAIR,
+  LINK2_KIND_SESSION,
+  LINK2_SALT,
+  SymmetricState,
+  concat,
+  dh,
+  hkdfSha256,
+  prologue,
+  prologueV2,
+} from './noise'
+import { SUBPROTOCOLS, pair, parsePairingKey } from './pairing'
 import { LinkTransport } from './transport'
 
 const utf8 = new TextEncoder()
@@ -43,7 +57,37 @@ test('parsePairingKey: a 4th part is the pending id of a mesh pairing (69 §5); 
   expect(parsePairingKey(`${s.slice(0, -'QWJDLV8xMjM'.length)}`)).toBeNull() // empty 4th part
 })
 
-/** Noise IK / IKpsk2 responder: `msg1 → { payload, rs, reply(payload) → { msg2, send, recv } }`. */
+test('parsePairingKey: #2. pairing strings (4-part engine and 5-part mesh) validate 1184-byte ML-KEM-768 pubkey', () => {
+  const pub = new Uint8Array(32).fill(1)
+  const secret = new Uint8Array(32).fill(2)
+  const { mlkemPub } = mlkemKeypairFromSeed(new Uint8Array(64).fill(5))
+  const mlkemB64 = b64url(mlkemPub)
+  const keysB64 = b64url(concat(pub, secret))
+  const nameB64 = b64url(utf8.encode('Studio Mac'))
+
+  // 4 parts = v2 engine pairing
+  const eng = parsePairingKey(`https://relay.example.com:8787/link#2.${keysB64}.${nameB64}.${mlkemB64}`)
+  expect(eng).toMatchObject({ relayHost: 'relay.example.com:8787', secure: true, name: 'Studio Mac', engineId: b64url(pub) })
+  expect(eng?.pending).toBeUndefined()
+  expect(eng?.mlkemPub).toEqual(mlkemPub)
+
+  // 5 parts = v2 mesh pairing
+  const pendingB64 = b64url(utf8.encode('AbC-_123'))
+  const mesh = parsePairingKey(`http://localhost:8787/link#2.${keysB64}.d29yaw.${pendingB64}.${mlkemB64}`)
+  expect(mesh).toMatchObject({ relayHost: 'localhost:8787', secure: false, name: 'work', engineId: b64url(pub), pending: 'AbC-_123' })
+  expect(mesh?.mlkemPub).toEqual(mlkemPub)
+
+  // Reject wrong part counts, empty pending, bad length, bad base64url, and invalid FIPS 203 modulus
+  expect(parsePairingKey(`https://relay.example/link#2.${keysB64}.${nameB64}`)).toBeNull() // 3 parts
+  expect(parsePairingKey(`https://relay.example/link#2.${keysB64}.${nameB64}.${pendingB64}.${mlkemB64}.extra`)).toBeNull() // 6 parts
+  expect(parsePairingKey(`https://relay.example/link#2.${keysB64}.${nameB64}..${mlkemB64}`)).toBeNull() // empty pending
+  expect(parsePairingKey(`https://relay.example/link#2.${keysB64}.${nameB64}.${b64url(mlkemPub.subarray(0, 1183))}`)).toBeNull()
+  expect(parsePairingKey(`https://relay.example/link#2.${keysB64}.${nameB64}.not/base64url`)).toBeNull()
+  const badMod = new Uint8Array(1184).fill(0xff)
+  expect(parsePairingKey(`https://relay.example/link#2.${keysB64}.${nameB64}.${b64url(badMod)}`)).toBeNull()
+})
+
+/** Noise IK / IKpsk2 v1 responder: `msg1 → { payload, rs, reply(payload) → { msg2, send, recv } }`. */
 async function respond(s: Identity, engineId: string, msg1: Uint8Array<ArrayBuffer>, psk?: Uint8Array<ArrayBuffer>) {
   const ss = await SymmetricState.init(psk ? 'Noise_IKpsk2_25519_AESGCM_SHA256' : 'Noise_IK_25519_AESGCM_SHA256')
   await ss.mixHash(prologue(engineId))
@@ -72,24 +116,75 @@ async function respond(s: Identity, engineId: string, msg1: Uint8Array<ArrayBuff
   }
 }
 
+/** `theuth-link-2` `Noise_IKpsk2_25519_AESGCM_SHA256` responder (241 §3.3 A/B). */
+async function respondV2(s: Identity, msg1: Uint8Array<ArrayBuffer>, pairingPsk: Uint8Array<ArrayBuffer> | null) {
+  const ss = await SymmetricState.init('Noise_IKpsk2_25519_AESGCM_SHA256')
+  await ss.mixHash(await prologueV2(s.pub, s.mlkemPub))
+  await ss.mixHash(s.pub)
+  const re = msg1.subarray(0, 32)
+  await ss.mixHash(re)
+  await ss.mixKey(re)
+  await ss.mixKey(await dh(s.priv, re))
+  const rs = await ss.decryptAndHash(msg1.subarray(32, 80))
+  await ss.mixKey(await dh(s.priv, rs))
+  const payload1 = await ss.decryptAndHash(msg1.subarray(80))
+  const kind = payload1[0]
+  if (kind !== LINK2_KIND_SESSION && kind !== LINK2_KIND_PAIR) throw new Error('bad kind')
+  if (payload1.length < 1 + MLKEM768_CT_LEN) throw new Error('short v2 payload')
+  const ct = payload1.subarray(1, 1 + MLKEM768_CT_LEN)
+  const tail = payload1.subarray(1 + MLKEM768_CT_LEN)
+  const mlkemSs = new Uint8Array(ml_kem768.decapsulate(ct, s.mlkemSecret))
+  const pairing = kind === LINK2_KIND_PAIR
+  if (pairing && !pairingPsk) return null
+  const psk = pairing
+    ? await hkdfSha256(LINK2_SALT, concat(pairingPsk!, mlkemSs), LINK2_INFO_PAIR)
+    : await hkdfSha256(LINK2_SALT, mlkemSs, LINK2_INFO_SESSION)
+  return {
+    pairing,
+    payload: tail,
+    rs,
+    async reply(p: Uint8Array<ArrayBuffer>) {
+      const e = await generateIdentity()
+      await ss.mixHash(e.pub)
+      await ss.mixKey(e.pub)
+      await ss.mixKey(await dh(e.priv, re))
+      await ss.mixKey(await dh(e.priv, rs))
+      await ss.mixKeyAndHash(psk)
+      const msg2 = concat(e.pub, await ss.encryptAndHash(p))
+      const [c1, c2] = await ss.split()
+      return { msg2, send: c2, recv: c1 }
+    },
+  }
+}
+
 type Conn = { keys?: { send: CipherState; recv: CipherState }; asm: Reassembler; subs: number; enrol?: string }
 
 /** One engine behind one relay, driving fake device sockets. */
 class FakeEngine {
   static: Promise<Identity> = generateIdentity()
   id = ''
+  mlkemPubB64 = ''
   psk: Uint8Array<ArrayBuffer> | null = null
   enrolled: string[] = []
   online = true
   /** `false`: the relay refuses TCP; every new socket closes without opening. */
   reachable = true
+  /** `true`: accepts v2 `IKpsk2` handshakes (241 §3.4). */
+  v2Enabled = true
+  /** When set, included as `mlkem_pub` on link-1 `SessionHello` (opportunistic upgrade). */
+  advertiseMlkemOnV1: string | undefined = undefined
+  handshakes: Array<{ version: 1 | 2; pairing: boolean; msg1Len: number }> = []
+  seenMsg1Lengths: number[] = []
+  lastPairHello: Record<string, unknown> | null = null
   attempts = 0
   sockets = new Set<FakeSocket>()
   requests: string[] = []
   #conns = new Map<FakeSocket, Conn>()
 
   async ready() {
-    this.id = b64url((await this.static).pub)
+    const s = await this.static
+    this.id = b64url(s.pub)
+    this.mlkemPubB64 = b64url(s.mlkemPub)
     return this
   }
 
@@ -113,22 +208,46 @@ class FakeEngine {
     const conn = this.#conns.get(ws)!
     const s = await this.static
     if (!conn.keys) {
-      let r = await respond(s, this.id, f.payload).catch(() => null)
+      this.seenMsg1Lengths.push(f.payload.length)
+      let version: 1 | 2 = 1
       let pairing = false
-      if (!r && this.psk) {
-        r = await respond(s, this.id, f.payload, this.psk)
-        pairing = true
+      let r: { payload: Uint8Array<ArrayBuffer>; rs: Uint8Array<ArrayBuffer>; reply(p: Uint8Array<ArrayBuffer>): Promise<{ msg2: Uint8Array<ArrayBuffer>; send: CipherState; recv: CipherState }> } | null = null
+      if (this.v2Enabled && f.payload.length >= 1185) {
+        const v2 = await respondV2(s, f.payload, this.psk).catch(() => null)
+        if (v2) {
+          r = v2
+          pairing = v2.pairing
+          version = 2
+        }
+      }
+      if (!r) {
+        r = await respond(s, this.id, f.payload).catch(() => null)
+        if (!r && this.psk) {
+          r = await respond(s, this.id, f.payload, this.psk).catch(() => null)
+          pairing = true
+        }
       }
       if (!r || (!pairing && !this.enrolled.includes(b64url(r.rs)))) {
         ws.deliver(Uint8Array.of(0x03, 3))
         ws.close()
         return
       }
+      this.handshakes.push({ version, pairing, msg1Len: f.payload.length })
       if (pairing) {
-        expect(JSON.parse(text.decode(r.payload))).toEqual({ name: 'Test phone', platform: 'web' })
+        const hello = JSON.parse(text.decode(r.payload)) as Record<string, unknown>
+        this.lastPairHello = hello
+        expect(hello.name).toBe('Test phone')
+        expect(hello.platform).toBe('web')
+        expect(typeof hello.mlkem_pub).toBe('string')
+        const decodedMlkem = unb64url(hello.mlkem_pub as string)
+        expect(decodedMlkem && isValidMlkemPub(decodedMlkem)).toBe(true)
         conn.enrol = b64url(r.rs)
       } else expect(r.payload).toEqual(EMPTY)
-      const { msg2, send, recv } = await r.reply(utf8.encode(JSON.stringify(pairing ? { name: 'Fake engine' } : { name: 'Fake engine', version: '0.0' })))
+      const sessionHello =
+        version === 1 && this.advertiseMlkemOnV1 !== undefined
+          ? { name: 'Fake engine', version: '0.0', mlkem_pub: this.advertiseMlkemOnV1 }
+          : { name: 'Fake engine', version: '0.0' }
+      const { msg2, send, recv } = await r.reply(utf8.encode(JSON.stringify(pairing ? { name: 'Fake engine' } : sessionHello)))
       conn.keys = { send, recv }
       ws.deliver(encodeData(msg2))
       return
@@ -172,7 +291,7 @@ class FakeSocket {
 
   constructor(url: string, protocols: string[]) {
     this.url = url
-    expect(protocols).toEqual(['theuth-link-1'])
+    expect(protocols).toEqual([...SUBPROTOCOLS])
     expect(url).toBe(`ws://relay.test/h/${FakeSocket.engine.id}`)
     FakeSocket.engine.attempts++
     queueMicrotask(() => {
@@ -356,4 +475,144 @@ test('session: relay refuses two upgrades, then accepts → open; served from th
   } finally {
     vi.unstubAllGlobals()
   }
+})
+
+// ---- theuth-link-2 (design 241) ----
+
+const keyV2 = (h: FakeEngine, secret: Uint8Array<ArrayBuffer>, pending?: string) => {
+  const base = `http://relay.test/link#2.${b64url(concat(unb64url(h.id) as Uint8Array<ArrayBuffer>, secret))}.${b64url(utf8.encode('Fake'))}`
+  return pending ? `${base}.${b64url(utf8.encode(pending))}.${h.mlkemPubB64}` : `${base}.${h.mlkemPubB64}`
+}
+
+test('v2 pair: #2. pairing string runs hybrid IKpsk2, sends mlkem_pub, persists engine.mlkemPub, rejects wrong secret', async () => {
+  const h = await new FakeEngine().ready()
+  FakeSocket.engine = h
+  const device = await generateIdentity()
+  const identity = () => Promise.resolve(device)
+  h.psk = crypto.getRandomValues(new Uint8Array(32))
+
+  // Wrong pairing secret → rejected, not enrolled
+  await expect(pair(keyV2(h, new Uint8Array(32).fill(9)), 'Test phone', { ws: WS, identity })).rejects.toThrow('expired or used key')
+  expect(h.enrolled).toEqual([])
+
+  // Valid 5-part mesh v2 pairing
+  const engine = await pair(keyV2(h, h.psk, 'pend-42'), 'Test phone', { ws: WS, identity })
+  expect(engine).toMatchObject({ id: h.id, name: 'Fake engine', kind: 'mesh', meshName: 'Fake', mlkemPub: h.mlkemPubB64 })
+  expect(h.enrolled).toEqual([b64url(device.pub)])
+  expect(h.handshakes.at(-1)).toMatchObject({ version: 2, pairing: true })
+  expect(h.lastPairHello).toMatchObject({ name: 'Test phone', platform: 'web', pending: 'pend-42', mlkem_pub: b64url(device.mlkemPub) })
+  expect(useEngines.getState().engines.find((x) => x.id === h.id)?.mlkemPub).toBe(h.mlkemPubB64)
+})
+
+test('v2 session: pinned engine.mlkemPub uses hybrid IKpsk2 and completes RPC round trip', async () => {
+  const h = await new FakeEngine().ready()
+  FakeSocket.engine = h
+  const device = await generateIdentity()
+  h.enrolled.push(b64url(device.pub))
+  const engine = {
+    id: h.id,
+    name: 'PQ Mac',
+    relayHost: 'relay.test',
+    secure: false,
+    pairedAt: 1,
+    lastSeen: 1,
+    order: 0,
+    kind: 'engine' as const,
+    mlkemPub: h.mlkemPubB64,
+  }
+  useEngines.getState().add(engine)
+  const client = new RpcClient(new LinkTransport(engine, { ws: WS, identity: () => Promise.resolve(device) }))
+  await client.connect()
+  expect(h.handshakes).toHaveLength(1)
+  expect(h.handshakes[0]).toEqual({ version: 2, pairing: false, msg1Len: 1185 })
+  expect(await client.call('list_sessions', [])).toEqual([])
+  client.close()
+})
+
+test('opportunistic upgrade: link-1 SessionHello with valid mlkem_pub persists it so next connect uses link-2', async () => {
+  const h = await new FakeEngine().ready()
+  FakeSocket.engine = h
+  const device = await generateIdentity()
+  h.enrolled.push(b64url(device.pub))
+  h.advertiseMlkemOnV1 = h.mlkemPubB64
+  const engine = { id: h.id, name: 'Legacy Mac', relayHost: 'relay.test', secure: false, pairedAt: 1, lastSeen: 1, order: 0, kind: 'engine' as const }
+  useEngines.getState().add(engine)
+  const t = new LinkTransport(engine, { ws: WS, identity: () => Promise.resolve(device) })
+  const client = new RpcClient(t)
+  const states: string[] = []
+  client.onState((s) => states.push(s))
+  await client.connect()
+
+  // First connect used link-1 and persisted the advertised mlkem_pub.
+  expect(h.handshakes).toHaveLength(1)
+  expect(h.handshakes[0]).toMatchObject({ version: 1, pairing: false })
+  expect(useEngines.getState().engines.find((x) => x.id === h.id)?.mlkemPub).toBe(h.mlkemPubB64)
+
+  // Reconnect (presence flip) on the SAME transport automatically upgrades to link-2!
+  h.setOnline(false)
+  await until(() => states.at(-1) === 'reconnecting')
+  h.setOnline(true)
+  await until(() => states.at(-1) === 'open')
+  expect(h.handshakes).toHaveLength(2)
+  expect(h.handshakes[1]).toEqual({ version: 2, pairing: false, msg1Len: 1185 })
+  expect(await client.call('list_sessions', [])).toEqual([])
+  client.close()
+})
+
+test('opportunistic upgrade ignores invalid mlkem_pub in link-1 SessionHello', async () => {
+  const h = await new FakeEngine().ready()
+  FakeSocket.engine = h
+  const device = await generateIdentity()
+  h.enrolled.push(b64url(device.pub))
+  h.advertiseMlkemOnV1 = b64url(new Uint8Array(1184).fill(0xff)) // invalid FIPS 203 modulus
+  const engine = { id: h.id, name: 'Bad Adv', relayHost: 'relay.test', secure: false, pairedAt: 1, lastSeen: 1, order: 0, kind: 'engine' as const }
+  useEngines.getState().add(engine)
+  const client = new RpcClient(new LinkTransport(engine, { ws: WS, identity: () => Promise.resolve(device) }))
+  await client.connect()
+  expect(useEngines.getState().engines.find((x) => x.id === h.id)?.mlkemPub).toBeUndefined()
+  client.close()
+})
+
+test('no-downgrade: pinned engine.mlkemPub never falls back to link-1 when peer rejects v2 or stored key is corrupt', async () => {
+  const h = await new FakeEngine().ready()
+  FakeSocket.engine = h
+  h.v2Enabled = false // v1-only engine
+  const device = await generateIdentity()
+  h.enrolled.push(b64url(device.pub))
+
+  // 1. Pinned valid mlkemPub against a v1-only engine: v2 msg1 is refused; NEVER falls back to link-1.
+  const pinned = {
+    id: h.id,
+    name: 'Pinned Mac',
+    relayHost: 'relay.test',
+    secure: false,
+    pairedAt: 1,
+    lastSeen: 1,
+    order: 0,
+    kind: 'engine' as const,
+    mlkemPub: h.mlkemPubB64,
+  }
+  useEngines.getState().add(pinned)
+  const closedReasons: number[] = []
+  const t1 = new LinkTransport(pinned, {
+    ws: WS,
+    identity: () => Promise.resolve(device),
+    onClose: (r) => closedReasons.push(r),
+  })
+  await expect(t1.connect()).rejects.toThrow()
+  expect(h.seenMsg1Lengths).toEqual([1185])
+  expect(h.handshakes).toEqual([]) // link-1 handshake was never sent or completed
+  expect(closedReasons).toEqual([3])
+  expect(useEngines.getState().link[h.id]).toMatchObject({ phase: 'lost', sticky: 'revoked' })
+  expect(useEngines.getState().engines.find((x) => x.id === h.id)?.mlkemPub).toBe(h.mlkemPubB64)
+  t1.close()
+
+  // 2. Corrupted stored mlkemPub: throws immediately and sends ZERO link-1 frames.
+  h.seenMsg1Lengths = []
+  const corrupt = { ...pinned, mlkemPub: 'not-a-valid-mlkem-key' }
+  useEngines.getState().add(corrupt)
+  const t2 = new LinkTransport(corrupt, { ws: WS, identity: () => Promise.resolve(device) })
+  await expect(t2.connect()).rejects.toThrow('invalid stored ML-KEM public key')
+  expect(h.seenMsg1Lengths).toEqual([])
+  t2.close()
 })

@@ -1,15 +1,46 @@
 // Cacophony's published vectors (`vectors/cacophony.txt`) for the two patterns
-// the device runs as initiator. Node 22+ (X25519 in WebCrypto); run under 26.7.
-import { createPrivateKey, createPublicKey } from 'node:crypto'
+// the device runs as initiator, plus `theuth-link-2` (241) HKDF, prologue,
+// ML-KEM-768 hybrid `IKpsk2` session/pair round trips, deterministic seams, and tamper cases.
+import { createHash, createPrivateKey, createPublicKey, hkdfSync } from 'node:crypto'
+import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
 import { expect, test } from 'vitest'
-import { importPrivate } from './keys'
-import { handshakeIK, handshakeIKpsk2, prologue } from './noise'
+import {
+  MLKEM768_CT_LEN,
+  MLKEM768_PK_LEN,
+  type X25519Keypair,
+  b64url,
+  generateIdentity,
+  importPrivate,
+  mlkemKeypairFromSeed,
+} from './keys'
+import {
+  type CipherState,
+  LINK2_INFO_PAIR,
+  LINK2_INFO_SESSION,
+  LINK2_INFO_UPLINK,
+  LINK2_KIND_PAIR,
+  LINK2_KIND_SESSION,
+  LINK2_SALT,
+  SymmetricState,
+  concat,
+  dh,
+  handshakeIK,
+  handshakeIKpsk2,
+  handshakeV2Pair,
+  handshakeV2Session,
+  hkdfSha256,
+  prologue,
+  prologueV2,
+} from './noise'
 
 const hex = (s: string) => Uint8Array.from(Buffer.from(s, 'hex'))
 const toHex = (b: Uint8Array<ArrayBuffer>) => Buffer.from(b).toString('hex')
+const utf8 = new TextEncoder()
+const text = new TextDecoder()
+const EMPTY = new Uint8Array(0)
 
 /** Raw private → `{ priv, pub }` (public derived through node:crypto; WebCrypto cannot). */
-async function keypair(raw: string) {
+async function keypair(raw: string): Promise<X25519Keypair> {
   const priv = await importPrivate(hex(raw))
   const der = Buffer.concat([Buffer.from('302e020100300506032b656e04220420', 'hex'), Buffer.from(raw, 'hex')])
   const pub = createPublicKey(createPrivateKey({ key: der, format: 'der', type: 'pkcs8' })).export({ type: 'spki', format: 'der' })
@@ -88,4 +119,227 @@ test('IK: a tampered message 2 fails to decrypt', async () => {
 
 test('prologue is "theuth-link-1" followed by the engine id', () => {
   expect(new TextDecoder().decode(prologue('abc'))).toBe('theuth-link-1abc')
+})
+
+// ---- theuth-link-2 (design 241) ----
+
+test('hkdfSha256 matches RFC 5869 test vectors (A.1 and A.3) and node:crypto hkdfSync', async () => {
+  // RFC 5869 Appendix A.1 (Test Case 1, SHA-256, first 32 bytes of OKM).
+  const ikm1 = hex('0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b')
+  const salt1 = hex('000102030405060708090a0b0c')
+  const info1 = hex('f0f1f2f3f4f5f6f7f8f9')
+  expect(toHex(await hkdfSha256(salt1, ikm1, info1))).toBe(
+    '3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf',
+  )
+
+  // RFC 5869 Appendix A.3 (Test Case 3, zero-length salt & info, first 32 bytes of OKM).
+  expect(toHex(await hkdfSha256(EMPTY, ikm1, EMPTY))).toBe(
+    '8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d',
+  )
+
+  // Cross-check link-2 domain separations against node:crypto hkdfSync.
+  const ss = new Uint8Array(32).fill(0x5a)
+  const psk = new Uint8Array(32).fill(0xa5)
+  for (const [ikm, info] of [
+    [concat(psk, ss), LINK2_INFO_PAIR],
+    [ss, LINK2_INFO_SESSION],
+    [ss, LINK2_INFO_UPLINK],
+  ] as const) {
+    const expected = new Uint8Array(hkdfSync('sha256', ikm, LINK2_SALT, info, 32))
+    expect(await hkdfSha256(LINK2_SALT, ikm, info)).toEqual(expected)
+  }
+})
+
+test('prologueV2 is 88 bytes: "theuth-link-2" || base64url(x25519_pub) || SHA-256(mlkem_pub)', async () => {
+  const xPub = new Uint8Array(32)
+  for (let i = 0; i < 32; i++) xPub[i] = i + 1
+  const { mlkemPub } = mlkemKeypairFromSeed(new Uint8Array(64).fill(3))
+
+  const pFromBytes = await prologueV2(xPub, mlkemPub)
+  const pFromId = await prologueV2(b64url(xPub), mlkemPub)
+  expect(pFromBytes).toEqual(pFromId)
+  expect(pFromBytes.length).toBe(88)
+  expect(text.decode(pFromBytes.subarray(0, 13))).toBe('theuth-link-2')
+  expect(text.decode(pFromBytes.subarray(13, 56))).toBe(b64url(xPub))
+  const expectedHash = new Uint8Array(createHash('sha256').update(mlkemPub).digest())
+  expect(pFromBytes.subarray(56, 88)).toEqual(expectedHash)
+
+  await expect(prologueV2(new Uint8Array(31), mlkemPub)).rejects.toThrow()
+  await expect(prologueV2(xPub, new Uint8Array(MLKEM768_PK_LEN - 1))).rejects.toThrow()
+})
+
+/** In-test `theuth-link-2` responder (`Noise_IKpsk2_25519_AESGCM_SHA256` + `ml_kem768.decapsulate`). */
+async function respondV2(
+  responder: { priv: CryptoKey; pub: Uint8Array<ArrayBuffer>; mlkemPub: Uint8Array<ArrayBuffer>; mlkemSecret: Uint8Array<ArrayBuffer> },
+  msg1: Uint8Array<ArrayBuffer>,
+  opts: {
+    pairingPsk?: Uint8Array<ArrayBuffer>
+    replyPayload: Uint8Array<ArrayBuffer>
+    ephemeral?: X25519Keypair
+    /** Test seam to tamper with `ct` right before decapsulation (exercises ML-KEM implicit rejection). */
+    tamperCtByte?: number
+  },
+): Promise<{
+  kind: number
+  mode?: number
+  hello?: Uint8Array<ArrayBuffer>
+  rs: Uint8Array<ArrayBuffer>
+  msg2: Uint8Array<ArrayBuffer>
+  handshakeHash: Uint8Array<ArrayBuffer>
+  send: CipherState
+  recv: CipherState
+}> {
+  const ss = await SymmetricState.init('Noise_IKpsk2_25519_AESGCM_SHA256')
+  await ss.mixHash(await prologueV2(responder.pub, responder.mlkemPub))
+  await ss.mixHash(responder.pub)
+
+  const re = msg1.subarray(0, 32)
+  await ss.mixHash(re)
+  await ss.mixKey(re)
+  await ss.mixKey(await dh(responder.priv, re))
+  const rs = await ss.decryptAndHash(msg1.subarray(32, 80))
+  await ss.mixKey(await dh(responder.priv, rs))
+  const payload1 = await ss.decryptAndHash(msg1.subarray(80))
+
+  const kind = payload1[0]!
+  const ct = new Uint8Array(payload1.subarray(1, 1 + MLKEM768_CT_LEN))
+  const tail = payload1.subarray(1 + MLKEM768_CT_LEN)
+  if (opts.tamperCtByte !== undefined) ct[opts.tamperCtByte]! ^= 0x01
+
+  const mlkemSs = new Uint8Array(ml_kem768.decapsulate(ct, responder.mlkemSecret))
+  let psk: Uint8Array<ArrayBuffer>
+  let mode: number | undefined
+  let hello: Uint8Array<ArrayBuffer> | undefined
+  if (kind === LINK2_KIND_SESSION) {
+    if (tail.length > 1) throw new Error('invalid v2 session tail')
+    mode = tail.length === 0 ? 0 : tail[0]!
+    psk = await hkdfSha256(LINK2_SALT, mlkemSs, LINK2_INFO_SESSION)
+  } else if (kind === LINK2_KIND_PAIR) {
+    if (!opts.pairingPsk) throw new Error('missing pairing PSK')
+    hello = tail
+    psk = await hkdfSha256(LINK2_SALT, concat(opts.pairingPsk, mlkemSs), LINK2_INFO_PAIR)
+  } else {
+    throw new Error(`unknown v2 kind: ${kind}`)
+  }
+
+  const e = opts.ephemeral ?? (await generateIdentity())
+  await ss.mixHash(e.pub)
+  await ss.mixKey(e.pub)
+  await ss.mixKey(await dh(e.priv, re))
+  await ss.mixKey(await dh(e.priv, rs))
+  await ss.mixKeyAndHash(psk)
+  const msg2 = concat(e.pub, await ss.encryptAndHash(opts.replyPayload))
+  const [c1, c2] = await ss.split()
+  return { kind, mode, hello, rs, msg2, handshakeHash: ss.h, send: c2, recv: c1 }
+}
+
+test('v2 session round trip (modes 0, 3, 4) with deterministic seams and bidirectional transport', async () => {
+  const initStatic = await keypair(COMMON.initStatic)
+  const initEph = await keypair(COMMON.initEphemeral)
+  const respStatic = await keypair(COMMON.respStatic)
+  const respKem = mlkemKeypairFromSeed(new Uint8Array(64).fill(0x11))
+  const responder = { ...respStatic, ...respKem }
+  const kemSeed = new Uint8Array(32).fill(0x22)
+  const respEph = await keypair('0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20')
+
+  for (const mode of [0, 3, 4] as const) {
+    const hs1 = await handshakeV2Session({
+      s: initStatic,
+      rs: responder.pub,
+      rsMlkem: responder.mlkemPub,
+      mode,
+      ephemeral: initEph,
+      kemSeed,
+    })
+    // 32(e) + 48(enc s) + 1(kind) + 1088(ct) + (0|1)(mode) + 16(tag) = 1185 | 1186 bytes.
+    expect(hs1.message.length).toBe(mode === 0 ? 1185 : 1186)
+
+    // Deterministic seam: identical inputs produce byte-identical msg1.
+    const hsDup = await handshakeV2Session({
+      s: initStatic,
+      rs: responder.pub,
+      rsMlkem: responder.mlkemPub,
+      mode,
+      ephemeral: initEph,
+      kemSeed,
+    })
+    expect(hsDup.message).toEqual(hs1.message)
+
+    const helloReply = utf8.encode(JSON.stringify({ name: 'Engine', version: '2.0' }))
+    const resp = await respondV2(responder, hs1.message, { replyPayload: helloReply, ephemeral: respEph })
+    expect(resp.kind).toBe(LINK2_KIND_SESSION)
+    expect(resp.mode).toBe(mode)
+    expect(resp.rs).toEqual(initStatic.pub)
+
+    const session = await hs1.finish(resp.msg2)
+    expect(session.payload).toEqual(helloReply)
+    expect(session.handshakeHash).toEqual(resp.handshakeHash)
+
+    // Bidirectional transport encryption/decryption.
+    const c2s = utf8.encode(`ping-mode-${mode}`)
+    const s2c = utf8.encode(`pong-mode-${mode}`)
+    expect(await resp.recv.decrypt(EMPTY, await session.send.encrypt(EMPTY, c2s))).toEqual(c2s)
+    expect(await session.recv.decrypt(EMPTY, await resp.send.encrypt(EMPTY, s2c))).toEqual(s2c)
+  }
+})
+
+test('v2 pair round trip and wrong pairing PSK rejection', async () => {
+  const device = await generateIdentity()
+  const responder = await generateIdentity()
+  const pairingPsk = new Uint8Array(32).fill(0x77)
+  const kemSeed = new Uint8Array(32).fill(0x33)
+  const hello = utf8.encode(JSON.stringify({ name: 'Phone', platform: 'ios', pending: 'p1', mlkem_pub: b64url(device.mlkemPub) }))
+  const accept = utf8.encode(JSON.stringify({ name: 'Home Mac' }))
+
+  const hs = await handshakeV2Pair({
+    s: device,
+    rs: responder.pub,
+    rsMlkem: responder.mlkemPub,
+    pairingPsk,
+    hello,
+    kemSeed,
+  })
+  expect(hs.message.length).toBe(32 + 48 + 1 + MLKEM768_CT_LEN + hello.length + 16)
+
+  const resp = await respondV2(responder, hs.message, { pairingPsk, replyPayload: accept })
+  expect(resp.kind).toBe(LINK2_KIND_PAIR)
+  expect(resp.hello).toEqual(hello)
+  expect(resp.rs).toEqual(device.pub)
+
+  const session = await hs.finish(resp.msg2)
+  expect(session.payload).toEqual(accept)
+  expect(session.handshakeHash).toEqual(resp.handshakeHash)
+  const firstReq = utf8.encode('{"jsonrpc":"2.0","id":1,"method":"info","params":[]}')
+  expect(await resp.recv.decrypt(EMPTY, await session.send.encrypt(EMPTY, firstReq))).toEqual(firstReq)
+
+  // Wrong pairing PSK → responder produces msg2 with mismatched psk2 → initiator rejects msg2.
+  const hsBad = await handshakeV2Pair({
+    s: device,
+    rs: responder.pub,
+    rsMlkem: responder.mlkemPub,
+    pairingPsk: new Uint8Array(32).fill(0x88),
+    hello,
+  })
+  const respBad = await respondV2(responder, hsBad.message, { pairingPsk, replyPayload: accept })
+  await expect(hsBad.finish(respBad.msg2)).rejects.toThrow()
+})
+
+test('v2 tamper: flipped ct byte triggers ML-KEM implicit rejection so msg2 fails; wire tamper fails msg1', async () => {
+  const device = await generateIdentity()
+  const responder = await generateIdentity()
+
+  // 1. Flipped ct byte during decapsulation → implicit rejection yields wrong ss → wrong psk2 → msg2 AEAD fails.
+  const hs = await handshakeV2Session({ s: device, rs: responder.pub, rsMlkem: responder.mlkemPub })
+  const resp = await respondV2(responder, hs.message, {
+    replyPayload: utf8.encode(JSON.stringify({ name: 'Engine', version: '2.0' })),
+    tamperCtByte: 42,
+  })
+  await expect(hs.finish(resp.msg2)).rejects.toThrow()
+
+  // 2. Wire bit-flip inside encrypted msg1 payload (ct region) → responder rejects msg1 immediately.
+  const tamperedMsg1 = new Uint8Array(hs.message)
+  tamperedMsg1[100]! ^= 0x01
+  await expect(
+    respondV2(responder, tamperedMsg1, { replyPayload: utf8.encode('{}') }),
+  ).rejects.toThrow()
 })

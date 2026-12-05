@@ -477,6 +477,8 @@ mod tests {
                 last_seen_ms: 0,
                 revoked_ms: None,
                 push,
+                mlkem_pub: None,
+                v2_confirmed_ms: None,
             }
         }
 

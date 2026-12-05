@@ -42,8 +42,15 @@ pub struct PendingRow {
 /// One queued mutation.
 #[derive(Clone, Debug)]
 pub enum Op {
-    /// Upsert a device row (a pairing).
+    /// Upsert a device row (including optional `mlkem_pub` and `v2_confirmed_ms`).
     PutDevice(Row),
+    /// Set `v2_confirmed_ms = at_ms` if not already set (first v2 session completed).
+    ConfirmV2 {
+        /// `Device.id`.
+        id: String,
+        /// Unix ms.
+        at_ms: u64,
+    },
     /// `revoked_ms = at_ms`: refused by every hub, the row stays.
     Revoke {
         /// `Device.id`.
@@ -148,7 +155,8 @@ impl Store {
     pub async fn devices(&self) -> anyhow::Result<Vec<Row>> {
         let rows = sqlx::query(
             "SELECT id, name, platform, static_pub, paired_ms, last_seen_ms, revoked_ms,
-                    push_family, push_token, push_app, push_flags, push_keys, push_via, push_at_ms, push_turns
+                    push_family, push_token, push_app, push_flags, push_keys, push_via, push_at_ms, push_turns,
+                    mlkem_pub, v2_confirmed_ms
              FROM devices
              ORDER BY paired_ms, id",
         )
@@ -196,6 +204,8 @@ impl Store {
                 last_seen_ms: r.get::<Option<i64>, _>("last_seen_ms").unwrap_or_default() as u64,
                 revoked_ms: r.get::<Option<i64>, _>("revoked_ms").map(|v| v as u64),
                 push,
+                mlkem_pub: r.get("mlkem_pub"),
+                v2_confirmed_ms: r.get::<Option<i64>, _>("v2_confirmed_ms").map(|v| v as u64),
             });
         }
         Ok(out)
@@ -227,15 +237,17 @@ async fn apply(pool: &SqlitePool, op: &Op) -> anyhow::Result<()> {
         Op::PutDevice(d) => {
             sqlx::query(
                 "INSERT INTO devices (id, name, platform, static_pub, paired_ms, last_seen_ms, revoked_ms,
-                                      push_family, push_token, push_app, push_flags, push_keys, push_via, push_at_ms, push_turns)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                      push_family, push_token, push_app, push_flags, push_keys, push_via, push_at_ms, push_turns,
+                                      mlkem_pub, v2_confirmed_ms)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(id) DO UPDATE SET name = excluded.name, platform = excluded.platform,
                  static_pub = excluded.static_pub, paired_ms = excluded.paired_ms,
                  last_seen_ms = excluded.last_seen_ms, revoked_ms = excluded.revoked_ms,
                  push_family = excluded.push_family, push_token = excluded.push_token,
                  push_app = excluded.push_app, push_flags = excluded.push_flags,
                  push_keys = excluded.push_keys, push_via = excluded.push_via,
-                 push_at_ms = excluded.push_at_ms, push_turns = excluded.push_turns",
+                 push_at_ms = excluded.push_at_ms, push_turns = excluded.push_turns,
+                 mlkem_pub = excluded.mlkem_pub, v2_confirmed_ms = excluded.v2_confirmed_ms",
             )
             .bind(&d.id)
             .bind(&d.name)
@@ -252,6 +264,17 @@ async fn apply(pool: &SqlitePool, op: &Op) -> anyhow::Result<()> {
             .bind(d.push.as_ref().map(|p| p.via.as_str()))
             .bind(d.push.as_ref().map(|p| p.at_ms as i64))
             .bind(i64::from(d.push.as_ref().is_none_or(|p| p.turns)))
+            .bind(d.mlkem_pub.as_deref())
+            .bind(d.v2_confirmed_ms.map(|v| v as i64))
+            .execute(pool)
+            .await?;
+        }
+        Op::ConfirmV2 { id, at_ms } => {
+            sqlx::query(
+                "UPDATE devices SET v2_confirmed_ms = ? WHERE id = ? AND v2_confirmed_ms IS NULL",
+            )
+            .bind(*at_ms as i64)
+            .bind(id)
             .execute(pool)
             .await?;
         }
@@ -376,6 +399,8 @@ mod tests {
             last_seen_ms: 0,
             revoked_ms: None,
             push: None,
+            mlkem_pub: None,
+            v2_confirmed_ms: None,
         };
         store.apply(&Op::PutDevice(row.clone())).await.unwrap();
         assert_eq!(store.devices().await.unwrap(), std::slice::from_ref(&row));
@@ -438,6 +463,8 @@ mod tests {
             last_seen_ms: 0,
             revoked_ms: None,
             push: None,
+            mlkem_pub: None,
+            v2_confirmed_ms: None,
         };
         store.apply(&Op::PutDevice(row.clone())).await.unwrap();
 

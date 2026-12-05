@@ -55,15 +55,15 @@ test('browser without a dev daemon: no local row, pairing needed once hydrated e
 
 test('hydrate: rows persisted before 69 get kind engine; a mesh row keeps its kind and name', async () => {
   const old = { id: 'e1', name: 'Studio Mac', relayHost: 'relay.test', secure: true, pairedAt: 1, lastSeen: 1, order: 0 }
-  const mesh = { ...old, id: 'm1', name: 'work hub', order: 1, kind: 'mesh', meshName: 'work' }
+  const mesh = { ...old, id: 'm1', name: 'work hub', order: 1, kind: 'mesh', meshName: 'work', mlkemPub: 'mlkem-b64url-value' }
   vi.doMock('./idb', () => ({ idbGet: () => Promise.resolve({ harnesses: [old, mesh], active: 'm1' }), idbPut: () => Promise.resolve() }))
   try {
     const m = await load(UA.linux, false)
     await m.hydrateEngines()
     const s = m.useEngines.getState()
-    expect(s.engines.map((h) => [h.id, h.kind, h.meshName])).toEqual([
-      ['e1', 'engine', undefined],
-      ['m1', 'mesh', 'work'],
+    expect(s.engines.map((h) => [h.id, h.kind, h.meshName, h.mlkemPub])).toEqual([
+      ['e1', 'engine', undefined, undefined],
+      ['m1', 'mesh', 'work', 'mlkem-b64url-value'],
     ])
     expect(s.active).toBe('m1')
     // `setMesh` refreshes the name from `mesh_status` and keeps the member count beside the row.

@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
+#[cfg(test)]
 use snow::Builder;
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
@@ -26,13 +27,17 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_util::sync::CancellationToken;
 
 use crate::conn;
-use crate::identity::{Identity, PROTOCOL, params};
+use crate::identity::Identity;
+#[cfg(test)]
+use crate::identity::{PROTOCOL, params};
 use crate::state::{ConnHandle, Ctx, UplinkHandle};
 use crate::types::LinkEvent;
 use crate::uplink::{
-    CAP_PUSH_GONE, CLOSE_HUB_MOVED, CLOSE_QUEUE_FULL, OP_CLOSE, OP_DATA, OP_HELLO, OP_OPEN,
-    OP_PUSH_GONE, frame, parse,
+    CLOSE_HUB_MOVED, CLOSE_QUEUE_FULL, OP_CLOSE, OP_DATA, OP_OPEN, OP_PUSH_GONE, frame,
+    hello_handshake, offered_subprotocol, parse, selected_v2,
 };
+#[cfg(test)]
+use crate::uplink::OP_HELLO;
 
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
@@ -47,10 +52,12 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
 const PING_EVERY: Duration = Duration::from_secs(20);
 const PONG_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// A running mesh uplink: its token and the serve gate.
+/// A running mesh uplink: its token, serve gate, and monotonic generation id.
 pub struct MeshUplink {
     cancel: CancellationToken,
     serve: watch::Sender<bool>,
+    has_mlkem: bool,
+    generation: u64,
 }
 
 impl MeshUplink {
@@ -62,12 +69,33 @@ impl MeshUplink {
         relay: String,
         token: CancellationToken,
     ) -> Self {
+        let has_mlkem = identity.mlkem.is_some();
+        let (generation, stale_tokens) = {
+            let mut st = ctx.lock();
+            st.mesh_uplink_gen = st.mesh_uplink_gen.wrapping_add(1);
+            st.mesh_uplink = None;
+            if let Some(m) = st.mesh.as_mut() {
+                m.connected = false;
+            }
+            let tokens: Vec<_> = st.mesh_conns.drain().map(|(_, h)| h.cancel).collect();
+            (st.mesh_uplink_gen, tokens)
+        };
+        for tok in stale_tokens {
+            tok.cancel();
+        }
         let (serve, rx) = watch::channel(true);
-        tokio::spawn(supervise(ctx, identity, relay, token.clone(), rx));
+        tokio::spawn(supervise(ctx, identity, relay, token.clone(), rx, generation));
         Self {
             cancel: token,
             serve,
+            has_mlkem,
+            generation,
         }
+    }
+
+    /// Whether this uplink was started with an ML-KEM-768 identity.
+    pub(crate) fn has_mlkem(&self) -> bool {
+        self.has_mlkem
     }
 
     /// Lease lost or shutdown: stop serving and never redial. The supervisor
@@ -81,6 +109,11 @@ impl MeshUplink {
     pub fn serving(&self) -> bool {
         *self.serve.borrow()
     }
+
+    /// Monotonic generation id assigned when this uplink started.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
 }
 
 /// Dial, register `identity` at `<relay>/h/<identity.id>?role=harness` and
@@ -92,15 +125,16 @@ pub async fn supervise(
     relay: String,
     cancel: CancellationToken,
     serve: watch::Receiver<bool>,
+    generation: u64,
 ) {
     let mut backoff = BACKOFF_MIN;
     while !cancel.is_cancelled() && *serve.borrow() {
         let started = tokio::time::Instant::now();
-        match run_once(&ctx, &identity, &relay, &cancel, &serve).await {
+        match run_once(&ctx, &identity, &relay, &cancel, &serve, generation).await {
             Ok(()) => {}
             Err(e) => tracing::info!("mesh uplink: {e:#}"),
         }
-        set_connected(&ctx, false, None, None).await;
+        set_connected(&ctx, generation, false, None, None).await;
         if cancel.is_cancelled() || !*serve.borrow() {
             break;
         }
@@ -120,14 +154,22 @@ pub async fn supervise(
 /// mesh conn: `hub_moved` tells each device `CLOSE 5` through `out` first (a
 /// graceful handover, 69 decision 6); otherwise the dead socket already cost
 /// them and the relay says `HARNESS_GONE`.
+///
+/// No-op unless `generation` still owns `State::mesh_uplink_gen` (prevents a
+/// stopping uplink from clobbering a replacement uplink's state or draining
+/// its conns). Returns `true` when `generation` still owns the uplink.
 async fn set_connected(
     ctx: &Ctx,
+    generation: u64,
     connected: bool,
     hub_moved: Option<&mpsc::Sender<Message>>,
     handle: Option<UplinkHandle>,
-) {
-    let (changed, moved, tokens) = {
+) -> bool {
+    let (owned, changed, moved, tokens) = {
         let mut st = ctx.lock();
+        if st.mesh_uplink_gen != generation {
+            return false;
+        }
         let changed = st.mesh.as_ref().is_some_and(|m| m.connected != connected);
         if let Some(m) = st.mesh.as_mut() {
             m.connected = connected;
@@ -151,7 +193,7 @@ async fn set_connected(
                 }
             }
         }
-        (changed, moved, tokens)
+        (true, changed, moved, tokens)
     };
     for tok in tokens {
         tok.cancel();
@@ -164,6 +206,7 @@ async fn set_connected(
     if changed {
         ctx.rt.publish(LinkEvent::MeshRelay { connected }).await;
     }
+    owned
 }
 
 /// One registration lifetime: [`crate::uplink::run_once`] against the mesh
@@ -177,6 +220,7 @@ async fn run_once(
     relay: &str,
     cancel: &CancellationToken,
     serve: &watch::Receiver<bool>,
+    generation: u64,
 ) -> anyhow::Result<()> {
     let url = format!(
         "{}/h/{}?role=harness",
@@ -184,12 +228,15 @@ async fn run_once(
         identity.id
     );
     let mut req = url.as_str().into_client_request()?;
-    req.headers_mut()
-        .insert("Sec-WebSocket-Protocol", PROTOCOL.parse()?);
-    let (ws, _) = tokio::select! {
+    req.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        offered_subprotocol(identity).parse()?,
+    );
+    let (ws, resp) = tokio::select! {
         _ = cancel.cancelled() => return Ok(()),
         r = tokio::time::timeout(DIAL_TIMEOUT, tokio_tungstenite::connect_async(req)) => r??,
     };
+    let use_v2 = selected_v2(&resp)?;
     let (mut sink, mut stream) = ws.split();
     let (out, mut out_rx) = mpsc::channel::<Message>(OUT_QUEUE);
     let writer = tokio::spawn(async move {
@@ -201,42 +248,25 @@ async fn run_once(
         let _ = sink.close().await;
     });
 
-    // HELLO: NK msg1 from the relay, msg2 from us (the relay proves we hold the mesh static).
-    let hello = tokio::select! {
-        _ = cancel.cancelled() => None,
-        m = tokio::time::timeout(DIAL_TIMEOUT, stream.next()) => m.ok().flatten().and_then(Result::ok),
+    let relay_caps = match hello_handshake(identity, use_v2, relay, &out, &mut stream, cancel).await
+    {
+        Ok(caps) => caps,
+        Err(e) => {
+            writer.abort();
+            return Err(e);
+        }
     };
-    let Some(Message::Binary(b)) = hello else {
-        writer.abort();
-        anyhow::bail!("no HELLO");
-    };
-    let Some((OP_HELLO, 0, msg1)) = parse(&b) else {
-        writer.abort();
-        anyhow::bail!("expected HELLO, got {:?}", b.first());
-    };
-    let prologue = identity.prologue();
-    let mut hs = Builder::new(params("NK")?)
-        .local_private_key(&identity.private)?
-        .prologue(&prologue)?
-        .build_responder()?;
-    let mut buf = vec![0u8; conn::MAX_MSG];
-    let payload_len = hs.read_message(&msg1, &mut buf)?;
-    let relay_caps = if payload_len > 0 { buf[0] } else { 0 };
-    if payload_len == 0 {
-        tracing::debug!(%relay, "mesh uplink: relay sent empty HELLO payload (caps=0)");
-    }
-    let n = hs.write_message(&[CAP_PUSH_GONE], &mut buf)?;
-    if out.send(frame(OP_HELLO, 0, &buf[..n])).await.is_err() {
-        anyhow::bail!("writer gone");
-    }
-    tracing::info!(id = %identity.id, relay_caps, "mesh uplink registered: serving paired devices");
+    tracing::info!(id = %identity.id, relay_caps, v2 = use_v2, "mesh uplink registered: serving paired devices");
     let handle = UplinkHandle {
         out: out.clone(),
         caps: relay_caps,
         relay_url: relay.to_owned(),
         warned_no_push: Arc::new(AtomicBool::new(false)),
     };
-    set_connected(ctx, true, None, Some(handle)).await;
+    if !set_connected(ctx, generation, true, None, Some(handle)).await {
+        writer.abort();
+        return Ok(());
+    }
 
     struct CancelOnDrop(CancellationToken);
     impl Drop for CancelOnDrop {
@@ -290,14 +320,20 @@ async fn run_once(
             OP_OPEN => {
                 let (tx, rx) = mpsc::channel(CONN_QUEUE);
                 let token = conn_root.0.child_token();
-                ctx.lock().mesh_conns.insert(
-                    id,
-                    ConnHandle {
-                        device: None,
-                        inbound: tx,
-                        cancel: token.clone(),
-                    },
-                );
+                {
+                    let mut st = ctx.lock();
+                    if st.mesh_uplink_gen != generation {
+                        break Ok(());
+                    }
+                    st.mesh_conns.insert(
+                        id,
+                        ConnHandle {
+                            device: None,
+                            inbound: tx,
+                            cancel: token.clone(),
+                        },
+                    );
+                }
                 tokio::spawn(conn::run_mesh(conn::Conn {
                     ctx: ctx.clone(),
                     id,
@@ -307,17 +343,31 @@ async fn run_once(
                 }));
             }
             OP_DATA => {
-                let full = match ctx.lock().mesh_conns.get(&id) {
-                    Some(c) => c.inbound.try_send(payload).is_err(),
-                    None => continue,
+                let full = {
+                    let st = ctx.lock();
+                    if st.mesh_uplink_gen != generation {
+                        break Ok(());
+                    }
+                    match st.mesh_conns.get(&id) {
+                        Some(c) => c.inbound.try_send(payload).is_err(),
+                        None => continue,
+                    }
                 };
                 if full {
-                    ctx.lock().mesh_conns.remove(&id);
+                    let mut st = ctx.lock();
+                    if st.mesh_uplink_gen == generation {
+                        st.mesh_conns.remove(&id);
+                    }
+                    drop(st);
                     let _ = out.try_send(frame(OP_CLOSE, id, &[CLOSE_QUEUE_FULL]));
                 }
             }
             OP_CLOSE => {
-                ctx.lock().mesh_conns.remove(&id);
+                let mut st = ctx.lock();
+                if st.mesh_uplink_gen != generation {
+                    break Ok(());
+                }
+                st.mesh_conns.remove(&id);
             }
             OP_PUSH_GONE => {
                 if id == 0 && payload.len() == 9 {
@@ -338,7 +388,7 @@ async fn run_once(
     };
     // A handover (`serve` down) says goodbye to every device before the socket goes.
     let moved = !*serve.borrow();
-    set_connected(ctx, false, moved.then_some(&out), None).await;
+    set_connected(ctx, generation, false, moved.then_some(&out), None).await;
     drop(out);
     let mut writer = writer;
     if !moved
@@ -388,6 +438,7 @@ pub(crate) mod testing {
             mesh_conns: Default::default(),
             uplink: None,
             mesh_uplink: None,
+            mesh_uplink_gen: 0,
             guests: Default::default(),
         }
     }
@@ -564,6 +615,8 @@ mod tests {
         let up = MeshUplink {
             cancel: cancel.clone(),
             serve,
+            has_mlkem: false,
+            generation: 1,
         };
         assert!(up.serving());
         up.stop();
@@ -575,10 +628,71 @@ mod tests {
         let id = Identity::from_private([1u8; 32]);
         tokio::time::timeout(
             Duration::from_secs(1),
-            supervise(ctx, id, "ws://x".into(), cancel, rx),
+            supervise(ctx, id, "ws://x".into(), cancel, rx, 1),
         )
         .await
         .expect("no redial once stopped");
+    }
+
+    /// 241 review fix 2: stopping an old uplink and immediately starting a replacement must not
+    /// let the old uplink's teardown (`set_connected(false)`) clobber the new uplink's
+    /// `mesh.connected`, `mesh_uplink`, or `mesh_conns`.
+    #[tokio::test]
+    async fn restart_race_old_teardown_does_not_clobber_new_uplink() {
+        let mesh = identity();
+        let mut relay = FakeRelay::start(vec![mesh.clone()]).await;
+        let ctx = ctx(&relay.url, None, Some(mesh.clone()));
+        let up1 = MeshUplink::start(
+            ctx.clone(),
+            mesh.clone(),
+            relay.url.clone(),
+            CancellationToken::new(),
+        );
+        assert_eq!(relay.next().await, Event::Registered(mesh.id.clone()));
+        until(|| ctx.lock().mesh.as_ref().is_some_and(|m| m.connected)).await;
+        until(|| ctx.lock().mesh_conns.contains_key(&1)).await;
+
+        // Immediately stop the old uplink and start the replacement (same sequence as `follow::sync_mesh`).
+        up1.stop();
+        let up2 = MeshUplink::start(
+            ctx.clone(),
+            mesh.clone(),
+            relay.url.clone(),
+            CancellationToken::new(),
+        );
+        assert!(up2.generation > up1.generation);
+
+        // Wait for the replacement uplink to register and receive its own conn 1.
+        relay
+            .expect(|e| matches!(e, Event::Registered(id) if id == &mesh.id))
+            .await;
+        until(|| {
+            let st = ctx.lock();
+            st.mesh.as_ref().is_some_and(|m| m.connected)
+                && st.mesh_uplink.is_some()
+                && st.mesh_conns.contains_key(&1)
+        })
+        .await;
+
+        // Even if the old uplink's teardown runs after the new uplink is live, it is a no-op.
+        assert!(!set_connected(&ctx, up1.generation, false, None, None).await);
+        {
+            let st = ctx.lock();
+            assert!(st.mesh.as_ref().unwrap().connected);
+            assert!(st.mesh_uplink.is_some());
+            assert!(st.mesh_conns.contains_key(&1));
+            assert!(!st.mesh_conns[&1].cancel.is_cancelled());
+        }
+
+        // Stopping the active generation cleans up normally.
+        up2.stop();
+        until(|| {
+            let st = ctx.lock();
+            !st.mesh.as_ref().unwrap().connected
+                && st.mesh_uplink.is_none()
+                && st.mesh_conns.is_empty()
+        })
+        .await;
     }
 
     /// A registered mesh uplink with a device conn open: `stop` (the lease
