@@ -7,6 +7,8 @@ A **contact** is another person's theuth (or another A2A agent) that you paired 
 
 ## How it works
 
+Contacts need agent messaging on (`agent.communication`, on by default once a machine is paired; see [Delegation](/docs/automation/delegation)). They work whatever `a2a.enabled` says: that key (default `false`) only switches the separate HTTP listener and HTTP peers declared in `a2a/peers.yaml`, not iroh contacts.
+
 - **Transport.** A contact is reached over iroh QUIC on the ALPN `theuth/a2a/1`, the same stack and relay the mesh uses, and is pinned by its endpoint id. QUIC encrypts the traffic between the two engines; the relay sees endpoint ids and IP addresses, not content. Nothing has to be port-forwarded.
 - **Identity.** Each side's A2A Agent Card is signed with its endpoint key and checked against the pin. A card whose signature does not match cannot be added.
 - **One contact for the whole mesh.** A contact you add on one machine is a contact of every machine you own. The record replicates, so each of your machines lists the same contacts once, and any of them can message or answer the contact. The contact's own machines come from a roster its mesh signed, so a machine can only speak for the contact that owns it. A message to a chat is carried to whichever of your machines owns that chat.
@@ -26,7 +28,7 @@ On **iPhone and iPad**, **Add contact…** is also available in Settings › **S
 
 | Limit | Value |
 |---|---|
-| Add contact window | 10 min (`a2a.contact_window_secs`, default 600) |
+| Add contact window (and its invite ticket) | 10 min (`a2a.contact_window_secs`, default 600) |
 | One ceremony | 120 s for both Accepts; one ceremony at a time |
 | Failed ceremonies from one machine | 3 refuse that machine for the window |
 | Failed ceremonies from anyone | 10 close the window |
