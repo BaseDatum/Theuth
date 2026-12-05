@@ -42,15 +42,16 @@ Inside a top-level harness chat:
 
 theuth supports Google's built-in **Antigravity CLI** ACP server (`agy acp`, Antigravity CLI ≥ 1.5.5 recommended; ACP was introduced in 1.5.0) as well as the standalone legacy `agy_acp_server` binary.
 
-- **Built-in CLI (`agy acp`)**: detected automatically from command `agy` / `antigravity` with arg `acp`, `agentInfo.name` `"Antigravity ACP Server"`, or `agents.yaml` keys `agy` / `antigravity`. Defaults to `reports: {permission: true, turn_end: true, session_load: true}` and `steer: native` (CLI ≥ 1.5.0).
-- **Legacy (`agy_acp_server.par`)**: detected from the `agy_acp_server` binary or legacy `antigravity-acp` entry. Defaults to conservative all-`false` `reports` and `steer: queue` (because `session/cancel` can stall the legacy server).
+- **Built-in CLI (`agy acp`)**: detected automatically from command `agy` / `antigravity` with arg `acp`, `agentInfo.name` `"Antigravity ACP Server"`, or `agents.yaml` keys `agy` / `antigravity`. Defaults to `reports: {permission: true, turn_end: true, session_load: true}`.
+- **Legacy (`agy_acp_server.par`)**: detected from the `agy_acp_server` binary or a legacy `antigravity-acp` entry. Defaults to `reports: {permission: true, turn_end: true, session_load: false}`, so it cannot resume a session id.
+- **Steering**: both variants default to `steer: queue`: a peer message waits for the turn to end. `agy acp` 1.5.20 does not steer on a second concurrent `session/prompt` (it ends the first turn early and misattributes the output), so theuth does not use native steering for it. See [Mid-turn steering](#mid-turn-steering-steer-native).
 - **Model-ID normalization**: theuth strips legacy effort suffixes (`-minimal`, `-low`, `-medium`, `-high`, `-xhigh`, `-extra`, `-max`) before calling `session/set_config_option` so base model IDs map cleanly alongside `agy acp`'s separate `thought_level` option (`low`, `medium`, `high`, `xhigh`), while preserving literal server values that have no bare base model.
 
 ### Upgrading from legacy `agy_acp_server`
 
 When `agy` ≥ 1.5.5 is on `PATH` and `agents.yaml` still points at `agy_acp_server`, Settings › Agent › **Harnesses** shows an upgrade hint and a **Switch to agy acp** button (theuth never rewrites `agents.yaml` automatically). To switch manually:
 
-1. Install or upgrade Antigravity CLI (`brew install --cask antigravity-cli` or `brew upgrade`) and sign in (`agy` or `agy acp --login`).
+1. Install or upgrade Antigravity CLI (`brew install --cask antigravity-cli` or `brew upgrade`) and sign in (run `agy` once).
 2. Either click **Switch to agy acp** in Settings › Agent › **Harnesses**, re-add via `/acp remove antigravity-acp` then `/acp add antigravity-acp`, or edit `~/.theuth/acp/agents.yaml`:
 
 ```yaml
@@ -60,7 +61,7 @@ antigravity-acp:
   description: Google Antigravity CLI (built-in ACP server)
 ```
 
-Remove any legacy `steer: queue` or all-`false` `reports:` overrides if you want the CLI defaults.
+Remove any old `reports:` override (the legacy defaults differ from the CLI's) if you want the CLI defaults.
 
 ## Unified `theuth` MCP server
 
@@ -71,7 +72,7 @@ What the `theuth` MCP server exposes:
 - **Core collaboration & runtime tools**: `list_skills`, `load_skill`, `send_message` (`to` defaults to `parent` for child sessions and is required for top-level sessions), and `theuth_python` (this session's persistent Monty Python runtime).
 - **Workspace & orchestration tools**: the session's registry tools — including tasks, knowledge, documents/notes, notebooks, whiteboards, decks, UI presentation (`show`, `app`, `show_view`, `show_whiteboard`, `show_deck`), web search/scrape, schedules, code index, `spawn_subagent`, `discover_peers`, `wait_peer`, `stop_subagent`, external MCP servers installed in theuth, and the six line-reference text tools (`read_file`, `edit`, `move_text`, `copy_text`, `indent`, `clip`).
 - **Always excluded**: harness-owned native tools (`write_file`, `shell`, PTY, `glob`, `grep`, `list_dir`), owner-only admin tools, dreaming-only tools, and `experiment_*` tools.
-- **Opt-in families (`mcp_allow`)**: `computer_*`, `applescript`, `shortcuts`, `powershell`, Home Assistant, MikroTik/RouterOS, Kubernetes, and ArgoCD tools are excluded by default. Pass repeatable globs in `agents.yaml` under `mcp_allow` (or `--allow` when testing `t mcp --session` manually) to enable them for a harness:
+- **Opt-in families (`mcp_allow`)**: `computer_*`, `applescript`, `shortcuts`, `powershell`, Home Assistant, MikroTik/RouterOS, Kubernetes, and ArgoCD tools are excluded by default. Pass repeatable globs in `agents.yaml` under `mcp_allow` (or `--allow` when testing `t mcp --session` manually) to enable them for a harness; a glob can match a tool name (`computer_*`) or an installed MCP server's name:
 
 ```yaml
 claude-acp:
@@ -120,7 +121,7 @@ The plugins provide:
 | **Claude Code** | `harness-plugins/claude-code/` | Per-session ACP `_meta.claudeCode.options.plugins` (`[{ type: "local", path }]`) | **No.** `~/.claude/` is untouched. |
 | **Codex** | `harness-plugins/codex/` | Per-session `CODEX_CONFIG` JSON env built from `codex-config.json` | **No** (Codex writes approved hook hashes to `~/.codex/config.toml` under `[hooks.state]` after `/hooks` trust). |
 | **omp** | `harness-plugins/omp/` | Per-process `-e <data_dir>/harness-plugins/omp/theuth.ts` on `omp acp` | **No.** `~/.omp/` is untouched. |
-| **Antigravity** | `harness-plugins/antigravity/` | Copies plugin to `~/.gemini/config/plugins/theuth/` and idempotently merges the `"theuth"` key into `~/.gemini/config/hooks.json` | **Yes** (`~/.gemini/config/plugins/theuth/` and `"theuth"` key in `~/.gemini/config/hooks.json`, gated on `THEUTH_SESSION_ID`). |
+| **Antigravity** | `harness-plugins/antigravity/` | Copies plugin to `~/.gemini/config/plugins/theuth/` and idempotently merges the `"theuth"` key into `~/.gemini/config/hooks.json` (the first merge saves the original as `hooks.json.bak-theuth`) | **Yes** (`~/.gemini/config/plugins/theuth/` and `"theuth"` key in `~/.gemini/config/hooks.json`, gated on `THEUTH_SESSION_ID`). |
 
 ### Per-harness setup notes
 
@@ -151,7 +152,7 @@ When you or a peer message an ACP session while a turn is already in flight, `st
 |---|---|
 | `native` *(default)* | Uses a harness-native mid-turn steering mechanism when detected at `initialize`, without cancelling the active turn; falls back to `interrupt` when unsupported. |
 | `interrupt` | Batches messages arriving within `steer_window_ms` (1500 ms), sends `session/cancel`, and re-prompts immediately with the message(s) and a note to resume. |
-| `queue` | Holds the message until the active `session/prompt` returns. Default when `steer:` is omitted on legacy `agy_acp_server`. |
+| `queue` | Holds the message until the active `session/prompt` returns. Default when `steer:` is omitted on any Antigravity entry (`agy acp` and legacy `agy_acp_server`). |
 
 Native steering mechanisms detected automatically:
 
@@ -160,8 +161,7 @@ Native steering mechanisms detected automatically:
 | **Codex** (`codex-acp` ≥ 2.12) | `initialize._meta.steering.supported == true` | `_session/steering` request (active prompt stays open) |
 | **Claude Code** (`claude-agent-acp` ≥ 0.113) | `initialize._meta.steering.supported == true` | `_session/steering` request |
 | **Claude Code** (older v1) | `agentCapabilities._meta.claudeCode.promptQueueing == true` | Concurrent `session/prompt` |
-| **Antigravity CLI** (`agy acp` ≥ 1.5.0) | `"Antigravity ACP Server"` version ≥ 1.5.0 | Concurrent `session/prompt` (steers after current tool call) |
-| **Antigravity legacy** (`agy_acp_server.par`) | Legacy binary | Not supported — defaults to `queue` |
+| **Antigravity** (`agy acp` and legacy `agy_acp_server.par`) | Not detected: `agy acp` advertises neither mechanism above | None. Defaults to `queue`; an explicit `steer: native` falls back to `interrupt` |
 | **omp / OpenCode / other** | None advertised | Falls back to `interrupt` |
 
 If a harness stops streaming after a steered message, theuth nudges it after `nudge_after_secs` (default `20`; `0` disables) up to `max_nudges` (default `1`) times before reporting an error.
@@ -201,11 +201,11 @@ claude-acp:
 | `mcp` | `true` | Attach `t mcp --session <id>` in `mcpServers`. |
 | `mcp_allow` | `[]` | Repeatable `--allow <glob>` patterns enabling opt-in tool families on `t mcp --session`. |
 | `plugin` | `true` | Extract and load theuth's bundled plugin for Claude Code, Codex, omp, or Antigravity. |
-| `steer` | `native` (`queue` on legacy `agy_acp_server`) | Mid-turn steering mode: `native`, `interrupt`, or `queue`. |
+| `steer` | `native` (`queue` for Antigravity, both `agy acp` and legacy `agy_acp_server`) | Mid-turn steering mode: `native`, `interrupt`, or `queue`. |
 | `steer_window_ms` | `1500` | Batching window in milliseconds for `interrupt` steering. |
 | `nudge_after_secs` | `20` | Seconds without activity after a steer before sending a nudge (`0` = off). |
 | `max_nudges` | `1` | Maximum nudges per silence before surfacing an error. |
-| `reports` | Built-in table by harness | `{permission, turn_end, session_load}` capability override. Built-in defaults mark `permission` and `turn_end` true for omp, OpenCode, Claude Code, Codex, and `agy acp`; `session_load` is true for omp and `agy acp`. |
+| `reports` | Built-in table by harness | `{permission, turn_end, session_load}` capability override. Built-in defaults mark `permission` and `turn_end` true for omp, OpenCode, Claude Code, Codex, and both Antigravity variants; `session_load` is true for all of those except legacy `agy_acp_server`. Unknown harnesses default to all `false`. |
 
 ## Safety and permissions
 
@@ -222,7 +222,7 @@ claude-acp:
 | Probe shows `login required: <cmd>` | The harness is not signed in | Click **Log in** on the harness row in Settings › Agent › **Harnesses**, or run the shown command in a terminal and click **Probe** again. |
 | Codex hooks never fire in theuth | Non-managed hooks are untrusted in Codex | Run `/hooks` in Codex CLI (or **Settings → Hooks** in Codex Desktop) and trust the `theuth-hook` entries once. |
 | Antigravity denies every tool call | `~/.gemini/config/hooks.json` `PreToolUse` command returned `{}` instead of `{"decision":"allow"}` | Start a new Antigravity session in theuth so it repairs the `"theuth"` hook entry, or remove the `"theuth"` key from `~/.gemini/config/hooks.json`. |
-| Legacy `agy_acp_server` stalls when steered mid-turn | `session/cancel` stalls the legacy server | Upgrade to `agy acp` (click **Switch to agy acp** in Settings › Agent › **Harnesses**), or set `steer: queue` on the legacy entry. |
+| Legacy `agy_acp_server` stalls when steered mid-turn | `session/cancel` stalls the legacy server | Leave `steer` at its `queue` default, or upgrade to `agy acp` (click **Switch to agy acp** in Settings › Agent › **Harnesses**). Do not set `steer: interrupt` on it. |
 | Harness cannot see `computer_*` or Kubernetes tools in `theuth` MCP | Opt-in tool families are excluded by default | Add matching patterns under `mcp_allow:` in `agents.yaml` (for example `["computer_*"]`). |
 | `spawn failed: timeout` on Probe | Command missing from `PATH`, wrong args, or harness hung during `initialize` | Check `~/.theuth/logs/acp-<name>.log` and verify `command` / `args` in `agents.yaml`. |
 
