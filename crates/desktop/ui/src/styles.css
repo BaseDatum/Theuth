@@ -2432,50 +2432,68 @@ html .tg-canvas .tg-edge {
 }
 
 /* Composer backdrop fade: softens the top edge of the bottom composer dock so scrolling transcript messages
-   dissolve smoothly instead of clipping at a hard horizontal line. Tunable via `--composer-fade-height`;
-   uses theme background variables (opaque Liquid Glass matches the composited content plane) with zero
-   backdrop-filter, JS, or animation cost. */
+   dissolve instead of clipping at a hard horizontal line. It is a short ramp that ends at "the line": the drawer
+   indicator (the grabber pill's centre in the 24px dash row, `--composer-fade-anchor` below the dock's top edge) or,
+   when no drawer is rendered, the composer's top edge (anchor 0). Alpha is 0 `--composer-fade-height` above the
+   line and 50% at it; the dock below the line is opaque. So the transcript scroller reaches down to the line, under
+   the dock's transparent top `--composer-fade-anchor`, and the text keeps running under the half-faded pill.
+   Theme background variables (opaque Liquid Glass matches the composited content plane), zero backdrop-filter, JS,
+   or animation cost. */
 :root {
-  --composer-fade-height: 56px;
+  --composer-fade-height: 16px;
+  --composer-fade-anchor: 0px;
   --composer-fade-color: var(--bg-page);
 }
 html[data-glass="on"]:not([data-window-glass="on"]) {
   --composer-fade-color: color-mix(in srgb, var(--lg-base) var(--lg-alpha-content), var(--lg-opaque-backdrop));
 }
+/* The dash row is 24px tall (`min-h-6`) with the 5px pill centred: its midpoint is 12px below the dock's top edge. The
+   dock and the transcript root above it are siblings, so each takes the variable itself. */
+[data-composer-dock]:has([data-dash-row]),
+div:has(+ [data-composer-dock] [data-dash-row]) {
+  --composer-fade-anchor: 12px;
+}
 [data-composer-dock] {
   position: relative;
-  background-color: var(--composer-fade-color);
+  background: linear-gradient(
+    to bottom,
+    transparent var(--composer-fade-anchor),
+    var(--composer-fade-color) var(--composer-fade-anchor)
+  );
 }
 [data-composer-dock]::before {
   content: "";
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 100%;
+  bottom: calc(100% - var(--composer-fade-anchor));
   height: var(--composer-fade-height);
   pointer-events: none;
   z-index: 0;
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    color-mix(in oklab, var(--composer-fade-color) 6%, transparent) 16%,
-    color-mix(in oklab, var(--composer-fade-color) 24%, transparent) 34%,
-    color-mix(in oklab, var(--composer-fade-color) 50%, transparent) 52%,
-    color-mix(in oklab, var(--composer-fade-color) 76%, transparent) 70%,
-    color-mix(in oklab, var(--composer-fade-color) 93%, transparent) 86%,
-    var(--composer-fade-color) 100%
+    color-mix(in oklab, var(--composer-fade-color) 3%, transparent) 18%,
+    color-mix(in oklab, var(--composer-fade-color) 10%, transparent) 38%,
+    color-mix(in oklab, var(--composer-fade-color) 20%, transparent) 58%,
+    color-mix(in oklab, var(--composer-fade-color) 31%, transparent) 76%,
+    color-mix(in oklab, var(--composer-fade-color) 41%, transparent) 90%,
+    color-mix(in oklab, var(--composer-fade-color) 50%, transparent) 100%
   );
 }
-/* Bound message-internal z-indices inside the scroller so they fade beneath `[data-composer-dock]::before`,
-   and pad the scroll content's bottom so the last message sits clear above the fade when scrolled to bottom. */
-div:has(+ [data-composer-dock]) > .overflow-y-auto {
+/* The transcript root is the dock's previous sibling (talk) or sits one flex row above it (LiveSession, beside the stream
+   rail). Bound message-internal z-indices inside the scroller so they fade beneath `[data-composer-dock]::before`;
+   let the scroller reach `--composer-fade-anchor` under the dock (the dock paints later, above it) so text continues to
+   the line; and pad the scroll content's bottom, measured from the line, so the last message clears the whole fade. */
+:is(div:has(+ [data-composer-dock]), div:has(+ [data-composer-dock]) > div) > .overflow-y-auto {
   isolation: isolate;
+  height: calc(100% + var(--composer-fade-anchor));
 }
-div:has(+ [data-composer-dock]) > .overflow-y-auto > div {
-  padding-bottom: calc(var(--composer-fade-height) - 8px);
+:is(div:has(+ [data-composer-dock]), div:has(+ [data-composer-dock]) > div) > .overflow-y-auto > div {
+  padding-bottom: calc(var(--composer-fade-height) + 8px);
 }
 /* Keep the transcript's floating scroll-to-bottom button and turn ruler crisp above the fade (below composer popups). */
-div:has(+ [data-composer-dock]) > button[aria-label="Scroll to bottom"],
-div:has(+ [data-composer-dock]) > .group.absolute {
+:is(div:has(+ [data-composer-dock]), div:has(+ [data-composer-dock]) > div) > button[aria-label="Scroll to bottom"],
+:is(div:has(+ [data-composer-dock]), div:has(+ [data-composer-dock]) > div) > .group.absolute {
   z-index: 1;
 }
