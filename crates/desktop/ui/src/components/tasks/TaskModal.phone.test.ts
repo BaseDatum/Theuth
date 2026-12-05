@@ -73,7 +73,10 @@ describe.each([
   test.each([false, true])('follows the visible band, never 90vh (phone: %s)', async (phone) => {
     setViewport({ phone })
     await mount(props)
-    expect(dialog().className).toContain('--visible-band')
+    // The sheet's own sizing, not dialog.tsx's base classes (which carry `--visible-band` for every dialog).
+    if (phone) expect(dialog().className).toContain('h-[var(--visible-band')
+    else expect(dialog().className).toContain('max-h-[calc(var(--visible-band')
+    if (!phone) expect(dialog().className).not.toContain(' h-[var(--visible-band')
     expect(dialog().className).not.toContain('90vh')
   })
 })
