@@ -555,7 +555,7 @@ async fn rekey_races_first_valid_wins_and_the_chain_heals() {
     let mut forged = Rekey::new(D, rig.edge_id(), b.public(), a.public(), vec![], now_ms())
         .sign(&b, &a)
         .unwrap();
-    forged.sig_new[0] ^= 1;
+    forged.sig_new.as_mut().unwrap()[0] ^= 1;
     let (status, body) = o.send("POST", paths::MESH_REKEY, &forged).await;
     assert_eq!((status, err(&body).code), (403, ErrorCode::BadSignature));
     let [stranger, fresh] = keys();
@@ -692,4 +692,178 @@ async fn a_stale_route_is_evicted_only_while_the_name_is_held() {
     let gone = share_edge::control::evict_stale_routes(edge, D, &ma.public(), &wanted).await.unwrap();
     assert!(gone.is_empty());
     assert_eq!(rig.route_of(&h), Some(kb.public()));
+}
+
+/// 241 §3.2: `GET /v1/info` advertises `ml-dsa-65` and a valid `edge_pq_binding`; a mesh may start
+/// on v1 and upgrade to v2 hybrid, after which `meshes.mesh_pq` is pinned and the edge rejects v1
+/// delegations, v1 `names/status`, v2 key-swaps, and v1/mismatched rekeys, while accepting valid
+/// hybrid v2 delegations and hybrid v2 rekeys (pinning `new_pq` on the new mesh).
+#[tokio::test(flavor = "multi_thread")]
+async fn pq_hybrid_pinning_anti_downgrade_and_rekey() {
+    let rig = Rig::new().await;
+    let [m1, m2, k1, k2] = keys();
+    let pq1 = pqsig::SigningKey::generate();
+    let pq2 = pqsig::SigningKey::generate();
+    let pq_other = pqsig::SigningKey::generate();
+
+    // 1. GET /v1/info advertises [Ed25519, MlDsa65] and a verifiable edge_pq_binding.
+    let e1 = rig.dial(&k1).await;
+    let (status, body) = e1.call("GET", paths::INFO, None).await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    assert!(
+        body.len() < share_proto::limits::MAX_JSON_BODY,
+        "info JSON must fit MAX_JSON_BODY"
+    );
+    let info: share_proto::Info = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        info.sig_algs,
+        vec![pqsig::SigAlg::Ed25519, pqsig::SigAlg::MlDsa65]
+    );
+    assert!(info.supports_pq());
+    let binding = info.edge_pq_binding.expect("edge_pq_binding advertised");
+    binding
+        .verify(info.edge_id.as_bytes(), |msg, sig| {
+            info.edge_id
+                .verify(msg, &iroh::Signature::from_bytes(sig))
+                .is_ok()
+        })
+        .expect("edge_pq_binding verifies under edge_id");
+
+    // 2. Pre-PQ mesh attaches on v1 first (`meshes.mesh_pq` stays NULL).
+    let (status, body) = e1.hello(&rig, &m1).await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    assert!(
+        rig.run
+            .edge
+            .store
+            .mesh(&m1.public().to_string())
+            .await
+            .unwrap()
+            .unwrap()
+            .mesh_pq
+            .is_none()
+    );
+
+    // 3. Upgrade mesh to hybrid v2 delegation -> accepted and pinned in `meshes.mesh_pq`.
+    let hello_v2 = |eng: &Eng, mesh: &SecretKey, pq: &pqsig::SigningKey| {
+        let d = Delegation::new_v2(
+            D,
+            rig.edge_id(),
+            mesh.public(),
+            pq.verifying_key(),
+            eng.key.public(),
+            now_ms(),
+            now_ms(),
+        );
+        Hello {
+            v: 1,
+            delegation: d.sign_v2(mesh, pq).unwrap(),
+            invite: None,
+            client: client_agent("2.25.5"),
+            terms_rev: None,
+        }
+    };
+    let h_v2 = hello_v2(&e1, &m1, &pq1);
+    assert!(serde_json::to_vec(&h_v2).unwrap().len() < share_proto::limits::MAX_JSON_BODY);
+    let (status, body) = e1.send("POST", paths::HELLO, &h_v2).await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(
+        rig.run
+            .edge
+            .store
+            .mesh(&m1.public().to_string())
+            .await
+            .unwrap()
+            .unwrap()
+            .mesh_pq
+            .as_deref(),
+        Some(pq1.verifying_key().to_bytes().as_slice()),
+        "mesh_pq pinned on first v2 hello"
+    );
+
+    // 4. Anti-downgrade: v1 hello and v1 names/status are now REJECTED (403 bad_delegation).
+    let e2 = rig.dial(&k2).await;
+    let (status, body) = e2.hello(&rig, &m1).await;
+    assert_eq!(
+        (status, err(&body).code),
+        (403, ErrorCode::BadDelegation),
+        "v1 hello rejected after PQ pin"
+    );
+    let (status, body) = e2.names_status(&rig, &m1, k2.public()).await;
+    assert_eq!(
+        (status, err(&body).code),
+        (403, ErrorCode::BadDelegation),
+        "v1 names/status rejected after PQ pin"
+    );
+
+    // 5. Anti-key-swap: v2 hello with a different ML-DSA-65 key is REJECTED (403 bad_delegation).
+    let (status, body) = e2.send("POST", paths::HELLO, &hello_v2(&e2, &m1, &pq_other)).await;
+    assert_eq!(
+        (status, err(&body).code),
+        (403, ErrorCode::BadDelegation),
+        "PQ key swap rejected after pin"
+    );
+
+    // 6. Matching v2 hello succeeds.
+    let (status, body) = e2.send("POST", paths::HELLO, &hello_v2(&e2, &m1, &pq1)).await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+
+    // 7. Rekey anti-downgrade: v1 rekey against PQ-pinned mesh is REJECTED (403 bad_signature).
+    let v1_rk = rig.signed_rekey(&m1, &m2, vec![]);
+    let (status, body) = e1.call("POST", paths::MESH_REKEY, Some(v1_rk)).await;
+    assert_eq!(
+        (status, err(&body).code),
+        (403, ErrorCode::BadSignature),
+        "v1 rekey rejected for PQ-pinned mesh"
+    );
+
+    // 8. Rekey with wrong old_pq is REJECTED (403 bad_signature).
+    let bad_old_rk = Rekey::new_v2(
+        D,
+        rig.edge_id(),
+        m1.public(),
+        Some(pq_other.verifying_key()),
+        m2.public(),
+        pq2.verifying_key(),
+        vec![],
+        now_ms(),
+    )
+    .sign_v2(&m1, Some(&pq_other), &m2, &pq2)
+    .unwrap();
+    let (status, body) = e1.send("POST", paths::MESH_REKEY, &bad_old_rk).await;
+    assert_eq!(
+        (status, err(&body).code),
+        (403, ErrorCode::BadSignature),
+        "wrong old_pq rejected"
+    );
+
+    // 9. Valid v2 hybrid rekey succeeds and pins `pq2` on `m2`.
+    let good_rk = Rekey::new_v2(
+        D,
+        rig.edge_id(),
+        m1.public(),
+        Some(pq1.verifying_key()),
+        m2.public(),
+        pq2.verifying_key(),
+        vec![],
+        now_ms(),
+    )
+    .sign_v2(&m1, Some(&pq1), &m2, &pq2)
+    .unwrap();
+    assert!(serde_json::to_vec(&good_rk).unwrap().len() < share_proto::limits::MAX_JSON_BODY);
+    let (status, body) = e1.send("POST", paths::MESH_REKEY, &good_rk).await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let acc: RekeyAccepted = serde_json::from_slice(&body).unwrap();
+    assert_eq!(acc.mesh, m2.public());
+
+    // 10. New mesh `m2` is immediately PQ-pinned: v1 hello fails, v2 hello with `pq2` succeeds.
+    let e3 = rig.dial(&k1).await;
+    let (status, body) = e3.hello(&rig, &m2).await;
+    assert_eq!(
+        (status, err(&body).code),
+        (403, ErrorCode::BadDelegation),
+        "v1 hello rejected on newly rekeyed PQ mesh"
+    );
+    let (status, body) = e3.send("POST", paths::HELLO, &hello_v2(&e3, &m2, &pq2)).await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
 }

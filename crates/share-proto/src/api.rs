@@ -49,6 +49,20 @@ pub struct Info {
     pub abuse_url: String,
     /// `names_max` reached: a first publish ends with "This edge is full" (§9.4).
     pub full: bool,
+    /// Signature algorithms this edge accepts for `Delegation` and `Rekey` envelopes (design 241 §3.2).
+    /// Absent/empty on v1 edges; clients emit v2 only when this advertises [`pqsig::SigAlg::MlDsa65`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sig_algs: Vec<pqsig::SigAlg>,
+    /// Mutual Ed25519 ↔ ML-DSA-65 identity binding for this edge (design 241 §3.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_pq_binding: Option<pqsig::IdentityBinding>,
+}
+
+impl Info {
+    /// Whether this edge advertises ML-DSA-65 hybrid v2 signature support.
+    pub fn supports_pq(&self) -> bool {
+        self.sig_algs.contains(&pqsig::SigAlg::MlDsa65)
+    }
 }
 
 /// `POST /v1/hello`, repeated with each renewed delegation.

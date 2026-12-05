@@ -35,6 +35,22 @@ impl MeshKeys for VaultMeshKeys {
             .await
     }
 
+    fn current_pq(&self) -> anyhow::Result<Option<(u32, pqsig::SigningKey)>> {
+        Ok(self
+            .0
+            .mesh_share_key_pq_if_set()?
+            .map(|(v, b)| (v, pqsig::SigningKey::from_seed(&b))))
+    }
+
+    async fn replace_pq(
+        &self,
+        fresh: &pqsig::SigningKey,
+        expected: Option<u32>,
+    ) -> anyhow::Result<Option<u32>> {
+        let seed = fresh.to_seed();
+        self.0.replace_mesh_share_key_pq(&seed, expected).await
+    }
+
     fn vault_members(&self) -> anyhow::Result<Vec<String>> {
         Ok(self.0.current_key().members)
     }
@@ -55,21 +71,42 @@ pub struct DialedEdges {
 
 impl DialedEdges {
     /// `Ok(Err(to))`: the `hello` answered `mesh_rekeyed {to}`.
-    async fn attach(&self, e: &EdgeRow, key: &SecretKey) -> anyhow::Result<Result<Control, PublicKey>> {
+    async fn attach(
+        &self,
+        e: &EdgeRow,
+        key: &SecretKey,
+        key_pq: Option<&pqsig::SigningKey>,
+    ) -> anyhow::Result<Result<Control, PublicKey>> {
         let t: share_proto::ShareEdgeTicket = e.ticket.parse().context("share_edges ticket")?;
         let conn = self.dialer.dial(t.addr.clone(), share_proto::ALPNS).await?;
         let control = Control::new(conn);
         let info = control.info().await?;
         anyhow::ensure!(info.edge_id == e.edge, "ticket dials another edge");
-        let delegation = share_proto::Delegation::new(
-            info.domain.clone(),
-            info.edge_id,
-            key.public(),
-            self.engine,
-            platform::time::now_ms(),
-            info.now_ms,
-        )
-        .sign(key)?;
+        let now = platform::time::now_ms();
+        let delegation = if info.supports_pq()
+            && let Some(pq) = key_pq
+        {
+            share_proto::Delegation::new_v2(
+                info.domain.clone(),
+                info.edge_id,
+                key.public(),
+                pq.verifying_key(),
+                self.engine,
+                now,
+                info.now_ms,
+            )
+            .sign_v2(key, pq)?
+        } else {
+            share_proto::Delegation::new(
+                info.domain.clone(),
+                info.edge_id,
+                key.public(),
+                self.engine,
+                now,
+                info.now_ms,
+            )
+            .sign(key)?
+        };
         let hello = Hello {
             v: share_proto::PROTOCOL_MAJOR,
             delegation,
@@ -89,23 +126,49 @@ impl DialedEdges {
 
 #[async_trait::async_trait]
 impl RekeyEdges for DialedEdges {
-    async fn revoke(&self, e: &EdgeRow, key: &SecretKey, engines: &[PublicKey]) -> anyhow::Result<()> {
-        match self.attach(e, key).await? {
+    async fn supports_pq(&self, e: &EdgeRow) -> anyhow::Result<bool> {
+        let t: share_proto::ShareEdgeTicket = e.ticket.parse().context("share_edges ticket")?;
+        let conn = self.dialer.dial(t.addr.clone(), share_proto::ALPNS).await?;
+        let control = Control::new(conn);
+        let info = control.info().await?;
+        anyhow::ensure!(info.edge_id == e.edge, "ticket dials another edge");
+        Ok(info.supports_pq())
+    }
+
+    async fn revoke(
+        &self,
+        e: &EdgeRow,
+        key: &SecretKey,
+        key_pq: Option<&pqsig::SigningKey>,
+        engines: &[PublicKey],
+    ) -> anyhow::Result<()> {
+        match self.attach(e, key, key_pq).await? {
             Ok(c) => revoke_covers(engines, &c.revoke(engines.to_vec()).await?),
             // The mesh already moved on: the rekey's revoke list carries them.
             Err(_) => Ok(()),
         }
     }
 
-    async fn rekey(&self, e: &EdgeRow, key: &SecretKey, signed: &SignedRekey) -> anyhow::Result<RekeyAnswer> {
-        match self.attach(e, key).await? {
+    async fn rekey(
+        &self,
+        e: &EdgeRow,
+        key: &SecretKey,
+        key_pq: Option<&pqsig::SigningKey>,
+        signed: &SignedRekey,
+    ) -> anyhow::Result<RekeyAnswer> {
+        match self.attach(e, key, key_pq).await? {
             Ok(c) => crate::rekey::rekey_answer(c.rekey(signed).await),
             Err(to) => Ok(RekeyAnswer::Rekeyed(to)),
         }
     }
 
-    async fn mesh_id(&self, e: &EdgeRow, key: &SecretKey) -> anyhow::Result<Result<PublicKey, PublicKey>> {
-        match self.attach(e, key).await? {
+    async fn mesh_id(
+        &self,
+        e: &EdgeRow,
+        key: &SecretKey,
+        key_pq: Option<&pqsig::SigningKey>,
+    ) -> anyhow::Result<Result<PublicKey, PublicKey>> {
+        match self.attach(e, key, key_pq).await? {
             Ok(c) => Ok(Ok(c.mesh().await?.mesh)),
             Err(to) => Ok(Err(to)),
         }

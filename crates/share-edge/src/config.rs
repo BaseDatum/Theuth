@@ -726,10 +726,20 @@ impl Config {
         self.data_dir.join("iroh.key")
     }
 
+    /// `<data_dir>/iroh.mldsa.key`: the edge's ML-DSA-65 sibling seed (32 bytes, 0600; design 241 §3.2).
+    pub fn pq_key_path(&self) -> PathBuf {
+        pq_key_path_for(&self.key_path())
+    }
+
     /// `<data_dir>/iroh.standby.key`: the standby endpoint key (§5.5), created at first start unless
     /// `standby_public` is set (then it should not exist: the secret stays offline).
     pub fn standby_key_path(&self) -> PathBuf {
         self.data_dir.join("iroh.standby.key")
+    }
+
+    /// `<data_dir>/iroh.standby.mldsa.key`: the standby edge's ML-DSA-65 sibling seed (design 241 §3.2).
+    pub fn standby_pq_key_path(&self) -> PathBuf {
+        pq_key_path_for(&self.standby_key_path())
     }
 
     /// `<data_dir>/retire.json`: the signed [`share_proto::Retire`] an edge promoted to its standby key sends.
@@ -759,6 +769,21 @@ impl Config {
     pub fn account_path(&self, ca: &str) -> PathBuf {
         self.data_dir.join("acme").join(format!("{ca}.json"))
     }
+}
+
+/// Sibling ML-DSA-65 seed path beside an Ed25519 key file (design 241 §3.2):
+/// `iroh.key` → `iroh.mldsa.key`, `iroh.standby.key` → `iroh.standby.mldsa.key`.
+pub fn pq_key_path_for(ed_path: &Path) -> PathBuf {
+    let dir = ed_path.parent().unwrap_or_else(|| Path::new(""));
+    let name = ed_path
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    let sibling = match name.strip_suffix(".key") {
+        Some(stem) => format!("{stem}.mldsa.key"),
+        None => format!("{name}.mldsa.key"),
+    };
+    dir.join(sibling)
 }
 
 /// Durations as `25h`, `30d` (humantime) or plain seconds.

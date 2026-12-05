@@ -25,7 +25,8 @@ pub use events::{Event, KillReason, ThrottleEvent};
 pub use iroh_base::{EndpointAddr, PublicKey, SecretKey};
 pub use names::{HostParts, NameError, NameKind};
 pub use signed::{
-    Delegation, DelegationError, EdgeIdentity, EdgePins, Rekey, RekeyConflict, RekeyError, Retire,
+    AlgSig, DELEGATION_TAG, DELEGATION_TAG_V2, Delegation, DelegationError, EdgeIdentity, EdgePins,
+    REKEY_TAG, REKEY_TAG_V2, RETIRE_TAG, RETIRE_TAG_V2, Rekey, RekeyConflict, RekeyError, Retire,
     RetireError, Signed, SignedRekey, rekey_conflict,
 };
 pub use ticket::{Invite, ShareEdgeTicket};

@@ -69,12 +69,15 @@ fn self_key() -> anyhow::Result<PublicKey> {
 }
 
 /// The holder side of `share_delegate`: sign for `engine` when it is this engine or a live peer,
-/// `issued_ms = min(own clock, edge_now_ms)` (§5.7). Errors on a non-holder.
+/// `issued_ms = min(own clock, edge_now_ms)` (§5.7). When `sig_v2` is true and the mesh holds
+/// `mesh/share_key_mldsa`, signs a hybrid v2 delegation; else v1 (design 241 §3.2). Errors on a
+/// non-holder.
 pub async fn delegate_as_holder(
     engine: PublicKey,
     edge: PublicKey,
     domain: &str,
     edge_now_ms: u64,
+    sig_v2: bool,
 ) -> anyhow::Result<Signed> {
     anyhow::ensure!(
         mesh::share::is_lease_holder().await,
@@ -82,8 +85,12 @@ pub async fn delegate_as_holder(
     );
     let key = mesh::share::ensure_share_key(&*vault()?).await?;
     let live = mesh::share::may_delegate(&engine.to_string());
-    key.with_secret(|sk| {
-        crate::holder::issue(sk, engine, edge, domain, edge_now_ms, platform::time::now_ms(), live)
+    let now = platform::time::now_ms();
+    key.with_secret(|sk| match key.with_pq_secret(|pq| {
+        crate::holder::issue_maybe_v2(sk, Some(pq), sig_v2, engine, edge, domain, edge_now_ms, now, live)
+    }) {
+        Some(res) => res,
+        None => crate::holder::issue_maybe_v2(sk, None, sig_v2, engine, edge, domain, edge_now_ms, now, live),
     })
 }
 
@@ -94,22 +101,41 @@ impl DelegationSource for MeshDelegation {
         edge: PublicKey,
         domain: &str,
         edge_now_ms: u64,
+        sig_v2: bool,
     ) -> anyhow::Result<Signed> {
         let engine = self_key()?;
         match crate::family::holder().await? {
-            crate::family::Holder::Me => delegate_as_holder(engine, edge, domain, edge_now_ms).await,
+            crate::family::Holder::Me => {
+                delegate_as_holder(engine, edge, domain, edge_now_ms, sig_v2).await
+            }
             crate::family::Holder::Peer(h) => {
-                crate::family::call(
-                    &h,
-                    "share_delegate",
-                    serde_json::json!({
-                        "engine": engine.to_string(),
-                        "edge": edge.to_string(),
-                        "domain": domain,
-                        "edge_now_ms": edge_now_ms,
-                    }),
-                )
-                .await
+                let mut params = serde_json::json!({
+                    "engine": engine.to_string(),
+                    "edge": edge.to_string(),
+                    "domain": domain,
+                    "edge_now_ms": edge_now_ms,
+                });
+                if sig_v2 {
+                    params["sig_v2"] = serde_json::Value::Bool(true);
+                }
+                match crate::family::call(&h, "share_delegate", params).await {
+                    Ok(signed) => Ok(signed),
+                    // Mixed-version mesh: an older holder may reject the unknown `sig_v2` param.
+                    Err(e) if sig_v2 && e.to_string().to_ascii_lowercase().contains("invalid params") => {
+                        crate::family::call(
+                            &h,
+                            "share_delegate",
+                            serde_json::json!({
+                                "engine": engine.to_string(),
+                                "edge": edge.to_string(),
+                                "domain": domain,
+                                "edge_now_ms": edge_now_ms,
+                            }),
+                        )
+                        .await
+                    }
+                    Err(e) => Err(e),
+                }
             }
         }
     }

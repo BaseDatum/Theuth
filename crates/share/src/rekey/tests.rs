@@ -12,6 +12,7 @@ use crate::holder::{self, CsrHeal, Settle};
 use crate::keys::{NameKey, NameKeyStore};
 
 const SHARE_KEY: &str = "mesh/share_key";
+const SHARE_KEY_PQ: &str = "mesh/share_key_mldsa";
 const MIN: u64 = 60_000;
 
 #[derive(Clone)]
@@ -113,6 +114,22 @@ impl MeshKeys for Replica {
 
     async fn replace(&self, fresh: &SecretKey, expected: u32) -> anyhow::Result<Option<u32>> {
         Ok(self.cas(SHARE_KEY, fresh.to_bytes().to_vec(), Some(expected)))
+    }
+
+    fn current_pq(&self) -> anyhow::Result<Option<(u32, pqsig::SigningKey)>> {
+        Ok(self.get(SHARE_KEY_PQ).map(|c| {
+            let b: [u8; pqsig::SEED_LEN] = c.value.as_slice().try_into().unwrap();
+            (c.version, pqsig::SigningKey::from_seed(&b))
+        }))
+    }
+
+    async fn replace_pq(
+        &self,
+        fresh: &pqsig::SigningKey,
+        expected: Option<u32>,
+    ) -> anyhow::Result<Option<u32>> {
+        let seed = fresh.to_seed();
+        Ok(self.cas(SHARE_KEY_PQ, seed.as_slice().to_vec(), expected))
     }
 
     fn vault_members(&self) -> anyhow::Result<Vec<String>> {
@@ -235,7 +252,13 @@ impl Edges {
 
 #[async_trait::async_trait]
 impl RekeyEdges for Edges {
-    async fn revoke(&self, edge: &EdgeRow, key: &SecretKey, engines: &[PublicKey]) -> anyhow::Result<()> {
+    async fn revoke(
+        &self,
+        edge: &EdgeRow,
+        key: &SecretKey,
+        _key_pq: Option<&pqsig::SigningKey>,
+        engines: &[PublicKey],
+    ) -> anyhow::Result<()> {
         let e = self.of(edge)?;
         let mut st = e.st.lock().unwrap();
         anyhow::ensure!(st.mesh == key.public(), "hello: not this edge's mesh");
@@ -243,7 +266,13 @@ impl RekeyEdges for Edges {
         Ok(())
     }
 
-    async fn rekey(&self, edge: &EdgeRow, _key: &SecretKey, signed: &SignedRekey) -> anyhow::Result<RekeyAnswer> {
+    async fn rekey(
+        &self,
+        edge: &EdgeRow,
+        _key: &SecretKey,
+        _key_pq: Option<&pqsig::SigningKey>,
+        signed: &SignedRekey,
+    ) -> anyhow::Result<RekeyAnswer> {
         let e = self.of(edge)?;
         let r = Rekey::verify(signed, &e.id).map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut st = e.st.lock().unwrap();
@@ -260,7 +289,12 @@ impl RekeyEdges for Edges {
         }
     }
 
-    async fn mesh_id(&self, edge: &EdgeRow, key: &SecretKey) -> anyhow::Result<Result<PublicKey, PublicKey>> {
+    async fn mesh_id(
+        &self,
+        edge: &EdgeRow,
+        key: &SecretKey,
+        _key_pq: Option<&pqsig::SigningKey>,
+    ) -> anyhow::Result<Result<PublicKey, PublicKey>> {
         let e = self.of(edge)?;
         let st = e.st.lock().unwrap();
         Edge::follow(&st, key.public()).context("403 bad_delegation: unknown mesh")
@@ -541,6 +575,175 @@ async fn first_name_in_one_sync_gap_heals_to_the_vault_row() {
     }
     // A later ensure returns the settled row, never a third key.
     assert_eq!(holder::ensure_name_key(&*a, &NoWait, "tun.zip", "sky").await.unwrap(), row_a);
+}
+
+/// 241 §3.2: rekey rotates `mesh/share_key_mldsa` in lockstep with `mesh/share_key`, stashes the
+/// ML-DSA-65 sibling in `rekey.stash`, and sends a v2 hybrid `SignedRekey` to an edge advertising
+/// `ml-dsa-65` (enforcing `old_pq` pin match) while sending v1 to a legacy edge.
+#[tokio::test]
+async fn pq_rekey_rotates_mldsa_sibling_and_selects_v2_by_edge_capability() {
+    struct PqEdge {
+        id: EdgeIdentity,
+        supports_pq: bool,
+        st: Mutex<PqEdgeSt>,
+    }
+    struct PqEdgeSt {
+        mesh: PublicKey,
+        mesh_pq: Option<pqsig::VerifyingKey>,
+        v2_rekeys: u32,
+        v1_rekeys: u32,
+    }
+    struct PqEdges(Vec<Arc<PqEdge>>);
+
+    #[async_trait::async_trait]
+    impl RekeyEdges for PqEdges {
+        async fn supports_pq(&self, edge: &EdgeRow) -> anyhow::Result<bool> {
+            let e = self.0.iter().find(|e| e.id.edge == edge.edge).context("edge")?;
+            Ok(e.supports_pq)
+        }
+        async fn revoke(
+            &self,
+            edge: &EdgeRow,
+            key: &SecretKey,
+            key_pq: Option<&pqsig::SigningKey>,
+            _engines: &[PublicKey],
+        ) -> anyhow::Result<()> {
+            let e = self.0.iter().find(|e| e.id.edge == edge.edge).context("edge")?;
+            let st = e.st.lock().unwrap();
+            anyhow::ensure!(st.mesh == key.public());
+            if let Some(pinned) = &st.mesh_pq {
+                anyhow::ensure!(key_pq.map(pqsig::SigningKey::verifying_key).as_ref() == Some(pinned));
+            }
+            Ok(())
+        }
+        async fn rekey(
+            &self,
+            edge: &EdgeRow,
+            _key: &SecretKey,
+            _key_pq: Option<&pqsig::SigningKey>,
+            signed: &SignedRekey,
+        ) -> anyhow::Result<RekeyAnswer> {
+            let e = self.0.iter().find(|e| e.id.edge == edge.edge).context("edge")?;
+            let r = Rekey::verify(signed, &e.id).map_err(|err| anyhow::anyhow!("{err}"))?;
+            let mut st = e.st.lock().unwrap();
+            anyhow::ensure!(st.mesh == r.old);
+            if let Some(pinned) = &st.mesh_pq {
+                anyhow::ensure!(r.old_pq.as_ref() == Some(pinned), "old_pq pin mismatch");
+                anyhow::ensure!(r.new_pq.is_some(), "v1 downgrade rejected");
+            }
+            if signed.is_v2() {
+                st.v2_rekeys += 1;
+            } else {
+                st.v1_rekeys += 1;
+            }
+            st.mesh = r.new;
+            st.mesh_pq = r.new_pq;
+            Ok(RekeyAnswer::Accepted)
+        }
+        async fn mesh_id(
+            &self,
+            edge: &EdgeRow,
+            key: &SecretKey,
+            key_pq: Option<&pqsig::SigningKey>,
+        ) -> anyhow::Result<Result<PublicKey, PublicKey>> {
+            let e = self.0.iter().find(|e| e.id.edge == edge.edge).context("edge")?;
+            let st = e.st.lock().unwrap();
+            if st.mesh == key.public() {
+                if let Some(pinned) = &st.mesh_pq {
+                    anyhow::ensure!(key_pq.map(pqsig::SigningKey::verifying_key).as_ref() == Some(pinned));
+                }
+                Ok(Ok(st.mesh))
+            } else {
+                Ok(Err(st.mesh))
+            }
+        }
+    }
+
+    let mesh = Arc::new(Mesh::default());
+    let old_ed = fresh_secret();
+    let old_pq = pqsig::SigningKey::generate();
+    let seed_ed = Replica::new(&mesh);
+    seed_ed.cas(SHARE_KEY, old_ed.to_bytes().to_vec(), None);
+    seed_ed.cas(SHARE_KEY_PQ, old_pq.to_seed().as_slice().to_vec(), None);
+
+    let pq_edge = Arc::new(PqEdge {
+        id: EdgeIdentity {
+            edge: fresh_secret().public(),
+            domain: "pq.tun.zip".into(),
+        },
+        supports_pq: true,
+        st: Mutex::new(PqEdgeSt {
+            mesh: old_ed.public(),
+            mesh_pq: Some(old_pq.verifying_key()),
+            v2_rekeys: 0,
+            v1_rekeys: 0,
+        }),
+    });
+    let legacy_edge = Arc::new(PqEdge {
+        id: EdgeIdentity {
+            edge: fresh_secret().public(),
+            domain: "v1.tun.zip".into(),
+        },
+        supports_pq: false,
+        st: Mutex::new(PqEdgeSt {
+            mesh: old_ed.public(),
+            mesh_pq: None,
+            v2_rekeys: 0,
+            v1_rekeys: 0,
+        }),
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("share.sqlite")).await.unwrap();
+    store
+        .put_share_edge(&EdgeRow::new(pq_edge.id.edge, &pq_edge.id.domain, "t1"), 1)
+        .await
+        .unwrap();
+    store
+        .put_share_edge(&EdgeRow::new(legacy_edge.id.edge, &legacy_edge.id.domain, "t2"), 1)
+        .await
+        .unwrap();
+    let stash = Stash::in_data_dir(dir.path());
+    let vault = Replica::new(&mesh);
+    let edges = PqEdges(vec![pq_edge.clone(), legacy_edge.clone()]);
+    let rk = Rekeyer {
+        store: &store,
+        stash: &stash,
+        keys: &*vault,
+        edges: &edges,
+        settle_ms: MIN,
+        heal_ms: 60 * MIN,
+    };
+
+    let gone = fresh_secret().public().to_string();
+    rk.on_removal(vec![gone], 10).await.unwrap();
+    // Advance through Revoking -> WaitingVault -> Writing -> Settling.
+    assert!(rk.run(10).await.unwrap().is_empty());
+    // Stash must carry the old ML-DSA-65 sibling key.
+    let (stashed_ed, stashed_pq) = stash.find_pair(&old_ed.public()).unwrap().unwrap();
+    assert_eq!(stashed_ed.public(), old_ed.public());
+    assert_eq!(
+        stashed_pq.unwrap().verifying_key(),
+        old_pq.verifying_key(),
+        "rekey stash carries old ML-DSA-65 sibling"
+    );
+    // Advance past settle_ms -> Sending -> Confirming -> Done.
+    let done = rk.run(10 + MIN).await.unwrap();
+    let (ed_ver, new_ed) = vault.current().unwrap().unwrap();
+    let (pq_ver, new_pq) = vault.current_pq().unwrap().unwrap();
+    assert_eq!((ed_ver, pq_ver), (2, 2));
+    assert_eq!(done, vec![new_ed.public()]);
+    assert_ne!(new_pq.verifying_key(), old_pq.verifying_key());
+
+    let pq_st = pq_edge.st.lock().unwrap();
+    assert_eq!(pq_st.mesh, new_ed.public());
+    assert_eq!(pq_st.mesh_pq, Some(new_pq.verifying_key()));
+    assert_eq!((pq_st.v2_rekeys, pq_st.v1_rekeys), (1, 0));
+
+    let v1_st = legacy_edge.st.lock().unwrap();
+    assert_eq!(v1_st.mesh, new_ed.public());
+    assert_eq!(v1_st.mesh_pq, None);
+    assert_eq!((v1_st.v2_rekeys, v1_st.v1_rekeys), (0, 1));
 }
 
 #[test]

@@ -16,8 +16,10 @@ use super::*;
 struct Fake {
     edge: SecretKey,
     too_old: bool,
+    sig_algs: Vec<pqsig::SigAlg>,
     dials: AtomicU32,
     hellos: AtomicU32,
+    v2_hellos: AtomicU32,
     routes: Mutex<Vec<Vec<String>>>,
     sse: Mutex<Option<mpsc::Sender<Result<Bytes, Infallible>>>>,
 }
@@ -37,6 +39,8 @@ fn info(f: &Fake) -> Info {
         terms_rev: "1".into(),
         abuse_url: "https://tun.zip/abuse".into(),
         full: false,
+        sig_algs: f.sig_algs.clone(),
+        edge_pq_binding: None,
     }
 }
 
@@ -51,6 +55,14 @@ async fn h_info(State(f): State<Arc<Fake>>) -> axum::response::Response {
 async fn h_hello(State(f): State<Arc<Fake>>, Json(h): Json<Hello>) -> axum::response::Response {
     let d = share_proto::Delegation::open(&h.delegation).unwrap();
     assert_eq!(d.edge, f.edge.public());
+    if h.delegation.is_v2() {
+        assert_eq!(d.v, share_proto::Delegation::VERSION_V2);
+        assert!(d.mesh_pq.is_some());
+        f.v2_hellos.fetch_add(1, Ordering::SeqCst);
+    } else {
+        assert_eq!(d.v, share_proto::Delegation::VERSION);
+        assert!(d.mesh_pq.is_none());
+    }
     f.hellos.fetch_add(1, Ordering::SeqCst);
     Json(Welcome {
         v: 1,
@@ -205,8 +217,10 @@ fn run(
     let fake = Arc::new(Fake {
         edge: SecretKey::from_bytes(&[7; 32]),
         too_old,
+        sig_algs: Vec::new(),
         dials: AtomicU32::new(0),
         hellos: AtomicU32::new(0),
+        v2_hellos: AtomicU32::new(0),
         routes: Mutex::new(vec![]),
         sse: Mutex::new(None),
     });
@@ -218,6 +232,7 @@ fn run(
         dialer: Arc::new(FakeDialer(fake.clone())),
         delegation: Arc::new(SelfHolder {
             mesh_key: mesh,
+            mesh_pq_key: None,
             engine: SecretKey::from_bytes(&[2; 32]).public(),
         }),
         tickets: vec![ShareEdgeTicket {
@@ -380,8 +395,10 @@ async fn scheduled_renew_returns_state_to_attached() {
     let fake = Arc::new(Fake {
         edge: SecretKey::from_bytes(&[8; 32]),
         too_old: false,
+        sig_algs: Vec::new(),
         dials: AtomicU32::new(0),
         hellos: AtomicU32::new(0),
+        v2_hellos: AtomicU32::new(0),
         routes: Mutex::new(vec![]),
         sse: Mutex::new(None),
     });
@@ -393,6 +410,7 @@ async fn scheduled_renew_returns_state_to_attached() {
         dialer: Arc::new(FakeDialer(fake.clone())),
         delegation: Arc::new(SelfHolder {
             mesh_key: mesh,
+            mesh_pq_key: None,
             engine: SecretKey::from_bytes(&[2; 32]).public(),
         }),
         tickets: vec![ShareEdgeTicket {
@@ -439,8 +457,10 @@ async fn fails_over_to_standby_ticket_when_primary_unreachable() {
     let live = Arc::new(Fake {
         edge: SecretKey::from_bytes(&[10; 32]),
         too_old: false,
+        sig_algs: Vec::new(),
         dials: AtomicU32::new(0),
         hellos: AtomicU32::new(0),
+        v2_hellos: AtomicU32::new(0),
         routes: Mutex::new(vec![]),
         sse: Mutex::new(None),
     });
@@ -455,6 +475,7 @@ async fn fails_over_to_standby_ticket_when_primary_unreachable() {
         }),
         delegation: Arc::new(SelfHolder {
             mesh_key: mesh,
+            mesh_pq_key: None,
             engine: SecretKey::from_bytes(&[2; 32]).public(),
         }),
         tickets: vec![
@@ -488,8 +509,10 @@ async fn silent_sse_stream_triggers_watchdog_reconnect() {
     let fake = Arc::new(Fake {
         edge: SecretKey::from_bytes(&[11; 32]),
         too_old: false,
+        sig_algs: Vec::new(),
         dials: AtomicU32::new(0),
         hellos: AtomicU32::new(0),
+        v2_hellos: AtomicU32::new(0),
         routes: Mutex::new(vec![]),
         sse: Mutex::new(None),
     });
@@ -501,6 +524,7 @@ async fn silent_sse_stream_triggers_watchdog_reconnect() {
         dialer: Arc::new(FakeDialer(fake.clone())),
         delegation: Arc::new(SelfHolder {
             mesh_key: mesh,
+            mesh_pq_key: None,
             engine: SecretKey::from_bytes(&[2; 32]).public(),
         }),
         tickets: vec![ShareEdgeTicket {
@@ -521,4 +545,94 @@ async fn silent_sse_stream_triggers_watchdog_reconnect() {
     tokio::spawn(client.run(need.subscribe()));
     until(&mut rx, 2, EdgeState::Attached).await;
     assert!(fake.dials.load(Ordering::SeqCst) >= 2);
+}
+
+/// 241 §3.2: client emits v2 hybrid delegations ONLY when the edge advertises `ml-dsa-65` in
+/// `GET /v1/info` and the mesh holds a PQ share key; against a pre-PQ edge (`sig_algs: []`), it
+/// emits v1.
+#[tokio::test]
+async fn client_selects_v1_or_v2_delegation_by_info_sig_algs() {
+    for (sig_algs, expect_v2) in [
+        (vec![], 0u32),
+        (vec![pqsig::SigAlg::Ed25519], 0u32),
+        (vec![pqsig::SigAlg::Ed25519, pqsig::SigAlg::MlDsa65], 1u32),
+    ] {
+        let fake = Arc::new(Fake {
+            edge: SecretKey::from_bytes(&[12; 32]),
+            too_old: false,
+            sig_algs,
+            dials: AtomicU32::new(0),
+            hellos: AtomicU32::new(0),
+            v2_hellos: AtomicU32::new(0),
+            routes: Mutex::new(vec![]),
+            sse: Mutex::new(None),
+        });
+        let states = watch::channel(Vec::new()).0;
+        let mut rx = states.subscribe();
+        let lost = Arc::new(AtomicU32::new(0));
+        let client = Client {
+            dialer: Arc::new(FakeDialer(fake.clone())),
+            delegation: Arc::new(SelfHolder {
+                mesh_key: SecretKey::from_bytes(&[1; 32]),
+                mesh_pq_key: Some(pqsig::SigningKey::from_seed(&[21; pqsig::SEED_LEN])),
+                engine: SecretKey::from_bytes(&[2; 32]).public(),
+            }),
+            tickets: vec![ShareEdgeTicket {
+                addr: EndpointAddr::new(fake.edge.public()),
+                invite: None,
+            }],
+            terms_rev: watch::channel(None).1,
+            attachment: Arc::new(Att { states, lost }),
+            timing: Timing {
+                backoff: |_| Duration::from_millis(10),
+                renew: Duration::from_secs(3600),
+                clock_retry: Duration::from_millis(10),
+                drain_redial: || Duration::from_millis(10),
+                sse_idle: Duration::from_secs(60),
+            },
+        };
+        let need = watch::channel(true).0;
+        let handle = tokio::spawn(client.run(need.subscribe()));
+        until(&mut rx, 1, EdgeState::Attached).await;
+        assert_eq!(fake.hellos.load(Ordering::SeqCst), 1);
+        assert_eq!(fake.v2_hellos.load(Ordering::SeqCst), expect_v2);
+        handle.abort();
+    }
+}
+
+/// 241 §3.2: a valid `edge_pq_binding` in `Info` verifies cleanly; a tampered one is rejected.
+#[test]
+fn verify_edge_pq_binding_checks_both_signatures() {
+    let edge = SecretKey::from_bytes(&[13; 32]);
+    let pq = pqsig::SigningKey::from_seed(&[31; pqsig::SEED_LEN]);
+    let binding = pqsig::IdentityBinding::create(
+        edge.public().as_bytes(),
+        |msg| edge.sign(msg).to_bytes(),
+        &pq,
+    );
+    let mut i = Info {
+        v: 1,
+        edge: "theuth-share-edge/0.1.0".into(),
+        domain: DOMAIN.into(),
+        edge_id: edge.public(),
+        now_ms: 1,
+        min_client: "0.0.1".into(),
+        admission: Admission::Open,
+        terms_url: String::new(),
+        terms_rev: String::new(),
+        abuse_url: String::new(),
+        full: false,
+        sig_algs: vec![pqsig::SigAlg::Ed25519, pqsig::SigAlg::MlDsa65],
+        edge_pq_binding: Some(binding.clone()),
+    };
+    assert_eq!(
+        verify_edge_pq_binding(&i).unwrap(),
+        Some(pq.verifying_key())
+    );
+    // Binding signed for a different edge_id fails.
+    i.edge_id = SecretKey::from_bytes(&[14; 32]).public();
+    assert!(verify_edge_pq_binding(&i).is_err());
+    // Absent binding returns Ok(None).
+    i.edge_pq_binding = None;
+    assert_eq!(verify_edge_pq_binding(&i).unwrap(), None);
 }
