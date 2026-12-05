@@ -5,7 +5,7 @@ description: Routines that fire on a condition instead of a clock. A Python sens
 
 A watcher is a routine whose `when:` line names a sensor: a small Python file that theuth polls on the routine's `every:` cadence and asks "is the condition true, and what does it look like right now?". The run fires only when the sensor says yes and the picture has changed since the last fire. Use one when you want theuth to react to the world (a file landing in a folder, a pull request moving, a feed publishing a new entry) rather than to the time of day. Everything a watcher does not add (cron, loops, `until:`, delivery, the Routines page) is described in [Schedules](/docs/automation/schedules); this page covers the sensor side.
 
-Watchers are **polling only**. There is no filesystem-event trigger, no webhook or HTTP hook and no "when a Slack, Signal, Telegram or WhatsApp message arrives" trigger; channels deliver results, they do not start runs. If you need "within a few seconds of X", set a short `every:` (the floor is 30 s) and let the sensor look.
+Watchers are **polling only**. There is no filesystem-event trigger and no "when a Slack, Signal, Telegram or WhatsApp message arrives" trigger; channels deliver results, they do not start runs. If you need "within a few seconds of X", set a short `every:` (the floor is 30 s) and let the sensor look. For something that can *push* to you, a signed webhook (a GitHub or Stripe event, say) starts a routine through an `on:` trigger instead of a sensor: see [Event routines](/docs/automation/schedules#event-routines).
 
 ## Prerequisites
 
@@ -181,7 +181,7 @@ All keys live in the file's front matter next to the ones from [Schedules](/docs
 | `created` | RFC 3339 | stamped | Written by the `schedule` tool on every write; a hand-written file gains it on first load. |
 | `missed` | | | Not allowed with `when:`. |
 
-`fire`, `for`, `cooldown`, `mode`, `memory` and `timeout` without `when:` are refused with `<key>: needs when:`.
+`fire`, `for` and `timeout` without `when:` are refused with `<key>: needs when:`; `cooldown`, `mode` and `memory` are also accepted on event routines (`on:`), where `memory` defaults to `clear`.
 
 ### Sensor contract
 
