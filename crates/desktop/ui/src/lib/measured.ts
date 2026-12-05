@@ -16,7 +16,9 @@ export const PERSIST_KEYS = 4000
 const PERSIST_DELAY = 1000
 const storageKey = (session: string) => `theuth_heights:${session}`
 
-const sessions = new LruCache<Heights>(SESSIONS)
+let sessionsCache: LruCache<Heights> | undefined
+/** Built on first use: `LruCache` is an import (diagram/elk.ts) and `new` on it at module top level can see it uninitialised. */
+const sessions = (): LruCache<Heights> => (sessionsCache ??= new LruCache<Heights>(SESSIONS))
 /** Session → earliest time its debounced `persist` may run; absent = no timer armed. `persist` clears it. */
 const due = new Map<string, number>()
 
@@ -49,14 +51,14 @@ function load(session: string, width: number): Heights {
 /** The session's heights at `width`'s bucket; a stored bucket ≠ width starts empty (never restore). */
 export function heights(session: string, width: number): Heights {
   const w = bucket(width)
-  let hs = sessions.get(session)
+  let hs = sessions().get(session)
   if (!hs) {
     hs = load(session, w)
-    sessions.set(session, hs)
+    sessions().set(session, hs)
   }
   if (hs.width !== w) {
     hs = { width: w, h: new Map() }
-    sessions.set(session, hs)
+    sessions().set(session, hs)
   }
   return hs
 }
@@ -77,7 +79,7 @@ export function recall(session: string, width: number, key: string): number | un
 /** localStorage `theuth_heights:<session>` = `{ w, h }`, the ≤ 4000 most recent keys; quota errors are swallowed. */
 export function persist(session: string): void {
   due.delete(session)
-  const hs = sessions.get(session)
+  const hs = sessions().get(session)
   if (!hs) return
   const entries = [...hs.h]
   const h: Record<string, number> = {}

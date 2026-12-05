@@ -36,7 +36,9 @@ const EVENTS = {
   'new-workspace': 'theuth:new-workspace',
 } satisfies Partial<Record<ShortcutId, Hotkey>>
 
-const WINDOW_IDS = IDS.filter((id): id is keyof typeof EVENTS => id in EVENTS)
+// Computed on first use: `IDS` is an import (shortcuts.ts), and a module-level read of it can see it uninitialised in a release chunk graph.
+let windowIds: (keyof typeof EVENTS)[] | undefined
+const WINDOW_IDS = (): (keyof typeof EVENTS)[] => (windowIds ??= IDS.filter((id): id is keyof typeof EVENTS => id in EVENTS))
 
 /** Primary pointer is a finger: no hover, no keyboard chrome. */
 export const touch = (): boolean => window.matchMedia('(pointer: coarse)').matches
@@ -77,7 +79,7 @@ export function useHotkeys(): void {
         (target.isContentEditable ||
           target instanceof HTMLInputElement ||
           target instanceof HTMLTextAreaElement)
-      const ids = isTouch && !physicalModifier ? WINDOW_IDS.filter((id) => id === 'search') : WINDOW_IDS
+      const ids = isTouch && !physicalModifier ? WINDOW_IDS().filter((id) => id === 'search') : WINDOW_IDS()
       const hit = ids.find((id) => (DEFS[id].inEditable || !editable) && matches(chords[id], e))
       if (!hit) return
       e.preventDefault()

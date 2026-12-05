@@ -60,7 +60,7 @@ export const BASE_CSS =
   'html::-webkit-scrollbar{display:none}body{margin:0}code,kbd,pre,samp{font-family:var(--font-mono)}'
 
 /** The default stylesheet: dark `:root`, a light `prefers-color-scheme` block, then `BASE_CSS` — a direct load follows the OS. */
-export const DEFAULT_STYLE =
+export const defaultStyle = (): string =>
   `:root{color-scheme:dark;${block(pageDefaults('dark'))}}` +
   `@media (prefers-color-scheme: light){:root{color-scheme:light;${block(pageDefaults('light'))}}}` +
   BASE_CSS
@@ -272,7 +272,7 @@ export function injectBootstrap(html: string, theme: PageTheme): string {
   let markup = ''
   if (!/<meta[^>]+charset/i.test(scan.slice(0, 4096))) markup += '<meta charset="utf-8">'
   if (!/<meta[^>]+name=["']?viewport/i.test(scan)) markup += '<meta name="viewport" content="width=device-width, initial-scale=1">'
-  markup += `<style id="theuth-theme">${DEFAULT_STYLE}</style>`
+  markup += `<style id="theuth-theme">${defaultStyle()}</style>`
   markup += `<script>(function(window,document,console,THEME){${BOOTSTRAP_JS}})(window,document,console,${jsonForScript(hostContext(theme))});</script>`
 
   const head = /<head\b[^>]*>/i.exec(scan)

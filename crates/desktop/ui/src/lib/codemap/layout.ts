@@ -9,7 +9,7 @@ export type Slots = Map<string, Slot>
 export type Placed = { graph: GraphData; layout: Layout; badges: Record<string, string>; hatch: string[] }
 export const NODE_GAP = 24
 export const BAND_GAP = 40
-const CHAR_PX = FONT_PX * 0.62
+const charPx = () => FONT_PX * 0.62 // at use time: `FONT_PX` is an import
 const PAD = 12
 const TITLE = 28
 /** Badge words sit above a pill's top-right corner (mono 11 px): the first row starts below them and a pill is never narrower than its badge. */
@@ -19,7 +19,7 @@ type N = GraphData['nodes'][number]
 
 export function nodeSize(label: string): { w: number; h: number } {
   const lines = wrapLabel(label)
-  return { w: Math.max(64, Math.ceil(Math.max(...lines.map((l) => l.length)) * CHAR_PX + 24)), h: Math.max(32, lines.length * LINE_PX + 16) }
+  return { w: Math.max(64, Math.ceil(Math.max(...lines.map((l) => l.length)) * charPx() + 24)), h: Math.max(32, lines.length * LINE_PX + 16) }
 }
 
 /** 73 §6.6 rules 2–4: an id keeps its slot for the life of the map; a new id takes the first index no slot of its layer holds. */
@@ -147,7 +147,7 @@ export function columnsLayout(fit: FitLens, slots: Slots, width: number, opts: {
     const label = m.count > 1 ? `×${m.count}` : undefined
     const le: LayoutEdge = { index: edges.length, sections: [{ start, bends: [{ x: mid, y: start.y }, { x: mid, y: end.y }], end }] }
     if (label) {
-      const w = Math.ceil(label.length * CHAR_PX + 8)
+      const w = Math.ceil(label.length * charPx() + 8)
       const h = LINE_PX + 2
       le.label = { x: mid - w / 2, y: (start.y + end.y) / 2 - h / 2, w, h }
     }

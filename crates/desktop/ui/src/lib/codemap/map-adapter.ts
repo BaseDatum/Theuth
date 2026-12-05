@@ -64,11 +64,18 @@ export function engineMapApi(api: Api | null): MapApi {
 
 // ── the fixture mock ───────────────────────────────────────────────────────────────────────────────────────────────
 
-const STRUCTURE = overviewStructure as unknown as MapIndex
-const READY = overviewReady as unknown as MapIndex
-const ELEMENTS: Record<string, MapElement> = {}
-for (const e of [elementTop, elementStores, elementCodeindex] as unknown as MapElement[]) ELEMENTS[e.id] = e
-const SCRIPT = progressScript as unknown as (CodeMapProgress | CodeMapChanged)[]
+// Read at use time, not module top level: the fixture JSONs are imports and may be uninitialised while this module evaluates.
+const STRUCTURE = () => overviewStructure as unknown as MapIndex
+const READY = () => overviewReady as unknown as MapIndex
+let elementsByIdCache: Record<string, MapElement> | undefined
+const ELEMENTS = (): Record<string, MapElement> => {
+  if (!elementsByIdCache) {
+    elementsByIdCache = {}
+    for (const e of [elementTop, elementStores, elementCodeindex] as unknown as MapElement[]) elementsByIdCache[e.id] = e
+  }
+  return elementsByIdCache
+}
+const SCRIPT = () => progressScript as unknown as (CodeMapProgress | CodeMapChanged)[]
 /** Spacing between replayed events (the engine gates `CodeMapProgress` at ≥ 250 ms; the replay reads better slower). */
 const STEP_MS = 700
 
@@ -87,7 +94,7 @@ class FixtureMap {
   constructor(readonly emit: (e: CodeMapProgress | CodeMapChanged) => void) {}
 
   overview(root: string): MapIndex {
-    const idx = clone(this.generated ? READY : STRUCTURE)
+    const idx = clone(this.generated ? READY() : STRUCTURE())
     idx.meta.root = root
     idx.meta.seq = ++this.seq
     idx.meta.job = this.job
@@ -97,13 +104,13 @@ class FixtureMap {
 
   /** The element: its fixture when one exists and the map is generated, else the tree's structure view of it. */
   element(root: string, id: string): MapElement {
-    const fixture = this.generated ? ELEMENTS[id] : undefined
+    const fixture = this.generated ? ELEMENTS()[id] : undefined
     if (fixture) {
       const el = clone(fixture)
       el.meta = { ...el.meta, root, seq: ++this.seq, job: this.job }
       return el
     }
-    const idx = this.generated ? READY : STRUCTURE
+    const idx = this.generated ? READY() : STRUCTURE()
     const pid = id.split('/')[0]!
     const p = idx.perspectives.find((x) => x.id === pid)
     const row = p?.tree.find((r) => r.id === id)
@@ -144,10 +151,10 @@ class FixtureMap {
   /** Replays `map-progress.json` (root/session rewritten), then the generated overview answers. */
   generate(root: string, session: string): MapJob {
     if (this.job && !['done', 'failed', 'cancelled'].includes(this.job.stage)) return this.job
-    const first = SCRIPT.find((e): e is CodeMapProgress => e.type === 'CodeMapProgress')!
+    const first = SCRIPT().find((e): e is CodeMapProgress => e.type === 'CodeMapProgress')!
     const job: MapJob = { id: first.job, session, started_ms: Date.now(), stage: first.stage, done: first.done, total: first.total, calls: 0, cost_nanos: 0, currency: first.currency, error: null }
     this.job = job
-    SCRIPT.forEach((e, i) => {
+    SCRIPT().forEach((e, i) => {
       this.timers.push(
         setTimeout(() => {
           const ev = { ...clone(e), root, seq: ++this.seq }

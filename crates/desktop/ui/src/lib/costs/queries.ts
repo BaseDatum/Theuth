@@ -35,9 +35,11 @@ export function costsSim(search = typeof location === 'undefined' ? '' : locatio
 /** The held cube; `emptyCube()` until the snapshot or the engine answers (never a loading state). */
 export function useCostCube(): CostCube {
   const q = useQuery({ queryKey: CUBE_KEY, queryFn: () => emptyCube(), enabled: false, staleTime: Infinity, gcTime: Infinity, refetchOnWindowFocus: false })
-  return q.data ?? EMPTY
+  return q.data ?? emptyHeld()
 }
-const EMPTY = emptyCube()
+/** The one shared empty cube (stable identity), built on first use: `emptyCube` is an import, not safe to call at module top level. */
+let EMPTY: CostCube | undefined
+const emptyHeld = (): CostCube => (EMPTY ??= emptyCube())
 const CUBE_HASH = JSON.stringify(CUBE_KEY)
 
 const indexes = new WeakMap<CostCube, Map<string, Index>>()
@@ -320,7 +322,7 @@ export function useCostCalls(query: Omit<CostCallsQuery, 'before'>, enabled = tr
     queryKey: [...CALLS_KEY, query],
     queryFn: ({ pageParam }): Promise<CostCallsPage> => {
       const q = { ...query, before: pageParam }
-      return sim === 'costs' ? Promise.resolve(costCallsFixture(qc.getQueryData<CostCube>(CUBE_KEY) ?? EMPTY, q)) : api.cost_calls(q)
+      return sim === 'costs' ? Promise.resolve(costCallsFixture(qc.getQueryData<CostCube>(CUBE_KEY) ?? emptyHeld(), q)) : api.cost_calls(q)
     },
     initialPageParam: null as CostCallsQuery['before'],
     getNextPageParam: (p: CostCallsPage) => p.next,

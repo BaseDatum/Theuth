@@ -22,12 +22,12 @@ export const disconnectedCodemap: CodemapApi = {
 }
 
 const clone = <T,>(v: T): T => structuredClone(v)
-const FIT = fitFixture as FitLens
+const FIT = () => fitFixture as FitLens // at use time: the fixture JSON is an import
 let seq = 100
 
 /** The fixture re-centred on `symbol` when it names a neighbour (name or moniker): the old focus becomes the one neighbour on the other side, so a smoke can watch surviving nodes stay put. */
 export function mockFit(symbol: string): FitLens {
-  const fit = clone(FIT)
+  const fit = clone(FIT())
   const hit = (ns: FitNode[]) => ns.find((n) => n.moniker === symbol || n.name === symbol || n.name.endsWith(`::${symbol}`))
   const caller = hit(fit.callers)
   const callee = hit(fit.callees)
