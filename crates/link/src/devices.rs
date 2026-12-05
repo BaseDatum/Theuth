@@ -158,6 +158,29 @@ pub struct Devices {
     deleted: HashSet<String>,
 }
 
+/// Preserve monotonic local PQ confirmation columns (`mldsa_pub`, `v2_confirmed_ms`,
+/// `v3_confirmed_ms`) when a polled row represents the same active pairing generation and still
+/// carries `NULL` for them (e.g., a refresh poll racing a queued `Op::ConfirmV2`/`Op::ConfirmV3`).
+fn preserve_monotonic(mut polled: Row, local: Option<&Row>) -> Row {
+    if let Some(m) = local
+        && polled.active()
+        && m.active()
+        && polled.key == m.key
+        && polled.paired_at_ms == m.paired_at_ms
+    {
+        if polled.mldsa_pub.is_none() {
+            polled.mldsa_pub = m.mldsa_pub.clone();
+        }
+        if polled.v2_confirmed_ms.is_none() {
+            polled.v2_confirmed_ms = m.v2_confirmed_ms;
+        }
+        if polled.v3_confirmed_ms.is_none() {
+            polled.v3_confirmed_ms = m.v3_confirmed_ms;
+        }
+    }
+    polled
+}
+
 impl Devices {
     /// Memory only.
     pub fn empty() -> Self {
@@ -185,40 +208,45 @@ impl Devices {
 
     /// The table's rows differ from the mirror in a way a reload must pick up: a row (or a
     /// version of one) the mirror lacks, or a mirror row the table no longer has (deleted on
-    /// another engine, or purged). A table that merely lags a local insert or delete is not.
+    /// another engine, or purged). A table that merely lags a local insert, delete, or monotonic
+    /// PQ confirmation (`mldsa_pub` / `v2_confirmed_ms` / `v3_confirmed_ms`) is not.
     pub fn stale(&self, table: &[Row]) -> bool {
-        table
+        table.iter().any(|r| {
+            if self.deleted.contains(&r.id) {
+                return false;
+            }
+            let local = self.rows.iter().find(|m| m.id == r.id);
+            let merged = preserve_monotonic(r.clone(), local);
+            local != Some(&merged)
+        }) || self
+            .rows
             .iter()
-            .any(|r| !self.deleted.contains(&r.id) && !self.rows.contains(r))
-            || self
-                .rows
-                .iter()
-                .any(|m| !self.unflushed.contains(&m.id) && !table.iter().any(|r| r.id == m.id))
+            .any(|m| !self.unflushed.contains(&m.id) && !table.iter().any(|r| r.id == m.id))
     }
 
-    /// Replace the mirror with what the table holds now (replicated rows), keeping local inserts
-    /// and deletes the table has not caught up with. Returns the keys of rows that disappeared
-    /// (deleted elsewhere or purged): their conns must close.
+    /// Replace the mirror with what the table holds now (replicated rows), keeping local inserts,
+    /// deletes, and monotonic PQ confirmations the table has not caught up with. Returns the keys
+    /// of rows that disappeared (deleted elsewhere or purged): their conns must close.
     pub fn reload(&mut self, table: Vec<Row>) -> Vec<[u8; 32]> {
         self.unflushed
             .retain(|id| !table.iter().any(|r| &r.id == id));
         self.deleted.retain(|id| table.iter().any(|r| &r.id == id));
-        let gone = self
-            .rows
+        let prev = std::mem::take(&mut self.rows);
+        let gone = prev
             .iter()
             .filter(|m| !self.unflushed.contains(&m.id) && !table.iter().any(|r| r.id == m.id))
             .map(|m| m.key)
             .collect();
-        let kept: Vec<Row> = self
-            .rows
-            .drain(..)
-            .filter(|m| self.unflushed.contains(&m.id))
-            .collect();
-        self.rows = table
+        let mut next: Vec<Row> = table
             .into_iter()
             .filter(|r| !self.deleted.contains(&r.id))
+            .map(|r| {
+                let local = prev.iter().find(|m| m.id == r.id);
+                preserve_monotonic(r, local)
+            })
             .collect();
-        self.rows.extend(kept);
+        next.extend(prev.into_iter().filter(|m| self.unflushed.contains(&m.id)));
+        self.rows = next;
         gone
     }
 
@@ -869,5 +897,68 @@ mod tests {
         assert!(stale.single_live().is_none(), "swept");
         assert!(stale.take("old").is_none());
         assert_eq!(p.take(&id), Some(psk));
+    }
+
+    /// Should-fix 4: `Devices::reload` (and `stale`) must preserve local monotonic `mldsa_pub`,
+    /// `v2_confirmed_ms`, and `v3_confirmed_ms` when a polled row for the same active pairing
+    /// still has `NULL` before `Op::ConfirmV2`/`Op::ConfirmV3` commits — while still picking up
+    /// remote renames, revocations, and newer re-pairings.
+    #[test]
+    fn reload_preserves_monotonic_confirm_columns_before_store_commits() {
+        let key = [42u8; 32];
+        let base = row(key, "Phone");
+        let mut d = Devices::empty();
+        // Seed as already flushed from table.
+        d.reload(vec![base.clone()]);
+
+        // Local v3 confirmation (pins mldsa_pub + v2_confirmed_ms + v3_confirmed_ms).
+        assert!(d.confirm_v3(&key, Some("pinned-mldsa-key".into()), 500));
+
+        // 1. Lagging poll with NULL PQ columns is not stale and reload preserves local values.
+        assert!(
+            !d.stale(std::slice::from_ref(&base)),
+            "lagging NULL confirm columns must not trigger stale"
+        );
+        assert!(d.reload(vec![base.clone()]).is_empty());
+        let cur = d.by_key(&key).unwrap();
+        assert_eq!(cur.mldsa_pub.as_deref(), Some("pinned-mldsa-key"));
+        assert_eq!(cur.v2_confirmed_ms, Some(500));
+        assert_eq!(cur.v3_confirmed_ms, Some(500));
+
+        // 2. Lagging poll that ALSO carries a remote rename IS stale, adopts the new name,
+        //    and still preserves local monotonic confirmation columns.
+        let mut renamed = base.clone();
+        renamed.name = "Renamed Phone".into();
+        assert!(d.stale(std::slice::from_ref(&renamed)));
+        d.reload(vec![renamed]);
+        let cur = d.by_key(&key).unwrap();
+        assert_eq!(cur.name, "Renamed Phone");
+        assert_eq!(cur.mldsa_pub.as_deref(), Some("pinned-mldsa-key"));
+        assert_eq!(cur.v2_confirmed_ms, Some(500));
+        assert_eq!(cur.v3_confirmed_ms, Some(500));
+
+        // 3. Re-pairing the same key with a newer `paired_at_ms` starts fresh (does not carry
+        //    over old confirmation columns from the previous pairing generation).
+        let mut repaired = base.clone();
+        repaired.paired_at_ms = 999;
+        assert!(d.stale(std::slice::from_ref(&repaired)));
+        d.reload(vec![repaired.clone()]);
+        let cur = d.by_key(&key).unwrap();
+        assert_eq!(cur.paired_at_ms, 999);
+        assert_eq!(cur.mldsa_pub, None);
+        assert_eq!(cur.v2_confirmed_ms, None);
+        assert_eq!(cur.v3_confirmed_ms, None);
+
+        // 4. Local v2 confirmation is preserved too, and remote revocation still takes effect.
+        assert!(d.confirm_v2(&key, 1000));
+        assert!(!d.stale(std::slice::from_ref(&repaired)));
+        d.reload(vec![repaired.clone()]);
+        assert_eq!(d.by_key(&key).unwrap().v2_confirmed_ms, Some(1000));
+
+        let mut revoked = repaired;
+        revoked.revoked_ms = Some(1100);
+        assert!(d.stale(std::slice::from_ref(&revoked)));
+        d.reload(vec![revoked]);
+        assert!(d.is_revoked(&key));
     }
 }
