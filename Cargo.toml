@@ -69,6 +69,10 @@ iroh-gossip = { version = "0.101", default-features = false, features = ["net"] 
 iroh-mdns-address-lookup = "0.6"  # 67
 data-encoding = "2"  # 67
 negentropy = "0.5.2"  # record-replica range-based set reconciliation (theuth/records/2)
+# Post-quantum TLS (design 241 Phase 0): deliberately pin rustls `prefer-post-quantum` workspace-wide
+# so X25519MLKEM768 leads aws-lc-rs DEFAULT_KX_GROUPS on every rustls link (iroh mesh, relay, share,
+# outbound HTTPS) instead of relying on accidental feature unification from aws-smithy-http-client.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12", "logging"] }
 # Public web sharing (design doc 210, building blocks in the appendix §4.6). `share-proto` = the wire contract
 # (no theuth crate), `share-edge` = the standalone `theuth-share-edge` binary, `share` = the client plugin.
 # iroh-base `key` = Ed25519 sign/verify for delegations and rekeys and `EndpointAddr` for the ticket;

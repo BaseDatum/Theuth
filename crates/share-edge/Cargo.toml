@@ -45,7 +45,7 @@ anyhow = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 # SNI peek only (`server::Acceptor`); the edge never presents a certificate.
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std"] }
+rustls = { workspace = true }
 # 210 §6.1 (EDGE2): ACME, DNS records over zone-update's Porkbun client, job retries, CAA lookup.
 instant-acme = { workspace = true }
 zone-update = { workspace = true }
