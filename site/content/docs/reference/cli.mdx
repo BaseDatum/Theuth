@@ -66,7 +66,7 @@ Most subcommands (`t mesh`, `t tasks`, `t session`, `t sandbox`, `t mcp`, and mo
 | `t mesh hub prefer\|eligible\|never [--node <name\|id>]` | a machine's willingness to hold the hub lease (this engine by default; `mesh.hub`) |
 | `t mesh hub-now <node>` | make a machine (name or id) the hub immediately |
 | `t mesh class auto\|server\|desktop\|laptop\|container\|vm [--node <name\|id>]` | set a machine's class override (this engine by default) |
-| `t mesh devices list\|add [name]\|revoke <id>\|rename <id> <name>\|claim <claim>` | paired link devices; `add` prints the QR, string and pending id (5 min); `claim` arms a one-time `L1.…` link claim from a phone-made cloud node |
+| `t mesh devices list\|add [name]\|revoke <id>\|rename <id> <name>\|claim <claim>` | paired link devices; `list` includes revoked ones; `add` prints the QR, string and pending id (5 min; `name` defaults to the mesh's name); `revoke` is refused by every hub within one replication hop; `claim` arms a one-time `L1.…` link claim from a phone-made cloud node's user data |
 | `t tasks list [--owner agent:<n>\|user] [--state todo,doing,…] [--engine <n>] [--project <label>]` | the task board; states `todo`, `doing`, `review`, `blocked`, `done`, `cancelled` |
 | `t session context <session>` | the context-window breakdown of a session |
 | `t log status`, `t log reindex` | the derived local log index (`log.sqlite`): state, backfill progress, row and session counts, size and last optimize time; or rebuild it atomically from `sessions.sqlite` (markers and session state are kept) |
@@ -90,7 +90,7 @@ Most subcommands (`t mesh`, `t tasks`, `t session`, `t sandbox`, `t mcp`, and mo
 | `t plugin uninstall <name> [--keep-data]` | stop the plugin, drop its grant and move its folder to `plugins/.trash` (`--keep-data` keeps `plugin-data/<name>`) |
 | `t plugin check <path> [--sync] [--json]` | validate a plugin folder without starting it (`--sync` also runs `--theuth-manifest` and flags drift against `plugin.yaml`; works offline) |
 | `t plugin catalog [topic] [--json]` | list wire event topics external plugins can subscribe to |
-| `t vault status [--engine <id>] [--json]` | report whether the vault is sealed, by what, its unlock methods and warnings; see [Secrets](/docs/reference/secrets) |
+| `t vault status [--engine <id>] [--json]` | report whether the vault is sealed, by what, its unlock methods and warnings; see [Secrets](/docs/reference/secrets). Every `t vault` subcommand except `init` accepts `--engine <id>` to target a mesh peer (its id from `t mesh status`; default this engine), exits 2 on a sealed-vault error, and takes passwords from a no-echo prompt or `--password-stdin`, never from argv |
 | `t vault seal [--engine <id>]` | lock secret reads immediately (requires a password or device unlock method); keys leave memory at restart |
 | `t vault unseal [--engine <id>] [--password-stdin]` | unseal the vault with the master password (no-echo prompt, or stdin with `--password-stdin`) |
 | `t vault methods [--engine <id>]` | list configured unlock methods (reads `vault-keys.json` offline when no local engine runs) |
@@ -99,7 +99,7 @@ Most subcommands (`t mesh`, `t tasks`, `t session`, `t sandbox`, `t mcp`, and mo
 | `t vault remove-method <id> [--engine <id>]` | remove an unlock method (`password`, `keychain`, `file` or a peer's engine id); removing the last method is refused |
 | `t vault init [--password-stdin]` | fresh data dir only, engine stopped: create a new vault key wrapped under a master password |
 | `t dreaming dry-run [--data-dir <dir>] [--json]` | the nightly dreaming routine's recall and rule-only tidy over a data dir with zero writes; prints the counts the night's journal would show. No engine needed; run it on a copy |
-| `t double train-b --bundle <dir> --out <dir> [--device auto\|metal\|cuda\|cpu]` | train a Tier B adapter for the double from a bundle, without an engine; needs a `t` built with `--features decision/train`. Exit 0 done, 2 bad input or missing checkpoint, 3 paused at the run cap (re-run to resume), 1 other failure |
+| `t double train-b --bundle <dir> --out <dir> [--device auto\|metal\|cuda\|cpu]` | train a Tier B LoRA adapter for the double from a bundle dir (`manifest.json` + `rows.jsonl`) into `--out` (`adapter.safetensors` + `manifest.json`; a `checkpoint/` inside `--out` resumes a paused run), progress on stdout, without an engine. `--device auto` follows `decision.device` / `models.accelerator`; the checkpoint is `decision.checkpoints.default`, downloaded beforehand. Needs a `t` built with `--features decision/train`. Exit 0 done, 2 bad input or missing checkpoint, 3 paused at the run cap (re-run to resume), 1 other failure |
 | `t subprocess` | the Python runtime worker; spawned by the engine, never run by hand |
 | `t guard-exec --policy <file> -- <cmd…>` | the OS-sandbox trampoline the `guard` layer spawns: reads and unlinks the policy file, applies the sandbox, then `exec`s the command; exits 126 when the sandbox cannot be applied (127 when the command is not found). Not for interactive use |
 
