@@ -576,8 +576,9 @@ fn pq_sigs_carried_cap_and_size_budgets_under_card_notice_path_limits() {
     assert_eq!(CARD_MARGIN, 16 * 1024);
     assert_eq!(PQ_SIGS_CARRIED_MAX, 4);
 
-    // 1. 20 PQ-signed co-signers on one version -> capped at SIGS_MAX (16) Ed25519 sigs
-    //    and PQ_SIGS_CARRIED_MAX (4) ML-DSA-65 sigs (top-ranked signers keep sig_pq).
+    // 1. 20 PQ-signed co-signers on one version -> capped at PQ_SIGS_CARRIED_MAX (4)
+    //    full hybrid sigs; excess PQ co-signers are omitted rather than downgraded to
+    //    Ed25519-only (which pinned contacts would reject).
     let signers: Vec<HybridKey> = (0..20).map(|i| HybridKey::new(20 + i)).collect();
     let member_eids: Vec<String> = signers.iter().map(HybridKey::eid).collect();
     let added: BTreeMap<String, u64> = signers
@@ -591,19 +592,38 @@ fn pq_sigs_carried_cap_and_size_budgets_under_card_notice_path_limits() {
         .collect();
     let chain = rosters::carried("chain-a", &copies, &BTreeSet::new(), &added);
     let v1 = &chain.versions[0];
-    assert_eq!(v1.sigs.len(), SIGS_MAX);
-    let pq_sigs_count = v1.sigs.iter().filter(|s| s.sig_pq.is_some()).count();
-    assert_eq!(pq_sigs_count, PQ_SIGS_CARRIED_MAX);
-    // Top 4 ranked signers (oldest added_ms) keep sig_pq; remaining 12 keep Ed25519 only.
+    assert_eq!(v1.sigs.len(), PQ_SIGS_CARRIED_MAX);
     for (i, s) in v1.sigs.iter().enumerate() {
-        if i < PQ_SIGS_CARRIED_MAX {
-            assert_eq!(s.alg_pq.as_deref(), Some(JWS_ALG_PQ));
-            assert!(s.sig_pq.is_some());
-        } else {
-            assert_eq!(s.alg_pq, None);
-            assert_eq!(s.sig_pq, None);
-        }
+        assert_eq!(s.signer, signers[i].eid());
+        assert_eq!(s.alg_pq.as_deref(), Some(JWS_ALG_PQ));
+        assert!(s.sig_pq.is_some());
     }
+    // Legacy Ed25519-only co-signers alongside PQ signers are still carried up to SIGS_MAX.
+    let mixed_copies: Vec<RosterCopy> = signers
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            if i < 6 {
+                k.sign_roster_hybrid("chain-a", 1, &member_eids)
+            } else {
+                k.sign_roster_ed_only("chain-a", 1, &member_eids)
+            }
+        })
+        .collect();
+    let mixed_chain = rosters::carried("chain-a", &mixed_copies, &BTreeSet::new(), &added);
+    let mixed_v1 = &mixed_chain.versions[0];
+    assert_eq!(mixed_v1.sigs.len(), SIGS_MAX);
+    assert_eq!(
+        mixed_v1.sigs.iter().filter(|s| s.sig_pq.is_some()).count(),
+        PQ_SIGS_CARRIED_MAX
+    );
+    // The 5th and 6th PQ signers (indices 4, 5) are omitted rather than emitted stripped.
+    assert!(
+        !mixed_v1
+            .sigs
+            .iter()
+            .any(|s| s.signer == signers[4].eid() || s.signer == signers[5].eid())
+    );
 
     // 2. Full 256-member rosters with 2 chains × CARRIED (8) versions × 4 PQ sigs + pq_bindings:
     //    trimmed to NOTICE_BYTES_MAX and to CARD_BYTES_MAX - own - CARD_MARGIN, staying under caps.
@@ -723,4 +743,94 @@ fn pq_sigs_carried_cap_and_size_budgets_under_card_notice_path_limits() {
     );
     assert!(answer.next.is_some());
     assert_eq!(answer.pq_bindings.len(), 4);
+}
+
+/// 241 review blocker 2: in a >4-engine mesh, a contact pinned to the rank-6 signer
+/// (oldest-6th by `added_ms`) still verifies both initial base and subsequent versions
+/// without ever seeing a stripped Ed25519-only downgrade copy.
+#[test]
+fn large_mesh_contact_pinned_to_rank_six_signer_verifies_without_pq_downgrade() {
+    let engines: Vec<HybridKey> = (0..6).map(|i| HybridKey::new(70 + i)).collect();
+    let mut members_v1: Vec<String> = engines.iter().map(HybridKey::eid).collect();
+    members_v1.sort();
+    let extra = HybridKey::new(99);
+    let mut members_v2 = members_v1.clone();
+    members_v2.push(extra.eid());
+    members_v2.sort();
+
+    let added: BTreeMap<String, u64> = engines
+        .iter()
+        .enumerate()
+        .map(|(i, k)| (k.eid(), (i as u64 + 1) * 100))
+        .collect();
+    let bindings: BTreeMap<String, pqsig::IdentityBinding> =
+        engines.iter().map(|k| (k.eid(), k.binding())).collect();
+
+    // All 6 engines sign v1 and v2 with hybrid Ed25519 + ML-DSA-65.
+    let mut all_copies = Vec::new();
+    for k in &engines {
+        all_copies.push(k.sign_roster_hybrid("mesh-chain", 1, &members_v1));
+        all_copies.push(k.sign_roster_hybrid("mesh-chain", 2, &members_v2));
+    }
+
+    // Contact is pinned to engine[5] (rank 6 by `added_ms`).
+    let rank6 = &engines[5];
+    let our_pins: BTreeSet<String> = [rank6.eid()].into_iter().collect();
+    let contact_pq_pins: BTreeMap<String, pqsig::VerifyingKey> =
+        [(rank6.eid(), rank6.pq_pk())].into_iter().collect();
+
+    let chain = rosters::carried("mesh-chain", &all_copies, &our_pins, &added);
+    let mut payload = Carried {
+        chains: vec![chain],
+        ..Carried::default()
+    };
+    rosters::attach_pq_bindings(&mut payload, &bindings);
+
+    // Every carried signature on v1 and v2 must carry a full hybrid PQ signature (never stripped),
+    // and rank6 must be present in both v1 and v2.
+    for v in &payload.chains[0].versions {
+        assert_eq!(v.sigs.len(), PQ_SIGS_CARRIED_MAX);
+        assert!(
+            v.sigs.iter().all(|s| s.sig_pq.is_some()),
+            "no PQ-signed copy may ever be emitted with sig_pq stripped"
+        );
+        assert_eq!(
+            v.sigs[0].signer,
+            rank6.eid(),
+            "pinned rank-6 signer must rank first (v{})",
+            v.version
+        );
+    }
+
+    // Contact verifies payload against its pinned PQ key for rank6 and advances v1 -> v2.
+    let (verified, _learned) =
+        rosters::verified_with_pq(payload.copies(), &contact_pq_pins, &payload.pq_bindings);
+    assert_eq!(verified.len(), PQ_SIGS_CARRIED_MAX * 2);
+    let mut local = rosters::base(&our_pins, &verified).expect("contact bases on rank-6 pin");
+    assert_eq!(local.head().version, 1);
+    assert!(rosters::advance(&mut local, &verified, &mut 0, None));
+    assert_eq!(local.head().version, 2);
+    assert!(local.signers.contains(&rank6.eid()));
+
+    // Even if `our_pins` is empty (so rank6 is outside top 4 in `carried`), rank6 is omitted
+    // rather than downgraded, AND a proof path requested for `pin = rank6` still verifies.
+    let unpinned_chain = rosters::carried("mesh-chain", &all_copies, &BTreeSet::new(), &added);
+    for v in &unpinned_chain.versions {
+        assert!(
+            !v.sigs.iter().any(|s| s.signer == rank6.eid() && s.sig_pq.is_none()),
+            "rank-6 signer must never be emitted downgraded"
+        );
+    }
+    let hops = rosters::hops(&all_copies, &rank6.eid(), u64::MAX);
+    let ans = rosters::path_answer_with_bindings("mesh-chain", &hops, 0, &bindings);
+    let ans_copies = rosters::Chain {
+        chain: ans.chain.clone(),
+        versions: ans.versions,
+    }
+    .copies();
+    let (path_verified, _) =
+        rosters::verified_with_pq(ans_copies, &contact_pq_pins, &ans.pq_bindings);
+    let path_v = rosters::verify_path(&our_pins, "mesh-chain", &path_verified)
+        .expect("proof path from rank-6 pin verifies");
+    assert_eq!(path_v.local.head().version, 2);
 }

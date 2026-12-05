@@ -453,6 +453,10 @@ pub fn verified_with_pq(
 /// Group `copies` of one version into carried entries, one per content (highest hash
 /// first), signatures in the order given, at most [`SIGS_MAX`] each (and at most
 /// [`PQ_SIGS_CARRIED_MAX`] carrying ML-DSA-65 signatures per content).
+///
+/// 241 §3.3: a PQ-signed copy is never downgraded to Ed25519-only by stripping `sig_pq`
+/// (pinned contacts would reject it); excess PQ co-signers beyond [`PQ_SIGS_CARRIED_MAX`]
+/// are omitted instead.
 fn entries(copies: &[&Copy]) -> Vec<Version> {
     let mut by: BTreeMap<String, (Version, usize)> = BTreeMap::new();
     for c in copies {
@@ -466,20 +470,21 @@ fn entries(copies: &[&Copy]) -> Vec<Version> {
                 0,
             )
         });
-        if e.sigs.len() < SIGS_MAX {
-            let (alg_pq, sig_pq) = if c.sig_pq.is_some() && *pq_count < PQ_SIGS_CARRIED_MAX {
-                *pq_count += 1;
-                (c.alg_pq.clone(), c.sig_pq.clone())
-            } else {
-                (None, None)
-            };
-            e.sigs.push(Sig {
-                signer: c.signer.clone(),
-                sig: c.sig.clone(),
-                alg_pq,
-                sig_pq,
-            });
+        if e.sigs.len() >= SIGS_MAX {
+            continue;
         }
+        if c.sig_pq.is_some() {
+            if *pq_count >= PQ_SIGS_CARRIED_MAX {
+                continue;
+            }
+            *pq_count += 1;
+        }
+        e.sigs.push(Sig {
+            signer: c.signer.clone(),
+            sig: c.sig.clone(),
+            alg_pq: c.alg_pq.clone(),
+            sig_pq: c.sig_pq.clone(),
+        });
     }
     by.into_values().rev().map(|(v, _)| v).collect()
 }
@@ -507,20 +512,20 @@ pub fn latest(copies: &[Copy]) -> Option<&Copy> {
         .max_by(|a, b| (a.version, a.hash()).cmp(&(b.version, b.hash())))
 }
 
-/// The order signatures are kept and carried in (D1): signers that are members of the
-/// previous version first, then the pinned ones, then the rest, each oldest first.
+/// The order signatures are kept and carried in (D1, 241 §3.3): pinned signers first
+/// (members of the previous version ahead of non-members), then other members of the
+/// previous version, then the rest, each oldest first.
 pub fn sig_rank(
     signer: &str,
     prev: &BTreeSet<String>,
     pins: &BTreeSet<String>,
     added: &BTreeMap<String, u64>,
 ) -> (u8, u64, String) {
-    let class = if prev.contains(signer) {
-        0
-    } else if pins.contains(signer) {
-        1
-    } else {
-        2
+    let class = match (pins.contains(signer), prev.contains(signer)) {
+        (true, true) => 0,
+        (true, false) => 1,
+        (false, true) => 2,
+        (false, false) => 3,
     };
     (
         class,
@@ -1503,13 +1508,14 @@ mod tests {
         let mut l = local_at("c", 1, &[&n1, &n2]);
         assert!(advance(&mut l, &verified(chain.copies()), &mut 0, None));
         assert_eq!(l.head().version, 11);
-        // Pinned signers come after previous members, before the rest.
+        // Pinned signers rank first (so a contact pinned to a newer engine is never
+        // crowded out of PQ_SIGS_CARRIED_MAX), followed by previous members, then the rest.
         let pins = BTreeSet::from([newcomers[19].eid()]);
         let chain = carried("c", &copies, &pins, &added);
         let at4 = chain.versions.iter().find(|v| v.version == 4).unwrap();
         assert_eq!(
             (at4.sigs[0].signer.as_str(), at4.sigs[1].signer.as_str()),
-            (n2.eid().as_str(), newcomers[19].eid().as_str())
+            (newcomers[19].eid().as_str(), n2.eid().as_str())
         );
     }
 
