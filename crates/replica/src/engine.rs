@@ -59,6 +59,8 @@ pub(crate) const RECORDS2_OUTBOX_RETENTION: Duration = Duration::from_secs(24 * 
 pub(crate) const RECORDS2_OUTBOX_MAX_ROWS_PER_ORIGIN: u64 = 512;
 /// Hard per-origin byte cap in `outbox` when every connected peer speaks `records/2`.
 pub(crate) const RECORDS2_OUTBOX_MAX_BYTES_PER_ORIGIN: u64 = 2 * 1024 * 1024;
+/// Minimum interval between triggered `theuth/records/2` resyncs per peer.
+pub(crate) const RESYNC_MIN_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Replication counters (69 audit): every path that could echo or storm has a
 /// number that would show it; `mesh_status.replica` reports them. All but
@@ -294,6 +296,9 @@ pub struct Engine {
     /// Per-engine synthetic sequence counter for `'__repair__'` rows in `parked`
     /// and `skewed`, seeded above any persisted `'__repair__'` seq on open.
     pub(crate) repair_park_seq: AtomicU64,
+    /// Last `now_ms` a `theuth/records/2` resync was triggered per remote peer
+    /// (rate-limited to [`RESYNC_MIN_INTERVAL`]).
+    pub(crate) resync_last_ms: Mutex<HashMap<PeerId, u64>>,
 }
 
 impl Engine {
@@ -353,6 +358,7 @@ impl Engine {
             skew_warned: Mutex::new(HashMap::new()),
             has_skewed: AtomicBool::new(true),
             repair_park_seq: AtomicU64::new(repair_park_seq),
+            resync_last_ms: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -461,7 +467,7 @@ impl Engine {
         {
             let tables: Vec<&str> = infos.iter().map(|(t, _)| t.as_str()).collect();
             match self.retry_parked_locked(&tables).await {
-                Ok(again) => {
+                Ok((again, _)) => {
                     for (attached, table, pk) in again {
                         let changes = self
                             .row_as_changes(&attached, &table, &pk, &crate::Hlc::stand_in())
@@ -479,6 +485,9 @@ impl Engine {
             if let Err(e) = self.retry_skewed_locked().await {
                 tracing::warn!("replica: retry skewed: {e:#}");
             }
+            if let Err(e) = self.prune_orphan_col_clocks_locked(&tables).await {
+                tracing::warn!("replica: prune orphan col_clock {tables:?}: {e:#}");
+            }
             if let Err(e) = self.backfill_col_clocks_locked(&tables).await {
                 tracing::warn!("replica: backfill col_clock {tables:?}: {e:#}");
             }
@@ -486,16 +495,28 @@ impl Engine {
         }
         drop(guard);
         let names: Arc<[String]> = infos.into_iter().map(|(t, _)| t).collect();
-        // Push state of newly attached tables to already-connected `records/2`
-        // peers: initial reconciliation omits unattached tables from `build_state`,
-        // so peers that connected before this plugin attached need a repair push.
+        // When `records/2` peers are already connected on a late attach:
+        // 1. Trigger a rate-limited resync (when a transport/dialer exists) so
+        //    a late-attaching receiver whose parked entries expired or were
+        //    evicted pulls missing rows from peers via `reconcile_stream`.
+        // 2. For any remaining connected `records/2` peers (e.g., direct streams
+        //    without a transport, or peers within the rate-limit window), push
+        //    the newly attached tables' state since initial reconciliation
+        //    omitted unattached tables from `build_state`.
         if self.has_connected_v2_peers() {
-            match crate::reconcile::collect_table_repair(self, &names).await {
-                Ok(changes) if !changes.is_empty() => {
-                    self.push_repair_to_v2_peers(None, &changes);
+            let resynced = self.resync_v2_peers(None);
+            if self.has_connected_v2_peers() {
+                match crate::reconcile::collect_table_repair(self, &names).await {
+                    Ok(changes) if !changes.is_empty() => {
+                        self.push_repair_to_v2_peers(None, &changes);
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!("replica: post-attach repair push {names:?}: {e:#}"),
                 }
-                Ok(_) => {}
-                Err(e) => tracing::warn!("replica: post-attach repair push {names:?}: {e:#}"),
+            } else if resynced > 0 {
+                tracing::info!(
+                    "replica: late attach of {names:?} triggered records/2 resync with {resynced} peer(s)"
+                );
             }
         }
         let handle = ReplicaHandle {
@@ -794,6 +815,61 @@ impl Engine {
             }
             stream.send_repair(changes.to_vec());
         }
+    }
+
+    /// Cancel active `theuth/records/2` stream(s) so `dial()` reconnects and
+    /// runs `reconcile_stream`. Only acts when a transport/dialer is registered
+    /// (raw duplex streams without a dialer stay open).
+    ///
+    /// When `target` is `Some(peer)` and `peer` has an active v2 stream, only
+    /// that peer is resynced; otherwise (e.g. a relayed batch whose origin is
+    /// not a direct peer, or a late `attach`) every active v2 peer is eligible.
+    /// Rate-limited to at most once per [`RESYNC_MIN_INTERVAL`] per peer.
+    /// Returns the number of v2 streams cancelled.
+    pub(crate) fn resync_v2_peers(&self, target: Option<&PeerId>) -> usize {
+        if self.transport.lock().is_none() {
+            return 0;
+        }
+        let now = self.now_ms();
+        let min_interval_ms = RESYNC_MIN_INTERVAL.as_millis() as u64;
+        let cancelled: Vec<(PeerId, crate::sync::ActiveStream)> = {
+            let mut active = self.active_streams.lock();
+            let candidates: Vec<PeerId> = match target {
+                Some(p) if active.get(p).is_some_and(|s| s.is_records2()) => vec![p.clone()],
+                _ => active
+                    .iter()
+                    .filter(|(_, s)| s.is_records2())
+                    .map(|(p, _)| p.clone())
+                    .collect(),
+            };
+            let mut last = self.resync_last_ms.lock();
+            let mut out = Vec::new();
+            for peer in candidates {
+                let allowed = match last.get(&peer).copied() {
+                    Some(prev) => now.saturating_sub(prev) >= min_interval_ms,
+                    None => true,
+                };
+                if !allowed {
+                    continue;
+                }
+                if let Some(stream) = active.remove(&peer) {
+                    last.insert(peer.clone(), now);
+                    out.push((peer, stream));
+                }
+            }
+            out
+        };
+        if cancelled.is_empty() {
+            return 0;
+        }
+        let peers: Vec<PeerId> = cancelled.into_iter().map(|(p, _)| p).collect();
+        self.stream_closed.notify_waiters();
+        tracing::info!(
+            "replica: triggered records/2 resync for {} peer(s): {:?}",
+            peers.len(),
+            peers
+        );
+        peers.len()
     }
 
     /// Periodic background maintenance: prune outbox, retry ready skewed
