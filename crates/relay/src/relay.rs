@@ -22,9 +22,22 @@ use crate::frame::{self, reason};
 use crate::push::{Push, PushMetrics};
 use crate::record;
 
-/// WebSocket subprotocol every socket must request.
+/// WebSocket subprotocol for link-1 (classical Noise).
 pub const PROTOCOL: &str = "theuth-link-1";
+/// WebSocket subprotocol for link-2 (post-quantum hybrid Noise, design 241).
+pub const PROTOCOL_V2: &str = "theuth-link-2";
 const NOISE: &str = "Noise_NK_25519_AESGCM_SHA256";
+const NOISE_V2: &str = "Noise_NKpsk2_25519_AESGCM_SHA256";
+/// ML-KEM-768 (FIPS 203) encapsulation key length in bytes.
+const MLKEM768_PK_LEN: usize = 1184;
+/// ML-KEM-768 (FIPS 203) ciphertext length in bytes.
+const MLKEM768_CT_LEN: usize = 1088;
+/// Version byte prefixed to the v2 uplink pre-HELLO payload (`0x02 ‖ mlkem_pub[1184]`).
+const PRE_HELLO_V2: u8 = 0x02;
+/// HKDF-SHA256 info label for the v2 uplink PSK (contract §4.1).
+const HKDF_INFO_UPLINK: &[u8] = b"uplink";
+/// Scratch buffer for v2 Noise messages (msg1 = 1,137B; ≥ 2,048B per contract §3.3 C).
+const V2_NOISE_BUF: usize = 2048;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(30);
 const PONG_TIMEOUT: Duration = Duration::from_secs(15);
@@ -374,16 +387,21 @@ fn error_code(e: &axum::Error) -> u16 {
     }
 }
 
-/// Serve one harness uplink: NK registration, then demux frames by conn.
-pub async fn uplink(relay: Arc<Relay>, id: [u8; 32], mut ws: WebSocket) {
+/// Serve one harness uplink: NK (v1) or NKpsk2 (v2) registration, then demux frames by conn.
+pub async fn uplink(relay: Arc<Relay>, id: [u8; 32], v2: bool, mut ws: WebSocket) {
     let _sockets = Gauge::new(&relay.metrics.sockets);
     let m = &relay.metrics;
 
-    let Some((up, mut rx)) = hello(&id, relay.push_caps(), &mut ws).await else {
+    let hello_res = if v2 {
+        hello_v2(&id, relay.push_caps(), &mut ws).await
+    } else {
+        hello(&id, relay.push_caps(), &mut ws).await
+    };
+    let Some((up, mut rx)) = hello_res else {
         return;
     };
     relay.register(id, up.clone());
-    tracing::debug!(id = %base64url(&id), caps = up.caps, "uplink registered");
+    tracing::debug!(id = %base64url(&id), v2, caps = up.caps, "uplink registered");
     let mut t = Timers::new().await;
 
     loop {
@@ -536,6 +554,147 @@ async fn hello(
         close(ws, close_code::POLICY).await;
         return None;
     };
+    let (tx, rx) = mpsc::channel(UPLINK_QUEUE);
+    let up = Arc::new(Uplink {
+        tx,
+        conns: DashMap::new(),
+        next: AtomicU32::new(1),
+        gone: CancellationToken::new(),
+        caps,
+    });
+    Some((up, rx))
+}
+
+/// Link-2 prologue (88 bytes, contract §4.1):
+/// `b"theuth-link-2" (13B) ‖ ASCII(base64url_nopad(id)) (43B) ‖ SHA-256(mlkem_pub) (32B)`.
+fn prologue_v2(id: &[u8; 32], mlkem_pub: &[u8; MLKEM768_PK_LEN]) -> [u8; 88] {
+    use sha2::{Digest as _, Sha256};
+
+    let mut out = [0u8; 88];
+    let id_b64 = base64url(id);
+    debug_assert_eq!(PROTOCOL_V2.len(), 13);
+    debug_assert_eq!(id_b64.len(), 43);
+    out[..13].copy_from_slice(PROTOCOL_V2.as_bytes());
+    out[13..56].copy_from_slice(id_b64.as_bytes());
+    out[56..88].copy_from_slice(&Sha256::digest(mlkem_pub));
+    out
+}
+
+/// RFC 5869 HKDF-SHA256 with 32-byte output (contract §3.2, §4.1).
+fn hkdf_sha256_32(salt: &[u8], ikm: &[u8], info: &[u8]) -> [u8; 32] {
+    use hmac::{Hmac, KeyInit as _, Mac as _};
+    use sha2::Sha256;
+
+    type HmacSha256 = Hmac<Sha256>;
+
+    let mut extract = HmacSha256::new_from_slice(salt).expect("HMAC accepts any key length");
+    extract.update(ikm);
+    let prk = extract.finalize().into_bytes();
+
+    let mut expand = HmacSha256::new_from_slice(&prk).expect("HMAC accepts any key length");
+    expand.update(info);
+    expand.update(&[0x01]);
+    expand.finalize().into_bytes().into()
+}
+
+/// Read one `OP_HELLO` (`conn = 0`) frame before `deadline`; closes the socket on failure.
+async fn recv_hello_payload(ws: &mut WebSocket, deadline: time::Instant) -> Option<Bytes> {
+    let raw = match time::timeout_at(deadline, ws.recv()).await {
+        Ok(Some(Ok(Message::Binary(b)))) => b,
+        Ok(Some(Ok(Message::Close(_)))) | Ok(None) => return None,
+        Ok(Some(Err(e))) => {
+            close(ws, error_code(&e)).await;
+            return None;
+        }
+        Ok(Some(Ok(_))) => {
+            close(ws, close_code::PROTOCOL).await;
+            return None;
+        }
+        Err(_) => {
+            close(ws, close_code::POLICY).await;
+            return None;
+        }
+    };
+    match frame::decode_uplink(&raw) {
+        Some(f) if f.op == frame::HELLO && f.conn == 0 => Some(f.payload),
+        _ => {
+            close(ws, close_code::POLICY).await;
+            None
+        }
+    }
+}
+
+/// Link-2 `NKpsk2` registration (design 241, contract §3.3 C, §4.1):
+/// read engine pre-HELLO (`0x02 ‖ mlkem_pub[1184]`), encapsulate ML-KEM-768,
+/// send `Noise_NKpsk2_25519_AESGCM_SHA256` msg 1 (`ct[1088] ‖ [relay_caps]`),
+/// verify msg 2 (reading optional 1-byte engine `caps`) within [`HELLO_TIMEOUT`].
+async fn hello_v2(
+    id: &[u8; 32],
+    relay_caps: u8,
+    ws: &mut WebSocket,
+) -> Option<(Arc<Uplink>, mpsc::Receiver<UpOut>)> {
+    use ml_kem::{Encapsulate as _, EncapsulationKey768};
+
+    let deadline = time::Instant::now() + HELLO_TIMEOUT;
+    let pre = recv_hello_payload(ws, deadline).await?;
+    if pre.len() != 1 + MLKEM768_PK_LEN || pre[0] != PRE_HELLO_V2 {
+        close(ws, close_code::POLICY).await;
+        return None;
+    }
+    let mlkem_pub: &[u8; MLKEM768_PK_LEN] = (&pre[1..]).try_into().expect("checked 1184 bytes");
+    let Ok(ek_key) = ml_kem::Key::<EncapsulationKey768>::try_from(mlkem_pub.as_slice()) else {
+        close(ws, close_code::POLICY).await;
+        return None;
+    };
+    let Ok(ek) = EncapsulationKey768::new(&ek_key) else {
+        close(ws, close_code::POLICY).await;
+        return None;
+    };
+
+    let (ct, ss) = ek.encapsulate();
+    let psk = hkdf_sha256_32(PROTOCOL_V2.as_bytes(), ss.as_slice(), HKDF_INFO_UPLINK);
+    let prologue = prologue_v2(id, mlkem_pub);
+
+    let params = NOISE_V2.parse().ok()?;
+    let hs = snow::Builder::new(params)
+        .remote_public_key(id)
+        .and_then(|b| b.prologue(&prologue))
+        .and_then(|b| b.psk(2, &psk))
+        .and_then(|b| b.build_initiator());
+    let mut hs = match hs {
+        Ok(h) => h,
+        Err(e) => {
+            tracing::warn!(error = %e, "noise v2 init");
+            close(ws, close_code::ERROR).await;
+            return None;
+        }
+    };
+
+    let mut payload1 = [0u8; MLKEM768_CT_LEN + 1];
+    payload1[..MLKEM768_CT_LEN].copy_from_slice(ct.as_slice());
+    payload1[MLKEM768_CT_LEN] = relay_caps;
+
+    let mut buf = [0u8; V2_NOISE_BUF];
+    let n = hs.write_message(&payload1, &mut buf).ok()?;
+    ws.send(Message::Binary(frame::encode_uplink(
+        frame::HELLO,
+        0,
+        &buf[..n],
+    )))
+    .await
+    .ok()?;
+
+    let msg2 = recv_hello_payload(ws, deadline).await?;
+    let engine_caps = match hs.read_message(&msg2, &mut buf) {
+        Ok(n) if hs.is_handshake_finished() => Some(if n >= 1 { buf[0] } else { 0 }),
+        _ => None,
+    };
+    drop(hs);
+    let Some(caps) = engine_caps else {
+        close(ws, close_code::POLICY).await;
+        return None;
+    };
+
     let (tx, rx) = mpsc::channel(UPLINK_QUEUE);
     let up = Arc::new(Uplink {
         tx,
@@ -731,4 +890,456 @@ async fn online(
 pub fn base64url(b: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::net::SocketAddr;
+
+    use axum::http::HeaderValue;
+    use futures::{SinkExt, StreamExt};
+    use ml_kem::{Decapsulate as _, KeyExport as _, Kem as _, MlKem768};
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+    use crate::push::{Push, PushConfig};
+    use crate::{App, build_router};
+
+    type Ws = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    async fn spawn_test_relay(with_push_cap: bool) -> (SocketAddr, Arc<Relay>) {
+        let push = if with_push_cap {
+            let cfg = PushConfig {
+                push_upstream: "http://127.0.0.1:1".into(),
+                ..Default::default()
+            };
+            Arc::new(Push::from_config(cfg).expect("valid push config"))
+        } else {
+            Arc::new(Push::disabled())
+        };
+        let relay = Arc::new(Relay::with_push(64, push));
+        let app = App {
+            relay: relay.clone(),
+            web: None,
+            oauth: Arc::new(crate::oauth_do::DoOauth::new(None)),
+            claims: Arc::default(),
+            proxy_hops: 0,
+            tls: false,
+        };
+        let router = build_router(app);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        (addr, relay)
+    }
+
+    async fn ws_connect(url: &str, protocols: &str) -> (Ws, Option<String>) {
+        let mut req = url.into_client_request().unwrap();
+        req.headers_mut().insert(
+            "Sec-WebSocket-Protocol",
+            HeaderValue::from_str(protocols).unwrap(),
+        );
+        let (ws, resp) = tokio_tungstenite::connect_async(req).await.unwrap();
+        let selected = resp
+            .headers()
+            .get("sec-websocket-protocol")
+            .and_then(|v| v.to_str().ok())
+            .map(ToOwned::to_owned);
+        (ws, selected)
+    }
+
+    fn gen_x25519() -> (snow::Keypair, [u8; 32], String) {
+        let kp = snow::Builder::new(NOISE.parse().unwrap())
+            .generate_keypair()
+            .unwrap();
+        let id: [u8; 32] = kp.public.as_slice().try_into().unwrap();
+        let b64 = base64url(&id);
+        (kp, id, b64)
+    }
+
+    async fn wait_registered(relay: &Relay, id: &[u8; 32]) -> Arc<Uplink> {
+        let deadline = time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some(u) = relay.live(id) {
+                return u;
+            }
+            assert!(
+                time::Instant::now() < deadline,
+                "uplink did not register in time"
+            );
+            time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn expect_policy_close(ws: &mut Ws) {
+        let next = time::timeout(Duration::from_secs(2), ws.next())
+            .await
+            .expect("relay did not close in time");
+        match next {
+            Some(Ok(WsMessage::Close(Some(cf)))) => {
+                assert_eq!(cf.code, CloseCode::Policy, "expected 1008 Policy close");
+            }
+            other => panic!("expected Policy close frame, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn hkdf_sha256_32_matches_rfc5869_vector() {
+        // RFC 5869 Appendix A.1 (Test Case 1): SHA-256, first 32 bytes of OKM.
+        let ikm = [0x0bu8; 22];
+        let salt: [u8; 13] = [
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c,
+        ];
+        let info: [u8; 10] = [0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9];
+        let okm = hkdf_sha256_32(&salt, &ikm, &info);
+        assert_eq!(
+            hex::encode(okm),
+            "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf"
+        );
+    }
+
+    #[test]
+    fn prologue_v2_layout_matches_contract() {
+        use sha2::{Digest as _, Sha256};
+
+        let id = [0x42u8; 32];
+        let mlkem_pub = [0x7au8; MLKEM768_PK_LEN];
+        let p = prologue_v2(&id, &mlkem_pub);
+        assert_eq!(p.len(), 88);
+        assert_eq!(&p[..13], b"theuth-link-2");
+        assert_eq!(&p[13..56], base64url(&id).as_bytes());
+        assert_eq!(&p[56..88], Sha256::digest(mlkem_pub).as_slice());
+    }
+
+    /// Complete an in-process engine-side `Noise_NKpsk2` responder handshake against the relay.
+    async fn engine_v2_handshake(
+        ws: &mut Ws,
+        x25519_priv: &[u8],
+        id: &[u8; 32],
+        engine_caps_payload: &[u8],
+        tamper_ct: bool,
+    ) -> Result<u8, ()> {
+        let (dk, ek) = MlKem768::generate_keypair();
+        let ek_bytes = ek.to_bytes();
+        let mlkem_pub: [u8; MLKEM768_PK_LEN] = ek_bytes.as_slice().try_into().unwrap();
+
+        // 1. Send pre-HELLO: 0x02 ‖ mlkem_pub[1184]
+        let mut pre = Vec::with_capacity(1 + MLKEM768_PK_LEN);
+        pre.push(PRE_HELLO_V2);
+        pre.extend_from_slice(&mlkem_pub);
+        ws.send(WsMessage::Binary(frame::encode_uplink(frame::HELLO, 0, &pre)))
+            .await
+            .unwrap();
+
+        // 2. Receive NKpsk2 msg 1 (OP_HELLO, conn = 0)
+        let Some(Ok(WsMessage::Binary(raw1))) = ws.next().await else {
+            return Err(());
+        };
+        let f1 = frame::decode_uplink(&raw1).unwrap();
+        assert_eq!((f1.op, f1.conn), (frame::HELLO, 0));
+        // 32(e) + 1089(ct || relay_caps) + 16(tag) = 1137 bytes
+        assert_eq!(f1.payload.len(), 1137);
+
+        // 3. Engine-side Noise_NKpsk2 responder
+        let prologue = prologue_v2(id, &mlkem_pub);
+        let mut hs = snow::Builder::new(NOISE_V2.parse().unwrap())
+            .local_private_key(x25519_priv)
+            .unwrap()
+            .prologue(&prologue)
+            .unwrap()
+            .build_responder()
+            .unwrap();
+
+        let mut buf = [0u8; V2_NOISE_BUF];
+        let n1 = hs.read_message(&f1.payload, &mut buf).map_err(|_| ())?;
+        assert_eq!(n1, MLKEM768_CT_LEN + 1);
+        let mut ct_bytes = [0u8; MLKEM768_CT_LEN];
+        ct_bytes.copy_from_slice(&buf[..MLKEM768_CT_LEN]);
+        let relay_caps = buf[MLKEM768_CT_LEN];
+
+        if tamper_ct {
+            ct_bytes[0] ^= 0x01;
+        }
+        let ss = dk.decapsulate_slice(&ct_bytes).unwrap();
+        let psk = hkdf_sha256_32(PROTOCOL_V2.as_bytes(), ss.as_slice(), HKDF_INFO_UPLINK);
+        hs.set_psk(2, &psk).unwrap();
+
+        let n2 = hs.write_message(engine_caps_payload, &mut buf).unwrap();
+        assert!(hs.is_handshake_finished());
+        ws.send(WsMessage::Binary(frame::encode_uplink(
+            frame::HELLO,
+            0,
+            &buf[..n2],
+        )))
+        .await
+        .unwrap();
+
+        Ok(relay_caps)
+    }
+
+    #[tokio::test]
+    async fn v2_uplink_nkpsk2_handshake_caps_and_device_relay() {
+        let (addr, relay) = spawn_test_relay(true).await;
+        let (kp, id, id_b64) = gen_x25519();
+
+        // Offer [theuth-link-2, theuth-link-1] -> server must select theuth-link-2
+        let (mut up_ws, selected) = ws_connect(
+            &format!("ws://{addr}/h/{id_b64}?role=harness"),
+            "theuth-link-2, theuth-link-1",
+        )
+        .await;
+        assert_eq!(selected.as_deref(), Some(PROTOCOL_V2));
+
+        let relay_caps =
+            engine_v2_handshake(&mut up_ws, &kp.private, &id, &[frame::CAP_PUSH_GONE], false)
+                .await
+                .expect("v2 handshake should succeed");
+        assert_eq!(relay_caps, frame::CAP_PUSH);
+
+        let up = wait_registered(&relay, &id).await;
+        assert_eq!(up.caps, frame::CAP_PUSH_GONE);
+
+        // Device socket offering [theuth-link-2, theuth-link-1] also negotiates theuth-link-2
+        // and exchanges opaque OP_DATA frames through the v2-registered uplink.
+        let (mut dev_ws, dev_selected) = ws_connect(
+            &format!("ws://{addr}/h/{id_b64}"),
+            "theuth-link-2, theuth-link-1",
+        )
+        .await;
+        assert_eq!(dev_selected.as_deref(), Some(PROTOCOL_V2));
+
+        // Device gets PRESENCE(1); uplink gets OPEN(conn)
+        let Some(Ok(WsMessage::Binary(pres))) = dev_ws.next().await else {
+            panic!("expected PRESENCE");
+        };
+        let pf = frame::decode_device(&pres).unwrap();
+        assert_eq!((pf.op, &pf.payload[..]), (frame::PRESENCE, &[1u8][..]));
+
+        let Some(Ok(WsMessage::Binary(open_raw))) = up_ws.next().await else {
+            panic!("expected OPEN");
+        };
+        let of = frame::decode_uplink(&open_raw).unwrap();
+        assert_eq!(of.op, frame::OPEN);
+        let conn = of.conn;
+
+        // Device -> uplink -> device opaque DATA roundtrip (v2 IKpsk2 msg1 size: 1185B)
+        let opaque = vec![0xab; 1185];
+        dev_ws
+            .send(WsMessage::Binary(frame::encode_device(frame::DATA, &opaque)))
+            .await
+            .unwrap();
+        let Some(Ok(WsMessage::Binary(up_data))) = up_ws.next().await else {
+            panic!("expected DATA on uplink");
+        };
+        let df = frame::decode_uplink(&up_data).unwrap();
+        assert_eq!((df.op, df.conn, &df.payload[..]), (frame::DATA, conn, &opaque[..]));
+
+        up_ws
+            .send(WsMessage::Binary(frame::encode_uplink(
+                frame::DATA,
+                conn,
+                b"reply",
+            )))
+            .await
+            .unwrap();
+        let Some(Ok(WsMessage::Binary(dev_data))) = dev_ws.next().await else {
+            panic!("expected DATA on device");
+        };
+        let rf = frame::decode_device(&dev_data).unwrap();
+        assert_eq!((rf.op, &rf.payload[..]), (frame::DATA, &b"reply"[..]));
+
+        // Also check push-disabled relay advertises 0 and empty engine caps defaults to 0.
+        let (addr2, relay2) = spawn_test_relay(false).await;
+        let (kp2, id2, id2_b64) = gen_x25519();
+        let (mut up_ws2, sel2) =
+            ws_connect(&format!("ws://{addr2}/h/{id2_b64}?role=harness"), PROTOCOL_V2).await;
+        assert_eq!(sel2.as_deref(), Some(PROTOCOL_V2));
+        let relay_caps2 = engine_v2_handshake(&mut up_ws2, &kp2.private, &id2, &[], false)
+            .await
+            .unwrap();
+        assert_eq!(relay_caps2, 0);
+        let up2 = wait_registered(&relay2, &id2).await;
+        assert_eq!(up2.caps, 0);
+    }
+
+    #[tokio::test]
+    async fn v1_uplink_fallback_and_unknown_subprotocol_rejected() {
+        let (addr, relay) = spawn_test_relay(true).await;
+        let (kp, id, id_b64) = gen_x25519();
+
+        // Client offering ONLY theuth-link-1 still completes classical NK.
+        let (mut ws, selected) = ws_connect(
+            &format!("ws://{addr}/h/{id_b64}?role=harness"),
+            PROTOCOL,
+        )
+        .await;
+        assert_eq!(selected.as_deref(), Some(PROTOCOL));
+
+        let mut prologue = PROTOCOL.as_bytes().to_vec();
+        prologue.extend_from_slice(id_b64.as_bytes());
+        let mut hs = snow::Builder::new(NOISE.parse().unwrap())
+            .local_private_key(&kp.private)
+            .unwrap()
+            .prologue(&prologue)
+            .unwrap()
+            .build_responder()
+            .unwrap();
+
+        let Some(Ok(WsMessage::Binary(msg1))) = ws.next().await else {
+            panic!("expected link-1 HELLO msg1");
+        };
+        let f1 = frame::decode_uplink(&msg1).unwrap();
+        assert_eq!((f1.op, f1.conn), (frame::HELLO, 0));
+        let mut buf = [0u8; 128];
+        let n1 = hs.read_message(&f1.payload, &mut buf).unwrap();
+        assert_eq!(n1, 1);
+        assert_eq!(buf[0], frame::CAP_PUSH);
+
+        let n2 = hs.write_message(&[frame::CAP_PUSH_GONE], &mut buf).unwrap();
+        ws.send(WsMessage::Binary(frame::encode_uplink(
+            frame::HELLO,
+            0,
+            &buf[..n2],
+        )))
+        .await
+        .unwrap();
+
+        let up = wait_registered(&relay, &id).await;
+        assert_eq!(up.caps, frame::CAP_PUSH_GONE);
+
+        // Device offering only theuth-link-1 also succeeds.
+        let (_dev_ws, dev_sel) =
+            ws_connect(&format!("ws://{addr}/h/{id_b64}"), PROTOCOL).await;
+        assert_eq!(dev_sel.as_deref(), Some(PROTOCOL));
+
+        // Unknown subprotocol is rejected with HTTP 400.
+        let mut bad_req = format!("ws://{addr}/h/{id_b64}?role=harness")
+            .into_client_request()
+            .unwrap();
+        bad_req.headers_mut().insert(
+            "Sec-WebSocket-Protocol",
+            HeaderValue::from_static("theuth-link-99"),
+        );
+        let err = tokio_tungstenite::connect_async(bad_req)
+            .await
+            .expect_err("unknown subprotocol must fail upgrade");
+        match err {
+            tokio_tungstenite::tungstenite::Error::Http(resp) => {
+                assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST);
+            }
+            other => panic!("expected HTTP 400 error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn v2_tampered_ct_fails_handshake_and_does_not_register() {
+        let (addr, relay) = spawn_test_relay(false).await;
+        let (kp, id, id_b64) = gen_x25519();
+
+        let (mut ws, selected) = ws_connect(
+            &format!("ws://{addr}/h/{id_b64}?role=harness"),
+            "theuth-link-2, theuth-link-1",
+        )
+        .await;
+        assert_eq!(selected.as_deref(), Some(PROTOCOL_V2));
+
+        let _ = engine_v2_handshake(&mut ws, &kp.private, &id, &[frame::CAP_PUSH_GONE], true)
+            .await
+            .expect("responder still emits msg2 under implicit-rejection ss");
+
+        // Relay must reject msg2 AEAD tag with Policy (1008) and never register the uplink.
+        expect_policy_close(&mut ws).await;
+        assert!(relay.live(&id).is_none());
+    }
+
+    #[tokio::test]
+    async fn v2_malformed_pre_hello_rejected() {
+        let (addr, relay) = spawn_test_relay(false).await;
+        let (_, ek) = MlKem768::generate_keypair();
+        let valid_pk = ek.to_bytes();
+
+        let cases: Vec<(&str, u8, u32, Vec<u8>)> = vec![
+            ("empty payload", frame::HELLO, 0, vec![]),
+            ("version byte only", frame::HELLO, 0, vec![PRE_HELLO_V2]),
+            ("undersize (1183B key)", frame::HELLO, 0, {
+                let mut v = vec![PRE_HELLO_V2];
+                v.extend_from_slice(&valid_pk.as_slice()[..MLKEM768_PK_LEN - 1]);
+                v
+            }),
+            ("oversize (1185B key)", frame::HELLO, 0, {
+                let mut v = vec![PRE_HELLO_V2];
+                v.extend_from_slice(valid_pk.as_slice());
+                v.push(0x00);
+                v
+            }),
+            ("wrong version 0x01", frame::HELLO, 0, {
+                let mut v = vec![0x01];
+                v.extend_from_slice(valid_pk.as_slice());
+                v
+            }),
+            ("invalid mlkem coefficients (all 0xff)", frame::HELLO, 0, {
+                let mut v = vec![PRE_HELLO_V2];
+                v.extend_from_slice(&[0xffu8; MLKEM768_PK_LEN]);
+                v
+            }),
+            ("wrong opcode OP_DATA", frame::DATA, 0, {
+                let mut v = vec![PRE_HELLO_V2];
+                v.extend_from_slice(valid_pk.as_slice());
+                v
+            }),
+            ("non-zero conn", frame::HELLO, 1, {
+                let mut v = vec![PRE_HELLO_V2];
+                v.extend_from_slice(valid_pk.as_slice());
+                v
+            }),
+        ];
+
+        for (label, op, conn, payload) in cases {
+            let (_kp, id, id_b64) = gen_x25519();
+            let (mut ws, selected) =
+                ws_connect(&format!("ws://{addr}/h/{id_b64}?role=harness"), PROTOCOL_V2).await;
+            assert_eq!(selected.as_deref(), Some(PROTOCOL_V2), "{label}");
+
+            ws.send(WsMessage::Binary(frame::encode_uplink(op, conn, &payload)))
+                .await
+                .unwrap();
+            expect_policy_close(&mut ws).await;
+            assert!(relay.live(&id).is_none(), "case `{label}` must not register");
+        }
+    }
+
+    #[tokio::test]
+    async fn v2_wrong_x25519_key_rejected() {
+        let (addr, relay) = spawn_test_relay(false).await;
+        let (_kp_url, id_url, id_b64) = gen_x25519();
+        let (kp_wrong, _, _) = gen_x25519();
+
+        let (mut ws, _) =
+            ws_connect(&format!("ws://{addr}/h/{id_b64}?role=harness"), PROTOCOL_V2).await;
+        // Responder with wrong X25519 private key fails to decrypt msg1.
+        let res = engine_v2_handshake(&mut ws, &kp_wrong.private, &id_url, &[], false).await;
+        assert!(res.is_err());
+        // Sending garbage msg2 causes relay to reject with Policy and not register.
+        ws.send(WsMessage::Binary(frame::encode_uplink(
+            frame::HELLO,
+            0,
+            &[0u8; 49],
+        )))
+        .await
+        .unwrap();
+        expect_policy_close(&mut ws).await;
+        assert!(relay.live(&id_url).is_none());
+    }
 }

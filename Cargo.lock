@@ -14769,6 +14769,7 @@ dependencies = [
  "rand_core 0.10.1",
  "sha3",
  "shake",
+ "zeroize",
 ]
 
 [[package]]
@@ -19982,6 +19983,7 @@ dependencies = [
  "futures",
  "hex",
  "hmac 0.13.0",
+ "ml-kem",
  "platform",
  "rand 0.10.3",
  "reqwest 0.13.5",
