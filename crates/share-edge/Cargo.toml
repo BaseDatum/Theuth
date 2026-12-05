@@ -21,6 +21,7 @@ k8s = ["dep:kube", "dep:k8s-openapi"]
 # 210 §4.3: never `runtime`, `mesh`, `secrets`, `replica` or a plugin crate.
 [dependencies]
 share-proto = { workspace = true }
+pqsig = { workspace = true }
 platform = { workspace = true }  # stop signal, owner-only key files
 clap = { workspace = true }
 tokio = { workspace = true, features = ["net"] }
