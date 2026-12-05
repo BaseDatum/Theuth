@@ -93,13 +93,29 @@ export const applyBaseFilters = (tasks: readonly Task[], s: BoardSearch): Task[]
       (s.cancelled === true || t.state !== 'cancelled'),
   )
 
-/** The 242 filters on top of `applyBaseFilters`. A hidden state AND `state=` that state simply yield nothing. */
-export function applyFilters(tasks: readonly Task[], s: BoardSearch): Task[] {
+/**
+ * Whether `t` has a blocker that still holds, as the engine's ledger decides it (`any_open`/`closed_task`): a blocker the
+ * engine already resolved (`resolved_blockers`) is closed; a `person:`/`decision:` ref is always open; a task blocker is
+ * open only while that task exists and is not done/cancelled. `byId` must be the FULL task map, not the filtered rows,
+ * so a blocker the bar hides still blocks; a task id missing from it is a deleted task, hence closed (the engine's
+ * `is_none_or`). `check_blockers` neither prunes closed blockers nor deleted ones, so the raw `blockers` list is no answer.
+ */
+export function hasOpenBlocker(t: Task, byId: ReadonlyMap<string, Task>): boolean {
+  return t.blockers.some((b) => {
+    if (t.resolved_blockers.includes(b)) return false
+    if (b.includes(':')) return true
+    const blocker = byId.get(b)
+    return blocker !== undefined && blocker.state !== 'done' && blocker.state !== 'cancelled'
+  })
+}
+
+/** The 242 filters on top of `applyBaseFilters`. A hidden state AND `state=` that state simply yield nothing. `byId`: every task, for `hasOpenBlocker`. */
+export function applyFilters(tasks: readonly Task[], s: BoardSearch, byId: ReadonlyMap<string, Task>): Task[] {
   const q = s.q?.trim().toLowerCase()
   return applyBaseFilters(tasks, s).filter(
     (t) =>
       !s.hide?.includes(t.state) &&
-      !(s.unblocked && t.blockers.length > 0) &&
+      !(s.unblocked && hasOpenBlocker(t, byId)) &&
       (!q || t.title.toLowerCase().includes(q)) &&
       (!s.prio || s.prio.includes(t.priority)) &&
       (!s.needsYou || needsYou(t)),

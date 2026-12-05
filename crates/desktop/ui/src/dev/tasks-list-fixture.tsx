@@ -1,5 +1,5 @@
 // Board | List toggle visual check, dev only: `bunx vite` then open `/src/dev/tasks-list-fixture.html?mock=1` (`/src/dev/tasks-list-phone.html?mock=1` frames it at 360 px) (dark; `&light`
-// for light; `&filter=not-blocked|active|needs-you` starts with that preset, `&popover` opens the Filters popover; `&view=list|board` forces a view, else the URL carries none and a phone-width window opens the list). The real
+// for light; `&filter=not-blocked|active|needs-you|not-blocked-prio` starts with that preset, `&mascot` adds a stand-in for the shell's floating round button, `&popover` opens the Filters popover; `&view=list|board` forces a view, else the URL carries none and a phone-width window opens the list). The real
 // Board on the mock tasks of `tasks/mock.ts` plus a few more so the list scrolls; no engine (discovery `legacy`).
 import '@/styles.css'
 import { QueryClientProvider } from '@tanstack/react-query'
@@ -71,11 +71,18 @@ const FILTERS: Record<string, string> = {
   'not-blocked': '&hide=%5B%22blocked%22%5D&unblocked=true',
   active: '&hide=%5B%22backlog%22%2C%22blocked%22%2C%22done%22%2C%22cancelled%22%5D',
   'needs-you': '&needsYou=true',
+  'not-blocked-prio': '&hide=%5B%22blocked%22%5D&unblocked=true&prio=%5B%22urgent%22%2C%22high%22%5D',
 }
 const router = createRouter({
   routeTree: root.addChildren([tasks.addChildren([index])]),
   history: createMemoryHistory({ initialEntries: [`/tasks?project=${view ? `&view=${view}` : ''}${FILTERS[query.get('filter') ?? ''] ?? ''}`] }),
 })
+// `&mascot`: the app shell's floating round button (bottom-right, 48 px, above the page) is not part of this fixture; this stands in for it.
+if (query.has('mascot')) {
+  const m = document.createElement('div')
+  m.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:60;width:48px;height:48px;border-radius:9999px;background:#161412;color:#fff;display:flex;align-items:center;justify-content:center;border:2px solid #fff'
+  document.body.append(m)
+}
 if (query.has('popover')) setTimeout(() => document.querySelector<HTMLButtonElement>('button[aria-label^="Filters"]')?.click(), 1500)
 
 createRoot(document.getElementById('root') as HTMLElement).render(
