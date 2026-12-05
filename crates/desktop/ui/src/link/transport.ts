@@ -9,8 +9,17 @@ import { INITIAL, type LinkEvent, type LinkState, reduce } from '@/lib/link-stat
 import type { ConnState, Transport } from '@/rpc/transport'
 import { CLOSE_REFUSED, Reassembler, decodeFrame, encodeData, splitRecords } from './frames'
 import { type Engine, useEngines } from './engines'
-import { b64url, getIdentity, isValidMlkemPub, unb64url } from './keys'
-import { type Initiator, type Session, handshakeIK, handshakeV2Session, prologue } from './noise'
+import { type Identity, b64url, getIdentity, isValidMldsaPub, isValidMlkemPub, unb64url } from './keys'
+import {
+  type Initiator,
+  type Session,
+  buildDeviceAuth,
+  handshakeIK,
+  handshakeV2Session,
+  handshakeV3Session,
+  prologue,
+  verifyEngineAuth,
+} from './noise'
 import { type LinkOptions, SUBPROTOCOLS, wsUrl } from './pairing'
 
 const EMPTY = new Uint8Array(0)
@@ -25,7 +34,13 @@ export const HANDSHAKE_MS = 10_000
 export const PARKED_RECYCLE_MS = 60_000
 
 /** Message 2 payload of the session handshake. */
-export type SessionHello = { name: string; version: string; mlkem_pub?: string }
+export type SessionHello = {
+  name: string
+  version: string
+  mlkem_pub?: string
+  mldsa_pub?: string
+  need_mldsa_pub?: boolean
+}
 
 export class LinkTransport implements Transport {
   readonly engine: Engine
@@ -33,9 +48,16 @@ export class LinkTransport implements Transport {
   #opts: LinkOptions
   #ws: WebSocket | null = null
   #hs: Initiator | null = null
-  #hsV2 = false
+  #hsVersion: 1 | 2 | 3 = 1
+  #hsV3: { rsMldsa: Uint8Array<ArrayBuffer>; identity: Identity } | null = null
+  /** Awaiting Responder Transport Record #0 (`EngineAuth`) on `theuth-link-3` before emitting `open`. */
+  #pendingAuth: { session: Session; hello: SessionHello; rsMldsa: Uint8Array<ArrayBuffer>; identity: Identity } | null = null
+  /** True on `theuth-link-3` after sending `DeviceAuth` until the first decrypted app frame arrives. */
+  #awaitingFirstApp = false
   /** Pinned base64url ML-KEM-768 public key; once set, never downgrades to link-1 (241 §3.4). */
   #mlkemPub: string | undefined
+  /** Pinned base64url ML-DSA-65 public key; once set, never downgrades to link-2 or link-1 (241 §2.3 C.3). */
+  #mldsaPub: string | undefined
   #session: Session | null = null
   #asm = new Reassembler()
   /** Frames are processed strictly in order: nonces and record reassembly depend on it. */
@@ -68,6 +90,7 @@ export class LinkTransport implements Transport {
   constructor(engine: Engine, opts: LinkOptions = {}) {
     this.engine = engine
     this.#mlkemPub = engine.mlkemPub
+    this.#mldsaPub = engine.mldsaPub
     this.#opts = opts
   }
 
@@ -165,6 +188,7 @@ export class LinkTransport implements Transport {
     this.#ws = null
     this.#disarm()
     this.#refused = !opened
+    const refusedAfterAuth = this.#rejected && this.#awaitingFirstApp
     this.#drop()
     const pending = this.#pending
     this.#pending = null
@@ -175,14 +199,14 @@ export class LinkTransport implements Transport {
       // ponytail: no probe request from the app shell; add one if 429 on iOS ever needs naming.
       this.#event({ type: 'lost', at: Date.now(), opened, reachable: globalThis.location?.host === this.engine.relayHost })
       this.#presence('offline')
-      this.#report('reconnecting')
+      this.#report(refusedAfterAuth ? 'closed' : 'reconnecting')
     }
     pending?.reject(err instanceof Error ? err : err !== undefined ? new Error(String(err)) : new Error('link: socket closed'))
   }
 
   #presence(p: 'online' | 'offline' | 'connecting' | 'refused'): void {
-    // A refusal outlives the retry loop's `connecting` flickers; only a successful handshake clears it.
-    if (this.#rejected && p === 'connecting') return
+    // A refusal outlives the retry loop's `connecting` and `offline` flickers; only a confirmed session clears it.
+    if (this.#rejected && (p === 'connecting' || p === 'offline')) return
     useEngines.getState().setPresence(this.engine.id, p)
   }
 
@@ -194,7 +218,10 @@ export class LinkTransport implements Transport {
   #drop(): void {
     this.#session = null
     this.#hs = null
-    this.#hsV2 = false
+    this.#hsVersion = 1
+    this.#hsV3 = null
+    this.#pendingAuth = null
+    this.#awaitingFirstApp = false
     this.#asm.reset()
   }
 
@@ -202,6 +229,12 @@ export class LinkTransport implements Transport {
     const stored = useEngines.getState().engines.find((h) => h.id === this.engine.id)?.mlkemPub
     if (stored !== undefined) this.#mlkemPub = stored
     return this.#mlkemPub
+  }
+
+  #pinnedMldsaPub(): string | undefined {
+    const stored = useEngines.getState().engines.find((h) => h.id === this.engine.id)?.mldsaPub
+    if (stored !== undefined) this.#mldsaPub = stored
+    return this.#mldsaPub
   }
 
   /** `recycle`: a parked socket is being replaced in place — no state/presence/`connecting` report, so counters do not restart. */
@@ -252,14 +285,27 @@ export class LinkTransport implements Transport {
         this.#drop()
         const rs = unb64url(this.engine.id) as Uint8Array<ArrayBuffer>
         const pinnedMlkem = this.#pinnedMlkemPub()
-        if (pinnedMlkem !== undefined) {
+        const pinnedMldsa = this.#pinnedMldsaPub()
+        if (pinnedMldsa !== undefined) {
+          // Never downgrade a peer whose ML-DSA key is pinned; surface the error instead (241 §2.3 C.3).
+          if (pinnedMlkem === undefined) throw new Error('link: missing stored ML-KEM public key')
+          const rsMlkem = unb64url(pinnedMlkem)
+          if (!rsMlkem || !isValidMlkemPub(rsMlkem)) throw new Error('link: invalid stored ML-KEM public key')
+          const rsMldsa = unb64url(pinnedMldsa)
+          if (!rsMldsa || !isValidMldsaPub(rsMldsa)) throw new Error('link: invalid stored ML-DSA public key')
+          this.#hsVersion = 3
+          this.#hsV3 = { rsMldsa, identity }
+          this.#hs = await handshakeV3Session({ s: identity, rs, rsMlkem, rsMldsa })
+        } else if (pinnedMlkem !== undefined) {
           // Never downgrade a peer whose ML-KEM key is pinned; surface the error instead (241 §3.4).
           const rsMlkem = unb64url(pinnedMlkem)
           if (!rsMlkem || !isValidMlkemPub(rsMlkem)) throw new Error('link: invalid stored ML-KEM public key')
-          this.#hsV2 = true
+          this.#hsVersion = 2
+          this.#hsV3 = null
           this.#hs = await handshakeV2Session({ s: identity, rs, rsMlkem })
         } else {
-          this.#hsV2 = false
+          this.#hsVersion = 1
+          this.#hsV3 = null
           this.#hs = await handshakeIK({ s: identity, rs, prologue: prologue(this.engine.id) })
         }
         if (this.#ws !== ws) return
@@ -272,11 +318,13 @@ export class LinkTransport implements Transport {
         if (this.#last !== 'reconnecting') this.#report('reconnecting')
       }
     } else if (f.op === 'close') {
-      // `refused` while our handshake is out = the engine does not know this device (revoked, or its
-      // devices.yaml is gone). Every other reason — idle, engine gone (4), hub moved (5, 69 decision 6) —
-      // is transient; the client retries against the same id and the new hub answers.
-      this.#event({ type: 'close', reason: f.reason, at: Date.now(), handshake: this.#hs !== null })
-      if (f.reason === CLOSE_REFUSED && this.#hs) {
+      // `refused` while our handshake (including v3 `DeviceAuth` before the first app frame) is out =
+      // the engine refused this device (revoked, ML-DSA mismatch, or its device list is gone). Every
+      // other reason — idle, engine gone (4), hub moved (5, 69 decision 6) — is transient; the client
+      // retries against the same id and the new hub answers.
+      const inHandshake = this.#hs !== null || this.#pendingAuth !== null || this.#awaitingFirstApp
+      this.#event({ type: 'close', reason: f.reason, at: Date.now(), handshake: inHandshake })
+      if (f.reason === CLOSE_REFUSED && inHandshake) {
         this.#rejected = true
         this.#presence('refused')
       }
@@ -285,43 +333,107 @@ export class LinkTransport implements Transport {
     } else if (this.#session) {
       const plain = await this.#session.recv.decrypt(EMPTY, f.payload)
       if (this.#ws !== ws) return
+      if (this.#awaitingFirstApp) {
+        this.#awaitingFirstApp = false
+        this.#rejected = false
+        this.#event({ type: 'ready', at: Date.now() })
+        this.#presence('online')
+      }
       const whole = this.#asm.push(plain)
       if (whole) this.#message(text.decode(whole))
+    } else if (this.#pendingAuth) {
+      const pendingAuth = this.#pendingAuth
+      this.#pendingAuth = null
+      const authPt = await pendingAuth.session.recv.decrypt(EMPTY, f.payload)
+      if (this.#ws !== ws) return
+      await verifyEngineAuth(authPt, pendingAuth.session.handshakeHash, {
+        mode: 'session',
+        pinnedMldsaPub: pendingAuth.rsMldsa,
+      })
+      if (this.#ws !== ws) return
+      // EngineAuth verified over final h. Send DeviceAuth as initiator transport record #0 (nonce 0),
+      // then mark open so application records pipeline from nonce 1+; keep `#awaitingFirstApp` armed
+      // until the first decrypted app frame proves the engine accepted `DeviceAuth`.
+      const needPk = pendingAuth.hello.need_mldsa_pub === true
+      const deviceAuthPt = buildDeviceAuth(
+        pendingAuth.session.handshakeHash,
+        pendingAuth.identity.mldsaSecret,
+        needPk ? { pk: pendingAuth.identity.mldsaPub } : undefined,
+      )
+      const deviceAuthCt = await pendingAuth.session.send.encrypt(EMPTY, deviceAuthPt)
+      if (this.#ws !== ws) return
+      ws.send(encodeData(deviceAuthCt))
+      this.#awaitingFirstApp = true
+      this.#finishOpen(pendingAuth.session, pendingAuth.hello, 3)
     } else if (this.#hs) {
       const hs = this.#hs
-      const wasV2 = this.#hsV2
+      const wasVersion = this.#hsVersion
+      const hsV3 = this.#hsV3
       this.#hs = null
-      this.#hsV2 = false
+      this.#hsVersion = 1
+      this.#hsV3 = null
       const session = await hs.finish(f.payload)
       if (this.#ws !== ws) return
-      this.#disarm()
-      this.#session = session
-      this.hello = JSON.parse(text.decode(session.payload)) as SessionHello
-      const { engines, add } = useEngines.getState()
-      const cur = engines.find((h) => h.id === this.engine.id) ?? this.engine
-      let mlkemPub = cur.mlkemPub ?? this.#mlkemPub
-      if (
-        !wasV2 &&
-        mlkemPub === undefined &&
-        this.hello &&
-        typeof this.hello === 'object' &&
-        typeof this.hello.mlkem_pub === 'string'
-      ) {
-        const decoded = unb64url(this.hello.mlkem_pub)
-        if (decoded && isValidMlkemPub(decoded)) {
-          mlkemPub = b64url(decoded)
-          this.#mlkemPub = mlkemPub
-        }
+      const hello = JSON.parse(text.decode(session.payload)) as SessionHello
+      if (wasVersion === 3 && hsV3) {
+        // Defer 'open' and all outbound traffic until Responder Transport Record #0 (EngineAuth) verifies.
+        this.#pendingAuth = { session, hello, rsMldsa: hsV3.rsMldsa, identity: hsV3.identity }
+        return
       }
-      // `name` is the user's local label (Settings › Network); the live name
-      // is `hello.name` / `info.name`, shown by the switcher. Never overwrite.
-      add({ ...cur, lastSeen: Date.now(), ...(mlkemPub !== undefined ? { mlkemPub } : {}) })
+      this.#finishOpen(session, hello, wasVersion)
+    }
+  }
+
+  #finishOpen(session: Session, hello: SessionHello, wasVersion: 1 | 2 | 3): void {
+    this.#disarm()
+    this.#session = session
+    this.hello = hello
+    const { engines, add } = useEngines.getState()
+    const cur = engines.find((h) => h.id === this.engine.id) ?? this.engine
+    let mlkemPub = cur.mlkemPub ?? this.#mlkemPub
+    let mldsaPub = cur.mldsaPub ?? this.#mldsaPub
+    if (
+      wasVersion === 1 &&
+      mlkemPub === undefined &&
+      hello &&
+      typeof hello === 'object' &&
+      typeof hello.mlkem_pub === 'string'
+    ) {
+      const decoded = unb64url(hello.mlkem_pub)
+      if (decoded && isValidMlkemPub(decoded)) {
+        mlkemPub = b64url(decoded)
+        this.#mlkemPub = mlkemPub
+      }
+    }
+    if (
+      wasVersion !== 3 &&
+      mldsaPub === undefined &&
+      mlkemPub !== undefined &&
+      hello &&
+      typeof hello === 'object' &&
+      typeof hello.mldsa_pub === 'string'
+    ) {
+      const decoded = unb64url(hello.mldsa_pub)
+      if (decoded && isValidMldsaPub(decoded)) {
+        mldsaPub = b64url(decoded)
+        this.#mldsaPub = mldsaPub
+      }
+    }
+    // `name` is the user's local label (Settings › Network); the live name
+    // is `hello.name` / `info.name`, shown by the switcher. Never overwrite.
+    add({
+      ...cur,
+      lastSeen: Date.now(),
+      ...(mlkemPub !== undefined ? { mlkemPub } : {}),
+      ...(mldsaPub !== undefined ? { mldsaPub } : {}),
+    })
+    if (wasVersion !== 3) {
       this.#rejected = false
       this.#event({ type: 'ready', at: Date.now() })
       this.#presence('online')
-      this.#report('open')
-      this.#pending?.resolve()
-      this.#pending = null
     }
+    this.#report('open')
+    this.#pending?.resolve()
+    this.#pending = null
   }
 }

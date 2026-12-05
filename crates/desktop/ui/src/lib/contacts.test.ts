@@ -8,7 +8,9 @@ test('contactTarget: an invite ticket dials as a ticket, an http(s) URL as a car
 })
 
 test.each([
-  ['a device pairing key', 'https://relay.theuth.io/link#1.abcdef'],
+  ['a v1 device pairing key', 'https://relay.theuth.io/link#1.abcdef'],
+  ['a v2 device pairing key', 'https://relay.theuth.io/link#2.abcdef'],
+  ['a v3 device pairing key', 'https://relay.theuth.io/link#3.abcdef'],
   ['an empty ticket', 'theuth-contact:'],
   ['plain text', 'hello world'],
   ['another scheme', 'mailto:bob@example.com'],

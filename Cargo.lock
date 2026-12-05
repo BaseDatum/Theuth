@@ -13569,6 +13569,7 @@ dependencies = [
  "mesh",
  "ml-kem",
  "platform",
+ "pqsig",
  "qrcode",
  "rand 0.10.3",
  "replica",

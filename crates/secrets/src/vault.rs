@@ -594,6 +594,9 @@ impl Vault {
     /// Vault name of the mesh's independent ML-KEM-768 64-byte FIPS 203 seed (241 §3.5).
     pub const MESH_DEVICE_MLKEM_KEY: &'static str = "mesh/device_mlkem_key";
 
+    /// Vault name of the mesh's independent ML-DSA-65 32-byte FIPS 204 seed (241 link-3 §3).
+    pub const MESH_DEVICE_MLDSA_KEY: &'static str = "mesh/device_mldsa_key";
+
     /// The `mesh/device_key` row when it exists — no minting (69 decision 1: a hub *loads* the
     /// mesh identity; only a pairing creates it, so two engines that ran alone before pairing do
     /// not each mint one and collide). `Ok(None)` = no row yet.
@@ -617,6 +620,18 @@ impl Vault {
 
     fn decode_mesh_mlkem_key(v: &str) -> anyhow::Result<Zeroizing<[u8; 64]>> {
         decode_key::<64>(Self::MESH_DEVICE_MLKEM_KEY, v)
+    }
+
+    /// The `mesh/device_mldsa_key` row when it exists — no minting (241 link-3 §3).
+    /// `Ok(None)` = no row yet.
+    pub fn mesh_device_mldsa_key_if_set(&self) -> anyhow::Result<Option<Zeroizing<[u8; 32]>>> {
+        self.get(Self::MESH_DEVICE_MLDSA_KEY, 0)
+            .map(|v| Self::decode_mesh_mldsa_key(&v))
+            .transpose()
+    }
+
+    fn decode_mesh_mldsa_key(v: &str) -> anyhow::Result<Zeroizing<[u8; 32]>> {
+        decode_key32(Self::MESH_DEVICE_MLDSA_KEY, v)
     }
 
     /// 210 §5.7: vault name of the mesh share key, the Ed25519 secret (32 bytes, base64url, no
@@ -783,6 +798,33 @@ impl Vault {
                 Self::decode_mesh_mlkem_key(&v)
             }
             Err(e) => Err(anyhow::anyhow!("mesh/device_mlkem_key: {e}")),
+        }
+    }
+
+    /// The mesh's independent ML-DSA-65 seed (241 link-3 §3), 32 bytes:
+    /// the row `mesh/device_mldsa_key` (value = base64url, no padding, 43 chars),
+    /// created by the first caller with `set_if_version(expected = None)`. A race
+    /// loser (`Ok(None)`) re-reads and uses the winner's seed.
+    pub async fn mesh_device_mldsa_key(&self) -> anyhow::Result<Zeroizing<[u8; 32]>> {
+        if let Some(k) = self.mesh_device_mldsa_key_if_set()? {
+            return Ok(k);
+        }
+        let mut fresh = Zeroizing::new([0u8; 32]);
+        rand::fill(&mut *fresh);
+        let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(fresh.as_slice()));
+        match self
+            .set_if_version(Self::MESH_DEVICE_MLDSA_KEY, &encoded, "link", None)
+            .await
+        {
+            Ok(Some(_)) => Ok(fresh),
+            Ok(None) => {
+                self.refresh().await?;
+                let v = self.get(Self::MESH_DEVICE_MLDSA_KEY, 0).ok_or_else(|| {
+                    anyhow::anyhow!("mesh/device_mldsa_key: lost the race but no row")
+                })?;
+                Self::decode_mesh_mldsa_key(&v)
+            }
+            Err(e) => Err(anyhow::anyhow!("mesh/device_mldsa_key: {e}")),
         }
     }
 
@@ -3053,6 +3095,28 @@ mod tests {
         assert_eq!(*v.mesh_device_mlkem_key().await.unwrap(), *a);
     }
 
+    /// 241 link-3 §3: two callers racing for the first `mesh/device_mldsa_key` end with the same
+    /// 32-byte seed; it is never listed and persists across reopen.
+    #[tokio::test]
+    async fn mesh_device_mldsa_key_is_created_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = open(dir.path()).await;
+        assert!(v.mesh_device_mldsa_key_if_set().unwrap().is_none());
+        assert!(v.info_of(Vault::MESH_DEVICE_MLDSA_KEY).is_none());
+        let (a, b) = tokio::join!(v.mesh_device_mldsa_key(), v.mesh_device_mldsa_key());
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_eq!(*a, *b, "race loser adopts the winner's seed");
+        assert_eq!(
+            *v.mesh_device_mldsa_key_if_set().unwrap().unwrap(),
+            *a
+        );
+        assert_eq!(v.info_of(Vault::MESH_DEVICE_MLDSA_KEY).unwrap().current, 1);
+        assert!(v.list().is_empty(), "never listed");
+        drop(v);
+        let v = open(dir.path()).await;
+        assert_eq!(*v.mesh_device_mldsa_key().await.unwrap(), *a);
+    }
+
     #[tokio::test]
     async fn second_instance_sees_writes_after_refresh() {
         let dir = tempfile::tempdir().unwrap();
@@ -3667,6 +3731,77 @@ mod tests {
         assert_ne!(*m_before, *m_after);
         assert_eq!(v.get_versioned(Vault::MESH_DEVICE_KEY).unwrap().0, 2);
         assert_eq!(v.get_versioned(Vault::MESH_DEVICE_MLKEM_KEY).unwrap().0, 2);
+    }
+
+    /// 241 link-3 §3: `rotate_device_key` rotates `mesh/device_key`, `mesh/device_mlkem_key`,
+    /// and `mesh/device_mldsa_key` together in one atomic transaction with one change event,
+    /// and a version mismatch on `mesh/device_mldsa_key` rolls back all three.
+    #[tokio::test]
+    async fn rotate_device_key_rotates_all_three_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = open(dir.path()).await;
+        let x_before = v.mesh_device_key().await.unwrap();
+        let k_before = v.mesh_device_mlkem_key().await.unwrap();
+        let d_before = v.mesh_device_mldsa_key().await.unwrap();
+        let changes = v.watch_changes();
+        let before_gen = *changes.borrow();
+        assert!(v.rotate_device_key().await.unwrap());
+        assert_eq!(
+            *changes.borrow(),
+            before_gen + 1,
+            "all three keys must rotate in one transaction with a single refresh / change signal"
+        );
+        let x_after = v.mesh_device_key_if_set().unwrap().unwrap();
+        let k_after = v.mesh_device_mlkem_key_if_set().unwrap().unwrap();
+        let d_after = v.mesh_device_mldsa_key_if_set().unwrap().unwrap();
+        assert_ne!(*x_before, *x_after);
+        assert_ne!(*k_before, *k_after);
+        assert_ne!(*d_before, *d_after);
+        assert_eq!(v.get_versioned(Vault::MESH_DEVICE_KEY).unwrap().0, 2);
+        assert_eq!(v.get_versioned(Vault::MESH_DEVICE_MLKEM_KEY).unwrap().0, 2);
+        assert_eq!(v.get_versioned(Vault::MESH_DEVICE_MLDSA_KEY).unwrap().0, 2);
+
+        // Concurrent write on `mesh/device_mldsa_key` (v2 -> v3) rolls back the entire tx.
+        let (mesh_key, key_id) = v.current();
+        let alt = Zeroizing::new([0x33u8; 32]);
+        let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(alt.as_slice()));
+        let id = store::id(Vault::MESH_DEVICE_MLDSA_KEY, 3);
+        sqlx::query(
+            "INSERT INTO vault (id, name, version, ciphertext, note, source, updated_ms, key_id, expires_ms) \
+             VALUES (?, ?, 3, ?, '', 'peer', ?, ?, NULL)",
+        )
+        .bind(&id)
+        .bind(Vault::MESH_DEVICE_MLDSA_KEY)
+        .bind(seal(&mesh_key, id.as_bytes(), encoded.as_bytes()))
+        .bind(now_ms() as i64)
+        .bind(&key_id)
+        .execute(v.pool())
+        .await
+        .unwrap();
+        sqlx::query("UPDATE vault_current SET version = 3 WHERE name = ?")
+            .bind(Vault::MESH_DEVICE_MLDSA_KEY)
+            .execute(v.pool())
+            .await
+            .unwrap();
+
+        let gen_before_fail = *changes.borrow();
+        let err = v.rotate_device_key().await.unwrap_err();
+        assert!(format!("{err:#}").contains("concurrent write"), "{err:#}");
+        assert_eq!(*changes.borrow(), gen_before_fail);
+        let (dev_ver,): (i64,) =
+            sqlx::query_as("SELECT version FROM vault_current WHERE name = ?")
+                .bind(Vault::MESH_DEVICE_KEY)
+                .fetch_one(v.pool())
+                .await
+                .unwrap();
+        let (kem_ver,): (i64,) =
+            sqlx::query_as("SELECT version FROM vault_current WHERE name = ?")
+                .bind(Vault::MESH_DEVICE_MLKEM_KEY)
+                .fetch_one(v.pool())
+                .await
+                .unwrap();
+        assert_eq!(dev_ver, 2, "mesh/device_key rolled back");
+        assert_eq!(kem_ver, 2, "mesh/device_mlkem_key rolled back");
     }
 
     /// 241 review fix 1: a version mismatch on `mesh/device_mlkem_key` rolls back the entire
