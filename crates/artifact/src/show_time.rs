@@ -268,6 +268,10 @@ fn parse_zone_hint(raw: &str) -> Result<FixedOffset, String> {
         _ => return Err(format!("bad zone_hint `{raw}`")),
     };
     let rest = &s[1..];
+    // Byte-index slicing below needs ASCII: a multibyte char would put an index inside it.
+    if !rest.is_ascii() {
+        return Err(format!("bad zone_hint `{raw}`"));
+    }
     let (hh_str, mm_str) = match rest.len() {
         2 => (rest, "00"),
         4 => (&rest[0..2], &rest[2..4]),
@@ -546,7 +550,8 @@ mod tests {
     #[test]
     fn parse_one_table() {
         let reference = ref_dt();
-        let epoch_exact = format_instant(DateTime::<Utc>::from_timestamp(1_796_494_141, 0).unwrap());
+        let epoch_exact =
+            format_instant(DateTime::<Utc>::from_timestamp(1_796_494_141, 0).unwrap());
         let epoch_half =
             format_instant(DateTime::<Utc>::from_timestamp(1_796_494_141, 500_000_000).unwrap());
 
@@ -674,6 +679,48 @@ mod tests {
             Case {
                 input: "Dec  5 18:09:01",
                 zone_hint: Some("America/New_York"),
+                expected_instant: "ERR",
+                expected_format: None,
+                expected_assumed: None,
+            },
+            Case {
+                input: "Dec  5 18:09:01",
+                zone_hint: Some("+aé0"),
+                expected_instant: "ERR",
+                expected_format: None,
+                expected_assumed: None,
+            },
+            Case {
+                input: "Dec  5 18:09:01",
+                zone_hint: Some("+éé"),
+                expected_instant: "ERR",
+                expected_format: None,
+                expected_assumed: None,
+            },
+            Case {
+                input: "Dec  5 18:09:01",
+                zone_hint: Some("-1é:00"),
+                expected_instant: "ERR",
+                expected_format: None,
+                expected_assumed: None,
+            },
+            Case {
+                input: "2026-12-05Té18:09:01Z",
+                zone_hint: None,
+                expected_instant: "ERR",
+                expected_format: None,
+                expected_assumed: None,
+            },
+            Case {
+                input: "2026-12-05 é8:09:01Z",
+                zone_hint: None,
+                expected_instant: "ERR",
+                expected_format: None,
+                expected_assumed: None,
+            },
+            Case {
+                input: "Dec  5 18:0é:01",
+                zone_hint: None,
                 expected_instant: "ERR",
                 expected_format: None,
                 expected_assumed: None,
