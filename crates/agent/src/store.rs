@@ -517,6 +517,8 @@ struct SessionRow {
     stream_of: Option<String>,
     stream_fork_seq: Option<i64>,
     environments: Option<String>,
+    remote_parent_session: Option<String>,
+    remote_parent_engine: Option<String>,
 }
 
 /// Scalar subquery: column `$col` of the root above the outer `sessions` row
@@ -556,7 +558,8 @@ macro_rules! session_cols {
              sessions.observed_cancel, sessions.observed_description, sessions.observed_tool_call, \
              sessions.observed_detail, sessions.observed_cost_rule, sessions.finished_at, ",
             root_col!("mesh_id"),
-            " AS mesh_id, sessions.stream_of, sessions.stream_fork_seq, sessions.environments"
+            " AS mesh_id, sessions.stream_of, sessions.stream_fork_seq, sessions.environments, \
+             sessions.remote_parent_session, sessions.remote_parent_engine"
         )
     };
 }
@@ -576,7 +579,8 @@ macro_rules! session_cols_with_root {
          sessions.acp_session, sessions.observed_source, sessions.observed_state, sessions.observed_stop, \
          sessions.observed_cancel, sessions.observed_description, sessions.observed_tool_call, \
          sessions.observed_detail, sessions.observed_cost_rule, sessions.finished_at, \
-         r.mesh_id AS mesh_id, sessions.stream_of, sessions.stream_fork_seq, sessions.environments"
+         r.mesh_id AS mesh_id, sessions.stream_of, sessions.stream_fork_seq, sessions.environments, \
+         sessions.remote_parent_session, sessions.remote_parent_engine"
     };
 }
 
@@ -642,6 +646,8 @@ impl SessionRow {
                 .as_deref()
                 .and_then(|j| serde_json::from_str::<Vec<String>>(j).ok())
                 .unwrap_or_default(),
+            remote_parent: r.remote_parent_session,
+            remote_parent_engine: r.remote_parent_engine,
         })
     }
 
@@ -820,7 +826,9 @@ const ROOT_HOPS: usize = 32;
 /// `0080_session_mesh_id` adds `sessions.mesh_id`. **91 (238):**
 /// `0091_desk_streams` adds `sessions.stream_of` and `sessions.stream_fork_seq`.
 /// **92 (232):** `0092_session_environments` adds `sessions.environments`.
-pub const SESSIONS_WIRE_SCHEMA: u32 = 92;
+/// **95:** `0095_remote_parent` adds `sessions.remote_parent_session` and
+/// `sessions.remote_parent_engine`.
+pub const SESSIONS_WIRE_SCHEMA: u32 = 95;
 
 impl Store {
     /// Open (creating) the database in WAL mode and run migrations. Two
@@ -2078,6 +2086,48 @@ impl Store {
             Some(j) => serde_json::from_str(&j).context("sessions.environments"),
             None => Ok(Vec::new()),
         }
+    }
+
+    /// Persist the calling remote parent (`session` id on the calling engine
+    /// and its `engine` device id as known locally) on a root opened over a
+    /// node connection.
+    pub async fn set_remote_parent(
+        &self,
+        id: SessionId,
+        session: &str,
+        engine: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let mut tx = self.begin_write().await?;
+        let res = sqlx::query(
+            "UPDATE sessions SET remote_parent_session = ?, remote_parent_engine = ? WHERE id = ?",
+        )
+        .bind(session)
+        .bind(engine)
+        .bind(id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        anyhow::ensure!(
+            res.rows_affected() > 0,
+            "session {id} not found when persisting remote_parent"
+        );
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// All sessions with a persisted remote parent `(session_id, remote_parent_session, remote_parent_engine)`.
+    pub async fn remote_parents(&self) -> anyhow::Result<Vec<(SessionId, String, Option<String>)>> {
+        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT id, remote_parent_session, remote_parent_engine \
+             FROM sessions WHERE remote_parent_session IS NOT NULL",
+        )
+        .fetch_all(&self.read)
+        .await?;
+        rows.into_iter()
+            .map(|(id, session, engine)| {
+                let id = id.parse().context("bad session id")?;
+                Ok((id, session, engine))
+            })
+            .collect()
     }
 
     /// 136 R-22: persist the session's money cap (`None` clears) so a
@@ -5693,8 +5743,8 @@ mod tests {
     #[tokio::test]
     async fn sessions_wire_schema_tracks_the_replicated_columns() {
         const SNAPSHOT: (u32, &str) = (
-            92,
-            "sessions: id,created_at,title,model,parent,name,effort,cut_at,agent,acp_session,cwd,updated_at,pinned,todo_version,context_revision,scope,alias,project,archived,tags,harness_model,unattended,owner,epoch,desk,harness_commands,context_size,acp_skills,last_stop,finished_at,kind,memory,endless_base,endless_filter,endless_view_bytes,budget,observed_source,observed_state,observed_stop,observed_cancel,observed_description,observed_tool_call,observed_detail,observed_cursor,observed_cost_rule,notebook,acp_previous,endless_paused,endless_spend_override,endless_model,endless_agent_model,approvals,communication,contact_inbox,hidden_tools,endless_effort,endless_agent_effort,knowledge_identity,endless_tail_mode,endless_tail_low,endless_tail_high,always_ask,mesh_id,stream_of,stream_fork_seq,environments
+            95,
+            "sessions: id,created_at,title,model,parent,name,effort,cut_at,agent,acp_session,cwd,updated_at,pinned,todo_version,context_revision,scope,alias,project,archived,tags,harness_model,unattended,owner,epoch,desk,harness_commands,context_size,acp_skills,last_stop,finished_at,kind,memory,endless_base,endless_filter,endless_view_bytes,budget,observed_source,observed_state,observed_stop,observed_cancel,observed_description,observed_tool_call,observed_detail,observed_cursor,observed_cost_rule,notebook,acp_previous,endless_paused,endless_spend_override,endless_model,endless_agent_model,approvals,communication,contact_inbox,hidden_tools,endless_effort,endless_agent_effort,knowledge_identity,endless_tail_mode,endless_tail_low,endless_tail_high,always_ask,mesh_id,stream_of,stream_fork_seq,environments,remote_parent_session,remote_parent_engine
 messages: session_id,seq,body,excluded,vision,at,thinking_ms,advisory,channel,moved,peer
 epochs: session_id,n,at_seq,tail_from,head,created_at,excluded
 todo_snapshots: session_id,at_seq,k,source,items
@@ -8705,6 +8755,79 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
                 .await
                 .unwrap();
         assert_eq!(raw, None);
+    }
+
+    /// 0095: remote parent metadata on a root round-trips through
+    /// `SessionSummary` and `remote_parents()`, survives store drop+reopen,
+    /// and stays `None` on local roots.
+    #[tokio::test]
+    async fn remote_parent_round_trips_and_survives_reopen() {
+        let (store, remote_root, dir) = seeded().await;
+        let local_root = SessionId::new();
+        store
+            .create_session(local_root, "m", None, None, None)
+            .await
+            .unwrap();
+        let no_engine_root = SessionId::new();
+        store
+            .create_session(no_engine_root, "m", None, None, None)
+            .await
+            .unwrap();
+
+        // Local roots start with both fields None.
+        let s = store.session(local_root).await.unwrap().unwrap();
+        assert_eq!(s.remote_parent, None);
+        assert_eq!(s.remote_parent_engine, None);
+
+        store
+            .set_remote_parent(remote_root, "parent-sid", Some("engine-a"))
+            .await
+            .unwrap();
+        store
+            .set_remote_parent(no_engine_root, "parent-no-eng", None)
+            .await
+            .unwrap();
+
+        let s = store.session(remote_root).await.unwrap().unwrap();
+        assert_eq!(s.remote_parent.as_deref(), Some("parent-sid"));
+        assert_eq!(s.remote_parent_engine.as_deref(), Some("engine-a"));
+
+        // Drop and reopen at the same path.
+        store.close().await;
+        drop(store);
+        let store = Store::open(&dir.path().join("sessions.sqlite"), None)
+            .await
+            .unwrap();
+
+        let reopened = store.session(remote_root).await.unwrap().unwrap();
+        assert_eq!(reopened.remote_parent.as_deref(), Some("parent-sid"));
+        assert_eq!(reopened.remote_parent_engine.as_deref(), Some("engine-a"));
+
+        let listed = store.list_sessions().await.unwrap();
+        let from_list = listed.iter().find(|r| r.id == remote_root).unwrap();
+        assert_eq!(from_list.remote_parent.as_deref(), Some("parent-sid"));
+        assert_eq!(from_list.remote_parent_engine.as_deref(), Some("engine-a"));
+
+        let local_after = store.session(local_root).await.unwrap().unwrap();
+        assert_eq!(local_after.remote_parent, None);
+        assert_eq!(local_after.remote_parent_engine, None);
+
+        let no_eng = store.session(no_engine_root).await.unwrap().unwrap();
+        assert_eq!(no_eng.remote_parent.as_deref(), Some("parent-no-eng"));
+        assert_eq!(no_eng.remote_parent_engine, None);
+
+        let mut rp = store.remote_parents().await.unwrap();
+        rp.sort_by_key(|(id, _, _)| id.to_string());
+        let mut expected = vec![
+            (
+                remote_root,
+                "parent-sid".to_owned(),
+                Some("engine-a".to_owned()),
+            ),
+            (no_engine_root, "parent-no-eng".to_owned(), None),
+        ];
+        expected.sort_by_key(|(id, _, _)| id.to_string());
+        assert_eq!(rp, expected);
     }
 
     /// 197: a fence and a `show` source come out under the revision guard,
