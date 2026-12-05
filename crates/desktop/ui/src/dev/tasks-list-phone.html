@@ -5,6 +5,9 @@
 <body style="margin:0;background:#888">
   <iframe id="f" width="360" height="760" style="border:0;display:block;margin:8px auto"></iframe>
   <script>
+    const q = new URLSearchParams(location.search)
+    document.getElementById('f').width = q.get('w') || 360
+    document.getElementById('f').height = q.get('h') || 760
     document.getElementById('f').src = '/src/dev/tasks-list-fixture.html' + location.search
   </script>
 </body>

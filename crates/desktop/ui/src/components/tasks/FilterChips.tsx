@@ -27,6 +27,8 @@ export function chipsOf(s: BoardSearch): Chip[] {
 
 const chip =
   'inline-flex h-6 max-w-full items-center gap-1 rounded-full border px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+/** On a phone every chip is a 44 px target that never shrinks or wraps (the row scrolls). */
+const phoneChip = 'h-11 shrink-0 whitespace-nowrap px-3.5 text-[13px]'
 
 /**
  * The row under the filter bar: `Show: [Active] [Not blocked] [Needs you] · [hide blocked ✕] … Clear all · 11 of 24 tasks`.
@@ -39,12 +41,18 @@ export function FilterChips({
   total,
   onChange,
   className,
+  phone = false,
 }: {
   search: BoardSearch
   shown: number
   total: number
   onChange(patch: Partial<BoardSearch>): void
   className?: string
+  /**
+   * 882: one horizontally scrolling row of 44 px targets. `Clear (n)` is FIRST and sticks to the left edge, so it is never
+   * at the far right where the floating mascot button sits; the row also ends in padding the button's width.
+   */
+  phone?: boolean
 }) {
   const preset = activePreset(search)
   const chips = chipsOf(search)
@@ -52,42 +60,70 @@ export function FilterChips({
     const next = id === preset ? { ...search, ...CLEARED, q: search.q } : applyPreset(search, id)
     onChange({ hide: next.hide, unblocked: next.unblocked, prio: next.prio, needsYou: next.needsYou })
   }
+  const n = filterCount(search)
+  const c = phone ? phoneChip : ''
   return (
-    <div className={cn('flex min-w-0 flex-wrap items-center gap-1.5 text-xs', className)} data-slot="filter-chips">
-      <span className="text-fg-tertiary">Show:</span>
+    <div
+      className={cn('flex min-w-0 items-center gap-1.5 text-xs', phone ? 'flex-nowrap overflow-x-auto pr-20' : 'flex-wrap', className)}
+      data-slot="filter-chips"
+      data-phone={phone || undefined}
+    >
+      {phone && n > 0 && (
+        <button
+          type="button"
+          aria-label={`Clear all ${n} filters`}
+          onClick={() => onChange(CLEARED)}
+          className={cn(chip, c, 'sticky left-0 z-10 border-primary/40 bg-background font-medium text-primary')}
+        >
+          Clear ({n})
+        </button>
+      )}
+      <span className={cn('text-fg-tertiary', phone && 'shrink-0')}>Show:</span>
       {PRESETS.map((p) => (
         <button
           key={p.id}
           type="button"
           aria-pressed={preset === p.id}
           onClick={() => pick(p.id)}
-          className={cn(chip, preset === p.id ? 'border-primary bg-primary/10 font-medium text-primary' : 'border-border-subtle text-fg-secondary hover:bg-layer-2')}
+          className={cn(chip, c, preset === p.id ? 'border-primary bg-primary/10 font-medium text-primary' : 'border-border-subtle text-fg-secondary hover:bg-layer-2')}
         >
           {p.label}
         </button>
       ))}
-      {chips.length > 0 && <span className="text-fg-tertiary" aria-hidden>·</span>}
-      {chips.map((c) => (
+      {chips.length > 0 && <span className="shrink-0 text-fg-tertiary" aria-hidden>·</span>}
+      {chips.map((ch) => (
         <button
-          key={c.key}
+          key={ch.key}
           type="button"
-          aria-label={`Remove filter: ${c.label}`}
+          aria-label={`Remove filter: ${ch.label}`}
           title="Remove this filter"
-          onClick={() => onChange(c.clear)}
-          className={cn(chip, 'border-border bg-layer-1 text-fg-secondary hover:bg-layer-2')}
+          onClick={() => onChange(ch.clear)}
+          className={cn(chip, c, 'border-border bg-layer-1 text-fg-secondary hover:bg-layer-2')}
         >
-          <span className="truncate">{c.label}</span>
+          <span className="truncate">{ch.label}</span>
           <X className="size-3 shrink-0" aria-hidden />
         </button>
       ))}
-      {filterCount(search) > 0 && (
+      {!phone && n > 0 && (
         <button type="button" onClick={() => onChange(CLEARED)} className="rounded px-1 text-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50">
           Clear all
         </button>
       )}
-      <span className="text-fg-tertiary tabular-nums" role="status">
+      <span className={cn('text-fg-tertiary tabular-nums', phone && 'shrink-0 whitespace-nowrap')} role="status">
         {shown} of {total} tasks
       </span>
     </div>
   )
+}
+
+/** Whether the phone's chips row shows: the user's chevron choice when they made one, else only while a filter is on. */
+export const chipsRowOpen = (search: BoardSearch, toggled: boolean | null): boolean => toggled ?? filterCount(search) > 0
+
+/**
+ * The chips row the page carries under the filter bar. Desktop: always. Phone: only when `chipsRowOpen`, as one scrolling
+ * row (see `FilterChips`' `phone`); the Filters button's chevron owns `toggled`.
+ */
+export function FilterRow({ phone, toggled, ...chips }: { phone: boolean; toggled: boolean | null } & Omit<Parameters<typeof FilterChips>[0], 'phone' | 'className'>) {
+  if (phone && !chipsRowOpen(chips.search, toggled)) return null
+  return <FilterChips {...chips} phone={phone} className={cn('shrink-0 border-b border-border-subtle', phone ? 'px-3 py-0.5' : 'px-3 py-1.5')} />
 }
