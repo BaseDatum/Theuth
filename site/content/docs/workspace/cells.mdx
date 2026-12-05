@@ -49,6 +49,7 @@ The option set is closed; an unknown key shows a warning and is ignored.
 | `review` | bare | The agent is woken when this run (or the **Run all** pass holding it) ends. |
 | `private` | bare | The agent gets the exit status and the expect results, never the output. |
 | `timeout` | `30s`, `10m`, `2h` | **Stop** when it elapses, **Kill** 5 s later. |
+| `on` | text | Reserved. Parsed but not yet supported: it shows the warning "`on:` is not yet supported" and has no effect. |
 
 ### Note defaults
 
@@ -166,6 +167,7 @@ cells:
   login_env_timeout_secs: 10
   pty_cols: 100
   pty_rows: 30
+  render_scrollback: 10000   # rows kept by the render-only terminal parser
 ```
 
 Run history is kept under `<data_dir>/cells/`. Full list: [Configuration](/docs/reference/configuration).
@@ -181,5 +183,5 @@ Run history is kept under `<data_dir>/cells/`. Full list: [Configuration](/docs/
 ## Source
 
 - `crates/surface/src/cell.rs`: the cell grammar, options, validation and chips
-- `crates/cells`: kernels, runs, delivery, redaction, the `cell_runs`, `cell_output` and `interpreters` tools, the bundled `cells` skill
+- `crates/cells`: the `cells:` config (`config.rs`), kernels, runs, delivery, redaction, the `cell_runs`, `cell_output` and `interpreters` tools, the bundled `cells` skill
 - `crates/desktop/ui/src/components/cells`: cell, runbook bar and kernel pill
