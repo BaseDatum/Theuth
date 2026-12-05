@@ -13,12 +13,18 @@ import {
   LINK2_INFO_SESSION,
   LINK2_KIND_SESSION,
   LINK2_SALT,
+  LINK3_INFO_SESSION,
+  LINK3_KIND_SESSION,
+  LINK3_SALT,
   SymmetricState,
+  buildEngineAuth,
   concat,
   dh,
   hkdfSha256,
   prologue,
   prologueV2,
+  prologueV3,
+  verifyDeviceAuth,
 } from './noise'
 import { SUBPROTOCOLS } from './pairing'
 
@@ -419,4 +425,179 @@ test('v2 desktop channel never downgrades to link-1 when stored mlkemPub is inva
   await vi.waitFor(() => expect(closed).toBe(true))
   expect(ws.sent).toEqual([])
   expect(ch.failure).toEqual({ reason: 'Invalid stored ML-KEM public key', permanent: true })
+})
+
+/** Minimal `theuth-link-3` session responder (`Noise_IKpsk2_25519_AESGCM_SHA256` + ML-KEM-768 + ML-DSA-65). */
+async function respondV3Session(
+  msg1: Uint8Array<ArrayBuffer>,
+  responder: Identity,
+  replyPayload: Uint8Array<ArrayBuffer> = utf8.encode(JSON.stringify({ name: '333', version: 'test' })),
+  opts?: { corruptSig?: boolean },
+): Promise<{
+  kind: number
+  modePayload: Uint8Array<ArrayBuffer>
+  msg2: Uint8Array<ArrayBuffer>
+  engineAuthCt: Uint8Array<ArrayBuffer>
+  handshakeHash: Uint8Array<ArrayBuffer>
+  recv: CipherState
+  send: CipherState
+}> {
+  const ss = await SymmetricState.init('Noise_IKpsk2_25519_AESGCM_SHA256')
+  await ss.mixHash(await prologueV3(responder.pub, responder.mlkemPub, responder.mldsaPub))
+  await ss.mixHash(responder.pub)
+  const re = msg1.subarray(0, 32)
+  await ss.mixHash(re)
+  await ss.mixKey(re)
+  await ss.mixKey(await dh(responder.priv, re))
+  const rs = await ss.decryptAndHash(msg1.subarray(32, 32 + 48))
+  await ss.mixKey(await dh(responder.priv, rs))
+  const payload1 = await ss.decryptAndHash(msg1.subarray(32 + 48))
+  const kind = payload1[0]!
+  const ct = payload1.subarray(1, 1 + MLKEM768_CT_LEN)
+  const modePayload = payload1.subarray(1 + MLKEM768_CT_LEN)
+  const mlkemSs = new Uint8Array(ml_kem768.decapsulate(ct, responder.mlkemSecret))
+  const psk = await hkdfSha256(LINK3_SALT, mlkemSs, LINK3_INFO_SESSION)
+
+  const e = await generateIdentity()
+  await ss.mixHash(e.pub)
+  await ss.mixKey(e.pub)
+  await ss.mixKey(await dh(e.priv, re))
+  await ss.mixKey(await dh(e.priv, rs))
+  await ss.mixKeyAndHash(psk)
+  const msg2 = concat(e.pub, await ss.encryptAndHash(replyPayload))
+  const handshakeHash = ss.h
+  const [c1, c2] = await ss.split()
+  const authPt = buildEngineAuth(handshakeHash, responder.mldsaSecret)
+  if (opts?.corruptSig) authPt[authPt.length - 1]! ^= 0x01
+  const engineAuthCt = await c2.encrypt(EMPTY, authPt)
+  return { kind, modePayload, msg2, engineAuthCt, handshakeHash, recv: c1, send: c2 }
+}
+
+test('v3 mode-3 desktop channel verifies EngineAuth, sends DeviceAuth (nonce 0), pipelines open req (nonce 1), and pumps binary', async () => {
+  const clientId = await generateIdentity()
+  const serverId = await generateIdentity()
+  const engine: Engine = {
+    id: b64url(serverId.pub),
+    name: '333',
+    relayHost: 'relay.test',
+    secure: true,
+    pairedAt: 1,
+    lastSeen: 1,
+    order: 0,
+    kind: 'engine',
+    mlkemPub: b64url(serverId.mlkemPub),
+    mldsaPub: b64url(serverId.mldsaPub),
+  }
+  const ch = new LinkDesktopChannel(engine, 'sky-do-v3', {
+    ws: ScriptedSocket as unknown as typeof WebSocket,
+    identity: async () => clientId,
+  })
+  await vi.waitFor(() => expect(ScriptedSocket.instances.length).toBeGreaterThan(0))
+  const ws = ScriptedSocket.last
+  expect(ws.protocols).toEqual([...SUBPROTOCOLS])
+  await vi.waitFor(() => expect(ws.readyState).toBe(1))
+
+  let opened = false
+  const received: Uint8Array[] = []
+  ch.onopen = () => {
+    opened = true
+  }
+  ch.onmessage = (ev) => received.push(new Uint8Array(ev.data as ArrayBuffer))
+
+  ws.deliver(Uint8Array.of(OP_PRESENCE, 1))
+  await vi.waitFor(() => expect(ws.sent.length).toBe(1))
+  const msg1Frame = decodeFrame(ws.sent[0]!) as { op: 'data'; payload: Uint8Array<ArrayBuffer> }
+  expect(msg1Frame.payload.length).toBe(1186) // v3 mode 3
+
+  const resp = await respondV3Session(
+    msg1Frame.payload,
+    serverId,
+    utf8.encode(JSON.stringify({ name: '333', version: 'test', need_mldsa_pub: true })),
+  )
+  expect(resp.kind).toBe(LINK3_KIND_SESSION)
+  expect(Array.from(resp.modePayload)).toEqual([3])
+
+  // Deliver msg2 alone: client must NOT send DeviceAuth or open req until EngineAuth arrives.
+  ws.deliver(encodeData(resp.msg2))
+  await new Promise((r) => setTimeout(r, 20))
+  expect(ws.sent.length).toBe(1)
+
+  // Deliver EngineAuth (responder nonce 0): client verifies, sends DeviceAuth (TOFU, nonce 0) + open req (nonce 1).
+  ws.deliver(encodeData(resp.engineAuthCt))
+  await vi.waitFor(() => expect(ws.sent.length).toBe(3))
+  const devAuthFrame = decodeFrame(ws.sent[1]!) as { op: 'data'; payload: Uint8Array<ArrayBuffer> }
+  const devAuthPt = await resp.recv.decrypt(EMPTY, devAuthFrame.payload)
+  expect(verifyDeviceAuth(devAuthPt, resp.handshakeHash, { mode: 'tofu' })).toEqual(clientId.mldsaPub)
+
+  const openMsg = await readEncrypted(ws, 2, resp.recv)
+  expect(JSON.parse(text.decode(openMsg))).toEqual({ engine: 'sky-do-v3' })
+
+  await sendEncrypted(ws, resp.send, utf8.encode(JSON.stringify({ ok: true })))
+  await vi.waitFor(() => expect(opened).toBe(true))
+
+  const rfb = utf8.encode('RFB 003.008\n')
+  await sendEncrypted(ws, resp.send, rfb)
+  await vi.waitFor(() => expect(received.length).toBe(1))
+  expect(received[0]).toEqual(rfb)
+  ch.close()
+})
+
+test('v3 desktop channel aborts permanently on invalid EngineAuth and never downgrades on bad/missing stored keys', async () => {
+  const clientId = await generateIdentity()
+  const serverId = await generateIdentity()
+  const engine: Engine = {
+    id: b64url(serverId.pub),
+    name: '333',
+    relayHost: 'relay.test',
+    secure: true,
+    pairedAt: 1,
+    lastSeen: 1,
+    order: 0,
+    kind: 'engine',
+    mlkemPub: b64url(serverId.mlkemPub),
+    mldsaPub: b64url(serverId.mldsaPub),
+  }
+  const ch = new LinkDesktopChannel(engine, 'sky-do-v3', {
+    ws: ScriptedSocket as unknown as typeof WebSocket,
+    identity: async () => clientId,
+  })
+  let opened = false
+  let closed = false
+  ch.onopen = () => {
+    opened = true
+  }
+  ch.onclose = () => {
+    closed = true
+  }
+  await vi.waitFor(() => expect(ScriptedSocket.instances.length).toBeGreaterThan(0))
+  const ws = ScriptedSocket.last
+  await vi.waitFor(() => expect(ws.readyState).toBe(1))
+
+  ws.deliver(Uint8Array.of(OP_PRESENCE, 1))
+  await vi.waitFor(() => expect(ws.sent.length).toBe(1))
+  const msg1Frame = decodeFrame(ws.sent[0]!) as { op: 'data'; payload: Uint8Array<ArrayBuffer> }
+  const resp = await respondV3Session(msg1Frame.payload, serverId, undefined, { corruptSig: true })
+  ws.deliver(encodeData(resp.msg2))
+  ws.deliver(encodeData(resp.engineAuthCt))
+  await vi.waitFor(() => expect(closed).toBe(true))
+  expect(opened).toBe(false)
+  expect(ws.sent.length).toBe(1) // no DeviceAuth, no open request sent!
+  expect(ch.failure?.permanent).toBe(true)
+
+  // Bad mldsaPub: fails closed, sends zero frames.
+  const badDsa = new LinkDesktopChannel({ ...engine, mldsaPub: 'corrupt-mldsa' }, null, {
+    ws: ScriptedSocket as unknown as typeof WebSocket,
+    identity: async () => clientId,
+  })
+  let closed2 = false
+  badDsa.onclose = () => {
+    closed2 = true
+  }
+  await vi.waitFor(() => expect(ScriptedSocket.instances.length).toBe(2))
+  const ws2 = ScriptedSocket.last
+  await vi.waitFor(() => expect(ws2.readyState).toBe(1))
+  ws2.deliver(Uint8Array.of(OP_PRESENCE, 1))
+  await vi.waitFor(() => expect(closed2).toBe(true))
+  expect(ws2.sent).toEqual([])
+  expect(badDsa.failure).toEqual({ reason: 'Invalid stored ML-DSA public key', permanent: true })
 })
