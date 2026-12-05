@@ -51,7 +51,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { fmtBytes, isLocal, readText, readTextOnline, resolveFile, triggerDownload } from "@/lib/files";
+import { fmtBytes, isLocal, readText, readTextOnline, saveEngineFile, saveLabel } from "@/lib/files";
 import { resultLine } from "@/lib/describe";
 import { canPopout, openPopout } from "@/lib/popout";
 import { isPrivate, privateOwner } from "@/lib/private";
@@ -200,7 +200,7 @@ export function captionLine(a: Artifact): string {
   return parts.join(" · ");
 }
 
-/** Save the blob: a native save dialog + `export_artifact` locally; a browser download of the blob URL elsewhere. */
+/** Save the blob: a native save dialog + `export_artifact` locally; elsewhere a browser download of the blob URL, or on iOS the share sheet (`saveEngineFile`). */
 export async function saveAs(api: Api, a: Artifact, local: boolean) {
   if (local) {
     const dest = await save({ defaultPath: a.name });
@@ -209,11 +209,10 @@ export async function saveAs(api: Api, a: Artifact, local: boolean) {
     toast.success(`Saved ${a.name}`);
     return;
   }
-  const url = await resolveFile(api, a.path, useEngines.getState().active, privateOwner(a.session));
-  triggerDownload(url, a.name);
+  await saveEngineFile(api, a.path, useEngines.getState().active, a.name, privateOwner(a.session));
 }
 
-/** `⋯` menu: Copy (text kinds), Save as… / Download, Open (local), Open in explorer (unless `explorer`), Copy path. */
+/** `⋯` menu: Copy (text kinds), Save as… / Download (Save or share… on iOS), Open (local), Open in explorer (unless `explorer`), Copy path. */
 export function ArtifactMenu({
   artifact: a,
   className,
@@ -275,7 +274,7 @@ export function ArtifactMenu({
           </DropdownMenuItem>
         )}
         <DropdownMenuItem onSelect={() => saveAs(api, a, local).catch(fail)}>
-          {local ? "Save as…" : "Download"}
+          {local ? "Save as…" : saveLabel()}
         </DropdownMenuItem>
         {local && (
           <DropdownMenuItem onSelect={() => openPath(a.path).catch(fail)}>

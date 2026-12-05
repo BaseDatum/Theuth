@@ -4,6 +4,7 @@ import { PanelLeftClose, PanelRightClose } from 'lucide-react'
 import { type KeyboardEvent, type ReactNode, type Ref, useEffect, useMemo, useRef, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { useDocument } from '@/components/editor/useDocument'
+import { keepLibraryOrigin } from '@/components/library/origin'
 import { SectionBand } from '@/components/nav/SectionBand'
 import { SectionRow } from '@/components/nav/SectionRow'
 import { ChatColumn } from '@/components/notebooks/ChatColumn'
@@ -76,10 +77,10 @@ function Notebook({ id, isNew, tab, ask, note }: { id: string; isNew: boolean; t
   useEffect(() => {
     if (!isNew || !ready) return
     titleInput.current?.select()
-    void navigate({ to: '/notebooks/$id', params: { id }, search: { ...(tab === 'chat' ? {} : { tab }), ...(ask === undefined ? {} : { ask }), ...(note === undefined ? {} : { note }) }, replace: true })
+    void navigate({ to: '/notebooks/$id', params: { id }, search: (prev) => ({ ...keepLibraryOrigin(prev), ...(tab === 'chat' ? {} : { tab }), ...(ask === undefined ? {} : { ask }), ...(note === undefined ? {} : { note }) }), replace: true })
   }, [isNew, ready, id, tab, ask, note, navigate])
   // The Ask dialog is URL state (`?ask`), so `/ask` in the composer and the header button share one path.
-  const setAsk = (next: AskSearch) => void navigate({ to: '/notebooks/$id', params: { id }, search: { ...(tab === 'chat' ? {} : { tab }), ...(next === undefined ? {} : { ask: next }), ...(note === undefined ? {} : { note }) }, replace: true })
+  const setAsk = (next: AskSearch) => void navigate({ to: '/notebooks/$id', params: { id }, search: (prev) => ({ ...keepLibraryOrigin(prev), ...(tab === 'chat' ? {} : { tab }), ...(next === undefined ? {} : { ask: next }), ...(note === undefined ? {} : { note }) }), replace: true })
 
   const mobile = useIsMobile()
   const collapsed = useNotebookColumns((s) => s.collapsed)
@@ -91,7 +92,8 @@ function Notebook({ id, isNew, tab, ask, note }: { id: string; isNew: boolean; t
   // render's knowledge: its row may not be in `items` yet, and its title gets selected once. Opening pushes history,
   // closing replaces it (back after a close never reopens the note).
   const [fresh, setFresh] = useState<string | null>(null)
-  const noteSearch = (next: string | undefined) => ({ ...(tab === 'chat' ? {} : { tab }), ...(ask === undefined ? {} : { ask }), ...(next === undefined ? {} : { note: next }) })
+  // Function updaters on every in-page navigation: the page's own keys are rebuilt, but `from=library` rides along.
+  const noteSearch = (next: string | undefined) => (prev: object) => ({ ...keepLibraryOrigin(prev), ...(tab === 'chat' ? {} : { tab }), ...(ask === undefined ? {} : { ask }), ...(next === undefined ? {} : { note: next }) })
   const grid = useRef<HTMLDivElement>(null)
   // The page width the clamps use: the grid once laid out (SSR/test: no window either, so a desktop-ish guess).
   const pageW = () => grid.current?.getBoundingClientRect().width ?? globalThis.innerWidth ?? 1280
@@ -167,7 +169,7 @@ function Notebook({ id, isNew, tab, ask, note }: { id: string; isNew: boolean; t
                 role="tab"
                 aria-selected={tab === t.key}
                 className={cn('py-2.5 text-center text-fg-tertiary', tab === t.key && 'font-semibold text-fg shadow-[inset_0_-2px_0_var(--color-primary)]')}
-                onClick={() => void navigate({ to: '/notebooks/$id', params: { id }, search: t.key === 'chat' ? {} : { tab: t.key }, replace: true })}
+                onClick={() => void navigate({ to: '/notebooks/$id', params: { id }, search: (prev) => ({ ...keepLibraryOrigin(prev), ...(t.key === 'chat' ? {} : { tab: t.key }) }), replace: true })}
               >
                 {t.label(sources, notes.length)}
               </button>

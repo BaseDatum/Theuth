@@ -492,13 +492,6 @@ export const soloPopout = (t: PopoutTarget | null): boolean => t !== null && t.k
 
 export const isSoloPopout = (): boolean => soloPopout(POPOUT)
 
-/**
- * Whether `/artifacts` renders its Explorer (rail + viewer outlet) in window `t`: everywhere but an artifact window,
- * which shows its viewer alone. The Library page window lands on `/artifacts` with no `$callId`, so a bare outlet
- * there renders nothing at all (the black Library window).
- */
-export const artifactsRail = (t: PopoutTarget | null): boolean => t?.kind !== 'artifact'
-
 /** The meeting a popped window is about (`meeting` or `meeting-note`), else `null`: a `Deleted` event for it closes the window. */
 export const popoutMeeting = (t: PopoutTarget | null): string | null =>
   t !== null && (t.kind === 'meeting' || t.kind === 'meeting-note') ? t.meeting : null

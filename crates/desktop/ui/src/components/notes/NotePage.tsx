@@ -1,3 +1,4 @@
+import { keepLibraryOrigin } from '@/components/library/origin'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
@@ -36,6 +37,7 @@ import { ChatPicker } from '@/components/notes/ChatPicker'
 import { ExportMenu } from '@/components/notes/ExportMenu'
 import { MoveNote } from '@/components/notes/MoveNote'
 import { NoteChat } from '@/components/notes/NoteChat'
+import { WideLayoutAction, useWidePreference } from '@/components/notes/WideLayout'
 import {
   NoteOutline,
   OUTLINE_MIN_HEADINGS,
@@ -226,7 +228,7 @@ export function NoteView({
     if (embedded) {
       onNewConsumedRef.current?.()
     } else {
-      void navigate({ to: '/notes/$id', params: { id }, search: nb ? { nb } : {}, replace: true })
+      void navigate({ to: '/notes/$id', params: { id }, search: (prev) => ({ ...keepLibraryOrigin(prev), ...(nb ? { nb } : {}) }), replace: true })
     }
   }, [isNew, ready, id, nb, embedded, navigate])
   // 144 §4: back to the notebook this note was opened from (or belongs to) at every width.
@@ -268,11 +270,15 @@ export function NoteView({
   const coarse = usePointerCoarse()
   const outlineWide = useOutlineWide()
   const [outlineOpen, setOutlineOpen] = useOutlinePreference()
+  const [widePref, setWide] = useWidePreference()
+  const toggleWide = useCallback(() => setWide((prev) => !prev), [setWide])
   const docProvider = deleted || board ? null : live.provider
   const headings = useNoteHeadings(docProvider)
   const stats = useNoteStats(docProvider)
   const hasEnoughHeadings = headings.length >= OUTLINE_MIN_HEADINGS
   const canShowOutline = !deleted && !board && !coarse && !embedded && outlineWide
+  // Wide is a desktop sheet: not on touch devices or the meeting pane's embedded note, where its toggle is not offered either.
+  const wide = widePref && !deleted && !board && !coarse && !embedded
   const showOutlineRail = canShowOutline && outlineOpen && hasEnoughHeadings
   const outlineShortcut = chordLabel(isApple() ? 'Super+Shift+O' : 'Control+Shift+O')
 
@@ -346,6 +352,7 @@ export function NoteView({
               disabled={!hasEnoughHeadings}
             />
           )}
+          {canShowOutline && <WideLayoutAction wide={widePref} onToggle={toggleWide} />}
           <Action label="Rename" icon={Pencil} onClick={() => titleInput.current?.select()} disabled={deleted} />
           {live.provider && !deleted && <MoveNote provider={live.provider} />}
           <Action label="Attach to chat…" icon={MessageSquarePlus} onClick={() => setAttaching(true)} disabled={deleted} />
@@ -367,6 +374,7 @@ export function NoteView({
       live={body.live}
       fallback={body.fallback}
       onAsk={ask}
+      wide={wide}
       rail={
         showOutlineRail ? (
           <NoteOutline docId={id} headings={headings} stats={stats} onClose={() => setOutlineOpen(false)} />

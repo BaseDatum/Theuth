@@ -8,6 +8,8 @@ import type { DeckLiveState } from './useDeckLive'
 
 vi.mock('@tanstack/react-router', async (original) => ({
   ...(await original<object>()),
+  useRouterState: ({ select }: { select: (s: { location: { pathname: string; search: object } }) => unknown }) =>
+    select({ location: { pathname: '/', search: {} } }),
   Link: ({ to, params, children, ...rest }: { to: string; params?: { id: string }; children: ReactNode }) =>
     h('a', { href: params ? to.replace('$id', params.id) : to, ...rest }, children),
   useNavigate: () => vi.fn(),

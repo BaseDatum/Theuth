@@ -94,7 +94,7 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     get required() { return autoresearchRequirements },
   },
   {
-    path: '/artifacts',
+    path: '/library?type=artifact',
     title: 'Artifacts',
     group: 'library',
     description: 'Saved files, pages, PDFs, charts, and interactive apps',

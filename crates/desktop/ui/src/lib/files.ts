@@ -10,6 +10,7 @@ import { LOCAL } from '@/link/engines'
 import type { Api } from '@/rpc/bindings/client'
 import { type RpcClient, isTransportError } from '@/rpc/client'
 import { decode, encode } from './base64'
+import { isIosDevice } from './ios-zoom-guard'
 import { container, isDesktop, isMobile } from './platform'
 // Call-time only (`ownerOf`): `private.ts` imports `forgetPrivate` back.
 import { usePrivate } from './private'
@@ -72,12 +73,23 @@ export const isLocal = (active: string): boolean => isDesktop() && active === LO
 const isAbsolutePath = (path: string): boolean => path.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(path)
 
 const LRU_MAX = 50
-/** One cached blob: the URL's promise and how many mounted consumers (`pin`) still hold it. */
-type Entry = { p: Promise<string>; refs: number }
+/** One cached blob: the URL's promise, the `Blob` behind it once fetched (`peekBlob`), and how many mounted consumers (`pin`) still hold it. */
+type Entry = { p: Promise<string>; refs: number; blob?: Blob }
 /** Blob entries by engine path, insertion-ordered; re-inserted on hit so the oldest is first. */
 const lru = new Map<string, Entry>()
 /** Entries the LRU evicted while a consumer still held them — alive until the last `unpin` revokes them. */
 const held = new Map<string, Entry>()
+/** The `Blob` behind every live cached blob URL, so a tap handler can read it synchronously (`peekBlob`). Dropped exactly when the URL is revoked. */
+const blobs = new Map<string, Blob>()
+/** Revoke an entry's blob URL (and forget its `Blob`) once its fetch settled; a failed fetch has nothing to revoke. */
+const revoke = (e: Entry): void =>
+  void e.p.then(
+    (url) => {
+      URL.revokeObjectURL(url)
+      blobs.delete(url)
+    },
+    () => {},
+  )
 /** Known byte sizes of attachments seen via `seedFile` or `resolveFile` (display-only, e.g. note file blocks). */
 const sizes = new Map<string, number>()
 
@@ -109,7 +121,8 @@ const fetchB64 = (api: Api, path: string, session: string | undefined): Promise<
 /** 51 §4.2: nothing private outlives the tree in the client — drop its cached blob URLs and texts. */
 export function forgetPrivate(): void {
   for (const path of owned) {
-    void (lru.get(path) ?? held.get(path))?.p.then(URL.revokeObjectURL, () => {})
+    const e = lru.get(path) ?? held.get(path)
+    if (e) revoke(e)
     lru.delete(path)
     held.delete(path)
     sizes.delete(path)
@@ -140,25 +153,40 @@ export function resolveFile(api: Api, path: string, active: string, session?: st
   const p = fetchB64(api, path, session).then((b64) => {
     const bytes = decode(b64)
     sizes.set(path, bytes.byteLength)
-    return URL.createObjectURL(new Blob([bytes], { type: MIME[extOf(path)] ?? 'application/octet-stream' }))
+    const blob = new Blob([bytes], { type: MIME[extOf(path)] ?? 'application/octet-stream' })
+    const url = URL.createObjectURL(blob)
+    blobs.set(url, blob)
+    entry.blob = blob
+    return url
   })
   p.catch(() => {
     lru.delete(path)
     held.delete(path)
   })
-  remember(path, p)
+  const entry = remember(path, p)
   return p
 }
 
 /** Enter `path` at the newest position; past `LRU_MAX` the oldest goes (held while pinned, else revoked). */
-function remember(path: string, p: Promise<string>): void {
-  lru.set(path, { p, refs: 0 })
+function remember(path: string, p: Promise<string>): Entry {
+  const entry: Entry = { p, refs: 0 }
+  lru.set(path, entry)
   if (lru.size > LRU_MAX) {
     const [oldest, e] = lru.entries().next().value as [string, Entry]
     lru.delete(oldest)
     if (e.refs > 0) held.set(oldest, e)
-    else void e.p.then(URL.revokeObjectURL, () => {})
+    else revoke(e)
   }
+  return entry
+}
+
+/**
+ * The bytes of a cached file, synchronously: by engine `path` (a `resolveFile`/`seedFile` entry, held ones included) or by
+ * the `blob:` URL it handed out. `undefined` before the fetch settles and after the URL was revoked — it holds nothing the
+ * URL does not. A tap handler needs this: `navigator.share` only runs inside the gesture's own turn (see `saveOrShare`).
+ */
+export function peekBlob(urlOrPath: string): Blob | undefined {
+  return blobs.get(urlOrPath) ?? (lru.get(urlOrPath) ?? held.get(urlOrPath))?.blob
 }
 
 /**
@@ -170,7 +198,9 @@ export function seedFile(path: string, file: Blob, session?: string): void {
   sizes.set(path, file.size)
   if (lru.has(path) || held.has(path) || typeof URL.createObjectURL !== 'function') return
   ownerOf(path, session)
-  remember(path, Promise.resolve(URL.createObjectURL(file)))
+  const url = URL.createObjectURL(file)
+  blobs.set(url, file)
+  remember(path, Promise.resolve(url)).blob = file
 }
 
 /**
@@ -188,7 +218,7 @@ export function unpin(path: string): void {
   const e = lru.get(path) ?? held.get(path)
   if (!e || e.refs === 0) return
   e.refs--
-  if (e.refs === 0 && held.delete(path)) void e.p.then(URL.revokeObjectURL, () => {})
+  if (e.refs === 0 && held.delete(path)) revoke(e)
 }
 
 /** Bytes of an engine file via `get_attachment`; uncached (pdf.js transfers the buffer to its worker). */
@@ -282,28 +312,138 @@ export async function readTextOnline(api: Api, client: Pick<RpcClient, 'onState'
   }
 }
 
-/** Trigger a download of a resolved URL (e.g. a `blob:` URL from `resolveFile`) under `name`. */
+/** Trigger a download of a resolved URL (e.g. a `blob:` URL from `resolveFile`) under `name`. On iOS a cached blob URL goes to the share sheet (`saveOrShare`). */
 export function triggerDownload(url: string, name: string): void {
+  const cached = sharesFiles() ? peekBlob(url) : undefined
+  if (cached) {
+    void saveOrShare(cached, name)
+    return
+  }
+  clickDownload(url, name)
+}
+
+const clickDownload = (url: string, name: string): void => {
   const el = document.createElement('a')
   el.href = url
   el.download = name
   el.click()
 }
 
+/** iOS (the shell or Safari, iPadOS included): where a "save" is the share sheet, so its menu items say so. */
+export const saveLabel = (noun?: string): string =>
+  isIosDevice() ? (noun ? `Save or share ${noun}` : 'Save or share…') : noun ? `Download ${noun}` : 'Download'
+
+/** Whether a save here goes through `navigator.share({ files })`: iOS or a mobile shell whose webview implements Web Share with files. */
+export const sharesFiles = (): boolean =>
+  (isIosDevice() || isMobile()) && typeof navigator !== 'undefined' && typeof navigator.share === 'function' && typeof navigator.canShare === 'function'
+
+/** A type for the share sheet's `File`: the blob's own, else by extension. */
+const mimeFor = (blob: Blob, name: string, mime?: string): string => mime || blob.type || MIME[extOf(name)] || 'application/octet-stream'
+
 /**
- * Put `blob` somewhere the user can reach. Browser and iOS: a download named `name`. Desktop shell on the local daemon:
- * the daemon's attachment store, revealed in the file manager (the only byte sink the shell has; no fs plugin).
- * ponytail: content-addressed name and fixed folder; `@tauri-apps/plugin-fs` + the `save()` dialog if Sky wants to pick.
+ * Save `blob` as `name` — on iOS by the share sheet (Save Video / Save Image / Save to Files), elsewhere by `<a download>`.
+ *
+ * iOS rule: WKWebView ignores `<a download>` on a blob URL and the shell has no download handler, so the share sheet
+ * is the only save path. WebKit starts `navigator.share` only inside the tap's own synchronous turn: after an `await` it
+ * rejects with `NotAllowedError`. So call this from the handler with a blob you already hold (`peekBlob`); a blob that
+ * needed an `await` first is offered with a "Share" toast instead (`offerShare`), whose tap is a fresh gesture.
+ * The call starts the share synchronously (an async function runs to its first `await`).
+ *
+ * `'shared'` — the sheet completed; `'cancelled'` — the user closed it (no notice); `'offered'` — the gesture had
+ * expired and a Share toast waits; `'downloaded'` — no Web Share with files here (or it failed), the `<a download>` ran.
+ */
+export async function saveOrShare(blob: Blob, name: string, mime?: string): Promise<'shared' | 'cancelled' | 'offered' | 'downloaded'> {
+  const file = new File([blob], name, { type: mimeFor(blob, name, mime) })
+  if (!sharesFiles() || !navigator.canShare({ files: [file] })) return downloadBlob(blob, name)
+  try {
+    await navigator.share({ files: [file], title: name })
+    return 'shared'
+  } catch (e) {
+    const err = (e as { name?: string } | null)?.name
+    if (err === 'AbortError') return 'cancelled'
+    if (err === 'NotAllowedError') {
+      offerShare(blob, name, mime)
+      return 'offered'
+    }
+    return downloadBlob(blob, name)
+  }
+}
+
+/** The `<a download>` path for a blob URL this call creates (and so may revoke); a toast only if even that throws. */
+function downloadBlob(blob: Blob, name: string): 'downloaded' {
+  const href = URL.createObjectURL(blob)
+  try {
+    clickDownload(href, name)
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : `Could not save ${name}`)
+  }
+  // A synchronous click has read the URL; Safari needs it alive a moment longer for the navigation to start.
+  setTimeout(() => URL.revokeObjectURL(href), 1000)
+  return 'downloaded'
+}
+
+/** A "Ready to save" notice whose Share button is the fresh tap `navigator.share` needs; a refusal there downloads. */
+function offerShare(blob: Blob, name: string, mime?: string): void {
+  toast(`Ready to save: ${name}`, {
+    duration: Infinity,
+    action: {
+      label: 'Share',
+      onClick: () => {
+        const file = new File([blob], name, { type: mimeFor(blob, name, mime) })
+        navigator.share({ files: [file], title: name }).catch((e: unknown) => {
+          if ((e as { name?: string } | null)?.name !== 'AbortError') downloadBlob(blob, name)
+        })
+      },
+    },
+  })
+}
+
+/**
+ * iOS two-step save for bytes that may not be in hand: `cached` (from `peekBlob`, read in the tap's turn) goes to the
+ * share sheet at once; otherwise `load` runs and the result is offered with a Share toast — never shared after the
+ * `await`, which WebKit would refuse. Callers branch on `sharesFiles()`.
+ */
+export async function saveOrOfferShare(name: string, cached: Blob | undefined, load: () => Promise<Blob>): Promise<void> {
+  if (cached) {
+    await saveOrShare(cached, name)
+    return
+  }
+  offerShare(await load(), name)
+}
+
+/** The bytes behind a URL: the cache's `Blob` when `url` is one of its blob URLs, else fetched. */
+export const blobOfUrl = async (url: string): Promise<Blob> => {
+  const hit = peekBlob(url)
+  if (hit) return hit
+  const res = await fetch(url)
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  return res.blob()
+}
+
+/**
+ * Save an engine file (a card's `⋯` menu, the artifact viewer) under `name`. iOS: the cached blob (a player or card
+ * already fetched it) shares inside the tap; else it is fetched and offered with a Share toast. Elsewhere: download the
+ * blob URL `resolveFile` gives.
+ */
+export async function saveEngineFile(api: Api, path: string, active: string, name: string, session?: string): Promise<void> {
+  if (!sharesFiles()) return triggerDownload(await resolveFile(api, path, active, session), name)
+  await saveOrOfferShare(name, peekBlob(path), async () => blobOfUrl(await resolveFile(api, path, active, session)))
+}
+
+/**
+ * Put `blob` somewhere the user can reach. Browser: a download named `name`. iOS: the share sheet (`saveOrShare`).
+ * Desktop shell on the local daemon: the daemon's attachment store, revealed in the file manager (the only byte sink
+ * the shell has; no fs plugin). ponytail: content-addressed name and fixed folder; `@tauri-apps/plugin-fs` + the
+ * `save()` dialog if Sky wants to pick.
  */
 export async function saveBlob(api: Api, blob: Blob, name: string, ext: string) {
   if (container() === 'web' || isMobile()) {
-    const href = URL.createObjectURL(blob)
-    triggerDownload(href, `${name}.${ext}`)
-    URL.revokeObjectURL(href)
+    // The blob URL a download makes is this call's own: unlike `resolveFile`'s cached ones (a mounted player may hold
+    // those), it is revoked in `downloadBlob`.
+    await saveOrShare(blob, `${name}.${ext}`)
     return
   }
   const path = await putAttachment(api, blob, ext)
   await revealItemInDir(path)
   toast.success(`Saved ${path}`)
 }
-

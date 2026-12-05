@@ -9,6 +9,7 @@
  * parser, suggestion set, count, and filter — secrets keep their own dedicated `/secrets` screen.
  */
 
+import type { LibraryReturnSearch } from './origin'
 import type { LucideIcon } from 'lucide-react'
 import {
   type LibraryRow,
@@ -339,6 +340,24 @@ export function parseQueryInput(
     else freeParts.push(part)
   }
   return { tokens, text: freeParts.join(' ') }
+}
+
+/** The Library's filter as its `/library?q=&sort=` search (chips as `key:value` tokens, then free text); inverse of `filterFromSearch`. */
+export function filterToSearch(filter: LibraryFilterState): LibraryReturnSearch {
+  const q = [...filter.tokens.map(formatToken), filter.text.trim()].filter(Boolean).join(' ')
+  return { ...(q ? { q } : {}), ...(filter.sort === 'name' || filter.sort === 'type' ? { sort: filter.sort } : {}) }
+}
+
+/**
+ * Rebuild the filter a `/library?q=&sort=&type=` search describes; no search = `INITIAL_FILTER_STATE`. `type` (a canonical
+ * type or alias) selects that type chip ahead of the chips in `q`, unless `q` already has it; an unknown `type` is ignored.
+ */
+export function filterFromSearch(search: LibraryReturnSearch, registry: LibraryRegistry = defaultLibraryRegistry()): LibraryFilterState {
+  const { tokens, text } = parseQueryInput(search.q ?? '', registry)
+  const type = search.type ? normalizeLibraryType(search.type, registry) : null
+  const withType: FilterToken[] =
+    type && !tokens.some((t) => t.kind === 'type' && t.value === type) ? [{ kind: 'type', value: type }, ...tokens] : tokens
+  return { tokens: withType, text, sort: search.sort ?? INITIAL_FILTER_STATE.sort }
 }
 
 /**

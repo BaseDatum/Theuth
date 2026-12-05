@@ -53,14 +53,15 @@ export async function linkNode(deps: LinkDeps, name: string, password: string): 
   try {
     let c: Awaited<ReturnType<LinkDeps['open']>> | null = await deps.open(engine)
     try {
-      // 241 review fix 6: phone-only claims pair via #1 (no mlkemPub). If the first session
-      // learned the node's mlkem_pub from SessionHello (persisted into useEngines by
-      // LinkTransport), close and reconnect once over theuth-link-2 before transmitting the
-      // vault master password. Unupgraded nodes that never offer mlkem_pub stay on link-1.
-      if (!engine.mlkemPub) {
+      // 241: phone-only claims pair via #1 (no mlkemPub/mldsaPub). If the first session
+      // learned the node's mlkem_pub and/or mldsa_pub from SessionHello (persisted into
+      // useEngines by LinkTransport), close and reconnect once over theuth-link-3 (or
+      // theuth-link-2 when only mlkem_pub is offered) before transmitting the vault master
+      // password. Unupgraded nodes that offer neither stay on link-1.
+      if (!engine.mlkemPub || !engine.mldsaPub) {
         const upgraded = useEngines.getState().engines.find((e) => e.id === engine.id)
-        if (upgraded?.mlkemPub) {
-          engine = upgraded
+        if ((!engine.mlkemPub && upgraded?.mlkemPub) || (!engine.mldsaPub && upgraded?.mldsaPub)) {
+          engine = upgraded!
           c.close()
           c = null
           c = await deps.open(engine)

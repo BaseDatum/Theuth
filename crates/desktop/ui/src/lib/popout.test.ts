@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { type PopoutTarget, TILE_STASH, artifactsRail, canPopout, cleanupNodeTerminalPopout, findNodeTerminalPopout, nodeTerminalPopoutTarget, normTerminalEngine, noteOpenMode, popoutLabel, popoutTitle, popoutMeeting, popoutSession, popoutSize, popoutTarget, popoutUrl, registerNodeTerminalPopout, routeWindow, soloPopout, stashTileProps, takeNodeTerminalPopout, tileProps, newChatPopout } from './popout'
+import { type PopoutTarget, TILE_STASH, canPopout, cleanupNodeTerminalPopout, findNodeTerminalPopout, nodeTerminalPopoutTarget, normTerminalEngine, noteOpenMode, popoutLabel, popoutTitle, popoutMeeting, popoutSession, popoutSize, popoutTarget, popoutUrl, registerNodeTerminalPopout, routeWindow, soloPopout, stashTileProps, takeNodeTerminalPopout, tileProps, newChatPopout } from './popout'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -174,14 +174,13 @@ test('a sidebar page pops out alone at its own route; the `popout-page-` label i
   expect(popoutTarget(popoutUrl(fresh))).toEqual({ kind: 'page', path: '/new' })
 })
 
-// The black Library window: the sidebar's Library button opens `/artifacts` as a page window, and `/artifacts` rendered
-// a bare outlet in every popout — with no `$callId` child, nothing at all.
-test('/artifacts keeps its Explorer in the main window and the Library page window; only an artifact window shows the viewer alone', () => {
-  const library = popoutTarget(popoutUrl({ kind: 'page', path: '/artifacts' }))
-  expect(library).toEqual({ kind: 'page', path: '/artifacts' })
-  expect(artifactsRail(null)).toBe(true)
-  expect(artifactsRail(library)).toBe(true)
-  expect(artifactsRail(popoutTarget(popoutUrl({ kind: 'artifact', callId: 'c1' })))).toBe(false)
+// The Library page window opens `/library` (or an old `/artifacts` link, which redirects there); only an artifact window
+// shows the viewer alone, and it is the same single-subject window as every other.
+test('an artifact window is solo (the viewer alone); the Library page window is not', () => {
+  const library = popoutTarget(popoutUrl({ kind: 'page', path: '/library' }))
+  expect(library).toEqual({ kind: 'page', path: '/library' })
+  expect(soloPopout(library)).toBe(false)
+  expect(soloPopout(popoutTarget(popoutUrl({ kind: 'artifact', callId: 'c1' })))).toBe(true)
 })
 
 test('a page window is not a solo popout — its pages render as in the main window; every single-subject window is one', () => {

@@ -25,6 +25,7 @@ import { CategoryMark } from './CategoryMark'
 import { openSurface, surfaceOf } from './slash'
 import { TodoCard } from './TodoCard'
 import { TrayTiles, trayHasItems, useTray } from './TrayItems'
+import { ArtifactsCard } from './ArtifactsCard'
 import { LinksCard, LinksDash } from './LinksTray'
 import { DocsCards, DocsDashes } from './DocsTray'
 import { useChatLinks } from '@/lib/chat-links'
@@ -190,6 +191,7 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
             >
               {hasTodos && <TodoCard session={session} />}
               <TrayTiles tray={tray} />
+              {tray.artifacts.length > 0 && <ArtifactsCard session={session} artifacts={tray.artifacts} settled={phase === 'open'} />}
               {!!agents.length && (
                 <BackgroundCard title="Subagents" color={backgroundColors.subagents.bg} summary={`${agents.length} live${waiting ? ` · ${waiting} waiting on approval` : ''}`} expanded={subagentsExpanded} onExpanded={(open) => store.getState().setBackgroundExpanded(session, 'subagents', open)}>
                   <ul>
@@ -243,10 +245,11 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
         </div>
         {hasActivity ? (
           <button type="button" aria-expanded={shown} aria-controls={blockId} aria-label={label} title={label} onClick={() => {
-            // The grabber opens the area with the Links and document cards folded to their headers; only their dashes open them expanded.
+            // The grabber opens the area with the Links, Artifacts and document cards folded to their headers; only their dashes open them expanded.
             if (!shown) {
               const st = store.getState()
               st.setBackgroundExpanded(session, 'links', false)
+              st.setBackgroundExpanded(session, 'artifacts', false)
               for (const kind of DOC_DASH_KINDS) st.setBackgroundExpanded(session, kind, false)
             }
             store.getState().setTodosShown(session, !shown)

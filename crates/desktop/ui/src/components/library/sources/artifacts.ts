@@ -12,7 +12,7 @@ import { supports } from '@/rpc/discovery'
 import type { LibraryRow, LibrarySource, LibrarySourceContext, LibrarySourceResult } from '../librarySources'
 import { EMPTY_ROWS, LIBRARY_QUERY_OPTIONS } from './helpers'
 
-/** Collapse artifact versions by `(session, name)` keeping the latest version head (mirrors `artifacts/List.tsx`). */
+/** Collapse artifact versions by `(session, name)` keeping the latest version head. */
 function latestArtifacts(all: readonly Artifact[]): Artifact[] {
   const byLineage = new Map<string, Artifact>()
   for (const a of all) {
@@ -32,6 +32,24 @@ export const artifactsSource: LibrarySource = {
   icon: FolderOpen,
   tint: 'bg-[var(--project-ochre)]/14 text-[var(--project-ochre)]',
   aliases: ['artifacts'],
+  // One per `Kind` (crates/artifact/src/lib.rs `Kind::as_str`); `row.sub` is the wire kind. Order = chip order.
+  subTypes: [
+    { value: 'markdown', label: 'Markdown' },
+    { value: 'text', label: 'Text' },
+    { value: 'csv', label: 'CSV' },
+    { value: 'image', label: 'Image' },
+    { value: 'video', label: 'Video' },
+    { value: 'audio', label: 'Audio' },
+    { value: 'svg', label: 'SVG' },
+    { value: 'pdf', label: 'PDF' },
+    { value: 'html', label: 'HTML' },
+    { value: 'app', label: 'App' },
+    { value: 'archive', label: 'Archive' },
+    { value: 'mermaid', label: 'Diagram' },
+    { value: 'model', label: '3D model' },
+    { value: 'scene', label: '3D scene' },
+    { value: 'file', label: 'File' },
+  ],
   useRows(ctx: LibrarySourceContext): LibrarySourceResult {
     const hasArtifactsQuery = useQuerySupport(['list_artifacts'])
     const canArtifacts = supports(ctx.discovery, artifactsRequirements)

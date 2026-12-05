@@ -5,7 +5,8 @@
 import type { UseNavigateResult } from '@tanstack/react-router'
 import { type Alignment, type Driver, type Side, driver } from 'driver.js'
 import { settings } from '@/components/chat/slash'
-import { groupOf } from '@/lib/nav'
+import { ARTIFACTS_LIBRARY } from '@/components/library/origin'
+import { sectionOf } from '@/lib/nav'
 import { isPopout } from '@/lib/popout'
 import { isIsland, isOverlay } from '@/lib/tauri'
 import type { TourId } from './state'
@@ -168,7 +169,7 @@ type Navigate = UseNavigateResult<string>
 function go(route: TourRoute, navigate: Navigate): void {
   const path = location.pathname
   if (route === 'attention' && !path.startsWith('/attention')) void navigate({ to: '/attention' })
-  else if (route === 'library' && groupOf(path) !== 'library') void navigate({ to: '/artifacts' })
+  else if (route === 'library' && sectionOf(path) !== 'library') void navigate({ ...ARTIFACTS_LIBRARY })
   else if (route === 'costs' && path !== '/costs') void navigate({ to: '/costs' })
   else if (route === 'chat' && !visible(COMPOSER.anchor)) void navigate({ to: '/new' })
 }

@@ -32,9 +32,11 @@ export function AccentSwatches({ value, onChange, disabled }: { value: string | 
         title="No accent"
         disabled={disabled}
         onClick={() => onChange(null)}
-        className={cn('grid size-5 place-items-center rounded-full border border-border-subtle text-fg-tertiary', current === null && 'ring-2 ring-primary ring-offset-1 ring-offset-background')}
+        className="grid size-5 place-items-center max-md:size-11"
       >
-        <Ban className="size-3" />
+        <span className={cn('grid size-5 place-items-center rounded-full border border-border-subtle text-fg-tertiary', current === null && 'ring-2 ring-primary ring-offset-1 ring-offset-background')}>
+          <Ban className="size-3" />
+        </span>
       </button>
       {ACCENTS.map((k) => (
         <button
@@ -46,10 +48,14 @@ export function AccentSwatches({ value, onChange, disabled }: { value: string | 
           title={k}
           disabled={disabled}
           onClick={() => onChange(k)}
-          className={cn('grid size-5 place-items-center rounded-full', current === k && 'ring-2 ring-primary ring-offset-1 ring-offset-background')}
-          style={{ background: accentColor(k) }}
+          className="grid size-5 place-items-center max-md:size-11"
         >
-          {current === k && <Check className="size-3 text-background" />}
+          <span
+            className={cn('grid size-5 place-items-center rounded-full', current === k && 'ring-2 ring-primary ring-offset-1 ring-offset-background')}
+            style={{ background: accentColor(k) }}
+          >
+            {current === k && <Check className="size-3 text-background" />}
+          </span>
         </button>
       ))}
     </div>

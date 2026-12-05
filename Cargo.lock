@@ -164,7 +164,7 @@ checksum = "415ed64958754dbe991900f3940677e6a7eefb4d7367afd70d642677b0c7d19d"
 
 [[package]]
 name = "access-rules"
-version = "2.39.5"
+version = "2.40.1"
 dependencies = [
  "dirs 7.0.0",
  "globset",
@@ -6072,7 +6072,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "2.39.5"
+version = "2.40.1"
 dependencies = [
  "agent",
  "anstream",
@@ -7087,7 +7087,7 @@ dependencies = [
 
 [[package]]
 name = "environments"
-version = "2.39.5"
+version = "2.40.1"
 dependencies = [
  "access-rules",
  "agent",
@@ -9930,7 +9930,7 @@ dependencies = [
 
 [[package]]
 name = "guard"
-version = "2.39.5"
+version = "2.40.1"
 dependencies = [
  "access-rules",
  "anyhow",
@@ -13569,6 +13569,7 @@ dependencies = [
  "mesh",
  "ml-kem",
  "platform",
+ "pqsig",
  "qrcode",
  "rand 0.10.3",
  "replica",
@@ -19992,7 +19993,7 @@ dependencies = [
 
 [[package]]
 name = "relay"
-version = "2.39.5"
+version = "2.40.1"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -24211,7 +24212,7 @@ dependencies = [
 
 [[package]]
 name = "svg-toolkit"
-version = "2.39.5"
+version = "2.40.1"
 dependencies = [
  "anyhow",
  "artifact",
@@ -25124,7 +25125,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-ink"
-version = "2.39.5"
+version = "2.40.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -25176,7 +25177,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-push"
-version = "2.39.5"
+version = "2.40.1"
 dependencies = [
  "block2",
  "hex",
@@ -25573,7 +25574,7 @@ dependencies = [
 
 [[package]]
 name = "theuth"
-version = "2.39.5"
+version = "2.40.1"
 dependencies = [
  "a2a",
  "agent",
@@ -25661,7 +25662,7 @@ dependencies = [
 
 [[package]]
 name = "theuth-3d"
-version = "2.39.5"
+version = "2.40.1"
 dependencies = [
  "anyhow",
  "artifact",
@@ -25692,7 +25693,7 @@ dependencies = [
 
 [[package]]
 name = "theuth-3d-spec"
-version = "2.39.5"
+version = "2.40.1"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -28871,7 +28872,7 @@ dependencies = [
 
 [[package]]
 name = "webhooks"
-version = "2.39.5"
+version = "2.40.1"
 dependencies = [
  "agent",
  "anyhow",
@@ -29230,7 +29231,7 @@ dependencies = [
 
 [[package]]
 name = "whatsapp"
-version = "2.39.5"
+version = "2.40.1"
 dependencies = [
  "a2a",
  "agent",

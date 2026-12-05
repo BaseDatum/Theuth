@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Check, ChevronsUpDown, CornerLeftUp, ExternalLink, Plus, X } from 'lucide-react'
-import { type JSX, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { Check, ChevronDown, ChevronsUpDown, CornerLeftUp, ExternalLink, Plus, X } from 'lucide-react'
+import { type JSX, type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { useArchivedProjectNames } from '@/components/chat/ProjectPicker'
 import { projectsKey } from '@/components/projects/list'
 import { errorText } from '@/components/settings/shared'
@@ -16,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { useSidebarActions, useSidebarIsMobile } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
+import { TouchRowsProvider } from '@/components/ui/touch-rows'
 import type { AttachRef } from '@/lib/attach'
 import { activeSpaceDefaultProject, resolveDefaultProject } from '@/lib/cross-space'
 import { lastProject, MAIN_ID, rememberProject, setSpaceProjects, useActiveLens } from '@/lib/lens'
@@ -23,6 +24,8 @@ import { notify as toast } from '@/lib/notify'
 import { isPopout, openPopout } from '@/lib/popout'
 import { useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
+import { useIsMobile } from '@/hooks/use-mobile'
+import { usePointerCoarse } from '@/lib/mobile'
 import { useSupported } from '@/rpc/capabilities'
 import type { Project } from '@/rpc/bindings/method.agent.output'
 import type { Priority, Task, TaskState } from '@/rpc/bindings/method.roster.output'
@@ -38,6 +41,21 @@ import { useAgents, useBoardProjects, useCloseDone, useInvalidateTasks, useMesh,
 export const HARNESSES = ['native', 'omp', 'opencode', 'claude'] as const
 const PRIORITIES: readonly Priority[] = ['urgent', 'high', 'medium', 'low']
 const PARENT_STATES: TaskState[] = ['backlog', 'todo', 'doing', 'review', 'blocked', 'done']
+
+/** Both modals cap at the keyboard-aware band (`--visible-band`, lib/viewport.ts), never `vh`: the iOS keyboard leaves `vh` full height. */
+const TASK_DIALOG_BASE = 'flex flex-col gap-0 overflow-hidden p-0'
+const TASK_DIALOG = `${TASK_DIALOG_BASE} max-h-[calc(var(--visible-band,100dvh)-var(--safe-top,0px)-1.5rem)] sm:max-w-[660px]`
+/** A phone gets the same form as a full-screen sheet filling the visible band, so its pinned footer rides above the keyboard. */
+const TASK_DIALOG_PHONE = `${TASK_DIALOG_BASE} top-0 left-0 h-[var(--visible-band,100dvh)] max-h-[var(--visible-band,100dvh)] w-full max-w-none translate-x-0 translate-y-0 rounded-none border-0 pt-[var(--safe-top,0px)] sm:max-w-none`
+
+/** Phone: every button, link and select inside the form is at least a 44 px touch target. */
+const PHONE_TOUCH =
+  '[&_a]:inline-flex [&_a]:min-h-11 [&_a]:items-center [&_button]:min-h-11 [&_button]:min-w-11 [&_select]:min-h-11'
+/** The scrolling body is a flex column: its children keep their natural height (an `overflow-hidden` box has min-height 0 and would be squashed to nothing) and the column scrolls. */
+const SCROLL_CHILDREN = '[&>*]:shrink-0'
+/** A select/combobox trigger as the value half of a phone row: borderless, right-aligned, its tap area stretched over the whole row. */
+const ROW_TRIGGER =
+  'h-11 min-w-0 max-w-full flex-1 justify-end gap-2 border-0 bg-transparent px-0 text-sm font-normal shadow-none after:absolute after:inset-0 hover:bg-transparent data-[size=default]:h-11 data-[size=sm]:h-11 dark:border-0 dark:bg-transparent dark:hover:bg-transparent'
 
 const STATE_TONE: Record<TaskState, string> = {
   backlog: 'var(--color-fg-tertiary)',
@@ -152,11 +170,14 @@ export function ProjectCombobox({
   value,
   onChange,
   className,
+  row = false,
 }: {
   id?: string
   value: string | null
   onChange(v: string | null): void
   className?: string
+  /** Phone row: the wrapper fills the row beside its label (pass the row trigger classes as `className`). */
+  row?: boolean
 }) {
   const activeLens = useActiveLens()
   const inCustomSpace = activeLens.id !== MAIN_ID
@@ -193,7 +214,7 @@ export function ProjectCombobox({
     pick(newName)
   }
   return (
-    <div className="flex flex-col gap-1">
+    <div className={cn('flex flex-col gap-1', row && 'min-w-0 flex-1')}>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button
@@ -209,7 +230,7 @@ export function ProjectCombobox({
               {value && <ProjectIcon project={value} className="size-3.5 shrink-0" />}
               <span className="truncate">{value ?? 'No project'}</span>
             </span>
-            <ChevronsUpDown className="size-3.5 shrink-0 opacity-50" />
+            <ChevronsUpDown className={cn('shrink-0 opacity-50', row ? 'size-4' : 'size-3.5')} />
           </Button>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-72 p-0">
@@ -375,12 +396,10 @@ function CreateTaskModal({
   initialState?: 'backlog' | 'todo'
   onCreated?: (task: Task) => void
 }) {
+  const phone = useIsMobile()
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        showCloseButton={false}
-        className="flex max-h-[90vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[660px]"
-      >
+      <DialogContent showCloseButton={false} className={phone ? TASK_DIALOG_PHONE : TASK_DIALOG}>
         <DialogTitle className="sr-only">New task</DialogTitle>
         <DialogDescription className="sr-only">Create a new task with optional parent, dependencies, and attachments.</DialogDescription>
         <CreateTaskForm
@@ -415,6 +434,7 @@ export function CreateTaskForm({
   const allTasks = useTasks()
   const invalidate = useInvalidateTasks()
   const titleRef = useRef<HTMLInputElement>(null)
+  const formRoot = useRef<HTMLDivElement>(null)
   const resolvedDefaultProject =
     propProject ??
     resolveDefaultProject(activeLens, {
@@ -443,6 +463,9 @@ export function CreateTaskForm({
   const [createAnother, setCreateAnother] = useState(false)
   const [pickingParent, setPickingParent] = useState(false)
   const [pickingChild, setPickingChild] = useState(false)
+  const phone = useIsMobile()
+  const coarse = usePointerCoarse()
+  const [moreOpen, setMoreOpen] = useState(() => (initialBlockedBy?.length ?? 0) > 0)
 
   // Sync caller-provided defaults whenever project/parent/initial props change.
   useEffect(() => {
@@ -538,330 +561,383 @@ export function CreateTaskForm({
 
   const accentBg = accent ? accentColor(accent) : null
 
-  return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden" onKeyDown={onFormKeyDown}>
-      {accentBg && <div className="h-1 w-full shrink-0" style={{ background: accentBg }} aria-hidden />}
+  const field = phone ? 'text-base' : 'text-[13px]'
 
-      {/* Header */}
-      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border-subtle px-4 py-2.5">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-          <ProjectCombobox
-            id="tm-project"
-            value={project}
-            onChange={setProject}
-            className="h-7 w-auto max-w-[190px] min-w-[124px] px-2 text-xs"
-          />
+  const parentBadge = parentId ? (
+    <Badge variant="secondary" className="h-7 max-w-[200px] gap-1 pr-1 text-xs font-normal">
+      <CornerLeftUp className="size-3 shrink-0 text-fg-tertiary" aria-hidden />
+      <span className="truncate">{parentTask?.title ?? `task ${shortId(parentId)}`}</span>
+      <button type="button" aria-label="Clear parent" className="rounded-full p-0.5 hover:bg-layer-2" onClick={() => setParentId(null)}>
+        <X className="size-3" />
+      </button>
+    </Badge>
+  ) : null
+
+  const doneWhenBlock =
+    showDoneWhen || doneWhen ? (
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center justify-between">
+          <Label htmlFor="tm-done-when" className="text-xs font-medium text-fg-secondary">
+            Done when <span className="font-normal text-fg-tertiary">· acceptance criteria</span>
+          </Label>
+          {!doneWhen && (
+            <button type="button" className="text-xs text-fg-tertiary hover:text-foreground" onClick={() => setShowDoneWhen(false)}>
+              Hide
+            </button>
+          )}
+        </div>
+        <Textarea
+          id="tm-done-when"
+          rows={2}
+          placeholder="What must be true to close this task…"
+          value={doneWhen}
+          onChange={(e) => setDoneWhen(e.target.value)}
+          className={field}
+        />
+      </div>
+    ) : (
+      <div>
+        <Button type="button" variant="ghost" size="xs" className="px-1.5 text-xs text-fg-secondary" onClick={() => setShowDoneWhen(true)}>
+          <Plus className="size-3" /> Add acceptance criteria (Done when)
+        </Button>
+      </div>
+    )
+
+  const attachmentsBlock = (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-xs font-medium text-fg-secondary">Attachments</span>
+      <AttachmentsEditor
+        value={attachments}
+        onChange={setAttachments}
+        disabled={create.isPending}
+        onBusyChange={setUploading}
+        pasteRoot={formRoot}
+      />
+    </div>
+  )
+
+  const stateField = (
+    <Field phone={phone} label="State">
+      <Select value={state} onValueChange={(v) => setState(v as 'backlog' | 'todo')}>
+        <SelectTrigger size="sm" aria-label="Initial state" className={phone ? ROW_TRIGGER : 'h-7 w-[108px] text-xs'}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent position={phone ? 'popper' : undefined}>
+          <SelectItem value="backlog">
+            <span aria-hidden className="size-2 rounded-full" style={{ background: STATE_TONE.backlog }} />
+            backlog
+          </SelectItem>
+          <SelectItem value="todo">
+            <span aria-hidden className="size-2 rounded-full" style={{ background: STATE_TONE.todo }} />
+            todo
+          </SelectItem>
+        </SelectContent>
+      </Select>
+    </Field>
+  )
+
+  const priorityField = (
+    <Field phone={phone} label="Priority">
+      <Select value={priority} onValueChange={(v) => setPriority(v as Priority)}>
+        <SelectTrigger size="sm" aria-label="Priority" className={phone ? ROW_TRIGGER : 'h-7 w-[104px] text-xs'}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent position={phone ? 'popper' : undefined}>
+          {PRIORITIES.map((p) => (
+            <SelectItem key={p} value={p}>
+              {p}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
+  )
+
+  const ownerField = (
+    <Field phone={phone} label="Owner">
+      <OwnerSelect
+        id="tm-owner"
+        value={owner}
+        agents={agents.data ?? []}
+        onChange={setOwner}
+        popper={phone}
+        className={phone ? ROW_TRIGGER : 'h-7 w-[132px] text-xs'}
+      />
+    </Field>
+  )
+
+  const reviewerField = (
+    <Field phone={phone} label="Reviewer" hint={reviewer === null ? "owner's mgr" : undefined}>
+      <OwnerSelect
+        id="tm-reviewer"
+        value={effectiveReviewer}
+        agents={agents.data ?? []}
+        onChange={setReviewer}
+        popper={phone}
+        className={phone ? ROW_TRIGGER : 'h-7 w-[132px] text-xs'}
+      />
+    </Field>
+  )
+
+  const whereField = (
+    <NativeField phone={phone} label="Where" id="tm-where" value={where} onChange={setWhere}>
+      <WhereOptions mesh={mesh.data} />
+    </NativeField>
+  )
+
+  const harnessField = (
+    <NativeField phone={phone} label="Harness" id="tm-harness" value={harness} onChange={setHarness}>
+      <HarnessOptions />
+    </NativeField>
+  )
+
+  const relationships = (
+    <div className={cn('grid gap-4 border-t border-border-subtle pt-3', !phone && 'sm:grid-cols-2')}>
+      <div className="flex flex-col gap-3">
+        <SectionLabel label="Parent" />
+        <div className="flex flex-wrap items-center gap-1.5">
           {parentId && (
-            <Badge variant="secondary" className="h-7 max-w-[200px] gap-1 pr-1 text-xs font-normal">
-              <CornerLeftUp className="size-3 shrink-0 text-fg-tertiary" aria-hidden />
+            <Badge variant="secondary" className="max-w-full gap-1 pr-1">
               <span className="truncate">{parentTask?.title ?? `task ${shortId(parentId)}`}</span>
-              <button
-                type="button"
-                aria-label="Clear parent"
-                className="rounded-full p-0.5 hover:bg-layer-2"
-                onClick={() => setParentId(null)}
-              >
+              <button type="button" aria-label="Remove parent" className="rounded-full hover:bg-layer-2" onClick={() => setParentId(null)}>
                 <X className="size-3" />
               </button>
             </Badge>
           )}
+          <Button type="button" variant="outline" size="xs" onClick={() => setPickingParent(true)}>
+            {parentId ? 'Change parent…' : 'Set parent…'}
+          </Button>
+          {pickingParent && (
+            <TaskPicker
+              open
+              onOpenChange={setPickingParent}
+              title="Parent task"
+              project={null}
+              states={PARENT_STATES}
+              exclude={[...children.map((c) => c.id), ...(parentId ? [parentId] : [])]}
+              onPick={(p) => setParentId(p.id)}
+            />
+          )}
         </div>
-        <div className="ml-auto flex items-center gap-2">
-          <AccentSwatches value={accent} onChange={setAccent} disabled={create.isPending} />
+
+        <SectionLabel label={`Children${children.length ? ` ${children.length}` : ''}`} />
+        <div className="flex flex-wrap items-center gap-1.5">
+          {children.map((c) => (
+            <Badge key={c.id} variant="secondary" className="max-w-full gap-1 pr-1">
+              <span className="truncate">{c.title}</span>
+              <span className="text-fg-tertiary">{shortId(c.id)}</span>
+              <button
+                type="button"
+                aria-label={`Remove child ${c.title}`}
+                className="rounded-full hover:bg-layer-2"
+                onClick={() => setChildren((l) => l.filter((x) => x.id !== c.id))}
+              >
+                <X className="size-3" />
+              </button>
+            </Badge>
+          ))}
+          <Button type="button" variant="outline" size="xs" onClick={() => setPickingChild(true)}>
+            <Plus className="size-3" /> Add child…
+          </Button>
+          {pickingChild && (
+            <TaskPicker
+              open
+              onOpenChange={setPickingChild}
+              title="Add child task"
+              project={null}
+              states={PARENT_STATES}
+              exclude={[...(parentId ? [parentId] : []), ...children.map((c) => c.id)]}
+              onPick={(c) => setChildren((l) => (l.some((x) => x.id === c.id) ? l : [...l, c]))}
+            />
+          )}
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-3">
+        <SectionLabel label={`Blocked by${blockedBy.length ? ` ${blockedBy.length}` : ''}`} hint="waits on" />
+        <TaskChips
+          title="Blocked by"
+          tasks={blockedBy}
+          project={project}
+          exclude={blocks.map((b) => b.id)}
+          disabled={create.isPending}
+          onAdd={(t) => setBlockedBy((l) => (l.some((x) => x.id === t.id) ? l : [...l, t]))}
+          onRemove={(t) => setBlockedBy((l) => l.filter((x) => x.id !== t.id))}
+        />
+
+        <SectionLabel label={`Blocks${blocks.length ? ` ${blocks.length}` : ''}`} hint="waits on this" />
+        <TaskChips
+          title="Blocks"
+          tasks={blocks}
+          project={project}
+          exclude={blockedBy.map((b) => b.id)}
+          disabled={create.isPending}
+          onAdd={(t) => setBlocks((l) => (l.some((x) => x.id === t.id) ? l : [...l, t]))}
+          onRemove={(t) => setBlocks((l) => l.filter((x) => x.id !== t.id))}
+        />
+      </div>
+    </div>
+  )
+
+  const createAnotherToggle = (
+    <label
+      className={cn(
+        'flex cursor-pointer items-center gap-1.5 text-fg-secondary select-none',
+        phone ? 'min-h-11 gap-3 rounded-lg border border-border-subtle bg-layer-1/60 px-3 text-sm' : 'text-xs',
+      )}
+    >
+      <input
+        type="checkbox"
+        checked={createAnother}
+        onChange={(e) => setCreateAnother(e.target.checked)}
+        className={cn('rounded border-border-subtle accent-primary', phone ? 'size-5' : 'size-3.5')}
+      />
+      Create another
+    </label>
+  )
+
+  return (
+    <TouchRowsProvider value={phone}>
+    <div
+      ref={formRoot}
+      className={cn('flex min-h-0 flex-1 flex-col overflow-hidden', phone && PHONE_TOUCH)}
+      onKeyDown={onFormKeyDown}
+    >
+      {accentBg && <div className="h-1 w-full shrink-0" style={{ background: accentBg }} aria-hidden />}
+
+      {/* Header */}
+      {phone ? (
+        <header className="flex min-h-14 shrink-0 items-center gap-2 border-b border-border-subtle pr-2 pl-4">
+          <span className="min-w-0 flex-1 truncate text-base font-semibold">New task</span>
           {variant !== 'pane' && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Close"
-              className="text-fg-secondary"
-              onClick={onClose}
-            >
-              <X className="size-4" />
+            <Button type="button" variant="ghost" size="icon-sm" aria-label="Close" className="text-fg-secondary" onClick={onClose}>
+              <X className="size-5" />
             </Button>
           )}
-        </div>
-      </header>
-
-        {/* Scrollable body */}
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
-          <input
-            ref={titleRef}
-            autoFocus
-            type="text"
-            aria-label="Task title"
-            placeholder="Task title"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            className="w-full bg-transparent text-base font-semibold tracking-tight text-foreground placeholder:text-fg-tertiary focus:outline-none"
-          />
-
-          <Textarea
-            aria-label="Brief"
-            rows={4}
-            placeholder="Brief (Markdown) — context, constraints, links…"
-            value={brief}
-            onChange={(e) => setBrief(e.target.value)}
-            className="min-h-[96px] resize-y text-[13px]"
-          />
-
-          {/* Collapsible Done when */}
-          {showDoneWhen || doneWhen ? (
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between">
-                <Label htmlFor="tm-done-when" className="text-xs font-medium text-fg-secondary">
-                  Done when <span className="font-normal text-fg-tertiary">· acceptance criteria</span>
-                </Label>
-                {!doneWhen && (
-                  <button
-                    type="button"
-                    className="text-xs text-fg-tertiary hover:text-foreground"
-                    onClick={() => setShowDoneWhen(false)}
-                  >
-                    Hide
-                  </button>
-                )}
-              </div>
-              <Textarea
-                id="tm-done-when"
-                rows={2}
-                placeholder="What must be true to close this task…"
-                value={doneWhen}
-                onChange={(e) => setDoneWhen(e.target.value)}
-                className="text-[13px]"
-              />
-            </div>
-          ) : (
-            <div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                className="px-1.5 text-xs text-fg-secondary"
-                onClick={() => setShowDoneWhen(true)}
-              >
-                <Plus className="size-3" /> Add acceptance criteria (Done when)
+        </header>
+      ) : (
+        <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border-subtle px-4 py-2.5">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            <ProjectCombobox
+              id="tm-project"
+              value={project}
+              onChange={setProject}
+              className="h-7 w-auto max-w-[190px] min-w-[124px] px-2 text-xs"
+            />
+            {parentBadge}
+          </div>
+          <div className="ml-auto flex items-center gap-2">
+            <AccentSwatches value={accent} onChange={setAccent} disabled={create.isPending} />
+            {variant !== 'pane' && (
+              <Button type="button" variant="ghost" size="icon-sm" aria-label="Close" className="text-fg-secondary" onClick={onClose}>
+                <X className="size-4" />
               </Button>
+            )}
+          </div>
+        </header>
+      )}
+
+      {/* Scrollable body */}
+      <div className={cn('flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-5 py-4 max-md:px-4', SCROLL_CHILDREN)}>
+        <input
+          ref={titleRef}
+          autoFocus={!(phone || coarse)}
+          type="text"
+          aria-label="Task title"
+          placeholder="Task title"
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          className={cn('w-full bg-transparent text-base font-semibold tracking-tight text-foreground placeholder:text-fg-tertiary focus:outline-none', phone && 'min-h-11')}
+        />
+
+        <Textarea
+          aria-label="Brief"
+          rows={4}
+          placeholder="Brief (Markdown) — context, constraints, links…"
+          value={brief}
+          onChange={(e) => setBrief(e.target.value)}
+          className={cn('min-h-[96px] resize-y', field)}
+        />
+
+        {phone ? (
+          <>
+            <div className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle bg-layer-1/60">
+              <Field phone label="Project">
+                <ProjectCombobox id="tm-project" value={project} onChange={setProject} row className={ROW_TRIGGER} />
+              </Field>
+              {stateField}
+              {parentId && (
+                <Field phone label="Parent">
+                  <span className="min-w-0 truncate text-sm">{parentTask?.title ?? `task ${shortId(parentId)}`}</span>
+                  <button type="button" aria-label="Clear parent" className="relative z-10 grid place-items-center rounded-full" onClick={() => setParentId(null)}>
+                    <X className="size-4" />
+                  </button>
+                </Field>
+              )}
             </div>
-          )}
 
-          {/* Unified Attachments */}
-          <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-fg-secondary">Attachments</span>
-            <AttachmentsEditor
-              value={attachments}
-              onChange={setAttachments}
-              disabled={create.isPending}
-              onBusyChange={setUploading}
-            />
-          </div>
-
-          {/* Compact 1-click property pill strip */}
-          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border-subtle bg-layer-1/60 p-2.5 text-xs">
-            <PropPill label="State">
-              <Select value={state} onValueChange={(v) => setState(v as 'backlog' | 'todo')}>
-                <SelectTrigger size="sm" aria-label="Initial state" className="h-7 w-[108px] text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="backlog">
-                    <span aria-hidden className="size-2 rounded-full" style={{ background: STATE_TONE.backlog }} />
-                    backlog
-                  </SelectItem>
-                  <SelectItem value="todo">
-                    <span aria-hidden className="size-2 rounded-full" style={{ background: STATE_TONE.todo }} />
-                    todo
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </PropPill>
-
-            <PropPill label="Priority">
-              <Select value={priority} onValueChange={(v) => setPriority(v as Priority)}>
-                <SelectTrigger size="sm" aria-label="Priority" className="h-7 w-[104px] text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {PRIORITIES.map((p) => (
-                    <SelectItem key={p} value={p}>
-                      {p}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </PropPill>
-
-            <PropPill label="Owner">
-              <OwnerSelect
-                id="tm-owner"
-                value={owner}
-                agents={agents.data ?? []}
-                onChange={setOwner}
-                className="h-7 w-[132px] text-xs"
-              />
-            </PropPill>
-
-            <PropPill label="Reviewer" hint={reviewer === null ? "owner's mgr" : undefined}>
-              <OwnerSelect
-                id="tm-reviewer"
-                value={effectiveReviewer}
-                agents={agents.data ?? []}
-                onChange={setReviewer}
-                className="h-7 w-[132px] text-xs"
-              />
-            </PropPill>
-
-            <PropPill label="Where">
-              <select
-                id="tm-where"
-                aria-label="Where"
-                className="h-7 rounded-md border border-input bg-background px-2 text-xs"
-                value={where}
-                onChange={(e) => setWhere(e.target.value)}
-              >
-                <option value="">theuth decides</option>
-                {nodesOf(mesh.data).map((n) => (
-                  <option key={n.name} value={n.name} disabled={!n.reachable}>
-                    {n.name}
-                    {n.here ? ' (this node)' : n.reachable ? '' : ' (unreachable)'}
-                  </option>
-                ))}
-              </select>
-            </PropPill>
-
-            <PropPill label="Harness">
-              <select
-                id="tm-harness"
-                aria-label="Harness"
-                className="h-7 rounded-md border border-input bg-background px-2 text-xs"
-                value={harness}
-                onChange={(e) => setHarness(e.target.value)}
-              >
-                <option value="">theuth decides</option>
-                {HARNESSES.map((h) => (
-                  <option key={h} value={h}>
-                    {h}
-                  </option>
-                ))}
-              </select>
-            </PropPill>
-          </div>
-
-          {/* 2-column Relationships grid */}
-          <div className="grid gap-4 border-t border-border-subtle pt-3 sm:grid-cols-2">
-            <div className="flex flex-col gap-3">
-              <SectionLabel label="Parent" />
-              <div className="flex flex-wrap items-center gap-1.5">
-                {parentId && (
-                  <Badge variant="secondary" className="max-w-full gap-1 pr-1">
-                    <span className="truncate">{parentTask?.title ?? `task ${shortId(parentId)}`}</span>
-                    <button
-                      type="button"
-                      aria-label="Remove parent"
-                      className="rounded-full hover:bg-layer-2"
-                      onClick={() => setParentId(null)}
-                    >
-                      <X className="size-3" />
-                    </button>
-                  </Badge>
-                )}
-                <Button type="button" variant="outline" size="xs" onClick={() => setPickingParent(true)}>
-                  {parentId ? 'Change parent…' : 'Set parent…'}
-                </Button>
-                {pickingParent && (
-                  <TaskPicker
-                    open
-                    onOpenChange={setPickingParent}
-                    title="Parent task"
-                    project={null}
-                    states={PARENT_STATES}
-                    exclude={[...children.map((c) => c.id), ...(parentId ? [parentId] : [])]}
-                    onPick={(p) => setParentId(p.id)}
-                  />
-                )}
+            <MoreOptions open={moreOpen} onToggle={() => setMoreOpen((o) => !o)}>
+              <div className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle bg-layer-1/60">
+                {priorityField}
+                {ownerField}
+                {reviewerField}
+                {whereField}
+                {harnessField}
               </div>
+              <AccentRow>
+                <AccentSwatches value={accent} onChange={setAccent} disabled={create.isPending} />
+              </AccentRow>
+              {doneWhenBlock}
+              {attachmentsBlock}
+              {relationships}
+              {createAnotherToggle}
+            </MoreOptions>
+          </>
+        ) : (
+          <>
+            {doneWhenBlock}
+            {attachmentsBlock}
 
-              <SectionLabel label={`Children${children.length ? ` ${children.length}` : ''}`} />
-              <div className="flex flex-wrap items-center gap-1.5">
-                {children.map((c) => (
-                  <Badge key={c.id} variant="secondary" className="max-w-full gap-1 pr-1">
-                    <span className="truncate">{c.title}</span>
-                    <span className="text-fg-tertiary">{shortId(c.id)}</span>
-                    <button
-                      type="button"
-                      aria-label={`Remove child ${c.title}`}
-                      className="rounded-full hover:bg-layer-2"
-                      onClick={() => setChildren((l) => l.filter((x) => x.id !== c.id))}
-                    >
-                      <X className="size-3" />
-                    </button>
-                  </Badge>
-                ))}
-                <Button type="button" variant="outline" size="xs" onClick={() => setPickingChild(true)}>
-                  <Plus className="size-3" /> Add child…
-                </Button>
-                {pickingChild && (
-                  <TaskPicker
-                    open
-                    onOpenChange={setPickingChild}
-                    title="Add child task"
-                    project={null}
-                    states={PARENT_STATES}
-                    exclude={[...(parentId ? [parentId] : []), ...children.map((c) => c.id)]}
-                    onPick={(c) => setChildren((l) => (l.some((x) => x.id === c.id) ? l : [...l, c]))}
-                  />
-                )}
-              </div>
+            {/* Compact 1-click property pill strip */}
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border-subtle bg-layer-1/60 p-2.5 text-xs">
+              {stateField}
+              {priorityField}
+              {ownerField}
+              {reviewerField}
+              {whereField}
+              {harnessField}
             </div>
 
-            <div className="flex flex-col gap-3">
-              <SectionLabel label={`Blocked by${blockedBy.length ? ` ${blockedBy.length}` : ''}`} hint="waits on" />
-              <TaskChips
-                title="Blocked by"
-                tasks={blockedBy}
-                project={project}
-                exclude={blocks.map((b) => b.id)}
-                disabled={create.isPending}
-                onAdd={(t) => setBlockedBy((l) => (l.some((x) => x.id === t.id) ? l : [...l, t]))}
-                onRemove={(t) => setBlockedBy((l) => l.filter((x) => x.id !== t.id))}
-              />
+            {/* 2-column Relationships grid */}
+            {relationships}
+          </>
+        )}
+      </div>
 
-              <SectionLabel label={`Blocks${blocks.length ? ` ${blocks.length}` : ''}`} hint="waits on this" />
-              <TaskChips
-                title="Blocks"
-                tasks={blocks}
-                project={project}
-                exclude={blockedBy.map((b) => b.id)}
-                disabled={create.isPending}
-                onAdd={(t) => setBlocks((l) => (l.some((x) => x.id === t.id) ? l : [...l, t]))}
-                onRemove={(t) => setBlocks((l) => l.filter((x) => x.id !== t.id))}
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Footer */}
+      {/* Footer */}
+      {phone ? (
+        <footer className="flex shrink-0 gap-2 border-t border-border-subtle bg-layer-1/40 px-4 pt-3 pb-[max(0.75rem,var(--safe-bottom,0px))]">
+          <Button type="button" variant="outline" className="h-11 flex-1 text-sm" disabled={!canSubmit} onClick={() => create.mutate('backlog')}>
+            Create in backlog
+          </Button>
+          <Button
+            type="button"
+            className="h-11 flex-1 text-sm"
+            disabled={!canSubmit}
+            title={uploading ? 'Waiting for uploads to finish' : undefined}
+            onClick={submitPrimary}
+          >
+            Create &amp; start
+          </Button>
+        </footer>
+      ) : (
         <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border-subtle bg-layer-1/40 px-5 py-3">
-          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-fg-secondary select-none">
-            <input
-              type="checkbox"
-              checked={createAnother}
-              onChange={(e) => setCreateAnother(e.target.checked)}
-              className="size-3.5 rounded border-border-subtle accent-primary"
-            />
-            Create another
-          </label>
+          {createAnotherToggle}
           <div className="ml-auto flex flex-wrap items-center gap-2">
             <Button type="button" variant="ghost" size="sm" onClick={onClose}>
               Cancel
             </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={!canSubmit}
-              onClick={() => create.mutate('backlog')}
-            >
+            <Button type="button" variant="outline" size="sm" disabled={!canSubmit} onClick={() => create.mutate('backlog')}>
               Create in backlog
             </Button>
             <Button
@@ -876,7 +952,9 @@ export function CreateTaskForm({
             </Button>
           </div>
         </footer>
-      </div>
+      )}
+    </div>
+    </TouchRowsProvider>
   )
 }
 
@@ -967,12 +1045,11 @@ function EditTaskModal({
 
   const accentBg = t && isAccent(t.accent) ? accentColor(t.accent) : null
 
+  const phone = useIsMobile()
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        showCloseButton={false}
-        className="flex max-h-[90vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[660px]"
-      >
+      <DialogContent showCloseButton={false} className={phone ? TASK_DIALOG_PHONE : TASK_DIALOG}>
         <DialogTitle className="sr-only">{t ? `Edit task: ${t.title}` : 'Edit task'}</DialogTitle>
         <DialogDescription className="sr-only">Edit task details, attachments, hierarchy, and dependencies.</DialogDescription>
         {accentBg && <div className="h-1 w-full shrink-0" style={{ background: accentBg }} aria-hidden />}
@@ -1026,6 +1103,8 @@ function EditTaskBody({
   const [closing, setClosing] = useState(false)
   const [uploading, setUploading] = useState(false)
   const body = useRef<HTMLDivElement>(null)
+  const phone = useIsMobile()
+  const [moreOpen, setMoreOpen] = useState(false)
 
   const patchOther = useMutation({
     mutationFn: ({ id, blockers }: { id: string; blockers: string[] }) => api.task_update(id, { blockers }),
@@ -1055,17 +1134,245 @@ function EditTaskBody({
     move.mutate({ id: t.id, state: s })
   }
 
+  const field = phone ? 'text-base' : 'text-[13px]'
+
+  const stateField = (
+    <Field phone={phone} label="State">
+      <Select value={t.state} onValueChange={(v) => setState(v as TaskState)} disabled={busy}>
+        <SelectTrigger size="sm" aria-label="State" className={phone ? ROW_TRIGGER : 'h-7 w-[112px] text-xs'}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent position={phone ? 'popper' : undefined}>
+          {STATES.map((s) => (
+            <SelectItem key={s} value={s}>
+              <span aria-hidden className="size-2 rounded-full" style={{ background: STATE_TONE[s] }} />
+              {s}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
+  )
+
+  const priorityField = (
+    <Field phone={phone} label="Priority">
+      <Select value={t.priority} onValueChange={(v) => patch.mutate({ priority: v as Priority })} disabled={busy}>
+        <SelectTrigger size="sm" aria-label="Priority" className={phone ? ROW_TRIGGER : 'h-7 w-[104px] text-xs'}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent position={phone ? 'popper' : undefined}>
+          {PRIORITIES.map((p) => (
+            <SelectItem key={p} value={p}>
+              {p}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
+  )
+
+  const ownerField = (
+    <Field phone={phone} label="Owner">
+      <OwnerSelect
+        id="tme-owner"
+        value={ownerText(t.owner)}
+        agents={agents.data ?? []}
+        onChange={(v) => patch.mutate({ owner: parseOwner(v) })}
+        popper={phone}
+        className={phone ? ROW_TRIGGER : 'h-7 w-[132px] text-xs'}
+      />
+    </Field>
+  )
+
+  const reviewerField = (
+    <Field phone={phone} label="Reviewer" hint={t.reviewer === null ? "owner's mgr" : undefined}>
+      <OwnerSelect
+        id="tme-reviewer"
+        value={effectiveReviewer}
+        agents={agents.data ?? []}
+        onChange={(v) => patch.mutate({ reviewer: parseOwner(v) })}
+        popper={phone}
+        className={phone ? ROW_TRIGGER : 'h-7 w-[132px] text-xs'}
+      />
+    </Field>
+  )
+
+  const projectField = (
+    <Field phone={phone} label="Project">
+      <ProjectCombobox
+        id="tme-project"
+        value={t.project}
+        onChange={(v) => v !== t.project && patch.mutate({ project: v?.trim() || null })}
+        row={phone}
+        className={phone ? ROW_TRIGGER : 'h-7 w-[144px] px-2 text-xs'}
+      />
+    </Field>
+  )
+
+  const whereField = (
+    <NativeField
+      phone={phone}
+      label="Where"
+      id="tme-where"
+      disabled={busy}
+      value={t.where ?? ''}
+      onChange={(v) => patch.mutate({ where: v || null })}
+    >
+      <WhereOptions mesh={mesh.data} />
+    </NativeField>
+  )
+
+  const harnessField = (
+    <NativeField
+      phone={phone}
+      label="Harness"
+      id="tme-harness"
+      disabled={busy}
+      value={t.harness ?? ''}
+      onChange={(v) => patch.mutate({ harness: v || null })}
+    >
+      <HarnessOptions />
+    </NativeField>
+  )
+
+  const closingBlock = closing && (
+    <div role="group" aria-label="Close as done" className="flex flex-col gap-2 rounded-lg border border-success-border bg-success-bg p-3">
+      <p className="text-[13px]">Close as done — why?</p>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          size="sm"
+          disabled={busy || !hasCriteria}
+          title={hasCriteria ? (t.done_when ?? undefined) : 'No done-when criteria stated'}
+          onClick={() => close.mutate({ id: t.id, because: { type: 'criteria_met' } }, { onSuccess: () => setClosing(false) })}
+        >
+          Criteria met
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          onClick={() => close.mutate({ id: t.id, because: { type: 'intent_met' } }, { onSuccess: () => setClosing(false) })}
+        >
+          Done
+        </Button>
+        <Button type="button" size="sm" variant="ghost" onClick={() => setClosing(false)}>
+          Keep open
+        </Button>
+      </div>
+    </div>
+  )
+
+  const briefBlock = (
+    <div className="flex flex-col gap-1.5">
+      <Label htmlFor="tme-brief" className="text-xs font-medium text-fg-secondary">
+        Brief <span className="font-normal text-fg-tertiary">· markdown</span>
+      </Label>
+      <Textarea id="tme-brief" rows={5} placeholder="Context, constraints, links…" className={field} {...brief.field} />
+      <ConflictBanner draft={brief} />
+    </div>
+  )
+
+  const doneWhenBlock = (
+    <div className="flex flex-col gap-1.5">
+      <Label htmlFor="tme-done-when" className="text-xs font-medium text-fg-secondary">
+        Done when <span className="font-normal text-fg-tertiary">· acceptance criteria</span>
+      </Label>
+      <Textarea
+        id="tme-done-when"
+        rows={2}
+        placeholder="What must be true to close this task…"
+        className={field}
+        {...doneWhen.field}
+      />
+      <ConflictBanner draft={doneWhen} />
+    </div>
+  )
+
+  const attachmentsBlock = (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-xs font-medium text-fg-secondary">
+        Attachments{t.attachments.length > 0 ? ` ${t.attachments.length}` : ''}
+      </span>
+      <AttachmentsEditor
+        value={t.attachments}
+        onChange={(next) => patch.mutate({ attachments: next })}
+        disabled={patch.isPending}
+        onBusyChange={setUploading}
+        pasteRoot={body}
+      />
+    </div>
+  )
+
+  const relationships = (
+    <div className={cn('grid gap-4 border-t border-border-subtle pt-3', !phone && 'sm:grid-cols-2')}>
+      <div className="flex flex-col gap-3">
+        <SectionLabel label="Parent" />
+        <ParentField task={t} onOpen={onSelect} />
+
+        <SectionLabel label="Children" />
+        <ChildrenList task={t} onOpen={onSelect} />
+      </div>
+
+      <div className="flex flex-col gap-3">
+        <SectionLabel label={`Blocked by ${t.blockers.length}`} />
+        <TaskChips
+          title="Blocked by"
+          tasks={blockedByTasks}
+          project={t.project}
+          exclude={[t.id, ...t.blocks, ...dependentsOf(all, t.id)]}
+          disabled={busy}
+          onOpen={onSelect}
+          onAdd={(b) => patch.mutate((latest) => ({ blockers: [...new Set([...(latest ?? t).blockers, b.id])] }))}
+          onRemove={(b) => patch.mutate((latest) => ({ blockers: (latest ?? t).blockers.filter((x) => x !== b.id) }))}
+        />
+        {otherBlockers.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {otherBlockers.map((raw) => (
+              <Badge key={raw} variant="outline" className="max-w-full gap-1 pr-1 font-mono text-xs text-fg-secondary">
+                <span className="truncate">{raw}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove blocker ${raw}`}
+                  disabled={busy}
+                  className="rounded-full hover:bg-layer-2"
+                  onClick={() => patch.mutate((latest) => ({ blockers: (latest ?? t).blockers.filter((x) => x !== raw) }))}
+                >
+                  <X className="size-3" />
+                </button>
+              </Badge>
+            ))}
+          </div>
+        )}
+
+        <SectionLabel label={`Blocks ${t.blocks.length}`} />
+        <TaskChips
+          title="Blocks"
+          tasks={blocksTasks}
+          project={t.project}
+          exclude={[t.id, ...taskBlockerIds, ...blockersOf(all, t.id)]}
+          disabled={busy}
+          onOpen={onSelect}
+          onAdd={(target) => patchOther.mutate({ id: target.id, blockers: [...new Set([...target.blockers, t.id])] })}
+          onRemove={(target) => patchOther.mutate({ id: target.id, blockers: target.blockers.filter((x) => x !== t.id) })}
+        />
+      </div>
+    </div>
+  )
+
   return (
-    <>
+    <TouchRowsProvider value={phone}>
+    <div className={cn('flex min-h-0 flex-1 flex-col overflow-hidden', phone && PHONE_TOUCH)}>
       {/* Header */}
-      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border-subtle px-4 py-2.5">
+      <header className={cn('flex shrink-0 flex-wrap items-center gap-2 border-b border-border-subtle px-4 py-2.5', phone && 'min-h-14 pr-2')}>
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
           <ParentBreadcrumb task={t} onOpen={onSelect} />
           <span className="font-mono text-xs text-fg-tertiary">#{shortId(t.id)}</span>
           {(busy || uploading) && <span className="text-[11px] text-fg-tertiary">{uploading ? 'Uploading…' : 'Saving…'}</span>}
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          <AccentField task={t} />
+          {!phone && <AccentField task={t} />}
           {isPopout() ? (
             <Button
               type="button"
@@ -1090,12 +1397,19 @@ function EditTaskBody({
       </header>
 
       {/* Scrollable body */}
-      <div ref={body} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4 text-sm">
+      <div
+        ref={body}
+        className={cn(
+          'flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-5 py-4 text-sm max-md:px-4',
+          SCROLL_CHILDREN,
+          phone && 'pb-[max(1rem,var(--safe-bottom,0px))]',
+        )}
+      >
         <div className="flex flex-col gap-1">
           <input
             type="text"
             aria-label="Task title"
-            className="w-full bg-transparent text-base font-semibold tracking-tight text-foreground focus:outline-none"
+            className={cn('w-full bg-transparent text-base font-semibold tracking-tight text-foreground focus:outline-none', phone && 'min-h-11')}
             {...title.field}
             onKeyDown={(e) => {
               if (e.key === 'Enter') e.currentTarget.blur()
@@ -1104,236 +1418,180 @@ function EditTaskBody({
           <ConflictBanner draft={title} />
         </div>
 
-        {/* Compact property pill strip */}
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border-subtle bg-layer-1/60 p-2.5 text-xs">
-          <PropPill label="State">
-            <Select value={t.state} onValueChange={(v) => setState(v as TaskState)} disabled={busy}>
-              <SelectTrigger size="sm" aria-label="State" className="h-7 w-[112px] text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {STATES.map((s) => (
-                  <SelectItem key={s} value={s}>
-                    <span aria-hidden className="size-2 rounded-full" style={{ background: STATE_TONE[s] }} />
-                    {s}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </PropPill>
-
-          <PropPill label="Priority">
-            <Select value={t.priority} onValueChange={(v) => patch.mutate({ priority: v as Priority })} disabled={busy}>
-              <SelectTrigger size="sm" aria-label="Priority" className="h-7 w-[104px] text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {PRIORITIES.map((p) => (
-                  <SelectItem key={p} value={p}>
-                    {p}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </PropPill>
-
-          <PropPill label="Owner">
-            <OwnerSelect
-              id="tme-owner"
-              value={ownerText(t.owner)}
-              agents={agents.data ?? []}
-              onChange={(v) => patch.mutate({ owner: parseOwner(v) })}
-              className="h-7 w-[132px] text-xs"
-            />
-          </PropPill>
-
-          <PropPill label="Reviewer" hint={t.reviewer === null ? "owner's mgr" : undefined}>
-            <OwnerSelect
-              id="tme-reviewer"
-              value={effectiveReviewer}
-              agents={agents.data ?? []}
-              onChange={(v) => patch.mutate({ reviewer: parseOwner(v) })}
-              className="h-7 w-[132px] text-xs"
-            />
-          </PropPill>
-
-          <PropPill label="Project">
-            <ProjectCombobox
-              id="tme-project"
-              value={t.project}
-              onChange={(v) => v !== t.project && patch.mutate({ project: v?.trim() || null })}
-              className="h-7 w-[144px] px-2 text-xs"
-            />
-          </PropPill>
-
-          <PropPill label="Where">
-            <select
-              id="tme-where"
-              aria-label="Where"
-              disabled={busy}
-              className="h-7 rounded-md border border-input bg-background px-2 text-xs"
-              value={t.where ?? ''}
-              onChange={(e) => patch.mutate({ where: e.target.value || null })}
-            >
-              <option value="">theuth decides</option>
-              {nodesOf(mesh.data).map((n) => (
-                <option key={n.name} value={n.name} disabled={!n.reachable}>
-                  {n.name}
-                  {n.here ? ' (this node)' : n.reachable ? '' : ' (unreachable)'}
-                </option>
-              ))}
-            </select>
-          </PropPill>
-
-          <PropPill label="Harness">
-            <select
-              id="tme-harness"
-              aria-label="Harness"
-              disabled={busy}
-              className="h-7 rounded-md border border-input bg-background px-2 text-xs"
-              value={t.harness ?? ''}
-              onChange={(e) => patch.mutate({ harness: e.target.value || null })}
-            >
-              <option value="">theuth decides</option>
-              {HARNESSES.map((h) => (
-                <option key={h} value={h}>
-                  {h}
-                </option>
-              ))}
-            </select>
-          </PropPill>
-        </div>
-
-        {/* Inline Close-as-done confirmation */}
-        {closing && (
-          <div role="group" aria-label="Close as done" className="flex flex-col gap-2 rounded-lg border border-success-border bg-success-bg p-3">
-            <p className="text-[13px]">Close as done — why?</p>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                size="sm"
-                disabled={busy || !hasCriteria}
-                title={hasCriteria ? (t.done_when ?? undefined) : 'No done-when criteria stated'}
-                onClick={() => close.mutate({ id: t.id, because: { type: 'criteria_met' } }, { onSuccess: () => setClosing(false) })}
-              >
-                Criteria met
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onClick={() => close.mutate({ id: t.id, because: { type: 'intent_met' } }, { onSuccess: () => setClosing(false) })}
-              >
-                Done
-              </Button>
-              <Button type="button" size="sm" variant="ghost" onClick={() => setClosing(false)}>
-                Keep open
-              </Button>
+        {phone ? (
+          <>
+            {briefBlock}
+            <div className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle bg-layer-1/60">
+              {projectField}
+              {stateField}
             </div>
-          </div>
-        )}
-
-        {/* Brief */}
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="tme-brief" className="text-xs font-medium text-fg-secondary">
-            Brief <span className="font-normal text-fg-tertiary">· markdown</span>
-          </Label>
-          <Textarea
-            id="tme-brief"
-            rows={5}
-            placeholder="Context, constraints, links…"
-            className="text-[13px]"
-            {...brief.field}
-          />
-          <ConflictBanner draft={brief} />
-        </div>
-
-        {/* Done when */}
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="tme-done-when" className="text-xs font-medium text-fg-secondary">
-            Done when <span className="font-normal text-fg-tertiary">· acceptance criteria</span>
-          </Label>
-          <Textarea
-            id="tme-done-when"
-            rows={2}
-            placeholder="What must be true to close this task…"
-            className="text-[13px]"
-            {...doneWhen.field}
-          />
-          <ConflictBanner draft={doneWhen} />
-        </div>
-
-        {/* Unified Attachments */}
-        <div className="flex flex-col gap-1.5">
-          <span className="text-xs font-medium text-fg-secondary">
-            Attachments{t.attachments.length > 0 ? ` ${t.attachments.length}` : ''}
-          </span>
-          <AttachmentsEditor
-            value={t.attachments}
-            onChange={(next) => patch.mutate({ attachments: next })}
-            disabled={patch.isPending}
-            onBusyChange={setUploading}
-            pasteRoot={body}
-          />
-        </div>
-
-        {/* 2-column Relationships grid with FULL PARITY */}
-        <div className="grid gap-4 border-t border-border-subtle pt-3 sm:grid-cols-2">
-          <div className="flex flex-col gap-3">
-            <SectionLabel label="Parent" />
-            <ParentField task={t} onOpen={onSelect} />
-
-            <SectionLabel label="Children" />
-            <ChildrenList task={t} onOpen={onSelect} />
-          </div>
-
-          <div className="flex flex-col gap-3">
-            <SectionLabel label={`Blocked by ${t.blockers.length}`} />
-            <TaskChips
-              title="Blocked by"
-              tasks={blockedByTasks}
-              project={t.project}
-              exclude={[t.id, ...t.blocks, ...dependentsOf(all, t.id)]}
-              disabled={busy}
-              onOpen={onSelect}
-              onAdd={(b) => patch.mutate((latest) => ({ blockers: [...new Set([...(latest ?? t).blockers, b.id])] }))}
-              onRemove={(b) => patch.mutate((latest) => ({ blockers: (latest ?? t).blockers.filter((x) => x !== b.id) }))}
-            />
-            {otherBlockers.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {otherBlockers.map((raw) => (
-                  <Badge key={raw} variant="outline" className="max-w-full gap-1 pr-1 font-mono text-xs text-fg-secondary">
-                    <span className="truncate">{raw}</span>
-                    <button
-                      type="button"
-                      aria-label={`Remove blocker ${raw}`}
-                      disabled={busy}
-                      className="rounded-full hover:bg-layer-2"
-                      onClick={() => patch.mutate((latest) => ({ blockers: (latest ?? t).blockers.filter((x) => x !== raw) }))}
-                    >
-                      <X className="size-3" />
-                    </button>
-                  </Badge>
-                ))}
+            {closingBlock}
+            <MoreOptions open={moreOpen} onToggle={() => setMoreOpen((o) => !o)}>
+              <div className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle bg-layer-1/60">
+                {priorityField}
+                {ownerField}
+                {reviewerField}
+                {whereField}
+                {harnessField}
               </div>
-            )}
-
-            <SectionLabel label={`Blocks ${t.blocks.length}`} />
-            <TaskChips
-              title="Blocks"
-              tasks={blocksTasks}
-              project={t.project}
-              exclude={[t.id, ...taskBlockerIds, ...blockersOf(all, t.id)]}
-              disabled={busy}
-              onOpen={onSelect}
-              onAdd={(target) => patchOther.mutate({ id: target.id, blockers: [...new Set([...target.blockers, t.id])] })}
-              onRemove={(target) => patchOther.mutate({ id: target.id, blockers: target.blockers.filter((x) => x !== t.id) })}
-            />
-          </div>
-        </div>
+              <AccentRow>
+                <AccentField task={t} />
+              </AccentRow>
+              {doneWhenBlock}
+              {attachmentsBlock}
+              {relationships}
+            </MoreOptions>
+          </>
+        ) : (
+          <>
+            {/* Compact property pill strip */}
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border-subtle bg-layer-1/60 p-2.5 text-xs">
+              {stateField}
+              {priorityField}
+              {ownerField}
+              {reviewerField}
+              {projectField}
+              {whereField}
+              {harnessField}
+            </div>
+            {closingBlock}
+            {briefBlock}
+            {doneWhenBlock}
+            {attachmentsBlock}
+            {relationships}
+          </>
+        )}
       </div>
+    </div>
+    </TouchRowsProvider>
+  )
+}
+
+/** One property: the compact labelled pill of the desktop strip, or a full-width 44 px row (label left, value right) on a phone. */
+function Field({ phone, label, hint, children }: { phone: boolean; label: string; hint?: string; children: ReactNode }) {
+  if (!phone) return <PropPill label={label} hint={hint}>{children}</PropPill>
+  return (
+    <div className="relative flex min-h-11 items-center gap-3 px-3">
+      <span className="shrink-0 text-sm text-fg-secondary">
+        {label}
+        {hint && <span className="text-fg-tertiary"> · {hint}</span>}
+      </span>
+      <div className="flex min-w-0 flex-1 items-center justify-end gap-2">{children}</div>
+    </div>
+  )
+}
+
+/** Phone: the accent swatches on a row of their own, label above in normal flow (eleven 44 px swatches wrap to several lines and must not cover it). */
+function AccentRow({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="px-1 text-sm text-fg-secondary">Accent</span>
+      {children}
+    </div>
+  )
+}
+
+/**
+ * A native `<select>` property. Phone: the select is an invisible layer over the whole row, so the OS picker opens
+ * from any tap on it, and the row shows the chosen text and a chevron.
+ */
+function NativeField({
+  phone,
+  label,
+  id,
+  value,
+  disabled,
+  onChange,
+  children,
+}: {
+  phone: boolean
+  label: string
+  id: string
+  value: string
+  disabled?: boolean
+  onChange(v: string): void
+  children: ReactNode
+}) {
+  if (!phone) {
+    return (
+      <PropPill label={label}>
+        <select
+          id={id}
+          aria-label={label}
+          disabled={disabled}
+          className="h-7 rounded-md border border-input bg-background px-2 text-xs"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+        >
+          {children}
+        </select>
+      </PropPill>
+    )
+  }
+  return (
+    <Field phone label={label}>
+      <span className="min-w-0 truncate text-sm">{value || 'theuth decides'}</span>
+      <ChevronDown className="size-4 shrink-0 opacity-50" aria-hidden />
+      <select
+        id={id}
+        aria-label={label}
+        disabled={disabled}
+        className="absolute inset-0 h-full w-full appearance-none opacity-0"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        {children}
+      </select>
+    </Field>
+  )
+}
+
+function WhereOptions({ mesh }: { mesh: Parameters<typeof nodesOf>[0] }) {
+  return (
+    <>
+      <option value="">theuth decides</option>
+      {nodesOf(mesh).map((n) => (
+        <option key={n.name} value={n.name} disabled={!n.reachable}>
+          {n.name}
+          {n.here ? ' (this node)' : n.reachable ? '' : ' (unreachable)'}
+        </option>
+      ))}
     </>
+  )
+}
+
+function HarnessOptions() {
+  return (
+    <>
+      <option value="">theuth decides</option>
+      {HARNESSES.map((h) => (
+        <option key={h} value={h}>
+          {h}
+        </option>
+      ))}
+    </>
+  )
+}
+
+/** Phone only: the secondary fields behind one 44 px disclosure row. Collapsed content stays mounted (hidden) so a paste still reaches the attachments editor. */
+function MoreOptions({ open, onToggle, children }: { open: boolean; onToggle(): void; children: ReactNode }) {
+  const id = useId()
+  return (
+    <div className="flex flex-col gap-3">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={onToggle}
+        className="flex min-h-11 w-full items-center justify-between rounded-lg border border-border-subtle bg-layer-1/60 px-3 text-sm font-medium text-fg-secondary"
+      >
+        More options
+        <ChevronDown className={cn('size-4 transition-transform', open && 'rotate-180')} aria-hidden />
+      </button>
+      <div id={id} hidden={!open} className={cn('flex-col gap-4', open ? 'flex' : 'hidden')}>
+        {children}
+      </div>
+    </div>
   )
 }
 

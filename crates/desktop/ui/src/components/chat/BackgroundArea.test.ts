@@ -13,6 +13,7 @@ import { useSessions } from '@/store/sessions'
 import type { UiEvent } from '@/store/ui-events'
 import type { KernelState } from '@/rpc/bindings/method.cells.output'
 import { backgroundColors } from '@/lib/background-colors'
+import { makeArtifacts } from '@/dev/artifacts-data'
 import { DOC_DASH_KINDS, type SessionDoc, type SessionDocsByKind } from '@/lib/chat-docs-types'
 import { cells } from '@/components/cells/store'
 import { BackgroundArea, countdown } from './BackgroundArea'
@@ -299,20 +300,70 @@ test('dashes flank the grabber in palette order, cap each category, blink on out
   expect(groups[3]?.querySelector('.subagent-blink')).toBeNull()
 })
 
-test('artifacts left the header for the bar: a narrow sand dash each opens it; the opened tray lists them in a tile', async () => {
+test('artifacts left the header for the bar: one narrow sand dash opens the tray\'s Artifacts card, whose rows and Newest row open them', async () => {
+  Element.prototype.scrollIntoView = vi.fn()
   const st = useSessions.getState()
   st.ensure('s1')
-  const art = (n: number) => ({ id: `a${n}`, session: 's1', call_id: `c${n}`, name: `a${n}.md`, title: `report ${n}`, kind: 'markdown' as const, mime: 'text/markdown', bytes: 10, version: 1, path: `/a${n}.md`, source: null, preview: null, pages: null, origin: null, project: null, created_at: n })
+  const at = Math.floor(Date.now() / 1000)
+  const art = (n: number) => ({ id: `a${n}`, session: 's1', call_id: `c${n}`, name: `a${n}.md`, title: `report ${n}`, kind: 'markdown' as const, mime: 'text/markdown', bytes: 10, version: 1, path: `/a${n}.md`, source: null, preview: null, pages: null, origin: null, project: null, created_at: at - (3 - n) * 60 })
   st.setArtifacts('s1', [art(1), art(2)])
   await mount()
-  const dashes = [...document.querySelectorAll<HTMLButtonElement>('div[aria-label="2 artifacts"] button')]
-  expect(dashes.map((d) => d.getAttribute('aria-label'))).toEqual(['Artifact report 2 · open', 'Artifact report 1 · open'])
+  const dashes = [...document.querySelectorAll<HTMLButtonElement>('div[aria-label="1 artifacts"] button')]
+  expect(dashes.map((d) => d.getAttribute('aria-label'))).toEqual(['Artifacts · 2 names · 2 files · show artifacts'])
   expect(dashes[0]!.querySelector('.activity-dash')!.className.split(' ')).toEqual(expect.arrayContaining(['bg-project-sand', 'w-[11px]']))
-  await run(() => dashes[1]!.click())
-  expect(useSessions.getState().sessions.s1?.artifactPanel).toBe('c1')
-  await click('Show background activity')
-  const tiles = [...document.querySelectorAll('[data-tray-tiles] > *')]
-  expect(tiles.map((t) => t.textContent)).toEqual(['Artifactsreport 2 · report 12'])
+  // The opened tray holds the card, not an Artifacts tile: folded to its header until the dash opens it.
+  // jsdom has no layout: give the card's scroller a height, or its virtual list shows nothing.
+  const offset = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(288)
+  try {
+    await click('Show background activity')
+    expect(document.querySelectorAll('[data-tray-tiles] > *')).toHaveLength(0)
+    expect(useSessions.getState().sessions.s1?.artifactsExpanded).toBe(false)
+    await run(() => dashes[0]!.click())
+    expect(useSessions.getState().sessions.s1?.artifactsExpanded).toBe(true)
+    const card = document.querySelector('[data-artifacts-card]')!
+    expect(card.querySelector('button[data-slot="collapsible-trigger"]')!.textContent).toBe('Artifacts2 names · 2 files')
+    const rows = [...card.querySelectorAll('li button')].map((b) => b.textContent)
+    expect(rows).toEqual([expect.stringMatching(/^report 2(now|\d+[mhd])$/), expect.stringMatching(/^report 1(now|\d+[mhd])$/)])
+    expect(card.querySelector('[data-newest]')!.textContent).toBe('Newest:report 2· open')
+    await run(() => (card.querySelectorAll('li button')[1] as HTMLButtonElement).click())
+    expect(useSessions.getState().sessions.s1?.artifactPanel).toBe('c1')
+    await run(() => card.querySelector<HTMLButtonElement>('[data-newest]')!.click())
+    expect(useSessions.getState().sessions.s1?.artifactPanel).toBe('c2')
+  } finally {
+    offset.mockRestore()
+  }
+})
+
+test('a long session\'s 2,000 artifacts (50 versions of one name) are ONE Artifacts dash, not a dash per artifact', async () => {
+  Element.prototype.scrollIntoView = vi.fn()
+  const st = useSessions.getState()
+  st.ensure('s1')
+  st.setArtifacts('s1', makeArtifacts())
+  await mount()
+  const dashes = [...document.querySelectorAll<HTMLButtonElement>('[data-dash-row] button[aria-label^="Artifact"]')]
+  expect(dashes).toHaveLength(1)
+  expect(dashes[0]!.getAttribute('aria-label')).toBe('Artifacts · 1,301 names · 2,000 files · show artifacts')
+  expect(document.querySelector('[data-dash-row] div[aria-label="1 artifacts"]')).not.toBeNull()
+  expect(document.querySelectorAll('[data-dash-row] .activity-dash')).toHaveLength(1)
+  // Clicking it opens the tray with the Artifacts card expanded; nothing is opened in a panel.
+  await run(() => dashes[0]!.click())
+  expect(useSessions.getState().sessions.s1).toMatchObject({ todosShown: true, artifactsExpanded: true })
+  expect(useSessions.getState().sessions.s1?.artifactPanel).toBeFalsy()
+})
+
+test('the Artifacts dash is absent at zero artifacts and pulses once when the count grows', async () => {
+  const st = useSessions.getState()
+  st.ensure('s1')
+  st.setArtifacts('s1', [])
+  await mount()
+  expect(document.querySelector('[data-dash-row] button[aria-label^="Artifact"]')).toBeNull()
+  await run(() => st.setArtifacts('s1', makeArtifacts(3)))
+  // Appearing is not growing: the first sight is quiet.
+  expect(document.querySelector('[data-dash-row] button[aria-label^="Artifact"] .dash-pulse')).toBeNull()
+  await run(() => st.setArtifacts('s1', makeArtifacts(4)))
+  expect(document.querySelector('[data-dash-row] button[aria-label^="Artifact"] .dash-pulse')).not.toBeNull()
+  await run(() => st.setArtifacts('s1', makeArtifacts(4)))
+  expect(document.querySelector('[data-dash-row] button[aria-label^="Artifact"] .dash-pulse')).not.toBeNull()
 })
 
 test('many dashes wrap upward (wrap-reverse) inside the pane instead of running off its sides; order and the bottom row stay', async () => {

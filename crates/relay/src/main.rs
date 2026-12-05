@@ -367,18 +367,18 @@ async fn socket(
         return StatusCode::FORBIDDEN.into_response();
     }
     let ws = ws
-        .protocols([relay::PROTOCOL_V2, relay::PROTOCOL])
+        .protocols([relay::PROTOCOL_V3, relay::PROTOCOL_V2, relay::PROTOCOL])
         .max_message_size(frame::MAX_MESSAGE)
         .max_frame_size(frame::MAX_MESSAGE)
         .read_buffer_size(4096);
     let Some(selected) = ws.selected_protocol() else {
         return (
             StatusCode::BAD_REQUEST,
-            "Sec-WebSocket-Protocol: theuth-link-2 or theuth-link-1 required",
+            "Sec-WebSocket-Protocol: theuth-link-3, theuth-link-2, or theuth-link-1 required",
         )
             .into_response();
     };
-    let v2 = selected == relay::PROTOCOL_V2;
+    let v2 = selected == relay::PROTOCOL_V3 || selected == relay::PROTOCOL_V2;
     let harness = query
         .as_deref()
         .is_some_and(|q| q.split('&').any(|kv| kv == "role=harness"));

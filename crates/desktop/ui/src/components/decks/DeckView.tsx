@@ -36,6 +36,7 @@ import {
 } from 'lucide-react'
 import { type KeyboardEvent, useContext, useEffect, useMemo, useState } from 'react'
 import type { DeckInteractContextValue } from '@/components/chat/surface/deck-context'
+import { keepLibraryOrigin, useLibraryOrigin } from '@/components/library/origin'
 import { SidebarLead } from '@/components/nav/SectionBand'
 import { useInsideTile, useSetTileTitle } from '@/components/tiles/tile-context'
 import { Button } from '@/components/ui/button'
@@ -733,6 +734,8 @@ function DeckViewInner({
 }: DeckViewProps & { state: DeckLiveState }) {
   const sidebar = useOptionalSidebar()
   const insideTile = useInsideTile()
+  // Opened from the Library: the shell's Library band sits above this header and carries the sidebar toggle and corner inset.
+  const fromLibrary = useLibraryOrigin()
   const setTileTitle = useSetTileTitle()
   const mac = isMacDesktop()
 
@@ -1170,7 +1173,7 @@ function DeckViewInner({
         <Link
           to="/decks/$id"
           params={{ id: deckId }}
-          search={section ? { section } : {}}
+          search={(prev) => ({ ...keepLibraryOrigin(prev), ...(section ? { section } : {}) })}
           data-deck-view-live
           className="inline-flex items-center rounded-md border border-border-subtle px-2.5 py-1 text-xs font-medium text-fg-secondary hover:bg-layer-2 hover:text-fg-primary"
         >
@@ -1269,10 +1272,10 @@ function DeckViewInner({
           className={cn(
             'flex shrink-0 flex-wrap items-center gap-3 border-b border-border-subtle',
             embedded ? 'mb-2 pb-2' : 'px-4 py-3',
-            !embedded && !insideTile && mac && sidebar && cornerPad(sidebar),
+            !embedded && !insideTile && !fromLibrary && mac && sidebar && cornerPad(sidebar),
           )}
         >
-          {!embedded && !insideTile && sidebar && <SidebarLead />}
+          {!embedded && !insideTile && !fromLibrary && sidebar && <SidebarLead />}
           <Layers className="size-4 shrink-0 text-fg-secondary" />
           <div className="min-w-0 flex-1 space-y-0.5">
             <div className="flex flex-wrap items-center gap-2">
@@ -1827,7 +1830,7 @@ function DeckViewInner({
                   <Link
                     to="/decks/$id"
                     params={{ id: deckId }}
-                    search={snapshotId ? { snapshot: snapshotId } : {}}
+                    search={(prev) => ({ ...keepLibraryOrigin(prev), ...(snapshotId ? { snapshot: snapshotId } : {}) })}
                     className="inline-block text-fg-secondary underline hover:text-fg-primary"
                   >
                     Show all sections

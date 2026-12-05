@@ -1,4 +1,5 @@
 import type { Requirements } from '@/rpc/discovery'
+import { ARTIFACTS_LIBRARY } from '@/components/library/origin'
 import { requirements as agentsRequirements } from '@/components/agents/requirements'
 import { requirements as tasksRequirements } from '@/components/tasks/requirements'
 import { requirements as routinesRequirements } from '@/components/routines/requirements'
@@ -51,6 +52,12 @@ export const GROUPS: Record<Group, readonly { to: Tab; label: string; icon: Luci
     { get required() { return meetingRequirements }, to: '/meetings', label: 'Meetings', icon: Mic },
   ],
 }
+
+/**
+ * Where a tab's list opens. Artifacts have no page of their own any more: their list is the Library behind its Artifacts
+ * chip (`/artifacts` itself redirects there, and `/artifacts/$callId` stays the viewer). Every other tab is its route.
+ */
+export const tabTarget = (to: Tab): { to: Tab } | typeof ARTIFACTS_LIBRARY => (to === '/artifacts' ? ARTIFACTS_LIBRARY : { to })
 
 /** The group's tab whose route is `pathname` or a prefix of it at a `/` boundary; null when none. */
 export const tabOf = (group: Group, pathname: string): string | null =>
