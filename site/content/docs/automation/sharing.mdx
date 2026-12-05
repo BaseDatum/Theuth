@@ -136,6 +136,8 @@ Stopping is never gated: no card, no confirmation, from any surface.
 - **Switching sharing off** on a machine is Stop all for that machine plus refusal of new publishes.
 - **Quitting the engine** stops its shares. Only shares you started from Settings under a reserved name come back on restart, and they keep their original expiry.
 
+The permanent webhook receiver for [signed event endpoints](/docs/automation/events) (`events.<name>.<domain>`) is also a share on the edge, but not an ordinary one. `events` is a reserved label, so `share_publish` refuses it, and **Stop all** (including `share_stop {id: "all"}`) stops temporary shares only and leaves the receiver running. You turn it on and off from Settings › Sharing › Events.
+
 ## Visitors
 
 What your engine serves to people who open the link:

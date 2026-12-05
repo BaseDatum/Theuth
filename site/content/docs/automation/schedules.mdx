@@ -29,7 +29,7 @@ A schedule is a prompt that theuth runs for you later, without you in the chat: 
                                                      fire again (loop) or end (file removed)
 ```
 
-**The file.** Front matter plus a body. Exactly one trigger: one of three clocks, or an `on:` event (see [Event routines](#event-routines)):
+**The file.** Front matter plus a body. Exactly one trigger: one of three clocks, or an `on:` event from a signed [webhook endpoint](/docs/automation/events) (see [Event routines](#event-routines)):
 
 | key | meaning | example |
 |---|---|---|
@@ -169,7 +169,7 @@ For a reminder that only needs to say something and not do anything, `remind_me_
 |---|---|---|
 | `cron:` | none | 5 fields (6 with leading seconds, 7 with a year), local time; quoted in the file. Exactly one of `cron`/`every`/`at`/`on`. |
 | `every:` | none | humantime (`30m`, `6h`, `90s`). Floor 10 s (30 s with `when:`); `0s` only with `until`/`max_runs`. |
-| `on:` | none | a webhook event trigger instead of a clock: a mapping with `event` (endpoint name) and `type` and/or `match`. Exclusive with `cron`/`every`/`at`/`when`; no `missed:`. See [Event routines](#event-routines). |
+| `on:` | none | a [webhook event](/docs/automation/events) trigger instead of a clock: a mapping with `event` (endpoint name) and `type` and/or `match`. Exclusive with `cron`/`every`/`at`/`when`; no `missed:`. See [Event routines](#event-routines). |
 | `at:` | none | RFC 3339 or `YYYY-MM-DDTHH:MM[:SS]` local; future only; file removed on fire. |
 | `until:` | none | shell check before each fire, login shell in `cwd`, 120 s cap. Exit 0 = done, 1 = run, other = `until broken`. |
 | `max_runs:` | none | ≥ 1. Counted since the loop last ended; pause and resume do not reset it. |

@@ -113,7 +113,7 @@ Set `subsystems.<name>: on` or `off` to override the automatic decision on a spe
 
 ### Remote updates and standalone node terminals
 
-In Settings › Network › **Mesh** › **Machines in this mesh**, every reachable peer row checks for newer releases and offers an **Update \<version\>** button to upgrade it remotely, plus **Open terminal** (both on this machine and in any reachable peer's **⋯** menu) to open a standalone interactive login shell over the mesh (`/terminal/$engine/$shell`, also accessible from **Terminals** in the sidebar) with no SSH required. See [Cloud nodes and Kubernetes](/docs/automation/cloud-nodes#standalone-node-terminals).
+In Settings › Network › **Mesh** › **Machines in this mesh**, every reachable peer row checks for newer releases and offers an **Update \<version\>** button to upgrade it remotely, plus **Open terminal** (both on this machine and in any reachable peer's **⋯** menu) to open a standalone interactive login shell over the mesh (`/terminal/$engine/$shell`, also under **Library** › **Terminals**) with no SSH required. See [Cloud nodes and Kubernetes](/docs/automation/cloud-nodes#standalone-node-terminals).
 
 Some sessions cannot move, and the menu item says why: a paused agent's desk and everything under it (`<agent> is paused — un-pause it before moving`), an agent desk (it stays on the engine that runs its agent), and an external harness session such as omp (a process on this engine). If the other engine refuses after the running turn was paused here, the turn resumes here and the message ends `It continues here.`; if it does not answer within the take's time limit you get `no answer from <engine> yet — the move may still land`, and the sidebar shows where the session ended up.
 

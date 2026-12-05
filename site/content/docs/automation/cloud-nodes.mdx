@@ -79,7 +79,7 @@ In Settings › Compute › **Cloud nodes**, each cloud node shows its provider 
 
 Every paired machine and cloud node supports standalone login shells without SSH:
 
-- Open a shell from Settings › Network › **Mesh** › **Machines in this mesh** › **Open terminal** (or **Open terminal** in a cloud node's **⋯** menu), or from the **Terminals** entry in the desktop sidebar.
+- Open a shell from Settings › Network › **Mesh** › **Machines in this mesh** › **Open terminal** (or **Open terminal** in a cloud node's **⋯** menu), or from **Library** › **Terminals** in the desktop sidebar.
 - On desktop and browser, a node terminal opens in its own OS pop-out window (route `/terminal/$engine/$shell`) or inside a workspace pane; on iPhone and iPad it opens in a bottom sheet. Closing a pop-out window or sheet ends the remote shell cleanly (`SIGHUP`).
 - Each node terminal includes a docked floating **session composer** at the bottom-right so you can start or message sessions on that engine without leaving the terminal.
 - Because the terminal runs over the mesh (`theuth/pty/1`) rather than inbound TCP port 22, it works even on locked-down cloud VMs and Kubernetes pods.

@@ -59,10 +59,10 @@ Each chat row has a `…` menu: **Rename**, **Open in new window**, **Pin**/**Un
 Every surface in theuth — chats, notes, tasks, terminals, artifacts, web views, whiteboards, decks, Inbox, Library, and Settings — can live as a pane or tab inside a persisted **Workspace** (`/workspace`; the sidebar and shortcuts call them **Spaces**):
 
 - **Drag to split or tab:** drag any chat row, sidebar item, or tray tile onto the workspace. Dropping on a pane's edge splits it there; dropping on its middle or tab bar adds it as a tab. Clicking a chat row shows it in the focused pane.
-- **Named workspaces:** keep separate layouts for different projects or tasks (persisted across restarts). Press `` ⌘` `` (`` Ctrl+` ``) to open the workspace switcher, `⌘1`–`⌘9` (`Ctrl+1`–`Ctrl+9`) to jump directly, and `⇧⌘N` (`Ctrl+Shift+N`) to create a new workspace.
+- **Named Spaces:** keep separate layouts for different projects or tasks (persisted across restarts). Press `` ⌘` `` (`` Ctrl+` ``) to open the Space switcher, `⌘1`–`⌘9` (`Ctrl+1`–`Ctrl+9`) to jump directly, and `⇧⌘N` (`Ctrl+Shift+N`) to create a new Space.
 - **Reopen, maximize, and pop out:** `⇧⌘T` reopens the last closed pane; double-clicking a tab bar or pressing `⌘⌥↩` maximizes one pane (`⌘⌥↑` shows everything again, `⌘⌥←` / `⌘⌥→` step back and forth, `Esc` steps out); **Open in new window** pops any pane out into its own window.
 - **Activity indicator:** a tab shows a dot while its session's turn is running.
-- **Agent-driven panes:** agents can open tiles and app views beside the chat and arrange your layout using `show_web`, `show_pty`, `show_note`, `show_file`, `show_diff`, `show_whiteboard`, `show_deck`, `show_view`, `pane_list`, and `pane_manage`. See [Web views and tiles](/docs/workspace/web-views).
+- **Agent-driven panes:** agents can open tiles and app views beside the chat and arrange your layout using `show_web`, `show_pty`, `show_note`, `show_file`, `show_diff`, `show_whiteboard`, `show_deck`, `show_view`, `show_window` (a live native desktop window; see [Browser and desktop](/docs/automation/browser-desktop#live-native-window-panes-show_window)), `pane_list`, and `pane_manage`. See [Web views and tiles](/docs/workspace/web-views).
 
 ## Status bar
 
@@ -158,9 +158,9 @@ Open Settings from the sidebar footer, the tray menu, or `⌘/` (which jumps to 
 
 ### Per-machine Settings
 
-When you run a [mesh](/docs/automation/mesh), a **machine selector** at the top of Settings lets you inspect and configure any online machine without switching your whole workspace:
+When you run a [mesh](/docs/automation/mesh), a **machine selector** at the top of Settings lets you inspect and configure any online machine without switching your whole Space:
 
-- **Scopes:** tabs are grouped into **This `<device>`** (local client preferences such as Appearance and Shortcuts) and engine categories whose tabs apply to **one machine** (banner reads `Editing <machine>`), the **mesh hub** (Dreaming, Double), or **everywhere** (Machines, Devices, Prompts, MCP servers, Browser profile). Tabs that do not apply to a headless node (for example Computer use on a node with no display) note why.
+- **Scopes:** tabs are grouped into **This `<device>`** (local client preferences such as Appearance and Shortcuts) and engine categories whose tabs apply to **one machine** (banner reads `Editing <machine>`), the **mesh hub** (Dreaming, Double), or **everywhere** (Mesh, Devices, Cloud nodes, Prompts, MCP servers, Browser profile). Tabs that do not apply to a headless node (for example Computer use on a node with no display) note why.
 - **Compare across machines (`differs on N`):** copyable settings show an amber **differs on N** chip when other reachable machines hold different values. Click it to compare every machine's value and pick **Use this everywhere**.
 - **Set on all machines…:** pushes a field or section across checked machines in one step, reporting per-machine status (`applied`, `offline`, `vault locked`, `skipped`, `failed`, or `restart needed`). Pending updates for offline or sealed machines stay queued in the open window and retry automatically when those machines reconnect or unseal.
 - **Security boundary:** secret values, logins, and human-press actions (such as approving a plugin or removing an Always-Ask override) are never pushed remotely; connect to that machine directly to perform them.
@@ -182,7 +182,6 @@ When you run a [mesh](/docs/automation/mesh), a **machine selector** at the top 
 - **Loop**: **Model calls** (stream idle timeout, reply recoveries, tool rounds, subagent timeout, terminal idle wake), **Routines** (run time limit), and **Memory and status** (memory peeks & threshold, hints per nudge, status updates & reminder cadence, automatic titles, next-step suggestions).
 - **Context**: Fractal context defaults, default compaction style (Summary, Cut, Snap), view/tail sizing, compactor model, and daily spend cap per chat. See [Sessions](/docs/workspace/sessions).
 - **Approvals**: default approval prompt switch and [Always-Ask](/docs/reference/tools-permissions) management.
-- **Secrets** (`/settings/external-secrets`): connect and manage external secret backends (AWS Secrets Manager and Bitwarden + Sends). See [Secrets](/docs/reference/secrets).
 - **Advisor**: default advisor model, notes per update, immune turns, catch-up, and consults per turn.
 - **Autoresearch**: enable switch, models, budgets, timeouts, and reviewer. See [Autoresearch](/docs/automation/autoresearch).
 - **Harnesses**: external ACP harnesses — **Installed** (with **Probe**, **Log in** with auth-method selector when required, and **Remove**) and **Registry** (with **Add**). See [Harnesses](/docs/automation/harnesses).
@@ -213,10 +212,14 @@ When you run a [mesh](/docs/automation/mesh), a **machine selector** at the top 
 ### Network
 
 - **This machine**: node name, id, relay and LAN status, hub preference, local network access, and vault key rotation.
-- **Machines**: nearby 6-digit pairing, mesh machines (rename, unpair, **Agents can message**, remote update), cloud node provisioning (see [Cloud nodes](/docs/automation/cloud-nodes)), and pairing strings.
+- **Mesh**: nearby 6-digit pairing, mesh machines (rename, unpair, **Agents can message**, remote update) and pairing strings. See [Mesh](/docs/automation/mesh).
 - **Devices**: **Pair a device** (QR code and key), rename, **Revoke**, and **Delete** paired devices; **Relay** settings (on/off, URL, node name, node and mesh IDs); and **Other meshes this app can reach**.
 - **Messaging**: agent-to-agent communication switches, A2A over HTTP, peers, and exports.
+
+### Compute
+
 - **Sandbox VMs**: create, start, stop, snapshot, share folders, and resize sandboxes. See [Sandboxes](/docs/automation/sandboxes).
+- **Cloud nodes**: provision and manage cloud machines that join your mesh. See [Cloud nodes](/docs/automation/cloud-nodes).
 
 ### Sharing
 
@@ -225,6 +228,8 @@ When you run a [mesh](/docs/automation/mesh), a **machine selector** at the top 
 ### Security
 
 - **Vault**: manage the sealed secrets vault per machine — seal/unseal, OS keychain, Argon2id master password, and paired-device unlock methods. See [Secrets](/docs/reference/secrets) and [Security](/docs/reference/security).
+- **Secrets** (`/settings/external-secrets`): connect and manage external secret backends (AWS Secrets Manager and Bitwarden + Sends). The sidebar **Vault** row (`/secrets`) is where you browse the secrets themselves.
+- **Environments**: this machine's environments. See [Environments](/docs/reference/environments).
 
 ### Channels
 
@@ -253,8 +258,8 @@ Defaults on macOS; on Windows and Linux `⌘` is `Ctrl`. All bindings are rebind
 | `⌘K` | Search |
 | `⇧⌘O` | New chat |
 | `⇧⌘S` | Toggle sidebar |
-| `` ⌘` `` | Switch workspace (`⌘1`–`⌘9` jump by position) |
-| `⇧⌘N` | New workspace |
+| `` ⌘` `` | Switch Space (`⌘1`–`⌘9` jump by position) |
+| `⇧⌘N` | New Space |
 | `⇧⌘T` | Reopen closed pane (or toggle talk transcript in Talk) |
 | `⌘⌥↩` / `⌘⌥↑` | Maximize active pane / restore all panes |
 | `⇧Esc` | Focus composer |
