@@ -38,6 +38,7 @@ mod speak;
 mod stt;
 pub mod vad;
 
+pub use clip::{ClipFormat, ogg_opus, waveform};
 pub use dictation::{
     AnswerSuggestion, AudioSource, Correction as DictationCorrection, CurrentSettings, Dictation,
     DictationState, DictationStatus, DictionaryOp, DictionaryReply, HistoryStore, InputDevicePrefs,
@@ -129,22 +130,41 @@ pub struct Transcript {
 }
 
 /// Render one prose block (markdown) into a [`Clip`] (45 §4.3) in the
-/// configured voice. Waits for the model to load if it has not; `Ok(None)`
-/// when there is nothing to say.
+/// configured voice using the default [`ClipFormat::Mp3`] container. Waits for
+/// the model to load if it has not; `Ok(None)` when there is nothing to say.
 #[derive(Clone, Debug)]
 pub struct Synthesize {
     /// Markdown; `markdown::spoken` turns it into sentences.
     pub text: String,
 }
 
+/// Like [`Synthesize`], selecting an explicit [`ClipFormat`] (e.g.
+/// [`ClipFormat::OggOpus`] for WhatsApp PTT voice notes).
+#[derive(Clone, Debug)]
+pub struct SynthesizeAs {
+    /// Markdown; `markdown::spoken` turns it into sentences.
+    pub text: String,
+    /// Output audio container format.
+    pub format: ClipFormat,
+}
+
 /// Render a dialogue into one [`Clip`] (144 §10): one synthesis per turn in
 /// the turn's voice (`None` = the configured voice), [`DIALOGUE_GAP_MS`] of
-/// silence between turns, encoded once. Turns with nothing to say are
-/// skipped; `Ok(None)` when none remains. Reply like [`Synthesize`].
+/// silence between turns, encoded once as [`ClipFormat::Mp3`]. Turns with
+/// nothing to say are skipped; `Ok(None)` when none remains. Reply like [`Synthesize`].
 #[derive(Clone, Debug)]
 pub struct SynthesizeDialogue {
     /// Speaker turns in order.
     pub turns: Vec<DialogueTurn>,
+}
+
+/// Like [`SynthesizeDialogue`], selecting an explicit [`ClipFormat`].
+#[derive(Clone, Debug)]
+pub struct SynthesizeDialogueAs {
+    /// Speaker turns in order.
+    pub turns: Vec<DialogueTurn>,
+    /// Output audio container format.
+    pub format: ClipFormat,
 }
 
 /// One speaker turn of a [`SynthesizeDialogue`].
@@ -159,15 +179,18 @@ pub struct DialogueTurn {
 /// Silence between two speaker turns of a dialogue clip.
 pub const DIALOGUE_GAP_MS: u32 = clip::GAP_MS;
 
-/// One voice message: MP3, 24 kHz mono, 48 kbit/s.
+/// One synthesized voice message ([`ClipFormat::Mp3`] or [`ClipFormat::OggOpus`]).
 #[derive(Clone, Debug, kameo::Reply)]
 pub struct Clip {
     /// The encoded file.
     pub bytes: Vec<u8>,
-    /// Always `audio/mpeg`.
+    /// `"audio/mpeg"` for MP3, `"audio/ogg; codecs=opus"` for Ogg Opus.
     pub mime: &'static str,
     /// Length of the audio.
     pub duration_ms: u64,
+    /// 64-byte amplitude waveform (`0..=100` per bucket) computed from PCM;
+    /// populated for [`ClipFormat::OggOpus`], `None` for [`ClipFormat::Mp3`].
+    pub waveform: Option<Vec<u8>>,
 }
 
 /// The user line a channel sends for a transcribed note (45 §4.4):
@@ -809,13 +832,19 @@ pub struct Voice {
     /// The speaker; opened on the first `Sink::Device` utterance, closed by
     /// `Stop { id: None }` (a talk's last word) so the device is held only while one runs.
     player: Option<Arc<Player>>,
-    /// [`Synthesize`]/[`SynthesizeDialogue`] jobs (`(voice, spoken)` turns) that arrived before the model loaded (45 §4.3).
-    pending_clips: Vec<(Vec<(String, String)>, ClipReply)>,
+    /// [`Synthesize`]/[`SynthesizeDialogue`] jobs that arrived before the model loaded (45 §4.3).
+    pending_clips: Vec<PendingClip>,
     /// One clip renders at a time; two channels talking at once share the CPU in turn, not in halves.
     clip_gate: Arc<tokio::sync::Semaphore>,
 }
 
 type ClipReply = ReplySender<Result<Option<Clip>, String>>;
+
+struct PendingClip {
+    turns: Vec<(String, String)>,
+    format: ClipFormat,
+    tx: ClipReply,
+}
 
 impl Voice {
     fn new(rt: Runtime, cfg: VoiceConfig, model: Option<Arc<dyn Synthesizer>>) -> Self {
@@ -903,13 +932,19 @@ impl Voice {
     }
 
     /// Render `turns` (`(voice, spoken)`) into a clip on the loaded model, off the actor, one at a time.
-    fn clip(&self, synth: Arc<dyn Synthesizer>, turns: Vec<(String, String)>, tx: ClipReply) {
+    fn clip(
+        &self,
+        synth: Arc<dyn Synthesizer>,
+        turns: Vec<(String, String)>,
+        format: ClipFormat,
+        tx: ClipReply,
+    ) {
         let gate = self.clip_gate.clone();
         tokio::spawn(async move {
             let Ok(_permit) = gate.acquire_owned().await else {
                 return;
             };
-            let r = tokio::task::spawn_blocking(move || clip::render(&*synth, &turns))
+            let r = tokio::task::spawn_blocking(move || clip::render(&*synth, &turns, format))
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!("clip task panicked: {e}")));
             tx.send(r.map(Some).map_err(|e| format!("{e:#}")));
@@ -920,13 +955,14 @@ impl Voice {
     async fn clip_or_pend(
         &mut self,
         turns: Vec<(String, String)>,
+        format: ClipFormat,
         tx: ClipReply,
         me: ActorRef<Voice>,
     ) {
         match self.model.clone() {
-            Some(synth) => self.clip(synth, turns, tx),
+            Some(synth) => self.clip(synth, turns, format, tx),
             None => {
-                self.pending_clips.push((turns, tx));
+                self.pending_clips.push(PendingClip { turns, format, tx });
                 if self.model_state != ModelState::Loading {
                     self.load(me).await;
                 }
@@ -1007,6 +1043,24 @@ impl Voice {
 impl Message<Synthesize> for Voice {
     type Reply = kameo::reply::DelegatedReply<Result<Option<Clip>, String>>;
     async fn handle(&mut self, m: Synthesize, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.handle(
+            SynthesizeAs {
+                text: m.text,
+                format: ClipFormat::Mp3,
+            },
+            ctx,
+        )
+        .await
+    }
+}
+
+impl Message<SynthesizeAs> for Voice {
+    type Reply = kameo::reply::DelegatedReply<Result<Option<Clip>, String>>;
+    async fn handle(
+        &mut self,
+        m: SynthesizeAs,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
         let spoken = markdown::spoken(&m.text);
@@ -1015,7 +1069,8 @@ impl Message<Synthesize> for Voice {
             return reply;
         }
         let turns = vec![(self.cfg.voice.clone(), spoken)];
-        self.clip_or_pend(turns, tx, ctx.actor_ref().clone()).await;
+        self.clip_or_pend(turns, m.format, tx, ctx.actor_ref().clone())
+            .await;
         reply
     }
 }
@@ -1025,6 +1080,24 @@ impl Message<SynthesizeDialogue> for Voice {
     async fn handle(
         &mut self,
         m: SynthesizeDialogue,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.handle(
+            SynthesizeDialogueAs {
+                turns: m.turns,
+                format: ClipFormat::Mp3,
+            },
+            ctx,
+        )
+        .await
+    }
+}
+
+impl Message<SynthesizeDialogueAs> for Voice {
+    type Reply = kameo::reply::DelegatedReply<Result<Option<Clip>, String>>;
+    async fn handle(
+        &mut self,
+        m: SynthesizeDialogueAs,
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
@@ -1042,7 +1115,8 @@ impl Message<SynthesizeDialogue> for Voice {
             tx.send(Ok(None));
             return reply;
         }
-        self.clip_or_pend(turns, tx, ctx.actor_ref().clone()).await;
+        self.clip_or_pend(turns, m.format, tx, ctx.actor_ref().clone())
+            .await;
         reply
     }
 }
@@ -1194,15 +1268,15 @@ impl Message<Loaded> for Voice {
                 }
                 // A speaker that failed to open left `current` empty: move on.
                 self.advance(ctx.actor_ref().clone()).await;
-                for (turns, tx) in std::mem::take(&mut self.pending_clips) {
-                    self.clip(synth.clone(), turns, tx);
+                for job in std::mem::take(&mut self.pending_clips) {
+                    self.clip(synth.clone(), job.turns, job.format, job.tx);
                 }
             }
             Err(e) => {
                 let message = format!("{e:#}");
                 tracing::warn!("voice: {message}");
-                for (_, tx) in self.pending_clips.drain(..) {
-                    tx.send(Err(message.clone()));
+                for job in self.pending_clips.drain(..) {
+                    job.tx.send(Err(message.clone()));
                 }
                 self.model_state = ModelState::Failed {
                     message: message.clone(),
@@ -1404,6 +1478,36 @@ mod tests {
             .await
             .unwrap();
         assert!(none.is_none());
+    }
+
+    #[tokio::test]
+    async fn synthesize_as_ogg_opus_emits_rfc7845_and_waveform_while_default_stays_mp3() {
+        let (actor, _rx) = fake_voice().await;
+        let mp3 = actor
+            .ask(Synthesize {
+                text: "Hello.".into(),
+            })
+            .await
+            .unwrap()
+            .expect("mp3 clip");
+        assert_eq!(mp3.mime, "audio/mpeg");
+        assert_eq!(mp3.bytes[0], 0xFF);
+        assert!(mp3.waveform.is_none());
+
+        let ogg = actor
+            .ask(SynthesizeAs {
+                text: "Hello.".into(),
+                format: ClipFormat::OggOpus,
+            })
+            .await
+            .unwrap()
+            .expect("ogg clip");
+        assert_eq!(ogg.mime, "audio/ogg; codecs=opus");
+        assert_eq!(&ogg.bytes[..4], b"OggS");
+        assert_eq!(ogg.duration_ms, 5 * 1920 * 1000 / 24_000);
+        let wf = ogg.waveform.expect("64-byte waveform");
+        assert_eq!(wf.len(), 64);
+        assert!(wf.iter().all(|&b| b <= 100));
     }
 
     /// A model that says nothing audible: `frames` Mimi frames of silence, one every `pace`.

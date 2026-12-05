@@ -1,4 +1,4 @@
-//! Helpers the chat adapters (`signal`, `slack`, `telegram`) share. Every item
+//! Helpers the chat adapters (`signal`, `slack`, `telegram`, `whatsapp`) share. Every item
 //! here was a byte-identical copy in two or three of them; adapter-specific
 //! variants stay in their crates.
 

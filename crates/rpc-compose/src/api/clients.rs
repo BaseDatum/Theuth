@@ -18,6 +18,7 @@
     pub use signal::rpc_messaging::SignalMessagingApiClient;
     pub use slack::rpc_messaging::SlackMessagingApiClient;
     pub use telegram::rpc_messaging::TelegramMessagingApiClient;
+    pub use whatsapp::rpc_messaging::WhatsAppMessagingApiClient;
     pub use a2a::rpc_messaging::A2aMessagingApiClient;
     pub use super::CompositionApiClient;
     pub use a2a::rpc_hub::A2aHubApiClient;

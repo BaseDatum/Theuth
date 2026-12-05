@@ -3322,7 +3322,7 @@
           },
           {
             "const": "group",
-            "description": "A Slack channel; a Telegram group, supergroup or forum topic.",
+            "description": "A Slack channel; a Telegram group, supergroup or forum topic; a WhatsApp group.",
             "type": "string"
           }
         ]
@@ -3336,7 +3336,7 @@
                 "$ref": "#/components/schemas/event.agent_2eevents.output.ChannelChat"
               }
             ],
-            "description": "dm | group — a Slack channel and a Telegram group, supergroup or forum topic are `group`; Signal is DM-only today."
+            "description": "dm | group — a Slack channel, a Telegram group/supergroup/forum topic, or a WhatsApp group (`@g.us`) are `group`; Signal is DM-only today."
           },
           "from": {
             "description": "The sender's label when it is not the owner (an allowed user), as the channel already names them.",
@@ -3346,7 +3346,7 @@
             ]
           },
           "title": {
-            "description": "The channel or group title when the channel knows it (Slack channel name without `#`, Telegram group title).",
+            "description": "The channel or group title when the channel knows it (Slack channel name without `#`, Telegram/WhatsApp group title).",
             "type": [
               "string",
               "null"
@@ -3358,7 +3358,7 @@
                 "$ref": "#/components/schemas/event.agent_2eevents.output.ChannelVia"
               }
             ],
-            "description": "slack | signal | telegram | plugin"
+            "description": "slack | signal | telegram | whatsapp | plugin"
           }
         },
         "required": [
@@ -3383,6 +3383,11 @@
           {
             "const": "telegram",
             "description": "Telegram (private chat, group, supergroup or forum topic).",
+            "type": "string"
+          },
+          {
+            "const": "whatsapp",
+            "description": "WhatsApp (DM or group).",
             "type": "string"
           },
           {
@@ -6855,7 +6860,7 @@
           },
           {
             "const": "group",
-            "description": "A Slack channel; a Telegram group, supergroup or forum topic.",
+            "description": "A Slack channel; a Telegram group, supergroup or forum topic; a WhatsApp group.",
             "type": "string"
           }
         ]
@@ -6869,7 +6874,7 @@
                 "$ref": "#/components/schemas/event.agent_2eevents.receiver.ChannelChat"
               }
             ],
-            "description": "dm | group — a Slack channel and a Telegram group, supergroup or forum topic are `group`; Signal is DM-only today."
+            "description": "dm | group — a Slack channel, a Telegram group/supergroup/forum topic, or a WhatsApp group (`@g.us`) are `group`; Signal is DM-only today."
           },
           "from": {
             "description": "The sender's label when it is not the owner (an allowed user), as the channel already names them.",
@@ -6879,7 +6884,7 @@
             ]
           },
           "title": {
-            "description": "The channel or group title when the channel knows it (Slack channel name without `#`, Telegram group title).",
+            "description": "The channel or group title when the channel knows it (Slack channel name without `#`, Telegram/WhatsApp group title).",
             "type": [
               "string",
               "null"
@@ -6891,7 +6896,7 @@
                 "$ref": "#/components/schemas/event.agent_2eevents.receiver.ChannelVia"
               }
             ],
-            "description": "slack | signal | telegram | plugin"
+            "description": "slack | signal | telegram | whatsapp | plugin"
           }
         },
         "required": [
@@ -6916,6 +6921,11 @@
           {
             "const": "telegram",
             "description": "Telegram (private chat, group, supergroup or forum topic).",
+            "type": "string"
+          },
+          {
+            "const": "whatsapp",
+            "description": "WhatsApp (DM or group).",
             "type": "string"
           },
           {
@@ -46935,6 +46945,220 @@
         "format": "uuid",
         "type": "string"
       },
+      "event.whatsapp_2eevents.output.WhatsAppEvent": {
+        "description": "Bus event: link/connection state. Any UI renders it; a UI that receives\n`LinkUrl` shows the payload as a QR.",
+        "oneOf": [
+          {
+            "description": "A QR payload to scan from the primary phone; rotates while pairing.",
+            "properties": {
+              "expires_at_ms": {
+                "description": "Unix ms after which the QR expires and a fresh one follows.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "LinkUrl",
+                "type": "string"
+              },
+              "url": {
+                "description": "Raw WhatsApp QR string rendered as a QR code by UIs.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "url",
+              "expires_at_ms"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Linking completed.",
+            "properties": {
+              "number": {
+                "description": "The account's E.164.",
+                "type": "string"
+              },
+              "type": {
+                "const": "Linked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "number"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Receiving messages.",
+            "properties": {
+              "type": {
+                "const": "Connected",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Stream ended; reconnecting after `retry_in_secs`.",
+            "properties": {
+              "retry_in_secs": {
+                "description": "Backoff before the next attempt.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "Disconnected",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "retry_in_secs"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Registration lost (device removed on the phone); back to `LinkUrl`.",
+            "properties": {
+              "type": {
+                "const": "Unlinked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Terminal mode: the channel only runs in `t --headless`.",
+            "properties": {
+              "type": {
+                "const": "DaemonOnly",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "event.whatsapp_2eevents.receiver.WhatsAppEvent": {
+        "description": "Bus event: link/connection state. Any UI renders it; a UI that receives\n`LinkUrl` shows the payload as a QR.",
+        "oneOf": [
+          {
+            "description": "A QR payload to scan from the primary phone; rotates while pairing.",
+            "properties": {
+              "expires_at_ms": {
+                "description": "Unix ms after which the QR expires and a fresh one follows.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "LinkUrl",
+                "type": "string"
+              },
+              "url": {
+                "description": "Raw WhatsApp QR string rendered as a QR code by UIs.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "url",
+              "expires_at_ms"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Linking completed.",
+            "properties": {
+              "number": {
+                "description": "The account's E.164.",
+                "type": "string"
+              },
+              "type": {
+                "const": "Linked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "number"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Receiving messages.",
+            "properties": {
+              "type": {
+                "const": "Connected",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Stream ended; reconnecting after `retry_in_secs`.",
+            "properties": {
+              "retry_in_secs": {
+                "description": "Backoff before the next attempt.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "Disconnected",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "retry_in_secs"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Registration lost (device removed on the phone); back to `LinkUrl`.",
+            "properties": {
+              "type": {
+                "const": "Unlinked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Terminal mode: the channel only runs in `t --headless`.",
+            "properties": {
+              "type": {
+                "const": "DaemonOnly",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "method.a2a.input.ContactPatch": {
         "description": "`contact_update`: each `Some` field replaces the contact's value; `grant` and `revoke`\nchange only the exports they name.",
         "properties": {
@@ -49380,8 +49604,8 @@
             "type": "boolean"
           },
           "default_desk": {
-            "default": true,
-            "description": "Desks without an explicit `memory:` field (R1-D7: on).",
+            "default": false,
+            "description": "Legacy Endless boolean for desks without an explicit `memory:` or\n`agent.memory_default.desk` (`true` = `Endless`; default `false`, so\ndesks default to `MemoryMode::Log` with a long tail).",
             "type": "boolean"
           },
           "default_meeting": {
@@ -53037,7 +53261,7 @@
           },
           {
             "const": "group",
-            "description": "A Slack channel; a Telegram group, supergroup or forum topic.",
+            "description": "A Slack channel; a Telegram group, supergroup or forum topic; a WhatsApp group.",
             "type": "string"
           }
         ]
@@ -53051,7 +53275,7 @@
                 "$ref": "#/components/schemas/method.agent.output.ChannelChat"
               }
             ],
-            "description": "dm | group — a Slack channel and a Telegram group, supergroup or forum topic are `group`; Signal is DM-only today."
+            "description": "dm | group — a Slack channel, a Telegram group/supergroup/forum topic, or a WhatsApp group (`@g.us`) are `group`; Signal is DM-only today."
           },
           "from": {
             "description": "The sender's label when it is not the owner (an allowed user), as the channel already names them.",
@@ -53061,7 +53285,7 @@
             ]
           },
           "title": {
-            "description": "The channel or group title when the channel knows it (Slack channel name without `#`, Telegram group title).",
+            "description": "The channel or group title when the channel knows it (Slack channel name without `#`, Telegram/WhatsApp group title).",
             "type": [
               "string",
               "null"
@@ -53073,7 +53297,7 @@
                 "$ref": "#/components/schemas/method.agent.output.ChannelVia"
               }
             ],
-            "description": "slack | signal | telegram | plugin"
+            "description": "slack | signal | telegram | whatsapp | plugin"
           }
         },
         "required": [
@@ -53098,6 +53322,11 @@
           {
             "const": "telegram",
             "description": "Telegram (private chat, group, supergroup or forum topic).",
+            "type": "string"
+          },
+          {
+            "const": "whatsapp",
+            "description": "WhatsApp (DM or group).",
             "type": "string"
           },
           {
@@ -55508,8 +55737,8 @@
             "type": "boolean"
           },
           "default_desk": {
-            "default": true,
-            "description": "Desks without an explicit `memory:` field (R1-D7: on).",
+            "default": false,
+            "description": "Legacy Endless boolean for desks without an explicit `memory:` or\n`agent.memory_default.desk` (`true` = `Endless`; default `false`, so\ndesks default to `MemoryMode::Log` with a long tail).",
             "type": "boolean"
           },
           "default_meeting": {
@@ -66473,7 +66702,7 @@
           },
           {
             "const": "group",
-            "description": "A Slack channel; a Telegram group, supergroup or forum topic.",
+            "description": "A Slack channel; a Telegram group, supergroup or forum topic; a WhatsApp group.",
             "type": "string"
           }
         ]
@@ -66487,7 +66716,7 @@
                 "$ref": "#/components/schemas/method.agent.receiver.ChannelChat"
               }
             ],
-            "description": "dm | group — a Slack channel and a Telegram group, supergroup or forum topic are `group`; Signal is DM-only today."
+            "description": "dm | group — a Slack channel, a Telegram group/supergroup/forum topic, or a WhatsApp group (`@g.us`) are `group`; Signal is DM-only today."
           },
           "from": {
             "description": "The sender's label when it is not the owner (an allowed user), as the channel already names them.",
@@ -66497,7 +66726,7 @@
             ]
           },
           "title": {
-            "description": "The channel or group title when the channel knows it (Slack channel name without `#`, Telegram group title).",
+            "description": "The channel or group title when the channel knows it (Slack channel name without `#`, Telegram/WhatsApp group title).",
             "type": [
               "string",
               "null"
@@ -66509,7 +66738,7 @@
                 "$ref": "#/components/schemas/method.agent.receiver.ChannelVia"
               }
             ],
-            "description": "slack | signal | telegram | plugin"
+            "description": "slack | signal | telegram | whatsapp | plugin"
           }
         },
         "required": [
@@ -66534,6 +66763,11 @@
           {
             "const": "telegram",
             "description": "Telegram (private chat, group, supergroup or forum topic).",
+            "type": "string"
+          },
+          {
+            "const": "whatsapp",
+            "description": "WhatsApp (DM or group).",
             "type": "string"
           },
           {
@@ -68915,8 +69149,8 @@
             "type": "boolean"
           },
           "default_desk": {
-            "default": true,
-            "description": "Desks without an explicit `memory:` field (R1-D7: on).",
+            "default": false,
+            "description": "Legacy Endless boolean for desks without an explicit `memory:` or\n`agent.memory_default.desk` (`true` = `Endless`; default `false`, so\ndesks default to `MemoryMode::Log` with a long tail).",
             "type": "boolean"
           },
           "default_meeting": {
@@ -139958,7 +140192,7 @@
               }
             ],
             "default": null,
-            "description": "137 D12 / §10: the memory mode of every desk session it opens;\n`None` = `agent.endless.default_desk`."
+            "description": "137 D12 / §10: the memory mode of every desk session it opens;\n`None` = `agent.memory_default.desk` (default `log`)."
           },
           "memory_effort": {
             "default": null,
@@ -141301,7 +141535,7 @@
               }
             ],
             "default": null,
-            "description": "137 D12 / §10: the memory mode of every desk session it opens;\n`None` = `agent.endless.default_desk`."
+            "description": "137 D12 / §10: the memory mode of every desk session it opens;\n`None` = `agent.memory_default.desk` (default `log`)."
           },
           "memory_effort": {
             "default": null,
@@ -143842,7 +144076,7 @@
               }
             ],
             "default": null,
-            "description": "137 D12 / §10: the memory mode of every desk session it opens;\n`None` = `agent.endless.default_desk`."
+            "description": "137 D12 / §10: the memory mode of every desk session it opens;\n`None` = `agent.memory_default.desk` (default `log`)."
           },
           "memory_effort": {
             "default": null,
@@ -172180,6 +172414,366 @@
           "origins",
           "updated_ms",
           "writer"
+        ],
+        "type": "object"
+      },
+      "method.whatsapp.output.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "method.whatsapp.output.WhatsAppEvent": {
+        "description": "Bus event: link/connection state. Any UI renders it; a UI that receives\n`LinkUrl` shows the payload as a QR.",
+        "oneOf": [
+          {
+            "description": "A QR payload to scan from the primary phone; rotates while pairing.",
+            "properties": {
+              "expires_at_ms": {
+                "description": "Unix ms after which the QR expires and a fresh one follows.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "LinkUrl",
+                "type": "string"
+              },
+              "url": {
+                "description": "Raw WhatsApp QR string rendered as a QR code by UIs.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "url",
+              "expires_at_ms"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Linking completed.",
+            "properties": {
+              "number": {
+                "description": "The account's E.164.",
+                "type": "string"
+              },
+              "type": {
+                "const": "Linked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "number"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Receiving messages.",
+            "properties": {
+              "type": {
+                "const": "Connected",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Stream ended; reconnecting after `retry_in_secs`.",
+            "properties": {
+              "retry_in_secs": {
+                "description": "Backoff before the next attempt.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "Disconnected",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "retry_in_secs"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Registration lost (device removed on the phone); back to `LinkUrl`.",
+            "properties": {
+              "type": {
+                "const": "Unlinked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Terminal mode: the channel only runs in `t --headless`.",
+            "properties": {
+              "type": {
+                "const": "DaemonOnly",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.whatsapp.output.WhatsAppStatus": {
+        "description": "Snapshot served by [`Status`], `/whatsapp status`, `whatsapp_status` and RPC.",
+        "properties": {
+          "allowed": {
+            "description": "Allowed E.164s (excluding the owner).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "device_name": {
+            "description": "Companion device name shown in WhatsApp › Linked devices (default `\"theuth\"`).",
+            "type": "string"
+          },
+          "number": {
+            "description": "The linked account's number, when registered.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner": {
+            "description": "Owner E.164.",
+            "type": "string"
+          },
+          "registered": {
+            "description": "`wa.db` holds a registration.",
+            "type": "boolean"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.whatsapp.output.WhatsAppEvent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Last state event; `None` before the supervisor has reported."
+          },
+          "threads": {
+            "description": "Contact → live session bindings.",
+            "items": {
+              "items": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/components/schemas/method.whatsapp.output.SessionId"
+                }
+              ],
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "state",
+          "registered",
+          "number",
+          "device_name",
+          "owner",
+          "allowed",
+          "threads"
+        ],
+        "type": "object"
+      },
+      "method.whatsapp.receiver.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "method.whatsapp.receiver.WhatsAppEvent": {
+        "description": "Bus event: link/connection state. Any UI renders it; a UI that receives\n`LinkUrl` shows the payload as a QR.",
+        "oneOf": [
+          {
+            "description": "A QR payload to scan from the primary phone; rotates while pairing.",
+            "properties": {
+              "expires_at_ms": {
+                "description": "Unix ms after which the QR expires and a fresh one follows.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "LinkUrl",
+                "type": "string"
+              },
+              "url": {
+                "description": "Raw WhatsApp QR string rendered as a QR code by UIs.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "url",
+              "expires_at_ms"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Linking completed.",
+            "properties": {
+              "number": {
+                "description": "The account's E.164.",
+                "type": "string"
+              },
+              "type": {
+                "const": "Linked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "number"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Receiving messages.",
+            "properties": {
+              "type": {
+                "const": "Connected",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Stream ended; reconnecting after `retry_in_secs`.",
+            "properties": {
+              "retry_in_secs": {
+                "description": "Backoff before the next attempt.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "Disconnected",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "retry_in_secs"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Registration lost (device removed on the phone); back to `LinkUrl`.",
+            "properties": {
+              "type": {
+                "const": "Unlinked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Terminal mode: the channel only runs in `t --headless`.",
+            "properties": {
+              "type": {
+                "const": "DaemonOnly",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.whatsapp.receiver.WhatsAppStatus": {
+        "description": "Snapshot served by [`Status`], `/whatsapp status`, `whatsapp_status` and RPC.",
+        "properties": {
+          "allowed": {
+            "description": "Allowed E.164s (excluding the owner).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "device_name": {
+            "description": "Companion device name shown in WhatsApp › Linked devices (default `\"theuth\"`).",
+            "type": "string"
+          },
+          "number": {
+            "description": "The linked account's number, when registered.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner": {
+            "description": "Owner E.164.",
+            "type": "string"
+          },
+          "registered": {
+            "description": "`wa.db` holds a registration.",
+            "type": "boolean"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.whatsapp.receiver.WhatsAppEvent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Last state event; `None` before the supervisor has reported."
+          },
+          "threads": {
+            "description": "Contact → live session bindings.",
+            "items": {
+              "items": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/components/schemas/method.whatsapp.receiver.SessionId"
+                }
+              ],
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "registered",
+          "device_name",
+          "owner",
+          "allowed",
+          "threads"
         ],
         "type": "object"
       }
@@ -203574,6 +204168,109 @@
       "x-theuth-owner": "artifact"
     },
     {
+      "name": "whatsapp_allow",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "number",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "whatsapp"
+    },
+    {
+      "name": "whatsapp_link",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "string"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "string"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "whatsapp"
+    },
+    {
+      "name": "whatsapp_remove_allowed",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "number",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "whatsapp"
+    },
+    {
+      "name": "whatsapp_status",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.whatsapp.output.WhatsAppStatus"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.whatsapp.receiver.WhatsAppStatus"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "whatsapp"
+    },
+    {
+      "name": "whatsapp_unlink",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "whatsapp"
+    },
+    {
       "name": "whiteboard_bind",
       "paramStructure": "by-position",
       "params": [
@@ -205663,6 +206360,17 @@
         },
         "topic": "web.scrape-progress",
         "version": 1
+      },
+      {
+        "exposure": "public",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.whatsapp_2eevents.receiver.WhatsAppEvent"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.whatsapp_2eevents.output.WhatsAppEvent"
+        },
+        "topic": "whatsapp.events",
+        "version": 1
       }
     ],
     "plugins": [
@@ -205714,7 +206422,8 @@
       "voice",
       "web",
       "webhooks",
-      "webprofile"
+      "webprofile",
+      "whatsapp"
     ],
     "protocolVersion": {
       "major": 1,

@@ -59,45 +59,49 @@ struct Cli {
     #[arg(short, long, num_args = 0..=1, default_missing_value = "")]
     prompt: Option<String>,
     /// Speak the Agent Client Protocol on stdio (for editors); implies no TUI and no RPC server.
-    #[arg(long, conflicts_with_all = ["headless", "serve", "prompt", "link_signal"])]
+    #[arg(long, conflicts_with_all = ["headless", "serve", "prompt", "link_signal", "link_whatsapp"])]
     acp: bool,
     /// Pair this machine as a Signal linked device (one-shot: prints a QR,
     /// waits for the scan, writes `signal.owner`/`device_name`, exits).
-    #[arg(long)]
+    #[arg(long, group = "link_device")]
     link_signal: bool,
-    /// Owner E.164 (`+15551234567`) for --link-signal; prompted on a TTY when absent.
-    #[arg(long, requires = "link_signal")]
+    /// Pair this machine as a WhatsApp linked device (one-shot: prints a QR,
+    /// waits for the scan, writes `whatsapp.owner`/`device_name`, exits).
+    #[arg(long, group = "link_device")]
+    link_whatsapp: bool,
+    /// Owner E.164 (`+15551234567`) for --link-signal / --link-whatsapp; prompted on a TTY when absent.
+    #[arg(long, requires = "link_device")]
     owner: Option<String>,
-    /// Device name shown in the phone's Linked devices list (default: config `signal.device_name`).
-    #[arg(long, requires = "link_signal")]
+    /// Device name shown in the phone's Linked devices list (default: config `signal.device_name` / `whatsapp.device_name`).
+    #[arg(long, requires = "link_device")]
     device_name: Option<String>,
     /// Print the Slack app manifest (paste into api.slack.com/apps → Create from manifest) and exit.
-    #[arg(long, conflicts_with_all = ["headless", "serve", "acp", "link_signal"])]
+    #[arg(long, conflicts_with_all = ["headless", "serve", "acp", "link_signal", "link_whatsapp"])]
     slack_manifest: bool,
     /// Interactive Slack setup: create the app from the manifest (or update
     /// `--app`), verify the bot and app-level tokens, set the owner, write the
     /// tokens into the secrets vault and the owner into config.yaml, exit.
-    #[arg(long, conflicts_with_all = ["headless", "serve", "acp", "link_signal", "slack_manifest", "telegram_setup", "prompt"])]
+    #[arg(long, conflicts_with_all = ["headless", "serve", "acp", "link_signal", "link_whatsapp", "slack_manifest", "telegram_setup", "prompt"])]
     slack_setup: bool,
     /// Existing Slack app id (`A…`) that --slack-setup updates to the manifest instead of creating one.
     #[arg(long, requires = "slack_setup")]
     app: Option<String>,
     /// Set up the Telegram bot: token into the vault, command menus, a pairing
     /// link, writes telegram.owner/enabled (design doc 98 §10.4).
-    #[arg(long, conflicts_with_all = ["headless", "serve", "acp", "link_signal", "slack_manifest", "slack_setup", "prompt"])]
+    #[arg(long, conflicts_with_all = ["headless", "serve", "acp", "link_signal", "link_whatsapp", "slack_manifest", "slack_setup", "prompt"])]
     telegram_setup: bool,
     /// Pair a phone with the running daemon (one-shot: prints a QR and the
     /// key, waits for the scan, exits). Needs `t --headless` on this box.
-    #[arg(long, conflicts_with_all = ["headless", "serve", "acp", "prompt", "link_signal", "slack_manifest", "slack_setup", "telegram_setup"])]
+    #[arg(long, conflicts_with_all = ["headless", "serve", "acp", "prompt", "link_signal", "link_whatsapp", "slack_manifest", "slack_setup", "telegram_setup"])]
     link: bool,
     /// Install this harness as a background service (launchd LaunchAgent or
     /// systemd user unit) that runs `t --headless` through the login shell,
     /// set `link.enabled: true`, start it, then pair it to your main harness
     /// as a node (design doc 32 §5.1).
-    #[arg(long, conflicts_with_all = ["headless", "serve", "acp", "prompt", "link_signal", "slack_manifest", "slack_setup", "telegram_setup", "link", "resume", "uninstall_service"])]
+    #[arg(long, conflicts_with_all = ["headless", "serve", "acp", "prompt", "link_signal", "link_whatsapp", "slack_manifest", "slack_setup", "telegram_setup", "link", "resume", "uninstall_service"])]
     install_service: bool,
     /// Stop and remove the service unit written by --install-service. The data dir is untouched.
-    #[arg(long, conflicts_with_all = ["headless", "serve", "acp", "prompt", "link_signal", "slack_manifest", "slack_setup", "telegram_setup", "link", "resume"])]
+    #[arg(long, conflicts_with_all = ["headless", "serve", "acp", "prompt", "link_signal", "link_whatsapp", "slack_manifest", "slack_setup", "telegram_setup", "link", "resume"])]
     uninstall_service: bool,
     /// Relay WebSocket URL for --install-service (`link.relay`); default: the configured relay.
     #[arg(long, requires = "install_service")]
@@ -110,20 +114,20 @@ struct Cli {
     no_pair: bool,
     /// Store a secret: value read from the terminal without echo (asked twice),
     /// or the first line of stdin when piped. Exit 0 with `stored NAME vN`.
-    #[arg(long, value_name = "NAME", conflicts_with_all = ["headless", "serve", "acp", "prompt", "resume", "link_signal", "slack_manifest", "slack_setup", "telegram_setup", "link", "install_service", "uninstall_service", "secret_rm", "secret_list"])]
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["headless", "serve", "acp", "prompt", "resume", "link_signal", "link_whatsapp", "slack_manifest", "slack_setup", "telegram_setup", "link", "install_service", "uninstall_service", "secret_rm", "secret_list"])]
     secret_set: Option<String>,
     /// Note shown in `secret_list` next to the name stored by --secret-set.
     #[arg(long, requires = "secret_set")]
     secret_note: Option<String>,
     /// Delete a secret and every version of it.
-    #[arg(long, value_name = "NAME", conflicts_with_all = ["headless", "serve", "acp", "prompt", "resume", "link_signal", "slack_manifest", "slack_setup", "telegram_setup", "link", "install_service", "uninstall_service", "secret_list"])]
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["headless", "serve", "acp", "prompt", "resume", "link_signal", "link_whatsapp", "slack_manifest", "slack_setup", "telegram_setup", "link", "install_service", "uninstall_service", "secret_list"])]
     secret_rm: Option<String>,
     /// List secrets: names, versions, notes, dates. Never values.
-    #[arg(long, conflicts_with_all = ["headless", "serve", "acp", "prompt", "resume", "link_signal", "slack_manifest", "slack_setup", "telegram_setup", "link", "install_service", "uninstall_service"])]
+    #[arg(long, conflicts_with_all = ["headless", "serve", "acp", "prompt", "resume", "link_signal", "link_whatsapp", "slack_manifest", "slack_setup", "telegram_setup", "link", "install_service", "uninstall_service"])]
     secret_list: bool,
     /// Check the release manifest once, verify, replace this binary on disk
     /// (or `brew upgrade theuth` for a Homebrew install), print one line, exit (39 §3.2).
-    #[arg(long, conflicts_with_all = ["headless", "serve", "acp", "prompt", "resume", "link_signal", "slack_manifest", "slack_setup", "telegram_setup", "link", "install_service", "uninstall_service", "secret_set", "secret_rm", "secret_list"])]
+    #[arg(long, conflicts_with_all = ["headless", "serve", "acp", "prompt", "resume", "link_signal", "link_whatsapp", "slack_manifest", "slack_setup", "telegram_setup", "link", "install_service", "uninstall_service", "secret_set", "secret_rm", "secret_list"])]
     update: bool,
     /// With `--update`: stop the user cells running on this data dir's engine instead of
     /// refusing when no terminal can ask `wait / stop / cancel` (171 §5.3 F6).
@@ -135,7 +139,7 @@ struct Cli {
     /// Print the app library compatibility hash this binary was built with and
     /// exit (46 §2.1): the updater checks a staged `theuth-app-parser-<hash>` helper
     /// against it. Before config, logging or any plugin.
-    #[arg(long, conflicts_with_all = ["headless", "serve", "acp", "prompt", "resume", "link_signal", "slack_manifest", "slack_setup", "telegram_setup", "link", "install_service", "uninstall_service", "secret_set", "secret_rm", "secret_list", "update"])]
+    #[arg(long, conflicts_with_all = ["headless", "serve", "acp", "prompt", "resume", "link_signal", "link_whatsapp", "slack_manifest", "slack_setup", "telegram_setup", "link", "install_service", "uninstall_service", "secret_set", "secret_rm", "secret_list", "update"])]
     app_parser_hash: bool,
     /// 221 B10: print NOTICE, LICENSE (AGPL-3.0) and THIRD-PARTY-NOTICES, embedded at build time,
     /// and exit. The CLI archives carry only `t` and its helper (the updater refuses other entries).
@@ -144,7 +148,7 @@ struct Cli {
     /// 57 §11.4: fold the captured training rows of a decision family prefix (`meeting`) into
     /// the phrasing-bench fixture shape (or laya's typed-decisions rows with --format laya),
     /// print (or --out) and exit. Reads <data_dir>/decisions/training/<prefix>/*.jsonl.
-    #[arg(long, value_name = "PREFIX", conflicts_with_all = ["headless", "serve", "acp", "prompt", "resume", "link_signal", "slack_manifest", "slack_setup", "telegram_setup", "link", "install_service", "uninstall_service", "secret_set", "secret_rm", "secret_list", "update"])]
+    #[arg(long, value_name = "PREFIX", conflicts_with_all = ["headless", "serve", "acp", "prompt", "resume", "link_signal", "link_whatsapp", "slack_manifest", "slack_setup", "telegram_setup", "link", "install_service", "uninstall_service", "secret_set", "secret_rm", "secret_list", "update"])]
     decision_export: Option<String>,
     /// --decision-export: only day files from this date on (YYYY-MM-DD).
     #[arg(long, requires = "decision_export", value_name = "YYYY-MM-DD")]
@@ -158,7 +162,7 @@ struct Cli {
     /// 58 step 12: load ONNX Runtime and print the execution provider sessions get, run the
     /// STT encoder once on 5 s of silence, open the decision checkpoint and run one question,
     /// each with its ms and device; exit 2 naming what is missing. `$ORT_DYLIB_PATH` honoured.
-    #[arg(long, conflicts_with_all = ["headless", "serve", "acp", "prompt", "resume", "link_signal", "slack_manifest", "slack_setup", "telegram_setup", "link", "install_service", "uninstall_service", "secret_set", "secret_rm", "secret_list", "update", "decision_export"])]
+    #[arg(long, conflicts_with_all = ["headless", "serve", "acp", "prompt", "resume", "link_signal", "link_whatsapp", "slack_manifest", "slack_setup", "telegram_setup", "link", "install_service", "uninstall_service", "secret_set", "secret_rm", "secret_list", "update", "decision_export"])]
     bench_models: bool,
     /// --bench-models: override `models.accelerator` (`auto` | `cpu` | `webgpu` | `directml` | `cuda`).
     #[arg(long, requires = "bench_models", value_name = "ACCEL")]
@@ -1317,18 +1321,19 @@ agent:
 #   run_timeout_secs: 1800   # a run still going after this is cancelled and reported as `timeout`
 
 # subsystems:                # which subsystems this engine starts for its role (design doc 226); auto | on | off each.
-#                            # auto follows the rule: dreaming/signal/slack/telegram run only on the mesh hub (channels stay
+#                            # auto follows the rule: dreaming/signal/slack/telegram/whatsapp run only on the mesh hub (channels stay
 #                            # control-only elsewhere and move with the lease); meeting/voice/talk need an interactive host
 #                            # (desktop app, TUI — never `t --headless`) and an audio device; computer needs a display (Xvfb counts).
 #                            # on: start regardless; off: never. `<name>.enabled: false` still switches a subsystem off.
 #   meeting: auto
-#   voice: auto              # on: voice notes in/out on a headless hub's Signal/Slack (design doc 45)
+#   voice: auto              # on: voice notes in/out on a headless hub's Signal/Slack/WhatsApp (design doc 45)
 #   talk: auto
 #   computer: auto
 #   dreaming: auto
 #   signal: auto
 #   slack: auto
 #   telegram: auto
+#   whatsapp: auto
 
 # mesh:                      # engines form a leaderless mesh over iroh; hub duties are a lease won by stability (design doc 67 §4). `t mesh status|pair|add|remove|hub`
 #   relay: https://iroh.relay.theuth.io   # iroh relay when hole punching fails; self-host: your `iroh-relay` URL; `none` → bind locally, never dial a relay
@@ -1639,6 +1644,12 @@ rpc:
 #   tools: all              # all | errors | none — activity cards per tool batch
 #   reasoning: true         # reasoning text in the expandable quote (the thinking indicator stays)
 #   approvals: all          # all | threads — where approvals/questions for non-Telegram sessions go (98 §10.1)
+
+# whatsapp:                 # WhatsApp frontend; runs in `t --headless`. Pair with `t --link-whatsapp`.
+#   enabled: true           # daemon starts the channel when linked
+#   device_name: theuth     # shown in the phone's Linked devices list
+#   owner: \"+15551234567\"   # set by --link-whatsapp / whatsapp_link; owner-only commands
+#   allowed: []             # more E.164s; each gets its own thread
 ";
 
 const DEFAULT_AGENTS: &str =
@@ -2146,6 +2157,8 @@ async fn run() -> anyhow::Result<()> {
         }
     } else if cli.link_signal {
         Host::Signal
+    } else if cli.link_whatsapp {
+        Host::WhatsApp
     } else if cli.acp {
         Host::Acp
     } else if cli.prompt.is_some() {
@@ -2306,6 +2319,14 @@ async fn run() -> anyhow::Result<()> {
                 device_name: cli.device_name,
             }),
         })]
+    } else if cli.link_whatsapp {
+        vec![Box::new(whatsapp::WhatsAppPlugin {
+            channel: false,
+            link: Some(whatsapp::LinkOpts {
+                owner: cli.owner,
+                device_name: cli.device_name,
+            }),
+        })]
     } else if cli.acp {
         // stdout is the protocol channel: no TUI, no line printer; tracing
         // already goes to the file (06 §8.13).
@@ -2349,6 +2370,10 @@ async fn run() -> anyhow::Result<()> {
             }),
             Box::new(slack::SlackPlugin { channel: false }),
             Box::new(telegram::TelegramPlugin { channel: false }),
+            Box::new(whatsapp::WhatsAppPlugin {
+                channel: false,
+                link: None,
+            }),
             Box::new(rpc_compose::AcpPlugin {
                 remote: None,
                 module: rpc_module,
@@ -2373,7 +2398,7 @@ async fn run() -> anyhow::Result<()> {
 
     // The pairing-only run and an attached client have no registry to
     // expect participants on.
-    if cli.link_signal || attached_client {
+    if cli.link_signal || cli.link_whatsapp || attached_client {
         let count = plugins.len() as u64;
         for (i, plugin) in plugins.into_iter().enumerate() {
             let name = plugin.name();
@@ -2495,6 +2520,7 @@ fn rpc_composition(
         talk::rpc_module(server.clone()),
         tasks::rpc_module(server.clone()),
         telegram::rpc_module(server.clone()),
+        whatsapp::rpc_module(server.clone()),
         tools::rpc_module(server.clone()),
         update::rpc_module(server.clone()),
         web::rpc_module(server.clone()),
@@ -2712,6 +2738,10 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
         }),
         Box::new(slack::SlackPlugin { channel: headless }),
         Box::new(telegram::TelegramPlugin { channel: headless }),
+        Box::new(whatsapp::WhatsAppPlugin {
+            channel: headless,
+            link: None,
+        }),
         Box::new(link::LinkPlugin),
         Box::new(nodes::NodesPlugin),
         Box::new(schedule::SchedulePlugin),
@@ -2885,6 +2915,12 @@ fn hub_subsystem(name: &'static str, daemon: bool) -> Option<subsystems::HubSubs
         "telegram" => Box::new(move |hub| {
             Some(Box::new(telegram::TelegramPlugin {
                 channel: daemon && hub,
+            }) as Box<dyn Plugin>)
+        }),
+        "whatsapp" => Box::new(move |hub| {
+            Some(Box::new(whatsapp::WhatsAppPlugin {
+                channel: daemon && hub,
+                link: None,
             }) as Box<dyn Plugin>)
         }),
         other => {
@@ -3315,5 +3351,43 @@ mod tests {
         assert_eq!(resolve_worker_threads_from(Some("8"), Some("6"), 2), 8);
         assert_eq!(resolve_worker_threads_from(Some(""), Some("  "), 2), 4);
         assert_eq!(resolve_worker_threads_from(None, Some("6"), 2), 6);
+    }
+
+    #[test]
+    fn cli_link_whatsapp_and_signal_share_owner_and_device_name() {
+        let wa = Cli::try_parse_from([
+            "t",
+            "--link-whatsapp",
+            "--owner",
+            "+15551234567",
+            "--device-name",
+            "theuth",
+        ])
+        .expect("--link-whatsapp parses with --owner and --device-name");
+        assert!(wa.link_whatsapp);
+        assert!(!wa.link_signal);
+        assert_eq!(wa.owner.as_deref(), Some("+15551234567"));
+        assert_eq!(wa.device_name.as_deref(), Some("theuth"));
+
+        let sig = Cli::try_parse_from([
+            "t",
+            "--link-signal",
+            "--owner",
+            "+15551234567",
+            "--device-name",
+            "theuth",
+        ])
+        .expect("--link-signal still parses with --owner and --device-name");
+        assert!(sig.link_signal);
+        assert!(!sig.link_whatsapp);
+
+        assert!(
+            Cli::try_parse_from(["t", "--link-signal", "--link-whatsapp"]).is_err(),
+            "--link-signal and --link-whatsapp must be mutually exclusive"
+        );
+        assert!(
+            Cli::try_parse_from(["t", "--owner", "+15551234567"]).is_err(),
+            "--owner requires --link-signal or --link-whatsapp"
+        );
     }
 }

@@ -379,7 +379,7 @@ between them. Iterate on the mock with the reader, then build. A clickable flow 
 `app`; the faithful look of a screen is a page.
 `show{content, name: "x.html", height?}` renders one self-contained HTML document — its own
 `<style>`/`<script>`, CDN libraries allowed — live inline in the theuth app (desktop, web,
-phone) in a sandboxed frame themed like the chat; Slack/Telegram/Signal get the file, the TUI
+phone) in a sandboxed frame themed like the chat; Slack/Telegram/Signal/WhatsApp get the file, the TUI
 the source. Nothing comes back from a page: a button that should reach you is an `app`, not a
 page.
 

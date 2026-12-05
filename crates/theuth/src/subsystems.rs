@@ -75,6 +75,7 @@ pub const RULES: &[Rule] = &[
     Rule { name: "signal", needs: &[Need::Hub] },
     Rule { name: "slack", needs: &[Need::Hub] },
     Rule { name: "telegram", needs: &[Need::Hub] },
+    Rule { name: "whatsapp", needs: &[Need::Hub] },
     Rule { name: "meeting", needs: &[Need::User, Need::Display] },
     Rule { name: "voice", needs: &[Need::User] },
     Rule { name: "talk", needs: &[Need::User] },
@@ -83,7 +84,7 @@ pub const RULES: &[Rule] = &[
 
 /// The channel plugins: off the hub they still start, control-only (`channel: false`: the
 /// actor and tools, no listener), so status/linking RPCs answer.
-pub const CHANNELS: [&str; 3] = ["signal", "slack", "telegram"];
+pub const CHANNELS: [&str; 4] = ["signal", "slack", "telegram", "whatsapp"];
 
 /// What the host offers, probed once at start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -394,7 +395,7 @@ mod tests {
         for name in ["meeting", "voice", "talk", "computer"] {
             assert!(matches!(d(name, Override::Auto, &NODE), Decision::Skip(_)), "{name}");
         }
-        for name in ["dreaming", "signal", "slack", "telegram"] {
+        for name in ["dreaming", "signal", "slack", "telegram", "whatsapp"] {
             assert_eq!(d(name, Override::Auto, &NODE), Decision::FollowHub, "{name}");
         }
     }

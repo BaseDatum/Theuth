@@ -18,7 +18,7 @@ An app is one of several ways the agent can show you something. The others are s
 | A running website, such as your dev server | The `show_web` tool | A real page in a web view tile (see [Web views](/docs/workspace/web-views)) |
 | An app panel | The `app` tool | Yes: queries read live, actions run tools |
 
-The static kinds are called *surfaces*: the model writes a fence, each frontend renders it as well as it can. The desktop draws it, the TUI prints a text rendering, and Slack, Signal and Telegram receive it as a PNG picture drawn by a connected desktop or web client (set `pictures: false` in that channel's config to send the text fallback instead; default `true`). The native macOS and Windows companions show the same pictures in their Ask bar answers. An app is different because it keeps running after the agent's turn is over: it talks to the engine on its own. A live HTML page is also different from an app: it can run its own scripts, but it has no bindings to your tools, so it is the right choice for a mockup or a visual explainer and the wrong one for a control panel.
+The static kinds are called *surfaces*: the model writes a fence, each frontend renders it as well as it can. The desktop draws it, the TUI prints a text rendering, and Slack, Signal, Telegram and WhatsApp receive it as a PNG picture drawn by a connected desktop or web client (set `pictures: false` in that channel's config to send the text fallback instead; default `true`). The native macOS and Windows companions show the same pictures in their Ask bar answers. An app is different because it keeps running after the agent's turn is over: it talks to the engine on its own. A live HTML page is also different from an app: it can run its own scripts, but it has no bindings to your tools, so it is the right choice for a mockup or a visual explainer and the wrong one for a control panel.
 
 The agent decides between a static picture and an app on its own, but you can simply ask: "build me a panel for …", "make this a clickable prototype", "I want a form that …". If you want a picture rather than a screen, say so ("draw a diagram", "show me a table"). You can also promote an inline `openui` fence from a reply into a real app by hovering it and choosing **Open as app** (desktop only; no model turn is spent).
 
@@ -29,7 +29,7 @@ The agent decides between a static picture and an app on its own, but you can si
 | Desktop app | The live panel: the artifact card in chat opens it on the right, the `/artifacts` explorer and search also open it |
 | Browser UI through the relay (`/link`) | The same bundle, so the same live panel, from any paired device |
 | TUI | A receipt card marked `interactive on desktop/web`; `Ctrl+O` shows the `.openui` source read-only, `o` opens the file with the OS, `/apps` lists them |
-| Signal / Telegram | The `.openui` source as a file, captioned with a note that it is interactive on desktop/web |
+| Signal / Telegram / WhatsApp | The `.openui` source as a file, captioned with a note that it is interactive on desktop/web |
 | Slack | One card with the app's title and `Interactive in theuth · not runnable in Slack`; the source is not uploaded |
 | ACP clients | The usual artifact link to the `.openui` file |
 
@@ -96,7 +96,7 @@ In the TUI, `/apps` lists the session's apps (`⏎` opens the source with the OS
 
 There is no share link for an `.openui` app. Share links (`https://<relay>/d#…`) exist only for notes, knowledge concepts and boards; see [Documents, notes and boards](/docs/workspace/documents). An app runs for you on your own paired devices through the relay-served UI; a third party cannot be given a link to it.
 
-What you *can* hand over is the source: `Save as…` / `Download` in the desktop, `e` in the TUI `/apps` picker, or the `.openui` file Signal and Telegram receive. The recipient can read it, or paste it to their own agent, but it will not run outside your engine.
+What you *can* hand over is the source: `Save as…` / `Download` in the desktop, `e` in the TUI `/apps` picker, or the `.openui` file Signal, Telegram and WhatsApp receive. The recipient can read it, or paste it to their own agent, but it will not run outside your engine.
 
 If what you want to show someone is a real web app (a dev server on a local port, or a built static folder), the agent can publish it at a public `https://` address with `share_publish`; you approve the publish and can stop it at any time. See [Public sharing](/docs/automation/sharing). To look at that dev server yourself beside the chat, ask for a web view tile ([Web views](/docs/workspace/web-views)).
 
@@ -135,4 +135,4 @@ Every app's root is a `Card`, which acts as the page; layout inside it uses `Sta
 - `crates/js-runtime`: the in-process OpenUI checker and merger
 - `crates/desktop/ui/src/components/apps`: the live panel and theme
 - `crates/tui/src/components/artifacts_apps.rs`: `/apps` and `/artifacts`
-- `crates/slack`, `crates/signal`, `crates/telegram`: app cards and channel pictures
+- `crates/slack`, `crates/signal`, `crates/telegram`, `crates/whatsapp`: app cards and channel pictures

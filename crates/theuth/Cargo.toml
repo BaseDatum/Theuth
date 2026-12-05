@@ -74,6 +74,7 @@ serde_json = { workspace = true }
 signal = { workspace = true }
 slack = { workspace = true }
 telegram = { workspace = true }
+whatsapp = { workspace = true }
 tui = { workspace = true }
 tokio = { workspace = true }
 anyhow = { workspace = true }

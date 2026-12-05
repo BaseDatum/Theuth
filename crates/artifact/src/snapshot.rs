@@ -1,5 +1,5 @@
 //! Fence snapshots (design doc 164 D3–D6): a connected desktop/web client draws a picture
-//! fence as a PNG for the Signal, Telegram and Slack adapters. Same shape as `page_preview`
+//! fence as a PNG for the Signal, Telegram, WhatsApp and Slack adapters. Same shape as `page_preview`
 //! ([`crate::preview`]): publish [`FenceSnapshotRequested`], wait for answers through
 //! [`answer`] (RPC `answer_fence_snapshot`), publish [`FenceSnapshotResolved`]. [`render`] is
 //! one round trip; [`paint`] splits a channel message into text and pictures, drawing every
@@ -37,7 +37,7 @@ const CACHE: usize = 64;
 const RECENT: usize = 64;
 /// Largest PNG accepted, in bytes (D4).
 pub const MAX_PNG: usize = 4 * 1024 * 1024;
-/// Frame width for phone channels (Signal, Telegram), CSS px (D4).
+/// Frame width for phone channels (Signal, Telegram, WhatsApp), CSS px (D4).
 pub const PHONE_WIDTH: u32 = 560;
 /// Frame width for Slack, CSS px (D4).
 pub const SLACK_WIDTH: u32 = 720;

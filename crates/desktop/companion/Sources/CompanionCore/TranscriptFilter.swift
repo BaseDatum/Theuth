@@ -1438,6 +1438,9 @@ public enum TranscriptFilter {
             else { whereStr = "Slack · channel" }
         case "signal":
             whereStr = "Signal"
+        case "whatsapp":
+            if o.chat == "group" { whereStr = "WhatsApp · \(o.title?.isEmpty == false ? o.title! : "group")" }
+            else { whereStr = "WhatsApp" }
         case "telegram":
             if o.chat == "dm" { whereStr = "Telegram · DM" }
             else { whereStr = "Telegram · \(o.title?.isEmpty == false ? o.title! : "group")" }

@@ -1,6 +1,6 @@
 ---
 title: CLI
-description: Every flag and subcommand of the t binary, the theuth-relay and theuth-share-edge flags, the TUI slash commands and key bindings, and the Signal, Slack and Telegram command sets, as implemented.
+description: Every flag and subcommand of the t binary, the theuth-relay and theuth-share-edge flags, the TUI slash commands and key bindings, and the Signal, Slack, Telegram and WhatsApp command sets, as implemented.
 ---
 
 The binary is `t` (`t --version` prints the release). From a checkout,
@@ -12,12 +12,13 @@ each other; most subcommands talk to a running engine over JSON-RPC.
 | Invocation | What it does |
 |---|---|
 | `t` | terminal UI. If an engine is already running on this data dir, the TUI attaches to it instead of starting a second one |
-| `t --headless` | engine only: JSON-RPC on `rpc.listen` (default `127.0.0.1:7777`) with the bearer in `<data_dir>/token`; the Signal, Slack and Telegram channels run only here. Implies `--serve` |
+| `t --headless` | engine only: JSON-RPC on `rpc.listen` (default `127.0.0.1:7777`) with the bearer in `<data_dir>/token`; the Signal, Slack, Telegram and WhatsApp channels run only here. Implies `--serve` |
 | `t --serve` | start the TUI and also bind `rpc.listen` (without it the engine still serves on an ephemeral loopback port recorded in `engine.json`) |
 | `t --resume <id>` | open an existing session in the TUI |
 | `t -p "prompt"`, `t --prompt "prompt"` | print mode: stream the reply as lines, exit when the turn ends; `-p` alone reads the prompt from stdin (`echo "prompt" \| t -p`). Approvals are answered by typing `y` or `n` on stdin; a closed stdin denies them |
 | `t --acp` | Agent Client Protocol on stdio, for editors: `agent_servers: {"theuth": {"command": "t", "args": ["--acp"]}}`. Runs a reduced plugin set: no schedules, mesh, link, nodes, roster, tasks, sandboxes, public sharing, contacts, meetings, voice or talk |
 | `t --link-signal [--owner +15551234567] [--device-name <n>]` | pair as a Signal linked device: prints a QR, waits for the scan, writes `signal.owner` and `signal.device_name`, exits. `--owner` is prompted on a TTY when absent |
+| `t --link-whatsapp [--owner +15551234567] [--device-name <n>]` | pair as a WhatsApp linked device: prints a QR, waits for the scan, writes `whatsapp.owner` and `whatsapp.device_name`, exits. `--owner` is prompted on a TTY when absent |
 | `t --link` | pair a phone or browser with the running engine on this machine (one-shot QR and key); needs `t --headless` here |
 | `t --install-service [--relay <url>] [--name <n>] [--no-pair]` | write a launchd LaunchAgent, systemd user unit or Windows Task Scheduler logon task that runs `t --headless` (through your login shell on macOS and Linux), set `link.enabled`, start it, print the key and QR to pair it as a node (`/nodes add <key>` on the main harness) |
 | `t --uninstall-service` | remove that unit; data dir and pairings stay |
@@ -211,7 +212,7 @@ with its name and sent as typed.
 | `/sandbox [desktop <name>]` | sandbox VMs |
 
 There is no `/help`, `/status` or `/doctor` in the TUI; `/status` exists on
-Signal and Telegram and `status` on Slack. The desktop app has its own
+Signal, Telegram and WhatsApp and `status` on Slack. The desktop app has its own
 command list that mirrors this one and adds `/escalate [model|off]` (the
 decision model's tier-2 model), `/subagent [model|off]` (default model for
 subagents), `/builtins` (built-in tool switches), `/skill:<name>` (park a
@@ -252,7 +253,7 @@ all), `/secrets` (`a` add, `r` replace, `h` history, `d` delete),
 `/terminals` (`↑↓ PgUp PgDn` history, `←→` pan, `r` refresh, `i` type, `Esc`
 close), `/search` (`Tab` filters, `↑↓` results, `Enter` open or attach).
 
-## Signal commands
+## Signal and WhatsApp commands
 
 Texts to the linked number. Unknown words return `/help`; prefixes
 complete.
@@ -267,6 +268,7 @@ for a local server).
 
 Owner only: `/approvals on|off [always]`, `/approve <code>`, `/deny <code>`
 (a bare code counts as `/approve`), `/signal [status|link|allow <n>|rm <n>|unlink]`,
+`/whatsapp [status|link|allow <n>|rm <n>|unlink]`,
 `/communication [on|off [always]]`, `/peers [<query> | scope owner|isolated [alias]]`,
 `/requests [<id> | answer <id> <text>]`, `/broadcast [--next] running|roots|<id>[,<id>…] <text>`,
 `/a2a [reload]`, `/share [list|stop [<id>|all]]` (`/share stop` alone stops

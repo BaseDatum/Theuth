@@ -25,7 +25,7 @@ Knowledge concepts, meeting notes and notebook notes are documents too: they ope
 
 ## Artifacts: files the agent shows you
 
-When the deliverable is a file, the agent calls `show` instead of pasting the content into its reply. You get a card in the chat with the file's name, kind and size; clicking it opens the file in a panel on the right (desktop) or renders it inline (TUI). In Slack, Signal and Telegram the file lands in the bound thread, chat or topic.
+When the deliverable is a file, the agent calls `show` instead of pasting the content into its reply. You get a card in the chat with the file's name, kind and size; clicking it opens the file in a panel on the right (desktop) or renders it inline (TUI). In Slack, Signal, Telegram and WhatsApp the file lands in the bound thread, chat or topic.
 
 `show` takes exactly one of:
 
@@ -70,7 +70,7 @@ In the TUI, `Ctrl+O` expands a card inline (long text is capped at 200 lines) an
 - **Checked before publishing.** `show` first renders the page hidden in a connected desktop or web app and refuses to publish it when its console logs an error; the agent fixes it with `edits`, or publishes anyway with `check: false`. With no app connected, the page is published unchecked. The receipt says where it was checked (`checked on desktop: height 612`).
 - **Error chip.** When a published page later logs errors, the frame's toolbar shows them (the first 20).
 - **`page_preview{path | html, width?}`** renders a page hidden without publishing it and returns its height and console (log, info, warning, error, uncaught exceptions). Width 240 to 1600 px, default 728; pages up to 512,000 characters. It fails fast with `no renderer connected` when no desktop or web client is open.
-- **Elsewhere.** Slack, Signal and Telegram receive the `.html` file; the TUI shows its source and `o` opens it in your browser through the OS.
+- **Elsewhere.** Slack, Signal, Telegram and WhatsApp receive the `.html` file; the TUI shows its source and `o` opens it in your browser through the OS.
 
 Pages suit mockups, dashboards and visual explainers. For a screen whose buttons run tools, the agent builds an [app](/docs/workspace/apps); for a running website such as your dev server, it opens a [web view](/docs/workspace/web-views).
 

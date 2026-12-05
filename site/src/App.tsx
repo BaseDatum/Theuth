@@ -323,6 +323,10 @@ const SURFACES: { group: string; doc: string; items: { name: string; href?: stri
         name: "Telegram",
         body: "t --telegram-setup, then headless. The bot's chat gets a topic per session; replies stream as a live draft with a Stop button; approvals are Allow and Deny buttons.",
       },
+      {
+        name: "WhatsApp",
+        body: "t --link-whatsapp, then headless. Links by QR as a companion device; texts become turns in a per-contact session; approvals are answered with a thumbs-up.",
+      },
     ],
   },
 ];
@@ -650,7 +654,7 @@ export function App() {
                 editor agent and an MCP server. Plugins are Rust crates on a
                 typed message bus. Every frontend attaches over JSON-RPC: the
                 TUI, the desktop app, a phone through the relay, Slack, Signal,
-                Telegram, your editor. One binary, one data directory, one set
+                Telegram, WhatsApp, your editor. One binary, one data directory, one set
                 of approvals.
               </p>
               <ul className="mt-8 flex flex-wrap gap-x-6 gap-y-2 font-mono text-[13px] text-fg-3">
@@ -695,7 +699,7 @@ export function App() {
                 allow, ask or deny. By default read-only tools run and
                 mutating and destructive ones ask, in the thread you are in: a
                 card in the TUI or the app, Allow and Deny in Slack or Telegram, a
-                thumbs-up on Signal. Some tools are human-only: publishing to
+                thumbs-up on Signal or WhatsApp. Some tools are human-only: publishing to
                 the web waits for you, in person. Any builtin category can be
                 off for one chat or for good.
               </p>

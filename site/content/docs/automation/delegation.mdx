@@ -18,7 +18,7 @@ Delegation is theuth spawning a **child session** to do part of a job: a researc
 - **For external harnesses:** the harness installed and logged in, plus an entry in `~/.theuth/acp/agents.yaml` (added with `/acp add …` or Settings › Agent › **Harnesses**, below). Anything that speaks ACP v1 over stdio works.
 - **For other machines:** a paired node or mesh engine, see [Mesh](/docs/automation/mesh).
 
-No special mode is needed: delegation works in the desktop app, the terminal UI, and in `t --headless` behind Slack, Signal and Telegram.
+No special mode is needed: delegation works in the desktop app, the terminal UI, and in `t --headless` behind Slack, Signal, Telegram and WhatsApp.
 
 ## How it works
 
@@ -182,7 +182,7 @@ Stop is scoped. A plain stop ends the **root only**; its running subagents keep 
 |---|---|---|
 | Desktop | Click the stop button, or press Esc | Press and hold the stop button, slide up to arm "Stop everything · N agents" and release; or hold Esc for 0.7 s; or tap Esc three times within 1 s |
 | Terminal UI | Esc, or `/cancel` | Esc three times within 1 s (prints `stopped N agents`) |
-| Slack, Signal, Telegram | Cancel commands and buttons | Not available |
+| Slack, Signal, Telegram, WhatsApp | Cancel commands and buttons | Not available |
 
 On an ACP child, a stop sends `session/cancel` and kills the process after 5 s.
 
@@ -226,7 +226,7 @@ Above the Inbox list, the agent graph draws your sessions, native subagents, ACP
 | `/peers scope owner\|isolated [alias]` | Promote or isolate a root (owner only; no model tool does this) |
 | Settings › Network › Messaging | Desktop switches for the same global and per-chat state |
 
-Scope: roots you open from the desktop or terminal are `owner` scope and may also reach other owner roots; roots created by a routine, an ACP client (`t --acp`), or a non-owner Slack/Signal/Telegram contact are `isolated` to their own tree. Children always belong to their parent's tree. The model never sees another root's title, cwd or transcript.
+Scope: roots you open from the desktop or terminal are `owner` scope and may also reach other owner roots; roots created by a routine, an ACP client (`t --acp`), or a non-owner Slack/Signal/Telegram/WhatsApp contact are `isolated` to their own tree. Children always belong to their parent's tree. The model never sees another root's title, cwd or transcript.
 
 ### `spawn_subagent` arguments
 
@@ -324,12 +324,12 @@ The generated file ships the `opencode` and `codex-acp` entries commented out. `
 | `/cost`, desktop **CostPill** | Direct, descendants and total spend with a per-child table |
 | Slack | Each subagent gets its own thread; a live board of descendants in the parent thread; `/theuth agents` shows the tree |
 | Telegram | With Topics on, each subagent gets its own topic (`↳ <name>`, renamed to `↳ <name> · <title>`); without topics it runs inline behind a `↳ spawned **name**` marker that you can reply to; a live board of descendants in the parent (8 rows, then `… n more`, `agents · all idle` when done); `/agents` shows the tree with **Cancel** and **Close topic** buttons |
-| `t --acp` | Run theuth itself as an ACP agent inside an editor (Zed: `agent_servers: {"theuth": {"command": "t", "args": ["--acp"]}}`); sessions opened this way are `isolated` scope. With an engine already running it attaches to that engine. Otherwise it loads a reduced plugin set (tools, secrets, knowledge, documents, web, browser, code index, routes, computer, artifacts, apps, the agent loop, dreaming, autoresearch and cells) and **no** routines, roster, tasks, mesh, sandboxes, meetings or voice; Slack, Signal and Telegram load without their channel (status only) |
+| `t --acp` | Run theuth itself as an ACP agent inside an editor (Zed: `agent_servers: {"theuth": {"command": "t", "args": ["--acp"]}}`); sessions opened this way are `isolated` scope. With an engine already running it attaches to that engine. Otherwise it loads a reduced plugin set (tools, secrets, knowledge, documents, web, browser, code index, routes, computer, artifacts, apps, the agent loop, dreaming, autoresearch and cells) and **no** routines, roster, tasks, mesh, sandboxes, meetings or voice; Slack, Signal, Telegram and WhatsApp load without their channel (status only) |
 
 ## Safety and permissions
 
 - **Nothing about spawning is a privilege by itself.** `spawn_subagent` is a read-only tool and does not ask. The gate is `agent.communication`: off hides the spawn and messaging tools and blocks delivery; `/communication off` on a session opts that tree out underneath a global on. Session opt-outs are memory-only.
-- **Children ask you, not the parent.** A native child's mutating/destructive calls go through the normal `tools.policy` and surface as Allow/Deny cards on the child session and in the Inbox (TUI `[y]`/`[n]`, desktop card, Slack or Telegram buttons, Signal 👍/👎 or `/approve <code>`); unanswered cards deny after `tools.approval_timeout_secs` (300 s). The parent transcript shows a pointer card to the waiting child.
+- **Children ask you, not the parent.** A native child's mutating/destructive calls go through the normal `tools.policy` and surface as Allow/Deny cards on the child session and in the Inbox (TUI `[y]`/`[n]`, desktop card, Slack or Telegram buttons, Signal or WhatsApp 👍/👎 or `/approve <code>`); unanswered cards deny after `tools.approval_timeout_secs` (300 s). The parent transcript shows a pointer card to the waiting child.
 - **Harness permissions are forwarded through the same gate.** Every `session/request_permission` from an external harness becomes a theuth approval with the harness's tool title and arguments, classified by the kind the harness reports. Allow maps to the harness's allow option, Deny to its reject option, a dismissal to its reject option marked as left to the agent; a cancelled turn answers `cancelled`.
 - **`/approvals off` is inherited.** A session that opted out of prompts passes that to its children; `/approvals off always` writes `tools.approvals: false` for everyone. There is no per-tool "always allow". Details in [Tools and permissions](/docs/reference/tools-permissions).
 - **`tools:` ceilings are hard for theuth children only.** A native child capped at `read_only` is refused anything higher with `denied: subagent is capped at read_only`, and so are its descendants; a capped parent's ceiling passes to every native child it spawns. An external harness only *reads* the cap as the first line of its brief: its own permission prompts are still forwarded to you, but the cap is advice, not enforcement.
@@ -392,7 +392,7 @@ Cost rolls up: each child's spend (returned by the provider, or an estimate show
 - [Agents](/docs/automation/agents): named roster agents and desks, which also appear with subagent trees in the sidebar
 - [Mesh](/docs/automation/mesh): nodes and engines you can delegate to with `agent: "<node>"`
 - [Tasks](/docs/automation/tasks)
-- [Channels](/docs/automation/channels): subagent threads and approvals on Slack, Signal and Telegram
+- [Channels](/docs/automation/channels): subagent threads and approvals on Slack, Signal, Telegram and WhatsApp
 - [Tools and permissions](/docs/reference/tools-permissions)
 - [Skills](/docs/reference/skills): what `skills:` writes into a harness's cwd
 - [Configuration](/docs/reference/configuration)

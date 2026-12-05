@@ -5545,6 +5545,16 @@ mod tests {
             serde_json::to_value(&full).unwrap(),
             serde_json::json!({ "via": "telegram", "chat": "group", "from": "@ops", "title": "Ops" })
         );
+        let wa = ChannelOrigin {
+            via: ChannelVia::WhatsApp,
+            chat: ChannelChat::Dm,
+            from: None,
+            title: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&wa).unwrap(),
+            serde_json::json!({ "via": "whatsapp", "chat": "dm" })
+        );
         assert!(
             serde_json::to_value(entry(None))
                 .unwrap()

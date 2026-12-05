@@ -102,6 +102,7 @@ async fn legacy_event_families() {
     family::<signal::SignalEvent>(&rt, &mut stream, "signal.events").await;
     family::<slack::SlackEvent>(&rt, &mut stream, "slack.events").await;
     family::<telegram::TelegramEvent>(&rt, &mut stream, "telegram.events").await;
+    family::<whatsapp::WhatsAppEvent>(&rt, &mut stream, "whatsapp.events").await;
     family::<knowledge::KnowledgeChanged>(&rt, &mut stream, "knowledge.changed").await;
     family::<document::DocumentChanged>(&rt, &mut stream, "document.changed").await;
     family::<document::CellLatestChanged>(&rt, &mut stream, "document.cell-latest").await;

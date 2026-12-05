@@ -71,7 +71,7 @@ export const LEDGER: { group: string; doc: string; items: [string, string, strin
       ],
       [
         "message_user",
-        "Sends text and files to you on Slack, Signal or Telegram while you are not looking at the chat; diagrams in the message arrive as pictures.",
+        "Sends text and files to you on Slack, Signal, Telegram or WhatsApp while you are not looking at the chat; diagrams in the message arrive as pictures.",
         "It can finish the job after you close the laptop and tell you where the result is.",
       ],
       [
@@ -81,7 +81,7 @@ export const LEDGER: { group: string; doc: string; items: [string, string, strin
       ],
       [
         "ask_user",
-        "Puts one or more multiple-choice questions to you: pick, type your own, skip one or dismiss. Works in the TUI, the app, a Slack thread, over Signal and in a Telegram chat.",
+        "Puts one or more multiple-choice questions to you: pick, type your own, skip one or dismiss. Works in the TUI, the app, a Slack thread, over Signal or WhatsApp and in a Telegram chat.",
         "Fewer confident wrong guesses on the decisions that matter.",
       ],
     ],
@@ -102,12 +102,12 @@ export const LEDGER: { group: string; doc: string; items: [string, string, strin
       ],
       [
         "app",
-        "Interactive screens in OpenUI Lang: a dashboard, a control panel, a form. Buttons and inputs bind to your installed tools and run them live, without another model turn. The press is the approval. Ninety-seven curated components, from Tabs and Steps to radar charts, Gantt and Sankey diagrams and a Graph that lights up the node an app is talking about. A reply can carry a static openui card inline; Open as app publishes it, no model turn. Apps run in the desktop app and the browser UI; the TUI, Slack, Signal and Telegram get a receipt and the source.",
+        "Interactive screens in OpenUI Lang: a dashboard, a control panel, a form. Buttons and inputs bind to your installed tools and run them live, without another model turn. The press is the approval. Ninety-seven curated components, from Tabs and Steps to radar charts, Gantt and Sankey diagrams and a Graph that lights up the node an app is talking about. A reply can carry a static openui card inline; Open as app publishes it, no model turn. Apps run in the desktop app and the browser UI; the TUI, Slack, Signal, Telegram and WhatsApp get a receipt and the source.",
         "A tool the agent builds once and you use for months.",
       ],
       [
         "visualize",
-        "A mermaid, json-render or openui fence in the model's reply renders as a picture in the TUI and the app; on Slack, Signal and Telegram a connected desktop or web client draws it as a PNG, and text stands in when none is open. json-render has a typed catalog of fifty-seven components: cards, tables, metrics, timelines, checklists, charts, state machines, swimlanes, a Graph with typed nodes and edges laid out by ELK. A block that fails to render goes back to the model for up to three fix-up rounds; you never see a red card, at worst one dim diagram omitted.",
+        "A mermaid, json-render or openui fence in the model's reply renders as a picture in the TUI and the app; on Slack, Signal, Telegram and WhatsApp a connected desktop or web client draws it as a PNG, and text stands in when none is open. json-render has a typed catalog of fifty-seven components: cards, tables, metrics, timelines, checklists, charts, state machines, swimlanes, a Graph with typed nodes and edges laid out by ELK. A block that fails to render goes back to the model for up to three fix-up rounds; you never see a red card, at worst one dim diagram omitted.",
         "Architecture, flows and status boards arrive as one picture, on your phone's messenger too, and a typo in the picture is the model's problem, not yours.",
       ],
       [
@@ -244,7 +244,7 @@ export const LEDGER: { group: string; doc: string; items: [string, string, strin
       ],
       [
         "broadcast",
-        "One message to every running session, all roots or the ones you tick, as a steer or as the next turn: /broadcast in the TUI, Broadcast in the app, owner-only /broadcast on Slack, Signal and Telegram. Each recipient's transcript carries a broadcast marker; a dry run shows who is busy first.",
+        "One message to every running session, all roots or the ones you tick, as a steer or as the next turn: /broadcast in the TUI, Broadcast in the app, owner-only /broadcast on Slack, Signal, Telegram and WhatsApp. Each recipient's transcript carries a broadcast marker; a dry run shows who is busy first.",
         'Tell four agents "stop touching Cargo.lock" once, and each knows it was not the only one told.',
       ],
       [

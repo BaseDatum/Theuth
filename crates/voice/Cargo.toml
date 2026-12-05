@@ -23,6 +23,7 @@ tracing = { workspace = true }
 base64 = { workspace = true }
 ptts = { workspace = true }
 opus = { workspace = true }
+ogg = { workspace = true }
 xn = { workspace = true }
 tools = { workspace = true }
 parakeet-rs = { workspace = true }

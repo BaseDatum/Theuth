@@ -150,6 +150,7 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
         agent::AgentGraphChanged,
         signal::SignalEvent,
         slack::SlackEvent,
+        whatsapp::WhatsAppEvent,
         knowledge::KnowledgeChanged,
         document::DocumentChanged,
         browser::BrowserEvent,

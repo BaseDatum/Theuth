@@ -1,0 +1,70 @@
+[package]
+name = "whatsapp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "WhatsApp messenger frontend for the daemon"
+
+[features]
+default = ["backend-whatsapp-rust"]
+backend-whatsapp-rust = ["dep:whatsapp-rust", "dep:libsqlite3-sys"]
+backend-whatsmeow = []
+ts = ["dep:ts-rs", "runtime/ts", "tools/ts", "agent/ts", "artifact/ts"]
+
+[dependencies]
+rpc-core = { workspace = true }
+rpc-core-macros = { workspace = true }
+jsonrpsee = { workspace = true }
+runtime = { workspace = true }
+platform = { workspace = true }
+wire = { workspace = true }
+agent = { workspace = true }
+chat-common = { workspace = true }
+markdown = { workspace = true }
+a2a = { workspace = true }
+tools = { workspace = true }
+double = { workspace = true }
+artifact = { workspace = true }
+secrets = { workspace = true }
+surface = { workspace = true }
+link = { workspace = true }
+voice = { workspace = true }
+roster = { workspace = true }
+tasks = { workspace = true }
+mesh = { workspace = true }
+share = { workspace = true }
+kameo = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+futures = { workspace = true }
+image = { workspace = true, features = ["png", "jpeg", "gif", "webp"] }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+whatsapp-rust = { workspace = true, optional = true }
+libsqlite3-sys = { workspace = true, optional = true }
+ts-rs = { workspace = true, optional = true }
+
+[dev-dependencies]
+figment = { workspace = true }
+ogg = { workspace = true }
+qrcode = { workspace = true }
+serde_yaml = { workspace = true }
+tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber = { workspace = true }
+
+[[example]]
+name = "pair"
+required-features = ["backend-whatsapp-rust"]
+
+[lints]
+workspace = true

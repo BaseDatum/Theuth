@@ -1777,7 +1777,7 @@ fn subscribe_text(name: &str, describe: &dyn Fn(&str) -> Option<String>) -> Stri
         _ => head,
     };
     if channel {
-        text.push_str(", including messages people send theuth on Slack/Telegram/Signal");
+        text.push_str(", including messages people send theuth on Slack/Telegram/Signal/WhatsApp");
     }
     text
 }

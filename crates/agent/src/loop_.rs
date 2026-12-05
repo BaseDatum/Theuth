@@ -3884,7 +3884,7 @@ struct Turn {
     scope: TurnScope,
     /// Set when a peer exchange opened the turn (50 §8): its deadline.
     peer_work: Option<PeerWork>,
-    /// The opener (or a joined input) came from a Slack/Telegram/Signal channel
+    /// The opener (or a joined input) came from a Slack/Telegram/Signal/WhatsApp channel
     /// (`TurnStarted.channel`): the turn gets no "What's next?" suggestions.
     channel_opened: bool,
     /// 178 W3: dropping it frees the boot scan's resume slot this turn holds.
@@ -8979,7 +8979,7 @@ impl Turn {
     }
 
     /// A person at a UI chat: never a child or advisor (`depth`, `kind`), a
-    /// turn opened from Slack/Telegram/Signal (`channel_opened`), a peer, A2A or
+    /// turn opened from Slack/Telegram/Signal/WhatsApp (`channel_opened`), a peer, A2A or
     /// contact turn (`scope`, `peer_work`), a recording meeting (`toolset`,
     /// `title_pinned`, `meeting_filter`), a live talk (`talking`) or an unattended
     /// session — schedule and routine runs, autoresearch studies (`unattended`).

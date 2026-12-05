@@ -377,7 +377,7 @@ pub struct SendInput {
     /// and returns the same session (send never loses, never doubles).
     #[serde(default)]
     pub id: Option<InputId>,
-    /// 172: the channel (Slack, Signal, Telegram) that delivered this input;
+    /// 172: the channel (Slack, Signal, Telegram, WhatsApp) that delivered this input;
     /// stored with the user row. `None` for every other sender.
     #[serde(default)]
     pub channel: Option<ChannelOrigin>,

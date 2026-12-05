@@ -22,6 +22,7 @@ search = { workspace = true }
 signal = { workspace = true }
 slack = { workspace = true }
 telegram = { workspace = true }
+whatsapp = { workspace = true }
 acp = { workspace = true }
 browser = { workspace = true }
 computer = { workspace = true }

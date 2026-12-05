@@ -63,6 +63,10 @@ fn plugins() -> Vec<Box<dyn Plugin>> {
         }),
         Box::new(slack::SlackPlugin { channel: false }),
         Box::new(telegram::TelegramPlugin { channel: false }),
+        Box::new(whatsapp::WhatsAppPlugin {
+            channel: false,
+            link: None,
+        }),
         Box::new(link::LinkPlugin),
         Box::new(nodes::NodesPlugin),
         Box::new(schedule::SchedulePlugin),

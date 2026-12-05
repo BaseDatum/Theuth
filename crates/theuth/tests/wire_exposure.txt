@@ -265,3 +265,9 @@ voice.events#SpeechFinished public
 voice.events#SpeechStarted public
 voice.events#VoiceModel public
 web.scrape-progress#ScrapeProgress public
+whatsapp.events#Connected public
+whatsapp.events#DaemonOnly public
+whatsapp.events#Disconnected public
+whatsapp.events#LinkUrl dropped
+whatsapp.events#Linked public strip=number
+whatsapp.events#Unlinked public
