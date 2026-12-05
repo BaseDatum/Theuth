@@ -1258,3 +1258,237 @@ async fn pq_roster_ingest_pins_key_and_rejects_downgrade_and_swap() {
     assert!(c.ctx.ingest(&carried_ok, &n1.eid()).await);
     assert_eq!(version(&c).await, Some(4));
 }
+
+/// 241 review blocker 1: a malicious proof-path answer carrying self-signed hybrid copies
+/// for unrelated eids must NOT pin any PQ keys when `verify_path` rejects the path, nor pin
+/// unrelated eids when a valid path is adopted.
+#[tokio::test]
+async fn malicious_proof_path_never_pins_unrelated_or_rejected_pq_keys() {
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    struct StaticPathServer {
+        body: Arc<parking_lot::Mutex<Vec<u8>>>,
+        hits: Arc<AtomicUsize>,
+    }
+
+    impl mesh::net::ContactAlpn for StaticPathServer {
+        fn admit(&self, _remote: &str) -> bool {
+            true
+        }
+
+        fn stream(
+            &self,
+            _remote: String,
+            mut stream: Box<dyn replica::ByteStream>,
+        ) -> Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+            let body = self.body.lock().clone();
+            let hits = self.hits.clone();
+            Box::pin(async move {
+                let mut req_buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while !req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut chunk).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req_buf.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                hits.fetch_add(1, Ordering::SeqCst);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+                let _ = stream.flush().await;
+                let _ = stream.shutdown().await;
+            })
+        }
+    }
+
+    let lan = Lan::default();
+    let victim = engine("victim", &lan, true, cfg(600)).await;
+    let evil_dir = tempfile::tempdir().unwrap();
+    let evil_net = node("evil", evil_dir.path()).await;
+    let evil_eid = evil_net.id.0.clone();
+
+    let payload = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let hits = Arc::new(AtomicUsize::new(0));
+    evil_net.set_contacts(Arc::new(StaticPathServer {
+        body: payload.clone(),
+        hits: hits.clone(),
+    }));
+    victim.net.join_network().await;
+    evil_net.join_network().await;
+    let evil_addrs: Vec<String> = evil_net.a2a_reach().0;
+    victim
+        .ctx
+        .agents()
+        .unwrap()
+        .ask(agent::communication::network::SetContactAddrs {
+            eid: evil_eid.clone(),
+            addrs: evil_addrs,
+        })
+        .await
+        .unwrap();
+    let _ = victim.ctx.tick().await;
+
+    let chain = "evil-chain";
+    let real_pin_sk = iroh::SecretKey::generate();
+    let real_pin_eid = real_pin_sk.public().to_string();
+    let pins: BTreeSet<String> = [real_pin_eid.clone()].into_iter().collect();
+
+    // Two unrelated identities with valid self-signed hybrid copies + valid PQ bindings.
+    let rogue1_ed = iroh::SecretKey::generate();
+    let rogue1_eid = rogue1_ed.public().to_string();
+    let rogue1_pq = pqsig::SigningKey::from_seed(&[0x41; pqsig::SEED_LEN]);
+    let rogue1_bind = pqsig::IdentityBinding::create(
+        rogue1_ed.public().as_bytes(),
+        |m| rogue1_ed.sign(m).to_bytes(),
+        &rogue1_pq,
+    );
+
+    let rogue2_ed = iroh::SecretKey::generate();
+    let rogue2_eid = rogue2_ed.public().to_string();
+    let rogue2_pq = pqsig::SigningKey::from_seed(&[0x42; pqsig::SEED_LEN]);
+    let rogue2_bind = pqsig::IdentityBinding::create(
+        rogue2_ed.public().as_bytes(),
+        |m| rogue2_ed.sign(m).to_bytes(),
+        &rogue2_pq,
+    );
+
+    let mut rogue_members = vec![rogue1_eid.clone(), rogue2_eid.clone()];
+    rogue_members.sort();
+
+    let rogue_copy1 = rosters::sign_with_pq(
+        chain,
+        1,
+        &rogue_members,
+        &rogue1_eid,
+        &|m| rogue1_ed.sign(m).to_bytes().to_vec(),
+        &|m| rogue1_pq.sign(m).to_bytes().to_vec(),
+    );
+    let rogue_copy2 = rosters::sign_with_pq(
+        chain,
+        1,
+        &rogue_members,
+        &rogue2_eid,
+        &|m| rogue2_ed.sign(m).to_bytes().to_vec(),
+        &|m| rogue2_pq.sign(m).to_bytes().to_vec(),
+    );
+
+    let answer = rosters::PathAnswer {
+        chain: chain.to_owned(),
+        versions: vec![rosters::Version {
+            version: 1,
+            members: rogue_copy1.members.clone(),
+            sigs: vec![
+                rosters::Sig {
+                    signer: rogue_copy1.signer.clone(),
+                    sig: rogue_copy1.sig.clone(),
+                    alg_pq: rogue_copy1.alg_pq.clone(),
+                    sig_pq: rogue_copy1.sig_pq.clone(),
+                },
+                rosters::Sig {
+                    signer: rogue_copy2.signer.clone(),
+                    sig: rogue_copy2.sig.clone(),
+                    alg_pq: rogue_copy2.alg_pq.clone(),
+                    sig_pq: rogue_copy2.sig_pq.clone(),
+                },
+            ],
+        }],
+        next: None,
+        pq_bindings: BTreeMap::from([
+            (rogue1_eid.clone(), rogue1_bind.clone()),
+            (rogue2_eid.clone(), rogue2_bind.clone()),
+        ]),
+    };
+    *payload.lock() = serde_json::to_vec(&answer).unwrap();
+
+    // 1. Path does not verify from `pins`: `paths` rejects it and pins NOTHING even though
+    //    both self-signed hybrid copies verified individually.
+    let got = victim
+        .ctx
+        .paths(std::slice::from_ref(&evil_eid), chain, &pins, None)
+        .await;
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "must actually query evil server");
+    assert!(got.is_empty(), "path signed only by unrelated eids must not verify");
+    assert!(
+        victim.ctx.pq_pin(&rogue1_eid).is_none(),
+        "rejected path must not pin rogue1"
+    );
+    assert!(
+        victim.ctx.pq_pin(&rogue2_eid).is_none(),
+        "rejected path must not pin rogue2"
+    );
+    let on_disk = records::PqPins::load(&victim.ctx.rt.data_dir.join(records::PQ_KEYS_FILE));
+    assert!(on_disk.get(&rogue1_eid).is_none());
+    assert!(on_disk.get(&rogue2_eid).is_none());
+
+    // 2. When the answer contains a valid copy signed by `real_pin` PLUS an unrelated rogue
+    //    copy, `paths()` returns the verified path and its learned map without mutating pins
+    //    yet, and `filter_path_pins` keeps only signers/members of the accepted path.
+    let pin_pq = pqsig::SigningKey::from_seed(&[0x43; pqsig::SEED_LEN]);
+    let pin_bind = pqsig::IdentityBinding::create(
+        real_pin_sk.public().as_bytes(),
+        |m| real_pin_sk.sign(m).to_bytes(),
+        &pin_pq,
+    );
+    let legit_copy = rosters::sign_with_pq(
+        chain,
+        1,
+        std::slice::from_ref(&real_pin_eid),
+        &real_pin_eid,
+        &|m| real_pin_sk.sign(m).to_bytes().to_vec(),
+        &|m| pin_pq.sign(m).to_bytes().to_vec(),
+    );
+    let mixed_answer = rosters::PathAnswer {
+        chain: chain.to_owned(),
+        versions: vec![
+            rosters::Version {
+                version: 1,
+                members: legit_copy.members.clone(),
+                sigs: vec![rosters::Sig {
+                    signer: legit_copy.signer.clone(),
+                    sig: legit_copy.sig.clone(),
+                    alg_pq: legit_copy.alg_pq.clone(),
+                    sig_pq: legit_copy.sig_pq.clone(),
+                }],
+            },
+            rosters::Version {
+                version: 1,
+                members: rogue_copy1.members.clone(),
+                sigs: vec![rosters::Sig {
+                    signer: rogue_copy1.signer.clone(),
+                    sig: rogue_copy1.sig.clone(),
+                    alg_pq: rogue_copy1.alg_pq.clone(),
+                    sig_pq: rogue_copy1.sig_pq.clone(),
+                }],
+            },
+        ],
+        next: None,
+        pq_bindings: BTreeMap::from([
+            (real_pin_eid.clone(), pin_bind),
+            (rogue1_eid.clone(), rogue1_bind),
+        ]),
+    };
+    *payload.lock() = serde_json::to_vec(&mixed_answer).unwrap();
+
+    let got_mixed = victim
+        .ctx
+        .paths(std::slice::from_ref(&evil_eid), chain, &pins, None)
+        .await;
+    assert_eq!(hits.load(Ordering::SeqCst), 2, "must query evil server again");
+    assert_eq!(got_mixed.len(), 1);
+    assert!(
+        victim.ctx.pq_pin(&real_pin_eid).is_none(),
+        "paths() itself must not pin before adoption/commit"
+    );
+    assert!(victim.ctx.pq_pin(&rogue1_eid).is_none());
+
+    let (v, _, learned) = got_mixed.into_iter().next().unwrap();
+    let filtered = super::super::members::filter_path_pins(&v.local, learned);
+    assert_eq!(filtered.get(&real_pin_eid), Some(&pin_pq.verifying_key()));
+    assert!(!filtered.contains_key(&rogue1_eid));
+}
