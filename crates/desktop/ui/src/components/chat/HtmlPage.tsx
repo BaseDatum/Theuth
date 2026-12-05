@@ -4,7 +4,7 @@
  * in a plain browser it is a `srcdoc`. Never `allow-same-origin`, `allow-popups`, `allow-top-navigation` or
  * `allow-modals`. The card frames it inline (`cap = height ?? 2000`), the panel and the explorer uncapped.
  */
-import { type ReactNode, useContext, useEffect, useId, useRef, useState } from 'react'
+import { type ReactNode, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import {
   type ConsoleLine,
@@ -20,6 +20,7 @@ import { type PageTheme, useHtmlPageTheme } from '@/lib/page-theme'
 import { pageDrop, pagePut } from '@/lib/pages'
 import { MeasuredContext, recall, remember } from '@/lib/measured'
 import { isTauri } from '@/lib/tauri'
+import { constrainedDevice, describeWeight, isHeavy, mountPolicy, pageWeight } from '@/lib/page-weight'
 import { cn } from '@/lib/utils'
 import { useScopedDisclosure } from './disclosure'
 
@@ -51,6 +52,28 @@ export function frameHeight(report: number | null, cap: Cap): number {
 /** The chip's list after `line`: `error`-level only (`log`/`info`/`warning` never reach the reader), at most 20 kept. */
 export const errorsAfter = (errors: string[], line: ConsoleLine): string[] =>
   line.level === 'error' && errors.length < 20 ? [...errors, line.text] : errors
+
+/** The nearest scrolling ancestor: the observer's root, so `rootMargin` reaches past the transcript's clip. */
+export function scrollParent(el: HTMLElement | null): HTMLElement | null {
+  for (let p = el?.parentElement ?? null; p; p = p.parentElement) {
+    const { overflowY } = getComputedStyle(p)
+    if (overflowY === 'auto' || overflowY === 'scroll') return p
+  }
+  return null
+}
+
+/** True while `ref` is within one viewport of its scroller's visible area; always true where nothing is observed. */
+function useNear(ref: { current: HTMLElement | null }, enabled: boolean): boolean {
+  const [near, setNear] = useState(() => !enabled || typeof IntersectionObserver === 'undefined')
+  useEffect(() => {
+    const el = ref.current
+    if (!enabled || !el || typeof IntersectionObserver === 'undefined') return setNear(true)
+    const io = new IntersectionObserver((es) => setNear(es.some((e) => e.isIntersecting)), { root: scrollParent(el), rootMargin: '100% 0px' })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [ref, enabled])
+  return near
+}
 
 export type Bridge = {
   /** This frame's window; a message from any other source is ignored (§5). */
@@ -115,6 +138,15 @@ export function HtmlPage({
   const [report, setReport] = useState<number | null>(recalled)
   const [errors, setErrors] = useState<string[]>([])
   const [showErrors, setShowErrors] = useScopedDisclosure(`page-errors|${callId}`)
+  // Phones and tablets (lib/page-weight): a heavy page waits for the reader's tap, and any page is framed only near the
+  // viewport, so one page can never take the app's WebView (and its engine connection) down on its own.
+  const box = useRef<HTMLDivElement>(null)
+  const [constrained] = useState(constrainedDevice)
+  const weight = useMemo(() => (html ? pageWeight(html) : null), [html])
+  const [armed, setArmed] = useState(false)
+  const near = useNear(box, constrained)
+  const mount = mountPolicy({ constrained, heavy: weight !== null && isHeavy(weight), armed, near })
+  const framed = mount === 'frame' ? html : null
 
   // Publish: `page_put` in the shell, `srcdoc` elsewhere; dropped on unmount or when the bytes change. First paint is
   // themed from the embedded context and the URL fragment; later flips arrive by `postMessage`.
@@ -124,8 +156,8 @@ export function HtmlPage({
     setLoaded(false)
     setReport(recalled())
     setErrors([])
-    if (!html) return
-    const doc = injectBootstrap(html, latest.current)
+    if (!framed) return
+    const doc = injectBootstrap(framed, latest.current)
     if (!isTauri()) {
       setSrc({ doc })
       return
@@ -141,7 +173,7 @@ export function HtmlPage({
       live = false
       pageDrop(key).catch(() => {})
     }
-  }, [callId, html, id])
+  }, [callId, framed, id])
 
   useEffect(() => {
     if (loaded) frame.current?.contentWindow?.postMessage(hostContextMessage(theme), '*')
@@ -170,8 +202,21 @@ export function HtmlPage({
   const height = frameHeight(report, cap)
   const chrome = errors.length > 0
   return (
-    <div className={cn('group relative min-w-0', className)}>
-      {failed || html === '' ? (
+    <div ref={box} className={cn('group relative min-w-0', className)}>
+      {mount === 'gate' && weight ? (
+        <div
+          style={{ height: Math.min(height, RESERVE) }}
+          className="flex flex-col items-start justify-center gap-2 rounded-xl border border-border-subtle bg-layer-1 px-4 text-sm"
+        >
+          <div className="font-medium text-fg">Large page · {describeWeight(weight)}</div>
+          <div className="text-xs text-fg-secondary">Loading it here can run this device out of memory and restart the app.</div>
+          <Button variant="secondary" size="sm" onClick={() => setArmed(true)}>
+            Load page
+          </Button>
+        </div>
+      ) : mount === 'defer' && html ? (
+        <div style={{ height }} className="rounded-xl bg-layer-2" />
+      ) : failed || html === '' ? (
         <div style={{ height }} className="flex items-center text-sm text-fg-secondary">
           Unable to load {title}
         </div>
