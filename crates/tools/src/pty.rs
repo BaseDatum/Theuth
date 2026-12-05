@@ -2285,11 +2285,7 @@ impl Message<StartPty> for Jobs {
                         };
                         let (program, argv) = match m.program.take() {
                             Some((p, a)) => (p, a),
-                            None => {
-                                let (p, a) =
-                                    platform::pty_command(&m.args.command, m.pty_shell.as_deref());
-                                (PathBuf::from(p), a)
-                            }
+                            None => platform::pty_command(&m.args.command, m.pty_shell.as_deref()),
                         };
                         let wrapped = match wrap
                             .wrap_command(crate::spawn_wrap::SpawnSpec {

@@ -1984,7 +1984,7 @@ impl Message<Launch<StartShell>> for Jobs {
                 (
                     file,
                     ShellExec::Brush {
-                        shell: m.shell,
+                        shell: Box::new(m.shell),
                         put_back: m.put_back,
                         params,
                     },
@@ -3148,7 +3148,7 @@ fn setup_wrapped(
 #[cfg(not(target_os = "ios"))]
 enum ShellExec {
     Brush {
-        shell: Shell,
+        shell: Box<Shell>,
         put_back: PutBack,
         params: ExecutionParameters,
     },
@@ -3413,7 +3413,7 @@ async fn run(mut j: Run) {
             // taking them changes nothing a later `wait`/`jobs` builtin could see.
             let bg = std::mem::take(&mut shell.jobs_mut().jobs);
             drop(params); // closes our pipe writers so the drains can finish
-            (exit, shell_err, killed, origin, bg, Some((put_back, shell)))
+            (exit, shell_err, killed, origin, bg, Some((put_back, *shell)))
         }
         ShellExec::Wrapped {
             mut child,

@@ -1478,7 +1478,7 @@ impl Agents {
             .or_else(|| parent.map(|(p, _)| p))
             .map_or_else(String::new, |p| p.to_string());
         enum PendingTransport {
-            Process(acp::Entry),
+            Process(Box<acp::Entry>),
             Dial(Arc<dyn acp::Dialer>),
         }
         let (
@@ -1602,7 +1602,7 @@ impl Agents {
                     .insert("THEUTH_HARNESS".to_owned(), engine.to_owned());
                 entry_cfg.env.insert("THEUTH_PARENT".to_owned(), parent_env);
                 (
-                    PendingTransport::Process(entry_cfg),
+                    PendingTransport::Process(Box::new(entry_cfg)),
                     entry.model.clone(),
                     None,
                     pick.0.map(str::to_owned),
