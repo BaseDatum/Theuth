@@ -69,13 +69,15 @@ From the first live run on `tun.zip`:
 | Argument | Meaning |
 |---|---|
 | `source` | Exactly one of `{port: <u16>}` (a dev server on this machine's loopback) or `{dir: "/abs/path"}` (a folder served as static files). |
-| `label` | Sub-label: `<label>.<name>.<domain>`. Default for a `port` source: 6 random characters. |
+| `label` | Sub-label: `<label>.<name>.<domain>`. Default for a `port` source: 6 random characters. `mcp` is reserved for theuth's own MCP server (see below) and refused. |
 | `name` | One of the mesh's held names; default the primary. |
 | `path` | Mount for a `dir` source, such as `/docs`. A `port` source is always a sub-label, never a path. |
 | `expiry` | `1h`, `8h` (default), `24h` or `7d`, counted from going live. There is no "never". |
 | `access` | `public` (default) or `password`. The engine generates the password; it is never a tool argument and the model never sees it. |
 
 It returns `{id, url, expires_ms}` plus the state (`live` or `pending`). Before the card is raised, the engine runs the checks you could not approve away anyway: switch off, no edge configured (`No sharing edge configured`), edge unreachable, terms not accepted. The URL is computed before the ask and is exactly what goes live.
+
+theuth's own MCP server can also be exposed on your edge, at `https://mcp.<name>.<domain>/mcp` behind a bearer token, from Settings › Tools › **Serve over MCP** › **Expose over the edge**. It uses the same edge, name, terms and expiry options and counts as a live share, but it is not published with `share_publish`; see [MCP](/docs/reference/mcp#exposing-it-over-the-public-edge).
 
 What a source may not be:
 
@@ -290,4 +292,5 @@ A ticket pins the edge's key, so a spoofed edge cannot pose as it. An engine sto
 - [Channels](/docs/automation/channels): Slack, Telegram, Signal and WhatsApp, where cards reach you
 - [Tools and permissions](/docs/reference/tools-permissions): risk levels and approvals
 - [Secrets](/docs/reference/secrets): the vault that holds name keys
+- [MCP](/docs/reference/mcp): serving theuth's own tools to other clients, locally or over the edge
 - [Security](/docs/reference/security): the full security model
