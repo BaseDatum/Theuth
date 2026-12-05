@@ -300,12 +300,7 @@ pub fn self_id() -> Option<String> {
 /// before the mesh plugin starts; `None` without one (never creates it).
 pub fn stored_self_id(data_dir: &std::path::Path) -> Option<String> {
     let dir = data_dir.join(DIR);
-    if !dir.join("identity").exists() {
-        return None;
-    }
-    identity::Identity::load_or_create(&dir)
-        .ok()
-        .map(|i| i.id().0)
+    identity::load_ed25519_id(&dir).map(|i| i.0)
 }
 
 /// The bound endpoint, for [`is_paired`]; set once at plugin start.
@@ -1771,7 +1766,7 @@ impl runtime::Plugin for MeshPlugin {
             NET.get()
                 .map(|n| n.paired_ids().iter().map(ToString::to_string).collect())
         });
-        let net = match Net::bind(
+        let net = match Net::bind_with_pq(
             net::BindOpts {
                 secret: identity.secret,
                 relay: cfg.relay.clone(),
@@ -1782,6 +1777,7 @@ impl runtime::Plugin for MeshPlugin {
                 vault: None,
                 mdns: None,
             },
+            identity.pq_secret,
             store.clone(),
             name,
             cfg.hub,
@@ -2493,7 +2489,7 @@ mod tests {
         let store = store::Store::open(&dir.path().join(DB), id.id())
             .await
             .unwrap();
-        let net = Net::bind(
+        let net = Net::bind_with_pq(
             net::BindOpts {
                 secret: id.secret,
                 relay: "none".into(),
@@ -2504,6 +2500,7 @@ mod tests {
                 vault: None,
                 mdns: None,
             },
+            id.pq_secret,
             store.clone(),
             "test-box".into(),
             HubPref::Eligible,

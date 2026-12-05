@@ -98,6 +98,10 @@ pub const RELAY_PUBLIC: &str = "public";
 
 /// Largest control or pairing message.
 const MAX_MSG: u32 = 1 << 20;
+/// 241 §3.1: maximum transitive peer bindings carried in [`Msg::PqIdentity`].
+/// Each JSON-encoded [`pqsig::IdentityBinding`] is ~7.2 KiB, so 1 + 64 stays ~470 KiB,
+/// well under [`MAX_MSG`] (1 MiB).
+pub(crate) const PQ_IDENTITY_PEERS_MAX: usize = 64;
 /// Dial timeout.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// 183 R1 (S1): a row an engine introduced this long before its unpair, or any time after,
@@ -163,6 +167,9 @@ pub(crate) enum Msg {
         /// 183 §6.9.9: the current key plus every unretired one; empty from a pre-183 `t`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         keyring: Vec<secrets::WireKey>,
+        /// 241 §3.1: mutual Ed25519 + ML-DSA-65 identity binding; `None` from a pre-241 `t`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pq_binding: Option<pqsig::IdentityBinding>,
     },
     /// Inviter's answer: token echoed, its own row and peer set.
     PairAck {
@@ -178,6 +185,9 @@ pub(crate) enum Msg {
         /// 183 §6.9.9: as `PairHello.keyring`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         keyring: Vec<secrets::WireKey>,
+        /// 241 §3.1: mutual Ed25519 + ML-DSA-65 identity binding; `None` from a pre-241 `t`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pq_binding: Option<pqsig::IdentityBinding>,
     },
     /// Inviter's refusal.
     PairReject { reason: String },
@@ -226,6 +236,14 @@ pub(crate) enum Msg {
     /// connect (beside `keys::on_connect`) and whenever `homes_on` changes; the receiver records it
     /// under the connection's authenticated `remote_id`. Appended: an older engine ignores it.
     DocsSchema { schema: u32, homes_on: bool },
+    /// 241 §3.1: this engine's mutual Ed25519 + ML-DSA-65 identity binding plus verified bindings
+    /// for other live paired peers (transitive propagation). Sent on connect after
+    /// `docs_on_connect`; appended so older engines ignore it cleanly.
+    PqIdentity {
+        binding: pqsig::IdentityBinding,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        peers: Vec<pqsig::IdentityBinding>,
+    },
 }
 
 /// How to bind (production from `MeshConfig`; tests on loopback, no relay).
@@ -532,6 +550,13 @@ pub struct Net {
     window_conns: Mutex<HashMap<EndpointId, Vec<Connection>>>,
     /// 184 §8.1: the docs gate's frames and what this engine advertises.
     pub(crate) docs: DocsLive,
+    /// 241 §3.1: this engine's ML-DSA-65 signing key.
+    pq_secret: pqsig::SigningKey,
+    /// 241 §3.1: cached mutual Ed25519 + ML-DSA-65 identity binding.
+    pq_binding: pqsig::IdentityBinding,
+    /// 241 §3.1: verified, immutable ML-DSA-65 verifying keys pinned per peer (hydrated from
+    /// `peer_pq_keys` at bind and updated on verified receipt).
+    peer_pq_keys: RwLock<HashMap<EndpointId, pqsig::VerifyingKey>>,
     /// Dev only (debug builds on a loopback bind; `None` in release): the file
     /// `THEUTH_DEV_MESH_DROP_FILE` names, whose lines are endpoint ids this engine drops
     /// ([`Net::dropped`]) — a scratch-rig partition without a firewall rule (184 §15.3 check 12).
@@ -564,12 +589,28 @@ const STREAM_ALPNS: [&str; 12] = [
 
 impl Net {
     /// Bind the endpoint, spawn the router and gossip, load the paired set.
+    ///
+    /// Uses an ephemeral ML-DSA-65 signing key; production callers with a persisted
+    /// `<data_dir>/mesh/identity-mldsa` should use [`Self::bind_with_pq`].
     pub async fn bind(
         opts: BindOpts,
         store: Store,
         name: String,
         hub_pref: HubPref,
     ) -> anyhow::Result<Arc<Self>> {
+        Self::bind_with_pq(opts, pqsig::SigningKey::generate(), store, name, hub_pref).await
+    }
+
+    /// Bind the endpoint with an explicit ML-DSA-65 signing key (design 241 §3.1),
+    /// spawn the router and gossip, and load the paired set and pinned PQ peer keys.
+    pub async fn bind_with_pq(
+        opts: BindOpts,
+        pq_secret: pqsig::SigningKey,
+        store: Store,
+        name: String,
+        hub_pref: HubPref,
+    ) -> anyhow::Result<Arc<Self>> {
+        let pq_binding = crate::identity::compute_binding(&opts.secret, &pq_secret);
         // The relays this engine will use once it has a peer (`join_network`);
         // until then the endpoint binds with an empty relay map so a lone
         // engine dials nothing. `Disabled` would drop the relay transport for good.
@@ -618,6 +659,12 @@ impl Net {
             .await?
             .iter()
             .filter_map(|p| EndpointId::from_str(&p.id.0).ok())
+            .collect();
+        let peer_pq_keys: HashMap<EndpointId, pqsig::VerifyingKey> = store
+            .all_peer_pq_keys()
+            .await?
+            .into_iter()
+            .filter_map(|(id, vk)| Some((EndpointId::from_str(&id.0).ok()?, vk)))
             .collect();
 
         let gossip = Gossip::builder()
@@ -694,6 +741,9 @@ impl Net {
                 window_handler: RwLock::new(None),
                 window_conns: Mutex::new(HashMap::new()),
                 docs: DocsLive::default(),
+                pq_secret,
+                pq_binding,
+                peer_pq_keys: RwLock::new(peer_pq_keys),
                 dev_drop: dev_drop_file(opts.bind_addr),
             }
         });
@@ -1176,6 +1226,32 @@ impl Net {
         self.endpoint.secret_key().sign(msg).to_bytes().to_vec()
     }
 
+    /// 241 §3.1: sign `msg` with this engine's ML-DSA-65 key (3,309 bytes).
+    pub fn sign_pq(&self, msg: &[u8]) -> Vec<u8> {
+        self.pq_secret.sign(msg).to_bytes().to_vec()
+    }
+
+    /// 241 §3.1: this engine's ML-DSA-65 verifying (public) key.
+    pub fn pq_public(&self) -> pqsig::VerifyingKey {
+        self.pq_secret.verifying_key()
+    }
+
+    /// 241 §3.1: this engine's cached mutual Ed25519 + ML-DSA-65 identity binding.
+    pub fn pq_binding(&self) -> pqsig::IdentityBinding {
+        self.pq_binding.clone()
+    }
+
+    /// 241 §3.1: pinned ML-DSA-65 verifying key for peer `id` (EndpointId string form),
+    /// or `None` if no verified binding has been recorded for `id`.
+    pub fn peer_pq_key(&self, id: &str) -> Option<pqsig::VerifyingKey> {
+        let eid = EndpointId::from_str(id).ok()?;
+        self.peer_pq_keys
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&eid)
+            .cloned()
+    }
+
     /// Track an inbound connection; `false` when `peer` already has [`A2A_CONNS_MAX`] live
     /// ones (a flood from one id).
     fn track_a2a_inbound(&self, peer: EndpointId, conn: &Connection) -> bool {
@@ -1437,6 +1513,7 @@ impl Net {
                     .map(|k| Secret::new(BASE32_NOPAD.encode(&**k))),
                 rank: Some(mine.clone()),
                 keyring: my_keyring,
+                pq_binding: Some(self.pq_binding()),
             },
         )
         .await?;
@@ -1448,6 +1525,7 @@ impl Net {
                 adopted,
                 rank,
                 keyring,
+                pq_binding,
             } => {
                 if token != payload.token {
                     anyhow::bail!("pairing token mismatch in reply");
@@ -1456,6 +1534,10 @@ impl Net {
                 // peer cannot see itself (a VM's loopback port, 79 smoke bug 9).
                 me.addrs = pairing::union(&payload.addrs, &me.addrs);
                 self.learn(me.clone(), &peers).await?;
+                if let Some(binding) = pq_binding {
+                    self.record_peer_pq_binding(conn.remote_id(), &binding, "PairAck")
+                        .await;
+                }
                 (me, adopted, rank, keyring)
             }
             Msg::PairReject { reason } => anyhow::bail!("pairing refused: {reason}"),
@@ -1758,6 +1840,7 @@ impl Net {
         }
         crate::keys::on_connect(self, &conn).await;
         self.docs_on_connect(&conn).await;
+        self.pq_on_connect(&conn).await;
         loop {
             let (mut send, mut recv) = match conn.accept_bi().await {
                 Ok(s) => s,
@@ -1794,6 +1877,10 @@ impl Net {
                     let _ = send.finish();
                     self.docs_frame(peer, conn.stable_id(), schema, homes_on)
                         .await;
+                }
+                Ok(Msg::PqIdentity { binding, peers }) => {
+                    let _ = send.finish();
+                    self.pq_identity_frame(peer, binding, peers).await;
                 }
                 Ok(other) => tracing::debug!("mesh: ignoring {other:?} from {}", peer.fmt_short()),
                 Err(e) => tracing::debug!("mesh: control stream from {}: {e:#}", peer.fmt_short()),
@@ -1978,6 +2065,148 @@ impl Net {
         ))
     }
 
+    // --- 241 §3.1: hybrid post-quantum identity binding exchange ---------
+
+    /// Send our mutual Ed25519 + ML-DSA-65 identity binding plus known verified bindings of
+    /// other live paired peers right after [`Self::docs_on_connect`].
+    async fn pq_on_connect(&self, conn: &Connection) {
+        let remote = conn.remote_id();
+        let peers: Vec<pqsig::IdentityBinding> = match self.store.all_peer_pq_bindings().await {
+            Ok(rows) => rows
+                .into_iter()
+                .filter_map(|(id, b)| {
+                    let eid = EndpointId::from_str(&id.0).ok()?;
+                    (eid != self.endpoint.id() && eid != remote && self.is_paired(&eid))
+                        .then_some(b)
+                })
+                .take(PQ_IDENTITY_PEERS_MAX)
+                .collect(),
+            Err(e) => {
+                tracing::warn!("mesh: load peer_pq_keys for PqIdentity: {e:#}");
+                Vec::new()
+            }
+        };
+        let msg = Msg::PqIdentity {
+            binding: self.pq_binding(),
+            peers,
+        };
+        if let Ok((mut send, _recv)) = conn.open_bi().await
+            && write_msg(&mut send, &msg).await.is_ok()
+        {
+            let _ = send.finish();
+        }
+    }
+
+    /// Handle an incoming [`Msg::PqIdentity`] frame from authenticated peer `remote`.
+    async fn pq_identity_frame(
+        &self,
+        remote: EndpointId,
+        binding: pqsig::IdentityBinding,
+        peers: Vec<pqsig::IdentityBinding>,
+    ) {
+        self.record_peer_pq_binding(remote, &binding, "PqIdentity")
+            .await;
+        for entry in peers.into_iter().take(PQ_IDENTITY_PEERS_MAX) {
+            let Ok(eid) = binding_endpoint_id(&entry) else {
+                tracing::warn!(
+                    "mesh: ignoring malformed transitive PQ binding from {}",
+                    remote.fmt_short()
+                );
+                continue;
+            };
+            if eid == self.endpoint.id() || eid == remote {
+                continue;
+            }
+            if !self.is_paired(&eid) {
+                tracing::debug!(
+                    "mesh: ignoring transitive PQ binding for unpaired peer {} from {}",
+                    eid.fmt_short(),
+                    remote.fmt_short()
+                );
+                continue;
+            }
+            self.record_peer_pq_binding(eid, &entry, "PqIdentity.peers")
+                .await;
+        }
+    }
+
+    /// Verify `binding` against `expected` (Ed25519 + ML-DSA-65 hybrid AND) and pin its
+    /// ML-DSA-65 key in `peer_pq_keys` and the in-memory cache. Rejects and warns on invalid
+    /// signatures, mismatched `ed25519_pk`, or a key swap against an existing pin.
+    async fn record_peer_pq_binding(
+        &self,
+        expected: EndpointId,
+        binding: &pqsig::IdentityBinding,
+        source: &str,
+    ) -> bool {
+        let vk = match crate::identity::verify_binding(binding, &expected) {
+            Ok(vk) => vk,
+            Err(e) => {
+                tracing::warn!(
+                    "mesh: rejecting invalid PQ identity binding for {} ({source}): {e}",
+                    expected.fmt_short()
+                );
+                return false;
+            }
+        };
+        if let Some(existing) = self
+            .peer_pq_keys
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&expected)
+            .cloned()
+        {
+            if existing == vk {
+                return true;
+            }
+            tracing::warn!(
+                "mesh: rejecting ML-DSA-65 key swap for {} ({source}): pinned key is immutable",
+                expected.fmt_short()
+            );
+            return false;
+        }
+        let eid = EngineId(expected.to_string());
+        match self
+            .store
+            .put_peer_pq_key(&eid, &vk, binding, now_ms())
+            .await
+        {
+            Ok(inserted) => {
+                let mut cache = self
+                    .peer_pq_keys
+                    .write()
+                    .unwrap_or_else(|p| p.into_inner());
+                match cache.get(&expected) {
+                    Some(existing) if *existing != vk => {
+                        tracing::warn!(
+                            "mesh: rejecting ML-DSA-65 key swap for {} ({source}): pinned key is immutable",
+                            expected.fmt_short()
+                        );
+                        return false;
+                    }
+                    Some(_) => {}
+                    None => {
+                        cache.insert(expected, vk);
+                    }
+                }
+                if inserted {
+                    tracing::info!(
+                        "mesh: pinned ML-DSA-65 key for {} ({source})",
+                        expected.fmt_short()
+                    );
+                }
+                true
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "mesh: rejecting PQ key for {} ({source}): {e:#}",
+                    expected.fmt_short()
+                );
+                false
+            }
+        }
+    }
+
     /// Inbound `ALPN_MESH` connection: a pairing handshake from a stranger, or
     /// a control connection from a paired peer.
     async fn accept_control(self: &Arc<Self>, conn: Connection) -> Result<(), AcceptError> {
@@ -1992,28 +2221,30 @@ impl Net {
         }
         // Stranger: the first stream must be a valid PairHello, or a Nearby PairRequest (§6.8).
         let (mut send, mut recv) = conn.accept_bi().await?;
-        let (token, me, peers, vault_key, rank, keyring) = match read_msg(&mut recv).await {
-            Ok(Msg::PairHello {
-                token,
-                me,
-                peers,
-                vault_key,
-                rank,
-                keyring,
-            }) => (token, me, peers, vault_key, rank, keyring),
-            Ok(m @ Msg::PairRequest { .. }) => {
-                crate::nearby::on_pair_request(self, conn, send, recv, m).await;
-                return Ok(());
-            }
-            _ => {
-                tracing::debug!(
-                    "mesh: {} is not in the paired set and sent no PairHello; closed",
-                    peer.fmt_short()
-                );
-                conn.close(0u32.into(), b"not paired");
-                return Ok(());
-            }
-        };
+        let (token, me, peers, vault_key, rank, keyring, pq_binding) =
+            match read_msg(&mut recv).await {
+                Ok(Msg::PairHello {
+                    token,
+                    me,
+                    peers,
+                    vault_key,
+                    rank,
+                    keyring,
+                    pq_binding,
+                }) => (token, me, peers, vault_key, rank, keyring, pq_binding),
+                Ok(m @ Msg::PairRequest { .. }) => {
+                    crate::nearby::on_pair_request(self, conn, send, recv, m).await;
+                    return Ok(());
+                }
+                _ => {
+                    tracing::debug!(
+                        "mesh: {} is not in the paired set and sent no PairHello; closed",
+                        peer.fmt_short()
+                    );
+                    conn.close(0u32.into(), b"not paired");
+                    return Ok(());
+                }
+            };
         let ok = {
             let mut pending = Self::lock(&self.pending);
             let live = pending
@@ -2069,8 +2300,13 @@ impl Net {
             adopted,
             rank: Some(mine),
             keyring: crate::keys::pairing_keyring(self, &me.id),
+            pq_binding: Some(self.pq_binding()),
         };
         self.learn(me, &peers).await.map_err(user_err)?;
+        if let Some(binding) = pq_binding {
+            self.record_peer_pq_binding(peer, &binding, "PairHello")
+                .await;
+        }
         if !dialer_owns {
             crate::keys::after_pairing(self, rank.as_ref(), &keyring);
         }
@@ -2581,6 +2817,17 @@ fn path_of(conn: &Connection) -> (crate::PeerPath, Option<u32>) {
     )
 }
 
+/// Decode the 32-byte Ed25519 [`EndpointId`] named by a [`pqsig::IdentityBinding`].
+fn binding_endpoint_id(binding: &pqsig::IdentityBinding) -> Result<EndpointId, pqsig::PqError> {
+    let raw = data_encoding::BASE64URL_NOPAD
+        .decode(binding.ed25519_pk.as_bytes())
+        .map_err(|_| pqsig::PqError::InvalidEncoding)?;
+    let arr: [u8; 32] = raw
+        .try_into()
+        .map_err(|_| pqsig::PqError::InvalidPublicKey)?;
+    EndpointId::from_bytes(&arr).map_err(|_| pqsig::PqError::InvalidPublicKey)
+}
+
 /// An application error as the router reports it.
 fn user_err(e: anyhow::Error) -> AcceptError {
     AcceptError::from_boxed(e.into())
@@ -2656,6 +2903,7 @@ pub(crate) mod tests {
             vault_key: None,
             rank: None,
             keyring: Vec::new(),
+            pq_binding: None,
         };
         assert!(!serde_json::to_string(&hello).unwrap().contains("keyring"));
         let grant = Msg::KeyGrant {
@@ -2702,6 +2950,7 @@ pub(crate) mod tests {
                 vault_key: Some(Secret::new("VAULTKEYBYTES".into())),
                 rank: None,
                 keyring: Vec::new(),
+                pq_binding: None,
             },
             Msg::PairAnswer {
                 accept: true,
@@ -2778,7 +3027,8 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        Net::bind(
+        let pq_secret = crate::identity::load_or_create_pq(dir).unwrap();
+        Net::bind_with_pq(
             BindOpts {
                 secret,
                 relay: String::new(),
@@ -2789,6 +3039,7 @@ pub(crate) mod tests {
                 vault,
                 mdns,
             },
+            pq_secret,
             store,
             name.into(),
             HubPref::Eligible,
@@ -3959,5 +4210,319 @@ pub(crate) mod tests {
         stranger.shutdown().await;
         a.shutdown().await;
         b.shutdown().await;
+    }
+
+    /// 241 §3.1: pre-241 `PairHello` and `PairAck` JSON frames (without `pq_binding`) decode
+    /// cleanly, `pq_binding: None` is omitted on serialize, `Msg::PqIdentity` round-trips, the
+    /// `PQ_IDENTITY_PEERS_MAX` cap stays well below `MAX_MSG`, and unknown `Msg` variants fail
+    /// decode cleanly (which `drive` logs and ignores without closing the control connection).
+    #[test]
+    fn pq_wire_compat_round_trip_cap_and_unknown_variant() {
+        let entry = PeerEntry {
+            id: EngineId("a".into()),
+            name: "a".into(),
+            addrs: Vec::new(),
+            hub_pref: HubPref::Eligible,
+            added_ms: 1,
+            removed_ms: None,
+        };
+
+        // Old PairHello without pq_binding.
+        let old_hello = serde_json::json!({
+            "PairHello": { "token": "t", "me": entry, "peers": [] }
+        });
+        let Msg::PairHello { pq_binding, .. } = serde_json::from_value(old_hello).unwrap() else {
+            panic!("expected PairHello");
+        };
+        assert!(pq_binding.is_none());
+
+        // Old PairAck without pq_binding.
+        let old_ack = serde_json::json!({
+            "PairAck": { "token": "t", "me": entry, "peers": [] }
+        });
+        let Msg::PairAck { pq_binding, .. } = serde_json::from_value(old_ack).unwrap() else {
+            panic!("expected PairAck");
+        };
+        assert!(pq_binding.is_none());
+
+        // None pq_binding is omitted from JSON (byte-identical for old peers).
+        let hello_none = Msg::PairHello {
+            token: "t".into(),
+            me: entry.clone(),
+            peers: Vec::new(),
+            vault_key: None,
+            rank: None,
+            keyring: Vec::new(),
+            pq_binding: None,
+        };
+        let ack_none = Msg::PairAck {
+            token: "t".into(),
+            me: entry.clone(),
+            peers: Vec::new(),
+            adopted: false,
+            rank: None,
+            keyring: Vec::new(),
+            pq_binding: None,
+        };
+        assert!(
+            !serde_json::to_string(&hello_none)
+                .unwrap()
+                .contains("pq_binding")
+        );
+        assert!(
+            !serde_json::to_string(&ack_none)
+                .unwrap()
+                .contains("pq_binding")
+        );
+
+        // PairHello / PairAck with pq_binding round-trip.
+        let sk1 = SecretKey::generate();
+        let pq1 = pqsig::SigningKey::generate();
+        let b1 = crate::identity::compute_binding(&sk1, &pq1);
+        let sk2 = SecretKey::generate();
+        let pq2 = pqsig::SigningKey::generate();
+        let b2 = crate::identity::compute_binding(&sk2, &pq2);
+
+        let hello_pq = Msg::PairHello {
+            token: "t".into(),
+            me: entry.clone(),
+            peers: Vec::new(),
+            vault_key: None,
+            rank: None,
+            keyring: Vec::new(),
+            pq_binding: Some(b1.clone()),
+        };
+        let back: Msg =
+            serde_json::from_slice(&serde_json::to_vec(&hello_pq).unwrap()).unwrap();
+        let Msg::PairHello { pq_binding, .. } = back else {
+            panic!("expected PairHello");
+        };
+        assert_eq!(pq_binding.as_ref(), Some(&b1));
+
+        let ack_pq = Msg::PairAck {
+            token: "t".into(),
+            me: entry,
+            peers: Vec::new(),
+            adopted: true,
+            rank: None,
+            keyring: Vec::new(),
+            pq_binding: Some(b2.clone()),
+        };
+        let back: Msg = serde_json::from_slice(&serde_json::to_vec(&ack_pq).unwrap()).unwrap();
+        let Msg::PairAck { pq_binding, .. } = back else {
+            panic!("expected PairAck");
+        };
+        assert_eq!(pq_binding.as_ref(), Some(&b2));
+
+        // Msg::PqIdentity round-trip (empty peers omitted, non-empty preserved).
+        let id_only = Msg::PqIdentity {
+            binding: b1.clone(),
+            peers: Vec::new(),
+        };
+        let id_only_json = serde_json::to_string(&id_only).unwrap();
+        assert!(!id_only_json.contains("\"peers\""));
+        let Msg::PqIdentity { binding, peers } = serde_json::from_str(&id_only_json).unwrap()
+        else {
+            panic!("expected PqIdentity");
+        };
+        assert_eq!(binding, b1);
+        assert!(peers.is_empty());
+
+        let with_peers = Msg::PqIdentity {
+            binding: b1.clone(),
+            peers: vec![b2.clone()],
+        };
+        let Msg::PqIdentity { binding, peers } =
+            serde_json::from_slice(&serde_json::to_vec(&with_peers).unwrap()).unwrap()
+        else {
+            panic!("expected PqIdentity");
+        };
+        assert_eq!(binding, b1);
+        assert_eq!(peers, vec![b2]);
+
+        // Max-capped Msg::PqIdentity stays well under MAX_MSG (1 MiB).
+        let max_msg = Msg::PqIdentity {
+            binding: b1.clone(),
+            peers: vec![b1; PQ_IDENTITY_PEERS_MAX],
+        };
+        let encoded_len = serde_json::to_vec(&max_msg).unwrap().len();
+        assert!(
+            encoded_len < (MAX_MSG as usize) / 2,
+            "capped Msg::PqIdentity ({encoded_len} B) must stay well under MAX_MSG ({MAX_MSG} B)"
+        );
+
+        // Unknown variant fails serde decode cleanly without panicking.
+        let unknown = br#"{"FuturePqExtension":{"version":99}}"#;
+        assert!(serde_json::from_slice::<Msg>(unknown).is_err());
+    }
+
+    /// 241 §3.1: on a live `ALPN_MESH` control connection:
+    /// 1. An unknown JSON variant frame is ignored without closing the connection;
+    /// 2. A `Msg::PqIdentity` with mismatched `ed25519_pk`, tampered Ed25519 sig, or tampered
+    ///    ML-DSA-65 sig is rejected (not pinned);
+    /// 3. Transitive `peers` entries for unpaired strangers are ignored;
+    /// 4. A valid `Msg::PqIdentity` pins the peer's ML-DSA-65 key;
+    /// 5. A subsequent `Msg::PqIdentity` with a different ML-DSA-65 key (key swap) is rejected
+    ///    and leaves the pinned key immutable.
+    #[tokio::test]
+    async fn pq_identity_control_stream_enforces_verification_unknown_tolerance_and_anti_swap() {
+        let (a, _da) = node("a").await;
+        let peer_sk = SecretKey::generate();
+        let peer_eid = peer_sk.public();
+        let peer_id = EngineId(peer_eid.to_string());
+        a.store
+            .put_peer(&PeerEntry {
+                id: peer_id.clone(),
+                name: "peer".into(),
+                addrs: vec![],
+                hub_pref: HubPref::Eligible,
+                added_ms: now_ms(),
+                removed_ms: None,
+            })
+            .await
+            .unwrap();
+        a.refresh_paired().await.unwrap();
+
+        let peer_ep = bare(peer_sk.clone()).await;
+        let conn = peer_ep
+            .connect(a.endpoint.addr(), ALPN_MESH.as_bytes())
+            .await
+            .unwrap();
+
+        // 1. Unknown variant frame on the control connection must not drop the connection.
+        {
+            let (mut send, _recv) = conn.open_bi().await.unwrap();
+            let raw = br#"{"FutureUnknownVariant":{"x":1}}"#;
+            send.write_all(&(raw.len() as u32).to_le_bytes())
+                .await
+                .unwrap();
+            send.write_all(raw).await.unwrap();
+            let _ = send.finish();
+        }
+
+        // 2a. Mismatched ed25519_pk (another key's binding) is rejected.
+        let stranger_sk = SecretKey::generate();
+        let stranger_pq = pqsig::SigningKey::generate();
+        let stranger_binding = crate::identity::compute_binding(&stranger_sk, &stranger_pq);
+        {
+            let (mut send, _recv) = conn.open_bi().await.unwrap();
+            write_msg(
+                &mut send,
+                &Msg::PqIdentity {
+                    binding: stranger_binding.clone(),
+                    peers: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+            let _ = send.finish();
+        }
+
+        // 2b. Tampered ML-DSA-65 signature is rejected.
+        let pq1 = pqsig::SigningKey::generate();
+        let vk1 = pq1.verifying_key();
+        let valid_binding = crate::identity::compute_binding(&peer_sk, &pq1);
+        let mut tampered_pq = valid_binding.clone();
+        let mut raw_sig = data_encoding::BASE64URL_NOPAD
+            .decode(tampered_pq.sig_mldsa.as_bytes())
+            .unwrap();
+        raw_sig[0] ^= 0x01;
+        tampered_pq.sig_mldsa = data_encoding::BASE64URL_NOPAD.encode(&raw_sig);
+        {
+            let (mut send, _recv) = conn.open_bi().await.unwrap();
+            write_msg(
+                &mut send,
+                &Msg::PqIdentity {
+                    binding: tampered_pq,
+                    peers: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+            let _ = send.finish();
+        }
+
+        // 2c. Tampered Ed25519 signature is rejected.
+        let mut tampered_ed = valid_binding.clone();
+        let mut raw_ed = data_encoding::BASE64URL_NOPAD
+            .decode(tampered_ed.sig_ed25519.as_bytes())
+            .unwrap();
+        raw_ed[0] ^= 0x01;
+        tampered_ed.sig_ed25519 = data_encoding::BASE64URL_NOPAD.encode(&raw_ed);
+        {
+            let (mut send, _recv) = conn.open_bi().await.unwrap();
+            write_msg(
+                &mut send,
+                &Msg::PqIdentity {
+                    binding: tampered_ed,
+                    peers: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+            let _ = send.finish();
+        }
+
+        // Give `a` a moment to process the bad frames; nothing should be pinned and conn stays up.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(conn.close_reason().is_none(), "control conn stays open");
+        assert_eq!(a.peer_pq_key(&peer_id.0), None);
+
+        // 3 & 4. Valid binding for `peer` + transitive binding for unpaired stranger:
+        //        `peer` is pinned, unpaired stranger is ignored.
+        {
+            let (mut send, _recv) = conn.open_bi().await.unwrap();
+            write_msg(
+                &mut send,
+                &Msg::PqIdentity {
+                    binding: valid_binding,
+                    peers: vec![stranger_binding],
+                },
+            )
+            .await
+            .unwrap();
+            let _ = send.finish();
+        }
+        assert!(
+            eventually(5, async || a.peer_pq_key(&peer_id.0) == Some(vk1.clone())).await,
+            "valid PqIdentity should pin peer's ML-DSA-65 key"
+        );
+        assert_eq!(
+            a.peer_pq_key(&stranger_sk.public().to_string()),
+            None,
+            "unpaired stranger in transitive peers must not be pinned"
+        );
+
+        // 5. Key swap attempt: same Ed25519 peer sends a valid binding for a DIFFERENT ML-DSA key.
+        let pq2 = pqsig::SigningKey::generate();
+        let swap_binding = crate::identity::compute_binding(&peer_sk, &pq2);
+        {
+            let (mut send, _recv) = conn.open_bi().await.unwrap();
+            write_msg(
+                &mut send,
+                &Msg::PqIdentity {
+                    binding: swap_binding,
+                    peers: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+            let _ = send.finish();
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            a.peer_pq_key(&peer_id.0),
+            Some(vk1.clone()),
+            "pinned ML-DSA-65 key must stay immutable against key swap"
+        );
+        assert_eq!(
+            a.store.get_peer_pq_key(&peer_id).await.unwrap(),
+            Some(vk1),
+            "persisted pin in peer_pq_keys must stay immutable"
+        );
+
+        conn.close(0u32.into(), b"done");
+        peer_ep.close().await;
+        a.shutdown().await;
     }
 }

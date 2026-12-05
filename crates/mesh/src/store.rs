@@ -107,6 +107,16 @@ const CREATE_PEER_DOCS_SEEN: &str = "CREATE TABLE IF NOT EXISTS peer_docs_seen (
     heard_ms    INTEGER
 )";
 
+/// 241 §3.1: verified ML-DSA-65 public keys and cross-signature bindings pinned for paired mesh
+/// peers. Local only (never replicated, no `hlc`). Created idempotently here instead of via a
+/// numbered migration so rolling back to a pre-241 build never fails sqlx `VersionMissing`.
+const CREATE_PEER_PQ_KEYS: &str = "CREATE TABLE IF NOT EXISTS peer_pq_keys (
+    id           TEXT PRIMARY KEY,
+    mldsa_pk     BLOB NOT NULL,
+    binding_json TEXT NOT NULL,
+    verified_ms  INTEGER NOT NULL
+)";
+
 /// Rollback-safe covering index on `availability` (created idempotently without a numbered
 /// migration, following the 184 convention above):
 /// - `availability_subject_covering`: covering index for `SELECT from_ms, to_ms, reachable
@@ -143,6 +153,10 @@ impl Store {
             .execute(&pool)
             .await
             .context("create peer_docs_seen")?;
+        sqlx::query(CREATE_PEER_PQ_KEYS)
+            .execute(&pool)
+            .await
+            .context("create peer_pq_keys")?;
         let cols: Vec<String> = sqlx::query("PRAGMA table_info(engine_stats)")
             .fetch_all(&pool)
             .await
@@ -415,6 +429,110 @@ impl Store {
                 heard_ms: heard.map(|h| h as u64),
             })
             .collect())
+    }
+
+    // --- peer_pq_keys (241 §3.1; local only) -----------------------------
+
+    /// Return the pinned ML-DSA-65 verifying key for `id`, if one has been verified and stored.
+    pub async fn get_peer_pq_key(
+        &self,
+        id: &EngineId,
+    ) -> anyhow::Result<Option<pqsig::VerifyingKey>> {
+        let row: Option<(Vec<u8>,)> =
+            sqlx::query_as("SELECT mldsa_pk FROM peer_pq_keys WHERE id = ?")
+                .bind(&id.0)
+                .fetch_optional(&self.pool)
+                .await?;
+        match row {
+            Some((bytes,)) => {
+                let vk = pqsig::VerifyingKey::from_bytes(&bytes)
+                    .with_context(|| format!("decode pinned ML-DSA-65 key for {id}"))?;
+                Ok(Some(vk))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Pin `id`'s verified ML-DSA-65 public key and cross-signature binding (241 §3.1).
+    ///
+    /// - If no key is pinned for `id`, inserts the row and returns `Ok(true)`.
+    /// - If the identical key is already pinned, leaves the row untouched and returns `Ok(false)`.
+    /// - If a **different** key is already pinned, refuses the swap without modifying the row and
+    ///   returns an error (immutable pin, anti-swap).
+    pub async fn put_peer_pq_key(
+        &self,
+        id: &EngineId,
+        pk: &pqsig::VerifyingKey,
+        binding: &pqsig::IdentityBinding,
+        verified_ms: u64,
+    ) -> anyhow::Result<bool> {
+        let pk_bytes = pk.to_bytes();
+        let binding_json = serde_json::to_string(binding).context("serialize IdentityBinding")?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let existing: Option<(Vec<u8>,)> =
+            sqlx::query_as("SELECT mldsa_pk FROM peer_pq_keys WHERE id = ?")
+                .bind(&id.0)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if let Some((stored,)) = existing {
+            tx.commit().await?;
+            if stored.as_slice() == pk_bytes.as_slice() {
+                return Ok(false);
+            }
+            anyhow::bail!(
+                "refusing ML-DSA-65 key swap for peer {id}: pinned key is immutable"
+            );
+        }
+        sqlx::query(
+            "INSERT INTO peer_pq_keys (id, mldsa_pk, binding_json, verified_ms) VALUES (?, ?, ?, ?)",
+        )
+        .bind(&id.0)
+        .bind(pk_bytes.as_slice())
+        .bind(&binding_json)
+        .bind(verified_ms as i64)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// Every pinned `(EngineId, VerifyingKey)` pair (used to hydrate `Net`'s cache at startup).
+    pub async fn all_peer_pq_keys(&self) -> anyhow::Result<Vec<(EngineId, pqsig::VerifyingKey)>> {
+        let rows: Vec<(String, Vec<u8>)> =
+            sqlx::query_as("SELECT id, mldsa_pk FROM peer_pq_keys ORDER BY id")
+                .fetch_all(&self.pool)
+                .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (id, bytes) in rows {
+            match pqsig::VerifyingKey::from_bytes(&bytes) {
+                Ok(vk) => out.push((EngineId(id), vk)),
+                Err(e) => {
+                    tracing::warn!("mesh: ignoring corrupt peer_pq_keys row for {id}: {e}");
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Every stored `(EngineId, IdentityBinding)` pair (used for transitive propagation in
+    /// `Msg::PqIdentity`).
+    pub async fn all_peer_pq_bindings(
+        &self,
+    ) -> anyhow::Result<Vec<(EngineId, pqsig::IdentityBinding)>> {
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT id, binding_json FROM peer_pq_keys ORDER BY id")
+                .fetch_all(&self.pool)
+                .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (id, json) in rows {
+            match serde_json::from_str::<pqsig::IdentityBinding>(&json) {
+                Ok(binding) => out.push((EngineId(id), binding)),
+                Err(e) => {
+                    tracing::warn!("mesh: ignoring corrupt peer_pq_keys binding for {id}: {e}");
+                }
+            }
+        }
+        Ok(out)
     }
 
     // --- engine_stats --------------------------------------------------
@@ -2067,5 +2185,72 @@ mod tests {
                 .any(|line| line.contains("COVERING INDEX availability_subject_covering")),
             "expected covering index in query plan, got: {plan:?}"
         );
+    }
+
+    /// 241 §3.1: `peer_pq_keys` is created idempotently (rollback-safe, no numbered migration),
+    /// pins a verified key on first write, treats an identical re-insert as a no-op, and
+    /// refuses any attempt to swap an already-pinned key.
+    #[tokio::test]
+    async fn peer_pq_keys_pins_is_idempotent_and_rejects_swap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mesh.sqlite");
+        let store = Store::open(&path, EngineId("me".into())).await.unwrap();
+        let peer_dir = tempfile::tempdir().unwrap();
+        let peer_ident = crate::identity::Identity::load_or_create(peer_dir.path()).unwrap();
+        let peer_id = peer_ident.id();
+
+        assert_eq!(store.get_peer_pq_key(&peer_id).await.unwrap(), None);
+
+        let vk1 = peer_ident.pq_public();
+        let binding1 = peer_ident.pq_binding().clone();
+
+        assert!(
+            store
+                .put_peer_pq_key(&peer_id, &vk1, &binding1, 1_000)
+                .await
+                .unwrap(),
+            "first pin inserts"
+        );
+        assert_eq!(
+            store.get_peer_pq_key(&peer_id).await.unwrap(),
+            Some(vk1.clone())
+        );
+
+        // Identical key is an idempotent no-op.
+        assert!(
+            !store
+                .put_peer_pq_key(&peer_id, &vk1, &binding1, 2_000)
+                .await
+                .unwrap(),
+            "same key is a no-op"
+        );
+
+        // Different key for the same peer MUST be rejected and leave the pin intact.
+        let pq2 = pqsig::SigningKey::generate();
+        let vk2 = pq2.verifying_key();
+        let binding2 = crate::identity::compute_binding(&peer_ident.secret, &pq2);
+        let swap = store
+            .put_peer_pq_key(&peer_id, &vk2, &binding2, 3_000)
+            .await;
+        assert!(swap.is_err(), "key swap must be rejected");
+        assert_eq!(
+            store.get_peer_pq_key(&peer_id).await.unwrap(),
+            Some(vk1.clone()),
+            "original pinned key must remain unchanged"
+        );
+
+        assert_eq!(
+            store.all_peer_pq_keys().await.unwrap(),
+            vec![(peer_id.clone(), vk1.clone())]
+        );
+        assert_eq!(
+            store.all_peer_pq_bindings().await.unwrap(),
+            vec![(peer_id.clone(), binding1)]
+        );
+
+        // Re-open (idempotent CREATE TABLE IF NOT EXISTS) keeps the pin.
+        drop(store);
+        let reopened = Store::open(&path, EngineId("me".into())).await.unwrap();
+        assert_eq!(reopened.get_peer_pq_key(&peer_id).await.unwrap(), Some(vk1));
     }
 }
