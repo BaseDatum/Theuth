@@ -33,11 +33,11 @@ Notes are documents the agent and you edit together; an explainer board (`kind: 
 
 ### Whiteboards
 
-Accessible from **Boards** in the desktop sidebar (`/whiteboards`), a Whiteboard is an infinite spatial canvas where you and the agent place versioned cards—stickies, diagrams, excerpts, images, diffs, live apps, live tasks, live decks, pages, terminals and web views—grouped into frames with freehand ink (including Apple Pencil) and Present mode. See [Whiteboards](/docs/workspace/whiteboards).
+Opened from **Library › Boards** in the desktop app (`/whiteboards`), a Whiteboard is an infinite spatial canvas where you and the agent place versioned cards—stickies, diagrams, excerpts, images, diffs, live apps, live tasks, live decks, pages, terminals and web views—grouped into frames with freehand ink (including Apple Pencil) and Present mode. See [Whiteboards](/docs/workspace/whiteboards).
 
 ### Decks
 
-Found under **Decks** in the sidebar (`/decks`), a Deck is a collaborative, live-updating dashboard and operational document combining CRDT-ordered sections (markdown, OpenUI/json-render specs and strict-CSP sandboxed HTML) with a review-gated Python script that collects live data on a schedule or interactively. See [Decks](/docs/workspace/decks).
+Found under **Library › Decks** (`/decks`), a Deck is a collaborative, live-updating dashboard and operational document combining CRDT-ordered sections (markdown, OpenUI/json-render specs and strict-CSP sandboxed HTML) with a review-gated Python script that collects live data on a schedule or interactively. See [Decks](/docs/workspace/decks).
 
 ### Notebooks
 
@@ -45,7 +45,7 @@ A notebook gathers notes, sources (files, web pages, meetings, past sessions and
 
 ### Projects
 
-**Projects** in the sidebar (`/projects`) groups sessions, tasks, notes, boards, notebooks and meetings into first-class records with status, description, icon, colour and custom metadata. See [Projects](/docs/workspace/projects).
+**Projects** in the desktop sidebar (`/projects`) groups sessions, tasks, notes, boards, notebooks and meetings into first-class records with status, description, icon, colour and custom metadata. See [Projects](/docs/workspace/projects).
 
 ### Knowledge
 
@@ -53,7 +53,7 @@ The knowledge base holds concepts the agent harvests from sessions, meetings and
 
 ### Apps and artifacts
 
-Files the agent shows you are artifacts (`/artifacts`, the `▣ N` button in the desktop composer bar). Interactive apps the agent builds run in the desktop app and the browser; the terminal shows their source and exports them. See [Apps](/docs/workspace/apps).
+Files the agent shows you are artifacts (`/artifacts` in the terminal, **Library › Artifacts** in the desktop app, the `▣ N` button in the desktop composer bar). Interactive apps the agent builds run in the desktop app and the browser; in the terminal `/apps` lists them, shows their source and exports them. See [Apps](/docs/workspace/apps).
 
 ### Web views and tiles
 
@@ -72,6 +72,10 @@ Everything is under one directory, `~/.theuth` by default (`--data-dir` or `THEU
 | `config.yaml` | Your configuration. See [Configuration](/docs/reference/configuration). |
 | `token` | The local RPC token the desktop app and `t` use to connect to the engine. |
 | `engine.json` | The record of the running engine (pid and listen address), so other surfaces can attach. |
+| `sessions.sqlite` | Sessions and their transcripts. |
+| `knowledge/` | The [knowledge base](/docs/workspace/knowledge): one markdown file per concept, kept in a git repository. |
+| `prompt.md` | Your standing instructions, read on every model call. |
+| `schedules/` | Routines and loops, one markdown file each. See [Automation](/docs/automation). |
 | `attachments/` | Pasted images and dropped files, named by content hash. |
 | `mcp/` | MCP server configuration. See [MCP](/docs/reference/mcp). |
 | `skills/` | Installed skills. See [Skills](/docs/reference/skills). |
@@ -80,7 +84,7 @@ Everything is under one directory, `~/.theuth` by default (`--data-dir` or `THEU
 | `decks/` | Live Deck state and script metadata. See [Decks](/docs/workspace/decks). |
 | `vault-keys.json` | Wrapped master-key slots when the secrets vault is sealed. See [Secrets](/docs/reference/secrets). |
 | `models/` | Downloaded speech and decision models. |
-| `logs/` | Daily log files (`theuth.log`), since the terminal UI owns the screen. |
+| `logs/` | Daily log files (`theuth.log.<date>`), since the terminal UI owns the screen. |
 
 Secrets live in an encrypted vault inside the same directory and are only ever entered through a masked prompt (`/secrets` in the terminal, the **Secrets** page in the desktop sidebar, or `t --secret-set NAME`) — never pasted into a chat. See [Secrets](/docs/reference/secrets).
 

@@ -21,15 +21,24 @@ If you already labelled chats, tasks, or notes with `/project <name>` or **Move 
 
 ## Using Projects in the desktop app
 
-Click **Projects** in the sidebar to open the Projects area, whose top tab band switches between **Projects** (`/projects`) and **Tasks** (`/tasks`).
+Click **Projects** in the sidebar to open the Projects area. Its top tab band switches between **Projects** (`/projects`) and **Tasks** (`/tasks`); the sidebar entry lands on Tasks when the engine supports it.
 
 - **Projects list (`/projects`):** shows every project with its icon, colour, name, description, status, and item counts, plus **New project** to create one.
 - **Project detail (`/projects/$name`):**
   - Edit the **Description** (saves automatically on blur) and **Metadata** key/value rows (**Save metadata** / **Revert**).
   - Change the **Icon & colour**, **Archive** / **Unarchive** the project, or **Delete** it from the header bar.
+  - Under **Default environments**, set each approved environment (Vault › Environments) to *off*, *available* (pinned as a one-tap chip in a new chat's **+ Environments** sheet) or *on* (activated automatically in every new chat in the project). The section appears only when the engine supports it.
   - Jump straight to the project's **Task board** (`/tasks?project=<name>`) or live dependency **Graph** (`/tasks/graph?project=<name>`), and browse the project's **Notes** and **Chats**.
-- **Sidebar grouping:** once any chat carries a project label, the sidebar chat list groups sessions under collapsible project headers (with **Ungrouped** last). The **Library › Notes** list groups notes the same way.
+- **Sidebar grouping:** once any chat carries a project label, the sidebar chat list groups sessions under collapsible project headers (with **Ungrouped** last); each header's `⋯` menu offers **Icon & colour…**. The **Library › Notes** list groups notes the same way.
 - **Moving items:** use a chat row's `…` menu (**Move to project** / **Remove from project**), a note row's menu (**Move to project…**), the task modal's project selector, or `/project <name|off>` in chat or the terminal.
+
+## Archiving a project
+
+**Archive** (or `project_update` with `status: archived`) does more than hide the project: the engine refuses new writes that target it. Creating or moving tasks, notes, notebooks, whiteboards, decks, cells, schedules or chats into an archived project fails with a `project_archived` error until you unarchive it. Existing items stay readable and can be moved out.
+
+## Spaces
+
+The desktop app's **Spaces** are saved lenses over a set of projects (the code and RPCs call them workspaces; **Main** is the built-in space that shows everything). A space owns no content — items keep their single project label — and a project can belong to several spaces. Switch with the Spaces switcher or `⌘1`–`⌘9`. See [Desktop app](/docs/workspace/desktop).
 
 ## Deleting a project
 
