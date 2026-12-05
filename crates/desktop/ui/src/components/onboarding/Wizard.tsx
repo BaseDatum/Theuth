@@ -15,8 +15,9 @@ import { FirstChat } from './steps/FirstChat'
 import { Welcome } from './steps/Welcome'
 
 const STEP_LABEL: Record<WizardStep, string> = { welcome: 'Welcome', model: 'Connect a model', 'default-model': 'Pick your default model', 'first-chat': 'Your first chat' }
-/** The numbered setup steps; Welcome has no number. */
-const SETUP: readonly WizardStep[] = WIZARD_STEPS.filter((s) => s !== 'welcome')
+/** The numbered setup steps; Welcome has no number. Computed at render, never at module init:
+ * the release chunk graph can evaluate this module before `WIZARD_STEPS` is bound. */
+const setupSteps = (): readonly WizardStep[] => WIZARD_STEPS.filter((s) => s !== 'welcome')
 
 /** A first send's ack is one round trip, as the composer's (`Composer.tsx` `deadline`): longer means a dead socket. */
 const SEND_TIMEOUT_MS = 15_000
@@ -78,6 +79,7 @@ export function Wizard() {
     requestTour('main')
     void navigate({ to: '/new' }).then(() => requestAnimationFrame(() => window.dispatchEvent(new Event('theuth:focus-composer'))))
   }
+  const SETUP = setupSteps()
   const index = SETUP.indexOf(step)
   return (
     <Dialog open={open} onOpenChange={(o) => !o && finish()}>
