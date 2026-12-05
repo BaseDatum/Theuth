@@ -17,7 +17,7 @@ Knowledge is theuth's long-term memory: durable facts about your machines, proje
   procedures/signal-link.md
 ```
 
-Each file is one **concept** in Google's Open Knowledge Format (OKF): YAML frontmatter (`type`, `title`, `description`, `tags`, optional `scope`, `source`, `timestamp`, `owner`, `visibility`) followed by a markdown body of at most 16 KiB. The id is the path without `.md`: lowercase `dir/slug`, at most three segments. Links between concepts are ordinary markdown links such as `[theuth](/projects/theuth.md)`.
+Each file is one **concept** in Google's Open Knowledge Format (OKF): YAML frontmatter (`type`, `title`, `description`, `tags`, optional `scope`, `source`, `timestamp`, `owner`, `visibility`) followed by a markdown body of at most 16 KiB. Dreaming adds lifecycle keys: `status` (`fresh`, `tidy`, `merged`, `archived`, `stale`, `retired`), `hint`, `evidence`, `verified`, `valid_until`, `superseded_by`, `merged_into` and `consolidated_at`. A file without them reads as `tidy`, hinted, owned by you and shared. The id is the path without `.md`: lowercase `dir/slug`, at most three segments. Links between concepts are ordinary markdown links such as `[theuth](/projects/theuth.md)`.
 
 Two more files live next to the bundle:
 
@@ -61,12 +61,12 @@ The model can also call `knowledge_put` at any time (and `knowledge_delete`, `kn
 
 ### You, in an editor
 
-Any editor is a knowledge editor. theuth re-syncs the directory by file mtime at the start of every turn and when you press **Sync** in the desktop Knowledge view, records external edits as a `sync: edit …` commit, and re-indexes changed files. A file that fails to parse is skipped with a warning until it parses again. In the desktop app you can also edit a concept in place — see below.
+Any editor is a knowledge editor. theuth re-syncs the directory by file mtime at the start of every turn and when you press **Sync from disk** in the desktop Knowledge view, records external edits as a `sync: edit …` commit, and re-indexes changed files. A file that fails to parse is skipped with a warning until it parses again. In the desktop app you can also edit a concept in place — see below.
 
 ## How the agent reads it
 
 - **Hints.** At the start of each turn, and again every `hint_rounds` tool rounds (default 4), the harness matches the recent conversation against the index and appends a short `<knowledge>` note listing up to `hint_limit` matching ids with title, type and a one-line description. Nothing is added when nothing matches, and each id is hinted once per epoch. The model is told to read a concept with `knowledge_get` before relying on it.
-- **Tools.** `knowledge_search(query, limit)` is a keyword search over type, title, description, tags and body (porter-stemmed FTS5, ranked by bm25; hints additionally require at least two of the query's terms to appear); `knowledge_get(id)` returns the file verbatim plus its links and the concepts citing it; `knowledge_list`, `knowledge_history`, `knowledge_restore` do what their names say. `knowledge_get("dir/slug@<commit>")` reads a past revision read-only.
+- **Tools.** `knowledge_search(query, limit)` is a keyword search over type, title, description, tags and body (porter-stemmed FTS5, ranked by bm25; hints additionally require at least two of the query's terms to appear); `knowledge_get(id)` returns the file verbatim plus its links and the concepts citing it; `knowledge_list`, `knowledge_history`, `knowledge_restore` do what their names say, and `knowledge_stats(ids)` reports how often a concept was hinted and opened. The consolidation tools (`knowledge_merge`, `knowledge_supersede`, `knowledge_archive`, `knowledge_verify`, `knowledge_retitle`) exist only in the dreaming session. `knowledge_get("dir/slug@<commit>")` reads a past revision read-only.
 - **Scope.** A concept with a `scope:` directory is boosted when the session's working directory is under it and demoted elsewhere, so a fact about repo A is not hinted while you work in repo B.
 - **Peeks.** When hints name concepts the model is unsure of, it can call `peek_memory(question, ids)`. The local decision model judges each concept against the question (roughly 0.1 to 0.3 s per concept, no API tokens) and only the relevant ones come back in full, so irrelevant memories never enter the context. Toggle it with **Memory peeks** in Settings › Agent › Loop (`knowledge.peek`, default on); **Peek relevance threshold** (`knowledge.peek_threshold`, default `0.5`) sets how sure the model must be. Off removes `peek_memory` and its mention from the hints.
 
@@ -74,10 +74,11 @@ The index is never pasted into the system prompt, so a growing knowledge base do
 
 ## Browsing in the desktop app
 
-Open **Knowledge** in the sidebar. The left rail has a search box and the concept tree; the right side shows the selected document.
+Open **Library › Knowledge** (`/knowledge`). The left rail has a search box and the concept tree; the right side shows the selected document.
 
 - **New** creates a concept (dialog **New document**: **Id** such as `projects/theuth`, **Title**).
-- **Sync** (tooltip **Sync from disk**) picks up files you changed outside theuth and reports `Synced: N added, N updated, N removed`.
+- **Sync from disk** picks up files you changed outside theuth and reports `Synced: N added, N updated, N removed`. It also runs when the view opens and whenever the window regains focus.
+- **Changed by dreaming** toggles a filter on the tree to the concepts the last dreaming nights touched.
 - **History** on the rail opens the whole bundle's history; the same button on a document scopes it to that concept.
 
 A concept opens in the shared document editor (the same BlockNote editor used for notes — see [Documents](/docs/workspace/documents)). Its action bar offers **Ask theuth…**, **Attach to chat…**, **Open raw** (the whole file, frontmatter included, in a code editor; `⌘S` writes it), **History**, **Copy id**, **Delete** and **Show links**/**Hide links** (backlinks and outgoing links; a broken link offers to create the missing concept). Because the concept is a live document, the owner's **Share…** action is available too; a share link follows the document-sharing rules described on the [Documents](/docs/workspace/documents) page and is unrelated to the agent-side `visibility` field below.
@@ -137,6 +138,8 @@ Budget and caps:
 | `dreaming.enabled` | `true` | Install the routine |
 | `dreaming.budget_usd` | `1.0` | Money per night; checked before every model call; any amount |
 | `dreaming.run_timeout` | `45m` | Longest night |
+| `dreaming.idle_minutes` | `20` | Minutes without a root turn before a night may start |
+| `dreaming.min_sessions` | `1` | Fewer sessions than this since the last night: recall and journal only |
 | `dreaming.caps.triage` | `300` | Fresh concepts triaged per night |
 | `dreaming.caps.merges` | `40` | Merges per night |
 | `dreaming.caps.archives` | `60` | Archives per night |
@@ -158,11 +161,13 @@ knowledge:
   enabled: false   # no store, no knowledge_* tools, no hints, no harvest
 ```
 
+Other `knowledge:` keys: `sync_secs` (default `300`, seconds between bundle syncs with each connected engine in a [mesh](/docs/automation/mesh)), `lifetimes` (days a type stays on the hint shelf: `record` 14, `fact` 30, `procedure` 90, `entity` 60), `peek` and `peek_threshold` (above) and `peek_checkpoint` (default `gliner`).
+
 Files already in `~/.theuth/knowledge/` are left alone. To keep the store but stop automatic writes, set `agent.knowledge.harvest_every: 0` instead.
 
 ## Troubleshooting
 
-**A concept I just wrote by hand is not surfaced.** The index resyncs at the next turn start; press **Sync** in the desktop view (or send any message) and check the file parses — frontmatter needs at least a non-empty `type:`. If the id has more than three path segments or an uppercase letter, it is rejected.
+**A concept I just wrote by hand is not surfaced.** The index resyncs at the next turn start; press **Sync from disk** in the desktop view (or send any message) and check the file parses — frontmatter needs at least a non-empty `type:`. If the id has more than three path segments or an uppercase letter, it is rejected.
 
 **Hints never mention a concept I expect.** Hints need at least two of the query's terms to appear in the concept (one when the query has a single term), and each id is hinted only once per epoch. Ask the agent to `knowledge_search` explicitly, or check the concept's `scope:` — a scoped concept is demoted outside its directory.
 
