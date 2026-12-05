@@ -16,9 +16,9 @@ Decks are built directly into theuth — they are not external plugins (no `plug
 
 ## Opening and creating a Deck
 
-- **Sidebar:** click **Decks** in the sidebar (or the **Decks** icon in the collapsed icon rail) to open the quick menu: **New deck**, **Workspace Pulse (Example)**, recent Decks, and **All decks →** (`/decks`).
-- **Pinning to the sidebar:** choose **Pin to sidebar** from a Deck's header overflow menu, its card menu on `/decks`, or the sidebar **Decks** popover to add a one-click shortcut directly under **Decks** (and as an icon button in the collapsed rail). Pick any Lucide icon, an optional accent colour, and an optional short label override; right-click a pinned Deck to change its icon, rename its label, move it up or down, or unpin it. Pins are stored on the engine (`deck_meta`) so they survive restarts and follow you across devices, show the Deck's live/error status dot, and can be dragged into workspace panes or Mod-/middle-clicked to open beside.
-- **Library:** open **Library › Decks** (`/decks`) to browse and manage Decks.
+- **Library popover:** click **Library** in the sidebar and use **New deck** (or pick a recent Deck). Drag a Deck row onto the workspace to open it as a pane.
+- **Pinning:** choose **Pin to sidebar** from a Deck's header overflow menu or its card menu on `/decks` to give it an icon (any Lucide icon), an optional accent colour and a short label. Pins are stored on the engine (`deck_meta`) and show as a pin glyph on the Deck's card. (The dedicated sidebar *Decks* row was folded into Library; pinned Decks no longer get their own sidebar shortcut.)
+- **Library page:** open **Library › Decks** (`/decks`) to browse and manage Decks, or create the starter example.
 - **Starter example:** creating a Deck with **Workspace Pulse (Example)** (or `deck_create { example: true }`) scaffolds a working Deck with hybrid sections and a review-gated example script so you can see how sections, live updates, and approvals fit together.
 - **From a chat:** ask an agent to build a Deck (guided by the binary-owned `decks` skill at `~/.theuth/skills/decks.md`), or open one in a workspace pane via `show_deck` or `show_view { path: "/decks/<id>" }`.
 
@@ -61,7 +61,7 @@ Every section reports whether its binding works — **bound**, **waiting for dat
 
 ## Controlling a live Deck
 
-The Deck header shows the title (click to rename), a state pill — *Live · every 30 s*, *Paused*, *Stopped*, *Error*, *Awaiting your approval*, *Idle* — with "updated N s ago" and the next run, and controls for **Pause/Resume**, **Run now** and the **interval** (5 s to 1 h, custom, or manual). Changing the interval does not need a new review. A failing script shows its message and line in a banner with a retry. IDs stay out of sight; **Copy ID** is in the overflow menu.
+The Deck header shows the title (click to rename), a state pill — *Live · every 30 s*, *Paused*, *Stopped*, *Error*, *Awaiting your approval*, *Idle* — with "updated N s ago" and the next run, and controls for **Pause/Resume**, **Run now** and the **interval** (presets from 5 s to 1 h, a custom value up to 24 h, or manual). Changing the interval does not need a new review. A failing script shows its message and line in a banner with a retry. IDs stay out of sight; **Copy ID** is in the overflow menu.
 
 Archived sections collect under **Archived (n)** with *Restore*, *Delete permanently*, and *Delete all archived*.
 
@@ -111,7 +111,7 @@ In a [mesh](/docs/automation/mesh), a Deck's document and sections replicate acr
 
 ## Agent tools
 
-Agents manage Decks through 18 native tools (plus the binary-owned `decks` skill):
+Agents manage Decks through 19 native tools (plus the binary-owned `decks` skill):
 
 | Tool | Risk | What it does |
 | --- | --- | --- |
@@ -132,6 +132,7 @@ Agents manage Decks through 18 native tools (plus the binary-owned `decks` skill
 | `deck_script_check` | Read-only | Type-check and dry-run a script with real tools; returns the frame and bind report, no approval, no writes |
 | `deck_render` | Read-only | Render each section offscreen in the connected app and return its picture, errors and bind status |
 | `deck_section_delete` | Mutating | Permanently delete an archived section |
+| `deck_archived_purge` | Mutating | Permanently delete every archived section of a Deck |
 | `show_deck` | Read-only | Open a Deck in the desktop workspace UI (`/decks/<id>`) |
 
 ## Configuration
