@@ -35,8 +35,25 @@ use tokio::task::JoinHandle;
 
 /// How long a started login waits for the browser.
 pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
-/// Refresh when this close to expiry.
+/// Refresh when this close to expiry on demand ([`Store::access`]).
 const REFRESH_MARGIN_SECS: u64 = 60;
+/// Proactive hub refresh margin (5 minutes): refresh grants well ahead of
+/// [`REFRESH_MARGIN_SECS`] so replicated tokens arrive on non-hub peers before
+/// they enter the on-demand error window.
+pub const PROACTIVE_REFRESH_MARGIN_SECS: u64 = 300;
+/// How long a non-hub [`Store::access`] polls the vault for a hub refresh
+/// before returning the hub-refresh retry error.
+const NON_HUB_WAIT: Duration = Duration::from_secs(3);
+/// Poll interval during [`NON_HUB_WAIT`].
+const NON_HUB_POLL: Duration = Duration::from_millis(250);
+/// Minimum sleep between proactive refresher passes.
+const REFRESHER_MIN_TICK: Duration = Duration::from_secs(10);
+/// Maximum sleep between proactive refresher passes.
+const REFRESHER_MAX_TICK: Duration = Duration::from_secs(60);
+/// Initial per-namespace failure backoff for proactive refreshes.
+const BACKOFF_INITIAL_SECS: u64 = 60;
+/// Maximum per-namespace failure backoff for proactive refreshes (1 hour).
+const BACKOFF_MAX_SECS: u64 = 3600;
 
 /// Where grants live when a vault is wired (67 §5.4): `secrets` implements
 /// it on its `Vault`; the agent hands it to [`Store::with_grants`].
@@ -56,14 +73,25 @@ pub trait Grants: Send + Sync {
 /// engine refreshes as before.
 static HUB: AtomicBool = AtomicBool::new(true);
 
+/// Wakes the proactive refresher (and any non-hub wait) when [`HUB`] flips
+/// `false -> true`.
+static HUB_NOTIFY: Notify = Notify::const_new();
+
+fn update_hub(flag: &AtomicBool, notify: &Notify, hub: bool) {
+    let prev = flag.swap(hub, Ordering::AcqRel);
+    if hub && !prev {
+        notify.notify_waiters();
+    }
+}
+
 /// The mesh calls this on every lease change; only the hub refreshes grants.
 pub fn set_hub(hub: bool) {
-    HUB.store(hub, Ordering::Relaxed);
+    update_hub(&HUB, &HUB_NOTIFY, hub);
 }
 
 /// Whether this engine currently holds the hub lease ([`set_hub`]).
 pub fn is_hub() -> bool {
-    HUB.load(Ordering::Relaxed)
+    HUB.load(Ordering::Acquire)
 }
 
 /// How a [`callback`] wait ends when a newer [`callback`] takes its port: the error starts with this.
@@ -642,6 +670,8 @@ pub struct Store {
     grants: Option<Arc<dyn Grants>>,
     /// `None` = the process-wide [`HUB`]; tests pin their own.
     hub: Option<Arc<AtomicBool>>,
+    /// `None` = the process-wide [`HUB_NOTIFY`]; tests pin their own.
+    hub_notify: Option<Arc<Notify>>,
 }
 
 impl Store {
@@ -653,6 +683,7 @@ impl Store {
             refresh: Arc::default(),
             grants: None,
             hub: None,
+            hub_notify: None,
         }
     }
 
@@ -714,10 +745,13 @@ impl Store {
     }
 
     fn is_hub(&self) -> bool {
-        self.hub.as_ref().map_or_else(
-            || HUB.load(Ordering::Relaxed),
-            |h| h.load(Ordering::Relaxed),
-        )
+        self.hub
+            .as_ref()
+            .map_or_else(is_hub, |h| h.load(Ordering::Acquire))
+    }
+
+    fn hub_notify(&self) -> &Notify {
+        self.hub_notify.as_deref().unwrap_or(&HUB_NOTIFY)
     }
 
     /// Tokens for `ns` with their version (files: version 0); unreadable or
@@ -997,28 +1031,111 @@ impl Store {
     }
 
     /// Tokens for `p`, refreshed and re-saved when within a minute of expiry.
-    /// Only the hub refreshes (67 §4.4): elsewhere an expiring grant is an
-    /// error until the hub's refresh replicates in. The new grant is written
-    /// with the old version as a precondition; if that fails the grant was
-    /// refreshed elsewhere and is re-read. Errors name `/login` so a UI can
-    /// show them verbatim.
+    /// Only the hub refreshes (67 §4.4): elsewhere an expiring grant polls the
+    /// vault briefly for the hub's refresh before returning an error. The new
+    /// grant is written with the old version as a precondition; if that fails
+    /// the grant was refreshed elsewhere and is re-read. Errors name `/login`
+    /// so a UI can show them verbatim.
     pub async fn access(&self, p: &Provider) -> Result<Tokens, String> {
-        let _one_at_a_time = self.refresh.lock().await;
-        let (version, t) = self
-            .load_versioned(&p.ns)
-            .ok_or_else(|| format!("{}: not logged in; run /login {}", p.ns, p.ns))?;
-        if t.expires_at > now() + REFRESH_MARGIN_SECS {
-            return Ok(t);
+        self.access_with_margin(p, REFRESH_MARGIN_SECS).await
+    }
+
+    /// Like [`Store::access`], refreshing when `expires_at <= now + margin_secs`.
+    pub async fn access_with_margin(
+        &self,
+        p: &Provider,
+        margin_secs: u64,
+    ) -> Result<Tokens, String> {
+        let mut waited = false;
+        loop {
+            let guard = self.refresh.lock().await;
+            let (version, t) = self
+                .load_versioned(&p.ns)
+                .ok_or_else(|| format!("{}: not logged in; run /login {}", p.ns, p.ns))?;
+            if t.expires_at > now() + margin_secs {
+                return Ok(t);
+            }
+            let Some(refresh) = t.refresh_token.as_deref() else {
+                return Err(format!("{}: login expired; run /login {}", p.ns, p.ns));
+            };
+            if !self.is_hub() {
+                drop(guard);
+                if waited {
+                    return Err(format!(
+                        "{}: token expiring; the hub engine refreshes it — retry shortly",
+                        p.ns
+                    ));
+                }
+                waited = true;
+                if let Some(res) = self.wait_for_hub_refresh(p, margin_secs).await {
+                    return res;
+                }
+                // Hub lease flipped on while waiting: re-enter as hub.
+                continue;
+            }
+            return self
+                .refresh_locked(p, version, &t, refresh, margin_secs)
+                .await;
         }
-        let Some(refresh) = t.refresh_token.as_deref() else {
-            return Err(format!("{}: login expired; run /login {}", p.ns, p.ns));
-        };
-        if !self.is_hub() {
-            return Err(format!(
-                "{}: token expiring; the hub engine refreshes it — retry shortly",
-                p.ns
-            ));
+    }
+
+    /// Poll the vault briefly on a non-hub engine for the hub's fresh grant.
+    /// Returns `None` if this engine becomes hub while waiting so the caller
+    /// can re-enter the hub refresh path; otherwise `Some(result)`.
+    async fn wait_for_hub_refresh(
+        &self,
+        p: &Provider,
+        margin_secs: u64,
+    ) -> Option<Result<Tokens, String>> {
+        let deadline = tokio::time::Instant::now() + NON_HUB_WAIT;
+        loop {
+            let notified = self.hub_notify().notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.is_hub() {
+                return None;
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Some(Err(format!(
+                    "{}: token expiring; the hub engine refreshes it — retry shortly",
+                    p.ns
+                )));
+            }
+            let step = remaining.min(NON_HUB_POLL);
+            tokio::select! {
+                () = notified => {
+                    if self.is_hub() {
+                        return None;
+                    }
+                }
+                () = tokio::time::sleep(step) => {}
+            }
+            match self.load_versioned(&p.ns) {
+                Some((_, fresh)) if fresh.expires_at > now() + margin_secs => {
+                    return Some(Ok(fresh));
+                }
+                Some((_, cur)) if cur.refresh_token.is_none() => {
+                    return Some(Err(format!("{}: login expired; run /login {}", p.ns, p.ns)));
+                }
+                None => {
+                    return Some(Err(format!("{}: not logged in; run /login {}", p.ns, p.ns)));
+                }
+                Some(_) => {}
+            }
         }
+    }
+
+    /// Refresh `p` while holding [`Store::refresh`], write via CAS on
+    /// `version`, and re-read on CAS loss.
+    async fn refresh_locked(
+        &self,
+        p: &Provider,
+        version: u32,
+        t: &Tokens,
+        refresh: &str,
+        margin_secs: u64,
+    ) -> Result<Tokens, String> {
         let fresh = match &p.flow {
             Flow::Code { .. } | Flow::Device => {
                 let headers: &[(&str, &str)] = match &p.flow {
@@ -1032,7 +1149,7 @@ impl Store {
                     ("refresh_token", refresh),
                     ("client_id", &p.client_id),
                 ];
-                self.token_request(p, &form, headers, Some(&t)).await
+                self.token_request(p, &form, headers, Some(t)).await
             }
             Flow::Poll { refresh_url } => {
                 let res = self
@@ -1052,7 +1169,7 @@ impl Store {
                             serde_json::from_str::<TokenResponse>(&b)
                                 .map_err(|e| format!("{}: refresh response: {e}", p.ns))
                         })
-                        .map(|r| Tokens::from_response(r, Some(&t))),
+                        .map(|r| Tokens::from_response(r, Some(t))),
                     Ok(r) => Err(format!("{}: refresh returned {}", p.ns, r.status())),
                     Err(e) => Err(e),
                 }
@@ -1064,11 +1181,234 @@ impl Store {
         }
         // Someone else refreshed first: theirs is the grant now.
         match self.load_versioned(&p.ns) {
-            Some((v, other)) if v != version && other.expires_at > now() + REFRESH_MARGIN_SECS => {
-                Ok(other)
-            }
+            Some((v, other)) if v != version && other.expires_at > now() + margin_secs => Ok(other),
             _ => Err(format!("{}: grant refreshed elsewhere; retry", p.ns)),
         }
+    }
+
+    /// Proactively refresh `p` if this engine holds the hub lease and the
+    /// stored grant has a refresh token expiring within `margin_secs`.
+    ///
+    /// Lock-free when not hub, absent, missing a refresh token, or still fresh.
+    /// Otherwise serializes on [`Store::refresh`] and writes with the same CAS
+    /// precondition as [`Store::access`]. Returns `Ok(true)` when refreshed.
+    pub async fn refresh_if_due(&self, p: &Provider, margin_secs: u64) -> Result<bool, String> {
+        if !self.is_hub() {
+            return Ok(false);
+        }
+        let Some((_, t)) = self.load_versioned(&p.ns) else {
+            return Ok(false);
+        };
+        if t.refresh_token.is_none() || t.expires_at > now() + margin_secs {
+            return Ok(false);
+        }
+        let _one_at_a_time = self.refresh.lock().await;
+        if !self.is_hub() {
+            return Ok(false);
+        }
+        let Some((version, t)) = self.load_versioned(&p.ns) else {
+            return Ok(false);
+        };
+        if t.expires_at > now() + margin_secs {
+            return Ok(false);
+        }
+        let Some(refresh) = t.refresh_token.as_deref() else {
+            return Ok(false);
+        };
+        self.refresh_locked(p, version, &t, refresh, margin_secs)
+            .await?;
+        Ok(true)
+    }
+
+    /// Deterministic single-pass proactive refresh over `providers`, returning
+    /// how many grants were refreshed. No-op (`0`) when not hub.
+    pub async fn refresh_due_once(&self, providers: &[Provider], margin_secs: u64) -> usize {
+        let mut state = RefresherState::default();
+        self.refresh_pass(
+            providers,
+            margin_secs,
+            &mut state,
+            tokio::time::Instant::now(),
+        )
+        .await
+    }
+
+    /// Execute one proactive refresh pass with per-namespace backoff tracking.
+    async fn refresh_pass(
+        &self,
+        providers: &[Provider],
+        margin_secs: u64,
+        state: &mut RefresherState,
+        now_inst: tokio::time::Instant,
+    ) -> usize {
+        if !self.is_hub() {
+            return 0;
+        }
+        let mut refreshed = 0usize;
+        for p in providers {
+            if !self.is_hub() {
+                break;
+            }
+            let Some((version, t)) = self.load_versioned(&p.ns) else {
+                state.backoff.remove(&*p.ns);
+                continue;
+            };
+            if let Some(entry) = state.backoff.get(&*p.ns) {
+                if entry.version != version {
+                    // Grant version changed (e.g. fresh /login): reset backoff immediately.
+                    state.backoff.remove(&*p.ns);
+                } else if now_inst < entry.next_try {
+                    continue;
+                }
+            }
+            if t.expires_at > now() + margin_secs {
+                state.backoff.remove(&*p.ns);
+                continue;
+            }
+            if t.refresh_token.is_none() {
+                continue;
+            }
+            match self.refresh_if_due(p, margin_secs).await {
+                Ok(true) => {
+                    state.backoff.remove(&*p.ns);
+                    refreshed += 1;
+                    tracing::debug!("oauth: proactively refreshed {}", p.ns);
+                }
+                Ok(false) => {
+                    if self
+                        .load_versioned(&p.ns)
+                        .is_some_and(|(_, cur)| cur.expires_at > now() + margin_secs)
+                    {
+                        state.backoff.remove(&*p.ns);
+                    }
+                }
+                Err(e) => {
+                    let cur_version = self.load_versioned(&p.ns).map_or(version, |(v, _)| v);
+                    let failures = match state.backoff.get(&*p.ns) {
+                        Some(prev) if prev.version == cur_version => {
+                            prev.failures.saturating_add(1)
+                        }
+                        _ => 1,
+                    };
+                    let delay = backoff_delay(failures);
+                    if failures == 1 {
+                        tracing::warn!(
+                            "oauth: proactive refresh for {} failed (retry in {}s): {e}",
+                            p.ns,
+                            delay.as_secs()
+                        );
+                    } else {
+                        tracing::debug!(
+                            "oauth: proactive refresh for {} failed (#{failures}, retry in {}s): {e}",
+                            p.ns,
+                            delay.as_secs()
+                        );
+                    }
+                    state.backoff.insert(
+                        p.ns.to_string(),
+                        BackoffEntry {
+                            version: cur_version,
+                            failures,
+                            next_try: now_inst + delay,
+                        },
+                    );
+                }
+            }
+        }
+        refreshed
+    }
+
+    /// Compute the next refresher sleep duration, clamped to `[10s, 60s]`.
+    fn next_refresh_delay(
+        &self,
+        providers: &[Provider],
+        margin_secs: u64,
+        state: &RefresherState,
+    ) -> Duration {
+        if !self.is_hub() {
+            return REFRESHER_MAX_TICK;
+        }
+        let mut wait = REFRESHER_MAX_TICK;
+        let now_secs = now();
+        let now_inst = tokio::time::Instant::now();
+        for p in providers {
+            let Some((version, t)) = self.load_versioned(&p.ns) else {
+                continue;
+            };
+            if t.refresh_token.is_none() {
+                continue;
+            }
+            if let Some(entry) = state.backoff.get(&*p.ns)
+                && entry.version == version
+                && entry.next_try > now_inst
+            {
+                wait = wait.min(entry.next_try.saturating_duration_since(now_inst));
+                continue;
+            }
+            let due_at = t.expires_at.saturating_sub(margin_secs);
+            let rem = Duration::from_secs(due_at.saturating_sub(now_secs));
+            wait = wait.min(rem);
+        }
+        wait.clamp(REFRESHER_MIN_TICK, REFRESHER_MAX_TICK)
+    }
+
+    /// Spawn a background task that proactively refreshes due grants while this
+    /// engine holds the hub lease.
+    ///
+    /// `providers` is called each cycle so newly added `/login` grants and
+    /// account instances are picked up live. Wakes immediately when [`set_hub`]
+    /// transitions `false -> true`, backs off per namespace on failure
+    /// (`60s -> 1h`, reset on grant version change or hub lease takeover), and
+    /// exits cleanly when `shutdown` resolves.
+    pub fn spawn_refresher<F, S>(&self, providers: F, shutdown: S) -> JoinHandle<()>
+    where
+        F: Fn() -> Vec<Provider> + Send + Sync + 'static,
+        S: Future<Output = ()> + Send + 'static,
+    {
+        let store = self.clone();
+        tokio::spawn(async move {
+            tokio::pin!(shutdown);
+            let mut state = RefresherState::default();
+            let mut was_hub = store.is_hub();
+            loop {
+                let is_hub = store.is_hub();
+                if is_hub && !was_hub {
+                    state.backoff.clear();
+                }
+                was_hub = is_hub;
+
+                let list = if is_hub { providers() } else { Vec::new() };
+                if is_hub {
+                    store
+                        .refresh_pass(
+                            &list,
+                            PROACTIVE_REFRESH_MARGIN_SECS,
+                            &mut state,
+                            tokio::time::Instant::now(),
+                        )
+                        .await;
+                }
+
+                // Register before re-checking `is_hub` so a `false -> true`
+                // transition between the pass and `select!` cannot be missed.
+                let notified = store.hub_notify().notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if !was_hub && store.is_hub() {
+                    continue;
+                }
+
+                let sleep = store.next_refresh_delay(&list, PROACTIVE_REFRESH_MARGIN_SECS, &state);
+                tokio::select! {
+                    biased;
+                    () = &mut shutdown => break,
+                    () = notified => {
+                        state.backoff.clear();
+                    }
+                    () = tokio::time::sleep(sleep) => {}
+                }
+            }
+        })
     }
 
     /// POST the token endpoint, form or JSON per the flow. The body is never
@@ -1110,6 +1450,32 @@ impl Store {
             serde_json::from_str(&body).map_err(|e| format!("{}: token response: {e}", p.ns))?;
         Ok(Tokens::from_response(r, prev))
     }
+}
+
+#[derive(Clone, Debug)]
+struct BackoffEntry {
+    /// Stored grant version when the failure occurred; a version change resets
+    /// backoff immediately (e.g. fresh `/login`).
+    version: u32,
+    /// Consecutive failures on `version` (1 = logged at `warn`, >1 = `debug`).
+    failures: u32,
+    /// Earliest instant to retry this namespace.
+    next_try: tokio::time::Instant,
+}
+
+#[derive(Default)]
+struct RefresherState {
+    backoff: HashMap<String, BackoffEntry>,
+}
+
+/// Exponential backoff `60s -> 120s -> ... -> 1h` for consecutive proactive
+/// refresh failures.
+fn backoff_delay(failures: u32) -> Duration {
+    let shift = failures.saturating_sub(1).min(16);
+    let secs = BACKOFF_INITIAL_SECS
+        .saturating_mul(1u64 << shift)
+        .min(BACKOFF_MAX_SECS);
+    Duration::from_secs(secs)
 }
 
 #[cfg(test)]
@@ -1542,5 +1908,467 @@ mod tests {
             "refresh token survives an omitting endpoint"
         );
         assert_eq!(grants.load("test").unwrap().0, 3);
+    }
+
+    /// Configurable loopback token endpoint that counts requests and serves the
+    /// current `(status_line, body)` from `response`.
+    async fn dynamic_token_endpoint(
+        response: Arc<parking_lot::Mutex<(&'static str, String)>>,
+    ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/token", l.local_addr().unwrap());
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_bg = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf).await;
+                hits_bg.fetch_add(1, Ordering::SeqCst);
+                let (status, body) = response.lock().clone();
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+        (url, hits)
+    }
+
+    fn expiring_in(secs: u64, refresh: Option<&str>) -> Tokens {
+        Tokens {
+            access_token: "old".into(),
+            refresh_token: refresh.map(str::to_owned),
+            expires_at: now() + secs,
+            account_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn proactive_refresh_refreshes_within_margin_on_hub_only() {
+        let grants = Arc::new(MemGrants::default());
+        let hub = Arc::new(AtomicBool::new(false));
+        let mut store = Store::new(Path::new("/unused")).with_grants(Some(grants.clone()));
+        store.hub = Some(hub.clone());
+        // Expires in 180s: outside on-demand 60s margin, inside proactive 300s margin.
+        store
+            .save("test", &expiring_in(180, Some("r1")))
+            .await
+            .unwrap();
+        let fresh_access = jwt(serde_json::json!({ "exp": now() + 7200 }));
+        let resp = Arc::new(parking_lot::Mutex::new((
+            "200 OK",
+            serde_json::json!({ "access_token": fresh_access, "expires_in": 7200 }).to_string(),
+        )));
+        let (url, hits) = dynamic_token_endpoint(resp).await;
+        let p = code_provider(url);
+
+        // Non-hub: neither refresh_if_due nor refresh_due_once touches the endpoint.
+        assert!(
+            !store
+                .refresh_if_due(&p, PROACTIVE_REFRESH_MARGIN_SECS)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .refresh_due_once(std::slice::from_ref(&p), PROACTIVE_REFRESH_MARGIN_SECS)
+                .await,
+            0
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        assert_eq!(grants.load("test").unwrap().0, 1);
+
+        // Hub: refreshes proactively without any access() call.
+        hub.store(true, Ordering::Release);
+        assert_eq!(
+            store
+                .refresh_due_once(std::slice::from_ref(&p), PROACTIVE_REFRESH_MARGIN_SECS)
+                .await,
+            1
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(grants.load("test").unwrap().0, 2);
+        let stored = store.load("test").unwrap();
+        assert_eq!(stored.access_token, fresh_access);
+        assert_eq!(stored.refresh_token.as_deref(), Some("r1"));
+
+        // Second pass: already fresh, no-op.
+        assert_eq!(
+            store
+                .refresh_due_once(std::slice::from_ref(&p), PROACTIVE_REFRESH_MARGIN_SECS)
+                .await,
+            0
+        );
+        assert!(
+            !store
+                .refresh_if_due(&p, PROACTIVE_REFRESH_MARGIN_SECS)
+                .await
+                .unwrap()
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn proactive_refresh_skips_grant_without_refresh_token() {
+        let grants = Arc::new(MemGrants::default());
+        let mut store = Store::new(Path::new("/unused")).with_grants(Some(grants.clone()));
+        store.hub = Some(Arc::new(AtomicBool::new(true)));
+        store.save("test", &expiring_in(180, None)).await.unwrap();
+        let resp = Arc::new(parking_lot::Mutex::new(("200 OK", "{}".to_owned())));
+        let (url, hits) = dynamic_token_endpoint(resp).await;
+        let p = code_provider(url);
+
+        assert!(
+            !store
+                .refresh_if_due(&p, PROACTIVE_REFRESH_MARGIN_SECS)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .refresh_due_once(&[p], PROACTIVE_REFRESH_MARGIN_SECS)
+                .await,
+            0
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn proactive_refresher_backs_off_on_failure_and_resets_on_new_login() {
+        assert_eq!(backoff_delay(1), Duration::from_secs(60));
+        assert_eq!(backoff_delay(2), Duration::from_secs(120));
+        assert_eq!(backoff_delay(3), Duration::from_secs(240));
+        assert_eq!(backoff_delay(7), Duration::from_secs(3600));
+        assert_eq!(backoff_delay(20), Duration::from_secs(3600));
+
+        let grants = Arc::new(MemGrants::default());
+        let mut store = Store::new(Path::new("/unused")).with_grants(Some(grants.clone()));
+        store.hub = Some(Arc::new(AtomicBool::new(true)));
+        store
+            .save("test", &expiring_in(180, Some("r1")))
+            .await
+            .unwrap();
+
+        let resp = Arc::new(parking_lot::Mutex::new((
+            "400 Bad Request",
+            r#"{"error":"invalid_grant"}"#.to_owned(),
+        )));
+        let (url, hits) = dynamic_token_endpoint(resp.clone()).await;
+        let p = code_provider(url);
+        let providers = [p];
+        let mut state = RefresherState::default();
+        let t0 = tokio::time::Instant::now();
+
+        // Failure #1 -> 60s backoff.
+        assert_eq!(
+            store
+                .refresh_pass(&providers, PROACTIVE_REFRESH_MARGIN_SECS, &mut state, t0)
+                .await,
+            0
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(state.backoff["test"].failures, 1);
+
+        // Still inside 60s window -> skipped.
+        assert_eq!(
+            store
+                .refresh_pass(
+                    &providers,
+                    PROACTIVE_REFRESH_MARGIN_SECS,
+                    &mut state,
+                    t0 + Duration::from_secs(59),
+                )
+                .await,
+            0
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // At +60s -> retries, fails again -> 120s backoff (next_try = t0 + 180s).
+        assert_eq!(
+            store
+                .refresh_pass(
+                    &providers,
+                    PROACTIVE_REFRESH_MARGIN_SECS,
+                    &mut state,
+                    t0 + Duration::from_secs(60),
+                )
+                .await,
+            0
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(state.backoff["test"].failures, 2);
+
+        // Inside 120s window -> skipped.
+        assert_eq!(
+            store
+                .refresh_pass(
+                    &providers,
+                    PROACTIVE_REFRESH_MARGIN_SECS,
+                    &mut state,
+                    t0 + Duration::from_secs(179),
+                )
+                .await,
+            0
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        // User runs /login (new version 1 -> 2) and endpoint now succeeds.
+        let fresh_access = jwt(serde_json::json!({ "exp": now() + 7200 }));
+        *resp.lock() = (
+            "200 OK",
+            serde_json::json!({ "access_token": fresh_access, "expires_in": 7200 }).to_string(),
+        );
+        store
+            .save("test", &expiring_in(180, Some("r2")))
+            .await
+            .unwrap();
+        assert_eq!(grants.load("test").unwrap().0, 2);
+
+        // Even while still well inside the 120s backoff window (t0 + 65s), the
+        // version change resets backoff and refreshes immediately.
+        assert_eq!(
+            store
+                .refresh_pass(
+                    &providers,
+                    PROACTIVE_REFRESH_MARGIN_SECS,
+                    &mut state,
+                    t0 + Duration::from_secs(65),
+                )
+                .await,
+            1
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+        assert!(state.backoff.is_empty());
+        assert_eq!(grants.load("test").unwrap().0, 3);
+        assert_eq!(store.load("test").unwrap().access_token, fresh_access);
+    }
+
+    #[tokio::test]
+    async fn proactive_refresh_cas_loser_re_reads() {
+        let grants = Arc::new(MemGrants::default());
+        let mut store = Store::new(Path::new("/unused")).with_grants(Some(grants.clone()));
+        store.hub = Some(Arc::new(AtomicBool::new(true)));
+        store
+            .save("test", &expiring_in(180, Some("r1")))
+            .await
+            .unwrap();
+        let mine = jwt(serde_json::json!({ "exp": now() + 7200 }));
+        let p = code_provider(
+            fake_token_endpoint(
+                serde_json::json!({ "access_token": mine, "expires_in": 7200 }).to_string(),
+            )
+            .await,
+        );
+        let theirs = Tokens {
+            access_token: "theirs".into(),
+            refresh_token: Some("r2".into()),
+            expires_at: now() + 7000,
+            account_id: None,
+        };
+        *grants.race.lock() = Some(("test".into(), 2, theirs.clone()));
+
+        assert_eq!(
+            store
+                .refresh_due_once(&[p], PROACTIVE_REFRESH_MARGIN_SECS)
+                .await,
+            1
+        );
+        assert_eq!(grants.load("test").unwrap().0, 2, "no version 3 written");
+        assert_eq!(store.load("test").unwrap(), theirs);
+        assert_eq!(grants.stores.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn proactive_refresher_wakes_on_hub_lease_gain_and_exits_on_shutdown() {
+        let grants = Arc::new(MemGrants::default());
+        let hub = Arc::new(AtomicBool::new(false));
+        let hub_notify = Arc::new(Notify::new());
+        let mut store = Store::new(Path::new("/unused")).with_grants(Some(grants.clone()));
+        store.hub = Some(hub.clone());
+        store.hub_notify = Some(hub_notify.clone());
+        store
+            .save("test", &expiring_in(180, Some("r1")))
+            .await
+            .unwrap();
+
+        let fresh_access = jwt(serde_json::json!({ "exp": now() + 7200 }));
+        let resp = Arc::new(parking_lot::Mutex::new((
+            "200 OK",
+            serde_json::json!({ "access_token": fresh_access, "expires_in": 7200 }).to_string(),
+        )));
+        let (url, hits) = dynamic_token_endpoint(resp).await;
+        let p = code_provider(url);
+
+        let (tx, rx) = oneshot::channel::<()>();
+        let handle = store.spawn_refresher(move || vec![p.clone()], async move {
+            let _ = rx.await;
+        });
+
+        // While non-hub, nothing refreshes.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        assert_eq!(grants.load("test").unwrap().0, 1);
+
+        // Gain hub lease: refresher wakes immediately without waiting for the 60s tick.
+        update_hub(&hub, &hub_notify, true);
+        let refreshed = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if grants.load("test").is_some_and(|(v, _)| v >= 2) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(refreshed.is_ok(), "refresher did not wake on hub gain");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(store.load("test").unwrap().access_token, fresh_access);
+
+        // Shutdown exits cleanly.
+        let _ = tx.send(());
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("refresher did not exit on shutdown")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn proactive_refresher_resets_backoff_on_hub_flip() {
+        let grants = Arc::new(MemGrants::default());
+        let hub = Arc::new(AtomicBool::new(true));
+        let hub_notify = Arc::new(Notify::new());
+        let mut store = Store::new(Path::new("/unused")).with_grants(Some(grants.clone()));
+        store.hub = Some(hub.clone());
+        store.hub_notify = Some(hub_notify.clone());
+        store
+            .save("test", &expiring_in(180, Some("r1")))
+            .await
+            .unwrap();
+
+        let resp = Arc::new(parking_lot::Mutex::new((
+            "500 Internal Server Error",
+            r#"{"error":"temporary"}"#.to_owned(),
+        )));
+        let (url, hits) = dynamic_token_endpoint(resp.clone()).await;
+        let p = code_provider(url);
+
+        let (tx, rx) = oneshot::channel::<()>();
+        let handle = store.spawn_refresher(move || vec![p.clone()], async move {
+            let _ = rx.await;
+        });
+
+        // Wait for the initial failing pass to enter 60s backoff.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while hits.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("initial pass did not run");
+        // Let the refresher reach its sleep select.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(grants.load("test").unwrap().0, 1);
+
+        // Endpoint recovers; flip hub false -> true to reset backoff immediately.
+        let fresh_access = jwt(serde_json::json!({ "exp": now() + 7200 }));
+        *resp.lock() = (
+            "200 OK",
+            serde_json::json!({ "access_token": fresh_access, "expires_in": 7200 }).to_string(),
+        );
+        update_hub(&hub, &hub_notify, false);
+        update_hub(&hub, &hub_notify, true);
+
+        let refreshed = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if grants.load("test").is_some_and(|(v, _)| v >= 2) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(refreshed.is_ok(), "hub flip did not reset backoff");
+        assert_eq!(store.load("test").unwrap().access_token, fresh_access);
+
+        let _ = tx.send(());
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("refresher did not exit on shutdown")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn non_hub_access_waits_for_replicated_refresh() {
+        let grants = Arc::new(MemGrants::default());
+        let mut store = Store::new(Path::new("/unused")).with_grants(Some(grants.clone()));
+        store.hub = Some(Arc::new(AtomicBool::new(false)));
+        store.hub_notify = Some(Arc::new(Notify::new()));
+        store.save("test", &expiring("r1")).await.unwrap();
+
+        // Unreachable endpoint proves non-hub never contacts it.
+        let p = code_provider("http://127.0.0.1:9/token".into());
+        let fresh = Tokens {
+            access_token: "replicated-fresh".into(),
+            refresh_token: Some("r2".into()),
+            expires_at: now() + 7200,
+            account_id: None,
+        };
+        let grants_bg = grants.clone();
+        let fresh_bg = fresh.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            grants_bg.rows.lock().insert(
+                "test".into(),
+                (2, serde_json::to_string(&fresh_bg).unwrap()),
+            );
+        });
+
+        let got = tokio::time::timeout(Duration::from_secs(2), store.access(&p))
+            .await
+            .expect("non-hub access timed out waiting for replicated grant")
+            .unwrap();
+        assert_eq!(got, fresh);
+    }
+
+    #[tokio::test]
+    async fn update_hub_notifies_only_on_false_to_true() {
+        let flag = AtomicBool::new(true);
+        let notify = Notify::new();
+
+        // true -> true: no wake.
+        let fut = notify.notified();
+        tokio::pin!(fut);
+        fut.as_mut().enable();
+        update_hub(&flag, &notify, true);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut fut)
+                .await
+                .is_err()
+        );
+
+        // true -> false: no wake.
+        update_hub(&flag, &notify, false);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut fut)
+                .await
+                .is_err()
+        );
+
+        // false -> false: no wake.
+        update_hub(&flag, &notify, false);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut fut)
+                .await
+                .is_err()
+        );
+
+        // false -> true: wakes!
+        update_hub(&flag, &notify, true);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut fut)
+                .await
+                .is_ok()
+        );
     }
 }

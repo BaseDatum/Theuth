@@ -15706,6 +15706,19 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         openrouter: Arc::new(cfg.openrouter.clone()),
     };
     auth.oauth.migrate_files().await;
+    {
+        let instances = auth.instances.clone();
+        let shutdown = rt.shutdown.clone();
+        auth.oauth.spawn_refresher(
+            move || {
+                let mut list: Vec<oauth::Provider> = oauth::PROVIDERS.to_vec();
+                let map = instances.read().unwrap_or_else(|e| e.into_inner());
+                list.extend(map.iter().map(|(ns, kind)| oauth::instance(kind, ns)));
+                list
+            },
+            async move { shutdown.cancelled().await },
+        );
+    }
     crate::limits::LimitsHub::global().start(rt, auth.clone()); // 160:LIM pollers
     crate::claude_code::start(&rt.data_dir, auth.clone(), rt.shutdown.clone());
     // A harness-wide ceiling on Python workers (08 §9), decoupled from the
