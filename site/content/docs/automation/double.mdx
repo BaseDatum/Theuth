@@ -32,7 +32,7 @@ Hard boundaries Double **never** crosses:
 - **Never exceeds L1 (suggest) for destructive classes.** It can suggest on a destructive card, never act automatically.
 - **Never acts at L2 for mutating classes without explicit opt-in** per class (in Settings › Learning › **Double** or via `double_cap`).
 - **Never rewrites the question or the model's `recommended` option**, and never double-answers a card already resolved in the journal across restarts.
-- **Respects per-card and per-session exclusions:** marking a session "don't learn from this one" records weight-0 excluded rows so counts stay honest without training on them.
+- **Respects exclusions:** a card marked "don't learn from this one" (a switch in the chip's popover) is kept as a weight-0 `excluded` row, so counts stay honest without it ever being trained on.
 
 ## The autonomy ladder
 
@@ -43,7 +43,7 @@ Every decision card maps to a **class key** of the form `kind:shape:requester` �
 | **L0 — Observe** | Muted chip `double · Allow · 71 %`; nothing pre-selected | Starting rung for every class. |
 | **L1 — Suggest** | Predicted answer pre-selected; one tap confirms | At least 20 labelled cards in the last 30 days, accuracy ≥ 90 %, well calibrated. |
 | **L2 — Act with grace** | `double answers Allow in 30 s — tap to take over`; submits when the countdown ends | At least 50 cards, accuracy ≥ 97 %, zero overrides in the last 20 cards, and allowed by the class's cap and opt-in. |
-| **L3 — Silent** | Reserved (answers immediately with a daily digest line) | Capped at L2 by default (`double.ladder.caps.read_only: 2`). |
+| **L3 — Silent** | Reserved (answers immediately with a daily digest line) | Not available in this release: `double.ladder.caps.read_only` defaults to `2`. |
 
 - **Immediate demotion:** any override of an L2 answer drops that class to L1 immediately (it must re-earn 50 clean cards). Three wrong suggestions in the last 20 at L1 drop the class back to L0.
 - **Grace is the undo:** at L2, nothing runs until the `double.ladder.grace_secs` (default `30` s) countdown finishes. Answering the card yourself cancels the countdown (counting as an override only if you pick a different answer).
@@ -61,7 +61,8 @@ Every decision card maps to a **class key** of the form `kind:shape:requester` �
 | Trigger training | **Training** section | `/double train [a\|b] [venue]` | `double_train` | `double.training.*` |
 | Roll back model version | Version / rollback control | `/double rollback <version>` | `double_rollback` | — |
 | Forget data | Class row **Forget**, example **Forget this**, **Delete all** | — | `double_forget` | — |
-| Exclude a card kind | Capture switches | — | — | `double.capture.<kind>` |
+| Exclude a card kind | Capture switches | — | — | `double.capture.<kind>` (`approvals`, `asks`, `attention`, `packets`, `drafts`) |
+| Don't learn from one card | Chip popover › **don't learn from this one** | — | `double_forget` (`example_ids`) | — |
 | Grace countdown | Grace length field | — | — | `double.ladder.grace_secs` |
 
 Every setting except `double.enabled` and `double.model.*` applies live and is persisted back to `config.yaml`.
@@ -77,7 +78,7 @@ When `double.enabled` is true, the reasoning model receives eight tools in the `
 | `double_class` | `read_only` | Detailed view for one class: weekly prequential learning curve, last 50 scrubbed examples, and what is needed for promotion. |
 | `double_train` | `mutating` | Start a Tier `a` or Tier `b` training run immediately on `auto`, `local`, or `node:<name>`. |
 | `double_pause` | `mutating` | Pause or resume label collection while keeping predictions and current rungs active. |
-| `double_cap` | `mutating` | Set a class's max rung (`0`–`3`) and `mutating_opt_in` flag. Destructive classes are always clamped to `1`. |
+| `double_cap` | `mutating` | Set a class's max rung (`0`–`3`) and `mutating_opt_in` flag. Lower caps take effect at once; destructive classes are always clamped to `1`. |
 | `double_rollback` | `mutating` | Activate an earlier model version (or `baseline`). Nothing is deleted, so rolling forward uses the same call. |
 | `double_forget` | `destructive` | Permanently delete all examples/labels for one `class` (resets it to L0) or specific `example_ids`. |
 
