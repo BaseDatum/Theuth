@@ -4,7 +4,7 @@ import { schema } from '@theuth/documents/schema'
 import { act, createElement as h } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
-import { CodeBlock, MERMAID_PARSE_DEBOUNCE_MS, codeBlock } from './CodeBlock'
+import { CodeBlock, MERMAID_PARSE_DEBOUNCE_MS, getCodeBlock } from './CodeBlock'
 
 const notify = vi.hoisted(() => ({ message: vi.fn(), error: vi.fn() }))
 const mermaidParseMock = vi.hoisted(() => vi.fn(async () => true))
@@ -23,7 +23,7 @@ afterEach(() => {
 })
 
 test('meta.highlight: the shiki language BlockNote loads, cell forms through the alias map, plain text skipped', () => {
-  const highlight = (language: string) => codeBlock.implementation.meta?.highlight?.({ type: 'codeBlock', props: { language } } as never)
+  const highlight = (language: string) => getCodeBlock().implementation.meta?.highlight?.({ type: 'codeBlock', props: { language } } as never)
   expect(highlight('pwsh')).toBe('powershell')
   expect(highlight('shellscript')).toBe('shellscript')
   expect(highlight('py')).toBe('python')

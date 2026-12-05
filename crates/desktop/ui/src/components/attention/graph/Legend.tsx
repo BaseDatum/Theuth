@@ -7,7 +7,9 @@ import { EDGE } from './encoding'
 import { type LegendSwatch, legendSections } from './legend-entries'
 import { StatusChip } from './NodeBody'
 
-const SECTIONS = legendSections()
+// Built on first render, not at module init: `legendSections` reads the `encoding` tables (release chunk order).
+let sectionsCache: ReturnType<typeof legendSections> | undefined
+const sections = () => (sectionsCache ??= legendSections())
 
 function Swatch({ s }: { s: LegendSwatch }) {
   switch (s.kind) {
@@ -67,7 +69,7 @@ export function LegendPopover() {
       </PopoverTrigger>
       <PopoverContent align="end" className="w-[min(36rem,calc(100vw-1rem))] p-0 text-xs" data-graph-legend="">
         <div className="grid gap-x-5 gap-y-3 p-3 sm:grid-cols-2">
-          {SECTIONS.map((sec) => (
+          {sections().map((sec) => (
             <section key={sec.title} className={cn(sec.title === 'Cards' && 'sm:row-span-2')} aria-label={sec.title}>
               <h3 className="mb-1.5 text-[11px] font-semibold tracking-wide text-fg-tertiary uppercase">{sec.title}</h3>
               <ul className="flex flex-col gap-1.5">

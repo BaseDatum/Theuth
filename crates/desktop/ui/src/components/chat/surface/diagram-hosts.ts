@@ -1,5 +1,5 @@
 // 65 §3.5 / 123 §6: the apps library draws every diagram with the chat's renderer — one renderer, two registrations.
-// `AppHost.tsx` and `OpenUIFence.tsx` both call `registerDiagramHosts()` once at module load; the apps package
+// `AppHost.tsx` and `OpenUIFence.tsx` both call `registerDiagramHosts()` on first render (idempotent); the apps package
 // shows a component's text form until its host is installed. `BarChart`/`LineChart`/`ScatterChart`/`RadarChart`
 // are not registered: the apps library keeps upstream's recharts components under those names (see
 // `packages/apps/src/diagrams.ts`).
@@ -23,7 +23,8 @@ import { WaterfallView } from './diagrams/Waterfall'
 import { GraphView } from './Graph'
 
 /** Component name → the chat view that draws it for apps (the view's own props type is wider than the apps' wire). */
-const HOSTS: Record<string, ComponentType<never>> = {
+// A function: the views are imported consts, read on first registration, not at module init (release chunk order).
+const hosts = (): Record<string, ComponentType<never>> => ({
   Graph: GraphView,
   StateMachine: StateMachineView,
   Entities: EntitiesView,
@@ -40,12 +41,12 @@ const HOSTS: Record<string, ComponentType<never>> = {
   Layers: LayersView,
   Journey: JourneyView,
   Fishbone: FishboneView,
-}
+})
 
 let done = false
 /** Install every chat diagram view as the apps host renderer of its component; idempotent. */
 export function registerDiagramHosts(): void {
   if (done) return
   done = true
-  for (const [name, view] of Object.entries(HOSTS)) setDiagramRenderer(name, view as ComponentType<DiagramHostProps<never>>)
+  for (const [name, view] of Object.entries(hosts())) setDiagramRenderer(name, view as ComponentType<DiagramHostProps<never>>)
 }

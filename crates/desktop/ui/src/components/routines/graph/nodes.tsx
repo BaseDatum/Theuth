@@ -51,14 +51,12 @@ const TONE: Record<Tone, string> = { ok: 'text-success', warn: 'text-warning', d
 const KINDS: readonly string[] = ['Clock', 'Once', 'Watcher', 'Loop', 'event']
 
 const HANDLE = { opacity: 0, width: 1, height: 1, minWidth: 0, minHeight: 0, border: 0, pointerEvents: 'none' } as const
-const SIDE = { ...HANDLE, top: HANDLE_Y } as const
-
 /** `bottomX`: the bottom source handle's x when it must not sit at the centre (the wide Prompt points at Run). */
 function Handles({ bottomX }: { bottomX?: number }) {
   return (
     <>
-      <Handle type="target" position={Position.Left} id="l" style={SIDE} isConnectable={false} />
-      <Handle type="source" position={Position.Right} id="r" style={SIDE} isConnectable={false} />
+      <Handle type="target" position={Position.Left} id="l" style={{ ...HANDLE, top: HANDLE_Y }} isConnectable={false} />
+      <Handle type="source" position={Position.Right} id="r" style={{ ...HANDLE, top: HANDLE_Y }} isConnectable={false} />
       <Handle type="target" position={Position.Top} id="t" style={HANDLE} isConnectable={false} />
       <Handle type="source" position={Position.Top} id="ts" style={HANDLE} isConnectable={false} />
       <Handle type="source" position={Position.Bottom} id="b" style={bottomX === undefined ? HANDLE : { ...HANDLE, left: bottomX }} isConnectable={false} />

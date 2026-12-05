@@ -23,8 +23,13 @@ export const TAB_IDS = [
 export type SettingsTabId = (typeof TAB_IDS)[number]
 
 /** Shared visibility predicates so `categories/*` and route-time `routeTarget` stay in lockstep without pulling Settings components into the boot bundle. */
-export const notificationsVisible = (): boolean => isMobile()
-export const browserVisible = (): boolean => nativeWebViews()
+// Function declarations (hoisted), so `categories/*` can name them in their tab literals at module init (release chunk order).
+export function notificationsVisible(): boolean {
+  return isMobile()
+}
+export function browserVisible(): boolean {
+  return nativeWebViews()
+}
 
 export type TabMeta = {
   id: SettingsTabId

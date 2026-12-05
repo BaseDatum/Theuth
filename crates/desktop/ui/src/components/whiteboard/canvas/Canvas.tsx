@@ -41,8 +41,14 @@ import { createUndo } from './undo'
 import { sourceOf } from './useBoard'
 import { availableGraphRect, type RectLike, viewportToCenterBox } from '../outline-layout'
 
-const NODE_TYPES = { card: CardNode, frame: FrameNode }
-const EDGE_TYPES = { link: LinkEdge }
+// Built on first use, not at module init: the node/edge components are imported consts (release chunk order).
+const buildNodeTypes = () => ({ card: CardNode, frame: FrameNode })
+let nodeTypesCache: ReturnType<typeof buildNodeTypes> | undefined
+const nodeTypesFn = () => (nodeTypesCache ??= buildNodeTypes())
+// Built on first use, not at module init: the node/edge components are imported consts (release chunk order).
+const buildEdgeTypes = () => ({ link: LinkEdge })
+let edgeTypesCache: ReturnType<typeof buildEdgeTypes> | undefined
+const edgeTypesFn = () => (edgeTypesCache ??= buildEdgeTypes())
 const LINK_MARKER = { type: MarkerType.ArrowClosed, width: 16, height: 16, color: 'var(--wb-link)' }
 const FIT_VIEW_OPTIONS = { padding: 0.1, maxZoom: 1 }
 const PRO_OPTIONS = { hideAttribution: true }
@@ -1411,8 +1417,8 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
         <ReactFlow
           nodes={nodes}
           edges={edges}
-          nodeTypes={NODE_TYPES}
-          edgeTypes={EDGE_TYPES}
+          nodeTypes={nodeTypesFn()}
+          edgeTypes={edgeTypesFn()}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onInit={onInit}

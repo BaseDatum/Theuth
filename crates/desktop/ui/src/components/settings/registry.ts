@@ -21,16 +21,21 @@ import { supports, type Discovery } from '@/rpc/discovery'
 export { MOVED_TABS, TAB_IDS, type SettingsTabId, isTab }
 
 /** 188: the categories column, top to bottom. Compute (Sandbox VMs, Cloud nodes) after Network; 210: Sharing after Compute (public web sharing, §7.4 item 4); 213: its hub. 225: Security (vault + external secrets) after Sharing. 216: Plugins last. */
-export const CATEGORIES: readonly SettingsCategory[] = [general, models, agent, prompt, learning, voice, meetings, calendar, network, compute, sharing, security, channels, tools, plugins]
+// Built on first use, not at module init: the categories are imported consts (release chunk order).
+let categoriesCache: readonly SettingsCategory[] | undefined
+export const categories = (): readonly SettingsCategory[] =>
+  (categoriesCache ??= [general, models, agent, prompt, learning, voice, meetings, calendar, network, compute, sharing, security, channels, tools, plugins])
 
 /** A tab id and the category it belongs to. */
 export type Placed = { category: SettingsCategory; tab: SettingsTab }
 
-const BY_TAB: ReadonlyMap<string, Placed> = new Map(CATEGORIES.flatMap((category) => category.tabs.map((tab) => [tab.id, { category, tab }] as const)))
+let byTabCache: ReadonlyMap<string, Placed> | undefined
+const byTab = (): ReadonlyMap<string, Placed> =>
+  (byTabCache ??= new Map(categories().flatMap((category) => category.tabs.map((tab) => [tab.id, { category, tab }] as const))))
 
 /** The tab with this URL id and its category, or `undefined`. */
 export function placeOf(id: string): Placed | undefined {
-  return BY_TAB.get(id)
+  return byTab().get(id)
 }
 
 /** 188 S4: whether the tab can work here (no `visible`: everywhere). */
@@ -58,7 +63,7 @@ export const shownTabs = (category: SettingsCategory, discovery?: Discovery, hub
 
 /** The categories with at least one shown tab, in column order. */
 export const shownCategories = (discovery?: Discovery, hubDiscovery?: Discovery): SettingsCategory[] =>
-  CATEGORIES.filter((category) => shownTabs(category, discovery, hubDiscovery).length > 0)
+  categories().filter((category) => shownTabs(category, discovery, hubDiscovery).length > 0)
 
 /** Per-machine Settings: a `device` tab is this client's, so the nav lists it under "This <device>", not its category. */
 export const isDeviceTab = (tab: SettingsTab): boolean => tab.scope === 'device'
@@ -69,10 +74,10 @@ export const navTabs = (category: SettingsCategory, discovery?: Discovery, hubDi
 
 /** The categories column without the device tabs, in column order; a category left with none leaves the column. */
 export const navCategories = (discovery?: Discovery, hubDiscovery?: Discovery): SettingsCategory[] =>
-  CATEGORIES.filter((category) => navTabs(category, discovery, hubDiscovery).length > 0)
+  categories().filter((category) => navTabs(category, discovery, hubDiscovery).length > 0)
 
 /** The "This <device>" group: every shown device tab, in column order. */
-export const deviceTabs = (discovery?: Discovery): SettingsTab[] => CATEGORIES.flatMap((category) => shownTabs(category, discovery).filter(isDeviceTab))
+export const deviceTabs = (discovery?: Discovery): SettingsTab[] => categories().flatMap((category) => shownTabs(category, discovery).filter(isDeviceTab))
 
 /** The tabs of the band over `tab`: the device group for a device tab, else its category's nav tabs. */
 export const bandTabs = ({ category, tab }: Placed, discovery?: Discovery, hubDiscovery?: Discovery): SettingsTab[] =>

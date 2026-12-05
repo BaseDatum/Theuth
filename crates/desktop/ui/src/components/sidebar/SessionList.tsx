@@ -39,11 +39,17 @@ import { AgentTree } from './AgentTree'
 import { ProjectIcon, ProjectStyleDialog } from './ProjectStyle'
 import { activeRoots, SessionItem } from './SessionItem'
 
-setProtectedSessionsProvider(() => {
-  const panes = usePanes.getState()
-  const open = chatLeaves(panes.leaves)
-  return panes.focused ? [...open, panes.focused] : open
-})
+// Installed on first render, not at module init: the provider's slot lives in `store/sessions` (release chunk order).
+let protectedInstalled = false
+function installProtectedSessions(): void {
+  if (protectedInstalled) return
+  protectedInstalled = true
+  setProtectedSessionsProvider(() => {
+    const panes = usePanes.getState()
+    const open = chatLeaves(panes.leaves)
+    return panes.focused ? [...open, panes.focused] : open
+  })
+}
 
 export type Row =
   | { key: string; label: string }
@@ -453,6 +459,7 @@ export function SessionList({
   active: string | undefined
   tick?: Ticks
 }) {
+  installProtectedSessions()
   const { sessions, subs, activeSet, recent, runningElsewhere = [] } = useSidebarSessions()
   const api = useApi()
   const qc = useQueryClient()

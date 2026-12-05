@@ -6,7 +6,8 @@ import { TTL_DEFAULTS, type TtlPrefs } from './ttl'
 export const GRAPH_PREFS_KEY = 'attention.graph'
 /** `height` null = the viewport default (`defaultGraphHeight`) until the user resizes the region. */
 export type GraphPrefs = { expanded: boolean; height: number | null; follow: boolean; ttl: TtlPrefs }
-export const GRAPH_PREFS_DEFAULT: GraphPrefs = { expanded: true, height: null, follow: false, ttl: TTL_DEFAULTS }
+// A function: `TTL_DEFAULTS` is an imported const, read at use time, not module init (release chunk order).
+export const graphPrefsDefault = (): GraphPrefs => ({ expanded: true, height: null, follow: false, ttl: TTL_DEFAULTS })
 
 /** The expanded region's default height: 40 % of the viewport, at least 280 px, at most 60 % of the viewport. */
 export function defaultGraphHeight(viewport: number): number {
@@ -31,10 +32,10 @@ export function readGraphPrefs(raw: string | null): GraphPrefs {
   } catch {
     v = null
   }
-  if (typeof v !== 'object' || v === null) return GRAPH_PREFS_DEFAULT
+  if (typeof v !== 'object' || v === null) return graphPrefsDefault()
   const o = v as Record<string, unknown>
   const t = (typeof o.ttl === 'object' && o.ttl !== null ? o.ttl : {}) as Record<string, unknown>
-  const d = GRAPH_PREFS_DEFAULT
+  const d = graphPrefsDefault()
   return {
     expanded: typeof o.expanded === 'boolean' ? o.expanded : d.expanded,
     height: typeof o.height === 'number' && Number.isFinite(o.height) ? clampInt(o.height, 160, 2000, 160) : null,

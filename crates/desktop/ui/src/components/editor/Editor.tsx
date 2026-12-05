@@ -30,7 +30,7 @@ import { cellOf } from '@/components/cells/grammar'
 import { NoteHost } from '@/components/cells/note-context'
 import { CELL_STARTER, makeCell, makePlain, runnableLang } from '@/components/cells/note-edit'
 import { useOpenCite, usePulseBlock } from '@/components/chat/Citations'
-import { codeBlock } from '@/components/editor/CodeBlock'
+import { getCodeBlock } from '@/components/editor/CodeBlock'
 import { CODE_BLOCK_OPTIONS } from '@/components/editor/codeLanguages'
 import {
   createLinkPopoverTrigger,
@@ -71,7 +71,7 @@ import { cn } from 'cn'
  * and the pinning image/file blocks; identical ProseMirror shape to the helper's.
  */
 // Built on first use, not at module init: the block specs and `CODE_BLOCK_OPTIONS` are imported consts (release chunk order).
-const buildSchema = () => createDocumentSchema(frontmatterBlock, codeBlock, imageBlock, fileBlock)
+const buildSchema = () => createDocumentSchema(frontmatterBlock, getCodeBlock(), imageBlock, fileBlock)
 let schemaCache: ReturnType<typeof buildSchema> | undefined
 const getSchema = () => (schemaCache ??= buildSchema())
 /** Code block colours: the app's shiki (`lib/shiki.ts`), loaded when the first code block needs it. */

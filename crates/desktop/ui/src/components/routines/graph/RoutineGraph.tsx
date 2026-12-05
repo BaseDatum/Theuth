@@ -101,8 +101,14 @@ const RoutineEdge = memo(function RoutineEdge(p: EdgeProps<RoutineEdgeType>) {
   )
 })
 
-const NODE_TYPES = { card: Card, prompt: PromptCard, history: HistoryCard }
-const EDGE_TYPES = { routine: RoutineEdge }
+// Built on first use, not at module init: the node/edge components are imported consts (release chunk order).
+const buildNodeTypes = () => ({ card: Card, prompt: PromptCard, history: HistoryCard })
+let nodeTypesCache: ReturnType<typeof buildNodeTypes> | undefined
+const nodeTypesFn = () => (nodeTypesCache ??= buildNodeTypes())
+// Built on first use, not at module init: the node/edge components are imported consts (release chunk order).
+const buildEdgeTypes = () => ({ routine: RoutineEdge })
+let edgeTypesCache: ReturnType<typeof buildEdgeTypes> | undefined
+const edgeTypesFn = () => (edgeTypesCache ??= buildEdgeTypes())
 /** Room kept around the drawing by a fit, in screen pixels. */
 const FIT_PAD = 16
 
@@ -193,8 +199,8 @@ function Flow({ info, file, sensors, chat, mode, onFull }: Omit<RoutineGraphProp
       <ReactFlow
         nodes={nodes}
         edges={edges}
-        nodeTypes={NODE_TYPES}
-        edgeTypes={EDGE_TYPES}
+        nodeTypes={nodeTypesFn()}
+        edgeTypes={edgeTypesFn()}
         nodesDraggable={false}
         nodesConnectable={false}
         elementsSelectable={false}

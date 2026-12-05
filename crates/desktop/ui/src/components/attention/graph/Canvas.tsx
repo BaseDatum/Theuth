@@ -101,8 +101,14 @@ const FoldNode = memo(function FoldNode({ data }: NodeProps<FoldNodeType>) {
   )
 })
 
-const NODE_TYPES = { session: SessionNode, fold: FoldNode }
-const EDGE_TYPES = { tree: TreeEdge, message: MessageEdge }
+// Built on first use, not at module init: the node/edge components are imported consts (release chunk order).
+const buildNodeTypes = () => ({ session: SessionNode, fold: FoldNode })
+let nodeTypesCache: ReturnType<typeof buildNodeTypes> | undefined
+const nodeTypesFn = () => (nodeTypesCache ??= buildNodeTypes())
+// Built on first use, not at module init: the node/edge components are imported consts (release chunk order).
+const buildEdgeTypes = () => ({ tree: TreeEdge, message: MessageEdge })
+let edgeTypesCache: ReturnType<typeof buildEdgeTypes> | undefined
+const edgeTypesFn = () => (edgeTypesCache ??= buildEdgeTypes())
 
 const REDUCED = '(prefers-reduced-motion: reduce)'
 const subscribeReduced = (cb: () => void) => {
@@ -302,8 +308,8 @@ function Flow(p: CanvasProps) {
         <ReactFlow
           nodes={nodes}
           edges={edges}
-          nodeTypes={NODE_TYPES}
-          edgeTypes={EDGE_TYPES}
+          nodeTypes={nodeTypesFn()}
+          edgeTypes={edgeTypesFn()}
           nodesDraggable={false}
           nodesConnectable={false}
           elementsSelectable

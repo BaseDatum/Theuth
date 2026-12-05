@@ -28,8 +28,14 @@ export type CanvasProps = {
   composerOpen?: boolean
 }
 
-const NODE_TYPES = { task: TaskNode, pill: PillNode }
-const EDGE_TYPES = { task: TaskEdge }
+// Built on first use, not at module init: the node/edge components are imported consts (release chunk order).
+const buildNodeTypes = () => ({ task: TaskNode, pill: PillNode })
+let nodeTypesCache: ReturnType<typeof buildNodeTypes> | undefined
+const nodeTypesFn = () => (nodeTypesCache ??= buildNodeTypes())
+// Built on first use, not at module init: the node/edge components are imported consts (release chunk order).
+const buildEdgeTypes = () => ({ task: TaskEdge })
+let edgeTypesCache: ReturnType<typeof buildEdgeTypes> | undefined
+const edgeTypesFn = () => (edgeTypesCache ??= buildEdgeTypes())
 const MOVE_MS = 300
 /** A timed-out layout is asked for again this often before the grid stays. */
 const RETRIES = 5
@@ -223,8 +229,8 @@ function Flow(p: CanvasProps) {
       <ReactFlow
         nodes={nodes}
         edges={edges}
-        nodeTypes={NODE_TYPES}
-        edgeTypes={EDGE_TYPES}
+        nodeTypes={nodeTypesFn()}
+        edgeTypes={edgeTypesFn()}
         nodesDraggable={false}
         nodesConnectable={false}
         elementsSelectable

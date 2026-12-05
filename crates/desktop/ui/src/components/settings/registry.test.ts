@@ -3,12 +3,12 @@ import { afterEach, expect, test, vi } from 'vitest'
 vi.hoisted(() => {
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined })
 })
-import { CATEGORIES, MOVED_TABS, TAB_IDS, bandTabs, deviceTabs, isTab, navCategories, navTabs, placeOf, shownCategories, shownTab, shownTabs, tabShown } from './registry'
+import { categories, MOVED_TABS, TAB_IDS, bandTabs, deviceTabs, isTab, navCategories, navTabs, placeOf, shownCategories, shownTab, shownTabs, tabShown } from './registry'
 import { CATEGORY_TABS } from './tab-meta'
 import { type EngineCaps, engineCaps, notApplicable } from './scope'
 import type { Discovery } from '@/rpc/discovery'
 
-const tabs = CATEGORIES.flatMap((category) => [...category.tabs])
+const tabs = categories().flatMap((category) => [...category.tabs])
 const ids = tabs.map((tab) => tab.id)
 
 // Each case sets every tab's `visible` itself: a real one (`hasLocal()`) reads the container, which node has not.
@@ -23,21 +23,21 @@ afterEach(() => {
 test('tab ids are unique across categories, and TAB_IDS lists them in column order', () => {
   expect(new Set(ids).size).toBe(ids.length)
   expect(ids).toEqual([...TAB_IDS])
-  expect(CATEGORIES.map((c) => ({ id: c.id, tabs: c.tabs.map((t) => [t.id, t.visible]) }))).toEqual(
+  expect(categories().map((c) => ({ id: c.id, tabs: c.tabs.map((t) => [t.id, t.visible]) }))).toEqual(
     CATEGORY_TABS.map((c) => ({ id: c.id, tabs: c.tabs.map((t) => [t.id, t.visible]) })),
   )
 })
 
 test('188: fifteen categories in column order (#3 Prompt after Agent, Compute after Network, 210 Sharing after Compute, 225 Security after Sharing, 216 Plugins last), each with 1 to 7 tabs', () => {
-  expect(CATEGORIES.map((category) => category.id)).toEqual(['general', 'models', 'agent', 'prompt', 'learning', 'voice', 'meetings', 'calendar', 'network', 'compute', 'sharing', 'security', 'channels', 'tools', 'plugins'])
-  for (const category of CATEGORIES) {
+  expect(categories().map((category) => category.id)).toEqual(['general', 'models', 'agent', 'prompt', 'learning', 'voice', 'meetings', 'calendar', 'network', 'compute', 'sharing', 'security', 'channels', 'tools', 'plugins'])
+  for (const category of categories()) {
     expect(category.tabs.length).toBeGreaterThanOrEqual(1)
     expect(category.tabs.length).toBeLessThanOrEqual(7)
   }
 })
 
 test('225 + 221 §8 + 232: Security holds Vault (at `vault`, twelve vault methods), Secrets (at `external-secrets`; `secrets` still redirects to the page), then Environments (at `environment-settings`; `environments` redirects to Vault)', () => {
-  const security = CATEGORIES.find((category) => category.id === 'security')!
+  const security = categories().find((category) => category.id === 'security')!
   expect(security.tabs.map((tab) => [tab.id, tab.label])).toEqual([
     ['vault', 'Vault'],
     ['external-secrets', 'Secrets'],
@@ -58,7 +58,7 @@ test('every old id redirects to a tab and is no tab itself', () => {
 })
 
 test('Sky 2026-11-11: Tools opens on MCP (the servers theuth uses, at `tools`), then 206 Builtins; Serve over MCP keeps `mcp`; 209 Browser last', () => {
-  const tools = CATEGORIES.find((category) => category.id === 'tools')
+  const tools = categories().find((category) => category.id === 'tools')
   expect(tools?.tabs.map((tab) => [tab.id, tab.label])).toEqual([
     ['categories', 'Categories'],
     ['tools', 'MCP'],
@@ -71,7 +71,7 @@ test('Sky 2026-11-11: Tools opens on MCP (the servers theuth uses, at `tools`), 
 })
 
 test('Prompt holds Prompts and System, and System declares the prompt section methods', () => {
-  const prompt = CATEGORIES.find((category) => category.id === 'prompt')!
+  const prompt = categories().find((category) => category.id === 'prompt')!
   expect(prompt.tabs.map((tab) => [tab.id, tab.label])).toEqual([
     ['prompts', 'Prompts'],
     ['system', 'System'],
@@ -86,14 +86,14 @@ test('Prompt holds Prompts and System, and System declares the prompt section me
 })
 
 test('216: Plugins is one tab, at `plugins`, needing the plugins methods and the `plugins.ui` topic', () => {
-  const plugins = CATEGORIES.find((category) => category.id === 'plugins')!
+  const plugins = categories().find((category) => category.id === 'plugins')!
   expect(plugins.tabs.map((tab) => [tab.id, tab.label])).toEqual([['plugins', 'Plugins']])
   expect(plugins.tabs[0].required?.methods).toContain('plugin_approve')
   expect(plugins.tabs[0].required?.topics).toEqual(['plugins.ui@1'])
 })
 
 test('Agent holds the six agent tabs without external-secrets (moved to Security)', () => {
-  const agent = CATEGORIES.find((category) => category.id === 'agent')!
+  const agent = categories().find((category) => category.id === 'agent')!
   expect(agent.tabs.map((tab) => [tab.id, tab.label])).toEqual([
     ['loop', 'Loop'],
     ['memory', 'Context'],
@@ -106,13 +106,13 @@ test('Agent holds the six agent tabs without external-secrets (moved to Security
 
 test('S4: with every tab shown, every category is listed and every tab lands on itself', () => {
   hide()
-  expect(shownCategories()).toEqual(CATEGORIES)
+  expect(shownCategories()).toEqual(categories())
   for (const id of ids) expect(shownTab(id)).toBe(id)
 })
 
 test('S4: a hidden tab leaves its band and lands on its category’s first shown tab (or Appearance when its category is empty)', () => {
   hide('machine', 'messaging', 'vms')
-  const network = CATEGORIES.find((category) => category.id === 'network')
+  const network = categories().find((category) => category.id === 'network')
   expect(network && shownTabs(network).map((tab) => tab.id)).toEqual(['mesh', 'devices'])
   expect(shownTab('machine')).toBe('mesh')
   expect(shownTab('messaging')).toBe('mesh')
@@ -123,7 +123,7 @@ test('S4: a hidden tab leaves its band and lands on its category’s first shown
 })
 
 test('213: Sharing holds the shared items in contract order; Network keeps the switches; Compute holds Sandbox VMs and Cloud nodes', () => {
-  const tabsOf = (id: string) => CATEGORIES.find((category) => category.id === id)?.tabs.map((tab) => [tab.id, tab.label])
+  const tabsOf = (id: string) => categories().find((category) => category.id === id)?.tabs.map((tab) => [tab.id, tab.label])
   expect(tabsOf('sharing')).toEqual([
     ['shared', 'Overview'],
     ['contacts', 'Contacts'],
@@ -142,7 +142,7 @@ test('213: Sharing holds the shared items in contract order; Network keeps the s
 })
 
 test('231: Sharing › Events declares the events_* methods', () => {
-  const sharing = CATEGORIES.find((category) => category.id === 'sharing')!
+  const sharing = categories().find((category) => category.id === 'sharing')!
   const events = sharing.tabs.find((tab) => tab.id === 'events')!
   expect(events.label).toBe('Events')
   expect(events.required?.methods).toEqual([
@@ -160,7 +160,7 @@ test('231: Sharing › Events declares the events_* methods', () => {
 
 test('213: an engine without sharing_list hides Overview and Notes; Contacts leads Sharing', () => {
   hide()
-  const sharing = CATEGORIES.find((category) => category.id === 'sharing')!
+  const sharing = categories().find((category) => category.id === 'sharing')!
   const methods = [...new Set(sharing.tabs.flatMap((tab) => tab.required?.methods ?? []))]
   const engine = (without: string[]): Discovery => ({
     phase: 'ready',
@@ -177,7 +177,7 @@ test('213: an engine without sharing_list hides Overview and Notes; Contacts lea
 test('S4: a category with no shown tab leaves the column, and its tabs land on Appearance', () => {
   hide('signal', 'slack', 'telegram', 'whatsapp')
   expect(shownCategories().map((category) => category.id)).not.toContain('channels')
-  expect(shownCategories()).toHaveLength(CATEGORIES.length - 1)
+  expect(shownCategories()).toHaveLength(categories().length - 1)
   expect(shownTab('slack')).toBe('appearance')
 })
 
@@ -218,11 +218,11 @@ test('notApplicable: a headless engine dims the mic, display and user tabs only;
 test('the nav: device tabs leave General for the "This <device>" group, whose band is the group; nothing else moves', () => {
   hide()
   expect(deviceTabs().map((t) => t.id)).toEqual(['appearance', 'shortcuts', 'notifications'])
-  expect(navTabs(CATEGORIES[0]!).map((t) => t.id)).toEqual(['app'])
-  expect(navCategories()).toEqual(CATEGORIES)
+  expect(navTabs(categories()[0]!).map((t) => t.id)).toEqual(['app'])
+  expect(navCategories()).toEqual(categories())
   expect(bandTabs(placeOf('shortcuts')!).map((t) => t.id)).toEqual(['appearance', 'shortcuts', 'notifications'])
   expect(bandTabs(placeOf('app')!).map((t) => t.id)).toEqual(['app'])
-  expect(navTabs(CATEGORIES[1]!).map((t) => t.id)).toEqual(['models', 'helpers', 'providers'])
+  expect(navTabs(categories()[1]!).map((t) => t.id)).toEqual(['models', 'helpers', 'providers'])
   hide('app')
   expect(navCategories().map((c) => c.id)).not.toContain('general')
   expect(deviceTabs().map((t) => t.id)).toEqual(['appearance', 'shortcuts', 'notifications'])
@@ -275,8 +275,8 @@ function discoveryWith(methods: readonly string[], topics: readonly string[] = [
 
 test('Network and Compute: hub discovery shows all tabs without a desktop-local gate; iOS-LOCAL shows only devices and hides Compute', () => {
   // Runs against the real registry (no `hide()`), verifying no desktop-local `visible` gate remains on Network or Compute tabs.
-  const network = CATEGORIES.find((category) => category.id === 'network')!
-  const compute = CATEGORIES.find((category) => category.id === 'compute')!
+  const network = categories().find((category) => category.id === 'network')!
+  const compute = categories().find((category) => category.id === 'compute')!
   const hubMethods = [...new Set([...network.tabs, ...compute.tabs].flatMap((tab) => tab.required?.methods ?? []))]
   const hubTopics = [...new Set([...network.tabs, ...compute.tabs].flatMap((tab) => tab.required?.topics ?? []))]
   const hubDiscovery = discoveryWith(hubMethods, hubTopics)
@@ -292,9 +292,9 @@ test('Network and Compute: hub discovery shows all tabs without a desktop-local 
 })
 
 test('Network and Compute paired-hub discovery: shows hub-supported Network and Compute tabs (and while connecting), leaves other categories and device tabs on active discovery', () => {
-  const network = CATEGORIES.find((category) => category.id === 'network')!
-  const compute = CATEGORIES.find((category) => category.id === 'compute')!
-  const sharing = CATEGORIES.find((category) => category.id === 'sharing')!
+  const network = categories().find((category) => category.id === 'network')!
+  const compute = categories().find((category) => category.id === 'compute')!
+  const sharing = categories().find((category) => category.id === 'sharing')!
   const hubMethods = [...new Set([...network.tabs, ...compute.tabs, ...sharing.tabs].flatMap((tab) => tab.required?.methods ?? []))]
   const hubTopics = [...new Set([...network.tabs, ...compute.tabs, ...sharing.tabs].flatMap((tab) => tab.required?.topics ?? []))]
   const hubDiscovery = discoveryWith(hubMethods, hubTopics)

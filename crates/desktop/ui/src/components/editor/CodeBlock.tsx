@@ -25,10 +25,12 @@ import { cn } from 'cn'
  * language the shiki extension loads); only `render` is ours, so the ProseMirror node — and the Yjs fragment — are the
  * default's.
  */
-const base = createCodeBlockSpec(CODE_BLOCK_OPTIONS)
-const { supportedLanguages } = CODE_BLOCK_OPTIONS
+// Built on first use, not at module init: `CODE_BLOCK_OPTIONS` is an imported const (release chunk order).
+const buildBase = () => createCodeBlockSpec(CODE_BLOCK_OPTIONS)
+let baseCache: ReturnType<typeof buildBase> | undefined
+const getBase = () => (baseCache ??= buildBase())
 
-type Props = ReactCustomBlockRenderProps<typeof base.config>
+type Props = ReactCustomBlockRenderProps<ReturnType<typeof buildBase>['config']>
 
 /** Visually hidden but in the DOM, so the caret can still land in the source (arrow keys, `setTextCursorPosition`). */
 const PARKED = 'absolute! h-px! w-px! overflow-hidden! p-0! opacity-0'
@@ -224,12 +226,12 @@ export function CodeBlock({ block, editor, contentRef }: Props) {
           disabled={!editable}
           onChange={(e) => editor.updateBlock(block.id, { props: { language: e.target.value } })}
         >
-          {Object.entries(supportedLanguages).map(([id, { name }]) => (
+          {Object.entries(CODE_BLOCK_OPTIONS.supportedLanguages).map(([id, { name }]) => (
             <option key={id} value={id}>
               {name}
             </option>
           ))}
-          {!(block.props.language in supportedLanguages) && <option value={block.props.language}>{block.props.language}</option>}
+          {!(block.props.language in CODE_BLOCK_OPTIONS.supportedLanguages) && <option value={block.props.language}>{block.props.language}</option>}
         </select>
         <CopyButton
           text={currentText}
@@ -253,20 +255,25 @@ export function CodeBlock({ block, editor, contentRef }: Props) {
 }
 
 /** The `codeBlock` spec the editor's schema uses: the default's config, parser, meta and shortcuts; this render. */
-export const codeBlock = createReactBlockSpec(
-  base.config,
-  {
-    // The highlighter's language: cell forms (`pwsh`, `shellscript`, `py`, …) through the chat cells' alias map.
-    meta: { ...base.implementation.meta, highlight: (b: { props: { language: string } }) => shikiLang(b.props.language) },
-    parse: base.implementation.parse,
-    parseContent: base.implementation.parseContent,
-    render: CodeBlock,
-    // Copy / external HTML: the default's `<pre><code class="language-…">`, never the diagram.
-    toExternalHTML: ({ block, contentRef }) => (
-      <pre>
-        <code ref={contentRef} className={`language-${block.props.language}`} data-language={block.props.language} />
-      </pre>
-    ),
-  },
-  base.extensions,
-)()
+const buildCodeBlock = () => {
+  const base = getBase()
+  return createReactBlockSpec(
+    base.config,
+    {
+      // The highlighter's language: cell forms (`pwsh`, `shellscript`, `py`, …) through the chat cells' alias map.
+      meta: { ...base.implementation.meta, highlight: (b: { props: { language: string } }) => shikiLang(b.props.language) },
+      parse: base.implementation.parse,
+      parseContent: base.implementation.parseContent,
+      render: CodeBlock,
+      // Copy / external HTML: the default's `<pre><code class="language-…">`, never the diagram.
+      toExternalHTML: ({ block, contentRef }) => (
+        <pre>
+          <code ref={contentRef} className={`language-${block.props.language}`} data-language={block.props.language} />
+        </pre>
+      ),
+    },
+    base.extensions,
+  )()
+}
+let codeBlockCache: ReturnType<typeof buildCodeBlock> | undefined
+export const getCodeBlock = () => (codeBlockCache ??= buildCodeBlock())

@@ -43,9 +43,6 @@ import { copyToClipboard } from "./openui-actions";
 import { OpenUITheme } from "./openui-theme";
 import { useDark } from "./theme";
 
-// 65 §3.5 / 123 §6: the apps diagrams draw with the chat's renderers — one renderer, two registrations.
-registerDiagramHosts();
-
 type ActionEvent = Parameters<NonNullable<AppRendererProps["onAction"]>>[0];
 type RenderError = Parameters<
   NonNullable<AppRendererProps["onError"]>
@@ -117,6 +114,8 @@ type Program =
   | { kind: "loading" };
 
 export default function AppHost({ session, artifact, draft }: AppViewProps) {
+  // 65 §3.5 / 123 §6: the apps diagrams draw with the chat's renderers — one renderer, two registrations (idempotent; on render, not at module init).
+  registerDiagramHosts();
   const api = useApi();
   const qc = useQueryClient();
   const apiRef = useRef(api);

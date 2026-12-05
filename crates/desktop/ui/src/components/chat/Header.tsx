@@ -57,10 +57,11 @@ import { StreamHeaderPills, type StreamHeaderPillsProps } from './StreamHeaderPi
 import { surfaceOf } from './slash'
 // 215 C3: no `model` item — the picker lives in the chat input (`ComposerModel`).
 // The panels (terminals, browser, artifacts, CodeMap, a sandbox's desktop) live on the bar above the composer (`TrayItems`).
-const HEADER_REQUIREMENTS: Partial<Record<HeaderId, Requirements>> = {
+// A function: the `*Requirements` are imported consts, read at render, not at module init (release chunk order).
+const headerRequirements = (): Partial<Record<HeaderId, Requirements>> => ({
   search: searchRequirements, memory: memoryRequirements,
   pending: approvalsRequirements, menu: sessionMenuRequirements,
-}
+})
 
 /** A watch-only child's (141 §9.2d) header crumb: the `Watching` chip and `inside <parent> · <source>` (or the compact
  * menu's `Watching inside` row). Normal subagent parent navigation lives in `BackgroundArea` above the composer. */
@@ -237,7 +238,7 @@ export function Header({
   /** The talk view (B3): the header carries the way back to the same session's chat; the talk keeps running. */
   const chat = popout?.kind === 'talk'
   const hasStreams = Boolean(streams && streams.streams.length > 0)
-  const { bar, menu } = layout(headerOrder(canPopout() && !popped, chat, !!observed, hasStreams).filter(item => !HEADER_REQUIREMENTS[item.id] || supports(discovery, HEADER_REQUIREMENTS[item.id]!)), tier)
+  const { bar, menu } = layout(headerOrder(canPopout() && !popped, chat, !!observed, hasStreams).filter(item => !headerRequirements()[item.id] || supports(discovery, headerRequirements()[item.id]!)), tier)
 
   const render: Record<HeaderId, (mode: Mode) => ReactNode> = {
     search: (mode) =>

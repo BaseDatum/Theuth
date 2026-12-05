@@ -20,9 +20,6 @@ import { registerDiagramHosts } from './diagram-hosts'
 import { useBare } from './bare'
 import { INERT, openAsApp, staticProvider } from './OpenUIFenceShared'
 
-// 123 §6: a static openui fence draws its diagrams with the chat's renderers, as `AppHost` does.
-registerDiagramHosts()
-
 const onAction: NonNullable<AppRendererProps['onAction']> = (ev) => {
   if (ev.type === 'open_url') {
     const url = ev.params.url
@@ -37,6 +34,8 @@ const onAction: NonNullable<AppRendererProps['onAction']> = (ev) => {
  * inside the block (`RenderBoundary`); the next source delta retries it.
  */
 export function OpenUIFenceImpl(props: CustomRendererProps) {
+  // 123 §6: a static openui fence draws its diagrams with the chat's renderers, as `AppHost` does (idempotent; on render, not at module init).
+  registerDiagramHosts()
   return (
     <FenceScope code={props.code}>
       <RenderBoundary resetKey={props.code}>

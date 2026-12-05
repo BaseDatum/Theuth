@@ -14,6 +14,6 @@ export const compute: SettingsCategory = {
   icon: Server,
   tabs: [
     { required: {"methods":["handoffs_list","list_sessions","mesh_status","sandbox_create","sandbox_destroy","sandbox_install_runtime","sandbox_pause","sandbox_preflight","sandbox_resize","sandbox_restore","sandbox_resume","sandbox_retry","sandbox_set_shares","sandbox_snapshot","sandbox_start","sandbox_stop","sandbox_terminal","sandboxes_list"],"topics":[]}, id: 'vms', scope: 'machine', copyable: false, copyNote: "VMs run on this machine.", label: 'Sandbox VMs', icon: Box, Component: SandboxVms },
-    { required: CLOUD_REQUIRED, id: 'cloud-nodes', scope: 'everywhere', copyable: false, label: 'Cloud nodes', icon: Cloud, Component: CloudNodesSettings },
+    { get required() { return CLOUD_REQUIRED }, id: 'cloud-nodes', scope: 'everywhere', copyable: false, label: 'Cloud nodes', icon: Cloud, Component: CloudNodesSettings },
   ],
 }

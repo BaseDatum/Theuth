@@ -221,11 +221,11 @@ function LocalStartup({ onRelaunch, onQuit }: Props) {
 }
 
 /** The launch log's open state outlives a remount of the screen (`useDisclosure`); `logOpen` decides until the user toggles. */
-const LOG_KEY = disclosureKey('startup', 'launch-log')
+const logKey = () => disclosureKey('startup', 'launch-log')
 
 export function LocalStartupView({ view, log, onQuit, onRelaunch }: { view: StartupView; log: string } & Props) {
   const titleId = useId()
-  const [open, setOpen] = useDisclosure(LOG_KEY, view.logOpen)
+  const [open, setOpen] = useDisclosure(logKey(), view.logOpen)
   const pre = useRef<HTMLPreElement>(null)
   const text = cleanLog(log)
 
