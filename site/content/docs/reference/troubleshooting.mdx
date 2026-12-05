@@ -269,6 +269,9 @@ See [Documents](/docs/workspace/documents), [Knowledge](/docs/workspace/knowledg
 - `/computer`: macOS permissions and displays.
 - `/cost`: per-tree model cost, including coverage of what the provider returned.
 - `t session context <id>`: what fills a session's context window.
+- `t tx list` and `t tx undo`: roll back a file the agent's `edit`, `write_file`, `move_text`, `copy_text` or `indent` just changed; works offline, refuses files you changed since unless `--force`.
+- `t log status` and `t log reindex`: state of the derived `log.sqlite` index, and an atomic rebuild from `sessions.sqlite` when search or history looks stale.
+- Every subcommand is listed in the [CLI reference](/docs/reference/cli).
 - `t vault status` and `t vault methods`: sealed vault state and unlock methods (offline-capable).
 - `t plugin check <path> --sync` and `t plugin logs <name> -f`: external plugin validation and live logs.
 - `t mesh k8s status <name>`: Kubernetes engine resources and pod status.

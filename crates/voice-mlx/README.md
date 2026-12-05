@@ -69,21 +69,34 @@ load 4.8 s cold (f32) / 0.14 s warm-cache (bf16); three private dictation clips 
 576 / 205 / 291 ms (f32, first includes kernel warm-up); f32 and bf16 transcripts identical. The synthetic-tone mel
 values used by `mel::tests` come from the same run.
 
-Rust port status (2026-11-21, first session): `cargo check -p voice-mlx` passes (cold build incl. mlx-sys's CMake
-build of MLX: 2 min 10 s of cargo time at `CARGO_BUILD_JOBS=4`/`CMAKE_BUILD_PARALLEL_LEVEL=4`, after ~13 min
-waiting for the build lock). Unit tests and the real-clip comparison had not reported back when the session ended;
-binary size delta, Rust load/per-clip time and peak RSS are still open.
+Rust port status: the crate is integrated and ships. `crates/voice` depends on it unconditionally (the MLX code itself
+compiles only on macOS aarch64; elsewhere every entry point is a stub and no MLX dependency is built) and wraps it as the
+optional `mlx` whole-utterance engine (`crates/voice/src/mlx.rs`, design 202). Binary size delta, Rust load/per-clip time and peak
+RSS were never recorded here; the Python numbers above are the only measurements.
 
-## Next steps for whoever continues
+## How theuth uses it
 
-1. `cargo check -p voice-mlx` (under the build lock, `CMAKE_BUILD_PARALLEL_LEVEL=4`); fix API slips against
-   mlx-rs 0.34 (written against its source, never compiled).
-2. `cargo test -p voice-mlx` — `text::tests` (tokenizer joining oracle) and `mel::tests` (log-mel oracle, needs
-   Metal).
-3. Weights: `curl -L https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3/resolve/main/{config.json,model.safetensors}`
-   into /tmp/parakeet-tdt-mlx, then `PARAKEET_MLX_DIR=... PARAKEET_MLX_CLIP=a.pcm16:b.pcm16 cargo test -p voice-mlx
-   --test real_clip -- --ignored --nocapture`; compare with
-   `uv run --with parakeet-mlx==0.7.0 python -c 'from parakeet_mlx import from_pretrained; from parakeet_mlx.audio import get_logmel; ...'`
-   (`model.generate(get_logmel(pcm, model.preprocessor_config))[0].text`).
-4. If transcripts diverge, compare encoder output mean/std first (oracle for the 6.9 s clip: shape [1, 87, 1024],
-   mean −1.63e-5, std 0.018683), then the rel_shift / pos-emb path in `model.rs`.
+- Config: `voice.stt_engine: onnx | mlx` (default `onnx`; switchable at run time with `set_stt_engine`). `voice_mlx_status`
+  and `voice_mlx_download` are the RPC methods behind the **Speech model** select in the voice settings; see
+  `site/content/docs/workspace/voice.mdx`.
+- Weights: nothing downloads implicitly. The explicit download fetches `FILES` (`config.json`, `model.safetensors`) from the
+  Hugging Face repo `mlx-community/parakeet-tdt-0.6b-v3` into `<data_dir>/models/parakeet-tdt-mlx/`, writing `.complete` last.
+- Threading: MLX state is thread-bound, so one engine owns one OS thread that loads, warms and serves every call; it exits
+  and drops the model after the idle timeout (`voice.stt_idle_secs`). A load error, a panic or 3 errors in a row retire the
+  engine and callers fall back to the streaming text / ONNX.
+- Packaging: `scripts/package-macos.sh` builds `theuth` with `MLX_RS_METAL_PATH` pinned and installs `mlx.metallib` into
+  `theuth.app/Contents/Resources/`, which `src/metal.rs` finds via `../Resources/`. A bare `t` without the file reports MLX
+  `Unavailable` with the paths it looked in. The macOS app's minimum system version is 15.0 (`tauri.macos.conf.json`).
+
+## Testing
+
+- `cargo test -p voice-mlx` runs `text::tests` (tokenizer joining oracle) and `mel::tests` (log-mel oracle; needs Metal).
+- The real-clip comparison is `#[ignore]`d. Download `config.json` and `model.safetensors` from the repo above into a
+  directory, then
+  `PARAKEET_MLX_DIR=<dir> PARAKEET_MLX_CLIP=a.pcm16:b.pcm16 cargo test -p voice-mlx --test real_clip -- --ignored --nocapture`.
+  Clips are raw 16 kHz mono s16le (the voice history `.pcm16` format), joined with `:`; `PARAKEET_MLX_EXPECT` optionally
+  holds the expected transcript of a single clip.
+- Reference transcript from Python: `model.generate(get_logmel(pcm, model.preprocessor_config))[0].text` under
+  `uv run --with parakeet-mlx==0.7.0`.
+- If transcripts diverge, compare encoder output mean/std first (oracle for the 6.9 s clip: shape [1, 87, 1024],
+  mean −1.63e-5, std 0.018683), then the rel_shift / pos-emb path in `model.rs`.
