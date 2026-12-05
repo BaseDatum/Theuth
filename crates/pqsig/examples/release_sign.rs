@@ -14,7 +14,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use data_encoding::BASE64URL_NOPAD;
-use pqsig::{SEED_LEN, SigningKey, sign_release};
+use pqsig::{SEED_LEN, SigningKey, try_sign_release};
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
@@ -69,7 +69,8 @@ fn run() -> Result<String, String> {
         .ok_or_else(|| format!("invalid UTF-8 filename in path: {path_str}"))?;
 
     let sha256 = sha256_file(path).map_err(|e| format!("failed to read {path_str}: {e}"))?;
-    let sig = sign_release(&sk, &version, filename, &sha256);
+    let sig = try_sign_release(&sk, &version, filename, &sha256)
+        .map_err(|e| format!("failed to sign release metadata: {e}"))?;
     Ok(sig.to_b64url())
 }
 

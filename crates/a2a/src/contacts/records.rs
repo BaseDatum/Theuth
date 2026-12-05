@@ -321,7 +321,18 @@ pub fn roster_id(c: &Copy) -> String {
 /// The verified copies of our own `chain` in `contact_rosters`; a row whose id or columns
 /// disagree with its copy, or that does not verify, is left out.
 pub fn chain_copies(r: &Records, chain: &str) -> Vec<Copy> {
-    rosters::verified(
+    chain_copies_with_net(r, chain, None)
+}
+
+/// Like [`chain_copies`], and when `net` is available also verifies each own-mesh copy's
+/// `sig_pq` against `net.pq_public()` (for this engine) or `net.peer_pq_key(&c.signer)`
+/// (for mesh peers), dropping any copy whose ML-DSA-65 signature fails verification.
+pub fn chain_copies_with_net(
+    r: &Records,
+    chain: &str,
+    net: Option<&mesh::net::Net>,
+) -> Vec<Copy> {
+    let copies = rosters::verified(
         r.rosters
             .rows
             .iter()
@@ -335,7 +346,38 @@ pub fn chain_copies(r: &Records, chain: &str) -> Vec<Copy> {
                     && row.signer.as_deref() == Some(c.signer.as_str()))
                 .then_some(c)
             }),
-    )
+    );
+    let Some(net) = net else {
+        return copies;
+    };
+    copies
+        .into_iter()
+        .filter(|c| {
+            if c.sig_pq.is_none() {
+                return true;
+            }
+            let vk = if c.signer == net.id.0 {
+                Some(net.pq_public())
+            } else {
+                net.peer_pq_key(&c.signer)
+            };
+            match vk {
+                Some(vk) => match c.verify_with_pq(Some(&vk), None) {
+                    Ok(_) => true,
+                    Err(e) => {
+                        tracing::warn!(
+                            chain = %c.chain,
+                            version = c.version,
+                            signer = %c.signer,
+                            "241: dropping own-mesh roster copy with invalid sig_pq: {e}"
+                        );
+                        false
+                    }
+                },
+                None => true,
+            }
+        })
+        .collect()
 }
 
 /// A version as its column holds it. Every verified copy is at most
@@ -1378,21 +1420,44 @@ pub struct PqPins {
 }
 
 impl PqPins {
-    /// Load pins from `path`. A missing file returns an empty store; corrupt files are logged
-    /// and treated as empty so startup never blocks.
+    /// Load pins from `path`. A missing file returns an empty store; a corrupt file is
+    /// moved aside to `<path>.corrupt-<ts>` and logged loudly so the corrupt original is
+    /// never silently overwritten with an empty map.
     pub fn load(path: &std::path::Path) -> Self {
         let raw = match std::fs::read_to_string(path) {
             Ok(s) => s,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
             Err(e) => {
-                tracing::warn!(path = %path.display(), "241: read contact_pq_keys failed: {e}");
+                tracing::error!(path = %path.display(), "241: read contact_pq_keys failed: {e}");
                 return Self::default();
             }
         };
-        serde_json::from_str(&raw).unwrap_or_else(|e| {
-            tracing::warn!(path = %path.display(), "241: parse contact_pq_keys failed: {e}");
-            Self::default()
-        })
+        match serde_json::from_str(&raw) {
+            Ok(pins) => pins,
+            Err(e) => {
+                let ts = mesh::identity::now_ms();
+                let mut backup = path.as_os_str().to_os_string();
+                backup.push(format!(".corrupt-{ts}"));
+                let backup_path = std::path::PathBuf::from(backup);
+                match std::fs::rename(path, &backup_path) {
+                    Ok(()) => {
+                        tracing::error!(
+                            path = %path.display(),
+                            backup = %backup_path.display(),
+                            "241: contact_pq_keys is corrupt ({e}); preserved backup before continuing with empty pins"
+                        );
+                    }
+                    Err(rename_err) => {
+                        tracing::error!(
+                            path = %path.display(),
+                            backup = %backup_path.display(),
+                            "241: contact_pq_keys is corrupt ({e}) and backup rename failed ({rename_err})"
+                        );
+                    }
+                }
+                Self::default()
+            }
+        }
     }
 
     /// Persist pins atomically to `path` (`0600` on Unix: sibling temp file, `sync_all`,

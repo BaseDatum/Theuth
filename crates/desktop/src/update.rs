@@ -35,27 +35,28 @@ const PUBKEY_PQ: &str = include_str!("../../update/pubkey_pq.txt");
 ///
 /// `tauri-plugin-updater` sets `Update::target` to the OS name (e.g. `"darwin"`)
 /// unless explicitly overridden, while static `latest.json` keys its `platforms`
-/// map by `<os>-<arch>` (e.g. `"darwin-aarch64"`). Check `platforms[target]`
-/// first, then fall back to matching `platforms[*].url` against `download_url`,
-/// and finally a top-level `signature_pq` for dynamic manifests.
+/// map by `<os>-<arch>` (e.g. `"darwin-aarch64"`). Match `download_url` first (accepting
+/// `platforms[target]` only if its `url` equals `download_url`), and fall back to a
+/// top-level `signature_pq` for dynamic manifests.
 fn extract_signature_pq<'a>(
     raw_json: &'a serde_json::Value,
     target: &str,
     download_url: &str,
 ) -> Option<&'a str> {
     if let Some(platforms) = raw_json.get("platforms").and_then(|v| v.as_object()) {
-        if let Some(entry) = platforms.get(target) {
-            return entry.get("signature_pq").and_then(|v| v.as_str());
-        }
         let parsed_want = download_url.parse::<Url>().ok();
-        let entry = platforms.values().find(|entry| {
+        let url_matches = |entry: &serde_json::Value| {
             entry.get("url").and_then(|v| v.as_str()).is_some_and(|u| {
                 u == download_url
                     || parsed_want
                         .as_ref()
                         .is_some_and(|want| u.parse::<Url>().ok().as_ref() == Some(want))
             })
-        })?;
+        };
+        if let Some(entry) = platforms.get(target).filter(|e| url_matches(e)) {
+            return entry.get("signature_pq").and_then(|v| v.as_str());
+        }
+        let entry = platforms.values().find(|entry| url_matches(entry))?;
         return entry.get("signature_pq").and_then(|v| v.as_str());
     }
     raw_json.get("signature_pq").and_then(|v| v.as_str())
@@ -1208,6 +1209,28 @@ mod tests {
                 bytes
             )
             .is_ok()
+        );
+
+        // When `platforms[target]` points to a DIFFERENT URL than `download_url`,
+        // `extract_signature_pq` matches `download_url` first and does not take `platforms[target]`.
+        let mismatched_target = serde_json::json!({
+            "version": version,
+            "platforms": {
+                "darwin": {
+                    "url": "https://s3.rwx.dev/theuth/releases/2.40.0/theuth_2.40.0_macos-x86_64.app.tar.gz",
+                    "signature": "minisig-x86",
+                    "signature_pq": wrong_key_sig,
+                },
+                "darwin-aarch64": {
+                    "url": url,
+                    "signature": "minisig",
+                    "signature_pq": valid_sig,
+                }
+            }
+        });
+        assert!(
+            verify_pq_release_with(&pubkey_pq, &mismatched_target, "darwin", version, &url, bytes)
+                .is_ok()
         );
 
         // Dynamic manifest with top-level `signature_pq`.

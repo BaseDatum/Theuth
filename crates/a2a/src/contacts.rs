@@ -1231,8 +1231,11 @@ impl crate::Ctx {
                 .pq_pins
                 .get_or_insert_with(|| records::PqPins::load(&path));
             let changed = pins.pin(eid, pk, now)?;
-            if changed && let Err(e) = pins.save(&path) {
+            if changed
+                && let Err(e) = pins.save(&path)
+            {
                 tracing::warn!(%eid, path = %path.display(), "241: save contact_pq_keys failed: {e}");
+                return Err(format!("save contact_pq_keys failed: {e}"));
             }
             changed
         };
@@ -1455,9 +1458,18 @@ impl crate::Ctx {
             let r = s.ceremonies.get(&id).ok_or("the ceremony ended")?;
             (r.view.peer.0.clone(), r.role)
         };
-        // 241 §3.3: sticky-pin the verified ML-DSA-65 public key if the card carried one.
-        if let Some(pq_pk) = card_pq_identity(card)? {
-            self.pin_pq_key(&eid, &pq_pk)?;
+        // 241 §3.3: sticky-pin the verified ML-DSA-65 public key if the card carried one,
+        // and reject a card that omits PQ identity for an already PQ-pinned contact.
+        match card_pq_identity(card)? {
+            Some(pq_pk) => self.pin_pq_key(&eid, &pq_pk)?,
+            None => {
+                if self.pq_pin(&eid).is_some() {
+                    return Err(
+                        "agent card is missing its required ML-DSA-65 identity (pinned contact)"
+                            .into(),
+                    );
+                }
+            }
         }
         let machine = card_machine(card).0;
         let display = card_name(card);

@@ -82,6 +82,7 @@ impl DialedEdges {
         let control = Control::new(conn);
         let info = control.info().await?;
         anyhow::ensure!(info.edge_id == e.edge, "ticket dials another edge");
+        crate::edge::verify_edge_pq_binding(&info)?;
         let now = platform::time::now_ms();
         let delegation = if info.supports_pq()
             && let Some(pq) = key_pq
@@ -132,6 +133,7 @@ impl RekeyEdges for DialedEdges {
         let control = Control::new(conn);
         let info = control.info().await?;
         anyhow::ensure!(info.edge_id == e.edge, "ticket dials another edge");
+        crate::edge::verify_edge_pq_binding(&info)?;
         Ok(info.supports_pq())
     }
 

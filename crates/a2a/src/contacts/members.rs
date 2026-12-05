@@ -119,7 +119,7 @@ impl Ctx {
         for c in a.groups.iter().flat_map(|g| g.members.iter()) {
             let pins = records::our_pins(r, c);
             let mine = rosters::membership(&members, &pins);
-            let mut copies = records::chain_copies(r, &c.id);
+            let mut copies = records::chain_copies_with_net(r, &c.id, Some(&net));
             if let Some(v) = rosters::decide(&copies, &mine, &me, &pins, &added) {
                 let copy = rosters::sign_with_pq(
                     &c.id,
@@ -180,7 +180,12 @@ impl Ctx {
     /// The members/v1 payload for the contact whose group `root` heads: the last
     /// [`rosters::CARRIED`] versions of each of its live records' chains. Empty while no
     /// chain exists (the extension is then omitted). A removed record's chain is never in it.
-    pub(crate) fn carried_for(r: &Records, root: &str, added: &BTreeMap<String, u64>) -> Carried {
+    pub(crate) fn carried_for(
+        r: &Records,
+        root: &str,
+        added: &BTreeMap<String, u64>,
+        net: Option<&mesh::net::Net>,
+    ) -> Carried {
         let a = records::analyze(r);
         let Some(g) = records::group_of(&a, root) else {
             return Carried::default();
@@ -190,7 +195,7 @@ impl Ctx {
                 .members
                 .iter()
                 .filter_map(|c| {
-                    let copies = records::chain_copies(r, &c.id);
+                    let copies = records::chain_copies_with_net(r, &c.id, net);
                     (!copies.is_empty())
                         .then(|| rosters::carried(&c.id, &copies, &records::our_pins(r, c), added))
                 })
@@ -225,8 +230,9 @@ impl Ctx {
         };
         let r = self.records().await?;
         let added: BTreeMap<String, u64> = self.mesh_members().await?.into_iter().collect();
-        let mut carried = Self::carried_for(&r, &root, &added);
-        if let Some(net) = self.net() {
+        let net = self.net();
+        let mut carried = Self::carried_for(&r, &root, &added, net.as_deref());
+        if let Some(net) = net {
             let bindings = Self::pq_bindings_from(&net);
             rosters::attach_pq_bindings(&mut carried, &bindings);
         }
@@ -259,7 +265,7 @@ impl Ctx {
         let added: BTreeMap<String, u64> = members.into_iter().collect();
         let bindings = Self::pq_bindings_from(&net);
         for f in due {
-            let mut body = Self::carried_for(r, &f.id, &added);
+            let mut body = Self::carried_for(r, &f.id, &added, Some(&net));
             rosters::attach_pq_bindings(&mut body, &bindings);
             // Within the body cap the contact enforces (413 above it).
             rosters::trim(&mut body, rosters::NOTICE_BYTES_MAX);
@@ -360,7 +366,8 @@ impl Ctx {
         if !records::our_pins(&r, c).contains(pin) {
             return Err((S::FORBIDDEN, "not a pin of that record".to_owned()));
         }
-        let copies = records::chain_copies(&r, chain);
+        let net = self.net();
+        let copies = records::chain_copies_with_net(&r, chain, net.as_deref());
         if self.ready.load(std::sync::atomic::Ordering::SeqCst) {
             let latest = rosters::latest(&copies).map_or(0, |x| x.version);
             let never = match (to, head) {
@@ -375,9 +382,9 @@ impl Ctx {
             }
         }
         let hops = rosters::hops(&copies, pin, to.unwrap_or(u64::MAX));
-        let bindings = self
-            .net()
-            .map(|net| Self::pq_bindings_from(&net))
+        let bindings = net
+            .as_deref()
+            .map(Self::pq_bindings_from)
             .unwrap_or_default();
         Ok(rosters::path_answer_with_bindings(
             chain, &hops, from, &bindings,
@@ -711,12 +718,13 @@ impl Ctx {
         let me = r.me.clone();
         let expired = self.rosters.lock().expired.clone();
         // (record, this machine's state the writes were computed from, the writes, pq pins to commit).
-        let mut out: Vec<(
-            String,
-            Option<rosters::Local>,
-            Vec<RecordWrite>,
-            BTreeMap<String, pqsig::VerifyingKey>,
-        )> = Vec::new();
+        struct RoundWrite {
+            record: String,
+            before: Option<rosters::Local>,
+            rows: Vec<RecordWrite>,
+            learned: BTreeMap<String, pqsig::VerifyingKey>,
+        }
+        let mut out: Vec<RoundWrite> = Vec::new();
         // Dial and chain hints are untrusted: any machine's row gives them, a retired one's
         // included; only live machines' heads count for adoption and divergence.
         let anyone: BTreeSet<String> = r.heads.iter().filter_map(|h| h.machine.clone()).collect();
@@ -731,17 +739,22 @@ impl Ctx {
             match records::admit_of(&r, &m.id, family, &expired) {
                 Admit::Pins => {}
                 Admit::Unverified => {
-                    let (w, learned) = self
+                    let (rows, learned) = self
                         .bootstrap(&m.id, &me, &pins, &peers, &hinted, family)
                         .await;
-                    out.push((m.id.clone(), None, w, learned));
+                    out.push(RoundWrite {
+                        record: m.id.clone(),
+                        before: None,
+                        rows,
+                        learned,
+                    });
                 }
                 Admit::Roster(_) | Admit::Disagree => {
                     // Under a conflict too: it is recomputed, and cleared only on proof.
                     let Some(l) = records::local_of(&r, &m.id) else {
                         continue;
                     };
-                    let (w, learned) = self
+                    let (rows, learned) = self
                         .diverge(
                             &m.id,
                             &me,
@@ -753,7 +766,12 @@ impl Ctx {
                             family,
                         )
                         .await;
-                    out.push((m.id.clone(), Some(l), w, learned));
+                    out.push(RoundWrite {
+                        record: m.id.clone(),
+                        before: Some(l),
+                        rows,
+                        learned,
+                    });
                 }
             }
         }
@@ -763,7 +781,13 @@ impl Ctx {
         };
         let mut w = Vec::new();
         let mut pins_to_commit: BTreeMap<String, pqsig::VerifyingKey> = BTreeMap::new();
-        for (record, before, rows, learned) in out {
+        for RoundWrite {
+            record,
+            before,
+            rows,
+            learned,
+        } in out
+        {
             // An ingest moved this machine's state meanwhile: the next round compares again
             // (a standing flag stays: it is stamped every round).
             if records::local_of(&now, &record) == before {

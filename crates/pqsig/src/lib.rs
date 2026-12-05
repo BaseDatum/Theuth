@@ -417,10 +417,16 @@ pub fn parse_release_pubkey(raw: &str) -> Result<Option<VerifyingKey>, PqError> 
 ///
 /// `filename` is the final path segment of the download URL (for example
 /// `theuth-aarch64-apple-darwin.tar.gz`).
-#[must_use]
-pub fn release_signing_input(version: &str, filename: &str, sha256: &[u8; 32]) -> Vec<u8> {
-    let ver_len = u32::try_from(version.len()).expect("release version length exceeds u32::MAX");
-    let file_len = u32::try_from(filename.len()).expect("release filename length exceeds u32::MAX");
+///
+/// Returns [`PqError::InvalidEncoding`] if `version.len()` or `filename.len()` exceeds
+/// `u32::MAX`.
+pub fn release_signing_input(
+    version: &str,
+    filename: &str,
+    sha256: &[u8; 32],
+) -> Result<Vec<u8>, PqError> {
+    let ver_len = u32::try_from(version.len()).map_err(|_| PqError::InvalidEncoding)?;
+    let file_len = u32::try_from(filename.len()).map_err(|_| PqError::InvalidEncoding)?;
 
     let mut out = Vec::with_capacity(
         RELEASE_TAG_V1.len() + 4 + version.len() + 4 + filename.len() + sha256.len(),
@@ -431,7 +437,20 @@ pub fn release_signing_input(version: &str, filename: &str, sha256: &[u8; 32]) -
     out.extend_from_slice(&file_len.to_be_bytes());
     out.extend_from_slice(filename.as_bytes());
     out.extend_from_slice(sha256);
-    out
+    Ok(out)
+}
+
+/// Fallibly sign a release artifact's canonical [`release_signing_input`] with `sk`.
+///
+/// `filename` must be the final path segment of the release asset URL.
+pub fn try_sign_release(
+    sk: &SigningKey,
+    version: &str,
+    filename: &str,
+    sha256: &[u8; 32],
+) -> Result<Signature, PqError> {
+    let input = release_signing_input(version, filename, sha256)?;
+    Ok(sk.sign(&input))
 }
 
 /// Sign a release artifact's canonical [`release_signing_input`] with `sk`.
@@ -444,8 +463,8 @@ pub fn sign_release(
     filename: &str,
     sha256: &[u8; 32],
 ) -> Signature {
-    let input = release_signing_input(version, filename, sha256);
-    sk.sign(&input)
+    try_sign_release(sk, version, filename, sha256)
+        .expect("release version or filename exceeds u32::MAX bytes")
 }
 
 /// Optionally verify a release artifact's ML-DSA-65 signature.
@@ -482,7 +501,7 @@ pub fn verify_release_optional(
 
     let sig = Signature::from_b64url(sig_b64.trim())?;
     let filename = extract_filename(url_or_filename);
-    let input = release_signing_input(version, filename, sha256);
+    let input = release_signing_input(version, filename, sha256)?;
     vk.verify(&input, &sig)
 }
 
@@ -733,7 +752,7 @@ mod tests {
         let sha256: [u8; 32] = Sha256::digest(b"release archive bytes").into();
 
         // Check exact byte layout: RELEASE_TAG_V1 || u32-BE(ver) || ver || u32-BE(file) || file || sha256.
-        let input = release_signing_input(version, filename, &sha256);
+        let input = release_signing_input(version, filename, &sha256).unwrap();
         let mut expected = Vec::new();
         expected.extend_from_slice(RELEASE_TAG_V1);
         expected.extend_from_slice(&(version.len() as u32).to_be_bytes());

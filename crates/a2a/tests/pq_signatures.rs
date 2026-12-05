@@ -834,3 +834,29 @@ fn large_mesh_contact_pinned_to_rank_six_signer_verifies_without_pq_downgrade() 
         .expect("proof path from rank-6 pin verifies");
     assert_eq!(path_v.local.head().version, 2);
 }
+
+#[test]
+fn pq_pins_load_backs_up_corrupt_file_instead_of_silently_overwriting() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("contact_pq_keys.json");
+    let corrupt_bytes = b"{ not valid json at all";
+    std::fs::write(&path, corrupt_bytes).unwrap();
+
+    let loaded = PqPins::load(&path);
+    assert!(loaded.all().is_empty());
+    assert!(
+        !path.exists(),
+        "corrupt file should be moved aside to a .corrupt-<ts> backup"
+    );
+    let backups: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("contact_pq_keys.json.corrupt-")
+        })
+        .collect();
+    assert_eq!(backups.len(), 1, "expected exactly one .corrupt-<ts> backup");
+    assert_eq!(std::fs::read(backups[0].path()).unwrap(), corrupt_bytes);
+}
