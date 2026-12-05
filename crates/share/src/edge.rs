@@ -86,11 +86,14 @@ pub trait EdgeDialer: Send + Sync {
 #[async_trait::async_trait]
 pub trait DelegationSource: Send + Sync {
     /// A delegation for this engine at `edge`/`domain`, `issued_ms = min(holder clock, edge_now_ms)`.
+    /// When `sig_v2` is true (edge advertised `ml-dsa-65` in `GET /v1/info`) and the mesh holds a
+    /// PQ share key, emits a v2 hybrid delegation; otherwise emits v1 (design 241 §3.2).
     async fn delegate(
         &self,
         edge: PublicKey,
         domain: &str,
         edge_now_ms: u64,
+        sig_v2: bool,
     ) -> anyhow::Result<Signed>;
 }
 
@@ -99,6 +102,8 @@ pub trait DelegationSource: Send + Sync {
 pub struct SelfHolder {
     /// The mesh share key.
     pub mesh_key: share_proto::SecretKey,
+    /// Optional ML-DSA-65 sibling key (design 241 §3.2).
+    pub mesh_pq_key: Option<pqsig::SigningKey>,
     /// This engine's endpoint id.
     pub engine: PublicKey,
 }
@@ -110,13 +115,29 @@ impl DelegationSource for SelfHolder {
         edge: PublicKey,
         domain: &str,
         edge_now_ms: u64,
+        sig_v2: bool,
     ) -> anyhow::Result<Signed> {
+        let now = platform::time::now_ms();
+        if sig_v2
+            && let Some(pq) = &self.mesh_pq_key
+        {
+            let d = share_proto::Delegation::new_v2(
+                domain.to_owned(),
+                edge,
+                self.mesh_key.public(),
+                pq.verifying_key(),
+                self.engine,
+                now,
+                edge_now_ms,
+            );
+            return Ok(d.sign_v2(&self.mesh_key, pq)?);
+        }
         let d = share_proto::Delegation::new(
             domain.to_owned(),
             edge,
             self.mesh_key.public(),
             self.engine,
-            platform::time::now_ms(),
+            now,
             edge_now_ms,
         );
         Ok(d.sign(&self.mesh_key)?)
@@ -553,6 +574,21 @@ pub enum Incompatible {
     },
 }
 
+/// Verify `info.edge_pq_binding` against `info.edge_id` when present (design 241 §3.2).
+pub fn verify_edge_pq_binding(info: &Info) -> anyhow::Result<Option<pqsig::VerifyingKey>> {
+    let Some(binding) = &info.edge_pq_binding else {
+        return Ok(None);
+    };
+    let vk = binding
+        .verify(info.edge_id.as_bytes(), |msg, sig| {
+            info.edge_id
+                .verify(msg, &iroh_base::Signature::from_bytes(sig))
+                .is_ok()
+        })
+        .map_err(|e| anyhow::anyhow!("invalid edge PQ identity binding: {e}"))?;
+    Ok(Some(vk))
+}
+
 /// Check an `info` or `welcome` (`v`, `min_client`) against this build's agent `me`.
 pub fn compat(v: u32, min_client: &str, me: &str) -> Result<(), Incompatible> {
     if v != share_proto::PROTOCOL_MAJOR {
@@ -584,8 +620,9 @@ pub async fn names_status(
             info.edge_id == ticket.edge_id(),
             "the edge's key differs from the ticket"
         );
+        verify_edge_pq_binding(&info)?;
         let delegation = delegation
-            .delegate(info.edge_id, &info.domain, info.now_ms)
+            .delegate(info.edge_id, &info.domain, info.now_ms, info.supports_pq())
             .await?;
         let req = NamesStatusRequest {
             v: share_proto::PROTOCOL_MAJOR,
@@ -803,6 +840,9 @@ impl Client {
         if info.edge_id != ticket.edge_id() {
             return Next::Blocked("the edge's key differs from the ticket".into());
         }
+        if let Err(e) = verify_edge_pq_binding(&info) {
+            return Next::Blocked(e.to_string());
+        }
         let me = share_proto::version::client_agent(platform::version::get());
         if let Err(e) = compat(info.v, &info.min_client, &me) {
             return Next::Blocked(e.to_string());
@@ -884,7 +924,7 @@ impl Client {
         self.set(EdgeState::Delegating, clock);
         let delegation = match self
             .delegation
-            .delegate(info.edge_id, &info.domain, info.now_ms)
+            .delegate(info.edge_id, &info.domain, info.now_ms, info.supports_pq())
             .await
         {
             Ok(d) => d,

@@ -273,6 +273,8 @@ pub struct Edge {
     pub ops: crate::ops::Ops,
     /// The standby endpoint key's public half (§5.5), when one is stored.
     pub standby: OnceLock<PublicKey>,
+    /// Mutual Ed25519 ↔ ML-DSA-65 identity binding advertised in `GET /v1/info` (design 241 §3.2).
+    pub pq_binding: OnceLock<pqsig::IdentityBinding>,
     /// The signed retire notice `welcome` carries while this edge runs on its former standby key (§5.5).
     pub retire: OnceLock<share_proto::Signed>,
     /// SIGTERM seen: `hello` is refused while the tunnels drain.
@@ -348,6 +350,7 @@ impl Edge {
             live: RwLock::new(Arc::new(live)),
             ops: crate::ops::Ops::default(),
             standby: OnceLock::new(),
+            pq_binding: OnceLock::new(),
             retire: OnceLock::new(),
             draining: AtomicBool::new(false),
             config_path: OnceLock::new(),

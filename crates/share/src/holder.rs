@@ -16,9 +16,9 @@ pub const CSR_HEAL_MS: u64 = 5 * 60_000;
 /// Renewal jitter: a renewal lands within this much before the 12 h mark.
 pub const RENEW_JITTER_MS: u64 = 30 * 60_000;
 
-/// The holder's answer to `share_delegate {engine, edge, domain, edge_now_ms}`: a delegation for
-/// `engine` signed with `mesh_key`, `issued_ms = min(own_now_ms, edge_now_ms)`, only for a live
-/// engine (itself or a paired peer, never a tombstoned or quarantined one).
+/// The holder's answer to `share_delegate {engine, edge, domain, edge_now_ms}`: a v1 delegation
+/// for `engine` signed with `mesh_key`, `issued_ms = min(own_now_ms, edge_now_ms)`, only for a
+/// live engine (itself or a paired peer, never a tombstoned or quarantined one).
 pub fn issue(
     mesh_key: &SecretKey,
     engine: PublicKey,
@@ -38,6 +38,39 @@ pub fn issue(
         edge_now_ms,
     );
     Ok(d.sign(mesh_key)?)
+}
+
+/// The holder's v2 hybrid answer to `share_delegate {..., sig_v2: true}` (design 241 §3.2):
+/// signs with both `mesh_key` and `mesh_pq_key` when `sig_v2` is requested and `mesh_pq_key` is
+/// available; otherwise falls back to v1 [`issue`].
+#[allow(clippy::too_many_arguments)]
+pub fn issue_maybe_v2(
+    mesh_key: &SecretKey,
+    mesh_pq_key: Option<&pqsig::SigningKey>,
+    sig_v2: bool,
+    engine: PublicKey,
+    edge: PublicKey,
+    domain: &str,
+    edge_now_ms: u64,
+    own_now_ms: u64,
+    live: bool,
+) -> anyhow::Result<Signed> {
+    anyhow::ensure!(live, "engine {engine} is not a live member of this mesh");
+    if sig_v2
+        && let Some(pq) = mesh_pq_key
+    {
+        let d = Delegation::new_v2(
+            domain.to_owned(),
+            edge,
+            mesh_key.public(),
+            pq.verifying_key(),
+            engine,
+            own_now_ms,
+            edge_now_ms,
+        );
+        return Ok(d.sign_v2(mesh_key, pq)?);
+    }
+    issue(mesh_key, engine, edge, domain, edge_now_ms, own_now_ms, live)
 }
 
 /// When to renew a delegation issued at `issued_ms`: 12 h in, minus up to
