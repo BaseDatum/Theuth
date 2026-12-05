@@ -21,7 +21,7 @@ missing directory means no skills.
 | any other `*.md` | one skill named after the file stem |
 | `README.md`, `LICENSE.md`, `CHANGELOG.md`, `CONTRIBUTING.md` (any case) | ignored |
 | `.git/`, other extensions | ignored |
-| `learned/`, `retired/` (top level) | not skills: dreaming's learned notes per skill and the skills it retired (see [Learning](#learning)) |
+| `learned/`, `retired/` (top level of `skills/`) | not skills: dreaming's learned notes per skill and the skills it retired (see [Learning](#learning)) |
 
 Subdirectories are organisation only and do not affect names. Duplicate
 names: the last file in path order wins and the log warns
@@ -47,8 +47,8 @@ Optional YAML between `---` delimiters at the top of the file:
 
 Unknown keys (`license`, `allowed-tools`, `metadata`, …) are ignored, so
 third-party `SKILL.md` repositories load as they are. Invalid front matter
-logs a warning and the whole file is used as the body. Names must match
-`[a-z0-9][a-z0-9._-]*` when written by the harness.
+logs a warning and the whole file is used as the body. Names given to
+`add_skill` (and repo clone names) must match `[a-z0-9][a-z0-9._-]*`.
 
 ```markdown
 ---
@@ -85,7 +85,8 @@ Call `load_skill()` (python: `await load_skill(name="…")`) to get a skill's fu
 the model reads with `read_file`. When `learned/<name>.md` exists, its
 bullets are appended under `## Learned (dreaming)`, in `load_skill`, in
 `always` bodies and in what an external harness receives. An unknown name
-returns `no skill named <name>`. The index is in name order. The TUI status
+returns `no skill named <name>`. The index is in name order, with
+dreaming-made skills last. The TUI status
 line lists the skills currently in context (`skills: commit, review`) and the
 `/skills` picker marks them `●`. A capped contact session (an inbox answering
 someone outside your mesh) gets no skills.
@@ -100,8 +101,8 @@ reusable pieces. `/prompt` shows the assembled prompt.
 |---|---|
 | TUI | `/skills` then Enter on a row; or `/<skill> [words]` (for example `/commit fix the typo`); `s` shows the body |
 | Desktop | the Skills page (`/skills`) with Use, New skill, Repos and an `always` switch for local skills; the composer's `+` › Skills picker (searchable); the same chat slash commands. Every pick (and every `/skill:<name>`) adds a chip, so one message can carry several skills |
-| Slack, Signal, Telegram, WhatsApp | `/theuth skills` and `/skills` list and manage; the model still loads skills itself with `load_skill` |
-| RPC | `use_skill{name, args}`; `use_skills{names, args}` for several at once |
+| Slack, Signal, Telegram, WhatsApp | `/theuth skills` (Slack) and `/skills` (Signal, Telegram, WhatsApp) list and manage; the model still loads skills itself with `load_skill` |
+| RPC | `use_skill{session?, name, args, files?}`; `use_skills{session?, names, args, files?}` for several at once. No `session` starts a new one; `files` are image files attached to the same input, as with `send_input` |
 
 Using a skill injects `<skill name="…">body</skill>` plus your words as your
 input: it starts a turn when the model is idle or steers the running one.
@@ -150,6 +151,7 @@ overwritten, everything else in `skills/` is never touched:
 | File | Purpose |
 |---|---|
 | `harness.md` | the model's manual for this data dir: layout, config keys, vault, MCP gates, skills, what only the user can do |
+| `notes.md` | writing and editing rich notes with the `doc_*` tools: blocks, attachments, links, checklists, edits that never lose what a person wrote |
 | `visualize.md` | drawing in replies with json-render and Mermaid blocks, and when to show a live HTML page instead |
 | `pdf.md` | front matter, page breaks and Typst for `show` with a `.pdf` name |
 | `loops.md` | schedules that loop until done: retry loops and supervisors that fan out to subagents |
@@ -157,11 +159,14 @@ overwritten, everything else in `skills/` is never touched:
 | `apps.md` | OpenUI Lang, the component catalog and examples for the `app` tool |
 | `board.md` | drawing a board: a long-form, scrollable explanation of code with diagrams, code links and a read-back |
 | `whiteboard.md` | collaborating on a [Whiteboard](/docs/workspace/whiteboards): frames, versioned cards, ink marks and the `wb_*` tools |
+| `environments.md` | discovering workstation credentials safely and composing minimal, toggleable environments (`env_*` tools) |
 | `decks.md` | creating and updating live [Decks](/docs/workspace/decks): CRDT sections, review-gated Monty scripts and the `deck_*` tools |
 | `decide.md` | classifying many items with the local decision model (`decide_many`) |
 | `double.md` | reading and respecting the owner's double: its chip, the L0 to L3 ladder, the `double_*` functions |
 | `native-apps.md` | driving apps by script (`applescript`, `shortcuts`, `powershell`) with recipes and verify steps |
 | `cells.md` | writing cells and runbooks the user runs with one press |
+| `forma.md` | parametric 3D models (`model_eval`, `model_render`, `model_export`) and `.scene3d` data visualizations (`scene3d_build`) |
+| `svg-craft.md` | building, verifying, animating, tracing and exporting SVGs and editing raster images (`svg_build`, `svg_verify`, `svg_export`, `image_edit`, …) |
 
 Plugins write three more when they start:
 
@@ -186,7 +191,8 @@ tunes skills, within bounds:
 - It never edits a skill file, `prompt.md` or any text you wrote. Its
   lessons go to a sidecar, `skills/learned/<skill>.md`: at most 12 bullets
   of at most 140 characters, each with helpful and harmful counts, the cases
-  it came from and a date. The sidecar is appended to the skill's body (see
+  it came from and a date. Only skills named `[a-z0-9-]{1,64}` get a
+  sidecar. The sidecar is appended to the skill's body (see
   above).
 - An edit is written only when it passes a replay gate over held-out cases
   of your past corrections; a rejected one is logged with the gate's numbers
@@ -205,9 +211,10 @@ Antigravity):
 - **Session skills:** the `always` skills plus any named in the call's `skills`
   list are written for the harness under `<cwd>/<skills_dir>/<name>/SKILL.md`
   (default `.agents/skills`, which omp, OpenCode, Codex and Antigravity read;
-  set `.claude/skills` for Claude Code). A directory that already exists is
-  yours and is skipped; inside a git repo each new directory is added to
-  `info/exclude`.
+  set `.claude/skills` for Claude Code). A `SKILL.md` skill's supporting files are
+  copied beside it. A directory that already exists is yours and is skipped;
+  inside a git repo each new directory is added to `info/exclude`. What
+  theuth wrote is removed again when the harness session stops.
 - **Bundled harness plugins (`theuth-collab`):** by default (`plugin: true`),
   theuth extracts per-harness integration plugins into
   `<data_dir>/harness-plugins/<harness>/` (`claude-code`, `codex`, `omp`,
@@ -216,8 +223,9 @@ Antigravity):
   `plugin: false` on an entry in `acp/agents.yaml` to opt out.
 - **Session MCP shim:** unless `mcp: false`, the harness receives
   `t mcp --session <id>` (plus any `mcp_allow` globs), giving it `list_skills`,
-  `load_skill`, `send_message`, `theuth_python` and the session's permitted
-  registry tools.
+  `load_skill`, `send_message`, `theuth_python`, the text tools (`read_file`,
+  `edit`, `move_text`, `copy_text`, `indent`, `clip`) and the session's
+  permitted registry tools.
 
 `acp/agents.yaml` controls these per harness with `skills: true|false`,
 `skills_dir:`, `plugin: true|false`, `mcp: true|false` and `mcp_allow: [...]`.
