@@ -105,7 +105,7 @@ The `202` comes after the event is persisted and before routines run, so a slow 
 
 ## Approval
 
-An endpoint file is inactive until the owner approves exactly its current bytes. The grant is the file's SHA-256, signed with a MAC under an engine-local vault key (`events/grants-key`), so editing the YAML (or swapping in a different file) invalidates it and the endpoint answers `404` until you approve again. The engine watches `~/.theuth/events/` (300 ms debounce) and files an approval card, **Approve webhook endpoint <name>**, for every new or changed file.
+An endpoint file is inactive until the owner approves exactly its current bytes. The grant is the file's SHA-256, signed with a MAC under an engine-local vault key (`events/grants-key`), so editing the YAML (or swapping in a different file) invalidates it and the endpoint answers `404` until you approve again. The engine watches `~/.theuth/events/` (300 ms debounce) and files an approval card, **Approve webhook endpoint \<name\>**, for every new or changed file.
 
 You approve from **Settings › Sharing › Events**: each endpoint shows its URL, scheme and state (approved, pending or changed) with an **Approve** button, an enable switch, the secret, and counters. Approving also creates the receiver share when none is live. Agents can create endpoints but cannot approve them, reveal secrets, or turn the receiver on; those are owner presses. If the vault is sealed, approval state cannot be verified and the endpoint answers `503`.
 
