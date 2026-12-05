@@ -5,11 +5,24 @@ Status: design + initial implementation · 2026-12-04 · extends `00-architectur
 `188-settings-full-page.md`; `crates/whatsapp/SPIKE.md`.
 
 WhatsApp is a first-class daemon channel alongside Signal, Slack, and Telegram.
-The daemon links to a WhatsApp account as a companion device by QR code (or
-8-character pairing code), turns inbound messages from the owner and allowed
-E.164 numbers into agent sessions, delivers tool approvals, `ask_user` prompts,
-and `message_user(via="whatsapp")` deliveries to the phone, and appears in
+The daemon runs on **its own dedicated WhatsApp account** (e.g. `+1 409 223 0336`),
+linked as a companion device by QR code (or 8-character pairing code) from that
+dedicated phone. The owner messages theuth's number from their personal phone,
+and `whatsapp.owner` / `whatsapp.allowed` hold the personal E.164 numbers
+permitted to talk to it. Inbound messages from those numbers become agent
+sessions; tool approvals, `ask_user` prompts, and `message_user(via="whatsapp")`
+deliveries go back to the phone; and the channel appears in
 **Settings › Channels › WhatsApp** and onboarding.
+
+### Dedicated-number trust rules
+
+- **Every `from_me` message is ignored by default** (including "Message
+  Yourself" / self-chat and any message sent manually from theuth's phone). An
+  internal `SelfChat` switch (`SelfChat::Ignore` default vs `SelfChat::Accept`,
+  not exposed in config yet) retains the self-chat code path for a future
+  personal-account mode.
+- **theuth's own linked number is never an allowed sender**, even if someone
+  puts it into `whatsapp.allowed`.
 
 Like Signal, it runs **only in the daemon** (`t --headless`); terminal UI and
 `-p` mode never open the WhatsApp store and report `DaemonOnly`.

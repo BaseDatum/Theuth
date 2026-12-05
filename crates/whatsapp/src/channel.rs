@@ -55,6 +55,23 @@ pub const LID_RESOLVE_COOLDOWN: Duration = Duration::from_secs(300);
 /// Number of recently sent message IDs retained to ignore self-echoes.
 const SENT_ID_WINDOW: usize = 512;
 
+/// Controls whether inbound `from_me` self-chat ("Message Yourself") messages
+/// are accepted.
+///
+/// The channel defaults to dedicated-number mode ([`SelfChat::Ignore`]): theuth
+/// runs on its own WhatsApp account and ignores every `from_me` message,
+/// including self-chat. [`SelfChat::Accept`] preserves the self-chat code path
+/// for a future "personal" mode where the owner links their own account.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(dead_code)] // `Accept` is kept for a future personal-account mode.
+pub(crate) enum SelfChat {
+    /// Ignore every `from_me` message, including self-chat (default).
+    #[default]
+    Ignore,
+    /// Accept `from_me` messages only when addressed to our own linked account.
+    Accept,
+}
+
 /// Plain-text notice for a vault `secret_request`. Never answerable here.
 #[must_use]
 pub fn secret_notice(name: &str, note: &str) -> String {
@@ -614,6 +631,7 @@ pub(crate) struct Channel {
     pub(crate) device_name: String,
     pub(crate) owner: String,
     pub(crate) pictures: bool,
+    self_chat: SelfChat,
     control: mpsc::UnboundedSender<Control>,
     state: Mutex<State>,
     approvals: tokio::sync::Mutex<approvals::Pending>,
@@ -646,6 +664,9 @@ impl Handle {
         }
         if number == self.chan.owner {
             return Err(format!("{number} is the owner"));
+        }
+        if self.chan.self_chat == SelfChat::Ignore && self.chan.is_self_account(&number) {
+            return Err(format!("{number} is theuth's own WhatsApp account"));
         }
         let mut s = self.chan.lock();
         if !s.allowed.contains(&number) {
@@ -817,6 +838,7 @@ impl Channel {
             device_name: crate::effective_device_name(&cfg.device_name),
             owner,
             pictures: cfg.pictures,
+            self_chat: SelfChat::default(),
             control,
             state: Mutex::new(State {
                 allowed,
@@ -1189,6 +1211,16 @@ impl Channel {
 
     // -- trust & LID ⇄ PN resolution -------------------------------------
 
+    fn is_self_account(&self, number: &str) -> bool {
+        let norm = normalize_number(number);
+        if norm.is_empty() {
+            return false;
+        }
+        self.account_number()
+            .map(|n| normalize_number(&n))
+            .is_some_and(|me| !me.is_empty() && me == norm)
+    }
+
     fn is_owner(&self, number: &str) -> bool {
         !self.owner.is_empty() && normalize_number(number) == self.owner
     }
@@ -1200,11 +1232,20 @@ impl Channel {
     }
 
     fn is_allowed(&self, number: &str) -> bool {
-        if self.is_owner(number) {
+        let norm = normalize_number(number);
+        if norm.is_empty() {
+            return false;
+        }
+        // In dedicated-number mode, theuth's own WhatsApp account must never
+        // count as an allowed sender, even if someone puts it in `allowed`
+        // (or misconfigures `owner` to the bot's own number).
+        if self.self_chat == SelfChat::Ignore && self.is_self_account(&norm) {
+            return false;
+        }
+        if self.is_owner(&norm) {
             return true;
         }
-        let number = normalize_number(number);
-        !number.is_empty() && self.lock().allowed.contains(&number)
+        self.lock().allowed.contains(&norm)
     }
 
     /// Resolves a WhatsApp sender JID (either `@s.whatsapp.net` or `@lid`) and
@@ -1515,25 +1556,35 @@ impl Channel {
             return;
         }
 
-        // Resolve sender (and chat for self-chat check).
+        // In dedicated-number mode (`SelfChat::Ignore`, the default), ignore
+        // EVERY `from_me` message — including "Message Yourself" / self-chat.
+        // In `SelfChat::Accept` (retained for a future personal-account mode),
+        // accept self-chat only when the chat resolves to our own linked
+        // account, and still drop outgoing messages to third-party contacts.
+        if msg.from_me {
+            match self.self_chat {
+                SelfChat::Ignore => {
+                    tracing::debug!(chat = %msg.chat, "ignoring from_me message");
+                    return;
+                }
+                SelfChat::Accept => {
+                    let own = self.account_number().map(|n| normalize_number(&n));
+                    let chat_recipient = self.resolve_sender(&msg.chat, None).await;
+                    let is_self_chat = own
+                        .as_deref()
+                        .is_some_and(|me| !me.is_empty() && chat_recipient.number == me);
+                    if !is_self_chat {
+                        tracing::debug!(chat = %msg.chat, "ignoring from_me message to another chat");
+                        return;
+                    }
+                }
+            }
+        }
+
+        // Resolve sender identity (PN ⇄ LID).
         let sender = self
             .resolve_sender(&msg.sender, msg.sender_alt.as_ref())
             .await;
-
-        // If `from_me` is true, only accept "Message Yourself" (self-chat where
-        // the chat itself resolves to our own linked account). Outgoing messages
-        // sent from the owner's phone to third-party contacts MUST be dropped.
-        if msg.from_me {
-            let own = self.account_number().map(|n| normalize_number(&n));
-            let chat_recipient = self.resolve_sender(&msg.chat, None).await;
-            let is_self_chat = own
-                .as_deref()
-                .is_some_and(|me| !me.is_empty() && chat_recipient.number == me);
-            if !is_self_chat {
-                tracing::debug!(chat = %msg.chat, "ignoring from_me message to another chat");
-                return;
-            }
-        }
 
         if !self.is_allowed(&sender.number) {
             tracing::warn!(
@@ -2450,12 +2501,13 @@ mod tests {
     use crate::mock::{MockTransport, RecordedOp};
     use crate::transport::{ReceiptKind, ReplyTo};
 
-    const OWNER: &str = "+14092230336";
-    const OWNER_PN: &str = "14092230336@s.whatsapp.net";
+    const OWNER: &str = "+15550001111";
+    const OWNER_PN: &str = "15550001111@s.whatsapp.net";
     const OWNER_LID: &str = "11163324698812@lid";
     const FRIEND: &str = "+15550002222";
     const FRIEND_PN: &str = "15550002222@s.whatsapp.net";
-    const BOT_PN: &str = "15559990000@s.whatsapp.net";
+    const BOT: &str = "+14092230336";
+    const BOT_PN: &str = "14092230336@s.whatsapp.net";
 
     #[derive(Debug, PartialEq)]
     enum Call {
@@ -2602,6 +2654,10 @@ mod tests {
     }
 
     async fn fixture_linked() -> Fixture {
+        fixture_with(cfg(), BOT_PN, SelfChat::default()).await
+    }
+
+    async fn fixture_with(config: WhatsAppConfig, bot_pn: &str, self_chat: SelfChat) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -2613,7 +2669,7 @@ mod tests {
         );
         rt.subscribe::<Recorder, WhatsAppEvent>(&rec).await;
         let transport =
-            MockTransport::new().with_saved_session(Jid::parse(BOT_PN).unwrap());
+            MockTransport::new().with_saved_session(Jid::parse(bot_pn).unwrap());
         transport
             .connect(&store_path(dir.path()))
             .await
@@ -2626,14 +2682,16 @@ mod tests {
             parents: Mutex::new(HashMap::new()),
         });
         let (tx, _rx) = mpsc::unbounded_channel();
+        let mut chan = Channel::new(
+            Arc::new(transport.clone()),
+            config,
+            rt,
+            Arc::clone(&stub) as Arc<dyn Port>,
+            tx,
+        );
+        chan.self_chat = self_chat;
         let handle = Handle {
-            chan: Arc::new(Channel::new(
-                Arc::new(transport.clone()),
-                cfg(),
-                rt,
-                Arc::clone(&stub) as Arc<dyn Port>,
-                tx,
-            )),
+            chan: Arc::new(chan),
         };
         Fixture {
             transport,
@@ -3020,13 +3078,13 @@ mod tests {
 
         assert_eq!(f.handle.link().await.unwrap(), "2@qr-payload-1");
 
-        transport.complete_pairing(Jid::parse(OWNER_PN).unwrap());
+        transport.complete_pairing(Jid::parse(BOT_PN).unwrap());
         f.until(|f| f.events().contains(&WhatsAppEvent::Connected))
             .await;
 
         assert!(f.events().iter().any(|e| matches!(
             e,
-            WhatsAppEvent::Linked { number } if number == OWNER
+            WhatsAppEvent::Linked { number } if number == BOT
         )));
         assert!(f.handle.link().await.unwrap_err().contains("already linked"));
 
@@ -3035,5 +3093,78 @@ mod tests {
             .await;
 
         rt.shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn self_chat_and_all_from_me_messages_are_ignored_by_default() {
+        let f = fixture_linked().await;
+        assert_eq!(f.chan.self_chat, SelfChat::Ignore);
+
+        // Even if the linked account is somehow misconfigured as owner, self-chat
+        // (`from_me: true` to our own JID) MUST be ignored by default.
+        let mut self_chat_msg = dm("M-SELF", BOT_PN, None, "note to self");
+        self_chat_msg.from_me = true;
+        f.chan.handle_message(self_chat_msg).await;
+
+        // A `from_me: true` message sent from theuth's phone to the owner chat MUST
+        // also be ignored (never echoed back into an agent turn).
+        let mut outgoing_to_owner = dm("M-OUT-OWNER", BOT_PN, None, "manual reply");
+        outgoing_to_owner.chat = Jid::parse(OWNER_PN).unwrap();
+        outgoing_to_owner.from_me = true;
+        f.chan.handle_message(outgoing_to_owner).await;
+
+        assert!(f.stub.calls().is_empty());
+        assert!(f.transport.ops().is_empty());
+    }
+
+    #[tokio::test]
+    async fn own_account_number_is_never_allowed_even_when_in_allowed_list() {
+        let mut config = cfg();
+        config.allowed.push(BOT.into());
+        let f = fixture_with(config, BOT_PN, SelfChat::Ignore).await;
+
+        // Theuth's own number is never an allowed sender, even though it was put in `allowed`.
+        assert!(!f.chan.is_allowed(BOT));
+        assert!(f.chan.is_allowed(OWNER));
+        assert!(f.chan.is_allowed(FRIEND));
+
+        // Live `allow()` refuses theuth's own account number.
+        let err = f.handle.allow(BOT.into()).await.unwrap_err();
+        assert!(err.contains("own WhatsApp account"), "{err}");
+
+        // Inbound messages from theuth's own JID are dropped whether `from_me` is true or false.
+        f.chan
+            .handle_message(dm("M-BOT-FALSE", BOT_PN, None, "spoofed self"))
+            .await;
+        let mut bot_from_me = dm("M-BOT-TRUE", BOT_PN, None, "self chat");
+        bot_from_me.from_me = true;
+        f.chan.handle_message(bot_from_me).await;
+
+        assert!(f.stub.calls().is_empty());
+        assert!(f.transport.ops().is_empty());
+    }
+
+    #[tokio::test]
+    async fn self_chat_accept_mode_retains_personal_account_path() {
+        // In future personal-account mode (`SelfChat::Accept`), the linked account IS
+        // the owner's own phone: self-chat works, while `from_me` to third parties is ignored.
+        let f = fixture_with(cfg(), OWNER_PN, SelfChat::Accept).await;
+
+        let mut self_chat_msg = dm("M-PERSONAL-SELF", OWNER_PN, None, "note to self");
+        self_chat_msg.from_me = true;
+        f.chan.handle_message(self_chat_msg).await;
+        assert_eq!(
+            f.stub.calls(),
+            vec![
+                Call::NewRoot(PeerScope::Owner),
+                Call::SendInput(Some(f.stub.session), "note to self".into(), vec![]),
+            ]
+        );
+
+        let mut outgoing_to_friend = dm("M-PERSONAL-OUT", OWNER_PN, None, "hey friend");
+        outgoing_to_friend.chat = Jid::parse(FRIEND_PN).unwrap();
+        outgoing_to_friend.from_me = true;
+        f.chan.handle_message(outgoing_to_friend).await;
+        assert!(f.stub.calls().is_empty());
     }
 }

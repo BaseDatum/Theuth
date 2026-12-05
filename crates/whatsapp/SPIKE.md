@@ -173,6 +173,8 @@ mise exec -- cargo build -p theuth
 
 ### 2. Create an isolated data dir and `config.yaml`
 
+theuth runs on its **own dedicated WhatsApp account (`+1 409 223 0336`)**. Set `whatsapp.owner` to **your personal phone's E.164 number** (not `+1 409 223 0336`):
+
 ```bash
 export THEUTH_DATA_DIR=/tmp/theuth-wa-smoke
 mkdir -p "$THEUTH_DATA_DIR"
@@ -191,7 +193,7 @@ telegram:
 whatsapp:
   enabled: true
   device_name: theuth-smoke
-  owner: "+15551234567"   # replace with your E.164 number
+  owner: "+15551234567"   # replace with YOUR personal phone's E.164 number
   allowed: []
 # Optional (needed for agent turns beyond slash commands):
 # agent:
@@ -199,7 +201,7 @@ whatsapp:
 EOF
 ```
 
-### 3. Link WhatsApp (choose one)
+### 3. Link theuth's dedicated WhatsApp phone (`+1 409 223 0336`)
 
 **Option A — One-shot CLI link (recommended):**
 
@@ -208,11 +210,11 @@ EOF
   --link-whatsapp --owner "+15551234567" --device-name theuth-smoke
 ```
 
-Scan the printed QR code from **WhatsApp › Settings › Linked devices › Link a device** (it should appear as **theuth-smoke**). The command writes `whatsapp.owner` and `whatsapp.device_name` into `$THEUTH_DATA_DIR/config.yaml`, stores the linked session in `$THEUTH_DATA_DIR/whatsapp/wa.db`, and exits.
+Scan the printed QR code from **theuth's dedicated WhatsApp phone (`+1 409 223 0336`)** via **WhatsApp › Settings › Linked devices › Link a device** (it should appear as **theuth-smoke**). Pass your personal phone's E.164 to `--owner`. The command writes `whatsapp.owner` and `whatsapp.device_name` into `$THEUTH_DATA_DIR/config.yaml`, stores the linked session in `$THEUTH_DATA_DIR/whatsapp/wa.db`, and exits.
 
 **Option B — Link via JSON-RPC against the running daemon:**
 
-Start the daemon in step 4 first, then trigger linking and inspect status using `$THEUTH_DATA_DIR/token`:
+Start the daemon in step 4 first, then trigger linking (and scan from theuth's dedicated WhatsApp phone `+1 409 223 0336`) and inspect status using `$THEUTH_DATA_DIR/token`:
 
 ```bash
 TOKEN="$(cat "$THEUTH_DATA_DIR/token")"
@@ -235,12 +237,12 @@ RUST_LOG=info,whatsapp=debug \
   "$CARGO_TARGET_DIR/debug/t" --data-dir "$THEUTH_DATA_DIR" --headless
 ```
 
-### 5. What to send from the phone
+### 5. What to send from your personal phone
 
-From your owner number, message your own chat ("Message yourself" / linked account chat):
+From **your personal phone** (the `whatsapp.owner` number), message **theuth's dedicated WhatsApp number (`+1 409 223 0336`)**:
 
-1. `/whatsapp status` — confirms `link: connected`, `device: theuth-smoke`, `owner`, and thread count (no LLM call required).
+1. `/whatsapp status` — confirms `link: connected`, `number: +14092230336`, `device: theuth-smoke`, `owner` (your personal number), and thread count (no LLM call required).
 2. `/help` — confirms slash-command parsing and monospace formatting.
 3. `ping` (or any normal prompt, once `agent.model` + provider key are set) — confirms read receipt + 👀 reaction, typing indicator, LID⇄PN identity resolution, reply delivery, and thread persistence in `$THEUTH_DATA_DIR/whatsapp/threads.json`.
-4. *(Optional)* Send an image or voice note — confirms lazy media download into `$THEUTH_DATA_DIR/whatsapp/inbox/`.
+4. *(Optional)* Send an image or voice note — confirms lazy media download into `$THEUTH_DATA_DIR/whatsapp/inbox/` and Ogg/Opus PTT voice-note replies.
 5. *(Cleanup)* Send `/whatsapp unlink` (or call `whatsapp_unlink` via RPC) to log the companion device out cleanly, stop the daemon (`Ctrl-C`), and `rm -rf "$THEUTH_DATA_DIR"`.

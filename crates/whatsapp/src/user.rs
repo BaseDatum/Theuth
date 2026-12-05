@@ -93,12 +93,13 @@ mod tests {
     const OWNER_PN: &str = "15550001111@s.whatsapp.net";
     const FRIEND: &str = "+15550002222";
     const FRIEND_PN: &str = "15550002222@s.whatsapp.net";
+    const BOT_PN: &str = "14092230336@s.whatsapp.net";
 
     async fn fixture() -> (tempfile::TempDir, MockTransport, Handle) {
         let dir = tempfile::tempdir().unwrap();
         let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
         let transport =
-            MockTransport::new().with_saved_session(Jid::parse(OWNER_PN).unwrap());
+            MockTransport::new().with_saved_session(Jid::parse(BOT_PN).unwrap());
         transport.connect(&dir.path().join("wa.db")).await.unwrap();
         transport.clear_ops();
         let cfg = WhatsAppConfig {
