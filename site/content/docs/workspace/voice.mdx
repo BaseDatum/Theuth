@@ -24,7 +24,7 @@ Text channels get voice too: a voice note sent on Signal, Slack, Telegram or Wha
 |---|---|---|---|---|
 | Read aloud | Yes: speaker button on each reply | No | Yes: audio streams to the phone | Opt-in spoken replies |
 | Voice notes | Yes: hold the mic button | No | Yes: same gesture, phone mic | No |
-| Dictation | Yes: tap the mic, or `Ctrl+D` | Yes: `/dictate` or `Ctrl+D` | Yes: the phone's mic streams to the engine | Its own fields, and any app |
+| Dictation | Yes: tap the mic, or `⌘D` (`Ctrl+D` on Windows and Linux) | Yes: `/dictate` or `Ctrl+D` | Yes: the phone's mic streams to the engine | Its own fields, and any app |
 | Talk | Yes: **Talk** button in the composer (opens in a pane beside chat) | Yes: `/talk` or `Ctrl+T` | Yes: the phone's mic and speaker | No |
 
 The terminal plays and records through the engine's own devices, so it must run on a machine with a microphone and speaker. The desktop app on the same machine as its engine does the same for Talk; a phone through the relay sends and receives compressed audio instead.
@@ -70,7 +70,7 @@ Voice notes are not available in the terminal.
 
 Dictation streams what you say into a text field as you speak. The engine shapes the text before it lands: spoken punctuation, numbers, code-style literals, your dictionary, and the end phrases below.
 
-- **Desktop composer:** tap the mic button, or press `Ctrl+D`; live speech streams directly at the caret inside the box (replacing any selection), with the active span still being heard rendered muted while settled words commit as plain text. You can keep editing outside the active span and use `⌘Z` / `Ctrl+Z` to walk dictation steps. Tap the stop bar or press `Ctrl+D` to finish, or press `Esc` to discard what was dictated. Pressing **Send** / **Steer** (or `Enter` / `⌘Enter`) while dictating stops dictation automatically and sends the message once the final words land; saying the send phrase does the same.
+- **Desktop composer:** tap the mic button, or press `⌘D` (`Ctrl+D` on Windows and Linux); live speech streams directly at the caret inside the box (replacing any selection), with the active span still being heard rendered muted while settled words commit as plain text. You can keep editing outside the active span and use `⌘Z` / `Ctrl+Z` to walk dictation steps. Tap the stop bar or press the same shortcut to finish, or press `Esc` to discard what was dictated. Pressing **Send** / **Steer** (or `Enter` / `⌘Enter`) while dictating stops dictation automatically and sends the message once the final words land; saying the send phrase does the same.
 - **Every other text field:** inputs and text areas across the desktop app (task titles, agent names, search boxes, the notes editor…) carry a small **Dictate** button at their trailing edge. Password, number and date fields do not.
 - **Terminal:** `/dictate` or `Ctrl+D` toggles dictation into the input line; the header shows a level meter with `Ctrl+D stop · Esc discard`.
 - **Phone / web:** the same buttons; the phone's microphone is streamed to the engine.
