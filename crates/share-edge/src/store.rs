@@ -63,6 +63,8 @@ pub struct MeshRow {
     pub rekeyed_to: Option<String>,
     /// Last Stop all.
     pub stop_all_ms: Option<i64>,
+    /// Pinned ML-DSA-65 verifying key (1,952 raw bytes; design 241 §3.2).
+    pub mesh_pq: Option<Vec<u8>>,
 }
 
 /// A `mesh_engines` row.
@@ -75,6 +77,9 @@ pub struct EngineRow {
     /// Revocation time.
     pub revoked_ms: Option<i64>,
 }
+
+/// `rekeyed_to, banned, mesh_pq` of a mesh, as [`Store::rekey_with_pq`] reads it.
+type RekeyOldRow = (Option<String>, Option<String>, Option<Vec<u8>>);
 
 /// `state, owner, reclaim_after_ms, banned, kind, transfer_to, transfer_until_ms` of a name, as
 /// [`Store::claim`] reads it.
@@ -156,6 +161,8 @@ pub enum Rekeyed {
     Banned,
     /// `new` already holds names or was itself rekeyed away.
     NewInUse,
+    /// PQ anti-downgrade or key-swap violation against `meshes.mesh_pq` (design 241 §3.2).
+    BadPqPin,
 }
 
 mod certs;
@@ -186,6 +193,18 @@ async fn chain_end(conn: &mut sqlx::SqliteConnection, mesh: &str) -> anyhow::Res
 
 fn ms(v: u64) -> i64 {
     i64::try_from(v).unwrap_or(i64::MAX)
+}
+
+/// Outcome of [`Store::attach_with_pq`] / [`Store::attach_invited_with_pq`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachOutcome {
+    /// Mesh and engine attached (and invite consumed, if one was supplied).
+    Attached,
+    /// Supplied invite was unknown, expired, or had no uses left; nothing written.
+    InviteUnavailable,
+    /// `meshes.mesh_pq` already pins a different ML-DSA-65 key (or the request omitted
+    /// `mesh_pq` for a PQ-pinned mesh); nothing written and no invite consumed (241 §3.2).
+    BadPqPin,
 }
 
 impl Store {
@@ -219,7 +238,7 @@ impl Store {
     /// The mesh row, if the edge has seen the mesh.
     pub async fn mesh(&self, mesh: &str) -> anyhow::Result<Option<MeshRow>> {
         Ok(sqlx::query_as::<_, MeshRow>(
-            "SELECT mesh, invited, rekeyed_to, stop_all_ms FROM meshes WHERE mesh = ?",
+            "SELECT mesh, invited, rekeyed_to, stop_all_ms, mesh_pq FROM meshes WHERE mesh = ?",
         )
         .bind(mesh)
         .fetch_optional(&self.pool)
@@ -235,7 +254,29 @@ impl Store {
         invited: bool,
         now_ms: u64,
     ) -> anyhow::Result<()> {
-        self.attach_tx(mesh, engine, net, invited, None, now_ms).await.map(|_| ())
+        match self
+            .attach_with_pq(mesh, None, engine, net, invited, now_ms)
+            .await?
+        {
+            AttachOutcome::Attached => Ok(()),
+            AttachOutcome::BadPqPin => anyhow::bail!("mesh {mesh} already pins a PQ key"),
+            AttachOutcome::InviteUnavailable => anyhow::bail!("invite unavailable"),
+        }
+    }
+
+    /// Like [`Self::attach`], also pinning `mesh_pq` (1,952 raw bytes) when first seen and
+    /// atomically enforcing an existing `meshes.mesh_pq` pin inside `BEGIN IMMEDIATE` (design 241 §3.2).
+    pub async fn attach_with_pq(
+        &self,
+        mesh: &str,
+        mesh_pq: Option<&[u8]>,
+        engine: &str,
+        net: &str,
+        invited: bool,
+        now_ms: u64,
+    ) -> anyhow::Result<AttachOutcome> {
+        self.attach_tx(mesh, mesh_pq, engine, net, invited, None, now_ms)
+            .await
     }
 
     /// [`Store::attach`] of a mesh admitted with an invite: one use of `invite` is consumed in the same
@@ -249,20 +290,53 @@ impl Store {
         invite: &[u8],
         now_ms: u64,
     ) -> anyhow::Result<bool> {
-        self.attach_tx(mesh, engine, net, true, Some(invite), now_ms).await
+        Ok(matches!(
+            self.attach_invited_with_pq(mesh, None, engine, net, invite, now_ms)
+                .await?,
+            AttachOutcome::Attached
+        ))
     }
 
+    /// Like [`Self::attach_invited`], also pinning `mesh_pq` when first seen and atomically
+    /// rejecting a conflicting/missing `mesh_pq` before consuming any invite (design 241 §3.2).
+    pub async fn attach_invited_with_pq(
+        &self,
+        mesh: &str,
+        mesh_pq: Option<&[u8]>,
+        engine: &str,
+        net: &str,
+        invite: &[u8],
+        now_ms: u64,
+    ) -> anyhow::Result<AttachOutcome> {
+        self.attach_tx(mesh, mesh_pq, engine, net, true, Some(invite), now_ms)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn attach_tx(
         &self,
         mesh: &str,
+        mesh_pq: Option<&[u8]>,
         engine: &str,
         net: &str,
         invited: bool,
         invite: Option<&[u8]>,
         now_ms: u64,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<AttachOutcome> {
         let now = ms(now_ms);
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        // 241 §3.2 TOCTOU closure: check any existing `meshes.mesh_pq` pin under the write
+        // lock BEFORE consuming an invite or writing `meshes`/`mesh_engines`.
+        let stored_pq: Option<Option<Vec<u8>>> =
+            sqlx::query_scalar("SELECT mesh_pq FROM meshes WHERE mesh = ?")
+                .bind(mesh)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if let Some(Some(pinned)) = stored_pq
+            && mesh_pq != Some(pinned.as_slice())
+        {
+            return Ok(AttachOutcome::BadPqPin);
+        }
         if let Some(hash) = invite {
             let r = sqlx::query(
                 "UPDATE invites SET uses_left = uses_left - 1 WHERE hash = ? AND uses_left > 0 AND expires_ms > ?",
@@ -272,17 +346,20 @@ impl Store {
             .execute(&mut *tx)
             .await?;
             if r.rows_affected() != 1 {
-                return Ok(false);
+                return Ok(AttachOutcome::InviteUnavailable);
             }
         }
         sqlx::query(
-            "INSERT INTO meshes (mesh, created_ms, net, invited) VALUES (?, ?, ?, ?)
-             ON CONFLICT(mesh) DO UPDATE SET invited = MAX(invited, excluded.invited)",
+            "INSERT INTO meshes (mesh, created_ms, net, invited, mesh_pq) VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(mesh) DO UPDATE SET
+               invited = MAX(invited, excluded.invited),
+               mesh_pq = COALESCE(meshes.mesh_pq, excluded.mesh_pq)",
         )
         .bind(mesh)
         .bind(now)
         .bind(net)
         .bind(i64::from(invited))
+        .bind(mesh_pq)
         .execute(&mut *tx)
         .await?;
         sqlx::query(
@@ -305,7 +382,7 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(true)
+        Ok(AttachOutcome::Attached)
     }
 
     /// A live tunnel of `mesh` counts as an attach: stamp its held names (renewal scan).
@@ -496,7 +573,7 @@ impl Store {
     /// Every mesh id (admin `list meshes`).
     pub async fn all_meshes(&self) -> anyhow::Result<Vec<MeshRow>> {
         Ok(sqlx::query_as::<_, MeshRow>(
-            "SELECT mesh, invited, rekeyed_to, stop_all_ms FROM meshes ORDER BY created_ms",
+            "SELECT mesh, invited, rekeyed_to, stop_all_ms, mesh_pq FROM meshes ORDER BY created_ms",
         )
         .fetch_all(&self.pool)
         .await?)
@@ -724,18 +801,39 @@ impl Store {
     /// (engines not in it are un-revoked under `new`, those in it keep their earlier revocation time or get
     /// `now`); `old` gets `rekeyed_to`/`rekeyed_ms`, the history a row.
     pub async fn rekey(&self, old: &str, new: &str, revoke: &[String], now_ms: u64) -> anyhow::Result<Rekeyed> {
+        self.rekey_with_pq(old, None, new, None, revoke, now_ms).await
+    }
+
+    /// Like [`Self::rekey`], enforcing `meshes.mesh_pq` pinning and anti-downgrade atomically
+    /// inside the transaction (design 241 §3.2):
+    /// - if `old` has a pinned `mesh_pq`, `old_pq` MUST equal it AND `new_pq` MUST be `Some`,
+    /// - `new` receives `new_pq` (and refuses to overwrite a conflicting existing `mesh_pq`).
+    pub async fn rekey_with_pq(
+        &self,
+        old: &str,
+        old_pq: Option<&[u8]>,
+        new: &str,
+        new_pq: Option<&[u8]>,
+        revoke: &[String],
+        now_ms: u64,
+    ) -> anyhow::Result<Rekeyed> {
         let now = ms(now_ms);
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let row: Option<(Option<String>, Option<String>)> =
-            sqlx::query_as("SELECT rekeyed_to, banned FROM meshes WHERE mesh = ?")
+        let row: Option<RekeyOldRow> =
+            sqlx::query_as("SELECT rekeyed_to, banned, mesh_pq FROM meshes WHERE mesh = ?")
                 .bind(old)
                 .fetch_optional(&mut *tx)
                 .await?;
-        let Some((rekeyed_to, banned)) = row else {
+        let Some((rekeyed_to, banned, stored_old_pq)) = row else {
             return Ok(Rekeyed::Unknown);
         };
         if rekeyed_to.is_some() {
             return Ok(Rekeyed::Moved(chain_end(&mut tx, old).await?));
+        }
+        if let Some(pinned) = stored_old_pq.as_deref()
+            && (old_pq != Some(pinned) || new_pq.is_none())
+        {
+            return Ok(Rekeyed::BadPqPin);
         }
         let bans: i64 = sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM bans WHERE kind = 'mesh' AND value IN (?1, ?2)
@@ -760,14 +858,26 @@ impl Store {
         if in_use > 0 {
             return Ok(Rekeyed::NewInUse);
         }
+        let existing_new_pq: Option<Option<Vec<u8>>> =
+            sqlx::query_scalar("SELECT mesh_pq FROM meshes WHERE mesh = ?")
+                .bind(new)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if let Some(Some(pinned_new)) = existing_new_pq
+            && new_pq != Some(pinned_new.as_slice())
+        {
+            return Ok(Rekeyed::BadPqPin);
+        }
         sqlx::query(
-            "INSERT INTO meshes (mesh, created_ms, net, asn, invited, stop_all_ms)
-             SELECT ?1, created_ms, net, asn, invited, stop_all_ms FROM meshes WHERE mesh = ?2
+            "INSERT INTO meshes (mesh, created_ms, net, asn, invited, stop_all_ms, mesh_pq)
+             SELECT ?1, created_ms, net, asn, invited, stop_all_ms, ?3 FROM meshes WHERE mesh = ?2
              ON CONFLICT(mesh) DO UPDATE SET invited = MAX(meshes.invited, excluded.invited),
-               stop_all_ms = COALESCE(excluded.stop_all_ms, meshes.stop_all_ms)",
+               stop_all_ms = COALESCE(excluded.stop_all_ms, meshes.stop_all_ms),
+               mesh_pq = COALESCE(meshes.mesh_pq, excluded.mesh_pq)",
         )
         .bind(new)
         .bind(old)
+        .bind(new_pq)
         .execute(&mut *tx)
         .await?;
         sqlx::query(

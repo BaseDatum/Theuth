@@ -13,6 +13,7 @@ use base64::Engine;
 use bytes::Bytes;
 use minisign_verify::{PublicKey, Signature};
 use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
 
 use crate::Progress;
 
@@ -26,6 +27,8 @@ struct Manifest {
 struct Platform {
     url: String,
     signature: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signature_pq: Option<String>,
 }
 
 /// Tauri's encoding: base64 of the minisign text file (`.pub` / `.sig`).
@@ -70,12 +73,32 @@ async fn fetch_manifest(client: &reqwest::Client, url: &str) -> anyhow::Result<M
 /// Whole archive in memory: a one-shot installer, not a service.
 pub async fn fetch(os: &str, arch: &str, out: &Progress) -> anyhow::Result<Vec<(String, Bytes)>> {
     validate_target(os, arch)?;
-    fetch_from(update::DEFAULT_URLS, update::PUBKEY, os, arch, out).await
+    fetch_from_with_pq(
+        update::DEFAULT_URLS,
+        update::PUBKEY,
+        update::PUBKEY_PQ,
+        os,
+        arch,
+        out,
+    )
+    .await
 }
 
+#[cfg(test)]
 async fn fetch_from(
     urls: &[&str],
     pubkey_b64: &str,
+    os: &str,
+    arch: &str,
+    out: &Progress,
+) -> anyhow::Result<Vec<(String, Bytes)>> {
+    fetch_from_with_pq(urls, pubkey_b64, update::PUBKEY_PQ, os, arch, out).await
+}
+
+async fn fetch_from_with_pq(
+    urls: &[&str],
+    pubkey_b64: &str,
+    pubkey_pq: &str,
     os: &str,
     arch: &str,
     out: &Progress,
@@ -128,6 +151,7 @@ async fn fetch_from(
         let mut verifier = pk
             .verify_stream(&sig)
             .map_err(|_| anyhow::anyhow!("release signature"))?;
+        let mut hasher = Sha256::new();
         let mut resp = match client
             .get(&p.url)
             .send()
@@ -160,6 +184,7 @@ async fn fetch_from(
             match resp.chunk().await {
                 Ok(Some(chunk)) => {
                     verifier.update(&chunk);
+                    hasher.update(&chunk);
                     payload.extend_from_slice(&chunk);
                 }
                 Ok(None) => break,
@@ -187,6 +212,16 @@ async fn fetch_from(
         verifier
             .finalize()
             .map_err(|_| anyhow::anyhow!("{}: signature does not verify", p.url))?;
+        let sha: [u8; 32] = hasher.finalize().into();
+        pqsig::verify_release_optional(
+            pubkey_pq,
+            &m.version,
+            &p.url,
+            &sha,
+            p.signature_pq.as_deref(),
+            true,
+        )
+        .map_err(|e| anyhow::anyhow!("{}: PQ signature does not verify: {e}", p.url))?;
         let is_zip = os == "windows"
             || p.url
                 .split('?')
@@ -501,5 +536,180 @@ mod tests {
         assert_eq!(files[0], ("t.exe".to_owned(), Bytes::from_static(b"MZ")));
         assert_eq!(files[1].0, "helper.exe");
         assert!(extract_zip(&[]).is_err());
+    }
+
+    #[tokio::test]
+    async fn fetch_empty_pq_pubkey_accepts_with_and_without_signature_pq() {
+        let tgz = base64::prelude::BASE64_STANDARD
+            .decode(TEST_TGZ_B64)
+            .unwrap();
+
+        for sig_pq in [None, Some("ignored-when-pubkey-empty")] {
+            let holder = Arc::new(std::sync::OnceLock::<String>::new());
+            let href = Arc::clone(&holder);
+            let tgz_c = tgz.clone();
+            let sig_pq_owned = sig_pq.map(str::to_owned);
+            let server = spawn_mock_server(move |path| match path {
+                "/latest.json" => {
+                    let mut entry = serde_json::json!({
+                        "url": href.get().unwrap(),
+                        "signature": TEST_SIG,
+                    });
+                    if let Some(spq) = sig_pq_owned.as_deref() {
+                        entry["signature_pq"] = serde_json::Value::String(spq.to_owned());
+                    }
+                    (
+                        200,
+                        serde_json::json!({
+                            "version": "2.2.0",
+                            "platforms": { "cli-linux-x86_64": entry }
+                        })
+                        .to_string()
+                        .into_bytes(),
+                    )
+                }
+                "/payload.tar.gz" => (200, tgz_c.clone()),
+                _ => (404, Vec::new()),
+            })
+            .await;
+            holder.set(server.url("/payload.tar.gz")).unwrap();
+
+            let urls = [server.url("/latest.json")];
+            let url_refs: Vec<&str> = urls.iter().map(String::as_str).collect();
+            let files = fetch_from(
+                &url_refs,
+                TEST_PUBKEY,
+                "linux",
+                "x86_64",
+                &Progress::silent(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                files,
+                vec![("t".to_owned(), Bytes::from_static(b"new-theuth-binary"))]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_with_pq_pubkey_verifies_and_rejects_bad_signatures() {
+        let tgz = base64::prelude::BASE64_STANDARD
+            .decode(TEST_TGZ_B64)
+            .unwrap();
+        let sha: [u8; 32] = Sha256::digest(&tgz).into();
+
+        let sk = pqsig::SigningKey::from_seed(&[0x51u8; pqsig::SEED_LEN]);
+        let pubkey_pq = sk.verifying_key().to_b64url();
+        let other_sk = pqsig::SigningKey::from_seed(&[0x62u8; pqsig::SEED_LEN]);
+
+        let valid_sig = pqsig::sign_release(&sk, "2.2.0", "payload.tar.gz", &sha).to_b64url();
+        let wrong_key_sig =
+            pqsig::sign_release(&other_sk, "2.2.0", "payload.tar.gz", &sha).to_b64url();
+        let wrong_version_sig =
+            pqsig::sign_release(&sk, "2.2.1", "payload.tar.gz", &sha).to_b64url();
+        let wrong_filename_sig =
+            pqsig::sign_release(&sk, "2.2.0", "other.tar.gz", &sha).to_b64url();
+
+        // Valid hybrid signature succeeds.
+        {
+            let holder = Arc::new(std::sync::OnceLock::<String>::new());
+            let href = Arc::clone(&holder);
+            let tgz_c = tgz.clone();
+            let sig_c = valid_sig.clone();
+            let server = spawn_mock_server(move |path| match path {
+                "/latest.json" => (
+                    200,
+                    serde_json::json!({
+                        "version": "2.2.0",
+                        "platforms": {
+                            "cli-linux-x86_64": {
+                                "url": href.get().unwrap(),
+                                "signature": TEST_SIG,
+                                "signature_pq": sig_c,
+                            }
+                        }
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ),
+                "/payload.tar.gz" => (200, tgz_c.clone()),
+                _ => (404, Vec::new()),
+            })
+            .await;
+            holder.set(server.url("/payload.tar.gz")).unwrap();
+
+            let urls = [server.url("/latest.json")];
+            let url_refs: Vec<&str> = urls.iter().map(String::as_str).collect();
+            let files = fetch_from_with_pq(
+                &url_refs,
+                TEST_PUBKEY,
+                &pubkey_pq,
+                "linux",
+                "x86_64",
+                &Progress::silent(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                files,
+                vec![("t".to_owned(), Bytes::from_static(b"new-theuth-binary"))]
+            );
+        }
+
+        // Invalid / missing / mismatched signatures are rejected fatally.
+        for &(label, sig_pq) in &[
+            ("missing signature_pq", None),
+            ("malformed signature_pq", Some("!!!not-b64")),
+            ("wrong key", Some(wrong_key_sig.as_str())),
+            ("wrong version", Some(wrong_version_sig.as_str())),
+            ("wrong filename", Some(wrong_filename_sig.as_str())),
+        ] {
+            let holder = Arc::new(std::sync::OnceLock::<String>::new());
+            let href = Arc::clone(&holder);
+            let tgz_c = tgz.clone();
+            let sig_pq_owned = sig_pq.map(str::to_owned);
+            let server = spawn_mock_server(move |path| match path {
+                "/latest.json" => {
+                    let mut entry = serde_json::json!({
+                        "url": href.get().unwrap(),
+                        "signature": TEST_SIG,
+                    });
+                    if let Some(spq) = sig_pq_owned.as_deref() {
+                        entry["signature_pq"] = serde_json::Value::String(spq.to_owned());
+                    }
+                    (
+                        200,
+                        serde_json::json!({
+                            "version": "2.2.0",
+                            "platforms": { "cli-linux-x86_64": entry }
+                        })
+                        .to_string()
+                        .into_bytes(),
+                    )
+                }
+                "/payload.tar.gz" => (200, tgz_c.clone()),
+                _ => (404, Vec::new()),
+            })
+            .await;
+            holder.set(server.url("/payload.tar.gz")).unwrap();
+
+            let urls = [server.url("/latest.json")];
+            let url_refs: Vec<&str> = urls.iter().map(String::as_str).collect();
+            let err = fetch_from_with_pq(
+                &url_refs,
+                TEST_PUBKEY,
+                &pubkey_pq,
+                "linux",
+                "x86_64",
+                &Progress::silent(),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                format!("{err:#}").contains("PQ signature does not verify"),
+                "{label}: unexpected error: {err:#}"
+            );
+        }
     }
 }

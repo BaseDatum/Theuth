@@ -151,7 +151,9 @@ pub trait ShareApi {
     async fn share_names_transfer(&self, name: String, to_mesh: String) -> RpcResult<u64>;
 
     /// Family-internal (§5.7): the lease holder signs a delegation for a live engine,
-    /// `issued_ms = min(holder clock, edge_now_ms)`. Answers `share_proto::Signed` as JSON.
+    /// `issued_ms = min(holder clock, edge_now_ms)`. When `sig_v2` is `Some(true)` and the mesh
+    /// holds `mesh/share_key_mldsa`, signs a hybrid v2 delegation (design 241 §3.2). Answers
+    /// `share_proto::Signed` as JSON.
     #[method(name = "share_delegate", with_extensions)]
     async fn share_delegate(
         &self,
@@ -159,6 +161,7 @@ pub trait ShareApi {
         edge: String,
         domain: String,
         edge_now_ms: u64,
+        sig_v2: Option<bool>,
     ) -> RpcResult<serde_json::Value>;
 
     /// Family-internal (§6.2): the lease holder creates the name key if missing, settles and
@@ -384,6 +387,7 @@ impl ShareApiServer for Server {
         edge: String,
         domain: String,
         edge_now_ms: u64,
+        sig_v2: Option<bool>,
     ) -> RpcResult<serde_json::Value> {
         owner(ext)?;
         let parse = |s: &str, what: &str| {
@@ -395,6 +399,7 @@ impl ShareApiServer for Server {
             parse(&edge, "edge")?,
             &domain,
             edge_now_ms,
+            sig_v2.unwrap_or(false),
         )
         .await
         .map_err(err)?;

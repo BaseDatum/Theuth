@@ -1523,7 +1523,12 @@ impl Engine {
             anyhow::bail!("no delegation source");
         };
         let delegation = d
-            .delegate(link.info.edge_id, &link.info.domain, link.info.now_ms)
+            .delegate(
+                link.info.edge_id,
+                &link.info.domain,
+                link.info.now_ms,
+                link.info.supports_pq(),
+            )
             .await?;
         let welcome = link
             .control
@@ -2278,6 +2283,8 @@ mod tests {
             terms_rev: "1".into(),
             abuse_url: String::new(),
             full: false,
+            sig_algs: Vec::new(),
+            edge_pq_binding: None,
         };
         let welcome = Welcome {
             v: 1,
@@ -2356,6 +2363,8 @@ mod tests {
                 terms_rev: "1".into(),
                 abuse_url: String::new(),
                 full: false,
+                sig_algs: Vec::new(),
+                edge_pq_binding: None,
             };
             let status = share_proto::NamesStatus {
                 now_ms: platform::time::now_ms(),
@@ -2400,6 +2409,7 @@ mod tests {
             dialer: Some(dialer.clone()),
             delegation: Some(Arc::new(crate::edge::SelfHolder {
                 mesh_key: share_proto::SecretKey::from_bytes(&[1; 32]),
+                mesh_pq_key: None,
                 engine: share_proto::SecretKey::from_bytes(&[2; 32]).public(),
             })),
             name_keys: None,
@@ -2611,6 +2621,8 @@ mod tests {
             terms_rev: "2026-11-23".into(),
             abuse_url: String::new(),
             full: false,
+            sig_algs: Vec::new(),
+            edge_pq_binding: None,
         }
     }
 
@@ -3401,6 +3413,7 @@ mod tests {
 
         let delegation = Arc::new(crate::edge::SelfHolder {
             mesh_key: share_proto::SecretKey::from_bytes(&[1; 32]),
+            mesh_pq_key: None,
             engine: share_proto::SecretKey::from_bytes(&[2; 32]).public(),
         });
         let (_d, e) = engine_full(8, None, Some(delegation)).await;
@@ -3558,6 +3571,8 @@ mod tests {
                                     terms_rev: edge.terms_rev.into(),
                                     abuse_url: String::new(),
                                     full: false,
+                                    sig_algs: Vec::new(),
+                                    edge_pq_binding: None,
                                 })
                             }
                         }),
@@ -3658,6 +3673,7 @@ mod tests {
             })),
             delegation: Some(Arc::new(crate::edge::SelfHolder {
                 mesh_key: share_proto::SecretKey::from_bytes(&[1; 32]),
+                mesh_pq_key: None,
                 engine: share_proto::SecretKey::from_bytes(&[2; 32]).public(),
             })),
             name_keys: None,

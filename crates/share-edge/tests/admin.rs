@@ -241,10 +241,14 @@ async fn standby_ticket_and_retire_promote_the_standby_key() {
     assert_ne!(standby.edge_id(), live.public());
     assert_eq!(share_edge::standby_ticket(&cfg).unwrap().edge_id(), standby.edge_id(), "stored, stable");
     let signed = share_edge::retire(&cfg, 1234).unwrap();
+    assert!(signed.is_v2(), "on-volume retire emits v2 hybrid Retire");
     let mut pins = share_proto::EdgePins::new(live.public(), Some(standby.edge_id()));
     let notice = pins.accept_retire(&signed, &standby.edge_id()).unwrap();
     assert_eq!(notice.retired, live.public());
+    assert!(notice.edge_pq.is_some());
     assert_eq!(share_edge::load_or_create_key(&cfg.key_path()).unwrap().public(), standby.edge_id());
+    assert!(cfg.pq_key_path().exists(), "iroh.mldsa.key promoted");
+    assert!(!cfg.standby_pq_key_path().exists(), "standby ML-DSA key removed");
     assert!(cfg.retire_path().exists());
     assert!(share_edge::retire(&cfg, 1235).is_err(), "no standby left to promote");
 }
@@ -428,4 +432,15 @@ fn offline_retire_signs_with_the_operator_standby_and_promotes_it() {
     assert!(!data.path().join("iroh.key.new").exists());
     // Retiring onto the key already live is refused.
     assert!(share_edge::retire_offline(&standby_path, &cfg.key_path(), None, 2).is_err());
+
+    // 241 §3.2: keygen created `standby.mldsa.key`, so retire_offline emitted a v2 hybrid Retire
+    // and promoted `iroh.mldsa.key`.
+    assert!(signed.is_v2(), "retire_offline emitted v2 hybrid Retire");
+    let standby_pq = share_edge::read_pq_key(&share_edge::config::pq_key_path_for(&standby_path)).unwrap();
+    let promoted_pq = share_edge::read_pq_key(&cfg.pq_key_path()).unwrap();
+    assert_eq!(promoted_pq.verifying_key(), standby_pq.verifying_key());
+    let mut pq_pins = share_proto::EdgePins::new(live, Some(public))
+        .with_standby_pq_hash(standby_pq.verifying_key().sha256());
+    pq_pins.accept_retire(&signed, &public).unwrap();
+    assert_eq!(pq_pins.live, public);
 }

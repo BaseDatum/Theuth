@@ -677,6 +677,57 @@ impl Vault {
             .map(|i| i.current))
     }
 
+    /// 241 §3.2: vault name of the mesh share ML-DSA-65 sibling key (32-byte seed, base64url, no
+    /// padding), created and rotated alongside `mesh/share_key`.
+    pub const MESH_SHARE_KEY_PQ: &'static str = "mesh/share_key_mldsa";
+
+    /// The `mesh/share_key_mldsa` row's current version and 32-byte seed — no minting.
+    pub fn mesh_share_key_pq_if_set(&self) -> anyhow::Result<Option<(u32, Zeroizing<[u8; 32]>)>> {
+        self.get_versioned(Self::MESH_SHARE_KEY_PQ)
+            .map(|(v, s)| Ok((v, decode_key32(Self::MESH_SHARE_KEY_PQ, &s)?)))
+            .transpose()
+    }
+
+    /// 241 §3.2: the mesh share ML-DSA-65 seed, minted when missing only when `holder` (synced
+    /// lease holder), matching [`Self::mesh_share_key`].
+    pub async fn mesh_share_key_pq(
+        &self,
+        holder: bool,
+    ) -> anyhow::Result<(u32, Zeroizing<[u8; 32]>)> {
+        if let Some(k) = self.mesh_share_key_pq_if_set()? {
+            return Ok(k);
+        }
+        if !holder {
+            anyhow::bail!("mesh/share_key_mldsa: only the mesh's lease holder creates it");
+        }
+        let fresh: Zeroizing<[u8; 32]> = Zeroizing::new(rand::random());
+        let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(*fresh));
+        let wrote = self
+            .set_if_version(Self::MESH_SHARE_KEY_PQ, &encoded, "share", None)
+            .await
+            .map_err(|e| anyhow::anyhow!("mesh/share_key_mldsa: {e}"))?;
+        if wrote.is_none() {
+            self.refresh().await?;
+        }
+        self.mesh_share_key_pq_if_set()?
+            .ok_or_else(|| anyhow::anyhow!("mesh/share_key_mldsa: written but no row"))
+    }
+
+    /// 241 §3.2: compare-and-set `mesh/share_key_mldsa` during a rekey (`expected = None` creates
+    /// version 1 when upgrading a pre-PQ mesh; `Some(v)` replaces version `v`).
+    pub async fn replace_mesh_share_key_pq(
+        &self,
+        fresh: &[u8; 32],
+        expected: Option<u32>,
+    ) -> anyhow::Result<Option<u32>> {
+        let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(fresh));
+        Ok(self
+            .set_if_version(Self::MESH_SHARE_KEY_PQ, &encoded, "share", expected)
+            .await
+            .map_err(|e| anyhow::anyhow!("mesh/share_key_mldsa: {e}"))?
+            .map(|i| i.current))
+    }
+
     /// The mesh's own X25519 static private key (69 decision 1), 32 bytes:
     /// the row `mesh/device_key` (value = base64url, no padding), created by
     /// the first caller with `set_if_version(expected = None)`. A race loser
@@ -2875,6 +2926,25 @@ mod tests {
         );
         let (ver, key) = v.mesh_share_key_if_set().unwrap().unwrap();
         assert_eq!((ver, *key), (2, fresh));
+
+        // 241 §3.2: ML-DSA-65 sibling row `mesh/share_key_mldsa`.
+        assert!(v.mesh_share_key_pq(false).await.is_err());
+        assert!(v.mesh_share_key_pq_if_set().unwrap().is_none());
+        let (pq_ver, pq_seed) = v.mesh_share_key_pq(true).await.unwrap();
+        assert_eq!(pq_ver, 1);
+        assert_eq!(v.mesh_share_key_pq(false).await.unwrap(), (1, pq_seed.clone()));
+        assert!(v.list().is_empty(), "PQ share key is never listed");
+        let fresh_pq = [7u8; 32];
+        assert_eq!(
+            v.replace_mesh_share_key_pq(&fresh_pq, Some(1)).await.unwrap(),
+            Some(2)
+        );
+        assert_eq!(
+            v.replace_mesh_share_key_pq(&[6u8; 32], Some(1)).await.unwrap(),
+            None
+        );
+        let (pq_ver, pq_seed) = v.mesh_share_key_pq_if_set().unwrap().unwrap();
+        assert_eq!((pq_ver, *pq_seed), (2, fresh_pq));
     }
 
     /// 69 decision 1: `mesh/*` rows are written only through `set_if_version`,

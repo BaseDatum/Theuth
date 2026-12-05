@@ -8,6 +8,7 @@ description = "Public web sharing client plugin: tunnel to a share edge, TLS ter
 
 [dependencies]
 share-proto = { workspace = true }
+pqsig = { workspace = true }
 rpc-core = { workspace = true }
 rpc-core-macros = { workspace = true }
 jsonrpsee = { workspace = true }

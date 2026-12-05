@@ -34,6 +34,7 @@ data-encoding = { workspace = true }
 bytes = { workspace = true }
 rand = { workspace = true }
 sha2 = { workspace = true }
+pqsig = { workspace = true }
 # 183 R1: key material in frames zeroized on drop.
 zeroize = { workspace = true, features = ["serde"] }
 ts-rs = { workspace = true, optional = true }

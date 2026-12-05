@@ -31,8 +31,9 @@ pub const TITLE_MAX: usize = super::CARD_TEXT_MAX;
 const ERROR_MAX: usize = 200;
 /// One fetch or notice's deadline.
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
-/// Card bytes kept for the members/v1 extension's wrapper and the JWS (191 D1).
-const CARD_MARGIN: usize = 4 * 1024;
+/// Card bytes kept for the members/v1 extension's wrapper, the `EXT_PQ_IDENTITY` extension,
+/// and the dual EdDSA + ML-DSA-65 JWS signatures (191 D1, 241 §3.3).
+pub const CARD_MARGIN: usize = 16 * 1024;
 /// Pairing: both sides pin on their own Accept, so the first fetch may beat the other's pin.
 const PAIRED_RETRIES: [Duration; 3] = [
     Duration::from_secs(1),
@@ -57,6 +58,8 @@ pub(crate) struct Cached {
     pub machine: String,
     /// 199 (D1): the last card that verified advertised [`super::EXT_FILES`].
     pub files: bool,
+    /// 241 §3.3: pinned ML-DSA-65 verifying key for this contact endpoint, cached in memory.
+    pub pq_key: Option<pqsig::VerifyingKey>,
     /// The last refresh, whatever its outcome (the TTL counts from it).
     pub at: Option<Instant>,
     /// A card of it verified this run (a failed refresh alone leaves this unset): one that
@@ -362,7 +365,14 @@ impl Ctx {
                     params: Some(params),
                 });
         }
-        super::sign_card(card, &facts.endpoint, &|m: &[u8]| net.sign(m))
+        let pq_pk = net.pq_public();
+        super::sign_card_with_pq(
+            card,
+            &facts.endpoint,
+            &|m: &[u8]| net.sign(m),
+            &pq_pk,
+            &|m: &[u8]| net.sign_pq(m),
+        )
     }
 
     /// A contact said what it shares with us changed (`NOTICE_PATH`): fetch its card again.
@@ -408,12 +418,16 @@ impl Ctx {
     /// it took; the agent and `A2aChanged` hear of it only when the list changed.
     pub(crate) async fn refresh_offers(&self, eid: &str) -> bool {
         let mut members = None;
+        let pinned = self.pq_pin(eid);
         let outcome = match self.net() {
             Some(net) => match call(&net, eid, hyper::Method::GET, CARD_PATH).await {
                 Ok((s, body)) if s.is_success() => serde_json::from_slice::<AgentCard>(&body)
                     .map_err(|e| format!("card: {e}"))
                     .and_then(|card| {
-                        super::verify_card(&card, eid)?;
+                        let verified_pq = super::verify_card_with_pq(&card, eid, pinned.as_ref())?;
+                        if let Some(ref pk) = verified_pq {
+                            self.pin_pq_key(eid, pk)?;
+                        }
                         members = card_members(&card);
                         Ok((
                             of_card(&card),

@@ -28,6 +28,7 @@ dependencies = [
  "mesh",
  "parking_lot 0.12.5",
  "platform",
+ "pqsig",
  "rand 0.10.3",
  "replica",
  "reqwest 0.13.5",
@@ -6107,6 +6108,7 @@ dependencies = [
  "platform",
  "png",
  "portable-pty",
+ "pqsig",
  "rand 0.10.3",
  "raw-window-handle",
  "reqwest 0.13.5",
@@ -14282,6 +14284,7 @@ dependencies = [
  "noq-proto",
  "oauth",
  "platform",
+ "pqsig",
  "rand 0.10.3",
  "rcgen",
  "replica",
@@ -18638,6 +18641,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pqsig"
+version = "0.1.0"
+dependencies = [
+ "data-encoding",
+ "ed25519-dalek",
+ "ml-dsa",
+ "rand 0.10.3",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "precomputed-hash"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -21483,6 +21501,7 @@ dependencies = [
  "minisign-verify",
  "parking_lot 0.12.5",
  "platform",
+ "pqsig",
  "rand 0.10.3",
  "reqwest 0.13.5",
  "rpc-core",
@@ -21494,6 +21513,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2 0.11.1",
  "tar",
  "tokio",
  "tools",
@@ -22749,6 +22769,7 @@ dependencies = [
  "parking_lot 0.12.5",
  "platform",
  "ppp",
+ "pqsig",
  "rand 0.10.3",
  "rcgen",
  "replica",
@@ -22800,6 +22821,7 @@ dependencies = [
  "libc",
  "platform",
  "ppp",
+ "pqsig",
  "rand 0.10.3",
  "rcgen",
  "rustls",
@@ -22816,6 +22838,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "x509-parser",
+ "zeroize",
  "zone-update",
 ]
 
@@ -22827,6 +22850,7 @@ dependencies = [
  "iroh-base",
  "iroh-tickets",
  "postcard",
+ "pqsig",
  "rcgen",
  "serde",
  "serde_json",
@@ -27728,6 +27752,7 @@ dependencies = [
  "kameo",
  "minisign-verify",
  "platform",
+ "pqsig",
  "rand 0.10.3",
  "reqwest 0.13.5",
  "rpc-core",
@@ -27738,6 +27763,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2 0.11.1",
  "tar",
  "tempfile",
  "tokio",

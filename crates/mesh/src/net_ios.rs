@@ -78,6 +78,8 @@ pub struct Net {
     events: broadcast::Sender<PeerEvent>,
     nearby_events: broadcast::Sender<crate::MeshEvent>,
     vault: OnceLock<Arc<Vault>>,
+    pq_secret: pqsig::SigningKey,
+    pq_binding: pqsig::IdentityBinding,
 }
 
 impl std::fmt::Debug for Net {
@@ -92,6 +94,17 @@ impl Net {
     /// Bind the endpoint (always unsupported on iOS).
     pub async fn bind(
         _opts: BindOpts,
+        _store: Store,
+        _name: String,
+        _hub_pref: HubPref,
+    ) -> anyhow::Result<Arc<Self>> {
+        anyhow::bail!("mesh networking is unavailable on iOS")
+    }
+
+    /// Bind the endpoint with an explicit ML-DSA-65 signing key (always unsupported on iOS).
+    pub async fn bind_with_pq(
+        _opts: BindOpts,
+        _pq_secret: pqsig::SigningKey,
         _store: Store,
         _name: String,
         _hub_pref: HubPref,
@@ -177,6 +190,31 @@ impl Net {
 
     /// 183 §7.0 (W-22): sign `msg` with this engine's key (empty stub on iOS).
     pub fn sign(&self, _msg: &[u8]) -> Vec<u8> {
+        Vec::new()
+    }
+
+    /// 241 §3.1: sign `msg` with this engine's ML-DSA-65 key (stub on iOS).
+    pub fn sign_pq(&self, msg: &[u8]) -> Vec<u8> {
+        self.pq_secret.sign(msg).to_bytes().to_vec()
+    }
+
+    /// 241 §3.1: this engine's ML-DSA-65 verifying (public) key (stub on iOS).
+    pub fn pq_public(&self) -> pqsig::VerifyingKey {
+        self.pq_secret.verifying_key()
+    }
+
+    /// 241 §3.1: this engine's cached mutual Ed25519 + ML-DSA-65 identity binding (stub on iOS).
+    pub fn pq_binding(&self) -> pqsig::IdentityBinding {
+        self.pq_binding.clone()
+    }
+
+    /// 241 §3.1: pinned ML-DSA-65 verifying key for peer `id` (always `None` on iOS).
+    pub fn peer_pq_key(&self, _id: &str) -> Option<pqsig::VerifyingKey> {
+        None
+    }
+
+    /// 241 §3.1: every verified peer PQ identity binding (always empty on iOS).
+    pub fn peer_pq_bindings(&self) -> Vec<pqsig::IdentityBinding> {
         Vec::new()
     }
 
