@@ -121,9 +121,14 @@ impl Ctx {
             let mine = rosters::membership(&members, &pins);
             let mut copies = records::chain_copies(r, &c.id);
             if let Some(v) = rosters::decide(&copies, &mine, &me, &pins, &added) {
-                // TODO(241-integrate): once mesh::Net exposes `sign_pq(&[u8]) -> Vec<u8>`,
-                // switch to `rosters::sign_with_pq(&c.id, v, &mine, &me, &|m| net.sign(m), &|m| net.sign_pq(m))`.
-                let copy = rosters::sign(&c.id, v, &mine, &me, &|m| net.sign(m));
+                let copy = rosters::sign_with_pq(
+                    &c.id,
+                    v,
+                    &mine,
+                    &me,
+                    &|m| net.sign(m),
+                    &|m| net.sign_pq(m),
+                );
                 tracing::info!(record = %c.id, version = v, members = mine.len(), "191: roster signed");
                 w.push(records::roster_row(&copy));
                 copies.push(copy);
@@ -194,6 +199,23 @@ impl Ctx {
         }
     }
 
+    /// Collect this engine's PQ identity binding plus known verified peer PQ bindings from `net`,
+    /// indexed by endpoint id string (`eid`) for `rosters::attach_pq_bindings` /
+    /// `rosters::path_answer_with_bindings` (241 §3.3).
+    fn pq_bindings_from(net: &mesh::net::Net) -> BTreeMap<String, pqsig::IdentityBinding> {
+        let mut out = BTreeMap::new();
+        out.insert(net.id.0.clone(), net.pq_binding());
+        for binding in net.peer_pq_bindings() {
+            if let Ok(raw) = data_encoding::BASE64URL_NOPAD.decode(binding.ed25519_pk.as_bytes())
+                && let Ok(arr) = <[u8; 32]>::try_from(raw)
+                && let Ok(eid) = iroh::EndpointId::from_bytes(&arr)
+            {
+                out.entry(eid.to_string()).or_insert(binding);
+            }
+        }
+        out
+    }
+
     /// The payload carried to the caller `eid` (its own group's chains).
     pub(crate) async fn carried_to(&self, eid: &str) -> Result<Carried, String> {
         let root = {
@@ -203,9 +225,12 @@ impl Ctx {
         };
         let r = self.records().await?;
         let added: BTreeMap<String, u64> = self.mesh_members().await?.into_iter().collect();
-        // TODO(241-integrate): once mesh::Net exposes local + peer PQ `IdentityBinding`s,
-        // call `rosters::attach_pq_bindings(&mut carried, &bindings)` before returning.
-        Ok(Self::carried_for(&r, &root, &added))
+        let mut carried = Self::carried_for(&r, &root, &added);
+        if let Some(net) = self.net() {
+            let bindings = Self::pq_bindings_from(&net);
+            rosters::attach_pq_bindings(&mut carried, &bindings);
+        }
+        Ok(carried)
     }
 
     /// 191 (D1 push): our chains to every machine of every live contact (`all`, after a
@@ -232,10 +257,10 @@ impl Ctx {
             return;
         };
         let added: BTreeMap<String, u64> = members.into_iter().collect();
+        let bindings = Self::pq_bindings_from(&net);
         for f in due {
             let mut body = Self::carried_for(r, &f.id, &added);
-            // TODO(241-integrate): once mesh::Net exposes local + peer PQ `IdentityBinding`s,
-            // call `rosters::attach_pq_bindings(&mut body, &bindings)` before trimming.
+            rosters::attach_pq_bindings(&mut body, &bindings);
             // Within the body cap the contact enforces (413 above it).
             rosters::trim(&mut body, rosters::NOTICE_BYTES_MAX);
             if body.chains.is_empty() {
@@ -350,9 +375,13 @@ impl Ctx {
             }
         }
         let hops = rosters::hops(&copies, pin, to.unwrap_or(u64::MAX));
-        // TODO(241-integrate): once mesh::Net exposes local + peer PQ `IdentityBinding`s,
-        // call `rosters::path_answer_with_bindings(chain, &hops, from, &bindings)`.
-        Ok(rosters::path_answer(chain, &hops, from))
+        let bindings = self
+            .net()
+            .map(|net| Self::pq_bindings_from(&net))
+            .unwrap_or_default();
+        Ok(rosters::path_answer_with_bindings(
+            chain, &hops, from, &bindings,
+        ))
     }
 
     /// One inflated proof-path request for `record`: on the second at least

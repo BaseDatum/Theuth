@@ -213,6 +213,11 @@ impl Net {
         None
     }
 
+    /// 241 §3.1: every verified peer PQ identity binding (always empty on iOS).
+    pub fn peer_pq_bindings(&self) -> Vec<pqsig::IdentityBinding> {
+        Vec::new()
+    }
+
     /// Connected right now? Always `false` on iOS.
     pub fn is_connected(&self, _id: &EndpointId) -> bool {
         false

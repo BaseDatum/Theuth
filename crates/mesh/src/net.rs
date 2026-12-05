@@ -557,6 +557,9 @@ pub struct Net {
     /// 241 §3.1: verified, immutable ML-DSA-65 verifying keys pinned per peer (hydrated from
     /// `peer_pq_keys` at bind and updated on verified receipt).
     peer_pq_keys: RwLock<HashMap<EndpointId, pqsig::VerifyingKey>>,
+    /// 241 §3.1: verified peer PQ identity bindings (hydrated from `store.all_peer_pq_bindings`
+    /// at bind and updated on verified receipt).
+    peer_pq_bindings: RwLock<HashMap<EndpointId, pqsig::IdentityBinding>>,
     /// Dev only (debug builds on a loopback bind; `None` in release): the file
     /// `THEUTH_DEV_MESH_DROP_FILE` names, whose lines are endpoint ids this engine drops
     /// ([`Net::dropped`]) — a scratch-rig partition without a firewall rule (184 §15.3 check 12).
@@ -666,6 +669,12 @@ impl Net {
             .into_iter()
             .filter_map(|(id, vk)| Some((EndpointId::from_str(&id.0).ok()?, vk)))
             .collect();
+        let peer_pq_bindings: HashMap<EndpointId, pqsig::IdentityBinding> = store
+            .all_peer_pq_bindings()
+            .await?
+            .into_iter()
+            .filter_map(|(id, b)| Some((EndpointId::from_str(&id.0).ok()?, b)))
+            .collect();
 
         let gossip = Gossip::builder()
             .alpn(replica::ALPN_GOSSIP)
@@ -744,6 +753,7 @@ impl Net {
                 pq_secret,
                 pq_binding,
                 peer_pq_keys: RwLock::new(peer_pq_keys),
+                peer_pq_bindings: RwLock::new(peer_pq_bindings),
                 dev_drop: dev_drop_file(opts.bind_addr),
             }
         });
@@ -1250,6 +1260,17 @@ impl Net {
             .unwrap_or_else(|p| p.into_inner())
             .get(&eid)
             .cloned()
+    }
+
+    /// 241 §3.1: every verified peer PQ identity binding (hydrated from `store.all_peer_pq_bindings`
+    /// at bind and updated as peer bindings are verified).
+    pub fn peer_pq_bindings(&self) -> Vec<pqsig::IdentityBinding> {
+        self.peer_pq_bindings
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .cloned()
+            .collect()
     }
 
     /// Track an inbound connection; `false` when `peer` already has [`A2A_CONNS_MAX`] live
@@ -2187,6 +2208,11 @@ impl Net {
                     Some(_) => {}
                     None => {
                         cache.insert(expected, vk);
+                        self.peer_pq_bindings
+                            .write()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .entry(expected)
+                            .or_insert_with(|| binding.clone());
                     }
                 }
                 if inserted {

@@ -1193,9 +1193,13 @@ impl crate::Ctx {
     /// This engine's signed public card (§7.3).
     pub(crate) fn my_card(&self) -> Result<AgentCard, String> {
         let net = self.net().ok_or("this engine has no mesh endpoint")?;
-        // TODO(241-integrate): once mesh::Net exposes `pq_public()` and `sign_pq(&[u8]) -> Vec<u8>`,
-        // switch to `signed_card_with_pq(&self.card_facts(&net), &|m| net.sign(m), &net.pq_public(), &|m| net.sign_pq(m))`.
-        signed_card(&self.card_facts(&net), &|m: &[u8]| net.sign(m))
+        let pq_pk = net.pq_public();
+        signed_card_with_pq(
+            &self.card_facts(&net),
+            &|m: &[u8]| net.sign(m),
+            &pq_pk,
+            &|m: &[u8]| net.sign_pq(m),
+        )
     }
 
     /// 241 §3.3: look up the pinned ML-DSA-65 public key for `eid`, if any.

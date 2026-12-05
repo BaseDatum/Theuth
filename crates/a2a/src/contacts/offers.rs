@@ -365,9 +365,14 @@ impl Ctx {
                     params: Some(params),
                 });
         }
-        // TODO(241-integrate): once mesh::Net exposes `pq_public()` and `sign_pq(&[u8]) -> Vec<u8>`,
-        // switch to `super::sign_card_with_pq(card, &facts.endpoint, &|m| net.sign(m), &net.pq_public(), &|m| net.sign_pq(m))`.
-        super::sign_card(card, &facts.endpoint, &|m: &[u8]| net.sign(m))
+        let pq_pk = net.pq_public();
+        super::sign_card_with_pq(
+            card,
+            &facts.endpoint,
+            &|m: &[u8]| net.sign(m),
+            &pq_pk,
+            &|m: &[u8]| net.sign_pq(m),
+        )
     }
 
     /// A contact said what it shares with us changed (`NOTICE_PATH`): fetch its card again.
