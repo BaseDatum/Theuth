@@ -12,19 +12,26 @@ const DAY = [
 export function Hero({ download }: { download: Download }) {
   return (
     <section className="pt-[clamp(56px,9vw,128px)]">
-      <div className="wrap">
-        <Mono className="block">For people with more to do than hours</Mono>
-        <h1 className="display h1 mt-7">It keeps working when you stop.</h1>
-        <p className="lede mt-[clamp(24px,3vw,40px)]">
-          Give theuth a goal in the evening and step away. It works through the night on your own computer, checks its
-          own work and asks only when something needs your yes. In the morning you get a report, not a to-do list.
-        </p>
-        <Ctas download={download} />
-        <p className="mt-5 text-[14px] text-fg-2">
-          Bring the AI model you already use or run one on your own computer.
-        </p>
+      <div className="wrap relative">
+        {/* The floating mark: the brand Θ in the sky above the pyramid, top right of the hero. */}
+        <div aria-hidden className="absolute top-0 right-[clamp(20px,4.5vw,64px)] text-fg-2 max-md:hidden">
+          <Theta size={40} />
+        </div>
+        {/* The intro keeps to the left so the pyramid behind the page stays clear on the right. */}
+        <div className="md:w-[54%]">
+          <Mono className="block">For people with more to do than hours</Mono>
+          <h1 className="display h1 mt-7">It keeps working when you stop.</h1>
+          <p className="lede mt-[clamp(24px,3vw,40px)]">
+            Give theuth a goal in the evening and step away. It works through the night on your own computer, checks its
+            own work and asks only when something needs your yes. In the morning you get a report, not a to-do list.
+          </p>
+          <Ctas download={download} />
+          <p className="mt-5 text-[14px] text-fg-2">
+            Bring the AI model you already use or run one on your own computer.
+          </p>
+        </div>
 
-        <div role="img" aria-label="One night with theuth" className="mt-[clamp(64px,9vw,120px)] border-t border-well pt-[18px]">
+        <div role="img" aria-label="One night with theuth" className="mt-[clamp(64px,9vw,120px)] border-t border-well bg-page/85 pt-[18px]">
           <div className="night-track">
             <div className="night-fill" />
             <Mono className="absolute bottom-[22px] left-[4.9%] whitespace-nowrap">18:42 goal</Mono>
@@ -48,7 +55,7 @@ export function Hero({ download }: { download: Download }) {
           </div>
         </div>
 
-        <div className="mt-[clamp(36px,5vw,64px)] grid border-t border-well md:grid-cols-3">
+        <div className="mt-[clamp(36px,5vw,64px)] grid border-t border-well bg-page/85 md:grid-cols-3">
           {DAY.map(([href, label, line]) => (
             <a
               key={href}

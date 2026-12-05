@@ -132,7 +132,7 @@ const TONE: Record<Tag, string> = {
 export function Overnight() {
   return (
     <Act id="overnight" time="22:04 to 06:40" label="Overnight" title="You sleep. It carries on.">
-      <div className="mb-[clamp(36px,5vw,64px)] grid border-t border-well md:grid-cols-3">
+      <div className="mb-[clamp(36px,5vw,64px)] grid border-t border-well bg-page/85 md:grid-cols-3">
         {VERBS.map(([n, h, p]) => (
           <div
             key={n}

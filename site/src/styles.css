@@ -24,7 +24,11 @@
   --info: #5b8f8a;
   --success: #4f9c7c;
   --amber: #d99a2b;
+  /* pyramid: polished Tura casing, the sand it stands on lit by a low sun, the shadow it casts */
+  --casing: 240 232 216;
+  --sand: 132 100 62;
   --shadow-rgb: 6 5 4;
+  --halo: 0.5;
 }
 
 @media (prefers-color-scheme: light) {
@@ -44,7 +48,10 @@
     --info: #3d6b66;
     --success: #265c47;
     --amber: #a86b14;
+    --casing: 246 240 228;
+    --sand: 222 198 156;
     --shadow-rgb: 44 38 32;
+    --halo: 0.15;
   }
 }
 
@@ -73,8 +80,9 @@ html {
   -webkit-font-smoothing: antialiased;
 }
 
-/* The page colour lives on html, never on body: Fumadocs' preset (css/lib/base.css) gives body
-   `background-color: var(--color-fd-background)`; keep body transparent so html stays the one source. */
+/* The page colour lives on html, never on body. The pyramid's .stage is fixed at z-index -1: it paints above the root
+   background but below the document only while body itself has no background. Fumadocs' preset (css/lib/base.css)
+   gives body `background-color: var(--color-fd-background)`, which covered the pyramid; keep body transparent. */
 body {
   background: transparent;
 }
@@ -342,4 +350,13 @@ body::after {
 .btn:disabled:hover {
   background: transparent;
   border-color: var(--char);
+}
+
+/* The pyramid's stage: fixed behind the document. */
+.stage {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
 }
