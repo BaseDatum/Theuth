@@ -11,7 +11,7 @@ Notebooks are different from [knowledge](/docs/workspace/knowledge): knowledge i
 
 - **Three columns.** Sources, chat and notes side by side; under 768 px wide they stack as tabs. Each side column can be collapsed (**Collapse sources**, **Collapse notes**).
 - **Sources are read-only documents.** On ingest, theuth converts the original into markdown with block ids and keeps the original bytes in the local attachment store. Block ids are what citations point at.
-- **One insight per source.** At the end of ingest a cheap model writes one default insight (a dense summary). More insight kinds are available on demand from the source page (**Key insights**, **Open questions**, **Table of contents**), and any insight can be **Promoted to a note**.
+- **One insight per source.** At the end of ingest a cheap model writes one default insight (a dense summary). More insight kinds are available on demand from the source page (**Run ▾**: **Key insights**, **Open questions**, **Table of contents**, plus any custom insight skills), and any insight can be promoted with **Promote to note**.
 - **A context dial per item.** Each note, source and chat in the notebook has a four-state dial for each chat thread (see below).
 - **Hybrid search.** Notes and sources are chunked and indexed with SQLite FTS5 (keywords) and `vec0` (vectors) and the two rankings are fused. Embeddings come from a local model.
 
@@ -26,10 +26,10 @@ Open a notebook and use **+ Add** on the Sources column.
 | **Meeting…** | A recorded meeting's transcript (see [Meetings](/docs/workspace/meetings)) |
 | **Paste** | Pasted text, with an optional title |
 | **Chat…** | A past chat session |
-| **Confluence** | A Confluence page, by URL or id, read through your Confluence MCP server |
-| **Jira** | A Jira issue, by key, read through your Jira MCP server |
+| **Confluence** | A Confluence page, by URL or id: the dialog calls the `get_page` tool of the MCP server named `confluence` |
+| **Jira** | A Jira issue, by key: the dialog calls the `get_issue` tool of the MCP server named `jira` |
 
-So the origins are: file, URL, meeting, pasted text, past chat, Confluence page, Jira issue, YouTube video, audio file and video file. Confluence and Jira need the matching [MCP](/docs/reference/mcp) server configured. YouTube audio download uses `yt-dlp`.
+So the origins are: file, URL, meeting, pasted text, past chat, Confluence page, Jira issue, YouTube video, audio file and video file. Confluence and Jira need an [MCP](/docs/reference/mcp) server with that name and tool configured (agents can use `source_add` with any server and tool instead). YouTube audio download uses `yt-dlp`.
 
 A source can be refreshed (re-fetched from its origin). A source that is in several notebooks shows **In notebooks** with links to each.
 
@@ -72,7 +72,7 @@ Links survive copy and paste because they are ordinary markdown links.
 
 ## Ask across notebooks
 
-**Ask across notebooks** (on the notebooks list) asks one question over several notebooks. theuth plans the question into branches, searches each branch's notebooks in parallel, writes a partial answer per branch and then one synthesis whose citations point into each notebook. Chips whose target was not among the retrieved passages are dropped. The run is shown live (plan, branches, answer) and is saved as a chat; **Save the answer as a note into** stores the answer in a notebook of your choice.
+**Ask across notebooks** (on the notebooks list; or `/ask [question]` in a desktop composer) asks one question over several notebooks. theuth plans the question into branches, searches each branch's notebooks in parallel, writes a partial answer per branch and then one synthesis whose citations point into each notebook. Chips whose target was not among the retrieved passages are dropped. The run is shown live (plan, branches, answer) and is saved as a chat; **Save the answer as a note into** stores the answer in a notebook of your choice.
 
 ## Overviews
 
@@ -111,6 +111,8 @@ Notes in a notebook can contain runnable code cells, like any note. The agent ca
 | `notebook_ask` | read-only | Ask across notebooks |
 | `notebook_overviews` | read-only | List a notebook's overviews |
 | `notebook_overview_run` | mutating | Generate or regenerate an overview |
+| `insight_run` | mutating | Write one insight about a source (a built-in kind or a notebook insight skill) |
+| `insight_promote` | mutating | Promote a source's insight to a new note |
 
 See [Tools and permissions](/docs/reference/tools-permissions) for what risk levels mean.
 
@@ -122,12 +124,15 @@ Keys live under `notebooks:` in `~/.theuth/config.yaml`.
 |---|---|---|
 | `embedding_model` | `embed-gte-modernbert-base` | Checkpoint directory under `<data_dir>/models/`; never a `provider/model` |
 | `chunk_tokens` | `400` | Chunk size for the search index |
+| `chunk_overlap` | `0.15` | Overlap between chunks, as a share of `chunk_tokens` (whole tail blocks) |
+| `chunk_min_tokens` | `5` | Chunks shorter than this are dropped |
 | `insight_default` | `true` | Write one insight per source at ingest |
 | `insight_model` | unset | `provider/model` for insights; unset uses `agent.title_model`, else the session model |
 | `insight_input_tokens` | `24000` | How much of a source the insight reads |
-| `max_source_bytes` | 25 MiB | Largest original accepted |
+| `max_source_bytes` | 32 MiB | Largest original accepted |
 | `max_source_chars` | `2000000` | Larger derived markdown is cut with a notice |
 | `ingest_concurrency` | `2` | Ingest jobs at once |
+| `mcp.confluence_tool`, `mcp.jira_tool` | unset | MCP tool names whose results are recorded as Confluence or Jira sources |
 | `youtube_route` | `auto` | `auto`, `captions` or `audio` |
 | `youtube_langs` | `[en]` | Caption languages in preference order |
 | `youtube_ytdlp` | unset | Path to `yt-dlp`; unset uses `PATH` |
