@@ -98,7 +98,7 @@ pub fn base_class(item: &AttentionItem) -> BaseClass {
 fn paused_budget(item: &AttentionItem) -> bool {
     item.detail
         .as_deref()
-        .is_some_and(|d| d.starts_with("paused"))
+        .is_some_and(|d| d.starts_with("paused") || d.starts_with("wakes held"))
 }
 
 /// 207 E3: a `blocked:<task>` item whose only blockers were left to the agent.

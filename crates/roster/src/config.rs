@@ -26,11 +26,54 @@ pub struct RosterConfig {
     /// default for new sessions. Written back by [`crate::SetTheuthEffort`] (and
     /// cleared or dropped by [`crate::SetTheuthModel`]); the roster keeps the live value.
     pub theuth_effort: Option<String>,
+    /// Runtime overrides for the built-in `theuth` root agent (`roster.theuth`),
+    /// matching agent front matter keys (`tools`, `mcp`, `budget`, `memory`,
+    /// `memory_model`, `memory_effort`, `streams`, `view_bytes`, `tail_*`,
+    /// `profile`, `runs_in`). Merged over `file::default_agent`.
+    pub theuth: TheuthOverrides,
     /// 155 §7.4: an attention item's `alert` becomes visible only after this
     /// many ms, if the item is still there (herdr's re-checking delay).
     pub alert_delay_ms: u64,
     /// 207: `roster.attention` — the flat list's score weights and timers.
     pub attention: AttentionConfig,
+}
+
+/// Runtime overrides for the built-in `theuth` root agent under `roster.theuth`
+/// in `config.yaml`. Keys match agent front matter; absent/`None` entries fall
+/// back to [`crate::file::default_agent`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TheuthOverrides {
+    /// Risk ceiling: `read_only` | `mutating` | `destructive`.
+    pub tools: Option<String>,
+    /// MCP allowlist: `None` = all servers, `Some([])` = none, `Some(list)` = only those.
+    pub mcp: Option<Vec<String>>,
+    /// Monthly cap: `none` or `<amount> <CUR>/month`.
+    pub budget: Option<String>,
+    /// Placement pin: `any` | `vm` | `vm:<name>`.
+    pub runs_in: Option<String>,
+    /// Context memory mode: `epochs` | `fractal` | `endless` | `log`.
+    pub memory: Option<String>,
+    /// Compactor model for the desk session.
+    pub memory_model: Option<String>,
+    /// Compactor effort for `memory_model`.
+    pub memory_effort: Option<String>,
+    /// Maximum concurrent streams (`1..=8`).
+    pub streams: Option<u8>,
+    /// Per-agent view budget in bytes (`16_000..=256_000`).
+    pub view_bytes: Option<u32>,
+    /// Tail sizing mode: `fixed` | `scaled`.
+    pub tail_mode: Option<String>,
+    /// Fixed tail low mark in bytes (`8_000..=256_000`).
+    pub tail_low_bytes: Option<u32>,
+    /// Fixed tail high mark in bytes (`16_000..=512_000`).
+    pub tail_high_bytes: Option<u32>,
+    /// Scaled tail low share (`0.02..=0.40`).
+    pub tail_low_share: Option<f64>,
+    /// Scaled tail high share (`0.05..=0.60`).
+    pub tail_high_share: Option<f64>,
+    /// Compactor profile: `auto` | `standard` | `small`.
+    pub profile: Option<String>,
 }
 
 impl Default for RosterConfig {
@@ -43,6 +86,7 @@ impl Default for RosterConfig {
             max_rounds: 3,
             theuth_model: None,
             theuth_effort: None,
+            theuth: TheuthOverrides::default(),
             alert_delay_ms: 2000,
             attention: AttentionConfig::default(),
         }

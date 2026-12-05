@@ -362,6 +362,264 @@ pub fn default_agent(data_dir: &Path, model: Option<String>) -> AgentFile {
     }
 }
 
+/// Merge `roster.theuth` config overrides onto a synthesised `theuth`
+/// [`AgentFile`]. Invalid values in a hand-edited `config.yaml` are logged and
+/// ignored so boot never breaks.
+pub fn apply_theuth_overrides(f: &mut AgentFile, o: &crate::config::TheuthOverrides) {
+    if let Some(t) = trimmed(o.tools.clone()) {
+        if matches!(t.as_str(), "read_only" | "mutating" | "destructive") {
+            f.tools = Some(t);
+        } else {
+            tracing::warn!(
+                tools = %t,
+                "roster.theuth.tools: expected read_only|mutating|destructive; ignoring"
+            );
+        }
+    }
+    if let Some(m) = &o.mcp {
+        f.mcp = Some(
+            m.iter()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect(),
+        );
+    }
+    if let Some(b) = trimmed(o.budget.clone()) {
+        match b.parse::<Budget>() {
+            Ok(budget) => f.budget = budget,
+            Err(e) => tracing::warn!("roster.theuth.{e}; ignoring"),
+        }
+    }
+    if let Some(r) = trimmed(o.runs_in.clone()) {
+        match r.parse::<RunsIn>() {
+            Ok(runs_in) => f.runs_in = runs_in,
+            Err(e) => tracing::warn!("roster.theuth.{e}; ignoring"),
+        }
+    }
+    if let Some(m) = trimmed(o.memory.clone()) {
+        let wire = if m == "fractal" { "endless" } else { m.as_str() };
+        match wire.parse::<agent::MemoryMode>() {
+            Ok(mode) => f.memory = Some(mode),
+            Err(_) => tracing::warn!(
+                memory = %m,
+                "roster.theuth.memory: expected epochs|fractal|endless|log; ignoring"
+            ),
+        }
+    }
+    f.memory_model = trimmed(o.memory_model.clone());
+    f.memory_effort = if f.memory_model.is_some() {
+        trimmed(o.memory_effort.clone())
+    } else {
+        None
+    };
+    if let Some(s) = o.streams {
+        if (1..=8).contains(&s) {
+            f.streams = s;
+        } else {
+            tracing::warn!(streams = s, "roster.theuth.streams: expected 1..=8; ignoring");
+        }
+    }
+    if let Some(b) = o.view_bytes {
+        if (16_000..=256_000).contains(&b) {
+            f.view_bytes = Some(b);
+        } else {
+            tracing::warn!(
+                view_bytes = b,
+                "roster.theuth.view_bytes: expected 16000..=256000; ignoring"
+            );
+        }
+    }
+    if let Some(m) = trimmed(o.tail_mode.clone()) {
+        match m.parse::<agent::TailMode>() {
+            Ok(mode) => f.tail_mode = Some(mode),
+            Err(_) => tracing::warn!(
+                tail_mode = %m,
+                "roster.theuth.tail_mode: expected fixed|scaled; ignoring"
+            ),
+        }
+    }
+    let low_b = o.tail_low_bytes.filter(|b| {
+        let ok = (8_000..=256_000).contains(b);
+        if !ok {
+            tracing::warn!(
+                tail_low_bytes = *b,
+                "roster.theuth.tail_low_bytes: expected 8000..=256000; ignoring"
+            );
+        }
+        ok
+    });
+    let high_b = o.tail_high_bytes.filter(|b| {
+        let ok = (16_000..=512_000).contains(b);
+        if !ok {
+            tracing::warn!(
+                tail_high_bytes = *b,
+                "roster.theuth.tail_high_bytes: expected 16000..=512000; ignoring"
+            );
+        }
+        ok
+    });
+    if let (Some(lo), Some(hi)) = (low_b, high_b)
+        && hi <= lo
+    {
+        tracing::warn!(
+            tail_low_bytes = lo,
+            tail_high_bytes = hi,
+            "roster.theuth.tail_high_bytes must be above tail_low_bytes; ignoring both"
+        );
+    } else {
+        f.tail_low_bytes = low_b;
+        f.tail_high_bytes = high_b;
+    }
+    let low_s = o.tail_low_share.filter(|v| {
+        let ok = (0.02..=0.40).contains(v);
+        if !ok {
+            tracing::warn!(
+                tail_low_share = *v,
+                "roster.theuth.tail_low_share: expected 0.02..=0.40; ignoring"
+            );
+        }
+        ok
+    });
+    let high_s = o.tail_high_share.filter(|v| {
+        let ok = (0.05..=0.60).contains(v);
+        if !ok {
+            tracing::warn!(
+                tail_high_share = *v,
+                "roster.theuth.tail_high_share: expected 0.05..=0.60; ignoring"
+            );
+        }
+        ok
+    });
+    if let (Some(lo), Some(hi)) = (low_s, high_s)
+        && hi <= lo
+    {
+        tracing::warn!(
+            tail_low_share = lo,
+            tail_high_share = hi,
+            "roster.theuth.tail_high_share must be above tail_low_share; ignoring both"
+        );
+    } else {
+        f.tail_low_share = low_s;
+        f.tail_high_share = high_s;
+    }
+    if let Some(p) = trimmed(o.profile.clone()) {
+        match p.parse::<agent::Profile>() {
+            Ok(profile) => f.profile = Some(profile),
+            Err(_) => tracing::warn!(
+                profile = %p,
+                "roster.theuth.profile: expected auto|standard|small; ignoring"
+            ),
+        }
+    }
+}
+
+/// Validate the runtime fields of a `theuth` [`AgentFile`] (same rules as
+/// [`parse`]) and convert them into [`crate::config::TheuthOverrides`].
+pub fn validate_theuth_runtime(f: &AgentFile) -> Result<crate::config::TheuthOverrides, String> {
+    let tools = trimmed(f.tools.clone());
+    if let Some(t) = &tools
+        && !matches!(t.as_str(), "read_only" | "mutating" | "destructive")
+    {
+        return Err(format!(
+            "tools: expected read_only|mutating|destructive, got {t:?}"
+        ));
+    }
+    let tools = tools.filter(|t| t != "destructive");
+    let mcp = f.mcp.as_ref().map(|l| {
+        l.iter()
+            .map(|m| m.trim().to_owned())
+            .filter(|m| !m.is_empty())
+            .collect()
+    });
+    let budget = match &f.budget {
+        Budget::None => None,
+        Budget::Monthly { amount, currency } => {
+            let cur = currency.trim();
+            if !(amount.is_finite()
+                && *amount >= 0.0
+                && !cur.is_empty()
+                && cur.chars().all(|c| c.is_ascii_alphabetic()))
+            {
+                return Err(format!(
+                    "budget: expected `none` or `<amount> <CUR>/month`, got `{}`",
+                    f.budget
+                ));
+            }
+            Some(format!("{amount} {}/month", cur.to_ascii_uppercase()))
+        }
+    };
+    let runs_in = (!f.runs_in.is_any()).then(|| f.runs_in.to_string());
+    if let Some(b) = f.view_bytes
+        && !(16_000..=256_000).contains(&b)
+    {
+        return Err(format!("view_bytes: expected 16000..=256000, got {b}"));
+    }
+    if let Some(lo) = f.tail_low_bytes
+        && !(8_000..=256_000).contains(&lo)
+    {
+        return Err(format!(
+            "tail_low_bytes: expected 8000..=256000, got {lo}"
+        ));
+    }
+    if let Some(hi) = f.tail_high_bytes
+        && !(16_000..=512_000).contains(&hi)
+    {
+        return Err(format!(
+            "tail_high_bytes: expected 16000..=512000, got {hi}"
+        ));
+    }
+    if let (Some(lo), Some(hi)) = (f.tail_low_bytes, f.tail_high_bytes)
+        && hi <= lo
+    {
+        return Err(format!(
+            "tail_high_bytes: {hi} must be above tail_low_bytes {lo}"
+        ));
+    }
+    if let Some(lo) = f.tail_low_share
+        && !(0.02..=0.40).contains(&lo)
+    {
+        return Err(format!("tail_low_share: expected 0.02..=0.4, got {lo}"));
+    }
+    if let Some(hi) = f.tail_high_share
+        && !(0.05..=0.60).contains(&hi)
+    {
+        return Err(format!("tail_high_share: expected 0.05..=0.6, got {hi}"));
+    }
+    if let (Some(lo), Some(hi)) = (f.tail_low_share, f.tail_high_share)
+        && hi <= lo
+    {
+        return Err(format!(
+            "tail_high_share: {hi} must be above tail_low_share {lo}"
+        ));
+    }
+    if !(1..=8).contains(&f.streams) {
+        return Err(format!("streams: expected 1..=8, got {}", f.streams));
+    }
+    let memory_model = trimmed(f.memory_model.clone());
+    let memory_effort = if memory_model.is_some() {
+        trimmed(f.memory_effort.clone())
+    } else {
+        None
+    };
+    Ok(crate::config::TheuthOverrides {
+        tools,
+        mcp,
+        budget,
+        runs_in,
+        memory: f.memory.map(|m| m.to_string()),
+        memory_model,
+        memory_effort,
+        streams: (f.streams > 1).then_some(f.streams),
+        view_bytes: f.view_bytes,
+        tail_mode: f.tail_mode.map(|m| m.to_string()),
+        tail_low_bytes: f.tail_low_bytes,
+        tail_high_bytes: f.tail_high_bytes,
+        tail_low_share: f.tail_low_share,
+        tail_high_share: f.tail_high_share,
+        profile: f.profile.map(|p| p.to_string()),
+    })
+}
+
 /// Every `*.md` in `dir` (non-recursive; names starting with `.` ignored),
 /// sorted by name: `(stem, parse result)`. Missing dir → empty; an unreadable
 /// file → `Err` with the io error.
