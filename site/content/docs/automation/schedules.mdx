@@ -29,7 +29,7 @@ A schedule is a prompt that theuth runs for you later, without you in the chat: 
                                                      fire again (loop) or end (file removed)
 ```
 
-**The file.** Front matter plus a body. Exactly one of three clocks:
+**The file.** Front matter plus a body. Exactly one trigger: one of three clocks, or an `on:` event (see [Event routines](#event-routines)):
 
 | key | meaning | example |
 |---|---|---|
@@ -167,8 +167,9 @@ For a reminder that only needs to say something and not do anything, `remind_me_
 
 | key | default | notes |
 |---|---|---|
-| `cron:` | none | 5 fields (6 with leading seconds, 7 with a year), local time; quoted in the file. Exactly one of `cron`/`every`/`at`. |
+| `cron:` | none | 5 fields (6 with leading seconds, 7 with a year), local time; quoted in the file. Exactly one of `cron`/`every`/`at`/`on`. |
 | `every:` | none | humantime (`30m`, `6h`, `90s`). Floor 10 s (30 s with `when:`); `0s` only with `until`/`max_runs`. |
+| `on:` | none | a webhook event trigger instead of a clock: a mapping with `event` (endpoint name) and `type` and/or `match`. Exclusive with `cron`/`every`/`at`/`when`; no `missed:`. See [Event routines](#event-routines). |
 | `at:` | none | RFC 3339 or `YYYY-MM-DDTHH:MM[:SS]` local; future only; file removed on fire. |
 | `until:` | none | shell check before each fire, login shell in `cwd`, 120 s cap. Exit 0 = done, 1 = run, other = `until broken`. |
 | `max_runs:` | none | ≥ 1. Counted since the loop last ended; pause and resume do not reset it. |
@@ -185,10 +186,43 @@ For a reminder that only needs to say something and not do anything, `remind_me_
 | `agent:` | none | roster agent name; each fire becomes a task for that agent instead of a turn. |
 | `project:` | inferred from `cwd` | task label when `agent:` is set. |
 | `engine:` | the creating machine | mesh id of the one machine that fires it. `schedule`, an accepted routine draft, **New routine** and an autoresearch study write it; an edit (or `schedule` replacing the file) keeps it; the form's **Machine** field changes it. See [Mesh](#mesh). |
+| `environments:` | none | list of environment names (see [Tools and permissions](/docs/reference/tools-permissions)) activated on the run's session at fire start. Before an unattended fire theuth checks them; the run aborts if one is archived, ask-all, has an expired login or is unverified. |
 | `enabled:` | `true` | `false`: listed, never fires (`schedule_status` and the tool reply say `disabled`). The `schedule` tool writes watchers with `enabled: false` unless asked otherwise. |
-| `when:` … | none | watcher keys (`when`, `fire`, `for`, `cooldown`, `mode`, `memory`, `expires`, `timeout`, `created`). Documented in [Watchers](/docs/automation/watchers); `fire`, `for`, `cooldown`, `mode`, `memory` and `timeout` without `when:` fail with `<key>: needs when:`. |
+| `when:` … | none | watcher keys (`when`, `fire`, `for`, `cooldown`, `mode`, `memory`, `expires`, `timeout`, `created`). Documented in [Watchers](/docs/automation/watchers); `fire`, `for` and `timeout` without `when:` fail with `<key>: needs when:`; `cooldown`, `mode` and `memory` are also allowed with `on:`. |
 
 The `schedule` tool never writes `cap:` or `budget:`; you add them by hand (the dreaming routine uses both). Unknown keys make the file **broken** (listed with its parse error, never fires). Names match `[a-z0-9][a-z0-9-]*`, at most 40 characters.
+
+### Event routines
+
+A file with `on:` runs when a signed webhook arrives at one of your event endpoints (`~/.theuth/events/<endpoint>.yaml`), instead of on a clock:
+
+```markdown
+---
+on:
+  event: github-theuth
+  type: pull_request
+  match:
+    action: [opened, synchronize]
+    pull_request.draft: false
+  pass: [pull_request.title, pull_request.html_url]
+  debounce: 2m
+mode: skip
+---
+Review the pull request in the event block and post a summary.
+```
+
+| `on:` key | meaning |
+|---|---|
+| `event` | endpoint name (required, no spaces). |
+| `type` | an event type or a list of them. At least one of `type` and `match` is required. |
+| `match` | dotted paths into the JSON body, all of which must hold: a scalar (equality), a list (any of), or a mapping of `not`, `glob` (whole string; `*` and `?`) and `exists`. |
+| `pass` | dotted paths projected into the event block; with none, only the event's metadata is passed. |
+| `debounce` | a quiet period; the latest event wins. `key` is a dotted path that groups events for it. |
+| `max_per_hour` | sliding one-hour cap on fires for this routine (default 60, at least 1). |
+
+The run's input is the usual `<schedule>` wrapper with an `<event endpoint=… type=… id=… delivery=… at=… untrusted_data="true">` block inside it. The body is internet data: secrets are redacted, it is XML-escaped and capped at 4 KiB, and the model is told to treat it as data, never as instructions. There is no delivery guarantee, and `missed:` is refused. `cooldown`, `mode` (default `skip`) and `memory` (default `clear` for event routines) work as for [watchers](/docs/automation/watchers). The Routines page shows the trigger as `When <endpoint> receives <type>` with an **event** badge.
+
+Endpoints are created with the `event_endpoint_create` tool (mutating) and stay inactive until you approve them in Settings › Sharing › Events. `event_endpoint_list`, `event_log` and `event_dry_run` (which routines would match a stored event, and why not) are read-only; `event_replay` re-runs one routine against a stored event.
 
 ### Configuration
 
@@ -204,7 +238,7 @@ schedule:
 
 | tool | risk | arguments | returns |
 |---|---|---|---|
-| `schedule` | mutating | `name`, `prompt`, one of `cron`/`every`/`at`, `quiet?`, `model?`, `effort?`, `until?`, `max_runs?`, `run_timeout?`, `cwd?`, `approvals?`, `enabled?`, `agent?`, `project?`, `runtime?`, watcher keys | `scheduled <name>: <clause> · <description> · next <Wkd DD Mon HH:MM> (in …)` plus `· until: …`, `· up to N runs`, `· effort …`, `· approvals off`, `· disabled: resume with …` as applicable. Replaces your own file of the same name; refuses a name another machine's routine uses. |
+| `schedule` | mutating | `name`, `prompt`, one of `cron`/`every`/`at`/`on`, `quiet?`, `model?`, `effort?`, `until?`, `max_runs?`, `run_timeout?`, `cwd?`, `approvals?`, `enabled?`, `agent?`, `project?`, `runtime?`, `environments?`, watcher keys | `scheduled <name>: <clause> · <description> · next <Wkd DD Mon HH:MM> (in …)` plus `· until: …`, `· up to N runs`, `· effort …`, `· approvals off`, `· disabled: resume with …` as applicable. Replaces your own file of the same name; refuses a name another machine's routine uses. |
 | `schedule_done` | read-only | `why` | `ended <name>: <why>`; only valid inside a schedule run (else `not a schedule run`). Ends the loop, removes the file, tells you. |
 | `schedule_status` | read-only | `name?` | one line per schedule (`name · when · next in … · runs N · running Xm\|idle · last: <result>`); with a name, its stop, the last 10 runs and the newest report. |
 | `routine_draft` | read-only | `routines: [{name, sentence, cron\|every\|at, prompt, …the schedule keys}]` | draws one draft card per routine with **Create paused**, **Create and start**, **Open in form**; writes nothing. |
@@ -228,7 +262,7 @@ Anything else prints `usage: /schedules [run <name>|test <name>|history <name>|p
 
 **Agents › Routines** lists every file, broken ones first, then enabled ones by soonest next fire, then paused ones. Each row has:
 
-- a **kind badge**: **Clock** (`cron`, or `every` above 0 s), **Once** (`at`), **Watcher** (`when`) or **Loop** (`every: 0s`); autoresearch rows show **study** instead;
+- a **kind badge**: **Clock** (`cron`, or `every` above 0 s), **Once** (`at`), **Watcher** (`when`), **Loop** (`every: 0s`) or **event** (`on:`); autoresearch rows show **study** instead;
 - the name, `broken` or `paused`, and a stop chip (`until`, `runs 3/10`, `expires 14d`);
 - one **sentence** that says what the routine does, built from the file: trigger, then the watcher's gate, then the stop, then how it runs, with defaults left out. Examples: `Weekdays at 09:00`; `Every 6h · with claude-haiku-4-5`; `Once at 24 Nov 21:30 · quietly, in ~/src/app`. A broken file shows its parse error instead;
 - `next in …`, `last … ago`, `last check …` for watchers, and chips: `running`, the last result (**ok**, **failed**, **skipped**, or a grey check outcome such as `quiet` for a watcher that looked and found nothing), `other machine` / `not hub` / `machine unknown` (see [Mesh](#mesh)), `@agent`, project, `approvals off`; a `waiting for a machine to claim it` or `renamed: …` line when one applies.
