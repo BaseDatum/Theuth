@@ -1,12 +1,24 @@
 import { RectangleHorizontal } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { Action } from '@/components/editor/DocumentPage'
-import { label as chordLabel, matches as matchesChord } from '@/lib/chord'
+import { isApple, label as chordLabel } from '@/lib/chord'
 
 /** Per-device, for every note (like the outline rail's `theuth:note-outline-open`). */
 export const WIDE_STORAGE_KEY = 'theuth:note-wide'
-/** `Alt+W`: no other binding uses it (`lib/shortcuts.ts`, the editor and find bar chords all want ⌘/Ctrl). */
-export const WIDE_CHORD = 'Alt+W'
+/**
+ * ⌘⇧U / Ctrl+Shift+U: types no character on any layout (Option+W typed `∑`), and no other binding uses it
+ * (`lib/shortcuts.ts`, the editor, find bar and whiteboard chords; ⌘U alone is underline, ⌘Y the whiteboard's redo).
+ * Matched on `key`, not `code`, so the key labelled U works on AZERTY and Dvorak.
+ */
+export const WIDE_KEY = 'u'
+const wideChord = (): string => `${isApple() ? 'Super' : 'Control'}+Shift+${WIDE_KEY.toUpperCase()}`
+
+/** Exactly the chord: Shift + (⌘ on Apple, Ctrl elsewhere), no Alt, not a repeat, not an IME composition. */
+export function isWideKey(e: KeyboardEvent): boolean {
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.altKey || !e.shiftKey) return false
+  if (e.key.toLowerCase() !== WIDE_KEY) return false
+  return isApple() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
+}
 
 function defaultStorage(): Storage | null {
   try {
@@ -49,16 +61,17 @@ export function useWidePreference(): [boolean, (next: boolean | ((prev: boolean)
   return [wide, setWide]
 }
 
-/** The header toggle next to the outline button; mounted only where the layout applies, it also owns the `Alt+W` key. */
+/** The header toggle next to the outline button; mounted only where the layout applies, it also owns the chord. */
 export function WideLayoutAction({ wide, onToggle }: { wide: boolean; onToggle: () => void }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || !matchesChord(WIDE_CHORD, e)) return
+      if (!isWideKey(e)) return
       e.preventDefault()
       onToggle()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [onToggle])
-  return <Action label="Wide layout" tip={`Wide layout (${chordLabel(WIDE_CHORD)})`} icon={RectangleHorizontal} onClick={onToggle} pressed={wide} />
+  const chord = wideChord()
+  return <Action label="Wide layout" tip={`Wide layout (${chordLabel(chord)})`} keys={chord.replace('Super', 'Meta')} icon={RectangleHorizontal} onClick={onToggle} pressed={wide} />
 }

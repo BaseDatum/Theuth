@@ -165,6 +165,7 @@ export function useNotebookBack(kind: ItemKind, item: string, nb: string | undef
 export function Action({
   label,
   tip,
+  keys,
   icon: Icon,
   onClick,
   pressed,
@@ -173,6 +174,8 @@ export function Action({
   label: string
   /** The tooltip when it says more than the accessible name (a shortcut). */
   tip?: string
+  /** `aria-keyshortcuts` of the action's key chord (`Meta+Shift+U`). */
+  keys?: string
   icon: ComponentType<{ className?: string }>
   onClick: () => void
   pressed?: boolean
@@ -186,6 +189,7 @@ export function Action({
           className="size-11 rounded-xl"
           aria-label={label}
           aria-pressed={pressed}
+          aria-keyshortcuts={keys}
           disabled={disabled}
           onClick={onClick}
         >
