@@ -70,6 +70,11 @@ export const LEDGER: { group: string; doc: string; items: [string, string, strin
         "Every MCP server you already have, with tokens that never sit in a file.",
       ],
       [
+        "harnesses",
+        "Claude Code, Codex, OpenCode, omp and Antigravity (agy acp) run over the Agent Client Protocol, as top-level chats you start from the new-chat picker or as children theuth briefs and checks. Add one in Settings → Agent → Harnesses or with /acp add, then probe it and log in from its row. Every permission prompt reaches you as the usual Allow or Deny card in the chat, the Inbox, the terminal, your phone and your messengers; /model and /effort reach the harness's own settings, and an interrupted turn is reloaded or resumed with a handoff note. A peer message steers a running turn where the harness allows it; Antigravity queues it until the turn ends.",
+        "The coding agents you already pay for, signed in as you, under one chat and one approval queue.",
+      ],
+      [
         "message_user",
         "Sends text and files to you on Slack, Signal, Telegram or WhatsApp while you are not looking at the chat; diagrams in the message arrive as pictures.",
         "It can finish the job after you close the laptop and tell you where the result is.",
@@ -104,6 +109,16 @@ export const LEDGER: { group: string; doc: string; items: [string, string, strin
         "app",
         "Interactive screens in OpenUI Lang: a dashboard, a control panel, a form. Buttons and inputs bind to your installed tools and run them live, without another model turn. The press is the approval. Ninety-seven curated components, from Tabs and Steps to radar charts, Gantt and Sankey diagrams and a Graph that lights up the node an app is talking about. A reply can carry a static openui card inline; Open as app publishes it, no model turn. Apps run in the desktop app and the browser UI; the TUI, Slack, Signal, Telegram and WhatsApp get a receipt and the source.",
         "A tool the agent builds once and you use for months.",
+      ],
+      [
+        "decks",
+        "A live dashboard document: markdown, json-render, OpenUI and sandboxed HTML sections on a twelve column grid that you and the agent edit together, fed by a Python script that runs in its own Monty session on this engine, on an interval, a cron or on demand. The agent writes the script, dry-runs it with deck_script_check and proposes it; it runs only once you approve it. Declared actions turn buttons into live handlers whose results go only to the caller, sustained metric thresholds can start routines and a Deck embeds as a live card on a whiteboard. The Deck keeps updating with no window open, and deck_render shows the agent a picture of every section.",
+        "A status board for your own systems that stays current with the window closed and runs nothing you have not approved.",
+      ],
+      [
+        "whiteboards",
+        "An infinite canvas of versioned cards: HTML page mockups at phone, tablet or desktop size, diagrams, notes, code excerpts, diffs, images, terminals, web views, live tasks, live Decks, 3D models and stickies, grouped in frames and joined by links. Refining a card stacks a version you can scrub back through; a rejected direction is dimmed with its reason, never deleted. Your freehand ink, with Apple Pencil on the iPad, reaches the agent as feedback and is never turned into a link or an instruction by guesswork. The agent works the canvas with the wb_* tools.",
+        "Compare three variants side by side and point at what to change, instead of describing it in a chat.",
       ],
       [
         "visualize",
@@ -162,7 +177,7 @@ export const LEDGER: { group: string; doc: string; items: [string, string, strin
       ],
       [
         "subagents",
-        "spawn_subagent runs a child session on this machine, on another engine in the mesh or in an external harness over the Agent Client Protocol: Claude Code, Codex, OpenCode or omp, with the model, effort and tool cap you give it. tools=read_only|mutating|destructive is a ceiling the child cannot raise, the minimum over its ancestors. Subagents those harnesses spawn themselves show as watch-only children with live state and transcript. A child that stalls wakes its parent once; wait_peer waits on a child's state and survives a restart. discover_peers reports who is working, with jobs, terminals and tags; send_message takes one address or sixteen. agent.communication, unset, is on while this engine has a paired machine or a contact.",
+        "spawn_subagent runs a child session on this machine, on another engine in the mesh or in an external harness over the Agent Client Protocol: Claude Code, Codex, OpenCode, omp or Antigravity, with the model, effort and tool cap you give it. tools=read_only|mutating|destructive is a ceiling the child cannot raise, the minimum over its ancestors. Subagents those harnesses spawn themselves show as watch-only children with live state and transcript. A child that stalls wakes its parent once; wait_peer waits on a child's state and survives a restart. discover_peers reports who is working, with jobs, terminals and tags; send_message takes one address or sixteen. agent.communication, unset, is on while this engine has a paired machine or a contact.",
         "Fan out to the coding agents you already use and see inside their own fan-out, with the approvals in one place.",
       ],
       [
@@ -221,6 +236,11 @@ export const LEDGER: { group: string; doc: string; items: [string, string, strin
         "approvals",
         "Each tool carries a risk class, read_only, mutating or destructive, and tools.policy maps each class to allow, ask or deny; the default allows read_only and asks for the rest. Any argument carrying a {{secret:NAME}} at least asks. The card lands in the thread you are in. /approvals off for a session, or for good. The class is the tool's, not the effect's: web reads and most browser calls are read_only, unless the browser is acting on a signed-in site. A human-only tool, share_publish today, is approved only by you in person, on a surface you own; never another chat user, the double, an app button or a policy switch.",
         "One dial over every tool, with a clear line on what it does and does not catch.",
+      ],
+      [
+        "environments",
+        "A named bundle of access you switch on per chat: variables, vault secret references, generated config files such as a kubeconfig, path and host rules, MCP servers, sign-in commands and an approval policy with a fence from open to strict. A chat with none on runs as the machine; switching one on narrows what the chat can touch to what it lists. The agent can draft one with env_put and test it with env_test; only you approve it or switch it on, and an expired sign-in comes back as a card for you to press. An environment belongs to one machine and does not replicate.",
+        "Hand an agent the production kubeconfig for one chat and nothing else on the machine.",
       ],
       [
         "builtins",
@@ -315,7 +335,7 @@ export const LEDGER: { group: string; doc: string; items: [string, string, strin
     items: [
       [
         "link",
-        "Pair a phone or any browser with a QR through the relay. The uplink dials out; nothing listens on your machine. Noise end-to-end encryption; the relay keeps no state and no accounts, forwards encrypted frames and learns only frame sizes, timing, IP addresses and the harness id, never your messages or keys. Devices listed, renamed and revoked from /link. Self-host the relay with one compose file. A note or concept open on a paired device edits the same document live, cursors and names shown; offline keystrokes queue and replay on reconnect.",
+        "Pair a phone or any browser with a QR through the relay. The uplink dials out; nothing listens on your machine. Noise end-to-end encryption; the relay keeps no state and no accounts, forwards encrypted frames and learns only frame sizes, timing, IP addresses and the harness id, never your messages or keys. Devices listed, renamed and revoked from /link. The iPhone and iPad app is an open TestFlight beta. Self-host the relay with one compose file. A note or concept open on a paired device edits the same document live, cursors and names shown; offline keystrokes queue and replay on reconnect.",
         "Drive the harness from a phone without opening a port.",
       ],
       [
@@ -342,6 +362,16 @@ export const LEDGER: { group: string; doc: string; items: [string, string, strin
         "sandbox",
         "t mesh add --vm, or sandbox_create from the model, boots an isolated Linux desktop microVM on this machine with the host directories you share, joined to the mesh as an engine. sandbox_share, _snapshot, _restore, _resize, _pause, _takeover and more; t sandbox ls|start|stop|rm|desktop and /sandbox manage them, and the app shows the VM's desktop with Take over and Hand back. Apple silicon, or Linux with KVM; Intel Macs and Windows hosts are refused with a reason.",
         "Let it install, click and break things on a machine that is not yours, then snapshot it or throw it away.",
+      ],
+      [
+        "cloud nodes",
+        "Provision an always-on headless engine on DigitalOcean, Fly.io (beta), Kubernetes or an SSH host from the desktop app, and on DigitalOcean or Fly.io from the iPhone and iPad app too. It joins your mesh with a single-use ticket, takes no inbound ports and no SSH keys on a cloud VM, boots with a sealed vault, updates itself from signed releases and can offer a watchable desktop on DigitalOcean. Its terminal opens over the mesh, not over SSH.",
+        "Agents keep working after the laptop closes, on a machine in your own cloud account.",
+      ],
+      [
+        "events",
+        "Signed webhooks from GitHub, Stripe, Slack, Standard Webhooks or any HMAC or bearer sender reach a permanent public URL under your mesh's name. The edge only passes the connection through; your engine checks the method, address, size, rate and signature against a vault secret, stores the delivery in a log and starts the routines whose on: event trigger matches. Each endpoint is a file that stays inactive until you approve it; event_log, event_dry_run and event_replay show what matched and why. Public sharing must be on, and there is no delivery guarantee while the engine is offline, so host receivers on an always-on node.",
+        "A pull request opens or a payment fails and a routine starts, with nothing polling.",
       ],
       [
         "contacts",
@@ -372,6 +402,11 @@ export const LEDGER: { group: string; doc: string; items: [string, string, strin
         "signal",
         "t --link-signal pairs the daemon as a linked device. Texts become turns in a per-contact session; eyes while working, a check when done; approvals answered with a thumbs-up; owner-only /broadcast and /share stop; files land in an inbox.",
         "The agent in your pocket over the messenger you already trust.",
+      ],
+      [
+        "whatsapp",
+        "t --link-whatsapp pairs the daemon as a linked device, the way Signal does. Texts become turns in a per-contact session, with approvals, diagrams as pictures, owner-only /broadcast and files into an inbox; start a message with an agent's name and a colon to reach that agent. It speaks the unofficial WhatsApp Web protocol and ignores group chats, so link a spare number rather than your main account.",
+        "The agent in your pocket on the messenger most of the world already has.",
       ],
       [
         "telegram",
