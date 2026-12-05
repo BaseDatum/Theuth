@@ -29,7 +29,7 @@ All four tools are called from Python (`await ...`) and return a uniform `Receip
 
 | Tool | Exact Arguments | Purpose |
 |---|---|---|
-| `model_eval` | `script: str`, `dialect: "pipe"\|"compact" = "pipe"`, `strict: bool = False`, `unit: str?`, `base: str?`, `title: str?`, `render: bool = True`, `size: int = 1024` | Evaluate Forma-Pipe/Compact script → `.glb` artifact + optional 2×2 contact sheet PNG (attached to tool result for visual inspection, ≤ 1024 px). |
+| `model_eval` | `script: str`, `dialect: "pipe"\|"compact" = "pipe"`, `strict: bool = False`, `unit: str?`, `base: str?`, `title: str?`, `render: bool = True`, `size: int = 1024` | Evaluate Forma-Pipe/Compact script → `.glb` artifact + optional 2×2 contact sheet PNG (attached to tool result for visual inspection; `size` defaults to `agent.three_d.preview_size`, 1024, at most 2048). |
 | `model_render` | `artifact: str?` **or** `script: str?` (exactly one), `view: "quad"\|"front"\|"back"\|"left"\|"right"\|"top"\|"iso"\|"hero" = "iso"`, `size: int = 1024`, `part: str?`, `camera: Camera?`, `labels: bool = False` | Render a PNG of an existing model artifact or inline script (`quad/front/…` use CPU ortho; `hero` uses GPU perspective when available). |
 | `model_export` | `artifact: str`, `format: "glb"\|"stl"\|"3mf"\|"step"\|"obj"\|"svg"`, `unit: str?` | Export an existing model artifact to a downloadable/printable format (`svg` writes a dimensioned 3-view blueprint). |
 | `scene3d_build` | `spec: Scene3d?` **or** `layers: list[Layer]?` (exactly one), `title: str?`, `render: bool = True`, `size: int = 1024`, `camera: Camera?` | Validate and store a `.scene3d` data-viz artifact + optional offscreen PNG (wgpu + SVG labels, or CPU ortho fallback). |
@@ -150,6 +150,7 @@ del("shank")
 - **Sandbox & caps (`agent.three_d`):**
   - Filesystem `load(...)` is always refused except `load("base.glb")` backed by `base=`.
   - Default caps (hard max): `max_statements` 512 (4,096), `max_faces_per_part` 500,000 (500,000), `eval_ms` 10 s (60 s), `glb_max_bytes` 100 MiB (100 MiB), `evals_per_min` 30 (burst 5), `max_zombies` 2.
+  - Other `agent.three_d` keys: `enabled` (default `true`; `false` turns the tools and viewer off and fences fall back to text), `concurrent` (2, max 4), `png_max_bytes` (4 MiB; a render over it is refused, pass a smaller `size`), `scene_max_bytes` (256 KiB, up to 1 MiB), `renderer` (`auto` | `cpu` | `gpu`), `preview_size` (default 1024, `128..=2048`) and `appearance` (`auto` | `dark` | `light`). Values outside a key's range are clamped to it; the ceilings in parentheses above are the hard maxima.
   - Primitives clamp `segs` to a supported range and report it as `WARNING: resolution clamped` in the observation; check face counts (F=) to confirm the resolution you asked for.
   - If refused for faces or GLB bytes: reduce `segs`, lower `subsurf` levels, or pipe through `decimate(faces=...)`.
 

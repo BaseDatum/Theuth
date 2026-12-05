@@ -14,7 +14,7 @@ In-process vector and raster toolkit built directly into theuth (no Node, Python
 Never hand-write raw SVG `<path d="...">` coordinates when geometric shapes, booleans, or outlined strokes can express the design cleanly.
 
 1. **Build** (`svg_build`): Author the SVG as a structured JSON spec (`view_box`, shapes, `boolean` ops, `stroke_to_outline`, outlined `text`, OKLCH `palette` + WCAG `contrast_checks`). Inspect the attached preview PNG immediately.
-2. **Verify** (`svg_verify`): Render a multi-size contact sheet (`16, 24, 32, 64, 128` px on light, dark, and checkerboard backgrounds) and inspect both the sheet PNG and the structured lint report (`unoutlined_text`, `external_href`, `non_square_viewbox`, `inconsistent_stroke_widths`, `hardcoded_color`, `path_count`, `file_size_bytes`). Use `compare_to` for SSIM/RMS visual regression checks against a reference.
+2. **Verify** (`svg_verify`): Render a multi-size contact sheet (`16, 24, 32, 64, 128` px on light, dark, and checkerboard backgrounds) and inspect both the sheet PNG and the structured lint report (`unoutlined_text`, `external_href`, `non_square_viewbox`, `inconsistent_stroke_widths`, `hardcoded_color`, `empty_svg` (error), `large_svg` (warning above 100 KB), plus the counts `path_count` and `file_size_bytes`). Use `compare_to` for SSIM/RMS visual regression checks against a reference.
 3. **Iterate**: Fix optical balance, small-size legibility (16 px / 24 px), stroke consistency, or contrast issues by adjusting the JSON spec and re-running `svg_build` → `svg_verify` until clean.
 4. **Animate (optional)** (`svg_animate` → `svg_frames`): Add declarative CSS `@keyframes` or SMIL motion (`draw_on`, `fade`, `scale`, `rotate`, `translate`, `path_morph`, `stagger_ms`), then render N frames + filmstrip + animated GIF with `svg_frames` to visually verify motion. (`svg_frames` also validates and renders Lottie JSON animations on CPU.)
 5. **Export** (`svg_export`): Emit production PNGs, `.ico`, `.icns`, vector `.pdf`, `favicon_pack`, or `app_icon_pack`. Present final deliverables with `show{path}` (or attach via `message_user(files=[...])`).
@@ -139,6 +139,8 @@ exported = await svg_export(
 )
 ```
 
+`sizes` applies to `png` (default `[256]`, each clamped to `8..=4096`); `favicon_pack` and `app_icon_pack` write their own fixed size sets (`favicon_pack`: `favicon.ico`, `favicon.svg`, 16/32/180/192/512 PNGs, `site.webmanifest`, `head-snippet.html`; `app_icon_pack`: `.ico`, `.icns` and 16..1024 PNGs).
+
 ### 6.4 `svg_trace` — Raster-to-SVG Vectorization
 
 ```python
@@ -204,6 +206,8 @@ lottie_frames = await svg_frames(
 ```
 
 ### 6.7 `image_edit` — Raster Pipeline, Background Removal, Grids & Palette
+
+Ops run in order on one image buffer: `resize`, `crop`, `pad`, `rotate`, `flip`, `remove_background`, `composite` (alias `overlay`: `overlay_path`, `x`, `y`, `opacity`, `scale`), `contact_sheet` (alias `grid`; replaces the buffer) and `palette` (returns dominant colours in the output).
 
 ```python
 edited = await image_edit(
