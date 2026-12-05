@@ -30,6 +30,7 @@ use iroh::protocol::Router;
 use iroh::{Endpoint, RelayMap, RelayMode, RelayUrl, SecretKey};
 use share_proto::{EndpointAddr, ShareEdgeTicket};
 use tokio::task::JoinSet;
+use zeroize::Zeroizing;
 
 use crate::config::{Config, Secrets};
 use crate::state::Edge;
@@ -38,13 +39,17 @@ use crate::store::Store;
 /// Load `<data_dir>/iroh.key` or create it (32 random bytes, 0600), as the engine's mesh identity does.
 pub fn load_or_create_key(path: &Path) -> anyhow::Result<SecretKey> {
     match std::fs::read(path) {
-        Ok(bytes) => key_from_bytes(path, &bytes),
+        Ok(bytes) => {
+            let bytes = Zeroizing::new(bytes);
+            key_from_bytes(path, &bytes)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let secret = SecretKey::generate();
             if let Some(dir) = path.parent() {
                 platform::files::private_dir(dir)?;
             }
-            platform::files::create_private(path, &secret.to_bytes())
+            let raw = Zeroizing::new(secret.to_bytes());
+            platform::files::create_private(path, raw.as_slice())
                 .with_context(|| format!("create {}", path.display()))?;
             Ok(secret)
         }
@@ -54,21 +59,27 @@ pub fn load_or_create_key(path: &Path) -> anyhow::Result<SecretKey> {
 
 /// Read an existing endpoint key file (32 raw bytes); never creates one.
 pub fn read_key(path: &Path) -> anyhow::Result<SecretKey> {
-    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let bytes = Zeroizing::new(
+        std::fs::read(path).with_context(|| format!("read {}", path.display()))?,
+    );
     key_from_bytes(path, &bytes)
 }
 
 fn key_from_bytes(path: &Path, bytes: &[u8]) -> anyhow::Result<SecretKey> {
-    let bytes: [u8; 32] = bytes
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("{}: expected 32 bytes", path.display()))?;
+    let bytes = Zeroizing::new(
+        <[u8; 32]>::try_from(bytes)
+            .map_err(|_| anyhow::anyhow!("{}: expected 32 bytes", path.display()))?,
+    );
     Ok(SecretKey::from_bytes(&bytes))
 }
 
 /// Load `<data_dir>/iroh.mldsa.key` or create it (32-byte ML-DSA-65 seed, 0600; design 241 §3.2).
 pub fn load_or_create_pq_key(path: &Path) -> anyhow::Result<pqsig::SigningKey> {
     match std::fs::read(path) {
-        Ok(bytes) => pq_key_from_bytes(path, &bytes),
+        Ok(bytes) => {
+            let bytes = Zeroizing::new(bytes);
+            pq_key_from_bytes(path, &bytes)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let secret = pqsig::SigningKey::generate();
             if let Some(dir) = path.parent() {
@@ -85,39 +96,52 @@ pub fn load_or_create_pq_key(path: &Path) -> anyhow::Result<pqsig::SigningKey> {
 
 /// Read an existing ML-DSA-65 seed file (32 raw bytes); never creates one.
 pub fn read_pq_key(path: &Path) -> anyhow::Result<pqsig::SigningKey> {
-    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let bytes = Zeroizing::new(
+        std::fs::read(path).with_context(|| format!("read {}", path.display()))?,
+    );
     pq_key_from_bytes(path, &bytes)
 }
 
 fn read_pq_key_if_exists(path: &Path) -> anyhow::Result<Option<pqsig::SigningKey>> {
     match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(pq_key_from_bytes(path, &bytes)?)),
+        Ok(bytes) => {
+            let bytes = Zeroizing::new(bytes);
+            Ok(Some(pq_key_from_bytes(path, &bytes)?))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e).with_context(|| format!("read {}", path.display())),
     }
 }
 
 fn pq_key_from_bytes(path: &Path, bytes: &[u8]) -> anyhow::Result<pqsig::SigningKey> {
-    let seed: [u8; pqsig::SEED_LEN] = bytes
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("{}: expected {} bytes", path.display(), pqsig::SEED_LEN))?;
+    let seed = Zeroizing::new(
+        <[u8; pqsig::SEED_LEN]>::try_from(bytes).map_err(|_| {
+            anyhow::anyhow!("{}: expected {} bytes", path.display(), pqsig::SEED_LEN)
+        })?,
+    );
     Ok(pqsig::SigningKey::from_seed(&seed))
 }
 
 /// `keygen --out <path>` (§13 "generate the standby key offline"): a new endpoint secret key file (32 raw bytes,
 /// 0600, the `iroh.key` format) plus its sibling ML-DSA-65 seed (`<stem>.mldsa.key`, 0600; design 241 §3.2);
-/// refuses an existing file. Needs no config. Returns the Ed25519 public key, which goes into the edge's
-/// `standby_public` and the release's pinned standby.
+/// refuses an existing file (for either key) and removes `out` if writing the sibling fails. Needs no config.
+/// Returns the Ed25519 public key, which goes into the edge's `standby_public` and the release's pinned standby.
 pub fn keygen(out: &Path) -> anyhow::Result<share_proto::PublicKey> {
-    let secret = SecretKey::generate();
-    platform::files::create_private(out, &secret.to_bytes())
-        .with_context(|| format!("create {}", out.display()))?;
     let pq_path = config::pq_key_path_for(out);
-    if !pq_path.exists() {
-        let pq_secret = pqsig::SigningKey::generate();
-        let seed = pq_secret.to_seed();
-        platform::files::create_private(&pq_path, seed.as_slice())
-            .with_context(|| format!("create {}", pq_path.display()))?;
+    if pq_path.exists() {
+        anyhow::bail!("refusing to overwrite existing {}", pq_path.display());
+    }
+    let secret = SecretKey::generate();
+    let ed_bytes = Zeroizing::new(secret.to_bytes());
+    platform::files::create_private(out, ed_bytes.as_slice())
+        .with_context(|| format!("create {}", out.display()))?;
+    let pq_secret = pqsig::SigningKey::generate();
+    let seed = pq_secret.to_seed();
+    if let Err(err) = platform::files::create_private(&pq_path, seed.as_slice())
+        .with_context(|| format!("create {}", pq_path.display()))
+    {
+        let _ = std::fs::remove_file(out);
+        return Err(err);
     }
     Ok(secret.public())
 }
@@ -546,4 +570,33 @@ pub async fn run(cfg: Config, secrets: Secrets, config_path: std::path::PathBuf)
     tracing::info!(left, "drained");
     running.shutdown().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod keygen_tests {
+    use super::*;
+
+    #[test]
+    fn keygen_refuses_existing_mldsa_sibling_and_leaves_no_orphan_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("iroh.standby.key");
+        let pq = config::pq_key_path_for(&out);
+
+        // Pre-create sibling *.mldsa.key; keygen must fail and must NOT leave `out` behind.
+        std::fs::write(&pq, [0x11u8; pqsig::SEED_LEN]).unwrap();
+        let err = keygen(&out).unwrap_err();
+        assert!(
+            err.to_string().contains("refusing to overwrite"),
+            "unexpected error: {err:#}"
+        );
+        assert!(!out.exists(), "out must not be created when sibling exists");
+        assert_eq!(std::fs::read(&pq).unwrap(), vec![0x11u8; pqsig::SEED_LEN]);
+
+        // Clean directory: keygen creates both files, second call refuses.
+        std::fs::remove_file(&pq).unwrap();
+        let pub_ed = keygen(&out).unwrap();
+        assert_eq!(read_key(&out).unwrap().public(), pub_ed);
+        assert!(read_pq_key(&pq).is_ok());
+        assert!(keygen(&out).is_err());
+    }
 }

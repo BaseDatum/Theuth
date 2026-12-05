@@ -22,6 +22,7 @@ k8s = ["dep:kube", "dep:k8s-openapi"]
 [dependencies]
 share-proto = { workspace = true }
 pqsig = { workspace = true }
+zeroize = { workspace = true }
 platform = { workspace = true }  # stop signal, owner-only key files
 clap = { workspace = true }
 tokio = { workspace = true, features = ["net"] }

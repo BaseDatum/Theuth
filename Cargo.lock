@@ -22831,6 +22831,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "x509-parser",
+ "zeroize",
  "zone-update",
 ]
 

@@ -20,7 +20,7 @@ use share_proto::{
     ErrorCode, PublicKey, Rekey, RekeyConflict, SecretKey, SignedRekey, limits, rekey_conflict,
 };
 use sqlx::Row as _;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, ZeroizeOnDrop, Zeroizing};
 
 use crate::store::Store;
 
@@ -291,6 +291,14 @@ struct StashFile {
     entries: Vec<StashEntry>,
 }
 
+impl Drop for StashFile {
+    fn drop(&mut self) {
+        self.entries.clear();
+    }
+}
+
+impl ZeroizeOnDrop for StashFile {}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct StashEntry {
     rekey: String,
@@ -300,6 +308,17 @@ struct StashEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     secret_pq: Option<String>,
 }
+
+impl Drop for StashEntry {
+    fn drop(&mut self) {
+        self.secret.zeroize();
+        if let Some(ref mut pq) = self.secret_pq {
+            pq.zeroize();
+        }
+    }
+}
+
+impl ZeroizeOnDrop for StashEntry {}
 
 impl Stash {
     /// The stash under `<data_dir>/share/rekey.stash`.
@@ -317,7 +336,10 @@ impl Stash {
 
     fn load(&self) -> anyhow::Result<StashFile> {
         match std::fs::read(&self.path) {
-            Ok(b) => Ok(serde_json::from_slice(&b).context("rekey stash")?),
+            Ok(b) => {
+                let b = Zeroizing::new(b);
+                Ok(serde_json::from_slice(&b).context("rekey stash")?)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(StashFile::default()),
             Err(e) => Err(e).context("rekey stash"),
         }
@@ -360,7 +382,8 @@ impl Stash {
         secret: &SecretKey,
         pq: Option<&pqsig::SigningKey>,
     ) -> anyhow::Result<()> {
-        let secret = BASE64URL_NOPAD.encode(&secret.to_bytes());
+        let ed_raw = Zeroizing::new(secret.to_bytes());
+        let secret = BASE64URL_NOPAD.encode(ed_raw.as_slice());
         let secret_pq = pq.map(|k| {
             let seed = k.to_seed();
             BASE64URL_NOPAD.encode(seed.as_slice())
@@ -448,7 +471,9 @@ fn decode_entry(e: &StashEntry) -> anyhow::Result<(SecretKey, Option<pqsig::Sign
 
 fn decode_secret(s: &str) -> anyhow::Result<SecretKey> {
     let bytes = Zeroizing::new(BASE64URL_NOPAD.decode(s.as_bytes()).context("stash secret")?);
-    let arr: [u8; 32] = bytes.as_slice().try_into().context("stash secret length")?;
+    let arr = Zeroizing::new(
+        <[u8; 32]>::try_from(bytes.as_slice()).context("stash secret length")?,
+    );
     Ok(SecretKey::from_bytes(&arr))
 }
 
