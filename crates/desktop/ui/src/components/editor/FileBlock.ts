@@ -6,7 +6,8 @@ import { notify as toast } from '@/lib/notify'
 import { isDesktop, openExternal } from '@/lib/platform'
 import { useConnection } from '@/store/connection'
 
-const rawFileRender = defaultBlockSpecs.file.implementation.render
+// Read at call time, not module init: `defaultBlockSpecs` comes from the BlockNote vendor chunk (release chunk order).
+const rawFileRender = () => defaultBlockSpecs.file.implementation.render
 
 export type FileKind = 'pdf' | 'document' | 'spreadsheet' | 'code' | 'archive' | 'audio' | 'video' | 'image' | 'generic'
 
@@ -100,7 +101,7 @@ export const fileBlock = createBlockSpec(fileConfig, {
   parse: parseFileBlock,
   render(block, editor) {
     const url = block.props.url
-    const res = rawFileRender.call(this, block, editor)
+    const res = rawFileRender().call(this, block, editor)
     if (!url) return res
 
     const displayName = block.props.name || filenameFromURL(url) || url

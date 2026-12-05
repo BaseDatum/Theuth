@@ -12,11 +12,17 @@ export type Diagram = 'mermaid' | 'json-render'
  * markdown/HTML import keeps the fence's info string verbatim. `createHighlighter` is the app's shiki (`lib/shiki.ts`,
  * the chat cells' and message fences' grammars and github themes), for `SyntaxHighlightingExtension` (`Editor.tsx`).
  */
+let languages: (typeof codeBlockOptions.supportedLanguages & { 'json-render': { name: string; aliases: string[] } }) | undefined
 export const CODE_BLOCK_OPTIONS = {
   defaultLanguage: 'text',
-  supportedLanguages: {
-    ...codeBlockOptions.supportedLanguages,
-    'json-render': { name: 'json-render', aliases: ['json-render', 'jsonrender'] },
+  // A memoised getter, not a value: `codeBlockOptions` is an import from the BlockNote vendor chunk and may not be
+  // bound yet while this module evaluates in the release chunk graph.
+  get supportedLanguages() {
+    languages ??= {
+      ...codeBlockOptions.supportedLanguages,
+      'json-render': { name: 'json-render', aliases: ['json-render', 'jsonrender'] },
+    }
+    return languages
   },
   // BlockNote types it with shiki 4's types; it calls only `getLoadedLanguages`/`loadLanguage`/`getLoadedThemes`/
   // `codeToTokens`, which shiki 3 has alike.

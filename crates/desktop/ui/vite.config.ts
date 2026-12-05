@@ -124,7 +124,9 @@ export default defineConfig({
             {
               name: 'vendor-blocknote',
               priority: 10,
-              test: /\/node_modules\/(@blocknote\/|prosemirror-|@tiptap\/)/,
+              // The editor's own modules build BlockNote specs and ProseMirror plugin keys at module init; in a separate chunk
+              // they import each other and the editor can evaluate before BlockNote is bound (release-only crash).
+              test: /\/node_modules\/(@blocknote\/|prosemirror-|@tiptap\/|y-prosemirror\/)|\/src\/components\/editor\/|\/packages\/documents\/src\//,
             },
             {
               name: 'vendor-codemirror',
@@ -176,7 +178,9 @@ export default defineConfig({
             {
               name: 'vendor-openui',
               priority: 10,
-              test: /\/node_modules\/@openuidev\//,
+              // packages/apps' library reads openui's component schemas at module init; in a separate chunk the two
+              // chunks import each other and the library can evaluate before openui is bound (release-only crash).
+              test: /\/node_modules\/@openuidev\/|\/packages\/apps\/src\//,
             },
             {
               name: 'vendor-novnc',
