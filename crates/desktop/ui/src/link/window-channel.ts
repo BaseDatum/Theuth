@@ -5,11 +5,11 @@
 // then pumps 32-byte-framed binary packets both ways inside Noise transport records.
 
 import type { WindowOpenReply, WindowOpenReq } from '@/components/window/wire'
-import type { Engine } from './engines'
+import { type Engine, useEngines } from './engines'
 import { CLOSE_REASON, CLOSE_REFUSED, Reassembler, decodeFrame, encodeData, splitRecords } from './frames'
-import { getIdentity, unb64url } from './keys'
-import { type Initiator, type Session, handshakeIK, prologue } from './noise'
-import { type LinkOptions, SUBPROTOCOL, wsUrl } from './pairing'
+import { getIdentity, isValidMlkemPub, unb64url } from './keys'
+import { type Initiator, type Session, handshakeIK, handshakeV2Session, prologue } from './noise'
+import { type LinkOptions, SUBPROTOCOLS, wsUrl } from './pairing'
 import { CONNECT_MS, HANDSHAKE_MS } from './transport'
 
 export const MODE_WINDOW = 4
@@ -211,7 +211,7 @@ export class LinkWindowChannel {
     const WS = this.#opts.ws ?? globalThis.WebSocket
     let ws: WebSocket
     try {
-      ws = new WS(wsUrl(this.engine), [SUBPROTOCOL])
+      ws = new WS(wsUrl(this.engine), [...SUBPROTOCOLS])
     } catch (e) {
       this.#fail(e instanceof Error ? e.message : 'Could not open relay socket', false)
       return
@@ -270,12 +270,23 @@ export class LinkWindowChannel {
         const identity = await (this.#opts.identity ?? getIdentity)(this.engine.kind === 'mesh' ? this.engine.id : undefined)
         if (this.#ws !== ws || this.#closed) return
         this.#drop()
-        this.#hs = await handshakeIK({
-          s: identity,
-          rs: unb64url(this.engine.id) as Uint8Array<ArrayBuffer>,
-          prologue: prologue(this.engine.id),
-          payload: Uint8Array.of(MODE_WINDOW),
-        })
+        const rs = unb64url(this.engine.id) as Uint8Array<ArrayBuffer>
+        const pinnedMlkem = useEngines.getState().engines.find((h) => h.id === this.engine.id)?.mlkemPub ?? this.engine.mlkemPub
+        if (pinnedMlkem !== undefined) {
+          const rsMlkem = unb64url(pinnedMlkem)
+          if (!rsMlkem || !isValidMlkemPub(rsMlkem)) {
+            this.#fail('Invalid stored ML-KEM public key', true)
+            return
+          }
+          this.#hs = await handshakeV2Session({ s: identity, rs, rsMlkem, mode: MODE_WINDOW })
+        } else {
+          this.#hs = await handshakeIK({
+            s: identity,
+            rs,
+            prologue: prologue(this.engine.id),
+            payload: Uint8Array.of(MODE_WINDOW),
+          })
+        }
         if (this.#ws !== ws || this.#closed) return
         ws.send(encodeData(this.#hs.message))
       } else {

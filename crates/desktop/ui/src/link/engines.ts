@@ -26,6 +26,8 @@ export interface Engine {
   kind: 'engine' | 'mesh'
   /** `mesh_status.mesh_name` (else the hub's `self_name`), refreshed on every connect. */
   meshName?: string
+  /** Pinned ML-KEM-768 encapsulation key (base64url of 1,184 bytes) for `theuth-link-2` (241). Absent on pre-241 rows until upgraded. */
+  mlkemPub?: string
 }
 
 /** A mesh's engines as its hub last reported them: `online` counts the hub itself. */
