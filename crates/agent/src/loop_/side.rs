@@ -253,6 +253,7 @@ impl Side {
             system,
             head: None,
             history: std::slice::from_ref(&message),
+            trailer: None,
             vision: false,
             strip_reasoning: false,
             max_tokens: (reply > 0).then_some(reply),

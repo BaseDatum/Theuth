@@ -9724,13 +9724,16 @@ impl Turn {
         // 232 §21.4: inject per-turn session context line derived strictly from the session
         // (project, active environments with fence/rules, and `created in lens X` if known).
         // Omitted for bare sessions with no project/envs/lens so existing prompts are unchanged.
-        if let Some(ctx_line) =
-            crate::env_hooks::session_context_line(&self.shared.store, self.shared.id).await
-        {
-            msgs.push(ChatMessage::user(format!(
-                "<session_context>\n{ctx_line}\n</session_context>"
-            )));
-        }
+        // Sent as an unmarked Frame trailer so Anthropic's Ephemeral cache mark stays on the
+        // real conversation tail and the cached prefix advances across rounds.
+        let trailer =
+            crate::env_hooks::session_context_line(&self.shared.store, self.shared.id)
+                .await
+                .map(|ctx_line| {
+                    ChatMessage::user(format!(
+                        "<session_context>\n{ctx_line}\n</session_context>"
+                    ))
+                });
         // 137 D4: the view blocks precede the turn's rows, one user message
         // each with the transport's cache marks; empty once an overflow cut
         // moved the view into the head (D11).
@@ -9747,6 +9750,7 @@ impl Turn {
             system: &self.state.baseline,
             head: head.as_ref(),
             history: &msgs,
+            trailer: trailer.as_ref(),
             vision: current.vision(),
             strip_reasoning: false,
             max_tokens,
@@ -11765,6 +11769,7 @@ impl Turn {
                 system: &self.state.baseline,
                 head,
                 history: full.as_slice(),
+                trailer: None,
                 vision: send_images,
                 strip_reasoning: false,
                 max_tokens: self.reply_budget(current, transport, projected),
@@ -12412,6 +12417,7 @@ impl Turn {
             system,
             head: None,
             history: std::slice::from_ref(&message),
+            trailer: None,
             vision,
             strip_reasoning: false,
             max_tokens: (budget > 0).then_some(budget),
@@ -16379,6 +16385,7 @@ mod tests {
             system: "s",
             head: None,
             history: &history,
+            trailer: None,
             vision: false,
             strip_reasoning: false,
             max_tokens: None,
@@ -16453,6 +16460,7 @@ mod tests {
             system: "s",
             head: None,
             history: &history,
+            trailer: None,
             vision: false,
             strip_reasoning: false,
             max_tokens: None,
@@ -16526,6 +16534,7 @@ mod tests {
             system: "s",
             head: None,
             history: &history,
+            trailer: None,
             vision: false,
             strip_reasoning: false,
             max_tokens: Some(943_717),
@@ -16582,6 +16591,7 @@ mod tests {
             system: "s",
             head: None,
             history: &history,
+            trailer: None,
             vision: false,
             strip_reasoning: false,
             max_tokens: None,
@@ -16626,6 +16636,7 @@ mod tests {
             system: "s",
             head: None,
             history: &history,
+            trailer: None,
             vision: false,
             strip_reasoning: false,
             max_tokens: None,
@@ -16678,6 +16689,7 @@ mod tests {
             system: "s",
             head: None,
             history: &history,
+            trailer: None,
             vision: false,
             strip_reasoning: false,
             max_tokens: None,
@@ -16728,6 +16740,7 @@ mod tests {
             system: "s",
             head: None,
             history: &history,
+            trailer: None,
             vision: false,
             strip_reasoning: false,
             max_tokens: None,

@@ -245,6 +245,10 @@ pub struct Frame<'a> {
     pub head: Option<&'a ChatMessage>,
     /// Every message since the epoch began, verbatim, in order.
     pub history: &'a [ChatMessage],
+    /// Optional transient message appended after the cache-marked history tail
+    /// (e.g. per-round `<session_context>`). Never carries an Anthropic cache
+    /// mark so the Ephemeral breakpoint stays on the real conversation tail.
+    pub trailer: Option<&'a ChatMessage>,
     /// Whether the model takes image parts; `false` strips them (17 §3.3).
     /// A text-only turn runs [`crate::vision::project_frame`] first so images
     /// become stable references; the strip then only reaches PDFs (52 §4.2).
@@ -269,7 +273,8 @@ impl Frame<'_> {
         let mut messages = Vec::with_capacity(
             usize::from(matches!(t, Transport::Anthropic | Transport::OpenAiResp))
                 + usize::from(self.head.is_some())
-                + self.history.len(),
+                + self.history.len()
+                + usize::from(self.trailer.is_some()),
         );
         match t {
             Transport::Anthropic => {
@@ -301,6 +306,18 @@ impl Frame<'_> {
             && last.role != ChatRole::System
         {
             last.options = Some(CacheControl::Ephemeral.into());
+        }
+        if let Some(trailer) = self.trailer {
+            let mut m = trailer.clone();
+            crate::diff_output::strip_message(&mut m);
+            if !self.vision {
+                strip_images(&mut m);
+            }
+            if self.strip_reasoning {
+                strip_reasoning(&mut m);
+            }
+            m.options = None;
+            messages.push(m);
         }
 
         // No tools → no `tools` key: an empty array is a provider error on
@@ -651,6 +668,7 @@ mod tests {
                 system: "sys",
                 head: Some(&head),
                 history: &history,
+                trailer: None,
                 vision: true,
                 strip_reasoning: false,
                 max_tokens: None,
@@ -867,6 +885,7 @@ mod tests {
                     system: "baseline",
                     head,
                     history: &history[..n],
+                    trailer: None,
                     vision: true,
                     strip_reasoning: false,
                     max_tokens: None,
@@ -941,6 +960,7 @@ mod tests {
             system: "sys",
             head: None,
             history: &history,
+            trailer: None,
             vision: true,
             strip_reasoning: false,
             max_tokens: None,
@@ -961,6 +981,7 @@ mod tests {
             system: "sys",
             head: None,
             history: &history,
+            trailer: None,
             vision: true,
             strip_reasoning: false,
             max_tokens: None,
@@ -991,6 +1012,7 @@ mod tests {
             system: "sys",
             head: None,
             history: &[],
+            trailer: None,
             vision: true,
             strip_reasoning: false,
             max_tokens: None,
@@ -1011,6 +1033,7 @@ mod tests {
             system,
             head: None,
             history: &history,
+            trailer: None,
             vision: true,
             strip_reasoning: false,
             max_tokens: None,
@@ -1092,6 +1115,7 @@ mod tests {
             system: "sys",
             head: None,
             history: &history,
+            trailer: None,
             vision: true,
             strip_reasoning: false,
             max_tokens: None,
@@ -1135,6 +1159,7 @@ mod tests {
             system: "sys",
             head: None,
             history: &history,
+            trailer: None,
             vision,
             strip_reasoning: false,
             max_tokens: None,
@@ -1181,6 +1206,7 @@ mod tests {
             system: "sys",
             head: None,
             history: &history,
+            trailer: None,
             vision: true,
             strip_reasoning: false,
             max_tokens: None,
@@ -1227,6 +1253,7 @@ mod tests {
             system: "sys",
             head: None,
             history: &history,
+            trailer: None,
             vision: true,
             strip_reasoning: strip,
             max_tokens: None,
@@ -1485,5 +1512,198 @@ mod tests {
         assert!(p.contains(&format!(
             "## Tools\nT\n\n{ADVISORY_PARAGRAPH}\n\n{CONSULT_PARAGRAPH}\n\n## Guidance"
         )));
+    }
+
+    #[test]
+    fn trailer_rides_after_anthropic_cache_mark_unmarked() {
+        let history = [
+            ChatMessage::user("first question"),
+            ChatMessage::assistant("first answer"),
+            ChatMessage::user("follow up"),
+        ];
+        let trailer = ChatMessage::user(
+            "<session_context>\nproject: alpha | env: prod\n</session_context>",
+        )
+        // Even if the caller passed options on the trailer, Frame strips them.
+        .with_options(CacheControl::Ephemeral);
+        let session = SessionId::new();
+
+        // Anthropic: [system(1h), history[0], history[1], history[2](Ephemeral), trailer(None)]
+        let (req, _) = Frame {
+            tools: &[],
+            system: "sys",
+            head: None,
+            history: &history,
+            trailer: Some(&trailer),
+            vision: true,
+            strip_reasoning: false,
+            max_tokens: None,
+        }
+        .request(Transport::Anthropic, session, None);
+        assert_eq!(req.messages.len(), 1 + history.len() + 1);
+        assert_eq!(
+            req.messages[0].options.as_ref().and_then(|o| o.cache_control.clone()),
+            Some(CacheControl::Ephemeral1h)
+        );
+        let last = req.messages.last().unwrap();
+        assert_eq!(last.role, ChatRole::User);
+        assert_eq!(
+            last.content.first_text(),
+            Some("<session_context>\nproject: alpha | env: prod\n</session_context>")
+        );
+        assert!(last.options.is_none(), "trailer must carry no cache mark");
+        let before_trailer = &req.messages[req.messages.len() - 2];
+        assert_eq!(before_trailer.content.first_text(), Some("follow up"));
+        assert_eq!(
+            before_trailer
+                .options
+                .as_ref()
+                .and_then(|o| o.cache_control.clone()),
+            Some(CacheControl::Ephemeral),
+            "last real history message carries the Ephemeral mark"
+        );
+
+        // Other transports: trailer is always the final message with no options.
+        for t in [Transport::OpenAiResp, Transport::OpenAiLike, Transport::Plain] {
+            let (req, _) = Frame {
+                tools: &[],
+                system: "sys",
+                head: None,
+                history: &history,
+                trailer: Some(&trailer),
+                vision: true,
+                strip_reasoning: false,
+                max_tokens: None,
+            }
+            .request(t, session, None);
+            let last = req.messages.last().unwrap();
+            assert_eq!(
+                last.content.first_text(),
+                Some("<session_context>\nproject: alpha | env: prod\n</session_context>"),
+                "{t:?}: trailer must be final message"
+            );
+            assert!(last.options.is_none(), "{t:?}: trailer must have no options");
+        }
+
+        // Empty history + trailer on Anthropic: system keeps 1h mark, trailer stays unmarked.
+        let (req, _) = Frame {
+            tools: &[],
+            system: "sys",
+            head: None,
+            history: &[],
+            trailer: Some(&trailer),
+            vision: true,
+            strip_reasoning: false,
+            max_tokens: None,
+        }
+        .request(Transport::Anthropic, session, None);
+        assert_eq!(req.messages.len(), 2);
+        assert_eq!(
+            req.messages[0].options.as_ref().and_then(|o| o.cache_control.clone()),
+            Some(CacheControl::Ephemeral1h)
+        );
+        assert!(req.messages[1].options.is_none());
+    }
+
+    #[test]
+    fn trailer_preserves_anthropic_prefix_extension_across_rounds() {
+        let session = SessionId::new();
+        let trailer_r1 = ChatMessage::user("<session_context>\nproject: p\n</session_context>");
+        let trailer_r2 =
+            ChatMessage::user("<session_context>\nproject: p | env: staging\n</session_context>");
+        let h1 = vec![ChatMessage::user("run checks")];
+        let mut h2 = h1.clone();
+        h2.push(ChatMessage::from(vec![call("c1", "shell")]));
+        h2.push(ChatMessage::from(vec![ToolResponse::new("c1", "ok")]));
+
+        let (req1, _) = Frame {
+            tools: &[],
+            system: "sys",
+            head: None,
+            history: &h1,
+            trailer: Some(&trailer_r1),
+            vision: true,
+            strip_reasoning: false,
+            max_tokens: None,
+        }
+        .request(Transport::Anthropic, session, None);
+        let (req2, _) = Frame {
+            tools: &[],
+            system: "sys",
+            head: None,
+            history: &h2,
+            trailer: Some(&trailer_r2),
+            vision: true,
+            strip_reasoning: false,
+            max_tokens: None,
+        }
+        .request(Transport::Anthropic, session, None);
+
+        let mark1 = req1
+            .messages
+            .iter()
+            .position(|m| {
+                m.options.as_ref().and_then(|o| o.cache_control.as_ref())
+                    == Some(&CacheControl::Ephemeral)
+            })
+            .expect("round 1 has an Ephemeral mark");
+        assert_eq!(
+            mark1,
+            req1.messages.len() - 2,
+            "round 1 mark sits on history tail before trailer"
+        );
+        assert!(req1.messages.last().unwrap().options.is_none());
+        assert!(req2.messages.last().unwrap().options.is_none());
+        assert_eq!(
+            req2.messages[req2.messages.len() - 2]
+                .options
+                .as_ref()
+                .and_then(|o| o.cache_control.as_ref()),
+            Some(&CacheControl::Ephemeral)
+        );
+
+        let key = |m: &ChatMessage| (m.role.clone(), serde_json::to_string(&m.content).unwrap());
+        let prefix1: Vec<_> = req1.messages[..=mark1].iter().map(key).collect();
+        let prefix2: Vec<_> = req2.messages[..=mark1].iter().map(key).collect();
+        assert_eq!(
+            prefix2, prefix1,
+            "round 2 must extend round 1's cached prefix verbatim up to round 1's Ephemeral mark"
+        );
+    }
+
+    #[test]
+    fn without_trailer_behaviour_is_unchanged() {
+        let history = script();
+        let session = SessionId::new();
+        for t in ALL {
+            let (req, _) = Frame {
+                tools: &[],
+                system: "sys",
+                head: None,
+                history: &history,
+                trailer: None,
+                vision: true,
+                strip_reasoning: false,
+                max_tokens: None,
+            }
+            .request(t, session, None);
+            let expected_len =
+                history.len() + usize::from(matches!(t, Transport::Anthropic | Transport::OpenAiResp));
+            assert_eq!(req.messages.len(), expected_len, "{t:?}");
+            let last = req.messages.last().unwrap();
+            assert_eq!(
+                last.content.first_text(),
+                history.last().unwrap().content.first_text(),
+                "{t:?}"
+            );
+            if t == Transport::Anthropic {
+                assert_eq!(
+                    last.options.as_ref().and_then(|o| o.cache_control.clone()),
+                    Some(CacheControl::Ephemeral)
+                );
+            } else {
+                assert!(last.options.is_none(), "{t:?}");
+            }
+        }
     }
 }
