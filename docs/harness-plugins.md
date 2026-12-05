@@ -35,16 +35,27 @@ On spawn, `theuth` extracts the embedded plugin assets into your data directory 
     └── skills/theuth-collab/SKILL.md
 ```
 
-Files are overwritten only when their content hash changes.
+Extraction is gated on a content hash (stamp file `<data_dir>/harness-plugins/.<name>.sha256`): files are rewritten only when the embedded content changes, `bin/*` stay executable, and files no longer shipped are removed. A harness is recognised by its `agents.yaml` key, command, args or the ACP agent name (for example `claude-acp`, `codex`, `omp`, `antigravity-acp`, `agy`), so entries need not use those exact keys.
+
+### Hook events
+
+| Harness | Events forwarded to `t hook` |
+|---|---|
+| Claude Code | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `SubagentStop`, `Notification` |
+| Codex | `SessionStart`, `SubagentStart`, `SubagentStop`, `PermissionRequest`, `PreToolUse`, `PostToolUse`, `Stop`, `Interrupt` |
+| omp | `session_start`, `before_agent_start`, `turn_start`, `turn_end`, `tool_call`, `tool_result`, `before_subagent_spawn`, `agent_end`, `session_shutdown` (extension events in `theuth.ts`) |
+| Antigravity | `SessionStart`, `PreToolUse`, `PostToolUse`, `Stop` |
+
+For Claude Code, `SessionStart` also prints `additionalContext` telling the model its theuth session id and whether it is top-level or a child; no other event prints anything.
 
 ### Per-Harness Loading & Side Effects
 
 | Harness | How `theuth` Loads the Plugin | Files Modified Outside `<data_dir>` |
 |---|---|---|
 | **Claude Code** (`claude-acp`) | Passed per-session via ACP `_meta.claudeCode.options.plugins` (`[{ type: "local", path }]`) on `session/new` and `session/load`. | **None.** Your `~/.claude/` settings and plugins are not modified. |
-| **Codex** (`codex`) | Passed per-session via the `CODEX_CONFIG` JSON environment variable (built from `codex/codex-config.json` with plugin paths substituted). | **None by `theuth`.** Codex itself writes accepted hook hashes under `[hooks.state]` in `~/.codex/config.toml` when you complete the one-time `/hooks` trust approval (see below). |
+| **Codex** (`codex`) | Passed per-session via the `CODEX_CONFIG` JSON environment variable (built from `codex/codex-config.json` with plugin paths substituted, deep-merged over any `CODEX_CONFIG` already in the entry's `env`). | **None by `theuth`.** Codex itself writes accepted hook hashes under `[hooks.state]` in `~/.codex/config.toml` when you complete the one-time `/hooks` trust approval (see below). |
 | **omp** (`omp`) | Passed per-process via `omp acp -e <data_dir>/harness-plugins/omp/theuth.ts`. | **None.** Your `~/.omp/` directory is not modified. |
-| **Antigravity** (`antigravity-acp`) | Installed to `~/.gemini/config/plugins/theuth/` and its `"theuth"` hook block is merged idempotently into `~/.gemini/config/hooks.json`. | `~/.gemini/config/plugins/theuth/` and the `"theuth"` key inside `~/.gemini/config/hooks.json`. (Workaround for `agy_acp_server` ignoring plugin-bundled `hooks.json`.) Every hook is gated on `THEUTH_SESSION_ID` and returns a valid no-opinion response (`{"decision":"allow"}` for `PreToolUse`, `{}` otherwise) outside `theuth`. |
+| **Antigravity** (`antigravity-acp`, `agy`) | Installed to `~/.gemini/config/plugins/theuth/` (without `hooks.json`) and its `"theuth"` hook block is merged idempotently into `~/.gemini/config/hooks.json`; the first merge backs the original up to `hooks.json.bak-theuth`. | `~/.gemini/config/plugins/theuth/`, the `"theuth"` key inside `~/.gemini/config/hooks.json`, and that one-time backup. (Workaround for `agy_acp_server` ignoring plugin-bundled `hooks.json`.) Every hook is gated on `THEUTH_SESSION_ID` and returns a valid no-opinion response (`{"decision":"allow"}` for `PreToolUse`, `{}` otherwise) outside `theuth`. |
 
 ---
 
@@ -64,9 +75,9 @@ Codex stores the approved hashes under `[hooks.state.*]` in `$CODEX_HOME/config.
 
 Set `skills_dir: .claude/skills` on your `claude-acp` entry in `<data_dir>/acp/agents.yaml` so `theuth`-materialised session skills land where Claude Code discovers them natively.
 
-### Antigravity: Recommended `steer: queue`
+### Antigravity: `steer: queue`
 
-Set `steer: queue` on your `antigravity-acp` entry in `<data_dir>/acp/agents.yaml` so mid-turn steering messages queue cleanly instead of issuing `session/cancel` (which can stall `agy_acp_server`).
+Antigravity entries default to `steer: queue` (detected from the key, command or agent name), so a mid-turn `send_message` is held until the turn ends instead of issuing `session/cancel`, which can stall `agy_acp_server`. Set `steer:` explicitly on the entry in `<data_dir>/acp/agents.yaml` to override.
 
 ---
 
@@ -153,4 +164,4 @@ printf '{"tool_name":"smoke_test"}\n' | \
 
 - **Codex hooks never fire**: Run `/hooks` in Codex and confirm the `theuth-hook` entries show as trusted (not skipped/modified).
 - **Antigravity denies all tool calls**: Inspect `~/.gemini/config/hooks.json` and ensure the `"theuth"` `PreToolUse` command outputs `{"decision":"allow"}` (not `{}`). Re-run a `theuth` Antigravity session (or remove the `"theuth"` key) to repair it.
-- **Hooks slow or engine restarting**: All `bin/theuth-hook` helpers suppress `stderr` and exit `0`, `t hook` enforces a `2 s` ceiling, and `omp/theuth.ts` spawns detached processes with a `1 s` kill cap — hooks should never hang a harness.
+- **Hooks slow or engine restarting**: All `bin/theuth-hook` helpers suppress `stderr` and exit `0`, `t hook` caps stdin at 256 KiB and enforces a 1.5 s overall timeout, and `omp/theuth.ts` spawns detached processes with a `1 s` kill cap — hooks should never hang a harness.
