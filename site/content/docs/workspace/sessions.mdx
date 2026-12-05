@@ -5,7 +5,7 @@ description: What a theuth session holds, how to find, resume, steer and stop on
 
 ## What a session is
 
-A session is one conversation with its settings: the model and reasoning effort, the working directory it was started in, an optional project label, its memory mode (**Fractal context** or epochs), an optional advisor, and the agent's full transcript. Every session has a UUID (shown by **Copy id** in the desktop app and in the `/sessions` picker in the terminal) and a title. Subagents spawned from a session are sessions of their own, nested under the parent (see [Delegation](/docs/automation/delegation)).
+A session is one conversation with its settings: the model and reasoning effort, the working directory it was started in, an optional project label, its memory mode (**Fractal context**, classic epochs, or [log mode](#log-mode)), an optional advisor, and the agent's full transcript. Every session has a UUID (shown by **Copy id** in the desktop app and in the `/sessions` picker in the terminal) and a title. Subagents spawned from a session are sessions of their own, nested under the parent (see [Delegation](/docs/automation/delegation)).
 
 **Top-level external harness sessions.** In addition to native theuth sessions, you can start a top-level chat directly on an installed ACP harness (Claude Code, Codex, OpenCode, omp, or Antigravity CLI) using the **Harness** picker below the composer on the desktop **New chat** view. Harness chats show a harness icon in the header, route `/model` and `/effort` to the harness, and skip native-only features such as private retention, Fractal context, `/shake`, and advisors. See [Harnesses](/docs/automation/harnesses).
 
@@ -28,6 +28,7 @@ The row menu (**Chat options**) offers **Rename**, **Open in new window**, **Pin
 | `/new [private]` | Start a new session |
 | `/project <label\|off>` | Label the session's root for grouping in `/sessions` and `/artifacts` |
 | `/agents` | Pick one of this session's subagents; `/parent` goes back up |
+| `/broadcast [running\|roots] [text]` | Send one message to many sessions at once |
 | `/take` | Continue the open session on this machine (see [Durability and who runs the session](#durability-and-who-runs-the-session)) |
 
 `t --resume <id>` opens a session directly from the shell. The terminal has no rename, pin, archive or delete commands; use the desktop app for those.
@@ -217,6 +218,30 @@ agent:
 ```
 
 The same settings are in Settings › Agent › Context (sections **Defaults**, **View**, **Tail**, **Compactor**, **Ledger**, **Recall**).
+
+## Log mode
+
+A third memory mode keeps the raw event log as the memory instead of summarising it. Older turns leave the context window word for word and stay in the log; a short **marker** line per trimmed range (sequence range, turns, tools, files, errors) stays in the window as an index, and the agent searches or reads the log when a marker only hints at a detail. No summary model runs, so there is no compactor spend.
+
+- Switch it with `/log on` in the terminal (`/log off` returns to the previous mode, bare `/log` or `/log status` shows the mode) or give an agent file `memory: log`. Log mode needs the on-disk index, so private sessions cannot use it.
+- Four tools reach the log: `log_describe` (the queryable views and the session's sequence range), `log_search` (words, phrases or substrings), `log_read` (verbatim messages for a `seq_from`..`seq_to` range, re-attaching files and images) and `log_query` (read-only SQL over the log views). The `seq` numbers in markers and search hits are the addresses `log_read` takes. They refuse while the index is still building.
+- Top-level chats stay on epochs by default. Hired-agent desks without a `memory:` key default to log mode with a long tail, and fall back to epochs when `agent.log.index` is `false`. An explicit `memory:` or per-session choice always wins.
+- The index is a derived, rebuildable file, `~/.theuth/log.sqlite`, built for every session so searches can reach all history; `sessions.sqlite` stays the source of truth.
+
+```yaml
+agent:
+  log:
+    index: true            # false: no index, log mode cannot be selected
+    trigram: true          # substring search over code, paths and identifiers
+    index_cap_chars: 65536 # per-part cap of indexed text (4096..1048576)
+    marker_turns: 8        # turns covered by one marker (1..64)
+    marker_bytes: 300      # ceiling for one rendered marker (120..1000)
+    view_bytes: 16000      # marker budget before old markers are coarsened (4000..64000)
+    prefetch_bytes: 2000   # top hits for the new input added each turn; 0 = off (0..8000)
+    query_ms: 2000         # log_query timeout (200..10000)
+    query_rows: 200        # rows a log_query returns (10..2000)
+    query_bytes: 16000     # bytes one log tool call returns (2000..64000)
+```
 
 ## Compaction (epochs)
 

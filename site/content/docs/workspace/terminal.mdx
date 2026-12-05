@@ -85,10 +85,11 @@ Type `/` at the start of the composer to open the command menu (`↑↓ move  �
 | `/regen` | `[n]` | regenerate the reply to turn n (picker without n) |
 | `/undo` | | drop the last turn (redo restores) |
 | `/redo` | | restore the last undone turn |
-| `/cancel` | | abort the in-flight turn (same as `Esc`) |
+| `/cancel` | | abort the in-flight turn (same as `Esc`; `Esc` ×3 within 1 s also stops its subagents) |
 | `/clear` | | drop the conversation, keep the session and its settings |
 | `/compact` | `[summary\|cut\|snap\|style …]` | fold context; `style` sets the default |
 | `/fractal` | `[on\|off\|fold\|pause\|resume\|model <id>\|model clear]` | fractal context: switch it, fold the unsummarized backlog, pause or resume settling, pick this chat's compactor model; bare shows the view state (`/endless` is accepted as the old name) |
+| `/log` | `[on\|off\|status]` | log memory mode: keep the raw event log searchable with markers; `off` returns to the previous mode; bare shows the mode |
 | `/shake` | `[images\|documents\|surfaces\|tools\|notes\|agents\|messages\|summary]` | remove images, diagrams, tool output, notes, messages or the summary from the model's context |
 | `/attach` | `[query]` | attach a note, concept, artifact, chat or meeting to the next message |
 | `/files` | | files sent and received in this chat (picker) |
@@ -127,7 +128,8 @@ See [Sessions](/docs/workspace/sessions), [Search](/docs/workspace/search) and [
 | `/acp` | `[add <registry-id>\|remove <name>]` | external harnesses (ACP) and the registry |
 | `/skills` | `[add <url>\|rm <name>\|sync]` | skills picker (`⏎` hands one to the model, `s` shows it) |
 | `/approvals` | `[on\|off] [always]` | tool approval prompts; bare shows this session's and the default state; `always` persists to `config.yaml` |
-| `/secrets` | `[add [name]\|rm <name>\|restore <name> [n]]` | encrypted secrets the agent uses by name |
+| `/secrets` | `[add [name]\|rm <name>\|restore <name> [n]\|connect aws\|bw\|send-file <abs path>]` | encrypted secrets the agent uses by name, AWS and Bitwarden connections, and Bitwarden Sends (`send-file` needs an absolute path on this engine) |
+| `/always-ask` | `[<tool> [on\|off] [always]]` | make a tool need your approval even with approvals off (`on` by default); `always` applies to every chat; bare lists the state |
 | `/jobs` | `[kill <id>]` | list this session's background jobs |
 | `/terminals` | | PTY jobs of this session's tree (picker: `⏎` opens a read-only observer) |
 | `/computer` | | computer control: permissions and displays |
