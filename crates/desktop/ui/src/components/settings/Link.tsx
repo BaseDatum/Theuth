@@ -235,7 +235,7 @@ function Devices({ online }: { online: ReadonlySet<string> }) {
       {pairing && (
         <div className="flex flex-wrap items-start gap-5 py-2">
           <div className="rounded-lg bg-white">
-            <QRCodeSVG value={pairing.string} size={220} marginSize={4} />
+            <QRCodeSVG value={pairing.string} size={300} level="L" marginSize={4} />
           </div>
           <div className="flex min-w-0 flex-1 flex-col gap-3 text-sm">
             <p>Scan with your phone's camera, or paste the key into a browser at the relay. The device pairs with the mesh{meshName ? ` ${meshName}` : ''}: whichever node holds the hub lease answers it.</p>

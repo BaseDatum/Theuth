@@ -20,7 +20,7 @@ use share_proto::{
     ErrorCode, PublicKey, Rekey, RekeyConflict, SecretKey, SignedRekey, limits, rekey_conflict,
 };
 use sqlx::Row as _;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, ZeroizeOnDrop, Zeroizing};
 
 use crate::store::Store;
 
@@ -291,12 +291,34 @@ struct StashFile {
     entries: Vec<StashEntry>,
 }
 
+impl Drop for StashFile {
+    fn drop(&mut self) {
+        self.entries.clear();
+    }
+}
+
+impl ZeroizeOnDrop for StashFile {}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct StashEntry {
     rekey: String,
     role: String,
     secret: String,
+    /// Optional ML-DSA-65 sibling seed (32 bytes, base64url-nopad; design 241 §3.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    secret_pq: Option<String>,
 }
+
+impl Drop for StashEntry {
+    fn drop(&mut self) {
+        self.secret.zeroize();
+        if let Some(ref mut pq) = self.secret_pq {
+            pq.zeroize();
+        }
+    }
+}
+
+impl ZeroizeOnDrop for StashEntry {}
 
 impl Stash {
     /// The stash under `<data_dir>/share/rekey.stash`.
@@ -314,7 +336,10 @@ impl Stash {
 
     fn load(&self) -> anyhow::Result<StashFile> {
         match std::fs::read(&self.path) {
-            Ok(b) => Ok(serde_json::from_slice(&b).context("rekey stash")?),
+            Ok(b) => {
+                let b = Zeroizing::new(b);
+                Ok(serde_json::from_slice(&b).context("rekey stash")?)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(StashFile::default()),
             Err(e) => Err(e).context("rekey stash"),
         }
@@ -345,25 +370,52 @@ impl Stash {
 
     /// Store `secret` for `rekey` as `role` (`old` | `pending`), replacing an earlier one.
     pub fn put(&self, rekey: &str, role: &str, secret: &SecretKey) -> anyhow::Result<()> {
-        let secret = BASE64URL_NOPAD.encode(&secret.to_bytes());
+        self.put_pair(rekey, role, secret, None)
+    }
+
+    /// Store `(secret, pq)` for `rekey` as `role` (`old` | `pending`), replacing an earlier one
+    /// (design 241 §3.2).
+    pub fn put_pair(
+        &self,
+        rekey: &str,
+        role: &str,
+        secret: &SecretKey,
+        pq: Option<&pqsig::SigningKey>,
+    ) -> anyhow::Result<()> {
+        let ed_raw = Zeroizing::new(secret.to_bytes());
+        let secret = BASE64URL_NOPAD.encode(ed_raw.as_slice());
+        let secret_pq = pq.map(|k| {
+            let seed = k.to_seed();
+            BASE64URL_NOPAD.encode(seed.as_slice())
+        });
         self.edit(|f| {
             f.entries.retain(|e| !(e.rekey == rekey && e.role == role));
             f.entries.push(StashEntry {
                 rekey: rekey.to_owned(),
                 role: role.to_owned(),
                 secret,
+                secret_pq,
             });
         })
     }
 
     /// The secret stored for `rekey`/`role`.
     pub fn get(&self, rekey: &str, role: &str) -> anyhow::Result<Option<SecretKey>> {
+        Ok(self.get_pair(rekey, role)?.map(|(k, _)| k))
+    }
+
+    /// The `(Ed25519, optional ML-DSA-65)` pair stored for `rekey`/`role`.
+    pub fn get_pair(
+        &self,
+        rekey: &str,
+        role: &str,
+    ) -> anyhow::Result<Option<(SecretKey, Option<pqsig::SigningKey>)>> {
         let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
         self.load()?
             .entries
             .iter()
             .find(|e| e.rekey == rekey && e.role == role)
-            .map(|e| decode_secret(&e.secret))
+            .map(decode_entry)
             .transpose()
     }
 
@@ -379,17 +431,29 @@ impl Stash {
 
     /// Every stashed secret (any rekey, any role).
     pub fn secrets(&self) -> anyhow::Result<Vec<SecretKey>> {
+        Ok(self.secret_pairs()?.into_iter().map(|(k, _)| k).collect())
+    }
+
+    /// Every stashed `(Ed25519, optional ML-DSA-65)` pair (any rekey, any role).
+    pub fn secret_pairs(&self) -> anyhow::Result<Vec<(SecretKey, Option<pqsig::SigningKey>)>> {
         let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
-        self.load()?
-            .entries
-            .iter()
-            .map(|e| decode_secret(&e.secret))
-            .collect()
+        self.load()?.entries.iter().map(decode_entry).collect()
     }
 
     /// The stashed secret whose public half is `key`.
     pub fn find(&self, key: &PublicKey) -> anyhow::Result<Option<SecretKey>> {
-        Ok(self.secrets()?.into_iter().find(|s| s.public() == *key))
+        Ok(self.find_pair(key)?.map(|(k, _)| k))
+    }
+
+    /// The stashed `(Ed25519, optional ML-DSA-65)` pair whose Ed25519 public half is `key`.
+    pub fn find_pair(
+        &self,
+        key: &PublicKey,
+    ) -> anyhow::Result<Option<(SecretKey, Option<pqsig::SigningKey>)>> {
+        Ok(self
+            .secret_pairs()?
+            .into_iter()
+            .find(|(s, _)| s.public() == *key))
     }
 
     /// Nothing stashed.
@@ -399,10 +463,30 @@ impl Stash {
     }
 }
 
+fn decode_entry(e: &StashEntry) -> anyhow::Result<(SecretKey, Option<pqsig::SigningKey>)> {
+    let ed = decode_secret(&e.secret)?;
+    let pq = e.secret_pq.as_deref().map(decode_pq_secret).transpose()?;
+    Ok((ed, pq))
+}
+
 fn decode_secret(s: &str) -> anyhow::Result<SecretKey> {
     let bytes = Zeroizing::new(BASE64URL_NOPAD.decode(s.as_bytes()).context("stash secret")?);
-    let arr: [u8; 32] = bytes.as_slice().try_into().context("stash secret length")?;
+    let arr = Zeroizing::new(
+        <[u8; 32]>::try_from(bytes.as_slice()).context("stash secret length")?,
+    );
     Ok(SecretKey::from_bytes(&arr))
+}
+
+fn decode_pq_secret(s: &str) -> anyhow::Result<pqsig::SigningKey> {
+    let bytes = Zeroizing::new(
+        BASE64URL_NOPAD
+            .decode(s.as_bytes())
+            .context("stash pq secret")?,
+    );
+    let arr = Zeroizing::new(
+        <[u8; pqsig::SEED_LEN]>::try_from(bytes.as_slice()).context("stash pq secret length")?,
+    );
+    Ok(pqsig::SigningKey::from_seed(&arr))
 }
 
 /// A fresh 32-byte Ed25519 secret from getrandom (via UUIDv4, as the rest of the crate).
@@ -415,13 +499,26 @@ pub fn fresh_secret() -> SecretKey {
     SecretKey::from_bytes(&k)
 }
 
-/// The vault side: `mesh/share_key`, the vault key's members and the sync flag.
+/// The vault side: `mesh/share_key`, its ML-DSA-65 sibling `mesh/share_key_mldsa`, the vault key's
+/// members and the sync flag.
 #[async_trait::async_trait]
 pub trait MeshKeys: Send + Sync {
     /// `mesh/share_key` as this engine's replica sees it: `(version, secret)`.
     fn current(&self) -> anyhow::Result<Option<(u32, SecretKey)>>;
     /// `set_if_version("mesh/share_key", fresh, Some(expected))`: `Ok(None)` = another writer.
     async fn replace(&self, fresh: &SecretKey, expected: u32) -> anyhow::Result<Option<u32>>;
+    /// `mesh/share_key_mldsa` as this engine's replica sees it: `(version, signing_key)` (design 241 §3.2).
+    fn current_pq(&self) -> anyhow::Result<Option<(u32, pqsig::SigningKey)>> {
+        Ok(None)
+    }
+    /// `set_if_version("mesh/share_key_mldsa", fresh, expected)` (design 241 §3.2).
+    async fn replace_pq(
+        &self,
+        _fresh: &pqsig::SigningKey,
+        _expected: Option<u32>,
+    ) -> anyhow::Result<Option<u32>> {
+        Ok(None)
+    }
     /// The current vault key's members (`vault.current_key().members`).
     fn vault_members(&self) -> anyhow::Result<Vec<String>>;
     /// `mesh::synced()`.
@@ -437,25 +534,39 @@ pub enum RekeyAnswer {
     Rekeyed(PublicKey),
 }
 
-/// The edge side of the machine, per `share_edges` row. `key` is the mesh key the call is
-/// delegated under (the connection's `hello`).
+/// The edge side of the machine, per `share_edges` row. `key` (+ optional `key_pq`) is the mesh
+/// key the call is delegated under (the connection's `hello`).
 #[async_trait::async_trait]
 pub trait RekeyEdges: Send + Sync {
-    /// `POST /v1/mesh/revoke {engines}` under `key`.
-    async fn revoke(&self, edge: &EdgeRow, key: &SecretKey, engines: &[PublicKey])
-    -> anyhow::Result<()>;
+    /// Whether `edge` advertises `ml-dsa-65` in `GET /v1/info` (design 241 §3.2).
+    async fn supports_pq(&self, _edge: &EdgeRow) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+    /// `POST /v1/mesh/revoke {engines}` under `key` (+ `key_pq` when v2).
+    async fn revoke(
+        &self,
+        edge: &EdgeRow,
+        key: &SecretKey,
+        key_pq: Option<&pqsig::SigningKey>,
+        engines: &[PublicKey],
+    ) -> anyhow::Result<()>;
     /// `POST /v1/mesh/rekey`. Needs no delegation of its own beyond the two signatures, but the
-    /// connection still `hello`s under `key`.
+    /// connection still `hello`s under `key` (+ `key_pq` when v2).
     async fn rekey(
         &self,
         edge: &EdgeRow,
         key: &SecretKey,
+        key_pq: Option<&pqsig::SigningKey>,
         signed: &SignedRekey,
     ) -> anyhow::Result<RekeyAnswer>;
-    /// `GET /v1/mesh` `.mesh`, under `key`. `Ok(Err(to))` when the `hello` itself answered
-    /// `mesh_rekeyed {to}` (the edge moved past `key`).
-    async fn mesh_id(&self, edge: &EdgeRow, key: &SecretKey)
-    -> anyhow::Result<Result<PublicKey, PublicKey>>;
+    /// `GET /v1/mesh` `.mesh`, under `key` (+ `key_pq` when v2). `Ok(Err(to))` when the `hello`
+    /// itself answered `mesh_rekeyed {to}` (the edge moved past `key`).
+    async fn mesh_id(
+        &self,
+        edge: &EdgeRow,
+        key: &SecretKey,
+        key_pq: Option<&pqsig::SigningKey>,
+    ) -> anyhow::Result<Result<PublicKey, PublicKey>>;
 }
 
 /// The result of one [`Rekeyer::step`].
@@ -558,9 +669,10 @@ impl Rekeyer<'_> {
                 let Some((_, k)) = self.keys.current()? else {
                     anyhow::bail!("mesh/share_key is gone");
                 };
+                let k_pq = self.keys.current_pq()?.map(|(_, sk)| sk);
                 let removed = parse_removed(&row.removed);
                 for e in pending {
-                    if let Err(err) = self.edges.revoke(e, &k, &removed).await {
+                    if let Err(err) = self.edges.revoke(e, &k, k_pq.as_ref(), &removed).await {
                         return self.fail(row, now, &format!("revoke at {}", e.id), err).await;
                     }
                     row.edges_done.push(e.id.clone());
@@ -581,21 +693,83 @@ impl Rekeyer<'_> {
                 let Some((v, k)) = self.keys.current()? else {
                     anyhow::bail!("mesh/share_key is gone");
                 };
-                // A crash after the write: the stash's `old` names `K`; a vault key that is no
-                // longer `K` means the write happened (ours or another holder's).
-                let old = match self.stash.get(&row.id, "old")? {
-                    Some(old) => old,
+                let cur_pq = self.keys.current_pq()?;
+                // A crash after the write: the stash's `old` names `(K, K_pq)`; a vault key
+                // that is no longer `K` means the Ed25519 write happened (ours or another
+                // holder's). Check independently whether `mesh/share_key_mldsa` still needs
+                // its lockstep rotation completed (241 §3.2).
+                let (old, old_pq) = match self.stash.get_pair(&row.id, "old")? {
+                    Some(pair) => pair,
                     None => {
-                        self.stash.put(&row.id, "old", &k)?;
-                        k.clone()
+                        let cur_pq_sk = cur_pq.as_ref().map(|(_, sk)| sk);
+                        self.stash.put_pair(&row.id, "old", &k, cur_pq_sk)?;
+                        (k.clone(), cur_pq_sk.cloned())
                     }
                 };
                 row.from_pub = Some(old.public());
                 if k.public() == old.public() {
-                    let fresh = fresh_secret();
-                    self.stash.put(&row.id, "pending", &fresh)?;
-                    if self.keys.replace(&fresh, v).await?.is_none() {
+                    let (fresh, fresh_pq) = match self.stash.get_pair(&row.id, "pending")? {
+                        Some((ed, Some(pq))) => (ed, pq),
+                        _ => {
+                            let fresh = fresh_secret();
+                            let fresh_pq = pqsig::SigningKey::generate();
+                            self.stash
+                                .put_pair(&row.id, "pending", &fresh, Some(&fresh_pq))?;
+                            (fresh, fresh_pq)
+                        }
+                    };
+                    if self.keys.replace(&fresh, v).await?.is_some() {
+                        let expected_pq = cur_pq.as_ref().map(|(pv, _)| *pv);
+                        if self.keys.replace_pq(&fresh_pq, expected_pq).await?.is_none() {
+                            let winner_pq = self.keys.current_pq()?.map(|(_, sk)| sk);
+                            self.stash
+                                .put_pair(&row.id, "pending", &fresh, winner_pq.as_ref())?;
+                        }
+                    } else {
                         self.stash.drop_role(&row.id, "pending")?;
+                    }
+                } else if let Some((pending_ed, pending_pq)) =
+                    self.stash.get_pair(&row.id, "pending")?
+                    && k.public() == pending_ed.public()
+                {
+                    let pq_still_old = match (cur_pq.as_ref(), old_pq.as_ref()) {
+                        (None, _) => true,
+                        (Some((_, cur)), Some(old_k)) => {
+                            cur.verifying_key() == old_k.verifying_key()
+                        }
+                        (Some(_), None) => false,
+                    };
+                    if pq_still_old {
+                        let fresh_pq = match pending_pq {
+                            Some(pq) => pq,
+                            None => {
+                                let pq = pqsig::SigningKey::generate();
+                                self.stash.put_pair(
+                                    &row.id,
+                                    "pending",
+                                    &pending_ed,
+                                    Some(&pq),
+                                )?;
+                                pq
+                            }
+                        };
+                        let expected_pq = cur_pq.as_ref().map(|(pv, _)| *pv);
+                        if self.keys.replace_pq(&fresh_pq, expected_pq).await?.is_none() {
+                            let winner_pq = self.keys.current_pq()?.map(|(_, sk)| sk);
+                            self.stash.put_pair(
+                                &row.id,
+                                "pending",
+                                &pending_ed,
+                                winner_pq.as_ref(),
+                            )?;
+                        }
+                    } else if let Some((_, cur)) = cur_pq.as_ref()
+                        && pending_pq
+                            .as_ref()
+                            .is_none_or(|p| p.verifying_key() != cur.verifying_key())
+                    {
+                        self.stash
+                            .put_pair(&row.id, "pending", &pending_ed, Some(cur))?;
                     }
                 }
                 row.enter(RekeyState::Settling, now);
@@ -608,6 +782,16 @@ impl Rekeyer<'_> {
                 let Some((_, s)) = self.keys.current()? else {
                     anyhow::bail!("mesh/share_key is gone");
                 };
+                let s_pq = self.keys.current_pq()?.map(|(_, sk)| sk);
+                if !self.pq_rotated_ok(row, s_pq.as_ref())? {
+                    if let Some((pending_ed, _)) = self.stash.get_pair(&row.id, "pending")?
+                        && pending_ed.public() == s.public()
+                    {
+                        row.enter(RekeyState::Writing, now);
+                        return self.save(row).await;
+                    }
+                    return Ok(Step::Wait);
+                }
                 row.to_pub = Some(s.public());
                 row.enter(RekeyState::Sending, now);
                 self.save(row).await
@@ -618,38 +802,96 @@ impl Rekeyer<'_> {
         }
     }
 
-    /// The settled key `S` (must still be the vault's key; else settle again).
-    fn settled(&self, row: &mut RekeyRow, now: u64) -> anyhow::Result<Option<SecretKey>> {
+    /// Check that the ML-DSA-65 share key rotated away from the stashed `old` PQ key (when
+    /// one existed).
+    fn pq_rotated_ok(
+        &self,
+        row: &RekeyRow,
+        s_pq: Option<&pqsig::SigningKey>,
+    ) -> anyhow::Result<bool> {
+        let old_pq = match self.stash.get_pair(&row.id, "old")? {
+            Some((_, pq)) => pq,
+            None => match row.from_pub.and_then(|p| self.stash.find_pair(&p).transpose()) {
+                Some(pair) => pair?.1,
+                None => None,
+            },
+        };
+        Ok(match (old_pq.as_ref(), s_pq) {
+            (Some(old_k), Some(cur_k)) => cur_k.verifying_key() != old_k.verifying_key(),
+            (Some(_), None) => false,
+            (None, _) => true,
+        })
+    }
+
+    /// The settled key `(S, S_pq)` (must still be the vault's key and, when `old` had a PQ
+    /// key, `S_pq` must also have rotated away from `old_pq`; else settle again).
+    fn settled(
+        &self,
+        row: &mut RekeyRow,
+        now: u64,
+    ) -> anyhow::Result<Option<(SecretKey, Option<pqsig::SigningKey>)>> {
         let Some((_, s)) = self.keys.current()? else {
             anyhow::bail!("mesh/share_key is gone");
         };
-        if Some(s.public()) != row.to_pub {
-            row.enter(RekeyState::Settling, now);
-            row.updated_ms = now;
+        let s_pq = self.keys.current_pq()?.map(|(_, sk)| sk);
+        let pq_ok = self.pq_rotated_ok(row, s_pq.as_ref())?;
+        if Some(s.public()) != row.to_pub || !pq_ok {
+            if !pq_ok
+                && let Some((pending_ed, _)) = self.stash.get_pair(&row.id, "pending")?
+                && pending_ed.public() == s.public()
+            {
+                row.enter(RekeyState::Writing, now);
+            } else {
+                row.enter(RekeyState::Settling, now);
+                row.updated_ms = now;
+            }
             return Ok(None);
         }
-        Ok(Some(s))
+        Ok(Some((s, s_pq)))
     }
 
     async fn sending(&self, row: &mut RekeyRow, pending: Vec<&EdgeRow>, now: u64) -> anyhow::Result<Step> {
-        let Some(s) = self.settled(row, now)? else {
+        let Some((s, s_pq)) = self.settled(row, now)? else {
             return self.save(row).await;
         };
-        let old = match self.stash.get(&row.id, "old")? {
-            Some(k) => k,
-            None => match row.from_pub.and_then(|p| self.stash.find(&p).transpose()) {
-                Some(k) => k?,
+        let (old, old_pq) = match self.stash.get_pair(&row.id, "old")? {
+            Some(pair) => pair,
+            None => match row.from_pub.and_then(|p| self.stash.find_pair(&p).transpose()) {
+                Some(pair) => pair?,
                 // A new holder resuming another engine's row has no `K`: the edge must answer
                 // with its current id, which it can only confirm or chain from its own stash.
-                None => s.clone(),
+                None => (s.clone(), s_pq.clone()),
             },
         };
         let stash_pubs: Vec<PublicKey> = self.stash.secrets()?.iter().map(|k| k.public()).collect();
         let revoke = parse_removed(&row.removed);
         for e in pending {
-            let body = Rekey::new(&e.domain, e.edge, old.public(), s.public(), revoke.clone(), now);
-            let answer = match body.sign(&old, &s) {
-                Ok(signed) => self.edges.rekey(e, &old, &signed).await,
+            let edge_pq = match self.edges.supports_pq(e).await {
+                Ok(b) => b,
+                Err(err) => return self.fail(row, now, &format!("info at {}", e.id), err).await,
+            };
+            let (body, signed) = if edge_pq
+                && let Some(new_pq) = s_pq.as_ref()
+            {
+                let body = Rekey::new_v2(
+                    &e.domain,
+                    e.edge,
+                    old.public(),
+                    old_pq.as_ref().map(pqsig::SigningKey::verifying_key),
+                    s.public(),
+                    new_pq.verifying_key(),
+                    revoke.clone(),
+                    now,
+                );
+                let signed = body.sign_v2(&old, old_pq.as_ref(), &s, new_pq);
+                (body, signed)
+            } else {
+                let body = Rekey::new(&e.domain, e.edge, old.public(), s.public(), revoke.clone(), now);
+                let signed = body.sign(&old, &s);
+                (body, signed)
+            };
+            let answer = match signed {
+                Ok(signed) => self.edges.rekey(e, &old, old_pq.as_ref(), &signed).await,
                 Err(err) => Err(anyhow::anyhow!("{err}")),
             };
             match answer {
@@ -657,7 +899,10 @@ impl Rekeyer<'_> {
                 Ok(RekeyAnswer::Rekeyed(to)) => match rekey_conflict(&to, &s.public(), &stash_pubs) {
                     RekeyConflict::Confirming => {}
                     RekeyConflict::Chain { from } => {
-                        if let Err(err) = self.chain(e, &body, from, &s).await {
+                        if let Err(err) = self
+                            .chain(e, &body, from, &s, s_pq.as_ref(), edge_pq)
+                            .await
+                        {
                             return self.fail(row, now, &format!("chain at {}", e.id), err).await;
                         }
                     }
@@ -676,13 +921,51 @@ impl Rekeyer<'_> {
         self.save(row).await
     }
 
-    async fn chain(&self, e: &EdgeRow, body: &Rekey, from: PublicKey, s: &SecretKey) -> anyhow::Result<()> {
-        let from_secret = self.stash.find(&from)?.context("chain: secret left the stash")?;
-        let signed = body
-            .chain(from)
+    async fn chain(
+        &self,
+        e: &EdgeRow,
+        body: &Rekey,
+        from: PublicKey,
+        s: &SecretKey,
+        s_pq: Option<&pqsig::SigningKey>,
+        edge_pq: bool,
+    ) -> anyhow::Result<()> {
+        let (from_secret, from_pq) = self
+            .stash
+            .find_pair(&from)?
+            .context("chain: secret left the stash")?;
+        let signed = if edge_pq
+            && let Some(new_pq) = s_pq
+        {
+            Rekey::new_v2(
+                &body.domain,
+                body.edge,
+                from,
+                from_pq.as_ref().map(pqsig::SigningKey::verifying_key),
+                s.public(),
+                new_pq.verifying_key(),
+                body.revoke.clone(),
+                body.issued_ms,
+            )
+            .sign_v2(&from_secret, from_pq.as_ref(), s, new_pq)
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+        } else {
+            Rekey::new(
+                &body.domain,
+                body.edge,
+                from,
+                s.public(),
+                body.revoke.clone(),
+                body.issued_ms,
+            )
             .sign(&from_secret, s)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        match self.edges.rekey(e, &from_secret, &signed).await? {
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+        };
+        match self
+            .edges
+            .rekey(e, &from_secret, from_pq.as_ref(), &signed)
+            .await?
+        {
             RekeyAnswer::Accepted => Ok(()),
             RekeyAnswer::Rekeyed(to) if to == s.public() => Ok(()),
             RekeyAnswer::Rekeyed(to) => anyhow::bail!("edge moved on to {to}"),
@@ -692,9 +975,13 @@ impl Rekeyer<'_> {
     /// The edge's current mesh id, asked under each `probes` key in turn: the key the edge holds
     /// answers its id, a key it moved past answers `mesh_rekeyed {to}`; a key it never knew
     /// fails (a real edge would not reveal anything for it). `None`: no probe got an answer.
-    async fn edge_current(&self, e: &EdgeRow, probes: &[SecretKey]) -> Option<PublicKey> {
-        for k in probes {
-            match self.edges.mesh_id(e, k).await {
+    async fn edge_current(
+        &self,
+        e: &EdgeRow,
+        probes: &[(SecretKey, Option<pqsig::SigningKey>)],
+    ) -> Option<PublicKey> {
+        for (k, k_pq) in probes {
+            match self.edges.mesh_id(e, k, k_pq.as_ref()).await {
                 Ok(Ok(id)) | Ok(Err(id)) => return Some(id),
                 Err(err) => tracing::debug!("share: mesh probe at {}: {err:#}", e.id),
             }
@@ -704,10 +991,14 @@ impl Rekeyer<'_> {
 
     /// Probe keys, oldest knowledge first: the stash (the old key moved past answers `to`), then
     /// `S` itself.
-    fn probes(&self, s: &SecretKey) -> anyhow::Result<Vec<SecretKey>> {
-        let mut p = self.stash.secrets()?;
-        p.retain(|k| k.public() != s.public());
-        p.push(s.clone());
+    fn probes(
+        &self,
+        s: &SecretKey,
+        s_pq: Option<&pqsig::SigningKey>,
+    ) -> anyhow::Result<Vec<(SecretKey, Option<pqsig::SigningKey>)>> {
+        let mut p = self.stash.secret_pairs()?;
+        p.retain(|(k, _)| k.public() != s.public());
+        p.push((s.clone(), s_pq.cloned()));
         Ok(p)
     }
 
@@ -727,10 +1018,10 @@ impl Rekeyer<'_> {
     }
 
     async fn confirming(&self, row: &mut RekeyRow, pending: Vec<&EdgeRow>, now: u64) -> anyhow::Result<Step> {
-        let Some(s) = self.settled(row, now)? else {
+        let Some((s, s_pq)) = self.settled(row, now)? else {
             return self.save(row).await;
         };
-        let probes = self.probes(&s)?;
+        let probes = self.probes(&s, s_pq.as_ref())?;
         for e in pending {
             let Some(id) = self.edge_current(e, &probes).await else {
                 return self
@@ -745,8 +1036,15 @@ impl Rekeyer<'_> {
             if id != s.public() {
                 // Heal rule: our stash holds the edge's current secret → chain it on.
                 if self.stash.find(&id)?.is_some() {
+                    let edge_pq = match self.edges.supports_pq(e).await {
+                        Ok(b) => b,
+                        Err(err) => return self.fail(row, now, &format!("info at {}", e.id), err).await,
+                    };
                     let body = Rekey::new(&e.domain, e.edge, id, s.public(), self.revoke_all().await?, now);
-                    if let Err(err) = self.chain(e, &body, id, &s).await {
+                    if let Err(err) = self
+                        .chain(e, &body, id, &s, s_pq.as_ref(), edge_pq)
+                        .await
+                    {
                         return self.fail(row, now, &format!("heal at {}", e.id), err).await;
                     }
                 } else {
@@ -775,15 +1073,17 @@ impl Rekeyer<'_> {
         let Some((_, s)) = self.keys.current()? else {
             return Ok(Vec::new());
         };
-        let probes = self.probes(&s)?;
+        let s_pq = self.keys.current_pq()?.map(|(_, sk)| sk);
+        let probes = self.probes(&s, s_pq.as_ref())?;
         let mut healed = Vec::new();
         for e in self.store.share_edges().await? {
             let Some(id) = self.edge_current(&e, &probes).await else {
                 continue;
             };
             if id != s.public() && self.stash.find(&id)?.is_some() {
+                let edge_pq = self.edges.supports_pq(&e).await?;
                 let body = Rekey::new(&e.domain, e.edge, id, s.public(), self.revoke_all().await?, now);
-                self.chain(&e, &body, id, &s).await?;
+                self.chain(&e, &body, id, &s, s_pq.as_ref(), edge_pq).await?;
                 healed.push(e.id.clone());
             }
         }

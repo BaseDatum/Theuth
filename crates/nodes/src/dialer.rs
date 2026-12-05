@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use acp::LineDuplex;
 use futures::{SinkExt, StreamExt};
-use link::identity::Identity;
+use link::identity::{Identity, MLKEM768_PK_LEN};
 use tokio_util::sync::PollSender;
 
 use crate::conn::{self, Channel};
@@ -25,6 +25,8 @@ pub struct NodeDialer {
     pub relay: String,
     /// The node's static.
     pub harness_pub: [u8; 32],
+    /// The node's pinned ML-KEM-768 public key (`None` if unupgraded link-1 peer).
+    pub mlkem_pub: Option<[u8; MLKEM768_PK_LEN]>,
     /// Our static (the device key on the node).
     pub identity: Arc<Identity>,
     /// Set by the control conn task.
@@ -58,9 +60,15 @@ impl acp::Dialer for NodeDialer {
             Ok(Some(false)) | Err(_) => return Err(format!("{} is offline", self.name)),
             Ok(None) => return Err(format!("{}: relay closed the socket", self.name)),
         }
-        let (transport, _) = conn::handshake(&mut sock, &self.identity, &self.harness_pub, 1)
-            .await
-            .map_err(|e| format!("{}: {e}", self.name))?;
+        let (transport, _) = conn::handshake(
+            &mut sock,
+            &self.identity,
+            &self.harness_pub,
+            self.mlkem_pub.as_ref(),
+            1,
+        )
+        .await
+        .map_err(|e| format!("{}: {e}", self.name))?;
         let (tx, mut rx, pump) = Channel::new(sock, transport).split();
         self.children.fetch_add(1, Ordering::Relaxed);
         let children = self.children.clone();

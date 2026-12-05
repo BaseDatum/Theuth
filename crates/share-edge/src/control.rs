@@ -284,6 +284,8 @@ async fn info(Extension(c): Extension<Ctx>) -> ApiResult {
             terms_rev: e.live().terms_rev.clone(),
             abuse_url: e.live().abuse_url.clone(),
             full: e.full(),
+            sig_algs: vec![pqsig::SigAlg::Ed25519, pqsig::SigAlg::MlDsa65],
+            edge_pq_binding: e.pq_binding.get().cloned(),
         },
     )
 }
@@ -349,6 +351,14 @@ async fn vet_mesh(c: &Ctx, d: &Delegation) -> Result<Option<MeshRow>, ApiError> 
     }
     if e.store.revoked(&mesh, &engine).await?.is_some() {
         return Err(err(ErrorCode::Revoked));
+    }
+    // 241 §3.2 anti-downgrade & anti-key-swap: once a mesh has pinned an ML-DSA-65 key,
+    // v1 delegations and v2 delegations with a different `mesh_pq` are rejected.
+    if let Some(pinned) = known.as_ref().and_then(|m| m.mesh_pq.as_deref()) {
+        match d.mesh_pq.as_ref() {
+            Some(vk) if vk.to_bytes().as_slice() == pinned => {}
+            _ => return Err(err(ErrorCode::BadDelegation)),
+        }
     }
     Ok(known)
 }
@@ -460,14 +470,38 @@ async fn hello(Extension(c): Extension<Ctx>, body: Bytes) -> ApiResult {
         return Err(b.into());
     }
     let mesh_invited = invited || known.as_ref().is_some_and(|m| m.invited != 0);
-    match &invite_hash {
+    let mesh_pq_bytes = d.mesh_pq.as_ref().map(pqsig::VerifyingKey::to_bytes);
+    let mesh_pq_slice = mesh_pq_bytes.as_ref().map(|b| b.as_slice());
+    let outcome = match &invite_hash {
         Some(hash) => {
-            if !e.store.attach_invited(&mesh, &engine, &c.tunnel.net, hash, now).await? {
-                // Spent or expired since the check above (a concurrent `hello` took the last use).
-                return Err(err(ErrorCode::InviteRequired));
-            }
+            e.store
+                .attach_invited_with_pq(
+                    &mesh,
+                    mesh_pq_slice,
+                    &engine,
+                    &c.tunnel.net,
+                    hash,
+                    now,
+                )
+                .await?
         }
-        None => e.store.attach(&mesh, &engine, &c.tunnel.net, invited, now).await?,
+        None => {
+            e.store
+                .attach_with_pq(&mesh, mesh_pq_slice, &engine, &c.tunnel.net, invited, now)
+                .await?
+        }
+    };
+    match outcome {
+        crate::store::AttachOutcome::Attached => {}
+        crate::store::AttachOutcome::InviteUnavailable => {
+            // Spent or expired since the check above (a concurrent `hello` took the last use).
+            return Err(err(ErrorCode::InviteRequired));
+        }
+        crate::store::AttachOutcome::BadPqPin => {
+            // Another concurrent `hello` pinned a different ML-DSA-65 key between `vet_mesh` and
+            // `attach_tx` (or this request omitted `mesh_pq` after the mesh pinned one).
+            return Err(err(ErrorCode::BadDelegation));
+        }
     }
     // An edge without terms needs no acceptance.
     let terms_ok =
@@ -1161,9 +1195,18 @@ async fn mesh_rekey(Extension(c): Extension<Ctx>, body: Bytes) -> ApiResult {
         ApiError::from(b)
     })?;
     let revoke: Vec<String> = r.revoke.iter().map(ToString::to_string).collect();
+    let old_pq_bytes = r.old_pq.as_ref().map(pqsig::VerifyingKey::to_bytes);
+    let new_pq_bytes = r.new_pq.as_ref().map(pqsig::VerifyingKey::to_bytes);
     match e
         .store
-        .rekey(&r.old.to_string(), &r.new.to_string(), &revoke, now_ms())
+        .rekey_with_pq(
+            &r.old.to_string(),
+            old_pq_bytes.as_ref().map(|b| b.as_slice()),
+            &r.new.to_string(),
+            new_pq_bytes.as_ref().map(|b| b.as_slice()),
+            &revoke,
+            now_ms(),
+        )
         .await?
     {
         Rekeyed::Applied => {}
@@ -1174,6 +1217,7 @@ async fn mesh_rekey(Extension(c): Extension<Ctx>, body: Bytes) -> ApiResult {
         Rekeyed::Unknown => return Err(err(ErrorCode::NotFound)),
         Rekeyed::Banned => return Err(err(ErrorCode::Banned)),
         Rekeyed::NewInUse => return Err(ErrorBody::invalid("new").into()),
+        Rekeyed::BadPqPin => return Err(err(ErrorCode::BadSignature)),
     }
     e.drop_routes(|_, route| route.mesh == r.old);
     for t in e.mesh_tunnels(&r.old) {

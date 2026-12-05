@@ -21,6 +21,9 @@ tower-http = { workspace = true }
 dashmap = { workspace = true }
 bytes = { workspace = true }
 snow = { workspace = true }
+# Post-quantum hybrid uplink handshake (design 241, theuth-link-2).
+ml-kem = { workspace = true }
+zeroize = { workspace = true }
 base64 = { workspace = true }
 clap = { workspace = true }
 tracing = { workspace = true }
@@ -39,7 +42,7 @@ url = { workspace = true }
 aws-lc-rs = "1"
 # Same as crates/slack: with both `ring` and `aws-lc-rs` in the workspace graph,
 # `ServerConfig::builder()` panics unless a process provider is installed. `--tls` does it.
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
+rustls = { workspace = true }
 
 [dev-dependencies]
 tokio-tungstenite = { workspace = true }

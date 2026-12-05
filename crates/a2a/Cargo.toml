@@ -24,6 +24,7 @@ roster = { workspace = true }
 iroh = { workspace = true }
 data-encoding = { workspace = true }
 sha2 = { workspace = true }
+pqsig = { workspace = true }
 rand = { workspace = true }
 swarm-discovery = "0.6"
 a2a-pb = "=0.3.2"

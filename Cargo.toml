@@ -69,6 +69,10 @@ iroh-gossip = { version = "0.101", default-features = false, features = ["net"] 
 iroh-mdns-address-lookup = "0.6"  # 67
 data-encoding = "2"  # 67
 negentropy = "0.5.2"  # record-replica range-based set reconciliation (theuth/records/2)
+# Post-quantum TLS (design 241 Phase 0): deliberately pin rustls `prefer-post-quantum` workspace-wide
+# so X25519MLKEM768 leads aws-lc-rs DEFAULT_KX_GROUPS on every rustls link (iroh mesh, relay, share,
+# outbound HTTPS) instead of relying on accidental feature unification from aws-smithy-http-client.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12", "logging"] }
 # Public web sharing (design doc 210, building blocks in the appendix §4.6). `share-proto` = the wire contract
 # (no theuth crate), `share-edge` = the standalone `theuth-share-edge` binary, `share` = the client plugin.
 # iroh-base `key` = Ed25519 sign/verify for delegations and rekeys and `EndpointAddr` for the ticket;
@@ -76,6 +80,9 @@ negentropy = "0.5.2"  # record-replica range-based set reconciliation (theuth/re
 # aws-lc-rs, the process provider; rcgen `aws_lc_rs` = the hosting engine's P-256 key and CSR.
 share-proto = { path = "crates/share-proto" }  # 210
 share = { path = "crates/share" }  # 210
+# 241: hybrid post-quantum signatures (FIPS 204 ML-DSA-65 alongside Ed25519).
+pqsig = { path = "crates/pqsig" }
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc", "zeroize"] }
 webhooks = { path = "crates/webhooks" }  # 231: webhook receivers
 iroh-base = { version = "1.4", default-features = false, features = ["key"] }  # 210
 iroh-tickets = "1.0.0"  # 210
@@ -449,6 +456,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # harness → relay WebSocket; axum/axum-server/tower-http = the `theuth-relay` server
 # (crates/relay); dashmap = its id → uplink table.
 snow = "0.10"
+# 241: post-quantum hybrid Noise (`theuth-link-2`): FIPS 203 ML-KEM-768 shared secret into PSK slot.
+ml-kem = { version = "0.3.4", features = ["getrandom", "zeroize"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 axum = { version = "0.8", features = ["ws"] }
 axum-server = { version = "0.8", features = ["tls-rustls"] }

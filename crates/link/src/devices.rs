@@ -96,6 +96,10 @@ pub struct Row {
     pub revoked_ms: Option<u64>,
     /// Push notification registration (42 §6.1); `None` when unregistered or revoked.
     pub push: Option<PushReg>,
+    /// Device's optional ML-KEM-768 encapsulation key (base64url, 241 §3.5).
+    pub mlkem_pub: Option<String>,
+    /// Unix ms when this device first completed a `theuth-link-2` pairing or session (241 review fix 4).
+    pub v2_confirmed_ms: Option<u64>,
 }
 
 impl Row {
@@ -237,6 +241,26 @@ impl Devices {
     /// Active row by static key; a revoked device is unknown.
     pub fn by_key(&self, key: &[u8; 32]) -> Option<&Row> {
         self.rows().find(|r| &r.key == key)
+    }
+
+    /// Whether the active device with `key` has completed a `theuth-link-2` pairing or session.
+    pub fn is_v2_confirmed(&self, key: &[u8; 32]) -> bool {
+        self.by_key(key).is_some_and(|r| r.v2_confirmed_ms.is_some())
+    }
+
+    /// Record that the active device with `key` completed a `theuth-link-2` session;
+    /// writes once (`v2_confirmed_ms` stays at its first timestamp). Returns `true` if updated.
+    pub fn confirm_v2(&mut self, key: &[u8; 32], at_ms: u64) -> bool {
+        let Some(row) = self.rows.iter_mut().find(|r| &r.key == key && r.active()) else {
+            return false;
+        };
+        if row.v2_confirmed_ms.is_some() {
+            return false;
+        }
+        row.v2_confirmed_ms = Some(at_ms);
+        let id = row.id.clone();
+        self.write(Op::ConfirmV2 { id, at_ms });
+        true
     }
 
     /// The key belongs to a revoked row (69 §5: a revoked device is refused, not treated as a
@@ -505,6 +529,8 @@ mod tests {
             last_seen_ms: 0,
             revoked_ms: None,
             push: None,
+            mlkem_pub: None,
+            v2_confirmed_ms: None,
         }
     }
 

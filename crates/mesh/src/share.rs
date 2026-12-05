@@ -14,19 +14,32 @@ use zeroize::Zeroizing;
 
 use crate::types::EngineId;
 
-/// The mesh share key, loaded from the vault: an Ed25519 secret whose public half is the mesh
-/// id at every share edge. The bytes never leave this handle except inside
-/// [`ShareKey::with_secret`]'s borrow; `Debug` shows the mesh id and row version only.
+/// The mesh share key, loaded from the vault: an Ed25519 secret (`mesh/share_key`) whose public
+/// half is the mesh id at every share edge, paired with its optional ML-DSA-65 sibling
+/// (`mesh/share_key_mldsa`, design 241 §3.2). The bytes never leave this handle except inside
+/// [`ShareKey::with_secret`] / [`ShareKey::with_pq_secret`]'s borrow; `Debug` shows public
+/// metadata only.
 pub struct ShareKey {
     secret: SecretKey,
     version: u32,
+    pq: Option<pqsig::SigningKey>,
+    pq_version: Option<u32>,
 }
 
 impl ShareKey {
-    fn from_row((version, bytes): (u32, Zeroizing<[u8; 32]>)) -> Self {
+    fn from_rows(
+        (version, bytes): (u32, Zeroizing<[u8; 32]>),
+        pq: Option<(u32, Zeroizing<[u8; 32]>)>,
+    ) -> Self {
+        let (pq_version, pq) = match pq {
+            Some((v, seed)) => (Some(v), Some(pqsig::SigningKey::from_seed(&seed))),
+            None => (None, None),
+        };
         Self {
             secret: SecretKey::from_bytes(&bytes),
             version,
+            pq,
+            pq_version,
         }
     }
 
@@ -41,15 +54,35 @@ impl ShareKey {
         self.version
     }
 
+    /// The ML-DSA-65 public key when `mesh/share_key_mldsa` is present (design 241 §3.2).
+    pub fn pq_public(&self) -> Option<pqsig::VerifyingKey> {
+        self.pq.as_ref().map(pqsig::SigningKey::verifying_key)
+    }
+
+    /// The `mesh/share_key_mldsa` row version when present.
+    pub fn pq_version(&self) -> Option<u32> {
+        self.pq_version
+    }
+
     /// Ed25519 over `msg` (the caller prepends its record's domain tag).
     pub fn sign(&self, msg: &[u8]) -> Signature {
         self.secret.sign(msg)
+    }
+
+    /// ML-DSA-65 over `tag ‖ body` when the PQ sibling key is loaded.
+    pub fn sign_pq(&self, tag: &[u8], body: &[u8]) -> Option<pqsig::Signature> {
+        self.pq.as_ref().map(|sk| sk.sign_tagged(tag, body))
     }
 
     /// Run `f` with the secret borrowed, for signers that take a `&SecretKey`
     /// (`share_proto::Delegation::sign`, `Rekey::sign`). `f` must not keep or copy it.
     pub fn with_secret<R>(&self, f: impl FnOnce(&SecretKey) -> R) -> R {
         f(&self.secret)
+    }
+
+    /// Run `f` with the ML-DSA-65 signing key borrowed, if present. `f` must not keep or copy it.
+    pub fn with_pq_secret<R>(&self, f: impl FnOnce(&pqsig::SigningKey) -> R) -> Option<R> {
+        self.pq.as_ref().map(f)
     }
 }
 
@@ -58,6 +91,8 @@ impl std::fmt::Debug for ShareKey {
         f.debug_struct("ShareKey")
             .field("mesh_id", &self.mesh_id())
             .field("version", &self.version)
+            .field("has_pq", &self.pq.is_some())
+            .field("pq_version", &self.pq_version)
             .finish_non_exhaustive()
     }
 }
@@ -80,20 +115,33 @@ pub async fn is_lease_holder() -> bool {
 
 /// The mesh share key when the row exists (any engine of the mesh); `Ok(None)` = not minted.
 pub fn share_key(vault: &Vault) -> anyhow::Result<Option<ShareKey>> {
-    Ok(vault.mesh_share_key_if_set()?.map(ShareKey::from_row))
+    let Some(ed) = vault.mesh_share_key_if_set()? else {
+        return Ok(None);
+    };
+    let pq = vault.mesh_share_key_pq_if_set()?;
+    Ok(Some(ShareKey::from_rows(ed, pq)))
 }
 
 /// The mesh share key, minted when missing only by the synced lease holder
 /// ([`is_lease_holder`]), with `set_if_version(…, None)` and a read-back. Any other engine
-/// without the row gets an error and writes nothing.
+/// without the row gets an error and writes nothing. When the lease holder sees an existing
+/// `mesh/share_key` without `mesh/share_key_mldsa`, it also mints the ML-DSA-65 sibling
+/// (design 241 §3.2).
 // TODO(210-M2): the settle rule (`crate::wait_synced`, then `rekey_settle_secs`, then a
 // re-read) for the dual-holder window; M1 is one engine as its own holder.
 pub async fn ensure_share_key(vault: &Vault) -> anyhow::Result<ShareKey> {
-    if let Some(k) = share_key(vault)? {
-        return Ok(k);
+    if let Some(ed) = vault.mesh_share_key_if_set()? {
+        let pq = match vault.mesh_share_key_pq_if_set()? {
+            Some(pq) => Some(pq),
+            None if is_lease_holder().await => Some(vault.mesh_share_key_pq(true).await?),
+            None => None,
+        };
+        return Ok(ShareKey::from_rows(ed, pq));
     }
     let holder = is_lease_holder().await;
-    Ok(ShareKey::from_row(vault.mesh_share_key(holder).await?))
+    let ed = vault.mesh_share_key(holder).await?;
+    let pq = Some(vault.mesh_share_key_pq(holder).await?);
+    Ok(ShareKey::from_rows(ed, pq))
 }
 
 /// 210 §5.7 (F-M1): the holder signs a delegation only for itself or a live peer (paired:
@@ -131,8 +179,17 @@ mod tests {
         vault.mesh_share_key(true).await.unwrap();
         let key = ensure_share_key(&vault).await.unwrap();
         assert_eq!(key.version(), 1);
+        assert!(key.pq_public().is_none(), "no PQ row yet");
         assert_eq!(share_key(&vault).unwrap().unwrap().mesh_id(), key.mesh_id());
         let sig = key.sign(b"tag\0body");
         assert!(key.mesh_id().verify(b"tag\0body", &sig).is_ok());
+
+        // Once the ML-DSA-65 sibling is minted, ShareKey loads and signs with both keys.
+        vault.mesh_share_key_pq(true).await.unwrap();
+        let key = ensure_share_key(&vault).await.unwrap();
+        assert_eq!(key.pq_version(), Some(1));
+        let pq_pk = key.pq_public().expect("PQ verifying key");
+        let pq_sig = key.sign_pq(b"tag\0", b"body").expect("PQ signature");
+        assert!(pq_pk.verify_tagged(b"tag\0", b"body", &pq_sig).is_ok());
     }
 }

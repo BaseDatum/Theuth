@@ -49,3 +49,33 @@ pub mod array {
             .map_err(|v: Vec<u8>| D::Error::custom(format!("expected {N} bytes, got {}", v.len())))
     }
 }
+
+/// `#[serde(with = "b64::opt_array")]` for `Option<[u8; N]>`.
+pub mod opt_array {
+    use super::*;
+
+    /// Serialises `Some` as a base64url string, `None` as null (pair with `skip_serializing_if = "Option::is_none"`).
+    pub fn serialize<S: Serializer, const N: usize>(
+        v: &Option<[u8; N]>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(a) => s.serialize_str(&encode(a)),
+            None => s.serialize_none(),
+        }
+    }
+
+    /// Deserialises `Option<String>` as `Option<[u8; N]>` of exact length `N`.
+    pub fn deserialize<'de, D: Deserializer<'de>, const N: usize>(
+        d: D,
+    ) -> Result<Option<[u8; N]>, D::Error> {
+        let Some(s) = Option::<String>::deserialize(d)? else {
+            return Ok(None);
+        };
+        let v = decode(&s).map_err(D::Error::custom)?;
+        let arr: [u8; N] = v
+            .try_into()
+            .map_err(|v: Vec<u8>| D::Error::custom(format!("expected {N} bytes, got {}", v.len())))?;
+        Ok(Some(arr))
+    }
+}

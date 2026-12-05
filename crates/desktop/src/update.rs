@@ -24,6 +24,79 @@ const FALLBACK_URLS: &[&str] = &[
     "https://s3.rwx.dev/theuth/releases/latest.json",
 ];
 
+/// Optional ML-DSA-65 release public key shared by value with `crates/update` (design 241 §3.4).
+///
+/// Empty until the owner commits the real key generated with
+/// `cargo run -p pqsig --example release_keygen`; while empty, PQ verification is a no-op.
+const PUBKEY_PQ: &str = include_str!("../../update/pubkey_pq.txt");
+
+/// Extract the optional `signature_pq` string for the chosen platform from
+/// `Update::raw_json`.
+///
+/// `tauri-plugin-updater` sets `Update::target` to the OS name (e.g. `"darwin"`)
+/// unless explicitly overridden, while static `latest.json` keys its `platforms`
+/// map by `<os>-<arch>` (e.g. `"darwin-aarch64"`). Match `download_url` first (accepting
+/// `platforms[target]` only if its `url` equals `download_url`), and fall back to a
+/// top-level `signature_pq` for dynamic manifests.
+fn extract_signature_pq<'a>(
+    raw_json: &'a serde_json::Value,
+    target: &str,
+    download_url: &str,
+) -> Option<&'a str> {
+    if let Some(platforms) = raw_json.get("platforms").and_then(|v| v.as_object()) {
+        let parsed_want = download_url.parse::<Url>().ok();
+        let url_matches = |entry: &serde_json::Value| {
+            entry.get("url").and_then(|v| v.as_str()).is_some_and(|u| {
+                u == download_url
+                    || parsed_want
+                        .as_ref()
+                        .is_some_and(|want| u.parse::<Url>().ok().as_ref() == Some(want))
+            })
+        };
+        if let Some(entry) = platforms.get(target).filter(|e| url_matches(e)) {
+            return entry.get("signature_pq").and_then(|v| v.as_str());
+        }
+        let entry = platforms.values().find(|entry| url_matches(entry))?;
+        return entry.get("signature_pq").and_then(|v| v.as_str());
+    }
+    raw_json.get("signature_pq").and_then(|v| v.as_str())
+}
+
+/// Verify the optional ML-DSA-65 release signature from `raw_json` over `bytes`
+/// before staging or installing a desktop update (design 241 §3.4).
+fn verify_pq_release_with(
+    pubkey_pq: &str,
+    raw_json: &serde_json::Value,
+    target: &str,
+    version: &str,
+    download_url: &str,
+    bytes: &[u8],
+) -> anyhow::Result<()> {
+    use sha2::{Digest as _, Sha256};
+
+    if pqsig::parse_release_pubkey(pubkey_pq)
+        .map_err(|e| anyhow::anyhow!("update: invalid PQ release pubkey: {e}"))?
+        .is_none()
+    {
+        return Ok(());
+    }
+    let sig_pq = extract_signature_pq(raw_json, target, download_url);
+    let sha: [u8; 32] = Sha256::digest(bytes).into();
+    pqsig::verify_release_optional(pubkey_pq, version, download_url, &sha, sig_pq, true)
+        .map_err(|e| anyhow::anyhow!("update: PQ signature does not verify for {version}: {e}"))
+}
+
+fn verify_pq_release(update: &Update, bytes: &[u8]) -> anyhow::Result<()> {
+    verify_pq_release_with(
+        PUBKEY_PQ,
+        &update.raw_json,
+        &update.target,
+        &update.version,
+        update.download_url.as_str(),
+        bytes,
+    )
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Channel {
     #[default]
@@ -485,6 +558,7 @@ async fn check_locked(app: &AppHandle) -> anyhow::Result<Option<String>> {
             fallback_bytes
         }
     };
+    verify_pq_release(&update, &bytes)?;
     let version = update.version.clone();
     tracing::info!("update: {version} verified, installs at quit");
     if let Ok(mut p) = app.state::<Pending>().update.lock() {
@@ -548,6 +622,10 @@ pub fn install_pending(app: &AppHandle) {
     let Some((update, bytes)) = pending.update.lock().ok().and_then(|mut p| p.take()) else {
         return;
     };
+    if let Err(e) = verify_pq_release(&update, &bytes) {
+        tracing::error!("update: install aborted: {e}");
+        return;
+    }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let restart = pending.restart.swap(false, SeqCst);
     #[cfg(target_os = "macos")]
@@ -1053,5 +1131,158 @@ mod tests {
             h.await.unwrap();
         }
         assert_eq!(max_active.load(SeqCst), 1);
+    }
+
+    #[test]
+    fn pq_release_verify_is_noop_when_pubkey_empty() {
+        assert!(
+            pqsig::parse_release_pubkey(PUBKEY_PQ).unwrap().is_none(),
+            "committed PUBKEY_PQ must stay empty until the owner generates the release key"
+        );
+        let url = "https://s3.rwx.dev/theuth/releases/2.40.0/theuth_2.40.0_macos-aarch64.app.tar.gz";
+        let bytes = b"fake-app-bundle-bytes";
+
+        let without_pq = serde_json::json!({
+            "version": "2.40.0",
+            "platforms": {
+                "darwin-aarch64": { "url": url, "signature": "minisig" }
+            }
+        });
+        assert!(
+            verify_pq_release_with(PUBKEY_PQ, &without_pq, "darwin", "2.40.0", url, bytes).is_ok()
+        );
+
+        let with_bogus_pq = serde_json::json!({
+            "version": "2.40.0",
+            "platforms": {
+                "darwin-aarch64": { "url": url, "signature": "minisig", "signature_pq": "not-valid!!!" }
+            }
+        });
+        assert!(
+            verify_pq_release_with(PUBKEY_PQ, &with_bogus_pq, "darwin", "2.40.0", url, bytes)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn pq_release_verify_accepts_valid_and_rejects_bad_from_raw_json() {
+        use sha2::{Digest as _, Sha256};
+
+        let sk = pqsig::SigningKey::from_seed(&[0x31u8; pqsig::SEED_LEN]);
+        let pubkey_pq = sk.verifying_key().to_b64url();
+        let other_sk = pqsig::SigningKey::from_seed(&[0x88u8; pqsig::SEED_LEN]);
+
+        let version = "2.40.0";
+        let filename = "theuth_2.40.0_macos-aarch64.app.tar.gz";
+        let url = format!("https://s3.rwx.dev/theuth/releases/{version}/{filename}");
+        let bytes = b"signed-desktop-app-tarball";
+        let sha: [u8; 32] = Sha256::digest(bytes).into();
+
+        let valid_sig = pqsig::sign_release(&sk, version, filename, &sha).to_b64url();
+        let wrong_key_sig = pqsig::sign_release(&other_sk, version, filename, &sha).to_b64url();
+        let wrong_version_sig = pqsig::sign_release(&sk, "2.40.1", filename, &sha).to_b64url();
+        let wrong_filename_sig =
+            pqsig::sign_release(&sk, version, "other.app.tar.gz", &sha).to_b64url();
+
+        // Static manifest: `Update.target` is `"darwin"`, manifest key is `"darwin-aarch64"`.
+        let raw_static = serde_json::json!({
+            "version": version,
+            "platforms": {
+                "darwin-aarch64": {
+                    "url": url,
+                    "signature": "minisig",
+                    "signature_pq": valid_sig,
+                }
+            }
+        });
+        assert!(
+            verify_pq_release_with(&pubkey_pq, &raw_static, "darwin", version, &url, bytes).is_ok()
+        );
+        // Also works when `target` directly names the platform key.
+        assert!(
+            verify_pq_release_with(
+                &pubkey_pq,
+                &raw_static,
+                "darwin-aarch64",
+                version,
+                &url,
+                bytes
+            )
+            .is_ok()
+        );
+
+        // When `platforms[target]` points to a DIFFERENT URL than `download_url`,
+        // `extract_signature_pq` matches `download_url` first and does not take `platforms[target]`.
+        let mismatched_target = serde_json::json!({
+            "version": version,
+            "platforms": {
+                "darwin": {
+                    "url": "https://s3.rwx.dev/theuth/releases/2.40.0/theuth_2.40.0_macos-x86_64.app.tar.gz",
+                    "signature": "minisig-x86",
+                    "signature_pq": wrong_key_sig,
+                },
+                "darwin-aarch64": {
+                    "url": url,
+                    "signature": "minisig",
+                    "signature_pq": valid_sig,
+                }
+            }
+        });
+        assert!(
+            verify_pq_release_with(&pubkey_pq, &mismatched_target, "darwin", version, &url, bytes)
+                .is_ok()
+        );
+
+        // Dynamic manifest with top-level `signature_pq`.
+        let raw_dynamic = serde_json::json!({
+            "version": version,
+            "url": url,
+            "signature": "minisig",
+            "signature_pq": valid_sig,
+        });
+        assert!(
+            verify_pq_release_with(&pubkey_pq, &raw_dynamic, "darwin", version, &url, bytes)
+                .is_ok()
+        );
+
+        // Tampered payload bytes -> rejected.
+        assert!(
+            verify_pq_release_with(
+                &pubkey_pq,
+                &raw_static,
+                "darwin",
+                version,
+                &url,
+                b"tampered-desktop-app-tarball"
+            )
+            .is_err()
+        );
+
+        // Missing, malformed, wrong-key, wrong-version, wrong-filename `signature_pq` -> rejected.
+        for (label, sig_pq) in [
+            ("missing", None),
+            ("malformed", Some("not-b64!!!")),
+            ("wrong key", Some(wrong_key_sig.as_str())),
+            ("wrong version", Some(wrong_version_sig.as_str())),
+            ("wrong filename", Some(wrong_filename_sig.as_str())),
+        ] {
+            let mut entry = serde_json::json!({
+                "url": url,
+                "signature": "minisig",
+            });
+            if let Some(s) = sig_pq {
+                entry["signature_pq"] = serde_json::Value::String(s.to_owned());
+            }
+            let raw = serde_json::json!({
+                "version": version,
+                "platforms": { "darwin-aarch64": entry }
+            });
+            let err = verify_pq_release_with(&pubkey_pq, &raw, "darwin", version, &url, bytes)
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("PQ signature does not verify"),
+                "{label}: unexpected error: {err}"
+            );
+        }
     }
 }

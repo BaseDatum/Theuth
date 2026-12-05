@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use super::{
     CEREMONY_SECS, CODE_DOMAIN, CodeInputs, ContactEvent, InviteTicket, PairFrame, PairLine, Role,
-    TICKET_PREFIX, card_machine, reach, verify_card,
+    TICKET_PREFIX, card_machine, reach, verify_card_with_pq,
 };
 use crate::Ctx;
 use crate::server::IrohGate;
@@ -187,7 +187,8 @@ pub(crate) async fn serve(
         if commit(&nonce) != commitment {
             return Err("the revealed nonce does not match its commitment".into());
         }
-        verify_card(&card, &remote)?;
+        let pinned = c.pq_pin(&remote);
+        verify_card_with_pq(&card, &remote, pinned.as_ref())?;
         let me = c.me()?;
         Ok((
             code(&CodeInputs {
@@ -254,7 +255,8 @@ pub(crate) async fn start(
         let PairFrame::Challenge { nonce, card } = next(&mut rx).await? else {
             return Err("expected the challenge".to_owned());
         };
-        verify_card(&card, &eid)?;
+        let pinned = c.pq_pin(&eid);
+        verify_card_with_pq(&card, &eid, pinned.as_ref())?;
         Ok((nonce, card))
     }
     .await;

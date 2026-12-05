@@ -62,6 +62,10 @@ pub const CARD_BYTES_MAX: usize = 256 * 1024;
 pub const CARD_FETCH_SECS: u64 = 30;
 /// 183 §7.0 (W-22): the card's JWS protected-header `alg`.
 pub const JWS_ALG: &str = "EdDSA";
+/// 241 §3.3: the card's post-quantum JWS protected-header `alg` (IETF JOSE ML-DSA-65).
+pub const JWS_ALG_PQ: &str = "ML-DSA-65";
+/// 241 §3.3: JWS `alg` values recognized by this build.
+pub const JWS_ACCEPTED_ALGS: &[&str] = &[JWS_ALG, JWS_ALG_PQ];
 /// 183 §7.0 (W-22): the card's JWS protected-header `typ` (A2A §8.4 SHOULD).
 pub const JWS_TYP: &str = "JOSE";
 /// 183 §7.3: the card extension whose `params` carry `machine` and `os_name`.
@@ -71,6 +75,11 @@ pub const EXT_FULL: &str = "https://theuth.io/a2a/ext/full/v1";
 /// 199 (D1): files between theuth engines (`files::FileMeta` under this key on a reference
 /// part; `Message.extensions` exactly `[EXT_FILES]`), advertised with `maxBytes`.
 pub const EXT_FILES: &str = "https://theuth.io/a2a/ext/files/v1";
+/// 241 §3.3: optional card extension advertising this engine's ML-DSA-65 public key
+/// (`required: false`, `params: { "alg": "ML-DSA-65", "pk": "<base64url-nopad 1952B>" }`).
+pub const EXT_PQ_IDENTITY: &str = "https://theuth.io/a2a/ext/pq-identity/v1";
+/// Upper bound on entries in `card.signatures` accepted by [`verify_card_with_pq`].
+const CARD_SIGS_MAX: usize = 8;
 /// What the contact RPCs answer when this process runs no a2a plugin.
 pub const OFF: &str = "contacts are unavailable: the a2a plugin is not running";
 
@@ -555,14 +564,82 @@ pub fn jcs(v: &serde_json::Value) -> String {
     out
 }
 
-/// The JWS signing input of `card` (its `signatures` left out) under `protected`:
-/// `BASE64URL(protected) . BASE64URL(JCS(card))`.
-fn signing_input(card: &AgentCard, protected_b64: &str) -> Result<String, String> {
+/// `BASE64URL(JCS(card_without_signatures))`: the canonical JWS payload shared across every
+/// signature entry of `card`.
+fn card_payload_b64(card: &AgentCard) -> Result<String, String> {
     let mut bare = card.clone();
     bare.signatures = None;
     let v = serde_json::to_value(&bare).map_err(|e| e.to_string())?;
-    let payload = data_encoding::BASE64URL_NOPAD.encode(jcs(&v).as_bytes());
-    Ok(format!("{protected_b64}.{payload}"))
+    Ok(data_encoding::BASE64URL_NOPAD.encode(jcs(&v).as_bytes()))
+}
+
+/// Encode a JWS protected header for `(alg, kid)`.
+fn encode_jws_protected(alg: &str, kid: &str) -> Result<String, String> {
+    let protected = serde_json::to_string(&JwsProtected {
+        alg: alg.to_owned(),
+        kid: kid.to_owned(),
+        typ: JWS_TYP.to_owned(),
+    })
+    .map_err(|e| e.to_string())?;
+    Ok(data_encoding::BASE64URL_NOPAD.encode(protected.as_bytes()))
+}
+
+/// Attach (or replace) the [`EXT_PQ_IDENTITY`] extension on `card`.
+fn attach_pq_identity(card: &mut AgentCard, pq_pk: &pqsig::VerifyingKey) {
+    let params = std::collections::HashMap::from([
+        ("alg".to_owned(), JWS_ALG_PQ.into()),
+        ("pk".to_owned(), pq_pk.to_b64url().into()),
+    ]);
+    let exts = card.capabilities.extensions.get_or_insert_with(Vec::new);
+    exts.retain(|e| e.uri != EXT_PQ_IDENTITY);
+    exts.push(a2a_types::AgentExtension {
+        uri: EXT_PQ_IDENTITY.to_owned(),
+        description: None,
+        required: Some(false),
+        params: Some(params),
+    });
+}
+
+/// Extract and validate the ML-DSA-65 public key from a card's [`EXT_PQ_IDENTITY`]
+/// extension.
+///
+/// Returns `Ok(None)` when the extension is absent, `Ok(Some(vk))` when present and valid,
+/// and `Err` when duplicated or malformed.
+pub fn card_pq_identity(card: &AgentCard) -> Result<Option<pqsig::VerifyingKey>, String> {
+    let matches: Vec<_> = card
+        .capabilities
+        .extensions
+        .iter()
+        .flatten()
+        .filter(|e| e.uri == EXT_PQ_IDENTITY)
+        .collect();
+    if matches.is_empty() {
+        return Ok(None);
+    }
+    if matches.len() > 1 {
+        return Err("the card carries duplicate post-quantum identity extensions".into());
+    }
+    let params = matches[0]
+        .params
+        .as_ref()
+        .ok_or("the card's post-quantum identity extension has no params")?;
+    let alg = params
+        .get("alg")
+        .and_then(|v| v.as_str())
+        .ok_or("the card's post-quantum identity extension has no alg")?;
+    if alg != JWS_ALG_PQ {
+        return Err(format!(
+            "the card's post-quantum identity extension advertises {}, not {JWS_ALG_PQ}",
+            clip(alg)
+        ));
+    }
+    let pk = params
+        .get("pk")
+        .and_then(|v| v.as_str())
+        .ok_or("the card's post-quantum identity extension has no pk")?;
+    let vk = pqsig::VerifyingKey::from_b64url(pk)
+        .map_err(|_| "the card's post-quantum public key is invalid".to_owned())?;
+    Ok(Some(vk))
 }
 
 /// The theuth public card for `facts` (unsigned).
@@ -656,20 +733,26 @@ pub fn signed_card(
     sign_card(card(facts), &facts.endpoint, sign)
 }
 
-/// Sign `card` as `kid` (A2A §8.4): one JWS in `signatures`, replacing any.
+/// Build the card for `facts` and dual-sign it with Ed25519 (`signatures[0]`) and ML-DSA-65
+/// (`signatures[1]`), attaching [`EXT_PQ_IDENTITY`].
+pub fn signed_card_with_pq(
+    facts: &CardFacts,
+    sign_ed: &dyn Fn(&[u8]) -> Vec<u8>,
+    pq_pk: &pqsig::VerifyingKey,
+    sign_pq: &dyn Fn(&[u8]) -> Vec<u8>,
+) -> Result<AgentCard, String> {
+    sign_card_with_pq(card(facts), &facts.endpoint, sign_ed, pq_pk, sign_pq)
+}
+
+/// Sign `card` as `kid` (A2A §8.4): one EdDSA JWS in `signatures`, replacing any.
 pub fn sign_card(
     mut card: AgentCard,
     kid: &str,
     sign: &dyn Fn(&[u8]) -> Vec<u8>,
 ) -> Result<AgentCard, String> {
-    let protected = serde_json::to_string(&JwsProtected {
-        alg: JWS_ALG.to_owned(),
-        kid: kid.to_owned(),
-        typ: JWS_TYP.to_owned(),
-    })
-    .map_err(|e| e.to_string())?;
-    let protected = data_encoding::BASE64URL_NOPAD.encode(protected.as_bytes());
-    let input = signing_input(&card, &protected)?;
+    let protected = encode_jws_protected(JWS_ALG, kid)?;
+    let payload = card_payload_b64(&card)?;
+    let input = format!("{protected}.{payload}");
     let signature = data_encoding::BASE64URL_NOPAD.encode(&sign(input.as_bytes()));
     card.signatures = Some(vec![a2a_types::AgentCardSignature {
         protected,
@@ -679,9 +762,79 @@ pub fn sign_card(
     Ok(card)
 }
 
-/// Verify `card.signatures[0]` against `eid` (the pinned or dialed endpoint id) and that
-/// its iroh interface names the same id.
+/// Dual-sign `card` as `kid` (A2A §8.4, design 241 §3.3):
+/// - Attaches [`EXT_PQ_IDENTITY`] (`required: false`, `params: {alg, pk}`) before hashing.
+/// - Emits `signatures[0]` with `alg = "EdDSA"` (unchanged for legacy v1 verifiers).
+/// - Emits `signatures[1]` with `alg = "ML-DSA-65"` over the same canonical JCS card body.
+pub fn sign_card_with_pq(
+    mut card: AgentCard,
+    kid: &str,
+    sign_ed: &dyn Fn(&[u8]) -> Vec<u8>,
+    pq_pk: &pqsig::VerifyingKey,
+    sign_pq: &dyn Fn(&[u8]) -> Vec<u8>,
+) -> Result<AgentCard, String> {
+    attach_pq_identity(&mut card, pq_pk);
+    let payload = card_payload_b64(&card)?;
+
+    let protected_ed = encode_jws_protected(JWS_ALG, kid)?;
+    let input_ed = format!("{protected_ed}.{payload}");
+    let sig_ed = data_encoding::BASE64URL_NOPAD.encode(&sign_ed(input_ed.as_bytes()));
+
+    let protected_pq = encode_jws_protected(JWS_ALG_PQ, kid)?;
+    let input_pq = format!("{protected_pq}.{payload}");
+    let raw_pq = sign_pq(input_pq.as_bytes());
+    if raw_pq.len() != pqsig::SIG_LEN {
+        return Err(format!(
+            "ML-DSA-65 card signature must be {} bytes, got {}",
+            pqsig::SIG_LEN,
+            raw_pq.len()
+        ));
+    }
+    let sig_pq = data_encoding::BASE64URL_NOPAD.encode(&raw_pq);
+
+    card.signatures = Some(vec![
+        a2a_types::AgentCardSignature {
+            protected: protected_ed,
+            signature: sig_ed,
+            header: None,
+        },
+        a2a_types::AgentCardSignature {
+            protected: protected_pq,
+            signature: sig_pq,
+            header: None,
+        },
+    ]);
+    Ok(card)
+}
+
+/// Verify `card` against `eid` (the pinned or dialed endpoint id) and that its iroh
+/// interface names the same id.
+///
+/// `signatures[0]` must always be a valid `"EdDSA"` JWS; if the card carries
+/// [`EXT_PQ_IDENTITY`] or an `"ML-DSA-65"` signature, both must be present and verify
+/// (hybrid AND). Use [`verify_card_with_pq`] to also enforce sticky PQ key pinning.
 pub fn verify_card(card: &AgentCard, eid: &str) -> Result<(), String> {
+    verify_card_with_pq(card, eid, None).map(|_| ())
+}
+
+/// Hybrid EdDSA + ML-DSA-65 card verification with optional sticky PQ key pin (241 §3.3).
+///
+/// Rules:
+/// 1. `supported_interfaces` must name `iroh:<eid>`.
+/// 2. `signatures[0]` must be a valid `"EdDSA"` JWS with `kid == eid`.
+/// 3. Duplicate algorithms within [`JWS_ACCEPTED_ALGS`] are rejected; unknown future
+///    algorithms in `signatures[1..]` are ignored.
+/// 4. If `pinned_pq` is `Some(pin)`: an `"ML-DSA-65"` signature is required, any
+///    [`EXT_PQ_IDENTITY`] key must equal `pin` (no key swap), and the signature must verify
+///    against `pin` (no silent downgrade).
+/// 5. If `pinned_pq` is `None`: both [`EXT_PQ_IDENTITY`] and `"ML-DSA-65"` must appear
+///    together (verified and returned as `Ok(Some(pk))` for pinning) or both be absent
+///    (legacy v1 contact, `Ok(None)`).
+pub fn verify_card_with_pq(
+    card: &AgentCard,
+    eid: &str,
+    pinned_pq: Option<&pqsig::VerifyingKey>,
+) -> Result<Option<pqsig::VerifyingKey>, String> {
     let key: iroh::EndpointId = eid
         .parse()
         .map_err(|_| format!("{eid:?} is not an endpoint id"))?;
@@ -693,32 +846,125 @@ pub fn verify_card(card: &AgentCard, eid: &str) -> Result<(), String> {
     {
         return Err("the card's iroh interface names another endpoint".into());
     }
-    let sig = card
+    let sigs = card
         .signatures
         .as_ref()
-        .and_then(|s| s.first())
+        .filter(|s| !s.is_empty())
         .ok_or("the card is not signed")?;
+    if sigs.len() > CARD_SIGS_MAX {
+        return Err(format!("the card carries more than {CARD_SIGS_MAX} signatures"));
+    }
     let b64 = |s: &str| {
         data_encoding::BASE64URL_NOPAD
             .decode(s.as_bytes())
             .map_err(|_| "the card signature is not base64url".to_owned())
     };
-    let protected: JwsProtected = serde_json::from_slice(&b64(&sig.protected)?)
+
+    // Index [0] MUST always be EdDSA (backward compatibility with legacy v1 verifiers).
+    let sig_ed = &sigs[0];
+    let protected_ed: JwsProtected = serde_json::from_slice(&b64(&sig_ed.protected)?)
         .map_err(|_| "the card signature header is not JSON".to_owned())?;
-    if protected.alg != JWS_ALG || protected.kid != eid {
+    if protected_ed.alg != JWS_ALG || protected_ed.kid != eid {
         // Remote text: cut, so a forged header cannot flood a log or a status line.
         return Err(format!(
             "the card is signed {} by {}, not {JWS_ALG} by its endpoint",
-            clip(&protected.alg),
-            clip(&protected.kid)
+            clip(&protected_ed.alg),
+            clip(&protected_ed.kid)
         ));
     }
-    let bytes: [u8; 64] = b64(&sig.signature)?
+
+    // Scan remaining entries: reject duplicate recognized algorithms, check kid, capture PQ.
+    let mut sig_pq: Option<&a2a_types::AgentCardSignature> = None;
+    for entry in &sigs[1..] {
+        let header_bytes = b64(&entry.protected)?;
+        let header_val: serde_json::Value = serde_json::from_slice(&header_bytes)
+            .map_err(|_| "the card signature header is not JSON".to_owned())?;
+        let accepted = {
+            let alg = header_val
+                .get("alg")
+                .and_then(|v| v.as_str())
+                .ok_or("the card signature header has no alg")?;
+            JWS_ACCEPTED_ALGS.contains(&alg)
+        };
+        if !accepted {
+            continue;
+        }
+        let protected: JwsProtected = serde_json::from_value(header_val)
+            .map_err(|_| "the card signature header is not JSON".to_owned())?;
+        if protected.kid != eid {
+            return Err(format!(
+                "the card is signed {} by {}, not {} by its endpoint",
+                clip(&protected.alg),
+                clip(&protected.kid),
+                clip(&protected.alg)
+            ));
+        }
+        match protected.alg.as_str() {
+            JWS_ALG => {
+                return Err(format!("the card carries duplicate {JWS_ALG} signatures"));
+            }
+            JWS_ALG_PQ => {
+                if sig_pq.is_some() {
+                    return Err(format!(
+                        "the card carries duplicate {JWS_ALG_PQ} signatures"
+                    ));
+                }
+                sig_pq = Some(entry);
+            }
+            _ => {}
+        }
+    }
+
+    let payload = card_payload_b64(card)?;
+
+    // Always verify EdDSA signature [0].
+    let ed_bytes: [u8; 64] = b64(&sig_ed.signature)?
         .try_into()
         .map_err(|_| "the card signature is not 64 bytes".to_owned())?;
-    let input = signing_input(card, &sig.protected)?;
-    key.verify(input.as_bytes(), &iroh::Signature::from_bytes(&bytes))
-        .map_err(|_| "the card signature does not verify against its endpoint".to_owned())
+    let input_ed = format!("{}.{payload}", sig_ed.protected);
+    key.verify(input_ed.as_bytes(), &iroh::Signature::from_bytes(&ed_bytes))
+        .map_err(|_| "the card signature does not verify against its endpoint".to_owned())?;
+
+    let ext_pk = card_pq_identity(card)?;
+    match pinned_pq {
+        Some(pin) => {
+            if let Some(ref pk) = ext_pk
+                && pk != pin
+            {
+                return Err("the card's post-quantum key does not match the pinned key".into());
+            }
+            let spq = sig_pq.ok_or(
+                "the card is missing its required ML-DSA-65 signature (pinned contact)",
+            )?;
+            let pq_sig = pqsig::Signature::from_b64url(&spq.signature)
+                .map_err(|_| "the card's ML-DSA-65 signature is invalid".to_owned())?;
+            let input_pq = format!("{}.{payload}", spq.protected);
+            pin.verify(input_pq.as_bytes(), &pq_sig).map_err(|_| {
+                "the card's ML-DSA-65 signature does not verify against the pinned key".to_owned()
+            })?;
+            Ok(Some(pin.clone()))
+        }
+        None => match (ext_pk, sig_pq) {
+            (Some(pk), Some(spq)) => {
+                let pq_sig = pqsig::Signature::from_b64url(&spq.signature)
+                    .map_err(|_| "the card's ML-DSA-65 signature is invalid".to_owned())?;
+                let input_pq = format!("{}.{payload}", spq.protected);
+                pk.verify(input_pq.as_bytes(), &pq_sig).map_err(|_| {
+                    "the card's ML-DSA-65 signature does not verify against its post-quantum key"
+                        .to_owned()
+                })?;
+                Ok(Some(pk))
+            }
+            (Some(_), None) => Err(
+                "the card advertises a post-quantum identity without an ML-DSA-65 signature".into(),
+            ),
+            (None, Some(_)) => Err(
+                "the card carries an ML-DSA-65 signature without a post-quantum identity extension"
+                    .into(),
+            ),
+            (None, None) => Ok(None),
+        },
+    }
 }
 
 /// The card's display name, cut to [`CARD_TEXT_MAX`] characters.
@@ -866,6 +1112,9 @@ pub(crate) struct Contacts {
     /// Private, link-local and loopback targets are dialed and fetched without a LAN
     /// sighting (the dev rig and the tests, whose "LAN" is loopback).
     pub(crate) private_ok: bool,
+    /// 241 §3.3: sticky per-endpoint ML-DSA-65 public key pins, lazy-loaded from
+    /// `<data_dir>/a2a/contact_pq_keys.json`.
+    pq_pins: Option<records::PqPins>,
 }
 
 impl Contacts {
@@ -944,7 +1193,61 @@ impl crate::Ctx {
     /// This engine's signed public card (§7.3).
     pub(crate) fn my_card(&self) -> Result<AgentCard, String> {
         let net = self.net().ok_or("this engine has no mesh endpoint")?;
-        signed_card(&self.card_facts(&net), &|m: &[u8]| net.sign(m))
+        let pq_pk = net.pq_public();
+        signed_card_with_pq(
+            &self.card_facts(&net),
+            &|m: &[u8]| net.sign(m),
+            &pq_pk,
+            &|m: &[u8]| net.sign_pq(m),
+        )
+    }
+
+    /// 241 §3.3: look up the pinned ML-DSA-65 public key for `eid`, if any.
+    pub(crate) fn pq_pin(&self, eid: &str) -> Option<pqsig::VerifyingKey> {
+        let mut guard = self.contacts.lock();
+        let pins = guard
+            .pq_pins
+            .get_or_insert_with(|| records::PqPins::load(&self.rt.data_dir.join(records::PQ_KEYS_FILE)));
+        pins.get(eid)
+    }
+
+    /// 241 §3.3: every pinned `(eid -> VerifyingKey)` entry.
+    pub(crate) fn all_pq_pins(&self) -> BTreeMap<String, pqsig::VerifyingKey> {
+        let mut guard = self.contacts.lock();
+        let pins = guard
+            .pq_pins
+            .get_or_insert_with(|| records::PqPins::load(&self.rt.data_dir.join(records::PQ_KEYS_FILE)));
+        pins.all()
+    }
+
+    /// 241 §3.3: sticky-pin `pk` for `eid`, persisting to `<data_dir>/a2a/contact_pq_keys.json`
+    /// and mirroring into `offers::Cached`. Rejects any attempt to swap an existing pin.
+    pub(crate) fn pin_pq_key(&self, eid: &str, pk: &pqsig::VerifyingKey) -> Result<(), String> {
+        let path = self.rt.data_dir.join(records::PQ_KEYS_FILE);
+        let now = mesh::identity::now_ms();
+        let newly_pinned = {
+            let mut guard = self.contacts.lock();
+            let pins = guard
+                .pq_pins
+                .get_or_insert_with(|| records::PqPins::load(&path));
+            let changed = pins.pin(eid, pk, now)?;
+            if changed
+                && let Err(e) = pins.save(&path)
+            {
+                tracing::warn!(%eid, path = %path.display(), "241: save contact_pq_keys failed: {e}");
+                return Err(format!("save contact_pq_keys failed: {e}"));
+            }
+            changed
+        };
+        if newly_pinned {
+            tracing::info!(%eid, "241: pinned contact ML-DSA-65 identity key");
+        }
+        self.offers
+            .lock()
+            .entry(eid.to_owned())
+            .or_default()
+            .pq_key = Some(pk.clone());
+        Ok(())
     }
 
     /// A fresh nonce and this engine's signed card, for a ceremony.
@@ -1155,6 +1458,19 @@ impl crate::Ctx {
             let r = s.ceremonies.get(&id).ok_or("the ceremony ended")?;
             (r.view.peer.0.clone(), r.role)
         };
+        // 241 §3.3: sticky-pin the verified ML-DSA-65 public key if the card carried one,
+        // and reject a card that omits PQ identity for an already PQ-pinned contact.
+        match card_pq_identity(card)? {
+            Some(pq_pk) => self.pin_pq_key(&eid, &pq_pk)?,
+            None => {
+                if self.pq_pin(&eid).is_some() {
+                    return Err(
+                        "agent card is missing its required ML-DSA-65 identity (pinned contact)"
+                            .into(),
+                    );
+                }
+            }
+        }
         let machine = card_machine(card).0;
         let display = card_name(card);
         let now = mesh::identity::now_ms() as i64;
@@ -1264,10 +1580,19 @@ impl crate::Ctx {
                 ("pinned_by", pinned_by),
             ],
         ));
-        self.commit_records(w).await?;
+        let agents = self.agents()?;
+        self.ask(
+            &agents,
+            agent::communication::network::WriteContactRecords(w),
+        )
+        .await?;
+        // Close the inviter's window before `reconcile_now` stages the new contact and
+        // publishes `A2aChanged`, so observers never see a newly pinned contact with the
+        // window still open.
         if role == Role::Inviter {
             self.close_window();
         }
+        self.reconcile_now().await?;
         if let Some(net) = self.net() {
             net.join_network().await;
         }
@@ -1456,7 +1781,9 @@ impl crate::Ctx {
                     .and_then(|i| i.url.strip_prefix(IROH_URL_PREFIX))
                     .map(str::to_owned)
                     .ok_or("not a theuth agent: add it as an HTTP A2A peer")?;
-                verify_card(&card, &eid).map_err(|e| format!("unverified card: {e}"))?;
+                let pinned = self.pq_pin(&eid);
+                verify_card_with_pq(&card, &eid, pinned.as_ref())
+                    .map_err(|e| format!("unverified card: {e}"))?;
                 (eid, reach::Hints::default(), None)
             }
         };
@@ -1530,7 +1857,9 @@ impl crate::Ctx {
             .filter(|full| full.starts_with(eid))
             .map(str::to_owned)
             .ok_or("the card does not match the advert")?;
-        verify_card(&card, &full).map_err(|e| format!("unverified card: {e}"))?;
+        let pinned = self.pq_pin(&full);
+        verify_card_with_pq(&card, &full, pinned.as_ref())
+            .map_err(|e| format!("unverified card: {e}"))?;
         if let Some(w) = self.contacts.lock().window.as_mut() {
             w.verified.insert(full.clone());
         }

@@ -26,6 +26,7 @@
 #   APPLE_API_ISSUER             Optional override Issuer UUID for iOS cloud signing & TestFlight upload
 #   THEUTH_UPDATE_KEY            Tauri minisign private key (contents)
 #   THEUTH_UPDATE_KEY_PASSWORD   Password for THEUTH_UPDATE_KEY (empty for --ci keys)
+#   PQSIG_RELEASE_SEED           Optional base64url-nopad 32-byte ML-DSA-65 seed for hybrid PQ release signatures
 #   S3_ACCESS_KEY_ID             S3/RustFS access key for release publishing
 #   S3_SECRET_ACCESS_KEY         S3/RustFS secret key for release publishing
 #   WASABI_ACCESS_KEY_ID         Wasabi S3 access key (theuth-releases mirror + theuth-build-cache)
@@ -1153,6 +1154,7 @@ jobs:
           THEUTH_S3_PUBLIC_BASE_URL: ${{ vars.THEUTH_S3_PUBLIC_BASE_URL || 'https://s3.rwx.dev/theuth/releases' }}
           THEUTH_UPDATE_KEY: ${{ secrets.THEUTH_UPDATE_KEY }}
           THEUTH_UPDATE_KEY_PASSWORD: ${{ secrets.THEUTH_UPDATE_KEY_PASSWORD }}
+          PQSIG_RELEASE_SEED: ${{ secrets.PQSIG_RELEASE_SEED }}
           THEUTH_TAP_REPO: ${{ env.TAP_REPO_EFFECTIVE }}
           THEUTH_RELEASE_LINUX: require
           THEUTH_RELEASE_WINDOWS_ARM64: require

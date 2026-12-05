@@ -737,6 +737,73 @@ the Linux platforms out of detection).
   cycle, drop the old. Not built; the day it is needed `PUBKEY` becomes a
   two-element array and `verify` tries each.
 
+### 6.1 Hybrid post-quantum release signatures (241 §3.4)
+
+Because `minisign-verify` and `tauri-plugin-updater` verify Ed25519 only, release
+manifests add an optional FIPS 204 **ML-DSA-65** signature (`signature_pq`,
+unpadded base64url of the 3,309-byte signature) beside each platform's existing
+minisign `signature`:
+
+```json
+{
+  "url": "https://s3.rwx.dev/theuth/releases/2.40.0/theuth_2.40.0_macos-aarch64.tar.gz",
+  "signature": "<minisign .sig, verbatim>",
+  "signature_pq": "<base64url-nopad 3309-byte ML-DSA-65 signature>"
+}
+```
+
+- **Signed input** (`pqsig::release_signing_input`):
+  `b"theuth/release/ml-dsa-65/1\0" || u32-BE(ver.len) || version || u32-BE(file.len) || filename || sha256(archive_bytes)`,
+  where `filename` is the final path segment of `url` (stripped of `?query` and
+  `#fragment`), so the same signature verifies across GitHub Releases, Wasabi S3,
+  and self-hosted S3 mirrors while binding version and asset name.
+- **Verifiers** (hybrid AND when `crates/update/pubkey_pq.txt` is populated):
+  - `crates/update` streams `sha2::Sha256` alongside `minisign_verify::StreamVerifier`
+    in `download()` and calls `pqsig::verify_release_optional(PUBKEY_PQ, version, url, &sha, signature_pq, true)`
+    before extracting or replacing the binary.
+  - `crates/sandbox/src/release.rs` mirrors the same streaming SHA-256 +
+    `pqsig::verify_release_optional` check against `update::PUBKEY_PQ`.
+  - `crates/desktop/src/update.rs` lets `tauri-plugin-updater` check Ed25519
+    minisign during `Update::download`, then extracts `signature_pq` from
+    `Update::raw_json` and verifies it over `sha2::Sha256::digest(&bytes)` before
+    staging `(update, bytes)` in `Pending` (and again before `Update::install`).
+
+**Dual-sign rollout window.**
+1. *Code shipped, `crates/update/pubkey_pq.txt` empty*: `PUBKEY_PQ` parses as
+   `Ok(None)` so `pqsig::verify_release_optional` is a no-op; behaviour is
+   byte-for-byte unchanged for manifests with or without `signature_pq`.
+2. *Dual-signing enabled*: once `PQSIG_RELEASE_SEED` is configured in the
+   release environment (`.env.signing` / CI secret store), `scripts/release-s3.sh`
+   and `scripts/release-dev.sh` run
+   `cargo run --locked --quiet -p pqsig --example release_sign -- <version> <path>`
+   for each platform and write `signature_pq` into `latest.json` / `latest-dev.json`
+   (Wasabi and GitHub Release manifest rewrites only touch `.value.url`, so
+   `signature_pq` is preserved automatically). Pre-PQ binaries ignore the extra
+   JSON key.
+3. *Enforcement cutover*: after at least one dual-signed release is live, commit
+   the ML-DSA-65 public key to `crates/update/pubkey_pq.txt`. Every binary built
+   thereafter enforces `require_when_pubkey_set = true`, rejecting missing,
+   corrupted, or version/filename-mismatched `signature_pq` entries without
+   touching the installed executable or staging the desktop bundle.
+
+**Key generation steps (owner, offline).**
+1. Run `cargo run -p pqsig --example release_keygen`.
+2. Store the printed `PQSIG_RELEASE_SEED=<base64url-nopad 32-byte seed>` in the
+   owner vault, `.env.signing`, and CI secrets (`PQSIG_RELEASE_SEED`). Never
+   commit the seed.
+3. Publish a dual-signed release with `PQSIG_RELEASE_SEED` set so live manifests
+   carry `signature_pq` alongside `signature`.
+4. Paste the printed 1,952-byte base64url public key into
+   `crates/update/pubkey_pq.txt` and commit it so subsequent builds enforce
+   hybrid Ed25519 + ML-DSA-65 verification.
+
+**Bootstrap exception (`deploy/computer`).**
+Initial container and host bootstrap in `deploy/computer/Dockerfile` and
+`deploy/computer/theuth-install.sh` invokes Ubuntu 24.04's apt `minisign` binary,
+which is **Ed25519-only** and stays Ed25519-only for initial bootstrap. Once
+installed, all subsequent self-updates inside the container or host run through
+`crates/update`'s hybrid Ed25519 + ML-DSA-65 verifier.
+
 ## 7. Config
 
 ```yaml
@@ -781,6 +848,7 @@ Channel behaviour:
 | `<data_dir>/updates/theuth_<ver>.tar.gz.part` | harness | in-flight download | nothing; re-downloaded |
 | `<exe>.new` | harness | extracted binary, exists for milliseconds | nothing |
 | `crates/update/pubkey.txt` | repo | minisign public key, base64 | builds fail to verify anything |
+| `crates/update/pubkey_pq.txt` | repo | optional ML-DSA-65 public key, base64url (empty until owner generates key, §6.1) | PQ verification disabled while empty |
 | `~/.tauri/theuth.key` | release machine | private key | no more releases |
 | `github.com/basedatum/homebrew-tap` `Formula/theuth.rb`, `Casks/theuth.rb` | release script | generated per release (§5.3) | `brew install` breaks until the next release regenerates them |
 | `deploy/update/Dockerfile` | repo | Linux build recipe (§5.1) | no Linux tarballs |

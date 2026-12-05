@@ -29,7 +29,10 @@ use tokio_tungstenite::tungstenite::http::header::SEC_WEBSOCKET_PROTOCOL;
 use tokio_util::sync::CancellationToken;
 
 use crate::devices::{Row, device_id};
-use crate::identity::{Identity, now_ms, params};
+use crate::identity::{
+    Identity, MLKEM768_CT_LEN, MlKemIdentity, decode_mlkem_pub, derive_pair_psk,
+    derive_session_psk, now_ms, params, prologue_v2_for,
+};
 use crate::state::{ConnHandle, Ctx, State};
 use crate::types::LinkEvent;
 use rpc_core::RpcPeer;
@@ -39,6 +42,13 @@ use crate::uplink::{self, CLOSE_NORMAL, CLOSE_REFUSED};
 pub const MAX_MSG: usize = 65_535;
 /// Plaintext bytes per record after the flags byte (65 535 − 16 tag − 1 flags).
 pub const MAX_CHUNK: usize = 65_518;
+/// `theuth-link-2` `IKpsk2` msg1 payload kind byte for sessions (241 §4.1).
+pub const V2_KIND_SESSION: u8 = 0x01;
+/// `theuth-link-2` `IKpsk2` msg1 payload kind byte for pairings (241 §4.1).
+pub const V2_KIND_PAIR: u8 = 0x02;
+/// Minimum wire length of a `theuth-link-2` `IKpsk2` msg1:
+/// `32(e) + 48(enc s) + 16(tag) + 1(kind) + 1088(ct) = 1185` bytes (241 §4.1).
+pub const V2_MIN_MSG1_LEN: usize = 32 + 48 + 16 + 1 + MLKEM768_CT_LEN;
 /// Handshake (through the first transport record) deadline (31 §4.5).
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
 /// Subscription notification buffer per request (31 §6.2).
@@ -57,6 +67,9 @@ pub struct PairHello {
     /// pairings) → the single live pending row, if exactly one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending: Option<String>,
+    /// Optional device ML-KEM-768 encapsulation key (base64url, 241 §4.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mlkem_pub: Option<String>,
 }
 
 /// IKpsk2 msg2 payload.
@@ -65,11 +78,13 @@ struct PairAccept<'a> {
     name: &'a str,
 }
 
-/// IK msg2 payload.
+/// IK / IKpsk2 session msg2 payload.
 #[derive(Serialize)]
 struct SessionHello<'a> {
     name: &'a str,
     version: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mlkem_pub: Option<String>,
 }
 
 /// Both halves of a mode-1 conn as the ACP agent sees them (32 §4.3). One
@@ -94,6 +109,8 @@ pub enum Handshake {
         msg2: Vec<u8>,
         /// Conn mode from the msg1 payload (32 §4.2); empty payload → 0.
         mode: u8,
+        /// `true` when negotiated via `theuth-link-2` (`IKpsk2` kind `0x01`).
+        v2: bool,
     },
     /// Unknown static that completed `IK` (59 §8.3): a guest conn, mode 2. Nothing but `doc_join`
     /// until `document` admits the static; the caller applies the rate limit before sending msg2.
@@ -119,6 +136,8 @@ pub enum Handshake {
         psk: [u8; 32],
         /// msg2 to send.
         msg2: Vec<u8>,
+        /// `true` when negotiated via `theuth-link-2` (`IKpsk2` kind `0x02`).
+        v2: bool,
     },
 }
 
@@ -126,20 +145,107 @@ fn static_of(hs: &snow::HandshakeState) -> Option<[u8; 32]> {
     hs.get_remote_static()?.try_into().ok()
 }
 
-/// Read `msg1` as IK; a known static → session (payload `[]` or `[mode]`; anything longer is
-/// refused), an unknown one → guest (59 §8.3); if IK does not read, re-read it as IKpsk2 →
-/// pairing, the PSK chosen by `psk` from the `PairHello.pending` hint (69 decision 4: psk2 is
-/// mixed in after msg1, so the hello is readable first); `psk` returning `None` → `None` (CLOSE 3).
+/// Read `msg1`: when `identity` carries ML-KEM and `msg1.len() >= V2_MIN_MSG1_LEN`, try
+/// `theuth-link-2` `IKpsk2` first (`0x01` session/guest, `0x02` pairing); otherwise fall back to
+/// link-1 `IK` (refusing known devices that have already confirmed v2 when `identity.mlkem` is
+/// present; unconfirmed known devices receive `SessionHello.mlkem_pub`; unknown statics → guest on
+/// modes `0 | 2`) → link-1 `IKpsk2` pairing. `psk` returning `None` → `None` (CLOSE 3).
 pub fn respond(
     msg1: &[u8],
     identity: &Identity,
     name: &str,
     known: impl Fn(&[u8; 32]) -> bool,
+    v2_confirmed: impl Fn(&[u8; 32]) -> bool,
     psk: impl FnOnce(Option<&str>) -> Option<[u8; 32]>,
 ) -> Option<Handshake> {
-    let prologue = identity.prologue();
     let mut payload = vec![0u8; MAX_MSG];
     let mut msg2 = vec![0u8; MAX_MSG];
+
+    // 241 §3.3: try `theuth-link-2` IKpsk2 first when identity has ML-KEM and msg1 is long enough.
+    if let Some(mlkem) = identity.mlkem.as_ref()
+        && msg1.len() >= V2_MIN_MSG1_LEN
+    {
+        let prologue_v2 = prologue_v2_for(&identity.public, &mlkem.public);
+        if let Ok(mut hs) = Builder::new(params("IKpsk2").ok()?)
+            .local_private_key(&identity.private)
+            .ok()?
+            .prologue(&prologue_v2)
+            .ok()?
+            .psk(2, &[0u8; 32])
+            .ok()?
+            .build_responder()
+            && let Ok(n) = hs.read_message(msg1, &mut payload)
+        {
+            let key = static_of(&hs)?;
+            if n < 1 + MLKEM768_CT_LEN {
+                return None;
+            }
+            let kind = payload[0];
+            let ct: [u8; MLKEM768_CT_LEN] = payload[1..1 + MLKEM768_CT_LEN].try_into().ok()?;
+            let body = &payload[1 + MLKEM768_CT_LEN..n];
+            let mlkem_ss = mlkem.decapsulate(&ct);
+            return match kind {
+                V2_KIND_SESSION => {
+                    let mode = match body {
+                        [] => 0,
+                        [mode] => *mode,
+                        _ => return None,
+                    };
+                    if !known(&key) && !matches!(mode, 0 | 2) {
+                        return None;
+                    }
+                    let handshake_psk = derive_session_psk(&mlkem_ss);
+                    hs.set_psk(2, handshake_psk.as_slice()).ok()?;
+                    let hello = serde_json::to_vec(&SessionHello {
+                        name,
+                        version: platform::version::get(),
+                        mlkem_pub: None,
+                    })
+                    .ok()?;
+                    let n = hs.write_message(&hello, &mut msg2).ok()?;
+                    msg2.truncate(n);
+                    if known(&key) {
+                        Some(Handshake::Session {
+                            transport: hs.into_transport_mode().ok()?,
+                            key,
+                            msg2,
+                            mode,
+                            v2: true,
+                        })
+                    } else {
+                        let handshake_hash: [u8; 32] =
+                            hs.get_handshake_hash().try_into().ok()?;
+                        Some(Handshake::Guest {
+                            transport: hs.into_transport_mode().ok()?,
+                            key,
+                            msg2,
+                            handshake_hash,
+                        })
+                    }
+                }
+                V2_KIND_PAIR => {
+                    let hello: PairHello = serde_json::from_slice(body).ok()?;
+                    let pairing_psk = psk(hello.pending.as_deref())?;
+                    let handshake_psk = derive_pair_psk(&pairing_psk, &mlkem_ss);
+                    hs.set_psk(2, handshake_psk.as_slice()).ok()?;
+                    let accept = serde_json::to_vec(&PairAccept { name }).ok()?;
+                    let n = hs.write_message(&accept, &mut msg2).ok()?;
+                    msg2.truncate(n);
+                    Some(Handshake::Pair {
+                        transport: hs.into_transport_mode().ok()?,
+                        key,
+                        hello,
+                        psk: pairing_psk,
+                        msg2,
+                        v2: true,
+                    })
+                }
+                _ => None,
+            };
+        }
+    }
+
+    let prologue = identity.prologue();
 
     if let Ok(mut hs) = Builder::new(params("IK").ok()?)
         .local_private_key(&identity.private)
@@ -155,22 +261,36 @@ pub fn respond(
             [mode] => *mode,
             _ => return None,
         };
-        if !known(&key) && !matches!(mode, 0 | 2) {
+        let is_known = known(&key);
+        if !is_known && !matches!(mode, 0 | 2) {
+            return None;
+        }
+        // 241 review fix 4: responder-side anti-downgrade. Once a device has confirmed
+        // `theuth-link-2`, refuse link-1 IK while this responder has ML-KEM enabled.
+        if is_known && identity.mlkem.is_some() && v2_confirmed(&key) {
+            tracing::debug!(
+                device = %device_id(&key),
+                "refusing link-1 IK downgrade for v2-confirmed device"
+            );
             return None;
         }
         let hello = serde_json::to_vec(&SessionHello {
             name,
             version: platform::version::get(),
+            mlkem_pub: is_known
+                .then(|| identity.mlkem.as_ref().map(MlKemIdentity::public_b64))
+                .flatten(),
         })
         .ok()?;
         let n = hs.write_message(&hello, &mut msg2).ok()?;
         msg2.truncate(n);
-        if known(&key) {
+        if is_known {
             return Some(Handshake::Session {
                 transport: hs.into_transport_mode().ok()?,
                 key,
                 msg2,
                 mode,
+                v2: false,
             });
         }
         let handshake_hash: [u8; 32] = hs.get_handshake_hash().try_into().ok()?;
@@ -207,6 +327,7 @@ pub fn respond(
         hello,
         psk,
         msg2,
+        v2: false,
     })
 }
 
@@ -409,6 +530,7 @@ async fn serve(c: &mut Conn, uplink: Uplink) -> Option<[u8; 32]> {
                         identity,
                         st.name(),
                         |k| st.devices.by_key(k).is_some(),
+                        |k| st.devices.is_v2_confirmed(k),
                         |_hint| psk,
                     )
                 })
@@ -436,6 +558,7 @@ async fn serve(c: &mut Conn, uplink: Uplink) -> Option<[u8; 32]> {
                         identity,
                         name,
                         |k| devices.by_key(k).is_some(),
+                        |k| devices.is_v2_confirmed(k),
                         |hint| {
                             if full {
                                 return None;
@@ -449,20 +572,22 @@ async fn serve(c: &mut Conn, uplink: Uplink) -> Option<[u8; 32]> {
             }
         }
     };
-    let (mut transport, key, pending, msg2, mode) = match hs {
+    let (mut transport, key, pending, msg2, mode, v2) = match hs {
         Some(Handshake::Session {
             transport,
             key,
             msg2,
             mode,
-        }) => (transport, key, None, msg2, mode),
+            v2,
+        }) => (transport, key, None, msg2, mode, v2),
         Some(Handshake::Pair {
             transport,
             key,
             hello,
             psk,
             msg2,
-        }) => (transport, key, Some((hello, psk)), msg2, 0),
+            v2,
+        }) => (transport, key, Some((hello, psk)), msg2, 0, v2),
         Some(Handshake::Guest {
             mut transport,
             key,
@@ -512,18 +637,19 @@ async fn serve(c: &mut Conn, uplink: Uplink) -> Option<[u8; 32]> {
         mark_online(c, &key, uplink).await;
     }
 
+    let confirm_v2 = (v2 && pending.is_none()).then_some(key);
     let session = match mode {
-        0 => run_api(c, &mut transport, &key, pending, deadline, uplink).await,
+        0 => run_api(c, &mut transport, &key, pending, v2, deadline, uplink).await,
         1 => {
-            run_acp(c, &mut transport, deadline).await;
+            run_acp(c, &mut transport, confirm_v2, deadline).await;
             true
         }
         3 => {
-            run_desktop(c, &mut transport, deadline).await;
+            run_desktop(c, &mut transport, confirm_v2, deadline).await;
             true
         }
         4 => {
-            run_window(c, &mut transport, &key, deadline).await;
+            run_window(c, &mut transport, &key, confirm_v2, deadline).await;
             true
         }
         _ => {
@@ -544,10 +670,12 @@ async fn run_api(
     transport: &mut TransportState,
     key: &[u8; 32],
     mut pending: Option<(PairHello, [u8; 32])>,
+    v2: bool,
     deadline: Instant,
     uplink: Uplink,
 ) -> bool {
     let mut session = pending.is_none();
+    let mut confirm_v2 = v2 && pending.is_none();
     let (peer, _peer_guard) = RpcPeer::open_remote_device(*key);
     let methods = tokio::select! {
         _ = c.cancel.cancelled() => { c.close(CLOSE_NORMAL).await; return session }
@@ -577,14 +705,17 @@ async fn run_api(
                 first = false;
                 if let Some((hello, psk)) = pending.take() {
                     let ok = match uplink {
-                        Uplink::Mesh => commit_mesh_pairing(c, key, hello).await,
-                        Uplink::Engine => commit_pairing(c, key, hello, psk).await,
+                        Uplink::Mesh => commit_mesh_pairing(c, key, hello, v2).await,
+                        Uplink::Engine => commit_pairing(c, key, hello, psk, v2).await,
                     };
                     if !ok {
                         c.close(CLOSE_REFUSED).await;
                         break;
                     }
                     session = true;
+                } else if confirm_v2 {
+                    confirm_v2 = false;
+                    c.ctx.lock().devices.confirm_v2(key, now_ms());
                 }
                 let text = match asm.push(&buf[..n]) {
                     Ok(Some(t)) => t,
@@ -757,7 +888,12 @@ async fn run_guest(
 /// Mode 1 (32 §4.3): hand a [`RecordChannel`] to the ACP agent half and pump
 /// records both ways until cancel, relay EOF or the ACP future drops either
 /// half. Waiting for `SetDispatch` counts against the handshake deadline.
-async fn run_acp(c: &mut Conn, transport: &mut TransportState, deadline: Instant) {
+async fn run_acp(
+    c: &mut Conn,
+    transport: &mut TransportState,
+    mut confirm_v2: Option<[u8; 32]>,
+    deadline: Instant,
+) {
     let acp = tokio::select! {
         _ = c.cancel.cancelled() => return c.close(CLOSE_NORMAL).await,
         d = tokio::time::timeout_at(deadline, c.ctx.dispatch()) => match d {
@@ -786,6 +922,9 @@ async fn run_acp(c: &mut Conn, transport: &mut TransportState, deadline: Instant
                     break;
                 };
                 first = false;
+                if let Some(k) = confirm_v2.take() {
+                    c.ctx.lock().devices.confirm_v2(&k, now_ms());
+                }
                 match asm.push(&buf[..n]) {
                     Ok(Some(rec)) => {
                         if in_tx.send(rec).await.is_err() {
@@ -834,9 +973,14 @@ const DESKTOP_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 /// WebSocket against `ws://127.0.0.1/websockify`, replies `{"ok":true}` (or
 /// `{"error":"..."}` and closes normally on failure), then pumps binary frames
 /// both ways.
-async fn run_desktop(c: &mut Conn, transport: &mut TransportState, deadline: Instant) {
+async fn run_desktop(
+    c: &mut Conn,
+    transport: &mut TransportState,
+    confirm_v2: Option<[u8; 32]>,
+    deadline: Instant,
+) {
     let rt = c.ctx.rt.clone();
-    run_desktop_with(c, transport, deadline, move |engine| {
+    run_desktop_with(c, transport, confirm_v2, deadline, move |engine| {
         let rt = rt.clone();
         async move { agent::rpc_engine::open_desktop_stream(&rt, engine.as_deref()).await }
     })
@@ -846,6 +990,7 @@ async fn run_desktop(c: &mut Conn, transport: &mut TransportState, deadline: Ins
 async fn run_desktop_with<F, Fut>(
     c: &mut Conn,
     transport: &mut TransportState,
+    mut confirm_v2: Option<[u8; 32]>,
     deadline: Instant,
     open_stream: F,
 ) where
@@ -873,6 +1018,9 @@ async fn run_desktop_with<F, Fut>(
                     c.close(CLOSE_REFUSED).await;
                     return;
                 };
+                if let Some(k) = confirm_v2.take() {
+                    c.ctx.lock().devices.confirm_v2(&k, now_ms());
+                }
                 match asm.push(&buf[..n]) {
                     Ok(Some(msg)) => break msg,
                     Ok(None) => continue,
@@ -1236,11 +1384,12 @@ async fn run_window(
     c: &mut Conn,
     transport: &mut TransportState,
     key: &[u8; 32],
+    confirm_v2: Option<[u8; 32]>,
     deadline: Instant,
 ) {
     let rt = c.ctx.rt.clone();
     let dev = device_id(key);
-    run_window_with(c, transport, deadline, move |req| {
+    run_window_with(c, transport, confirm_v2, deadline, move |req| {
         let rt = rt.clone();
         async move {
             let Some(bridge) = rt.extension(winstream::WindowBridgeSlot::default).get() else {
@@ -1259,6 +1408,7 @@ async fn run_window(
 async fn run_window_with<F, Fut>(
     c: &mut Conn,
     transport: &mut TransportState,
+    mut confirm_v2: Option<[u8; 32]>,
     deadline: Instant,
     open_window: F,
 ) where
@@ -1286,6 +1436,9 @@ async fn run_window_with<F, Fut>(
                     c.close(CLOSE_REFUSED).await;
                     return;
                 };
+                if let Some(k) = confirm_v2.take() {
+                    c.ctx.lock().devices.confirm_v2(&k, now_ms());
+                }
                 match asm.push(&buf[..n]) {
                     Ok(Some(msg)) => break msg,
                     Ok(None) => continue,
@@ -1824,7 +1977,13 @@ async fn mark_online(c: &Conn, key: &[u8; 32], uplink: Uplink) {
 /// The engine path's commit: first transport record decrypted under the PSK —
 /// enrol the device, consume the pairing. `false` when the pairing this
 /// handshake used is gone (cancelled, expired or replaced).
-async fn commit_pairing(c: &Conn, key: &[u8; 32], hello: PairHello, psk: [u8; 32]) -> bool {
+async fn commit_pairing(
+    c: &Conn,
+    key: &[u8; 32],
+    hello: PairHello,
+    psk: [u8; 32],
+    v2: bool,
+) -> bool {
     let row = {
         let mut st = c.ctx.lock();
         let same = st.live_pairing().is_some_and(|p| p.secret == psk);
@@ -1832,15 +1991,22 @@ async fn commit_pairing(c: &Conn, key: &[u8; 32], hello: PairHello, psk: [u8; 32
             return false;
         }
         st.pairing = None;
+        let mlkem_pub = hello
+            .mlkem_pub
+            .as_deref()
+            .and_then(|s| decode_mlkem_pub(s).map(|_| s.to_owned()));
+        let now = now_ms();
         let row = Row {
             id: device_id(key),
             key: *key,
             name: hello.name,
             platform: hello.platform,
-            paired_at_ms: now_ms(),
+            paired_at_ms: now,
             last_seen_ms: 0,
             revoked_ms: None,
             push: None,
+            mlkem_pub,
+            v2_confirmed_ms: v2.then_some(now),
         };
         st.devices.insert(row.clone());
         row
@@ -1873,21 +2039,28 @@ async fn commit_pairing(c: &Conn, key: &[u8; 32], hello: PairHello, psk: [u8; 32
 /// the handshake, so the first record decrypting under its PSK is the proof;
 /// write the replicated `devices` row. `false` when the registry filled up
 /// meanwhile.
-async fn commit_mesh_pairing(c: &Conn, key: &[u8; 32], hello: PairHello) -> bool {
+async fn commit_mesh_pairing(c: &Conn, key: &[u8; 32], hello: PairHello, v2: bool) -> bool {
     let id = {
         let mut st = c.ctx.lock();
         if st.devices.len() >= st.cfg.max_devices {
             return false;
         }
+        let mlkem_pub = hello
+            .mlkem_pub
+            .as_deref()
+            .and_then(|s| decode_mlkem_pub(s).map(|_| s.to_owned()));
+        let now = now_ms();
         let row = Row {
             id: device_id(key),
             key: *key,
             name: hello.name,
             platform: hello.platform,
-            paired_at_ms: now_ms(),
+            paired_at_ms: now,
             last_seen_ms: 0,
             revoked_ms: None,
             push: None,
+            mlkem_pub,
+            v2_confirmed_ms: v2.then_some(now),
         };
         st.devices.insert(row.clone());
         row.id
@@ -2086,7 +2259,7 @@ mod tests {
             msg2,
             handshake_hash,
             ..
-        }) = respond(&msg1[..n], &harness, "h", |_| false, |_| None)
+        }) = respond(&msg1[..n], &harness, "h", |_| false, |_| false, |_| None)
         else {
             panic!("expected guest");
         };
@@ -2096,7 +2269,7 @@ mod tests {
         // A payload longer than the mode byte is still refused.
         let mut dev = initiator("IK", &dpriv, &harness, None);
         let n = dev.write_message(&[2, 2], &mut msg1).unwrap();
-        assert!(respond(&msg1[..n], &harness, "h", |_| false, |_| None).is_none());
+        assert!(respond(&msg1[..n], &harness, "h", |_| false, |_| false, |_| None).is_none());
 
         // Unknown device, IKpsk2 msg1 with a pending hint → Pair; IK read fails cleanly first.
         let mut dev = initiator("IKpsk2", &dpriv, &harness, Some(&psk));
@@ -2105,9 +2278,14 @@ mod tests {
         // psk2 is mixed after `se`: msg1 reads under any secret, so a wrong
         // secret only shows when the device cannot read msg2 (and its first
         // record would not decrypt here — nothing is enrolled before that).
-        let Some(Handshake::Pair { msg2: bad_msg2, .. }) =
-            respond(&msg1[..n], &harness, "h", |_| false, |_| Some([0u8; 32]))
-        else {
+        let Some(Handshake::Pair { msg2: bad_msg2, .. }) = respond(
+            &msg1[..n],
+            &harness,
+            "h",
+            |_| false,
+            |_| false,
+            |_| Some([0u8; 32]),
+        ) else {
             panic!("msg1 must read under any psk");
         };
         assert!(dev.read_message(&bad_msg2, &mut buf).is_err());
@@ -2117,6 +2295,7 @@ mod tests {
                 &msg1[..n],
                 &harness,
                 "h",
+                |_| false,
                 |_| false,
                 |hint| {
                     assert_eq!(hint, Some("p1"));
@@ -2131,10 +2310,12 @@ mod tests {
             hello,
             psk: chosen,
             msg2,
+            ..
         }) = respond(
             &msg1[..n],
             &harness,
             "Sky",
+            |_| false,
             |_| false,
             |hint| (hint == Some("p1")).then_some(psk),
         )
@@ -2168,7 +2349,15 @@ mod tests {
             key,
             msg2,
             mode,
-        }) = respond(&msg1[..n], &harness, "Sky", |k| k == &dpub, |_| Some(psk))
+            ..
+        }) = respond(
+            &msg1[..n],
+            &harness,
+            "Sky",
+            |k| k == &dpub,
+            |_| false,
+            |_| Some(psk),
+        )
         else {
             panic!("expected session");
         };
@@ -2188,7 +2377,14 @@ mod tests {
         let mut other = initiator("IK", &opriv, &harness, None);
         let n = other.write_message(&[], &mut msg1).unwrap();
         assert!(matches!(
-            respond(&msg1[..n], &harness, "h", |k| k == &dpub, |_| Some(psk)),
+            respond(
+                &msg1[..n],
+                &harness,
+                "h",
+                |k| k == &dpub,
+                |_| false,
+                |_| Some(psk)
+            ),
             Some(Handshake::Guest { key, .. }) if key == opub
         ));
     }
@@ -2720,6 +2916,8 @@ mod tests {
             last_seen_ms: 0,
             revoked_ms: None,
             push: None,
+            mlkem_pub: None,
+            v2_confirmed_ms: None,
         });
         let mut msg1 = vec![0u8; MAX_MSG];
         let mut buf = vec![0u8; MAX_MSG];
@@ -2773,7 +2971,7 @@ mod tests {
         let mut hs = initiator("IK", &gpriv, &mesh, None);
         let mut msg1 = vec![0u8; MAX_MSG];
         let n = hs.write_message(&[3], &mut msg1).unwrap();
-        assert!(respond(&msg1[..n], &mesh, "h", |_| false, |_| None).is_none());
+        assert!(respond(&msg1[..n], &mesh, "h", |_| false, |_| false, |_| None).is_none());
 
         // Over a live conn, a guest requesting mode 3 gets CLOSE_REFUSED before msg2.
         let mut out = mesh_conn(&ctx, 1);
@@ -2822,7 +3020,7 @@ mod tests {
             msg2,
             mode: 3,
             ..
-        }) = respond(&msg1[..n], &harness, "h", |k| k == &dpub, |_| None)
+        }) = respond(&msg1[..n], &harness, "h", |k| k == &dpub, |_| false, |_| None)
         else {
             panic!("expected mode 3 session");
         };
@@ -2888,7 +3086,7 @@ mod tests {
         });
 
         let task = tokio::spawn(async move {
-            run_desktop_with(&mut conn, &mut server_t, Instant::now() + HANDSHAKE_DEADLINE, |engine| async move {
+            run_desktop_with(&mut conn, &mut server_t, None, Instant::now() + HANDSHAKE_DEADLINE, |engine| async move {
                 assert_eq!(engine.as_deref(), Some("sky-do"));
                 Ok(Box::new(near) as Box<dyn replica::ByteStream>)
             })
@@ -2927,7 +3125,7 @@ mod tests {
         };
 
         let task = tokio::spawn(async move {
-            run_desktop_with(&mut conn, &mut server_t, Instant::now() + HANDSHAKE_DEADLINE, |_| async {
+            run_desktop_with(&mut conn, &mut server_t, None, Instant::now() + HANDSHAKE_DEADLINE, |_| async {
                 anyhow::bail!("this engine has no watchable desktop")
             })
             .await;
@@ -3014,7 +3212,7 @@ mod tests {
             msg2,
             mode: got_mode,
             ..
-        }) = respond(&msg1[..n], &harness, "h", |k| k == &dpub, |_| None)
+        }) = respond(&msg1[..n], &harness, "h", |k| k == &dpub, |_| false, |_| None)
         else {
             panic!("expected mode {mode} session");
         };
@@ -3063,7 +3261,7 @@ mod tests {
         let mut hs = initiator("IK", &gpriv, &mesh, None);
         let mut msg1 = vec![0u8; MAX_MSG];
         let n = hs.write_message(&[4], &mut msg1).unwrap();
-        assert!(respond(&msg1[..n], &mesh, "h", |_| false, |_| None).is_none());
+        assert!(respond(&msg1[..n], &mesh, "h", |_| false, |_| false, |_| None).is_none());
 
         // Over a live conn, a guest requesting mode 4 gets CLOSE_REFUSED before msg2.
         let mut out = mesh_conn(&ctx, 1);
@@ -3109,7 +3307,7 @@ mod tests {
         };
 
         let task = tokio::spawn(async move {
-            run_window(&mut conn, &mut server_t, &dev_key, Instant::now() + HANDSHAKE_DEADLINE)
+            run_window(&mut conn, &mut server_t, &dev_key, None, Instant::now() + HANDSHAKE_DEADLINE)
                 .await;
         });
 
@@ -3184,7 +3382,7 @@ mod tests {
             cancel: CancellationToken::new(),
         };
         let task = tokio::spawn(async move {
-            run_window(&mut conn, &mut server_t, &dev_key, Instant::now() + HANDSHAKE_DEADLINE)
+            run_window(&mut conn, &mut server_t, &dev_key, None, Instant::now() + HANDSHAKE_DEADLINE)
                 .await;
         });
         let req_bytes = serde_json::to_vec(&sample_window_open_req()).unwrap();
@@ -3220,7 +3418,7 @@ mod tests {
             cancel: CancellationToken::new(),
         };
         let task = tokio::spawn(async move {
-            run_window(&mut conn, &mut server_t, &dev_key, Instant::now() + HANDSHAKE_DEADLINE)
+            run_window(&mut conn, &mut server_t, &dev_key, None, Instant::now() + HANDSHAKE_DEADLINE)
                 .await;
         });
         device_send_raw(&in_tx, &mut client_t, &req_bytes).await;
@@ -3270,7 +3468,7 @@ mod tests {
         };
 
         let task = tokio::spawn(async move {
-            run_window(&mut conn, &mut server_t, &dev_key, Instant::now() + HANDSHAKE_DEADLINE)
+            run_window(&mut conn, &mut server_t, &dev_key, None, Instant::now() + HANDSHAKE_DEADLINE)
                 .await;
         });
 
@@ -3604,6 +3802,150 @@ mod tests {
             drained.last(),
             Some(&winstream::FrameType::Closed),
             "Closed must be preserved at tail"
+        );
+    }
+
+    /// 241 review fix 4: live conn sets `v2_confirmed_ms` on v2 pairing commit and on first
+    /// completed v2 session, refusing subsequent link-1 IK with `CLOSE_REFUSED`, while allowing
+    /// an unconfirmed device that paired via link-1 with `mlkem_pub` to complete one link-1
+    /// session and receive `SessionHello.mlkem_pub`.
+    #[tokio::test]
+    async fn live_conn_confirms_v2_on_pairing_and_first_session_and_refuses_downgrade() {
+        use crate::initiator;
+        use crate::mesh_uplink::testing;
+
+        let (hpriv, _) = keypair();
+        let mesh = Identity::from_private_and_mlkem(hpriv, &[0x42u8; 64]);
+        let ctx = testing::ctx("ws://x", Some(mesh.clone()), Some(mesh.clone()));
+        dispatch_with_info(&ctx);
+        let mesh_pk = *mesh.mlkem_public().unwrap();
+
+        // A. Device 1 pairs over v2 (kind 0x02) on the engine uplink.
+        let psk1 = [0x11u8; 32];
+        ctx.lock().pairing = Some(crate::pairing::Pending {
+            key: String::new(),
+            secret: psk1,
+            expires_at_ms: now_ms() + 60_000,
+        });
+        let (d1priv, _) = keypair();
+        let dev1 = Identity::from_private_and_mlkem(d1priv, &[0x11u8; 64]);
+        let (hs1, msg1) = initiator::pair_v2(
+            &dev1,
+            &mesh.public,
+            &mesh_pk,
+            &psk1,
+            &PairHello {
+                name: "V2 Phone".into(),
+                platform: "ios".into(),
+                pending: None,
+                mlkem_pub: Some(dev1.mlkem.as_ref().unwrap().public_b64()),
+            },
+        )
+        .unwrap();
+
+        let (in_tx, in_rx) = mpsc::channel(16);
+        let (out_tx, mut out_rx) = mpsc::channel(16);
+        let cancel = CancellationToken::new();
+        ctx.lock().conns.insert(
+            1,
+            ConnHandle {
+                device: None,
+                inbound: in_tx.clone(),
+                cancel: cancel.clone(),
+            },
+        );
+        tokio::spawn(run(Conn {
+            ctx: ctx.clone(),
+            id: 1,
+            inbound: in_rx,
+            out: out_tx,
+            cancel,
+        }));
+        in_tx.send(Bytes::from(msg1)).await.unwrap();
+        let (op, _, msg2) = frame(&mut out_rx).await;
+        assert_eq!(op, uplink::OP_DATA);
+        let (mut t1, _) = initiator::finish(hs1, &msg2).unwrap();
+        let mut buf = vec![0u8; MAX_MSG];
+        let req = br#"{"jsonrpc":"2.0","id":1,"method":"info","params":[]}"#;
+        for rec in split(req) {
+            let n = t1.write_message(&rec, &mut buf).unwrap();
+            in_tx.send(Bytes::copy_from_slice(&buf[..n])).await.unwrap();
+        }
+        let _ = device_recv(&mut t1, &mut out_rx).await;
+        assert!(
+            ctx.lock().devices.is_v2_confirmed(&dev1.public),
+            "v2 pairing must set v2_confirmed_ms"
+        );
+        ctx.lock().conns.remove(&1);
+
+        // Device 1 attempting link-1 IK is refused with CLOSE_REFUSED.
+        let mut out_down = mesh_conn(&ctx, 2);
+        let (_, v1_msg1) = initiator::session(&dev1, &mesh.public, 0).unwrap();
+        data(&ctx, 2, &v1_msg1).await;
+        assert_eq!(
+            frame(&mut out_down).await,
+            (uplink::OP_CLOSE, 2, Bytes::from_static(&[CLOSE_REFUSED]))
+        );
+
+        // B. Device 2 has mlkem_pub stored (as after a #1 pairing) but v2_confirmed_ms = None.
+        let (d2priv, _) = keypair();
+        let dev2 = Identity::from_private_and_mlkem(d2priv, &[0x22u8; 64]);
+        ctx.lock().devices.insert(Row {
+            id: device_id(&dev2.public),
+            key: dev2.public,
+            name: "Upgrading Phone".into(),
+            platform: "ios".into(),
+            paired_at_ms: 1,
+            last_seen_ms: 0,
+            revoked_ms: None,
+            push: None,
+            mlkem_pub: Some(dev2.mlkem.as_ref().unwrap().public_b64()),
+            v2_confirmed_ms: None,
+        });
+
+        // Unconfirmed device 2 still gets link-1 + SessionHello.mlkem_pub.
+        let mut out_v1 = mesh_conn(&ctx, 3);
+        let (hs2_v1, msg1_v1) = initiator::session(&dev2, &mesh.public, 0).unwrap();
+        data(&ctx, 3, &msg1_v1).await;
+        let (op, _, msg2_v1) = frame(&mut out_v1).await;
+        assert_eq!(op, uplink::OP_DATA);
+        let (_, hello_bytes) = initiator::finish(hs2_v1, &msg2_v1).unwrap();
+        let hello: serde_json::Value = serde_json::from_slice(&hello_bytes).unwrap();
+        assert_eq!(
+            hello["mlkem_pub"].as_str(),
+            Some(mesh.mlkem.as_ref().unwrap().public_b64().as_str())
+        );
+        assert!(!ctx.lock().devices.is_v2_confirmed(&dev2.public));
+        ctx.lock().mesh_conns.remove(&3);
+
+        // Device 2 completes its first v2 session -> v2_confirmed_ms is set.
+        let mut out_v2 = mesh_conn(&ctx, 4);
+        let (hs2_v2, msg1_v2) = initiator::session_v2(&dev2, &mesh.public, &mesh_pk, 0).unwrap();
+        data(&ctx, 4, &msg1_v2).await;
+        let (op, _, msg2_v2) = frame(&mut out_v2).await;
+        assert_eq!(op, uplink::OP_DATA);
+        let (mut t2, _) = initiator::finish(hs2_v2, &msg2_v2).unwrap();
+        device_send(
+            &ctx,
+            4,
+            &mut t2,
+            r#"{"jsonrpc":"2.0","id":2,"method":"info","params":[]}"#,
+        )
+        .await;
+        let _ = device_recv(&mut t2, &mut out_v2).await;
+        assert!(
+            ctx.lock().devices.is_v2_confirmed(&dev2.public),
+            "first completed v2 session must set v2_confirmed_ms"
+        );
+        ctx.lock().mesh_conns.remove(&4);
+
+        // Now Device 2 attempting link-1 IK is refused with CLOSE_REFUSED.
+        let mut out_down2 = mesh_conn(&ctx, 5);
+        let (_, msg1_down2) = initiator::session(&dev2, &mesh.public, 0).unwrap();
+        data(&ctx, 5, &msg1_down2).await;
+        assert_eq!(
+            frame(&mut out_down2).await,
+            (uplink::OP_CLOSE, 5, Bytes::from_static(&[CLOSE_REFUSED]))
         );
     }
 }

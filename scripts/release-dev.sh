@@ -40,6 +40,8 @@
 #   THEUTH_NOTARY_*             notarytool credentials (see scripts/notarize-macos.sh and .env.signing.example)
 #   THEUTH_UPDATE_KEY           minisign private key: path (~/.tauri/theuth.key) or base64
 #   THEUTH_UPDATE_KEY_PASSWORD  its password (empty for --ci keys)
+#   PQSIG_RELEASE_SEED          optional: base64url-nopad 32-byte ML-DSA-65 seed (cargo run -p pqsig --example release_keygen);
+#                               when set, writes signature_pq alongside signature in latest-dev.json (241 §3.4)
 #   AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY
 #   THEUTH_S3_ENDPOINT          API endpoint (default: https://s3.rwx.dev)
 #   THEUTH_S3_BUCKET            bucket (default: theuth)
@@ -867,11 +869,33 @@ if [[ -z "$MANIFEST" ]]; then
   MANIFEST="$(jq -n --arg v "$VERSION" '{version: $v, platforms: {}}')"
 fi
 
+PUBKEY_PQ_FILE="$DEV_DIR/crates/update/pubkey_pq.txt"
+PUBKEY_PQ_ACTIVE=0
+if [[ -f "$PUBKEY_PQ_FILE" ]] && grep -Eq '^[[:space:]]*[^#[:space:]]' "$PUBKEY_PQ_FILE"; then
+  PUBKEY_PQ_ACTIVE=1
+  if [[ -z "${PQSIG_RELEASE_SEED:-}" ]]; then
+    echo "error: $PUBKEY_PQ_FILE is configured but PQSIG_RELEASE_SEED is not set" >&2
+    exit 1
+  fi
+fi
+
 for i in "${!MANIFEST_KEYS[@]}"; do
   k="${MANIFEST_KEYS[$i]}"
   f="${MANIFEST_FILES[$i]}"
-  MANIFEST="$(jq --arg k "$k" --arg u "$PUB_DEV_VER/$f" --arg s "$(cat "$DIST/$f.sig")" \
-    '.platforms[$k] = {url: $u, signature: $s}' <<<"$MANIFEST")"
+  if [[ -n "${PQSIG_RELEASE_SEED:-}" ]]; then
+    sig_pq="$(cargo run --locked --quiet -p pqsig --example release_sign -- "$VERSION" "$DIST/$f")"
+    [[ -n "$sig_pq" ]] || { echo "error: PQ signature not produced for $f" >&2; exit 1; }
+    if [[ "$PUBKEY_PQ_ACTIVE" == "1" ]]; then
+      cargo run --locked --quiet -p pqsig --example release_verify -- "$PUBKEY_PQ_FILE" "$VERSION" "$DIST/$f" "$sig_pq" \
+        || { echo "error: $f: signature_pq does not verify against $PUBKEY_PQ_FILE" >&2; exit 1; }
+    fi
+    echo "    $k: signature_pq (${#sig_pq} chars)"
+    MANIFEST="$(jq --arg k "$k" --arg u "$PUB_DEV_VER/$f" --arg s "$(cat "$DIST/$f.sig")" --arg spq "$sig_pq" \
+      '.platforms[$k] = {url: $u, signature: $s, signature_pq: $spq}' <<<"$MANIFEST")"
+  else
+    MANIFEST="$(jq --arg k "$k" --arg u "$PUB_DEV_VER/$f" --arg s "$(cat "$DIST/$f.sig")" \
+      '.platforms[$k] = {url: $u, signature: $s}' <<<"$MANIFEST")"
+  fi
 done
 
 printf '%s\n' "$MANIFEST" > "$DIST/$MANIFEST_NAME"

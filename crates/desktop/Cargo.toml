@@ -26,6 +26,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 # 120 §4.2: the `theuth-page` token is 128 random bits per put, on both containers.
 rand = { workspace = true }
+pqsig = { workspace = true }
 
 # Desktop only: the local daemon launcher (pty) and the menubar integrations.
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
@@ -158,7 +159,7 @@ parking_lot = { workspace = true }
 figment = { workspace = true }
 jsonrpsee = { workspace = true }
 kameo = { workspace = true }
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
+rustls = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
 serde_yaml = { workspace = true }

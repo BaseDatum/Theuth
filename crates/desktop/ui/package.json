@@ -25,6 +25,7 @@
     "@fontsource-variable/inter": "^5.2.8",
     "@json-render/core": "^0.20.0",
     "@json-render/react": "^0.20.0",
+    "@noble/post-quantum": "^0.7.1",
     "@novnc/novnc": "^1.7.0",
     "@number-flow/react": "^0.6.2",
     "@react-three/drei": "^10.7.9",
