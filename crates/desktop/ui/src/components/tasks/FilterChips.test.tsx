@@ -115,6 +115,12 @@ test('phone: with filters on the page row shows every chip, the count and Clear 
   expect(chips(host)).toHaveLength(5)
   const first = bar.querySelector('button') as HTMLButtonElement
   expect(first.textContent).toBe('Clear (5)')
+  // order: Clear, then every active chip, then the count; the presets live in the sheet, not in this row
+  const order = [...bar.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? b.textContent)
+  expect(order[0]).toBe('Clear all 5 filters')
+  expect(order.slice(1)).toEqual(chipsOf(SEARCH).map((c) => `Remove filter: ${c.label}`))
+  expect(bar.querySelector('button[aria-pressed]')).toBeNull()
+  expect(bar.textContent).not.toContain('Show:')
   expect([...bar.querySelectorAll('button')].filter((b) => b.textContent === 'Clear (5)')).toHaveLength(1)
   expect(host.querySelector('[role="status"]')?.textContent).toBe('3 of 9 tasks')
   for (const b of bar.querySelectorAll('button')) expect(b.className).toContain('h-11')

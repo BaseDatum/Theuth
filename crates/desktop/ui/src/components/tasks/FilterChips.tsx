@@ -49,7 +49,8 @@ export function FilterChips({
   onChange(patch: Partial<BoardSearch>): void
   className?: string
   /**
-   * 882: one horizontally scrolling row of 44 px targets. `Clear (n)` is FIRST and sticks to the left edge, so it is never
+   * 882: one horizontally scrolling row of 44 px targets: `Clear (n)` FIRST, then the chips that are on, then the count; the presets are
+   * left to the sheet (they are its first controls) so what is ON is what shows. `Clear (n)` is FIRST and sticks to the left edge, so it is never
    * at the far right where the floating mascot button sits; the row also ends in padding the button's width.
    */
   phone?: boolean
@@ -78,19 +79,23 @@ export function FilterChips({
           Clear ({n})
         </button>
       )}
-      <span className={cn('text-fg-tertiary', phone && 'shrink-0')}>Show:</span>
-      {PRESETS.map((p) => (
-        <button
-          key={p.id}
-          type="button"
-          aria-pressed={preset === p.id}
-          onClick={() => pick(p.id)}
-          className={cn(chip, c, preset === p.id ? 'border-primary bg-primary/10 font-medium text-primary' : 'border-border-subtle text-fg-secondary hover:bg-layer-2')}
-        >
-          {p.label}
-        </button>
-      ))}
-      {chips.length > 0 && <span className="shrink-0 text-fg-tertiary" aria-hidden>·</span>}
+      {!phone && (
+        <>
+          <span className="text-fg-tertiary">Show:</span>
+          {PRESETS.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              aria-pressed={preset === p.id}
+              onClick={() => pick(p.id)}
+              className={cn(chip, preset === p.id ? 'border-primary bg-primary/10 font-medium text-primary' : 'border-border-subtle text-fg-secondary hover:bg-layer-2')}
+            >
+              {p.label}
+            </button>
+          ))}
+          {chips.length > 0 && <span className="shrink-0 text-fg-tertiary" aria-hidden>·</span>}
+        </>
+      )}
       {chips.map((ch) => (
         <button
           key={ch.key}
