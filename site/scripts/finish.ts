@@ -82,8 +82,8 @@ const homeText = htmlToText(extract(homeHtml, 'main'))
 const statsText = htmlToText(extract(statsHtml, 'article'))
 
 const summary =
-  'theuth is an AI harness that does the work and runs your other coding agents (Claude Code, Codex, OpenCode, omp, Antigravity) as children it briefs, steers and verifies, runs across your machines together as one encrypted mesh and keeps your keys at home in a vault the model never reads.'
-const llms = `# theuth\n\n> ${summary}\n\n## Primary pages.\n\n- [theuth](${SITE}/): Product overview, installation and the model of agents, machines and keys.\n- [AI agent statistics for 2026](${SITE}/statistics): Sourced statistics, methodology and places where studies disagree.\n- [Why theuth](${SITE}/docs/getting-started/why-theuth): Direct comparisons and answers about coding agents, cloud sandboxes, MCP, secrets and sharing.\n\n## Documentation.\n\n${pages
+  'theuth is a personal AI for one-person organisations and anyone with more to do than hours. You give it a goal in plain words, say what it may do alone and step away; it breaks the work down, does it on your own computer, keeps only the changes it can show are better and stops to ask before anything you marked as yours to decide. You answer from the iPhone and iPad app or from Slack, Signal, Telegram or WhatsApp. In the morning you read a short report. It runs as a desktop app on macOS, Windows and Linux, with the iPhone and iPad app in TestFlight beta. It keeps working for as long as the machine it runs on is on and awake, such as a computer at home or a cloud server of your own. Passwords and keys live in an encrypted vault and are never shown to the AI model. Full documentation is at https://theuth.io/docs.'
+const llms = `# theuth\n\n> ${summary}\n\n## Primary pages.\n\n- [theuth](${SITE}/): Product overview and downloads.\n- [AI agent statistics for 2026](${SITE}/statistics): Sourced statistics, methodology and places where studies disagree.\n- [Why theuth](${SITE}/docs/getting-started/why-theuth): Direct comparisons and answers about coding agents, cloud sandboxes, MCP, secrets and sharing.\n\n## Documentation.\n\n${pages
   .map((page) => `- [${page.title}](${SITE}${page.url}): ${page.description}`)
   .join('\n')}\n`
 const normalizedLlms = normalizeGeneratedCopy(llms)
@@ -126,7 +126,7 @@ else {
   if (!/<title>[^<]+<\/title>/.test(homeHtml)) problems.push('/: no <title>')
   if (!homeHtml.includes(`<link rel="canonical" href="${SITE}/"`)) problems.push('/: no canonical')
   if (!homeHtml.includes('<main id="main">')) problems.push('/: no prerendered main element')
-  if (!homeText.includes('Your agents.')) problems.push('/: no prerendered marketing copy')
+  if (!homeText.includes('It keeps working when you stop.')) problems.push('/: no prerendered marketing copy')
   if (!hasJsonLdType(homeHtml, 'Organization')) problems.push('/: no Organization JSON-LD')
   if (!hasJsonLdType(homeHtml, 'SoftwareApplication')) problems.push('/: no SoftwareApplication JSON-LD')
 }
