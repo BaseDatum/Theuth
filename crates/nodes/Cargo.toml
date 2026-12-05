@@ -33,6 +33,7 @@ schemars = { workspace = true }
 tracing = { workspace = true }
 jsonrpsee = { workspace = true, features = ["async-client"] }
 snow = { workspace = true }
+pqsig = { workspace = true }
 rand = { workspace = true }
 bytes = { workspace = true }
 ts-rs = { workspace = true, optional = true }

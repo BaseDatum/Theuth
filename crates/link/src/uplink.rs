@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::conn;
 use crate::identity::{
-    Identity, MLKEM768_CT_LEN, MLKEM768_PK_LEN, PROTOCOL, PROTOCOL_V2, SUBPROTOCOLS,
+    Identity, MLKEM768_CT_LEN, MLKEM768_PK_LEN, PROTOCOL, PROTOCOL_V2, PROTOCOL_V3, SUBPROTOCOLS,
     derive_uplink_psk, params,
 };
 use crate::state::{ConnHandle, Ctx, UplinkHandle};
@@ -159,12 +159,14 @@ pub(crate) fn offered_subprotocol(identity: &Identity) -> &'static str {
     }
 }
 
-/// Inspect the relay's `Sec-WebSocket-Protocol` response header: `true` for `theuth-link-2`,
-/// `false` for `theuth-link-1` or absent.
+/// Inspect the relay's `Sec-WebSocket-Protocol` response header: `true` for `theuth-link-3`
+/// or `theuth-link-2` (both run existing `NKpsk2` on the uplink, 241 link-3 §3), `false` for
+/// `theuth-link-1` or absent.
 ///
 /// Leaving `None` as link-1 fallback is intentional: older deployed relays and reverse proxies
 /// may omit echoing `Sec-WebSocket-Protocol` on upgrade while still speaking link-1 `NK`
-/// (and end-to-end device↔engine `theuth-link-2` `IKpsk2` still works opaquely over `OP_DATA`).
+/// (and end-to-end device↔engine `theuth-link-2`/`theuth-link-3` `IKpsk2` still works opaquely
+/// over `OP_DATA`).
 pub(crate) fn selected_v2(
     resp: &tokio_tungstenite::tungstenite::handshake::client::Response,
 ) -> anyhow::Result<bool> {
@@ -174,7 +176,7 @@ pub(crate) fn selected_v2(
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
     {
-        Some(PROTOCOL_V2) => Ok(true),
+        Some(PROTOCOL_V3) | Some(PROTOCOL_V2) => Ok(true),
         // Deployed relays may omit the response header; treat absent as link-1 NK.
         Some(PROTOCOL) | None => Ok(false),
         Some(other) => anyhow::bail!("unexpected relay subprotocol: {other}"),

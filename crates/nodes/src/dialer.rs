@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use acp::LineDuplex;
 use futures::{SinkExt, StreamExt};
-use link::identity::{Identity, MLKEM768_PK_LEN};
+use link::identity::{Identity, MLDSA65_PK_LEN, MLKEM768_PK_LEN};
 use tokio_util::sync::PollSender;
 
 use crate::conn::{self, Channel};
@@ -27,6 +27,8 @@ pub struct NodeDialer {
     pub harness_pub: [u8; 32],
     /// The node's pinned ML-KEM-768 public key (`None` if unupgraded link-1 peer).
     pub mlkem_pub: Option<[u8; MLKEM768_PK_LEN]>,
+    /// The node's pinned ML-DSA-65 verifying key (`None` if unupgraded link-1/link-2 peer).
+    pub mldsa_pub: Option<[u8; MLDSA65_PK_LEN]>,
     /// Our static (the device key on the node).
     pub identity: Arc<Identity>,
     /// Set by the control conn task.
@@ -65,6 +67,7 @@ impl acp::Dialer for NodeDialer {
             &self.identity,
             &self.harness_pub,
             self.mlkem_pub.as_ref(),
+            self.mldsa_pub.as_ref(),
             1,
         )
         .await
