@@ -107,6 +107,10 @@ export default defineConfig({
     target: 'safari17',
     rolldownOptions: {
       output: {
+        // Vendor groups do not pull their dependencies in (below), so chunks import each other in cycles
+        // (vendor-blocknote <-> ParticipantStrip). Without strict order, whichever chunk is entered first runs the
+        // other's module code before its own bindings exist: `Vt is not a function` opening a space, `M[e]` at start.
+        strictExecutionOrder: true,
         codeSplitting: {
           // Never let a lazy vendor chunk (BlockNote, OpenUI, CodeMirror, Mermaid, …) swallow shared deps like React or Zustand.
           includeDependenciesRecursively: false,
