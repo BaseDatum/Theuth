@@ -3,6 +3,7 @@
 // multi-record chunk reassembly (>64 KiB binary frames), exact ArrayBuffer delivery, synchronous send copy,
 // server error ack, CLOSE_REFUSED (older engine), offline presence, and cookie refresh.
 
+import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
 import { afterEach, expect, test, vi } from 'vitest'
 import {
   FrameFlags,
@@ -15,8 +16,20 @@ import {
 } from '@/components/window/wire'
 import type { Engine } from './engines'
 import { CLOSE_REFUSED, OP_CLOSE, OP_PRESENCE, Reassembler, decodeFrame, encodeData, splitRecords } from './frames'
-import { type Identity, b64url, generateIdentity } from './keys'
-import { type CipherState, SymmetricState, concat, dh, prologue } from './noise'
+import { type Identity, MLKEM768_CT_LEN, b64url, generateIdentity } from './keys'
+import {
+  type CipherState,
+  LINK2_INFO_SESSION,
+  LINK2_KIND_SESSION,
+  LINK2_SALT,
+  SymmetricState,
+  concat,
+  dh,
+  hkdfSha256,
+  prologue,
+  prologueV2,
+} from './noise'
+import { SUBPROTOCOLS } from './pairing'
 import { LinkWindowChannel, MODE_WINDOW, UPDATE_ENGINE_WINDOW_REASON, WINDOW_OPEN_MS } from './window-channel'
 
 const EMPTY = new Uint8Array(0)
@@ -419,4 +432,122 @@ test('times out after 30 s when window open ack never arrives post-IK', async ()
   await vi.advanceTimersByTimeAsync(1_000)
   expect(closed).toBe(true)
   expect(ch.failure).toEqual({ reason: 'Timed out waiting for window open', permanent: false })
+})
+
+/** Minimal `theuth-link-2` session responder (`Noise_IKpsk2_25519_AESGCM_SHA256` + `ml_kem768.decapsulate`). */
+async function respondV2Session(
+  msg1: Uint8Array<ArrayBuffer>,
+  responder: Identity,
+  replyPayload: Uint8Array<ArrayBuffer> = utf8.encode(JSON.stringify({ name: 'studio', version: 'test' })),
+): Promise<{
+  kind: number
+  modePayload: Uint8Array<ArrayBuffer>
+  msg2: Uint8Array<ArrayBuffer>
+  recv: CipherState
+  send: CipherState
+}> {
+  const ss = await SymmetricState.init('Noise_IKpsk2_25519_AESGCM_SHA256')
+  await ss.mixHash(await prologueV2(responder.pub, responder.mlkemPub))
+  await ss.mixHash(responder.pub)
+  const re = msg1.subarray(0, 32)
+  await ss.mixHash(re)
+  await ss.mixKey(re)
+  await ss.mixKey(await dh(responder.priv, re))
+  const rs = await ss.decryptAndHash(msg1.subarray(32, 32 + 48))
+  await ss.mixKey(await dh(responder.priv, rs))
+  const payload1 = await ss.decryptAndHash(msg1.subarray(32 + 48))
+  const kind = payload1[0]!
+  const ct = payload1.subarray(1, 1 + MLKEM768_CT_LEN)
+  const modePayload = payload1.subarray(1 + MLKEM768_CT_LEN)
+  const mlkemSs = new Uint8Array(ml_kem768.decapsulate(ct, responder.mlkemSecret))
+  const psk = await hkdfSha256(LINK2_SALT, mlkemSs, LINK2_INFO_SESSION)
+
+  const e = await generateIdentity()
+  await ss.mixHash(e.pub)
+  await ss.mixKey(e.pub)
+  await ss.mixKey(await dh(e.priv, re))
+  await ss.mixKey(await dh(e.priv, rs))
+  await ss.mixKeyAndHash(psk)
+  const msg2 = concat(e.pub, await ss.encryptAndHash(replyPayload))
+  const [c1, c2] = await ss.split()
+  return { kind, modePayload, msg2, recv: c1, send: c2 }
+}
+
+test('v2 mode-4 window channel offers SUBPROTOCOLS, runs hybrid IKpsk2 when engine.mlkemPub is set, and opens', async () => {
+  const clientId = await generateIdentity()
+  const serverId = await generateIdentity()
+  const engine: Engine = {
+    id: b64url(serverId.pub),
+    name: 'studio',
+    relayHost: 'relay.test',
+    secure: true,
+    pairedAt: 1,
+    lastSeen: 1,
+    order: 0,
+    kind: 'engine',
+    mlkemPub: b64url(serverId.mlkemPub),
+  }
+  const ch = new LinkWindowChannel(engine, SAMPLE_REQ, {
+    ws: ScriptedSocket as unknown as typeof WebSocket,
+    identity: async () => clientId,
+  })
+  await vi.waitFor(() => expect(ScriptedSocket.instances.length).toBeGreaterThan(0))
+  const ws = ScriptedSocket.last
+  expect(ws.protocols).toEqual([...SUBPROTOCOLS])
+  await vi.waitFor(() => expect(ws.readyState).toBe(1))
+
+  let opened = false
+  ch.onopen = () => {
+    opened = true
+  }
+
+  ws.deliver(Uint8Array.of(OP_PRESENCE, 1))
+  await vi.waitFor(() => expect(ws.sent.length).toBe(1))
+  const msg1Frame = decodeFrame(ws.sent[0]!) as { op: 'data'; payload: Uint8Array<ArrayBuffer> }
+  expect(msg1Frame.payload.length).toBe(1186) // v2 mode 4
+
+  const resp = await respondV2Session(msg1Frame.payload, serverId)
+  expect(resp.kind).toBe(LINK2_KIND_SESSION)
+  expect(Array.from(resp.modePayload)).toEqual([MODE_WINDOW])
+
+  ws.deliver(encodeData(resp.msg2))
+  const openMsg = await readEncrypted(ws, 1, resp.recv)
+  expect(JSON.parse(text.decode(openMsg))).toEqual(SAMPLE_REQ)
+
+  await sendEncrypted(ws, resp.send, utf8.encode(JSON.stringify({ ok: true, reply: SAMPLE_REPLY })))
+  await vi.waitFor(() => expect(opened).toBe(true))
+  expect(ch.openReply).toEqual(SAMPLE_REPLY)
+  ch.close()
+})
+
+test('v2 window channel never downgrades to link-1 when stored mlkemPub is invalid', async () => {
+  const clientId = await generateIdentity()
+  const serverId = await generateIdentity()
+  const engine: Engine = {
+    id: b64url(serverId.pub),
+    name: 'studio',
+    relayHost: 'relay.test',
+    secure: true,
+    pairedAt: 1,
+    lastSeen: 1,
+    order: 0,
+    kind: 'engine',
+    mlkemPub: 'corrupt-key',
+  }
+  const ch = new LinkWindowChannel(engine, SAMPLE_REQ, {
+    ws: ScriptedSocket as unknown as typeof WebSocket,
+    identity: async () => clientId,
+  })
+  let closed = false
+  ch.onclose = () => {
+    closed = true
+  }
+  await vi.waitFor(() => expect(ScriptedSocket.instances.length).toBeGreaterThan(0))
+  const ws = ScriptedSocket.last
+  await vi.waitFor(() => expect(ws.readyState).toBe(1))
+
+  ws.deliver(Uint8Array.of(OP_PRESENCE, 1))
+  await vi.waitFor(() => expect(closed).toBe(true))
+  expect(ws.sent).toEqual([])
+  expect(ch.failure).toEqual({ reason: 'Invalid stored ML-KEM public key', permanent: true })
 })

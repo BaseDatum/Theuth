@@ -11,9 +11,9 @@ import { adopt } from '@/link/nodes'
 import { pair, parsePairingKey } from '@/link/pairing'
 import { useConnection } from '@/store/connection'
 
-/** Read and strip a `#1.<…>` pairing hash from the address bar: the secret should not outlive this mount in history. */
+/** Read and strip a `#1.<…>` or `#2.<…>` pairing hash from the address bar: the secret should not outlive this mount in history. */
 function takeHashKey(): string | null {
-  if (!location.hash.startsWith('#1.')) return null
+  if (!location.hash.startsWith('#1.') && !location.hash.startsWith('#2.')) return null
   const key = location.href
   history.replaceState(history.state, '', location.pathname + location.search)
   return key
@@ -160,7 +160,7 @@ export function PairScreen({ replace, onPaired, onBack }: { replace?: Engine; on
               <Textarea
                 value={key}
                 onChange={(e) => setKey(e.target.value)}
-                placeholder="https://relay…/link#1.…"
+                placeholder="https://relay…/link#2.…"
                 rows={3}
                 autoCapitalize="off"
                 autoCorrect="off"

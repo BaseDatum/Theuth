@@ -9,9 +9,9 @@ import { INITIAL, type LinkEvent, type LinkState, reduce } from '@/lib/link-stat
 import type { ConnState, Transport } from '@/rpc/transport'
 import { CLOSE_REFUSED, Reassembler, decodeFrame, encodeData, splitRecords } from './frames'
 import { type Engine, useEngines } from './engines'
-import { getIdentity, unb64url } from './keys'
-import { type Initiator, type Session, handshakeIK, prologue } from './noise'
-import { type LinkOptions, SUBPROTOCOL, wsUrl } from './pairing'
+import { b64url, getIdentity, isValidMlkemPub, unb64url } from './keys'
+import { type Initiator, type Session, handshakeIK, handshakeV2Session, prologue } from './noise'
+import { type LinkOptions, SUBPROTOCOLS, wsUrl } from './pairing'
 
 const EMPTY = new Uint8Array(0)
 const utf8 = new TextEncoder()
@@ -25,7 +25,7 @@ export const HANDSHAKE_MS = 10_000
 export const PARKED_RECYCLE_MS = 60_000
 
 /** Message 2 payload of the session handshake. */
-export type SessionHello = { name: string; version: string }
+export type SessionHello = { name: string; version: string; mlkem_pub?: string }
 
 export class LinkTransport implements Transport {
   readonly engine: Engine
@@ -33,6 +33,9 @@ export class LinkTransport implements Transport {
   #opts: LinkOptions
   #ws: WebSocket | null = null
   #hs: Initiator | null = null
+  #hsV2 = false
+  /** Pinned base64url ML-KEM-768 public key; once set, never downgrades to link-1 (241 §3.4). */
+  #mlkemPub: string | undefined
   #session: Session | null = null
   #asm = new Reassembler()
   /** Frames are processed strictly in order: nonces and record reassembly depend on it. */
@@ -64,6 +67,7 @@ export class LinkTransport implements Transport {
 
   constructor(engine: Engine, opts: LinkOptions = {}) {
     this.engine = engine
+    this.#mlkemPub = engine.mlkemPub
     this.#opts = opts
   }
 
@@ -156,7 +160,7 @@ export class LinkTransport implements Transport {
   }
 
   /** The socket `ws` is gone (closed by the peer, or given up on): forget it and report. */
-  #lost(ws: WebSocket, opened: boolean): void {
+  #lost(ws: WebSocket, opened: boolean, err?: unknown): void {
     if (this.#ws !== ws) return
     this.#ws = null
     this.#disarm()
@@ -173,7 +177,7 @@ export class LinkTransport implements Transport {
       this.#presence('offline')
       this.#report('reconnecting')
     }
-    pending?.reject(new Error('link: socket closed'))
+    pending?.reject(err instanceof Error ? err : err !== undefined ? new Error(String(err)) : new Error('link: socket closed'))
   }
 
   #presence(p: 'online' | 'offline' | 'connecting' | 'refused'): void {
@@ -190,7 +194,14 @@ export class LinkTransport implements Transport {
   #drop(): void {
     this.#session = null
     this.#hs = null
+    this.#hsV2 = false
     this.#asm.reset()
+  }
+
+  #pinnedMlkemPub(): string | undefined {
+    const stored = useEngines.getState().engines.find((h) => h.id === this.engine.id)?.mlkemPub
+    if (stored !== undefined) this.#mlkemPub = stored
+    return this.#mlkemPub
   }
 
   /** `recycle`: a parked socket is being replaced in place — no state/presence/`connecting` report, so counters do not restart. */
@@ -208,7 +219,7 @@ export class LinkTransport implements Transport {
       if (this.#pending !== attempt || this.#ws) return // closed (and maybe re-opened) meanwhile
     }
     const WS = this.#opts.ws ?? globalThis.WebSocket
-    const ws = new WS(wsUrl(this.engine), [SUBPROTOCOL])
+    const ws = new WS(wsUrl(this.engine), [...SUBPROTOCOLS])
     ws.binaryType = 'arraybuffer'
     this.#ws = ws
     this.#opened = false
@@ -219,7 +230,10 @@ export class LinkTransport implements Transport {
       if (!(m.data instanceof ArrayBuffer)) return
       const bytes = new Uint8Array(m.data)
       // Browsers throw on close codes outside 1000/3000–4999; a throwing catch would poison this chain for good.
-      this.#inbound = this.#inbound.then(() => this.#frame(ws, bytes)).catch(() => ws.close())
+      this.#inbound = this.#inbound.then(() => this.#frame(ws, bytes)).catch((e) => {
+        this.#lost(ws, this.#opened, e)
+        ws.close()
+      })
     }
     ws.onclose = () => this.#lost(ws, this.#opened)
     this.#arm(ws, CONNECT_MS)
@@ -236,7 +250,18 @@ export class LinkTransport implements Transport {
         const identity = await (this.#opts.identity ?? getIdentity)(this.engine.kind === 'mesh' ? this.engine.id : undefined)
         if (this.#ws !== ws) return
         this.#drop()
-        this.#hs = await handshakeIK({ s: identity, rs: unb64url(this.engine.id) as Uint8Array<ArrayBuffer>, prologue: prologue(this.engine.id) })
+        const rs = unb64url(this.engine.id) as Uint8Array<ArrayBuffer>
+        const pinnedMlkem = this.#pinnedMlkemPub()
+        if (pinnedMlkem !== undefined) {
+          // Never downgrade a peer whose ML-KEM key is pinned; surface the error instead (241 §3.4).
+          const rsMlkem = unb64url(pinnedMlkem)
+          if (!rsMlkem || !isValidMlkemPub(rsMlkem)) throw new Error('link: invalid stored ML-KEM public key')
+          this.#hsV2 = true
+          this.#hs = await handshakeV2Session({ s: identity, rs, rsMlkem })
+        } else {
+          this.#hsV2 = false
+          this.#hs = await handshakeIK({ s: identity, rs, prologue: prologue(this.engine.id) })
+        }
         if (this.#ws !== ws) return
         ws.send(encodeData(this.#hs.message))
       } else {
@@ -264,7 +289,9 @@ export class LinkTransport implements Transport {
       if (whole) this.#message(text.decode(whole))
     } else if (this.#hs) {
       const hs = this.#hs
+      const wasV2 = this.#hsV2
       this.#hs = null
+      this.#hsV2 = false
       const session = await hs.finish(f.payload)
       if (this.#ws !== ws) return
       this.#disarm()
@@ -272,9 +299,17 @@ export class LinkTransport implements Transport {
       this.hello = JSON.parse(text.decode(session.payload)) as SessionHello
       const { engines, add } = useEngines.getState()
       const cur = engines.find((h) => h.id === this.engine.id) ?? this.engine
+      let mlkemPub = cur.mlkemPub ?? this.#mlkemPub
+      if (!wasV2 && mlkemPub === undefined && typeof this.hello.mlkem_pub === 'string') {
+        const decoded = unb64url(this.hello.mlkem_pub)
+        if (decoded && isValidMlkemPub(decoded)) {
+          mlkemPub = b64url(decoded)
+          this.#mlkemPub = mlkemPub
+        }
+      }
       // `name` is the user's local label (Settings › Network); the live name
       // is `hello.name` / `info.name`, shown by the switcher. Never overwrite.
-      add({ ...cur, lastSeen: Date.now() })
+      add({ ...cur, lastSeen: Date.now(), ...(mlkemPub !== undefined ? { mlkemPub } : {}) })
       this.#rejected = false
       this.#event({ type: 'ready', at: Date.now() })
       this.#presence('online')
