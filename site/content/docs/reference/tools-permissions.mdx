@@ -323,7 +323,7 @@ Other `tools.*` keys that shape tool behaviour (defaults in parentheses):
 | `pty_ready_timeout_secs` (30), `pty_idle_secs` (60) | `start` readiness deadline; seconds of unchanged screen before a `<job_idle>` wake-up |
 | `pty_shell` | program for `start` jobs instead of `$SHELL` |
 | `login_path` (true) | seed each session shell's `PATH` from your login shell |
-| `tx.enabled` (true), `tx.max_entries` (500), `tx.max_bytes` (256 MiB), `tx.max_age_days` (30) | before `edit`, `write_file`, `move_text`, `copy_text` and `indent` replace a file, its pre-image is snapshotted so the change can be undone; these cap what is kept (`max_age_days: 0` turns off age eviction) |
+| `tx.enabled` (true), `tx.max_entries` (500), `tx.max_bytes` (256 MiB), `tx.max_age_days` (30) | before `edit`, `write_file`, `move_text`, `copy_text` and `indent` replace a file, its pre-image is snapshotted so the change can be undone with `t tx list`, `t tx show <id>` and `t tx undo`; these cap what is kept (`max_age_days: 0` turns off age eviction) |
 | `approval_ux.*` | how pending approvals are grouped and explained: `group_similar` (true), `min_group_size` (3), `collect_window_ms` (1500), `collapse_after` (5), `explain_mode` (`group` \| `each` \| `off`), `explain_flagged` (true), `skip_obvious` (true) |
 
 ## Always-ask
