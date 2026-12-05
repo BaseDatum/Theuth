@@ -71,6 +71,7 @@ crates/whatsapp/
   src/
     # Tier 1: Protocol / Transport (zero theuth runtime deps in trait)
     transport.rs      WhatsAppTransport trait + JSON-safe owned wire types
+    media.rs          backend-neutral outbound media routing & format conversion
     wa_rs.rs          pure-Rust backend over whatsapp-rust 0.8 (feature: backend-whatsapp-rust)
     whatsmeow.rs      Go whatsmeow C-ABI FFI stub (feature: backend-whatsmeow)
     mock.rs           in-memory MockTransport test double

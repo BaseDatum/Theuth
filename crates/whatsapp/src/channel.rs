@@ -29,7 +29,7 @@ use tools::{
 use crate::commands::{self, Cx, Reply};
 use crate::transport::{
     ChatKind, InboundMessage, InboundReaction, InboundReceipt, Jid, LinkState, MediaAttachment,
-    MediaKind, MediaRef, MessageId, MessageTarget, TransportEvent, TypingState, WhatsAppTransport,
+    MediaRef, MessageId, MessageTarget, TransportEvent, TypingState, WhatsAppTransport,
 };
 use crate::{
     WHATSAPP_ACTOR, WhatsAppConfig, WhatsAppEvent, WhatsAppStatus, approvals, asks, sharing,
@@ -1403,32 +1403,14 @@ impl Channel {
         None
     }
 
-    /// `send_media` with [`SEND_RETRIES`]; `true` on success.
-    pub(crate) async fn send_attachment(
-        &self,
-        to: &Recipient,
-        bytes: &[u8],
-        mime: &str,
-        file_name: Option<&str>,
-        caption: Option<&str>,
-    ) -> bool {
+    /// Sends a pre-prepared [`MediaAttachment`] with [`SEND_RETRIES`]; `true` on success.
+    pub(crate) async fn send_media(&self, to: &Recipient, attachment: MediaAttachment) -> bool {
         let Some(jid) = to.target_jid() else {
             tracing::warn!(to = %to.number, "whatsapp attachment skipped: no routable JID");
             return false;
         };
-        let kind = media_kind_for_mime(mime);
-        let voice_note = kind == MediaKind::Audio && (file_name.is_none() || mime.contains("ogg"));
         for attempt in 0..=SEND_RETRIES {
-            let attachment = MediaAttachment {
-                kind,
-                mime: mime.to_owned(),
-                bytes: bytes.to_vec(),
-                file_name: file_name.map(str::to_owned),
-                caption: caption.map(str::to_owned),
-                voice_note,
-                reply_to: None,
-            };
-            match self.transport.send_media(&jid, attachment).await {
+            match self.transport.send_media(&jid, attachment.clone()).await {
                 Ok(id) => {
                     self.lock().sent_ids.insert(id);
                     return true;
@@ -1442,6 +1424,41 @@ impl Channel {
             }
         }
         false
+    }
+
+    /// Converts an outbound file/image/video/audio attachment to WhatsApp-native
+    /// format via [`crate::media::prepare_outbound`] (off the async executor)
+    /// and sends it with [`SEND_RETRIES`]; `true` on success.
+    pub(crate) async fn send_attachment(
+        &self,
+        to: &Recipient,
+        bytes: &[u8],
+        mime: &str,
+        file_name: Option<&str>,
+        caption: Option<&str>,
+    ) -> bool {
+        let raw_bytes = bytes.to_vec();
+        let raw_mime = mime.to_owned();
+        let raw_name = file_name.map(str::to_owned);
+        let raw_caption = caption.map(str::to_owned);
+        let attachment = match tokio::task::spawn_blocking(move || {
+            crate::media::prepare_outbound(
+                &raw_bytes,
+                &raw_mime,
+                raw_name.as_deref(),
+                raw_caption.as_deref(),
+                crate::media::OutboundIntent::File,
+            )
+        })
+        .await
+        {
+            Ok(a) => a,
+            Err(e) => {
+                tracing::warn!(to = %to.number, error = %e, "whatsapp media preparation task panicked");
+                return false;
+            }
+        };
+        self.send_media(to, attachment).await
     }
 
     /// Chunks and sends text; returns the last chunk's [`MessageId`].
@@ -2392,7 +2409,10 @@ impl Channel {
         let prev = turn.clip_tail.take();
         turn.clip_tail = Some(tokio::spawn(async move {
             let clip = tts
-                .ask(voice::Synthesize { text: spoken })
+                .ask(voice::SynthesizeAs {
+                    text: spoken,
+                    format: voice::ClipFormat::OggOpus,
+                })
                 .await
                 .map_err(|e| e.to_string());
             if let Some(p) = prev {
@@ -2400,10 +2420,8 @@ impl Channel {
             }
             match clip {
                 Ok(Some(c)) => {
-                    if !chan
-                        .send_attachment(&to, &c.bytes, c.mime, None, None)
-                        .await
-                    {
+                    let attachment = crate::media::from_voice_clip(c);
+                    if !chan.send_media(&to, attachment).await {
                         tracing::warn!(to = %to.number, "whatsapp voice clip send failed");
                     }
                 }
@@ -2411,24 +2429,6 @@ impl Channel {
                 Err(e) => tracing::warn!(error = %e, "whatsapp voice clip synthesis failed"),
             }
         }));
-    }
-}
-
-fn media_kind_for_mime(mime: &str) -> MediaKind {
-    let base = mime
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    if base.starts_with("image/") {
-        MediaKind::Image
-    } else if base.starts_with("video/") {
-        MediaKind::Video
-    } else if base.starts_with("audio/") {
-        MediaKind::Audio
-    } else {
-        MediaKind::Document
     }
 }
 
@@ -2499,7 +2499,7 @@ mod tests {
 
     use super::*;
     use crate::mock::{MockTransport, RecordedOp};
-    use crate::transport::{ReceiptKind, ReplyTo};
+    use crate::transport::{MediaKind, ReceiptKind, ReplyTo};
 
     const OWNER: &str = "+15550001111";
     const OWNER_PN: &str = "15550001111@s.whatsapp.net";

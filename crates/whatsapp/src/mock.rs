@@ -50,8 +50,16 @@ pub enum RecordedOp {
         mime: String,
         /// Byte count.
         len: usize,
+        /// Optional filename.
+        file_name: Option<String>,
         /// Optional caption.
         caption: Option<String>,
+        /// Push-to-talk voice note flag.
+        voice_note: bool,
+        /// Audio/video duration in seconds.
+        duration_secs: Option<u32>,
+        /// Voice-note waveform bytes.
+        waveform: Option<Vec<u8>>,
         /// Assigned message ID.
         id: MessageId,
     },
@@ -392,7 +400,11 @@ impl WhatsAppTransport for MockTransport {
             kind: media.kind,
             mime: media.mime,
             len: media.bytes.len(),
+            file_name: media.file_name,
             caption: media.caption,
+            voice_note: media.voice_note,
+            duration_secs: media.duration_secs,
+            waveform: media.waveform,
             id: id.clone(),
         });
         Ok(id)
@@ -713,6 +725,8 @@ mod tests {
                     file_name: Some("note.txt".into()),
                     caption: Some("see attached".into()),
                     voice_note: false,
+                    duration_secs: None,
+                    waveform: None,
                     reply_to: None,
                 },
             )

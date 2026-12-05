@@ -334,6 +334,8 @@ impl WhatsAppTransport for WaRsTransport {
             file_name,
             caption,
             voice_note,
+            duration_secs,
+            waveform,
             reply_to,
         } = media;
         let wa_media_type = map_media_kind_out(kind);
@@ -354,8 +356,10 @@ impl WhatsAppTransport for WaRsTransport {
                 file_name,
                 caption,
                 voice_note,
+                duration_secs,
+                waveform,
             },
-            upload,
+            upload.into(),
             context_info,
         );
         let sent = client
@@ -840,11 +844,39 @@ struct MediaMeta {
     file_name: Option<String>,
     caption: Option<String>,
     voice_note: bool,
+    duration_secs: Option<u32>,
+    waveform: Option<Vec<u8>>,
+}
+
+struct UploadedMedia {
+    url: String,
+    direct_path: String,
+    media_key: [u8; 32],
+    file_enc_sha256: [u8; 32],
+    file_sha256: [u8; 32],
+    file_length: u64,
+    media_key_timestamp: i64,
+    streaming_sidecar: Option<Vec<u8>>,
+}
+
+impl From<whatsapp_rust::upload::UploadResponse> for UploadedMedia {
+    fn from(u: whatsapp_rust::upload::UploadResponse) -> Self {
+        Self {
+            url: u.url,
+            direct_path: u.direct_path,
+            media_key: u.media_key,
+            file_enc_sha256: u.file_enc_sha256,
+            file_sha256: u.file_sha256,
+            file_length: u.file_length,
+            media_key_timestamp: u.media_key_timestamp,
+            streaming_sidecar: u.streaming_sidecar,
+        }
+    }
 }
 
 fn build_media_message(
     media: MediaMeta,
-    upload: whatsapp_rust::upload::UploadResponse,
+    upload: UploadedMedia,
     context_info: MessageField<wa::ContextInfo>,
 ) -> wa::Message {
     let mut msg = wa::Message::default();
@@ -874,6 +906,7 @@ fn build_media_message(
             m.media_key_timestamp = Some(upload.media_key_timestamp);
             m.mimetype = Some(media.mime);
             m.caption = media.caption;
+            m.seconds = media.duration_secs;
             m.streaming_sidecar = upload.streaming_sidecar;
             m.context_info = context_info;
             msg.video_message = MessageField::some(m);
@@ -889,6 +922,8 @@ fn build_media_message(
             m.media_key_timestamp = Some(upload.media_key_timestamp);
             m.mimetype = Some(media.mime);
             m.ptt = Some(media.voice_note);
+            m.seconds = media.duration_secs;
+            m.waveform = media.waveform;
             m.streaming_sidecar = upload.streaming_sidecar;
             m.context_info = context_info;
             msg.audio_message = MessageField::some(m);
@@ -1104,5 +1139,38 @@ mod tests {
             WaRsTransport::with_device_name("theuth-office").device_name(),
             "theuth-office"
         );
+    }
+
+    #[test]
+    fn build_audio_ptt_message_sets_seconds_and_waveform() {
+        let upload = UploadedMedia {
+            url: "https://mmg.whatsapp.net/v/t62/aud".into(),
+            direct_path: "/v/t62/aud".into(),
+            media_key: [1u8; 32],
+            file_enc_sha256: [2u8; 32],
+            file_sha256: [3u8; 32],
+            file_length: 2048,
+            media_key_timestamp: 1_700_000_000,
+            streaming_sidecar: None,
+        };
+        let wf = vec![42u8; 64];
+        let msg = build_media_message(
+            MediaMeta {
+                kind: MediaKind::Audio,
+                mime: "audio/ogg; codecs=opus".into(),
+                file_name: None,
+                caption: None,
+                voice_note: true,
+                duration_secs: Some(7),
+                waveform: Some(wf.clone()),
+            },
+            upload,
+            MessageField::none(),
+        );
+        let aud = msg.audio_message.into_option().expect("audio_message");
+        assert_eq!(aud.mimetype.as_deref(), Some("audio/ogg; codecs=opus"));
+        assert_eq!(aud.ptt, Some(true));
+        assert_eq!(aud.seconds, Some(7));
+        assert_eq!(aud.waveform.as_deref(), Some(wf.as_slice()));
     }
 }

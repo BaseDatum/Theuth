@@ -42,6 +42,7 @@ pub mod asks;
 pub mod channel;
 pub mod commands;
 pub mod error;
+pub mod media;
 pub mod mock;
 pub mod sharing;
 pub mod text;

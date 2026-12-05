@@ -356,6 +356,12 @@ pub struct MediaAttachment {
     pub caption: Option<String>,
     /// Mark audio as a push-to-talk voice note.
     pub voice_note: bool,
+    /// Duration in seconds for audio/video messages, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<u32>,
+    /// 64-byte amplitude waveform (`0..=100` per bucket) for voice notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waveform: Option<Vec<u8>>,
     /// Optional message being replied to / quoted.
     pub reply_to: Option<ReplyTo>,
 }
