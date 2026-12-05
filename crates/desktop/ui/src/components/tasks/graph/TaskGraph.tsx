@@ -14,6 +14,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Toggle } from '@/components/ui/toggle'
 import { canPopout, isPopout, openPopout } from '@/lib/popout'
 import { Unavailable } from '@/rpc/capabilities'
+import { useActiveLens } from '@/lib/lens'
+import { recallBoard } from '../boardMemory'
 import { shortId } from '../helpers'
 import { useBoardProjects, useInvalidateTasks, useLiveTasks, useTasks } from '../queries'
 import { TaskModal } from '../TaskModal'
@@ -54,6 +56,7 @@ function useOpts(): [GraphOpts, (o: GraphOpts) => void] {
 
 export function TaskGraph({ project, onProject, variant }: { project: string | null; onProject(p: string | null): void; variant: 'page' | 'tile' }) {
   useLiveTasks()
+  const lens = useActiveLens()
   const invalidate = useInvalidateTasks()
   const projects = useBoardProjects()
   const tasks = useTasks({ owner: null, state: null, engine: null, project })
@@ -127,7 +130,7 @@ export function TaskGraph({ project, onProject, variant }: { project: string | n
       <div className="ml-auto flex items-center gap-1">
         {variant === 'page' && (
           <Button asChild variant="ghost" size="sm">
-            <Link to="/tasks" search={{ project: project ?? '' }}>
+            <Link to="/tasks" search={{ ...recallBoard(undefined, lens.id), project: project ?? '' }}>
               <KanbanSquare /> Board
             </Link>
           </Button>

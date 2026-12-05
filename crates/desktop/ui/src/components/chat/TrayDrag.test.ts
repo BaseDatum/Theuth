@@ -63,10 +63,19 @@ async function mount(element: ReactNode = createElement(TileHost.Provider, { val
   await run(() => root.render(createElement(QueryClientProvider, { client, children: element })))
   unmount = () => run(() => root.unmount())
 }
+/** jsdom has no layout: give the Artifacts card's scroller a height, or its virtual list shows nothing. */
+let offset: { mockRestore(): void }
+/** The tray open with the Artifacts card expanded, as the dash leaves it. */
+const openArtifactsCard = () => {
+  useSessions.getState().setTodosShown('s1', true)
+  useSessions.getState().setBackgroundExpanded('s1', 'artifacts', true)
+}
 const art = (n: number) => ({ id: `a${n}`, session: 's1', call_id: `c${n}`, name: `a${n}.md`, title: `report ${n}`, kind: 'markdown' as const, mime: 'text/markdown', bytes: 10, version: 1, path: `/a${n}.md`, source: null, preview: null, pages: null, origin: null, project: null, created_at: n })
 
 beforeEach(() => {
   vi.clearAllMocks()
+  offset = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(288)
+  Element.prototype.scrollIntoView = vi.fn()
   popout.can = false
   ended.length = 0
   useSessions.setState({ sessions: {} })
@@ -90,17 +99,19 @@ beforeEach(() => {
   })
 })
 afterEach(async () => {
+  offset.mockRestore()
   await unmount()
   client?.clear()
   document.body.innerHTML = ''
   usePanes.setState(realPanes)
 })
 
-test('a finger held on an artifact dash, then dragged onto a pane, drops that artifact as a tile there; its click never fires', async () => {
+test('a finger held on an Artifacts card row, then dragged onto a pane, drops that artifact as a tile there; its click never fires', async () => {
   useSessions.getState().ensure('s1')
   useSessions.getState().setArtifacts('s1', [art(1)])
+  openArtifactsCard()
   await mount()
-  const dash = document.querySelector('button[aria-label="Artifact report 1 · open"]')!
+  const dash = document.querySelector('[data-artifacts-card] li button')!
   expect(dash.getAttribute('data-drag-row')).toBe('true')
   await fingerDrag(dash)
   expect(ended).toEqual([{ kind: 'tile', tileKind: 'artifact', props: { callId: 'c1' }, title: 'report 1', session: 's1' }])
@@ -115,8 +126,9 @@ test('a finger held on an artifact dash, then dragged onto a pane, drops that ar
 test('a finger that lifts before the hold is a tap: nothing is dragged', async () => {
   useSessions.getState().ensure('s1')
   useSessions.getState().setArtifacts('s1', [art(1)])
+  openArtifactsCard()
   await mount()
-  const dash = document.querySelector('button[aria-label="Artifact report 1 · open"]')!
+  const dash = document.querySelector('[data-artifacts-card] li button')!
   await run(() => pointer(dash, 'pointerdown', 10, 10))
   await run(() => pointer(dash, 'pointerup', 10, 10))
   await act(async () => { await tick(450) })
@@ -124,11 +136,12 @@ test('a finger that lifts before the hold is a tap: nothing is dragged', async (
   expect(ended).toEqual([])
 })
 
-test('a mouse drag of an artifact dash drops it the same way (desktop)', async () => {
+test('a mouse drag of an Artifacts card row drops it the same way (desktop)', async () => {
   useSessions.getState().ensure('s1')
   useSessions.getState().setArtifacts('s1', [art(1)])
+  openArtifactsCard()
   await mount()
-  const dash = document.querySelector('button[aria-label="Artifact report 1 · open"]')!
+  const dash = document.querySelector('[data-artifacts-card] li button')!
   await run(() => pointer(dash, 'pointerdown', 10, 10, 'mouse'))
   await run(() => pointer(dash, 'pointermove', 40, 10, 'mouse'))
   await run(() => pointer(dash, 'pointermove', 400, 120, 'mouse'))
@@ -169,12 +182,12 @@ test('a finger drag of a terminal dash drops its terminal as a pane', async () =
   expect(openJobTerminalTile).not.toHaveBeenCalled()
 })
 
-test('a finger drag of the opened tray\'s one-artifact tile drops that artifact as a pane', async () => {
+test('a finger drag of the Artifacts card\'s Newest row drops that artifact as a pane', async () => {
   useSessions.getState().ensure('s1')
   useSessions.getState().setArtifacts('s1', [art(1)])
+  openArtifactsCard()
   await mount()
-  await run(() => document.querySelector<HTMLButtonElement>('button[aria-label="Show background activity"]')!.click())
-  const tile = document.querySelector('[data-tray-tiles] > button')!
+  const tile = document.querySelector('[data-artifacts-card] [data-newest]')!
   await fingerDrag(tile)
   expect(ended).toEqual([artifactDrag('s1', 'c1', 'report 1').payload])
 })
