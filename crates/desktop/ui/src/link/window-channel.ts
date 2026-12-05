@@ -7,10 +7,19 @@
 import type { WindowOpenReply, WindowOpenReq } from '@/components/window/wire'
 import { type Engine, useEngines } from './engines'
 import { CLOSE_REASON, CLOSE_REFUSED, Reassembler, decodeFrame, encodeData, splitRecords } from './frames'
-import { getIdentity, isValidMlkemPub, unb64url } from './keys'
-import { type Initiator, type Session, handshakeIK, handshakeV2Session, prologue } from './noise'
+import { type Identity, getIdentity, isValidMldsaPub, isValidMlkemPub, unb64url } from './keys'
+import {
+  type Initiator,
+  type Session,
+  buildDeviceAuth,
+  handshakeIK,
+  handshakeV2Session,
+  handshakeV3Session,
+  prologue,
+  verifyEngineAuth,
+} from './noise'
 import { type LinkOptions, SUBPROTOCOLS, wsUrl } from './pairing'
-import { CONNECT_MS, HANDSHAKE_MS } from './transport'
+import { CONNECT_MS, HANDSHAKE_MS, type SessionHello } from './transport'
 
 export const MODE_WINDOW = 4
 /** Server `WINDOW_OPEN_TIMEOUT` (`crates/link/src/conn.rs`): opening a window (vdisplay, portal picker, mesh hop) allows 30 s. */
@@ -80,7 +89,10 @@ export class LinkWindowChannel {
   #readyState = STATE_CONNECTING
   #ws: WebSocket | null = null
   #hs: Initiator | null = null
+  #hsV3: { rsMldsa: Uint8Array<ArrayBuffer>; identity: Identity } | null = null
+  #pendingAuth: { session: Session; hello: SessionHello; rsMldsa: Uint8Array<ArrayBuffer>; identity: Identity } | null = null
   #session: Session | null = null
+  #sessionV3 = false
   #acked = false
   #asm = new Reassembler()
   /** Strictly serializes Noise decrypt/reassembly and encrypt/send so nonces stay in lockstep. */
@@ -170,7 +182,10 @@ export class LinkWindowChannel {
 
   #drop(): void {
     this.#session = null
+    this.#sessionV3 = false
     this.#hs = null
+    this.#hsV3 = null
+    this.#pendingAuth = null
     this.#acked = false
     this.#asm.reset()
   }
@@ -271,15 +286,36 @@ export class LinkWindowChannel {
         if (this.#ws !== ws || this.#closed) return
         this.#drop()
         const rs = unb64url(this.engine.id) as Uint8Array<ArrayBuffer>
-        const pinnedMlkem = useEngines.getState().engines.find((h) => h.id === this.engine.id)?.mlkemPub ?? this.engine.mlkemPub
-        if (pinnedMlkem !== undefined) {
+        const storedEngine = useEngines.getState().engines.find((h) => h.id === this.engine.id)
+        const pinnedMlkem = storedEngine?.mlkemPub ?? this.engine.mlkemPub
+        const pinnedMldsa = storedEngine?.mldsaPub ?? this.engine.mldsaPub
+        if (pinnedMldsa !== undefined) {
+          if (pinnedMlkem === undefined) {
+            this.#fail('Missing stored ML-KEM public key', true)
+            return
+          }
           const rsMlkem = unb64url(pinnedMlkem)
           if (!rsMlkem || !isValidMlkemPub(rsMlkem)) {
             this.#fail('Invalid stored ML-KEM public key', true)
             return
           }
+          const rsMldsa = unb64url(pinnedMldsa)
+          if (!rsMldsa || !isValidMldsaPub(rsMldsa)) {
+            this.#fail('Invalid stored ML-DSA public key', true)
+            return
+          }
+          this.#hsV3 = { rsMldsa, identity }
+          this.#hs = await handshakeV3Session({ s: identity, rs, rsMlkem, rsMldsa, mode: MODE_WINDOW })
+        } else if (pinnedMlkem !== undefined) {
+          const rsMlkem = unb64url(pinnedMlkem)
+          if (!rsMlkem || !isValidMlkemPub(rsMlkem)) {
+            this.#fail('Invalid stored ML-KEM public key', true)
+            return
+          }
+          this.#hsV3 = null
           this.#hs = await handshakeV2Session({ s: identity, rs, rsMlkem, mode: MODE_WINDOW })
         } else {
+          this.#hsV3 = null
           this.#hs = await handshakeIK({
             s: identity,
             rs,
@@ -299,8 +335,8 @@ export class LinkWindowChannel {
       this.#opts.onClose?.(f.reason)
       if (f.reason === CLOSE_REFUSED) {
         if (this.#session && !this.#acked) {
-          this.#fail(UPDATE_ENGINE_WINDOW_REASON, true)
-        } else if (this.#hs) {
+          this.#fail(this.#sessionV3 ? 'Window connection refused by engine' : UPDATE_ENGINE_WINDOW_REASON, true)
+        } else if (this.#hs || this.#pendingAuth) {
           this.#fail('Window connection refused by engine', true)
         } else {
           this.#fail('Window stream rejected by engine', true)
@@ -359,11 +395,58 @@ export class LinkWindowChannel {
       return
     }
 
+    if (this.#pendingAuth) {
+      const pendingAuth = this.#pendingAuth
+      this.#pendingAuth = null
+      try {
+        const authPt = await pendingAuth.session.recv.decrypt(EMPTY, f.payload)
+        if (this.#ws !== ws || this.#closed) return
+        await verifyEngineAuth(authPt, pendingAuth.session.handshakeHash, {
+          mode: 'session',
+          pinnedMldsaPub: pendingAuth.rsMldsa,
+        })
+      } catch (e) {
+        if (this.#ws === ws && !this.#closed) {
+          this.#fail(e instanceof Error ? e.message : 'Engine authentication failed', true)
+        }
+        return
+      }
+      if (this.#ws !== ws || this.#closed) return
+      // EngineAuth verified over final h: send DeviceAuth as initiator nonce 0, then pipeline WindowOpenReq on nonce 1.
+      const needPk = pendingAuth.hello.need_mldsa_pub === true
+      const deviceAuthPt = buildDeviceAuth(
+        pendingAuth.session.handshakeHash,
+        pendingAuth.identity.mldsaSecret,
+        needPk ? { pk: pendingAuth.identity.mldsaPub } : undefined,
+      )
+      const deviceAuthCt = await pendingAuth.session.send.encrypt(EMPTY, deviceAuthPt)
+      if (this.#ws !== ws || this.#closed) return
+      ws.send(encodeData(deviceAuthCt))
+      this.#session = pendingAuth.session
+      this.#sessionV3 = true
+      // Re-arm watchdog to match server `WINDOW_OPEN_TIMEOUT` (30 s) while the engine opens the window stream.
+      this.#arm(ws, this.#opts.openMs ?? WINDOW_OPEN_MS, 'Timed out waiting for window open')
+      this.#enqueueSend(utf8.encode(JSON.stringify(this.#openReq)))
+      return
+    }
+
     if (this.#hs) {
       const hs = this.#hs
+      const hsV3 = this.#hsV3
       this.#hs = null
+      this.#hsV3 = null
       const session = await hs.finish(f.payload)
       if (this.#ws !== ws || this.#closed) return
+      if (hsV3) {
+        let hello: SessionHello = { name: '', version: '' }
+        try {
+          hello = JSON.parse(text.decode(session.payload)) as SessionHello
+        } catch {
+          // Keep default empty hello if unparseable; EngineAuth still authenticates h.
+        }
+        this.#pendingAuth = { session, hello, rsMldsa: hsV3.rsMldsa, identity: hsV3.identity }
+        return
+      }
       this.#session = session
       // Re-arm watchdog to match server `WINDOW_OPEN_TIMEOUT` (30 s) while the engine opens the window stream.
       this.#arm(ws, this.#opts.openMs ?? WINDOW_OPEN_MS, 'Timed out waiting for window open')

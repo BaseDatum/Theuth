@@ -100,6 +100,10 @@ pub struct Row {
     pub mlkem_pub: Option<String>,
     /// Unix ms when this device first completed a `theuth-link-2` pairing or session (241 review fix 4).
     pub v2_confirmed_ms: Option<u64>,
+    /// Device's optional ML-DSA-65 verifying key (base64url, 2,603 chars, 241 link-3 §3).
+    pub mldsa_pub: Option<String>,
+    /// Unix ms when this device first completed a `theuth-link-3` pairing or session (241 link-3 §3).
+    pub v3_confirmed_ms: Option<u64>,
 }
 
 impl Row {
@@ -154,6 +158,29 @@ pub struct Devices {
     deleted: HashSet<String>,
 }
 
+/// Preserve monotonic local PQ confirmation columns (`mldsa_pub`, `v2_confirmed_ms`,
+/// `v3_confirmed_ms`) when a polled row represents the same active pairing generation and still
+/// carries `NULL` for them (e.g., a refresh poll racing a queued `Op::ConfirmV2`/`Op::ConfirmV3`).
+fn preserve_monotonic(mut polled: Row, local: Option<&Row>) -> Row {
+    if let Some(m) = local
+        && polled.active()
+        && m.active()
+        && polled.key == m.key
+        && polled.paired_at_ms == m.paired_at_ms
+    {
+        if polled.mldsa_pub.is_none() {
+            polled.mldsa_pub = m.mldsa_pub.clone();
+        }
+        if polled.v2_confirmed_ms.is_none() {
+            polled.v2_confirmed_ms = m.v2_confirmed_ms;
+        }
+        if polled.v3_confirmed_ms.is_none() {
+            polled.v3_confirmed_ms = m.v3_confirmed_ms;
+        }
+    }
+    polled
+}
+
 impl Devices {
     /// Memory only.
     pub fn empty() -> Self {
@@ -181,40 +208,45 @@ impl Devices {
 
     /// The table's rows differ from the mirror in a way a reload must pick up: a row (or a
     /// version of one) the mirror lacks, or a mirror row the table no longer has (deleted on
-    /// another engine, or purged). A table that merely lags a local insert or delete is not.
+    /// another engine, or purged). A table that merely lags a local insert, delete, or monotonic
+    /// PQ confirmation (`mldsa_pub` / `v2_confirmed_ms` / `v3_confirmed_ms`) is not.
     pub fn stale(&self, table: &[Row]) -> bool {
-        table
+        table.iter().any(|r| {
+            if self.deleted.contains(&r.id) {
+                return false;
+            }
+            let local = self.rows.iter().find(|m| m.id == r.id);
+            let merged = preserve_monotonic(r.clone(), local);
+            local != Some(&merged)
+        }) || self
+            .rows
             .iter()
-            .any(|r| !self.deleted.contains(&r.id) && !self.rows.contains(r))
-            || self
-                .rows
-                .iter()
-                .any(|m| !self.unflushed.contains(&m.id) && !table.iter().any(|r| r.id == m.id))
+            .any(|m| !self.unflushed.contains(&m.id) && !table.iter().any(|r| r.id == m.id))
     }
 
-    /// Replace the mirror with what the table holds now (replicated rows), keeping local inserts
-    /// and deletes the table has not caught up with. Returns the keys of rows that disappeared
-    /// (deleted elsewhere or purged): their conns must close.
+    /// Replace the mirror with what the table holds now (replicated rows), keeping local inserts,
+    /// deletes, and monotonic PQ confirmations the table has not caught up with. Returns the keys
+    /// of rows that disappeared (deleted elsewhere or purged): their conns must close.
     pub fn reload(&mut self, table: Vec<Row>) -> Vec<[u8; 32]> {
         self.unflushed
             .retain(|id| !table.iter().any(|r| &r.id == id));
         self.deleted.retain(|id| table.iter().any(|r| &r.id == id));
-        let gone = self
-            .rows
+        let prev = std::mem::take(&mut self.rows);
+        let gone = prev
             .iter()
             .filter(|m| !self.unflushed.contains(&m.id) && !table.iter().any(|r| r.id == m.id))
             .map(|m| m.key)
             .collect();
-        let kept: Vec<Row> = self
-            .rows
-            .drain(..)
-            .filter(|m| self.unflushed.contains(&m.id))
-            .collect();
-        self.rows = table
+        let mut next: Vec<Row> = table
             .into_iter()
             .filter(|r| !self.deleted.contains(&r.id))
+            .map(|r| {
+                let local = prev.iter().find(|m| m.id == r.id);
+                preserve_monotonic(r, local)
+            })
             .collect();
-        self.rows.extend(kept);
+        next.extend(prev.into_iter().filter(|m| self.unflushed.contains(&m.id)));
+        self.rows = next;
         gone
     }
 
@@ -260,6 +292,68 @@ impl Devices {
         row.v2_confirmed_ms = Some(at_ms);
         let id = row.id.clone();
         self.write(Op::ConfirmV2 { id, at_ms });
+        true
+    }
+
+    /// Whether the active device with `key` has completed a `theuth-link-3` pairing or session.
+    pub fn is_v3_confirmed(&self, key: &[u8; 32]) -> bool {
+        self.by_key(key).is_some_and(|r| r.v3_confirmed_ms.is_some())
+    }
+
+    /// Policy summary for an active device (used by `conn::respond`).
+    pub fn auth_policy(&self, key: &[u8; 32]) -> Option<crate::conn::DeviceAuthPolicy> {
+        let row = self.by_key(key)?;
+        Some(crate::conn::DeviceAuthPolicy {
+            v2_confirmed: row.v2_confirmed_ms.is_some(),
+            v3_confirmed: row.v3_confirmed_ms.is_some(),
+            has_mldsa_pub: row.mldsa_pub.is_some(),
+        })
+    }
+
+    /// Atomically confirm `theuth-link-3` for the active device with `key`:
+    /// pins `mldsa_pub` if currently `None` (never overwrites an existing key; returns `false`
+    /// if an existing pinned key differs from `mldsa_pub`), stamps `v3_confirmed_ms` if `None`,
+    /// and stamps `v2_confirmed_ms` if `None`.
+    /// Returns `true` when the device is active and matches `mldsa_pub` (persisting
+    /// `Op::ConfirmV3` only when at least one column changed), and `false` when the device is
+    /// unknown, revoked, or pinned to a different `mldsa_pub`.
+    pub fn confirm_v3(
+        &mut self,
+        key: &[u8; 32],
+        mldsa_pub: Option<String>,
+        at_ms: u64,
+    ) -> bool {
+        let Some(row) = self.rows.iter_mut().find(|r| &r.key == key && r.active()) else {
+            return false;
+        };
+        if let (Some(existing), Some(presented)) = (row.mldsa_pub.as_deref(), mldsa_pub.as_deref())
+            && existing != presented
+        {
+            return false;
+        }
+        let mut changed = false;
+        if row.mldsa_pub.is_none()
+            && let Some(pk) = mldsa_pub.as_ref()
+        {
+            row.mldsa_pub = Some(pk.clone());
+            changed = true;
+        }
+        if row.v2_confirmed_ms.is_none() {
+            row.v2_confirmed_ms = Some(at_ms);
+            changed = true;
+        }
+        if row.v3_confirmed_ms.is_none() {
+            row.v3_confirmed_ms = Some(at_ms);
+            changed = true;
+        }
+        if changed {
+            let id = row.id.clone();
+            self.write(Op::ConfirmV3 {
+                id,
+                mldsa_pub,
+                at_ms,
+            });
+        }
         true
     }
 
@@ -531,6 +625,8 @@ mod tests {
             push: None,
             mlkem_pub: None,
             v2_confirmed_ms: None,
+            mldsa_pub: None,
+            v3_confirmed_ms: None,
         }
     }
 
@@ -801,5 +897,68 @@ mod tests {
         assert!(stale.single_live().is_none(), "swept");
         assert!(stale.take("old").is_none());
         assert_eq!(p.take(&id), Some(psk));
+    }
+
+    /// Should-fix 4: `Devices::reload` (and `stale`) must preserve local monotonic `mldsa_pub`,
+    /// `v2_confirmed_ms`, and `v3_confirmed_ms` when a polled row for the same active pairing
+    /// still has `NULL` before `Op::ConfirmV2`/`Op::ConfirmV3` commits — while still picking up
+    /// remote renames, revocations, and newer re-pairings.
+    #[test]
+    fn reload_preserves_monotonic_confirm_columns_before_store_commits() {
+        let key = [42u8; 32];
+        let base = row(key, "Phone");
+        let mut d = Devices::empty();
+        // Seed as already flushed from table.
+        d.reload(vec![base.clone()]);
+
+        // Local v3 confirmation (pins mldsa_pub + v2_confirmed_ms + v3_confirmed_ms).
+        assert!(d.confirm_v3(&key, Some("pinned-mldsa-key".into()), 500));
+
+        // 1. Lagging poll with NULL PQ columns is not stale and reload preserves local values.
+        assert!(
+            !d.stale(std::slice::from_ref(&base)),
+            "lagging NULL confirm columns must not trigger stale"
+        );
+        assert!(d.reload(vec![base.clone()]).is_empty());
+        let cur = d.by_key(&key).unwrap();
+        assert_eq!(cur.mldsa_pub.as_deref(), Some("pinned-mldsa-key"));
+        assert_eq!(cur.v2_confirmed_ms, Some(500));
+        assert_eq!(cur.v3_confirmed_ms, Some(500));
+
+        // 2. Lagging poll that ALSO carries a remote rename IS stale, adopts the new name,
+        //    and still preserves local monotonic confirmation columns.
+        let mut renamed = base.clone();
+        renamed.name = "Renamed Phone".into();
+        assert!(d.stale(std::slice::from_ref(&renamed)));
+        d.reload(vec![renamed]);
+        let cur = d.by_key(&key).unwrap();
+        assert_eq!(cur.name, "Renamed Phone");
+        assert_eq!(cur.mldsa_pub.as_deref(), Some("pinned-mldsa-key"));
+        assert_eq!(cur.v2_confirmed_ms, Some(500));
+        assert_eq!(cur.v3_confirmed_ms, Some(500));
+
+        // 3. Re-pairing the same key with a newer `paired_at_ms` starts fresh (does not carry
+        //    over old confirmation columns from the previous pairing generation).
+        let mut repaired = base.clone();
+        repaired.paired_at_ms = 999;
+        assert!(d.stale(std::slice::from_ref(&repaired)));
+        d.reload(vec![repaired.clone()]);
+        let cur = d.by_key(&key).unwrap();
+        assert_eq!(cur.paired_at_ms, 999);
+        assert_eq!(cur.mldsa_pub, None);
+        assert_eq!(cur.v2_confirmed_ms, None);
+        assert_eq!(cur.v3_confirmed_ms, None);
+
+        // 4. Local v2 confirmation is preserved too, and remote revocation still takes effect.
+        assert!(d.confirm_v2(&key, 1000));
+        assert!(!d.stale(std::slice::from_ref(&repaired)));
+        d.reload(vec![repaired.clone()]);
+        assert_eq!(d.by_key(&key).unwrap().v2_confirmed_ms, Some(1000));
+
+        let mut revoked = repaired;
+        revoked.revoked_ms = Some(1100);
+        assert!(d.stale(std::slice::from_ref(&revoked)));
+        d.reload(vec![revoked]);
+        assert!(d.is_revoked(&key));
     }
 }

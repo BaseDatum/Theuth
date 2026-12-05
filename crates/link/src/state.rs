@@ -102,12 +102,23 @@ impl Ctx {
 
 /// A live relay conn as the uplink and the actor see it.
 pub struct ConnHandle {
-    /// Device static once a session is established (pairing committed).
+    /// Device static once a session is established (pairing committed / `DeviceAuth` verified).
     pub device: Option<[u8; 32]>,
+    /// Device static known from msg1 while awaiting post-handshake auth (`DeviceAuth` window),
+    /// so revoke / delete / reset can cancel the conn before it becomes online.
+    pub pending_key: Option<[u8; 32]>,
     /// Relay → conn task bytes (`DATA` payloads).
     pub inbound: mpsc::Sender<Bytes>,
     /// Cancelling makes the conn task send `CLOSE 0` and stop.
     pub cancel: CancellationToken,
+}
+
+impl ConnHandle {
+    /// Whether this conn belongs to `key`, either as an established session or in the
+    /// pre-`DeviceAuth` window.
+    pub fn matches_key(&self, key: &[u8; 32]) -> bool {
+        self.device.as_ref() == Some(key) || self.pending_key.as_ref() == Some(key)
+    }
 }
 
 /// Mutable plugin state.

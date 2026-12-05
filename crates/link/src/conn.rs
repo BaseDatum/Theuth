@@ -30,8 +30,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::devices::{Row, device_id};
 use crate::identity::{
-    Identity, MLKEM768_CT_LEN, MlKemIdentity, decode_mlkem_pub, derive_pair_psk,
-    derive_session_psk, now_ms, params, prologue_v2_for,
+    DEVICE_AUTH_TAG_V3, ENGINE_AUTH_TAG_V3, Identity, MLDSA65_PK_LEN, MLKEM768_CT_LEN,
+    MlDsaIdentity, MlKemIdentity, b64, decode_auth_frame, decode_mlkem_pub, decode_mldsa_pub,
+    derive_pair_psk, derive_pair_psk_v3, derive_session_psk, derive_session_psk_v3,
+    encode_auth_frame, now_ms, params, prologue_v2_for, prologue_v3_for, validate_mldsa_pub,
+    verify_mldsa_tagged,
 };
 use crate::state::{ConnHandle, Ctx, State};
 use crate::types::LinkEvent;
@@ -70,6 +73,9 @@ pub struct PairHello {
     /// Optional device ML-KEM-768 encapsulation key (base64url, 241 §4.1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mlkem_pub: Option<String>,
+    /// Optional device ML-DSA-65 verifying key (base64url, 2,603 chars; REQUIRED on v3 pairing, 241 link-3 §3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mldsa_pub: Option<String>,
 }
 
 /// IKpsk2 msg2 payload.
@@ -85,6 +91,21 @@ struct SessionHello<'a> {
     version: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     mlkem_pub: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mldsa_pub: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    need_mldsa_pub: Option<bool>,
+}
+
+/// Policy lookup for an active (known, non-revoked) device passed to [`respond_with_policy`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeviceAuthPolicy {
+    /// Device has completed a `theuth-link-2` (or v3) pairing or session.
+    pub v2_confirmed: bool,
+    /// Device has completed a `theuth-link-3` pairing or session.
+    pub v3_confirmed: bool,
+    /// Device row already carries an `mldsa_pub` value.
+    pub has_mldsa_pub: bool,
 }
 
 /// Both halves of a mode-1 conn as the ACP agent sees them (32 §4.3). One
@@ -109,8 +130,14 @@ pub enum Handshake {
         msg2: Vec<u8>,
         /// Conn mode from the msg1 payload (32 §4.2); empty payload → 0.
         mode: u8,
-        /// `true` when negotiated via `theuth-link-2` (`IKpsk2` kind `0x01`).
+        /// `true` when negotiated via `theuth-link-2` or `theuth-link-3` (`IKpsk2` kind `0x01`).
         v2: bool,
+        /// `true` when negotiated via `theuth-link-3` (`IKpsk2` with `prologue_v3`).
+        v3: bool,
+        /// Final post-msg2 Noise handshake hash `h` (`Some` on v3, `None` on v1/v2).
+        handshake_hash: Option<[u8; 32]>,
+        /// `true` on v3 TOFU upgrade sessions (`SessionHello.need_mldsa_pub = true`).
+        need_mldsa_pub: bool,
     },
     /// Unknown static that completed `IK` (59 §8.3): a guest conn, mode 2. Nothing but `doc_join`
     /// until `document` admits the static; the caller applies the rate limit before sending msg2.
@@ -124,7 +151,7 @@ pub enum Handshake {
         /// Noise handshake hash: what the join proof binds to.
         handshake_hash: [u8; 32],
     },
-    /// Pairing: the row is written after the first record decrypts.
+    /// Pairing: the row is written after the first record decrypts (v1/v2) or after `DeviceAuth` verifies (v3).
     Pair {
         /// Transport state.
         transport: TransportState,
@@ -136,8 +163,14 @@ pub enum Handshake {
         psk: [u8; 32],
         /// msg2 to send.
         msg2: Vec<u8>,
-        /// `true` when negotiated via `theuth-link-2` (`IKpsk2` kind `0x02`).
+        /// `true` when negotiated via `theuth-link-2` or `theuth-link-3` (`IKpsk2` kind `0x02`).
         v2: bool,
+        /// `true` when negotiated via `theuth-link-3` (`IKpsk2` with `prologue_v3`).
+        v3: bool,
+        /// Final post-msg2 Noise handshake hash `h` (`Some` on v3, `None` on v1/v2).
+        handshake_hash: Option<[u8; 32]>,
+        /// Decoded device ML-DSA-65 verifying key from `hello.mldsa_pub` (`Some` on v3, `None` on v1/v2).
+        device_mldsa_pub: Option<Box<[u8; MLDSA65_PK_LEN]>>,
     },
 }
 
@@ -145,11 +178,7 @@ fn static_of(hs: &snow::HandshakeState) -> Option<[u8; 32]> {
     hs.get_remote_static()?.try_into().ok()
 }
 
-/// Read `msg1`: when `identity` carries ML-KEM and `msg1.len() >= V2_MIN_MSG1_LEN`, try
-/// `theuth-link-2` `IKpsk2` first (`0x01` session/guest, `0x02` pairing); otherwise fall back to
-/// link-1 `IK` (refusing known devices that have already confirmed v2 when `identity.mlkem` is
-/// present; unconfirmed known devices receive `SessionHello.mlkem_pub`; unknown statics → guest on
-/// modes `0 | 2`) → link-1 `IKpsk2` pairing. `psk` returning `None` → `None` (CLOSE 3).
+/// Compatibility wrapper around [`respond_with_policy`] for callers without v3 device state.
 pub fn respond(
     msg1: &[u8],
     identity: &Identity,
@@ -158,10 +187,126 @@ pub fn respond(
     v2_confirmed: impl Fn(&[u8; 32]) -> bool,
     psk: impl FnOnce(Option<&str>) -> Option<[u8; 32]>,
 ) -> Option<Handshake> {
+    respond_with_policy(
+        msg1,
+        identity,
+        name,
+        |k| {
+            known(k).then(|| DeviceAuthPolicy {
+                v2_confirmed: v2_confirmed(k),
+                v3_confirmed: false,
+                has_mldsa_pub: false,
+            })
+        },
+        psk,
+    )
+}
+
+/// Read `msg1`: tries `theuth-link-3` `IKpsk2` first (when `identity` has ML-KEM + ML-DSA and
+/// `msg1.len() >= V2_MIN_MSG1_LEN`), then `theuth-link-2` `IKpsk2` (refusing v3-confirmed devices
+/// when ML-DSA is enabled; advertising `SessionHello.mldsa_pub` to unconfirmed known devices),
+/// then link-1 `IK` (refusing v3-confirmed and v2-confirmed devices; advertising `mlkem_pub` +
+/// `mldsa_pub` to unconfirmed known devices; unknown statics → guest on modes `0 | 2`), then
+/// link-1 `IKpsk2` pairing. `psk` returning `None` → `None` (CLOSE 3).
+pub fn respond_with_policy(
+    msg1: &[u8],
+    identity: &Identity,
+    name: &str,
+    device: impl Fn(&[u8; 32]) -> Option<DeviceAuthPolicy>,
+    psk: impl FnOnce(Option<&str>) -> Option<[u8; 32]>,
+) -> Option<Handshake> {
     let mut payload = vec![0u8; MAX_MSG];
     let mut msg2 = vec![0u8; MAX_MSG];
 
-    // 241 §3.3: try `theuth-link-2` IKpsk2 first when identity has ML-KEM and msg1 is long enough.
+    // 241 link-3 §3: try `theuth-link-3` IKpsk2 first when identity has both ML-KEM and ML-DSA.
+    if let (Some(mlkem), Some(mldsa)) = (identity.mlkem.as_ref(), identity.mldsa.as_ref())
+        && msg1.len() >= V2_MIN_MSG1_LEN
+    {
+        let prologue_v3 = prologue_v3_for(&identity.public, &mlkem.public, &mldsa.public_hash());
+        if let Ok(mut hs) = Builder::new(params("IKpsk2").ok()?)
+            .local_private_key(&identity.private)
+            .ok()?
+            .prologue(&prologue_v3)
+            .ok()?
+            .psk(2, &[0u8; 32])
+            .ok()?
+            .build_responder()
+            && let Ok(n) = hs.read_message(msg1, &mut payload)
+        {
+            let key = static_of(&hs)?;
+            if n < 1 + MLKEM768_CT_LEN {
+                return None;
+            }
+            let kind = payload[0];
+            let ct: [u8; MLKEM768_CT_LEN] = payload[1..1 + MLKEM768_CT_LEN].try_into().ok()?;
+            let body = &payload[1 + MLKEM768_CT_LEN..n];
+            let mlkem_ss = mlkem.decapsulate(&ct);
+            return match kind {
+                V2_KIND_SESSION => {
+                    let mode = match body {
+                        [] => 0,
+                        [mode] => *mode,
+                        _ => return None,
+                    };
+                    // Unknown/revoked statics are refused on v3 (never enter guest mode).
+                    let policy = device(&key)?;
+                    if policy.v3_confirmed && !policy.has_mldsa_pub {
+                        return None;
+                    }
+                    let need_mldsa_pub = !policy.has_mldsa_pub;
+                    let handshake_psk = derive_session_psk_v3(&mlkem_ss);
+                    hs.set_psk(2, handshake_psk.as_slice()).ok()?;
+                    let hello = serde_json::to_vec(&SessionHello {
+                        name,
+                        version: platform::version::get(),
+                        mlkem_pub: None,
+                        mldsa_pub: None,
+                        need_mldsa_pub: need_mldsa_pub.then_some(true),
+                    })
+                    .ok()?;
+                    let n = hs.write_message(&hello, &mut msg2).ok()?;
+                    msg2.truncate(n);
+                    let handshake_hash: [u8; 32] = hs.get_handshake_hash().try_into().ok()?;
+                    Some(Handshake::Session {
+                        transport: hs.into_transport_mode().ok()?,
+                        key,
+                        msg2,
+                        mode,
+                        v2: true,
+                        v3: true,
+                        handshake_hash: Some(handshake_hash),
+                        need_mldsa_pub,
+                    })
+                }
+                V2_KIND_PAIR => {
+                    let hello: PairHello = serde_json::from_slice(body).ok()?;
+                    // v3 pairing requires a valid ML-DSA-65 verifying key in PairHello (validate before consuming PSK).
+                    let device_mldsa_pub = hello.mldsa_pub.as_deref().and_then(decode_mldsa_pub)?;
+                    let pairing_psk = psk(hello.pending.as_deref())?;
+                    let handshake_psk = derive_pair_psk_v3(&pairing_psk, &mlkem_ss);
+                    hs.set_psk(2, handshake_psk.as_slice()).ok()?;
+                    let accept = serde_json::to_vec(&PairAccept { name }).ok()?;
+                    let n = hs.write_message(&accept, &mut msg2).ok()?;
+                    msg2.truncate(n);
+                    let handshake_hash: [u8; 32] = hs.get_handshake_hash().try_into().ok()?;
+                    Some(Handshake::Pair {
+                        transport: hs.into_transport_mode().ok()?,
+                        key,
+                        hello,
+                        psk: pairing_psk,
+                        msg2,
+                        v2: true,
+                        v3: true,
+                        handshake_hash: Some(handshake_hash),
+                        device_mldsa_pub: Some(Box::new(device_mldsa_pub)),
+                    })
+                }
+                _ => None,
+            };
+        }
+    }
+
+    // 241 §3.3: try `theuth-link-2` IKpsk2 when identity has ML-KEM and msg1 is long enough.
     if let Some(mlkem) = identity.mlkem.as_ref()
         && msg1.len() >= V2_MIN_MSG1_LEN
     {
@@ -191,7 +336,19 @@ pub fn respond(
                         [mode] => *mode,
                         _ => return None,
                     };
-                    if !known(&key) && !matches!(mode, 0 | 2) {
+                    let policy = device(&key);
+                    if policy.is_none() && !matches!(mode, 0 | 2) {
+                        return None;
+                    }
+                    // 241 link-3 §2.3 C.3: refuse link-2 downgrade for v3-confirmed devices.
+                    if let Some(p) = policy
+                        && identity.mldsa.is_some()
+                        && p.v3_confirmed
+                    {
+                        tracing::debug!(
+                            device = %device_id(&key),
+                            "refusing link-2 IKpsk2 downgrade for v3-confirmed device"
+                        );
                         return None;
                     }
                     let handshake_psk = derive_session_psk(&mlkem_ss);
@@ -200,17 +357,23 @@ pub fn respond(
                         name,
                         version: platform::version::get(),
                         mlkem_pub: None,
+                        mldsa_pub: policy
+                            .and_then(|_| identity.mldsa.as_ref().map(MlDsaIdentity::public_b64)),
+                        need_mldsa_pub: None,
                     })
                     .ok()?;
                     let n = hs.write_message(&hello, &mut msg2).ok()?;
                     msg2.truncate(n);
-                    if known(&key) {
+                    if policy.is_some() {
                         Some(Handshake::Session {
                             transport: hs.into_transport_mode().ok()?,
                             key,
                             msg2,
                             mode,
                             v2: true,
+                            v3: false,
+                            handshake_hash: None,
+                            need_mldsa_pub: false,
                         })
                     } else {
                         let handshake_hash: [u8; 32] =
@@ -238,6 +401,9 @@ pub fn respond(
                         psk: pairing_psk,
                         msg2,
                         v2: true,
+                        v3: false,
+                        handshake_hash: None,
+                        device_mldsa_pub: None,
                     })
                 }
                 _ => None,
@@ -261,36 +427,51 @@ pub fn respond(
             [mode] => *mode,
             _ => return None,
         };
-        let is_known = known(&key);
-        if !is_known && !matches!(mode, 0 | 2) {
+        let policy = device(&key);
+        if policy.is_none() && !matches!(mode, 0 | 2) {
             return None;
         }
-        // 241 review fix 4: responder-side anti-downgrade. Once a device has confirmed
-        // `theuth-link-2`, refuse link-1 IK while this responder has ML-KEM enabled.
-        if is_known && identity.mlkem.is_some() && v2_confirmed(&key) {
-            tracing::debug!(
-                device = %device_id(&key),
-                "refusing link-1 IK downgrade for v2-confirmed device"
-            );
-            return None;
+        // 241 review fix 4 + link-3 §2.3 C.3: responder-side anti-downgrade.
+        if let Some(p) = policy {
+            if identity.mlkem.is_some() && identity.mldsa.is_some() && p.v3_confirmed {
+                tracing::debug!(
+                    device = %device_id(&key),
+                    "refusing link-1 IK downgrade for v3-confirmed device"
+                );
+                return None;
+            }
+            if identity.mlkem.is_some() && p.v2_confirmed {
+                tracing::debug!(
+                    device = %device_id(&key),
+                    "refusing link-1 IK downgrade for v2-confirmed device"
+                );
+                return None;
+            }
         }
+        let has_mlkem = identity.mlkem.is_some();
         let hello = serde_json::to_vec(&SessionHello {
             name,
             version: platform::version::get(),
-            mlkem_pub: is_known
-                .then(|| identity.mlkem.as_ref().map(MlKemIdentity::public_b64))
-                .flatten(),
+            mlkem_pub: policy
+                .and_then(|_| identity.mlkem.as_ref().map(MlKemIdentity::public_b64)),
+            mldsa_pub: policy
+                .filter(|_| has_mlkem)
+                .and_then(|_| identity.mldsa.as_ref().map(MlDsaIdentity::public_b64)),
+            need_mldsa_pub: None,
         })
         .ok()?;
         let n = hs.write_message(&hello, &mut msg2).ok()?;
         msg2.truncate(n);
-        if is_known {
+        if policy.is_some() {
             return Some(Handshake::Session {
                 transport: hs.into_transport_mode().ok()?,
                 key,
                 msg2,
                 mode,
                 v2: false,
+                v3: false,
+                handshake_hash: None,
+                need_mldsa_pub: false,
             });
         }
         let handshake_hash: [u8; 32] = hs.get_handshake_hash().try_into().ok()?;
@@ -328,6 +509,9 @@ pub fn respond(
         psk,
         msg2,
         v2: false,
+        v3: false,
+        handshake_hash: None,
+        device_mldsa_pub: None,
     })
 }
 
@@ -516,24 +700,32 @@ async fn serve(c: &mut Conn, uplink: Uplink) -> Option<[u8; 32]> {
         },
     };
 
-    let hs = {
+    struct V3Context {
+        responder_mldsa: MlDsaIdentity,
+        handshake_hash: [u8; 32],
+        need_mldsa_pub: bool,
+        expected_device_mldsa: Option<[u8; MLDSA65_PK_LEN]>,
+    }
+
+    let (hs, v3_ctx) = {
         let mut guard = c.ctx.lock();
         let full = guard.devices.len() >= guard.cfg.max_devices;
-        match uplink {
+        let (hs, responder_mldsa) = match uplink {
             // The ENGINE identity's PSK is the single in-memory pairing, hint ignored.
             Uplink::Engine => {
                 let st = &*guard;
                 let psk = st.live_pairing().filter(|_| !full).map(|p| p.secret);
-                st.identity.as_ref().and_then(|identity| {
-                    respond(
+                let hs = st.identity.as_ref().and_then(|identity| {
+                    respond_with_policy(
                         &msg1,
                         identity,
                         st.name(),
-                        |k| st.devices.by_key(k).is_some(),
-                        |k| st.devices.is_v2_confirmed(k),
+                        |k| st.devices.auth_policy(k),
                         |_hint| psk,
                     )
-                })
+                });
+                let mldsa = st.identity.as_ref().and_then(|i| i.mldsa.clone());
+                (hs, mldsa)
             }
             // 69 decision 4: the PSK is the replicated pending row the hello
             // names, else the only live one; both are consumed here (a
@@ -552,13 +744,12 @@ async fn serve(c: &mut Conn, uplink: Uplink) -> Option<[u8; 32]> {
                 } else {
                     cfg.name.as_str()
                 };
-                mesh_identity.as_ref().and_then(|identity| {
-                    respond(
+                let hs = mesh_identity.as_ref().and_then(|identity| {
+                    respond_with_policy(
                         &msg1,
                         identity,
                         name,
-                        |k| devices.by_key(k).is_some(),
-                        |k| devices.is_v2_confirmed(k),
+                        |k| devices.auth_policy(k),
                         |hint| {
                             if full {
                                 return None;
@@ -568,17 +759,103 @@ async fn serve(c: &mut Conn, uplink: Uplink) -> Option<[u8; 32]> {
                             })
                         },
                     )
-                })
+                });
+                let mldsa = mesh_identity.as_ref().and_then(|i| i.mldsa.clone());
+                (hs, mldsa)
             }
+        };
+        let (hs, v3_ctx) = match hs {
+            Some(Handshake::Session {
+                v3: true,
+                key,
+                handshake_hash: Some(h),
+                need_mldsa_pub,
+                transport,
+                msg2,
+                mode,
+                v2,
+            }) => {
+                let expected = if need_mldsa_pub {
+                    Some(None)
+                } else {
+                    guard
+                        .devices
+                        .by_key(&key)
+                        .and_then(|r| r.mldsa_pub.as_deref())
+                        .and_then(decode_mldsa_pub)
+                        .map(Some)
+                };
+                match (responder_mldsa, expected) {
+                    (Some(mldsa), Some(expected_device_mldsa)) => (
+                        Some(Handshake::Session {
+                            transport,
+                            key,
+                            msg2,
+                            mode,
+                            v2,
+                            v3: true,
+                            handshake_hash: Some(h),
+                            need_mldsa_pub,
+                        }),
+                        Some(V3Context {
+                            responder_mldsa: mldsa,
+                            handshake_hash: h,
+                            need_mldsa_pub,
+                            expected_device_mldsa,
+                        }),
+                    ),
+                    _ => (None, None),
+                }
+            }
+            Some(Handshake::Pair {
+                v3: true,
+                hello,
+                handshake_hash: Some(h),
+                device_mldsa_pub: Some(expected_pk),
+                transport,
+                key,
+                psk,
+                msg2,
+                v2,
+            }) => match responder_mldsa {
+                Some(mldsa) => (
+                    Some(Handshake::Pair {
+                        transport,
+                        key,
+                        hello,
+                        psk,
+                        msg2,
+                        v2,
+                        v3: true,
+                        handshake_hash: Some(h),
+                        device_mldsa_pub: None,
+                    }),
+                    Some(V3Context {
+                        responder_mldsa: mldsa,
+                        handshake_hash: h,
+                        need_mldsa_pub: false,
+                        expected_device_mldsa: Some(*expected_pk),
+                    }),
+                ),
+                None => (None, None),
+            },
+            other => (other, None),
+        };
+        if let Some(Handshake::Session { key, .. } | Handshake::Pair { key, .. }) = hs.as_ref()
+            && let Some(h) = uplink.conns(&mut guard).get_mut(&c.id)
+        {
+            h.pending_key = Some(*key);
         }
+        (hs, v3_ctx)
     };
-    let (mut transport, key, pending, msg2, mode, v2) = match hs {
+    let (mut transport, key, mut pending, msg2, mode, v2) = match hs {
         Some(Handshake::Session {
             transport,
             key,
             msg2,
             mode,
             v2,
+            ..
         }) => (transport, key, None, msg2, mode, v2),
         Some(Handshake::Pair {
             transport,
@@ -587,6 +864,7 @@ async fn serve(c: &mut Conn, uplink: Uplink) -> Option<[u8; 32]> {
             psk,
             msg2,
             v2,
+            ..
         }) => (transport, key, Some((hello, psk)), msg2, 0, v2),
         Some(Handshake::Guest {
             mut transport,
@@ -633,15 +911,140 @@ async fn serve(c: &mut Conn, uplink: Uplink) -> Option<[u8; 32]> {
     if !c.send(msg2).await {
         return None;
     }
-    if pending.is_none() {
+
+    let is_v3 = v3_ctx.is_some();
+    if let Some(v3) = v3_ctx {
+        // 241 link-3 §2.1 & §3: ML-DSA signing and verification run outside the `State` mutex.
+        // 1. Send `EngineAuth` as Responder Transport Record #0 (nonce 0) right after msg2.
+        let engine_sig = v3
+            .responder_mldsa
+            .sign_tagged(ENGINE_AUTH_TAG_V3, &v3.handshake_hash);
+        let engine_pk = pending.is_some().then_some(&v3.responder_mldsa.public);
+        let engine_auth_pt = encode_auth_frame(engine_pk, &engine_sig);
+        let mut buf = vec![0u8; MAX_MSG];
+        let Ok(n) = transport.write_message(&engine_auth_pt, &mut buf) else {
+            c.close(CLOSE_REFUSED).await;
+            return None;
+        };
+        if !c.send(buf[..n].to_vec()).await {
+            return None;
+        }
+
+        // 2. Gate on `DeviceAuth` (Initiator Transport Record #0, nonce 0) within HANDSHAKE_DEADLINE
+        //    BEFORE `mark_online`, pairing commit, or any mode handler.
+        let dev_auth_ct = tokio::select! {
+            _ = c.cancel.cancelled() => { c.close(CLOSE_NORMAL).await; return None }
+            m = tokio::time::timeout_at(deadline, c.inbound.recv()) => match m {
+                Ok(Some(b)) => b,
+                Ok(None) => return None,
+                Err(_) => { c.close(CLOSE_REFUSED).await; return None }
+            },
+        };
+        let Ok(n) = transport.read_message(&dev_auth_ct, &mut buf) else {
+            c.close(CLOSE_REFUSED).await;
+            return None;
+        };
+        let Some((opt_pk, dev_sig)) = decode_auth_frame(&buf[..n], v3.need_mldsa_pub) else {
+            c.close(CLOSE_REFUSED).await;
+            return None;
+        };
+        let dev_pk = if v3.need_mldsa_pub {
+            let Some(pk) = opt_pk else {
+                c.close(CLOSE_REFUSED).await;
+                return None;
+            };
+            if validate_mldsa_pub(&pk).is_err() {
+                c.close(CLOSE_REFUSED).await;
+                return None;
+            }
+            pk
+        } else {
+            let Some(pk) = v3.expected_device_mldsa else {
+                c.close(CLOSE_REFUSED).await;
+                return None;
+            };
+            pk
+        };
+        if !verify_mldsa_tagged(&dev_pk, DEVICE_AUTH_TAG_V3, &v3.handshake_hash, &dev_sig) {
+            c.close(CLOSE_REFUSED).await;
+            return None;
+        }
+
+        // 3. Verified! Commit pairing or atomically re-check active row + confirm v3 + mark online
+        //    under a single lock before dispatching any mode handler.
+        if let Some((hello, psk)) = pending.take() {
+            let ok = match uplink {
+                Uplink::Mesh => commit_mesh_pairing(c, &key, hello, true, true).await,
+                Uplink::Engine => commit_pairing(c, &key, hello, psk, true, true).await,
+            };
+            if !ok {
+                c.close(CLOSE_REFUSED).await;
+                return None;
+            }
+        } else {
+            enum Admit {
+                Ok,
+                Refused,
+                Cancelled,
+            }
+            let presented_b64 = b64(&dev_pk);
+            let admit = {
+                let mut st = c.ctx.lock();
+                match st.devices.by_key(&key) {
+                    None => Admit::Refused,
+                    Some(row) => {
+                        let key_ok = match row.mldsa_pub.as_deref() {
+                            Some(existing) => existing == presented_b64,
+                            None => v3.need_mldsa_pub,
+                        };
+                        if !key_ok {
+                            Admit::Refused
+                        } else if c.cancel.is_cancelled() {
+                            Admit::Cancelled
+                        } else if st
+                            .devices
+                            .confirm_v3(&key, Some(presented_b64), now_ms())
+                        {
+                            if let Some(h) = uplink.conns(&mut st).get_mut(&c.id) {
+                                h.device = Some(key);
+                                h.pending_key = None;
+                            }
+                            Admit::Ok
+                        } else {
+                            Admit::Refused
+                        }
+                    }
+                }
+            };
+            match admit {
+                Admit::Ok => {
+                    c.ctx
+                        .rt
+                        .publish(LinkEvent::LinkDevice {
+                            id: device_id(&key),
+                            online: true,
+                        })
+                        .await;
+                }
+                Admit::Refused => {
+                    c.close(CLOSE_REFUSED).await;
+                    return None;
+                }
+                Admit::Cancelled => {
+                    c.close(CLOSE_NORMAL).await;
+                    return None;
+                }
+            }
+        }
+    } else if pending.is_none() {
         mark_online(c, &key, uplink).await;
     }
 
-    let confirm_v2 = (v2 && pending.is_none()).then_some(key);
+    let confirm_v2 = (!is_v3 && v2 && pending.is_none()).then_some(key);
     let session = match mode {
-        0 => run_api(c, &mut transport, &key, pending, v2, deadline, uplink).await,
+        0 => run_api(c, &mut transport, &key, pending, !is_v3 && v2, !is_v3, deadline, uplink).await,
         1 => {
-            run_acp(c, &mut transport, confirm_v2, deadline).await;
+            run_acp(c, &mut transport, confirm_v2, !is_v3, deadline).await;
             true
         }
         3 => {
@@ -665,12 +1068,14 @@ async fn serve(c: &mut Conn, uplink: Uplink) -> Option<[u8; 32]> {
 /// the conn's [`RpcPeer`] (closed when this returns); a pairing conn enrols
 /// the device on its first record. Waiting for `SetDispatch` counts against
 /// the handshake deadline. Returns whether the conn became a session.
+#[allow(clippy::too_many_arguments)]
 async fn run_api(
     c: &mut Conn,
     transport: &mut TransportState,
     key: &[u8; 32],
     mut pending: Option<(PairHello, [u8; 32])>,
     v2: bool,
+    enforce_first_deadline: bool,
     deadline: Instant,
     uplink: Uplink,
 ) -> bool {
@@ -688,7 +1093,7 @@ async fn run_api(
     let inflight = Arc::new(tokio::sync::Semaphore::new(MAX_AUTH_INFLIGHT));
     let mut asm = Reassembler::with_limit(MAX_AUTH_MSG);
     let mut buf = vec![0u8; MAX_MSG];
-    let mut first = true;
+    let mut first = enforce_first_deadline;
     let first_deadline = tokio::time::sleep_until(deadline);
     tokio::pin!(first_deadline);
 
@@ -705,8 +1110,8 @@ async fn run_api(
                 first = false;
                 if let Some((hello, psk)) = pending.take() {
                     let ok = match uplink {
-                        Uplink::Mesh => commit_mesh_pairing(c, key, hello, v2).await,
-                        Uplink::Engine => commit_pairing(c, key, hello, psk, v2).await,
+                        Uplink::Mesh => commit_mesh_pairing(c, key, hello, v2, false).await,
+                        Uplink::Engine => commit_pairing(c, key, hello, psk, v2, false).await,
                     };
                     if !ok {
                         c.close(CLOSE_REFUSED).await;
@@ -892,6 +1297,7 @@ async fn run_acp(
     c: &mut Conn,
     transport: &mut TransportState,
     mut confirm_v2: Option<[u8; 32]>,
+    enforce_first_deadline: bool,
     deadline: Instant,
 ) {
     let acp = tokio::select! {
@@ -907,7 +1313,7 @@ async fn run_acp(
 
     let mut asm = Reassembler::default();
     let mut buf = vec![0u8; MAX_MSG];
-    let mut first = true;
+    let mut first = enforce_first_deadline;
     let first_deadline = tokio::time::sleep_until(deadline);
     tokio::pin!(first_deadline);
 
@@ -1963,6 +2369,7 @@ async fn mark_online(c: &Conn, key: &[u8; 32], uplink: Uplink) {
         let mut st = c.ctx.lock();
         if let Some(h) = uplink.conns(&mut st).get_mut(&c.id) {
             h.device = Some(*key);
+            h.pending_key = None;
         }
     }
     c.ctx
@@ -1983,6 +2390,7 @@ async fn commit_pairing(
     hello: PairHello,
     psk: [u8; 32],
     v2: bool,
+    v3: bool,
 ) -> bool {
     let row = {
         let mut st = c.ctx.lock();
@@ -1995,6 +2403,10 @@ async fn commit_pairing(
             .mlkem_pub
             .as_deref()
             .and_then(|s| decode_mlkem_pub(s).map(|_| s.to_owned()));
+        let mldsa_pub = hello
+            .mldsa_pub
+            .as_deref()
+            .and_then(|s| decode_mldsa_pub(s).map(|_| s.to_owned()));
         let now = now_ms();
         let row = Row {
             id: device_id(key),
@@ -2006,7 +2418,9 @@ async fn commit_pairing(
             revoked_ms: None,
             push: None,
             mlkem_pub,
-            v2_confirmed_ms: v2.then_some(now),
+            v2_confirmed_ms: (v2 || v3).then_some(now),
+            mldsa_pub,
+            v3_confirmed_ms: v3.then_some(now),
         };
         st.devices.insert(row.clone());
         row
@@ -2039,7 +2453,13 @@ async fn commit_pairing(
 /// the handshake, so the first record decrypting under its PSK is the proof;
 /// write the replicated `devices` row. `false` when the registry filled up
 /// meanwhile.
-async fn commit_mesh_pairing(c: &Conn, key: &[u8; 32], hello: PairHello, v2: bool) -> bool {
+async fn commit_mesh_pairing(
+    c: &Conn,
+    key: &[u8; 32],
+    hello: PairHello,
+    v2: bool,
+    v3: bool,
+) -> bool {
     let id = {
         let mut st = c.ctx.lock();
         if st.devices.len() >= st.cfg.max_devices {
@@ -2049,6 +2469,10 @@ async fn commit_mesh_pairing(c: &Conn, key: &[u8; 32], hello: PairHello, v2: boo
             .mlkem_pub
             .as_deref()
             .and_then(|s| decode_mlkem_pub(s).map(|_| s.to_owned()));
+        let mldsa_pub = hello
+            .mldsa_pub
+            .as_deref()
+            .and_then(|s| decode_mldsa_pub(s).map(|_| s.to_owned()));
         let now = now_ms();
         let row = Row {
             id: device_id(key),
@@ -2060,7 +2484,9 @@ async fn commit_mesh_pairing(c: &Conn, key: &[u8; 32], hello: PairHello, v2: boo
             revoked_ms: None,
             push: None,
             mlkem_pub,
-            v2_confirmed_ms: v2.then_some(now),
+            v2_confirmed_ms: (v2 || v3).then_some(now),
+            mldsa_pub,
+            v3_confirmed_ms: v3.then_some(now),
         };
         st.devices.insert(row.clone());
         row.id
@@ -2515,6 +2941,7 @@ mod tests {
             id,
             ConnHandle {
                 device: None,
+                pending_key: None,
                 inbound,
                 cancel: cancel.clone(),
             },
@@ -2918,6 +3345,8 @@ mod tests {
             push: None,
             mlkem_pub: None,
             v2_confirmed_ms: None,
+            mldsa_pub: None,
+            v3_confirmed_ms: None,
         });
         let mut msg1 = vec![0u8; MAX_MSG];
         let mut buf = vec![0u8; MAX_MSG];
@@ -3839,6 +4268,7 @@ mod tests {
                 platform: "ios".into(),
                 pending: None,
                 mlkem_pub: Some(dev1.mlkem.as_ref().unwrap().public_b64()),
+                mldsa_pub: None,
             },
         )
         .unwrap();
@@ -3850,6 +4280,7 @@ mod tests {
             1,
             ConnHandle {
                 device: None,
+                pending_key: None,
                 inbound: in_tx.clone(),
                 cancel: cancel.clone(),
             },
@@ -3901,6 +4332,8 @@ mod tests {
             push: None,
             mlkem_pub: Some(dev2.mlkem.as_ref().unwrap().public_b64()),
             v2_confirmed_ms: None,
+            mldsa_pub: None,
+            v3_confirmed_ms: None,
         });
 
         // Unconfirmed device 2 still gets link-1 + SessionHello.mlkem_pub.
