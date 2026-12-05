@@ -16,7 +16,7 @@ const STEPS = [
   },
   {
     step: "it ends",
-    body: "Links expire after 8 hours unless you pick 1 hour, 24 hours or 7 days. A red strip says you are public; Stop ends one share, Stop all ends every share in the mesh, from the app, the terminal or Slack.",
+    body: "Links expire after 8 hours unless you pick 1 hour, 24 hours or 7 days. A red strip says you are public; Stop ends one share and Stop all ends every share of the mesh, from any surface you control.",
   },
 ];
 
@@ -60,8 +60,10 @@ export function Publish() {
         </pre>
         <p className="mt-4 max-w-[34em] text-[14px] leading-relaxed text-fg-3">
           With a password, theuth generates it and shows it to you; the model
-          never gets it. Visitors see a short interstitial before your page.
-          The machine has to stay awake: this is a tunnel, not hosting.
+          never gets it. Visitors see a short first-visit interstitial
+          by default. The machine has to stay awake: this is a tunnel, not
+          hosting. Your app sees visitors as coming from this computer, so do
+          not share anything that trusts localhost.
         </p>
         <p className="mt-4 flex flex-wrap gap-x-6">
           <Doc path="automation/sharing" className="docs-cta">

@@ -56,28 +56,33 @@ const EDGE_NEVER = [
 const CHANNELS: [string, string, string][] = [
   [
     "your machines",
-    "Each machine has an Ed25519 identity and reaches the others over iroh QUIC: directly when it can, through a relay when it can't. Pair with a one-time string or a nearby code both screens confirm. The string carries the vault key, so treat it as a secret.",
+    "Each machine has an Ed25519 identity and reaches the others over iroh QUIC: directly when it can, through a relay when it can't. Pair with a one-time string or a nearby code both screens confirm. The string carries the vault key, so treat it as a secret. A cloud node pairs with a single-use ticket that carries no vault key and boots with no inbound port and no SSH key by default. Unpair a machine and the vault key rotates.",
     "The relay sees endpoint ids and IP addresses, not content. Point mesh.relay at your own, or at nothing for a LAN-only mesh.",
   ],
   [
     "phone and browser",
-    "Noise on the WireGuard pattern: X25519 keys, AES-GCM, mutual authentication, forward secrecy. The pairing QR is the trust root; its secret works once and expires in five minutes. Revoke a lost phone and its next handshake is refused.",
+    "Noise on the WireGuard pattern: X25519 keys, AES-GCM, mutual authentication, forward secrecy. The pairing QR is the trust root; its secret works once and expires in five minutes. The iPhone and iPad app (TestFlight beta) and the browser both use it. Revoke a lost phone and its next handshake is refused within about 2 seconds.",
     "The relay keeps no accounts and no database. It sees that devices are connected, when and how much, not what they say or which device is talking. A browser also trusts the site that serves its page; the desktop app and a self-hosted relay remove that.",
   ],
   [
     "other people",
-    "Another person's theuth becomes a contact once a code derived from both keys is confirmed on both screens. You export the agents and chats they may reach; Ask first holds a contact's first message until you allow it. Remove is local and immediate.",
+    "Another person's theuth becomes a contact once a code derived from both keys is confirmed on both screens. You export the agents and chats they may reach; Ask first holds a contact's first message until you allow it. Files up to 5 GB cross too, checked on arrival. Remove is local and immediate.",
     "A contact gets what you export and nothing else: no vault, no replication, and their messages run under the approvals of the chat they reach.",
   ],
   [
     "secrets",
-    "A vault sealed with XChaCha20-Poly1305, its key in your OS keychain. A tool call carries a placeholder; the value goes in after the approval card and before the tool runs, and is scrubbed from what comes back.",
-    "The model sees names, notes and dates, never a value. The card and the transcript show the placeholder. The service you send a key to sees it, as it must.",
+    "A vault sealed with XChaCha20-Poly1305, its key in your OS keychain or under a master password you set. A tool call carries a placeholder; the value goes in after the approval card and before the tool runs, and is scrubbed from what comes back.",
+    "The model sees names, notes and dates, never a value. The card and the transcript show the placeholder. AWS Secrets Manager and Bitwarden entries work by reference the same way. The service you send a key to sees it, as it must.",
   ],
   [
     "publishing",
     "share_publish is human-only: you approve it in person, on a screen you own or in your own Slack, Signal, Telegram or WhatsApp. Another user, the double or a policy switch cannot. Public sharing ships off on every machine.",
     "Anyone with a public link can read it; that is what public means. Add a password, keep the 8 hour expiry or press Stop.",
+  ],
+  [
+    "extensions",
+    "Plugins, webhook endpoints and Deck scripts do nothing until you approve them. A webhook endpoint file is inert until you press Approve, a Deck script waits in review and a plugin needs your approval to install or change. An agent can propose each of them, never approve.",
+    "A plugin is code running as you, not a sandbox: approving it approves its command. Plugin folders and their grants never replicate to your other machines.",
   ],
 ];
 

@@ -2,18 +2,25 @@ import { Doc } from "./doc";
 
 const ITEMS = [
   {
+    name: "knowledge",
+    title: "It remembers what it learned",
+    doc: "workspace/knowledge",
+    label: "knowledge",
+    body: "By default after every third tool-using turn it writes down what is worth keeping, as plain markdown files in ~/.theuth/knowledge with a git commit per write. Concepts come back as short hints in later sessions, and your paired machines share them. You can open, edit or restore any of them.",
+  },
+  {
     name: "dreaming",
     title: "It tidies its memory at night",
     doc: "workspace/knowledge",
-    label: "knowledge",
+    label: "dreaming",
     body: "While the machine is idle, one routine merges and retires stale knowledge, turns your corrections into test cases and proposes edits to skills and standing preferences. An edit stays only if it passes a replay on held-out cases. Nothing is deleted; every night is a git commit you can undo; it spends at most $1 a night unless you raise it.",
   },
   {
     name: "double",
     title: "It learns how you approve",
-    doc: "reference/tools-permissions",
-    label: "approvals",
-    body: "A small local model predicts your answer to each approval before you see it and scores itself against what you pressed. Class by class it earns the right to suggest, then to answer with a grace period; one override drops it back a step. Destructive actions never get past a suggestion, and publishing is never its call.",
+    doc: "automation/double",
+    label: "the double",
+    body: "Off until you turn it on. A small local model predicts your answer to each approval before you see it and scores itself against what you pressed. Class by class it earns the right to suggest, then to answer with a grace period; one override drops it back a step. Destructive actions never get past a suggestion, and publishing, secrets and always-ask cards are never its call.",
   },
   {
     name: "autoresearch",
@@ -27,7 +34,7 @@ const ITEMS = [
     title: "It keeps the whole thread",
     doc: "workspace/sessions",
     label: "sessions",
-    body: "Long chats keep their whole log. The model sees a ledger of goals and decisions, a summary view whose every line points back to its source and a verbatim tail of recent turns, and zooms in when it needs the original. Trims land at planned points, so the provider's prompt cache holds.",
+    body: "Switch it on for a chat and the whole log is kept. The model sees a ledger of goals and decisions, a summary view whose every line points back to its source and a verbatim tail of recent turns, and zooms in when it needs the original. Trims land at planned points, so the provider's prompt cache holds.",
   },
 ];
 
