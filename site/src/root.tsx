@@ -8,16 +8,15 @@ import { NotFound } from './components/not-found'
 const SearchDialog = lazy(() => import('./components/search'))
 
 export const meta: MetaFunction = () => [
-  { title: 'theuth: your agents, your machines, your keys' },
+  { title: 'theuth: it keeps working when you stop' },
   {
     name: 'description',
-    content:
-      'theuth is an AI harness that does the work and runs your other coding agents, works across your machines together and keeps your keys at home.',
+    content: 'Give theuth a goal in the evening and step away. It works on your own computer, checks its work and asks when it needs you. Wake up to a report.',
   },
-  { property: 'og:title', content: 'theuth: your agents, your machines, your keys' },
+  { property: 'og:title', content: 'theuth: it keeps working when you stop' },
   {
     property: 'og:description',
-    content: 'One harness that briefs Claude Code, Codex, OpenCode, omp and Antigravity, runs across your machines together and keeps your keys at home.',
+    content: 'A personal AI for people with more to do than hours. Hand it a goal at night, answer its questions from your phone and wake up to work that is done.',
   },
   { property: 'og:image', content: 'https://theuth.io/og.jpg' },
   { property: 'og:url', content: 'https://theuth.io' },

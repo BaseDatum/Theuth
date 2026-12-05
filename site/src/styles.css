@@ -24,11 +24,7 @@
   --info: #5b8f8a;
   --success: #4f9c7c;
   --amber: #d99a2b;
-  /* pyramid: polished Tura casing, the sand it stands on lit by a low sun, the shadow it casts */
-  --casing: 240 232 216;
-  --sand: 132 100 62;
   --shadow-rgb: 6 5 4;
-  --halo: 0.5;
 }
 
 @media (prefers-color-scheme: light) {
@@ -48,10 +44,7 @@
     --info: #3d6b66;
     --success: #265c47;
     --amber: #a86b14;
-    --casing: 246 240 228;
-    --sand: 222 198 156;
     --shadow-rgb: 44 38 32;
-    --halo: 0.15;
   }
 }
 
@@ -66,6 +59,7 @@
   --color-accent: var(--accent);
   --color-accent-hover: var(--accent-hover);
   --color-accent-fg: var(--accent-fg);
+  --color-danger: var(--danger);
   --font-display: "Instrument Serif", "Newsreader", Georgia, serif;
   --font-sans: "Geist Variable", "Inter Tight", system-ui, sans-serif;
   --font-mono: "Geist Mono Variable", "IBM Plex Mono", ui-monospace, monospace;
@@ -79,9 +73,8 @@ html {
   -webkit-font-smoothing: antialiased;
 }
 
-/* The page colour lives on html, never on body. The pyramid's .stage is fixed at z-index -1: it paints above the root
-   background but below the document only while body itself has no background. Fumadocs' preset (css/lib/base.css)
-   gives body `background-color: var(--color-fd-background)`, which covered the pyramid; keep body transparent. */
+/* The page colour lives on html, never on body: Fumadocs' preset (css/lib/base.css) gives body
+   `background-color: var(--color-fd-background)`; keep body transparent so html stays the one source. */
 body {
   background: transparent;
 }
@@ -108,22 +101,148 @@ body {
     color: var(--fg);
   }
 
-  /* Links into the docs: mono, underlined like the download links. .docs-cta is the standalone, tap-sized form. */
-  .docs-link {
+  /* Landing page (Direction B). The content column, with the mock's fluid side padding. */
+  .wrap {
+    width: 100%;
+    max-width: 1360px;
+    margin-inline: auto;
+    padding-inline: clamp(20px, 4.5vw, 64px);
+  }
+  /* Uppercase mono labels: eyebrows, captions, window titles. */
+  .mono {
     font-family: var(--font-mono);
-    font-size: 13px;
+    font-size: 11.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
     color: var(--fg-2);
-    text-decoration: underline;
-    text-decoration-color: var(--fg-3);
-    text-underline-offset: 4px;
   }
-  .docs-link:hover {
-    color: var(--fg);
+  .lede {
+    max-width: 34em;
+    font-size: clamp(1.1rem, 1.6vw, 1.35rem);
+    line-height: 1.5;
+    color: var(--fg-2);
   }
-  .docs-cta {
+  /* Display sizes. Line height stays at or above 0.95 so a wrapped heading never runs into the text after it. */
+  .h1 {
+    font-size: clamp(3rem, 8.6vw, 8.5rem);
+    line-height: 1;
+  }
+  .h2 {
+    font-size: clamp(2.4rem, 6vw, 5.6rem);
+    line-height: 1;
+  }
+  .h3 {
+    font-size: clamp(1.5rem, 2.2vw, 2.1rem);
+    line-height: 1;
+  }
+  .quote,
+  .story {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+    line-height: 1.05;
+  }
+  .quote {
+    font-size: clamp(2rem, 4vw, 3.6rem);
+  }
+  .story {
+    font-size: clamp(1.7rem, 3vw, 2.6rem);
+  }
+  /* One act of the night: a hairline on top, generous air. */
+  .act {
+    border-top: 1px solid var(--well);
+    padding-block: clamp(64px, 10vw, 150px);
+  }
+  .split {
+    display: grid;
+    gap: clamp(32px, 5vw, 88px);
+    align-items: start;
+  }
+  @media (min-width: 960px) {
+    .split {
+      grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    }
+  }
+
+  /* Two-line call to action: label over a small mono line. */
+  .cta {
     display: inline-flex;
-    align-items: center;
-    min-height: 44px;
+    flex-direction: column;
+    gap: 3px;
+    padding: 16px 26px;
+    border: 1px solid var(--char);
+    font-size: 17px;
+    font-weight: 500;
+    line-height: 1.1;
+    color: var(--fg);
+    transition: background-color 150ms, border-color 150ms, color 150ms;
+  }
+  .cta small {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 400;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    opacity: 0.75;
+  }
+  .cta:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .cta-primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-fg);
+  }
+  .cta-primary:hover {
+    background: var(--fg);
+    border-color: var(--fg);
+    color: var(--page);
+  }
+
+  /* The hero's night: an hour-tick track from 18:00 to 08:00 with the run drawn in accent. */
+  .night-track {
+    position: relative;
+    height: 92px;
+    border-bottom: 1px solid var(--char);
+    background: repeating-linear-gradient(to right, var(--well) 0, var(--well) 1px, transparent 1px, transparent calc(100% / 14))
+      0 100% / calc(100% + 1px) 22px repeat-x;
+  }
+  .night-fill {
+    position: absolute;
+    left: 4.9%;
+    width: 89.1%;
+    bottom: 0;
+    height: 1px;
+    background: var(--accent);
+  }
+  .night-fill::after {
+    content: "";
+    position: absolute;
+    inset: -2px 0 auto;
+    height: 5px;
+    background: linear-gradient(to right, transparent, var(--accent) 6%, var(--accent) 94%, transparent);
+    opacity: 0.35;
+  }
+  .mk {
+    position: absolute;
+    bottom: -5px;
+    width: 11px;
+    height: 11px;
+    margin-left: -5px;
+    background: var(--page);
+    border: 1px solid var(--accent);
+  }
+  .mk-live {
+    background: var(--accent);
+  }
+  .blink {
+    animation: blink 1.6s steps(2, jump-none) infinite;
+  }
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0.2;
   }
 }
 
@@ -144,8 +263,12 @@ body {
     scroll-behavior: auto;
   }
   .btn,
+  .cta,
   .skip-link {
     transition: none;
+  }
+  .blink {
+    animation: none;
   }
   .btn:active {
     transform: none;
@@ -219,13 +342,4 @@ body::after {
 .btn:disabled:hover {
   background: transparent;
   border-color: var(--char);
-}
-
-/* The pyramid's stage: fixed behind the document. */
-.stage {
-  position: fixed;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  overflow: hidden;
 }
