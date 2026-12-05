@@ -350,10 +350,14 @@ export const useDraftTarget = create<DraftTarget & { set(patch: Partial<DraftTar
 }))
 
 // Keep per-Space create-settings isolated and clear any held `opening` session when switching Space (233 §4).
-usePanes.subscribe((state, prev) => {
-  if (state.activeWorkspaceId !== prev.activeWorkspaceId) {
-    useDrafts.getState().onSpaceSwitch(prev.activeWorkspaceId || MAIN_ID, state.activeWorkspaceId || MAIN_ID)
-  }
+// Subscribed in a microtask, not at module top level: `usePanes` is an import and may still be uninitialised while this
+// module evaluates in a release chunk graph; every module has finished evaluating by the time the microtask runs.
+queueMicrotask(() => {
+  usePanes.subscribe((state, prev) => {
+    if (state.activeWorkspaceId !== prev.activeWorkspaceId) {
+      useDrafts.getState().onSpaceSwitch(prev.activeWorkspaceId || MAIN_ID, state.activeWorkspaceId || MAIN_ID)
+    }
+  })
 })
 
 /** How long the first message to another machine waits for the chat's follow stream, so its first events are seen live. */

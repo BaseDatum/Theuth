@@ -3,7 +3,7 @@
 // protocol-flow check; the byte-level check against published vectors is noise.test.ts).
 import { expect, test, vi } from 'vitest'
 import { RpcClient } from '@/rpc/client'
-import { OP_PRESENCE, RECORD_MAX, Reassembler, decodeFrame, encodeData, splitRecords } from './frames'
+import { OP_PRESENCE, Reassembler, decodeFrame, encodeData, recordMax, splitRecords } from './frames'
 import { useEngines } from './engines'
 import { type Identity, b64url, generateIdentity, unb64url } from './keys'
 import { type CipherState, SymmetricState, concat, dh, prologue } from './noise'
@@ -249,7 +249,7 @@ test('session: IK over the relay, RPC round trips, large records split/reassembl
   expect(t.hello?.name).toBe('Fake engine')
   expect(await client.call('list_sessions', [])).toEqual([])
   await until(() => events.length === 1)
-  const big = 'x'.repeat(RECORD_MAX * 2 + 7)
+  const big = 'x'.repeat(recordMax() * 2 + 7)
   expect(await client.call('echo', [big])).toBe(big)
 
   h.setOnline(false)

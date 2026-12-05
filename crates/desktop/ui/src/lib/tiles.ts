@@ -18,7 +18,7 @@ export type Tile = {
 }
 
 /** Deterministic: the same kind, session and key name the same tile. */
-export const tileId = makeTileId
+export const tileId = (...args: Parameters<typeof makeTileId>): string => makeTileId(...args)
 
 /** The tile view `leaf` records, if it is one. */
 export function tileFrom(leaf: string, record: ViewRecord | undefined): Tile | undefined {

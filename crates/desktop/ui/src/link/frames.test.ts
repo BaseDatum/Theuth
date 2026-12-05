@@ -1,5 +1,7 @@
 import { expect, test } from 'vitest'
-import { RECORD_MAX, Reassembler, decodeFrame, encodeData, splitRecords } from './frames'
+import { Reassembler, decodeFrame, encodeData, recordMax, splitRecords } from './frames'
+
+const RECORD_MAX = recordMax()
 
 test('device-socket frames decode by op; unknown or truncated frames are null', () => {
   expect(decodeFrame(Uint8Array.of(0x02, 9, 8))).toEqual({ op: 'data', payload: Uint8Array.of(9, 8) })

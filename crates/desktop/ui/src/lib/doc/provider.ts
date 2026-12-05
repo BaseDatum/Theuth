@@ -95,8 +95,8 @@ function isAgentState(state: unknown): state is AgentState {
   )
 }
 
-const b64 = encode
-const unb64 = decode
+const b64 = (bytes: Uint8Array): string => encode(bytes)
+const unb64 = (s: string) => decode(s)
 
 /** The structs (client, clock, length) an update carries; `Y.encodeStateVectorFromUpdate` is empty for one that does not start at clock 0. */
 const structs = (update: Uint8Array) => Y.decodeUpdate(update).structs as Array<{ id: { client: number; clock: number }; length: number }>

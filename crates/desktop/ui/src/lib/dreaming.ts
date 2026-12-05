@@ -1,7 +1,6 @@
 // 136 §8: the pure parts of Settings › Dreaming and the Routines row — formatting, the settings reducer,
 // the digest field. Wire types in `@/rpc/bindings/Dream*`; everything here is testable without React.
 
-import { moneyParts } from '@/lib/money'
 import type { DreamModels } from "@/rpc/bindings/method.dreaming.output"
 import type { DreamSettings } from "@/rpc/bindings/method.dreaming.output"
 import type { NightCounts } from "@/rpc/bindings/method.dreaming.output"
@@ -36,7 +35,8 @@ export function budgetFromInput(raw: string): number | null {
 }
 export const BUDGET_PROBLEM = `Enter an amount above $0 and at most ${usd(MAX_BUDGET_USD)}.`
 /** The currency symbol for an input adornment (`$`). */
-export const USD_SYMBOL = moneyParts({ nanos: '0', currency: 'USD' }).prefix
+// A literal, not `moneyParts(...)` at module top level: that reads money.ts's state, an import that may be uninitialised in a release chunk graph. `moneyParts` for USD in `en` is `$`.
+export const USD_SYMBOL = '$'
 
 /**
  * The counts of a night as the §8 sentence: `14 merged, 31 archived, 1 skill edit kept, 2 rejected` — zero

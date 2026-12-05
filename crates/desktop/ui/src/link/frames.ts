@@ -42,14 +42,15 @@ export const encodeData = (payload: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBu
 
 const FIN = 0x01
 /** Plaintext bytes per record: the Noise plaintext ceiling less the flags byte. */
-export const RECORD_MAX = NOISE_MAX_PLAINTEXT - 1
+// A function, not a module-level const: `NOISE_MAX_PLAINTEXT` is an import and may be uninitialised while this module evaluates.
+export const recordMax = (): number => NOISE_MAX_PLAINTEXT - 1
 
 /** One logical message → records `flags ‖ chunk`, the last flagged FIN. The empty message is one FIN record. */
 export function splitRecords(bytes: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer>[] {
   const out: Uint8Array<ArrayBuffer>[] = []
   let at = 0
   do {
-    const end = Math.min(bytes.length, at + RECORD_MAX)
+    const end = Math.min(bytes.length, at + recordMax())
     out.push(concat(Uint8Array.of(end === bytes.length ? FIN : 0), bytes.subarray(at, end)))
     at = end
   } while (at < bytes.length)

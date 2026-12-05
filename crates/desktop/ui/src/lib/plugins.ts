@@ -105,11 +105,15 @@ export function usePlugins<U>(select: (s: PluginsState) => U): U {
 
 // The feed reaches only the active engine's listeners (`dispatch`), so they write the active engine's store.
 const apply = (ev: PluginUi) => pluginStore().setState((s) => reduce(s, ev))
-on('plugins.ui@1', 'PluginStatus', apply)
-on('plugins.ui@1', 'PluginSurface', apply)
-on('plugins.ui@1', 'PluginInvalidate', apply)
-on('plugins.ui@1', 'PluginState', apply)
-on('plugins.ui@1', 'PluginsChanged', apply)
+// Wired in a microtask, not at module top level: `on` keeps its listener map in store/sessions.ts, which may still be
+// evaluating in a release chunk graph. No feed event can arrive before every module has evaluated.
+queueMicrotask(() => {
+  on('plugins.ui@1', 'PluginStatus', apply)
+  on('plugins.ui@1', 'PluginSurface', apply)
+  on('plugins.ui@1', 'PluginInvalidate', apply)
+  on('plugins.ui@1', 'PluginState', apply)
+  on('plugins.ui@1', 'PluginsChanged', apply)
+})
 
 const LOADING = new WeakSet<StoreApi<PluginsState>>()
 
