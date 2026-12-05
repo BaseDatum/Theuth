@@ -125,15 +125,14 @@ impl FromStr for Budget {
         if s.eq_ignore_ascii_case("none") || s.is_empty() {
             return Ok(Self::None);
         }
-        let bad = || format!("budget: expected `none` or `<amount> <CUR>/month`, got {s:?}");
+        let bad = || format!("budget: expected `none` or `<amount> <CUR>[/month]`, got {s:?}");
         let (amount, rest) = s.split_once(char::is_whitespace).ok_or_else(bad)?;
         let amount: f64 = amount.parse().map_err(|_| bad())?;
-        let currency = rest
-            .trim()
-            .strip_suffix("/month")
-            .map(str::trim)
-            .filter(|c| !c.is_empty() && c.chars().all(|ch| ch.is_ascii_alphabetic()))
-            .ok_or_else(bad)?;
+        let rest = rest.trim();
+        let currency = rest.strip_suffix("/month").map_or(rest, str::trim);
+        if currency.is_empty() || !currency.chars().all(|ch| ch.is_ascii_alphabetic()) {
+            return Err(bad());
+        }
         if !(amount.is_finite() && amount >= 0.0) {
             return Err(bad());
         }
@@ -430,12 +429,21 @@ mod tests {
                 currency: "USD".into()
             })
         );
+        assert_eq!(
+            "5 USD".parse::<Budget>(),
+            Ok(Budget::Monthly {
+                amount: 5.0,
+                currency: "USD".into()
+            })
+        );
         assert!(
             "12.5 eur / month".parse::<Budget>().is_err(),
             "space before the slash is not the documented form"
         );
         assert!("40/month".parse::<Budget>().is_err());
         assert!("-1 USD/month".parse::<Budget>().is_err());
+        assert!("-1 USD".parse::<Budget>().is_err());
+        assert!("5 USD/week".parse::<Budget>().is_err());
         assert_eq!(
             Budget::Monthly {
                 amount: 40.0,

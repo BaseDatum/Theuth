@@ -10073,10 +10073,14 @@ mod tests {
             assert_eq!(f.body, "Root charter.");
             assert_eq!(f.budget, Budget::None);
 
-            f.budget = Budget::Monthly {
-                amount: 5.0,
-                currency: "USD".into(),
-            };
+            f.budget = "5 USD".parse().unwrap();
+            assert_eq!(
+                f.budget,
+                Budget::Monthly {
+                    amount: 5.0,
+                    currency: "USD".into(),
+                }
+            );
             f.tools = Some("mutating".into());
             f.mcp = Some(vec!["grafana".into()]);
             f.memory = Some(agent::MemoryMode::Log);
@@ -10133,16 +10137,31 @@ mod tests {
             assert_eq!(reloaded_theuth.mcp, got.mcp);
             assert_eq!(reloaded_theuth.streams, 3);
 
+            // Plain `budget: 5 USD` in config.yaml also reads back as monthly.
+            let plain_yaml = std::fs::read_to_string(data.join("config.yaml"))
+                .unwrap()
+                .replace("budget: 5 USD/month", "budget: 5 USD");
+            assert!(plain_yaml.contains("budget: 5 USD"), "{plain_yaml}");
+            let plain_cfg: RosterConfig = figment::Figment::new()
+                .merge(figment::providers::Yaml::string(&plain_yaml))
+                .extract_inner("roster")
+                .unwrap();
+            let mut plain_theuth = file::default_agent(&data, None);
+            file::apply_theuth_overrides(&mut plain_theuth, &plain_cfg.theuth);
+            assert_eq!(plain_theuth.budget, got.budget);
+
             // Refusals: changing body, paused, or reports_to must error and write nothing.
             let yaml_before = std::fs::read_to_string(data.join("config.yaml")).unwrap();
 
             let mut bad_body = got.clone();
             bad_body.body = "Modified charter.".into();
+            bad_body.tools = Some("read_only".into());
             let err = actor.ask(PutAgent(bad_body)).await.unwrap_err().to_string();
             assert!(err.contains("prompt.md") || err.contains("charter"), "{err}");
 
             let mut bad_paused = got.clone();
             bad_paused.paused = true;
+            bad_paused.streams = 7;
             let err = actor
                 .ask(PutAgent(bad_paused))
                 .await
