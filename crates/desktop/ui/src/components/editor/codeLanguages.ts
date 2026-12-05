@@ -20,7 +20,7 @@ export const CODE_BLOCK_OPTIONS = {
   },
   // BlockNote types it with shiki 4's types; it calls only `getLoadedLanguages`/`loadLanguage`/`getLoadedThemes`/
   // `codeToTokens`, which shiki 3 has alike.
-  createHighlighter: loadHighlighter as SyntaxHighlightingOptions['createHighlighter'],
+  createHighlighter: (() => loadHighlighter()) as SyntaxHighlightingOptions['createHighlighter'], // called later: `loadHighlighter` is an imported const (release chunk order)
 }
 
 /** The diagram a language tag names, aliases included (`mmd`, `jsonrender`); `null` for code. */
