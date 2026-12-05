@@ -93,13 +93,36 @@ export const applyBaseFilters = (tasks: readonly Task[], s: BoardSearch): Task[]
       (s.cancelled === true || t.state !== 'cancelled'),
   )
 
-/** The 242 filters on top of `applyBaseFilters`. A hidden state AND `state=` that state simply yield nothing. */
-export function applyFilters(tasks: readonly Task[], s: BoardSearch): Task[] {
+/**
+ * What the engine's `closed_task` (ledger.rs) accepts as a task id: `Uuid::parse_str` (uuid 1.x) takes the hyphenated
+ * 8-4-4-4-12 form (either case), the 32-hex simple form and the `{…}` braced form (the `urn:uuid:` form has a ':' and
+ * is open before parsing is tried). Task ids are minted hyphenated, so the other two forms never name a stored task.
+ */
+const UUID_RE = /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\})$/i
+
+/**
+ * Whether `t` has a blocker that still holds, as the engine's ledger decides it (`any_open`/`closed_task`): a blocker
+ * is closed only when it contains no ':' AND parses as a UUID AND that task is done/cancelled or gone; everything else
+ * is open: `person:`/`decision:` refs, free text from `blocked {on}`, the harness's `no continuation`. `byId` must be
+ * the FULL task map, not the filtered rows, so a blocker the bar hides still blocks; a UUID missing from it is a
+ * deleted task, hence closed (the engine's `is_none_or`). The engine does not consult `resolved_blockers` here, nor
+ * does it prune closed or deleted blockers from `blockers`, so the raw list is no answer either.
+ */
+export function hasOpenBlocker(t: Task, byId: ReadonlyMap<string, Task>): boolean {
+  return t.blockers.some((b) => {
+    if (b.includes(':') || !UUID_RE.test(b)) return true
+    const blocker = byId.get(b)
+    return blocker !== undefined && blocker.state !== 'done' && blocker.state !== 'cancelled'
+  })
+}
+
+/** The 242 filters on top of `applyBaseFilters`. A hidden state AND `state=` that state simply yield nothing. `byId`: every task, for `hasOpenBlocker`. */
+export function applyFilters(tasks: readonly Task[], s: BoardSearch, byId: ReadonlyMap<string, Task>): Task[] {
   const q = s.q?.trim().toLowerCase()
   return applyBaseFilters(tasks, s).filter(
     (t) =>
       !s.hide?.includes(t.state) &&
-      !(s.unblocked && t.blockers.length > 0) &&
+      !(s.unblocked && hasOpenBlocker(t, byId)) &&
       (!q || t.title.toLowerCase().includes(q)) &&
       (!s.prio || s.prio.includes(t.priority)) &&
       (!s.needsYou || needsYou(t)),

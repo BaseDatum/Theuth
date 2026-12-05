@@ -224,7 +224,7 @@ test('availableViews lists built-in views with detail_templates and serializeLay
     '/tasks/graph',
     '/routines',
     '/autoresearch',
-    '/artifacts',
+    '/library?type=artifact',
     '/knowledge',
     '/skills',
     '/notes',

@@ -147,7 +147,8 @@ function Doc({
             navigate({
               to: '/knowledge/$',
               params: { _splat: id },
-              search: {},
+              // The draft is written now (`draft` goes); `from=library` stays so the Library band and its Back survive.
+              search: ({ draft: _draft, ...rest }) => rest,
               replace: true,
             })
           }

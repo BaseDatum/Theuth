@@ -26,7 +26,7 @@ import { type BoardView, applyBaseFilters, applyFilters, recallBoard, recallBoar
 import { TaskList } from './TaskList'
 import { QueueBar, QueueList, useQueue, useQueueOpen } from './Queue'
 import { CardMenu } from './MoveHome'
-import { FilterChips } from './FilterChips'
+import { FilterRow, chipsRowOpen } from './FilterChips'
 import { FilterMenu, SearchBox } from './FilterMenu'
 import { engines, homeEngine, isMuted, mutedTitle } from './home'
 import { STATES, age, canDrag, columns, listOrder, nodesOf, ownerLabel, parseBlocker, stateChip } from './helpers'
@@ -161,10 +161,15 @@ export function Board() {
   }, [search, activeLens.id])
   // The URL's view, else the remembered one, else the list on a phone.
   const phone = useIsMobile()
+  // 882: the phone's chips row is collapsible: open by default when a filter is on, closed when none; a tap on the chevron wins.
+  const [chipsToggled, setChipsToggled] = useState<boolean | null>(null)
+  const chipsOpen = chipsRowOpen(search, chipsToggled)
   const view = useMemo(() => resolveView(search, recallBoard(undefined, activeLens.id), phone), [search, activeLens.id, phone])
   // Both views show the same tasks (`applyFilters`): the engine's rows through the bar's filters and the 242 ones.
   // `total` is the count before the 242 filters (the "M" of "N of M tasks").
-  const visible = useMemo(() => tasks.data && applyFilters(tasks.data, search), [tasks.data, search])
+  // "Open blocker" is judged against every task (`everyTask`; the rows above may not hold the blocker), until it loads the rows.
+  const byId = useMemo(() => new Map((everyTask ?? tasks.data ?? []).map((t) => [t.id, t])), [everyTask, tasks.data])
+  const visible = useMemo(() => tasks.data && applyFilters(tasks.data, search, byId), [tasks.data, search, byId])
   const total = useMemo(() => (tasks.data ? applyBaseFilters(tasks.data, search).length : 0), [tasks.data, search])
   // 118: coming back, show where the user was — the card they opened (scrolled into view, ringed for a moment) or,
   // without one on this board, the horizontal position they left. Once per mount, on the first render with columns.
@@ -285,7 +290,7 @@ export function Board() {
           Cancelled
         </Label>
         {!phone && <SearchBox value={search.q} onCommit={(q) => set({ q })} />}
-        <FilterMenu search={search} shown={visible?.length ?? 0} total={total} phone={phone} onChange={set} />
+        <FilterMenu search={search} phone={phone} onChange={set} chipsOpen={chipsOpen} onChipsOpenChange={setChipsToggled} />
         <ToggleGroup
           type="single"
           variant="outline"
@@ -313,9 +318,7 @@ export function Board() {
           <Plus /> New task
         </Button>
       </SectionRow>
-      {!phone && (
-        <FilterChips search={search} shown={visible?.length ?? 0} total={total} onChange={set} className="shrink-0 border-b border-border-subtle px-3 py-1.5" />
-      )}
+      <FilterRow search={search} shown={visible?.length ?? 0} total={total} onChange={set} phone={phone} toggled={chipsToggled} />
       {/*
        * 115: the queue bar is pinned under the filters; below it one vertical scroller holds the queue's rows (when open)
        * and then the board, which is never shorter than the scroller (`min-h-full`): closed, nothing scrolls and the

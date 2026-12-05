@@ -33,6 +33,19 @@ describe('Back from a page opened from the Library', () => {
     expect(filterFromSearch({})).toEqual(INITIAL_FILTER_STATE)
   })
 
+  test('?type= selects that chip, composing with q and sort without duplicating a chip q already has', () => {
+    const chip = { kind: 'type', value: 'artifact' } as const
+    expect(filterFromSearch(validateLibrarySearch({ type: 'artifact' }))).toEqual({ ...INITIAL_FILTER_STATE, tokens: [chip] })
+    expect(filterFromSearch(validateLibrarySearch({ type: 'artifacts' })).tokens).toEqual([chip])
+    expect(filterFromSearch(validateLibrarySearch({ type: 'artifact', q: 'sub:pdf budget', sort: 'name' }))).toEqual({
+      tokens: [chip, { kind: 'sub', value: 'pdf' }],
+      text: 'budget',
+      sort: 'name',
+    })
+    expect(filterFromSearch(validateLibrarySearch({ type: 'artifact', q: 'type:artifact budget' })).tokens).toEqual([chip])
+    expect(filterFromSearch(validateLibrarySearch({ type: 'nonsense' }))).toEqual(INITIAL_FILTER_STATE)
+  })
+
   test('clicking the Library band restores the previous chips and search on /library', async () => {
     rememberLibraryReturn(filterToSearch(FILTER))
 

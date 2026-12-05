@@ -12,7 +12,7 @@ import { supports } from '@/rpc/discovery'
 import type { LibraryRow, LibrarySource, LibrarySourceContext, LibrarySourceResult } from '../librarySources'
 import { EMPTY_ROWS, LIBRARY_QUERY_OPTIONS } from './helpers'
 
-/** Collapse artifact versions by `(session, name)` keeping the latest version head (mirrors `artifacts/List.tsx`). */
+/** Collapse artifact versions by `(session, name)` keeping the latest version head. */
 function latestArtifacts(all: readonly Artifact[]): Artifact[] {
   const byLineage = new Map<string, Artifact>()
   for (const a of all) {

@@ -11,7 +11,7 @@ import { useNotes } from '@/components/notes/useNotes'
 import { useWhiteboards } from '@/components/whiteboard/useWhiteboards'
 import { useChecklistShown, useGuidesHere } from '@/components/onboarding/visibility'
 import { inLens, useActiveLens } from '@/lib/lens'
-import { GROUPS, type Tab, tabOf } from '@/lib/nav'
+import { GROUPS, type Tab, tabOf, tabTarget } from '@/lib/nav'
 import { useOnboarding } from '@/lib/onboarding/state'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
@@ -95,7 +95,7 @@ function Strip({ current }: { current: Tab }) {
             key={to}
             type="button"
             aria-current={here ? 'page' : undefined}
-            onClick={() => void navigate({ to })}
+            onClick={() => void navigate(tabTarget(to))}
             className={cn(
               'flex min-w-0 flex-col gap-1 rounded-[10px] border px-3 py-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 motion-reduce:transition-none',
               here ? 'border-border-strong bg-elevated' : 'border-border-subtle hover:bg-layer-1',

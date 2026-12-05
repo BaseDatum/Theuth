@@ -1,3 +1,4 @@
+import { keepLibraryOrigin } from '@/components/library/origin'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
@@ -227,7 +228,7 @@ export function NoteView({
     if (embedded) {
       onNewConsumedRef.current?.()
     } else {
-      void navigate({ to: '/notes/$id', params: { id }, search: nb ? { nb } : {}, replace: true })
+      void navigate({ to: '/notes/$id', params: { id }, search: (prev) => ({ ...keepLibraryOrigin(prev), ...(nb ? { nb } : {}) }), replace: true })
     }
   }, [isNew, ready, id, nb, embedded, navigate])
   // 144 §4: back to the notebook this note was opened from (or belongs to) at every width.

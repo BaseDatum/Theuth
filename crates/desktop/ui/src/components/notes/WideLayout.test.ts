@@ -1,7 +1,7 @@
 import '../settings/test-dom'
 import { act, createElement as h } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { WIDE_STORAGE_KEY, WideLayoutAction, readWidePref, useWidePreference, writeWidePref } from './WideLayout'
 
@@ -74,15 +74,101 @@ describe('WideLayoutAction', () => {
     expect(localStorage.getItem(WIDE_STORAGE_KEY)).toBe('true')
   })
 
-  test('Alt+W toggles; a plain W or Alt+Shift+W does not', async () => {
+  const MAC = { platform: 'MacIntel', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)' }
+  const PC = { platform: 'Win32', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
+  const pressed = () => button().getAttribute('aria-pressed')
+  /** Dispatch a keydown from `target`; returns whether the page left it alone (`false` = preventDefault'ed). */
+  const press = async (init: KeyboardEventInit, target: EventTarget = document.body) => {
+    const e = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+    await act(async () => void target.dispatchEvent(e))
+    return !e.defaultPrevented
+  }
+  const cmdShiftU: KeyboardEventInit = { key: 'U', code: 'KeyU', metaKey: true, shiftKey: true }
+  const ctrlShiftU: KeyboardEventInit = { key: 'U', code: 'KeyU', ctrlKey: true, shiftKey: true }
+  const sources = (): [string, () => HTMLElement][] => [
+    ['document', () => document.body],
+    ['textarea', () => host.appendChild(document.createElement('textarea'))],
+    ['contenteditable', () => {
+      const d = document.createElement('div')
+      d.setAttribute('contenteditable', 'true')
+      return host.appendChild(d)
+    }],
+  ]
+  afterEach(() => void vi.unstubAllGlobals())
+
+  test('⌘⇧U toggles on macOS, from the page, a textarea and a contenteditable; the key is read from `key`, not `code`', async () => {
+    vi.stubGlobal('navigator', MAC)
     await act(async () => root.render(h(Harness)))
-    const press = (init: KeyboardEventInit) => act(async () => void window.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })))
-    await press({ code: 'KeyW', key: 'w' })
-    await press({ code: 'KeyW', key: 'W', altKey: true, shiftKey: true })
-    expect(button().getAttribute('aria-pressed')).toBe('false')
-    await press({ code: 'KeyW', key: '∑', altKey: true })
-    expect(button().getAttribute('aria-pressed')).toBe('true')
-    await press({ code: 'KeyW', key: '∑', altKey: true })
-    expect(button().getAttribute('aria-pressed')).toBe('false')
+    for (const [, make] of sources()) {
+      const before = pressed()
+      expect(await press(cmdShiftU, make())).toBe(false)
+      expect(pressed()).not.toBe(before)
+    }
+    // AZERTY / Dvorak: the key labelled U sits on another physical key.
+    const before = pressed()
+    expect(await press({ ...cmdShiftU, code: 'KeyH' })).toBe(false)
+    expect(pressed()).not.toBe(before)
+    // …and a physical KeyU that types another letter is not the chord.
+    const stay = pressed()
+    expect(await press({ ...cmdShiftU, key: 'H' })).toBe(true)
+    expect(pressed()).toBe(stay)
+  })
+
+  test('Ctrl+Shift+U toggles elsewhere; Cmd+Shift+U there does not', async () => {
+    vi.stubGlobal('navigator', PC)
+    await act(async () => root.render(h(Harness)))
+    expect(await press(cmdShiftU)).toBe(true)
+    expect(pressed()).toBe('false')
+    expect(await press(ctrlShiftU)).toBe(false)
+    expect(pressed()).toBe('true')
+    expect(await press({ ...ctrlShiftU, metaKey: true })).toBe(true)
+    expect(pressed()).toBe('true')
+  })
+
+  test.each([
+    ['Alt+W', { key: 'w', code: 'KeyW', altKey: true }],
+    ['Option+W (∑)', { key: '∑', code: 'KeyW', altKey: true }],
+    ['Alt+Shift+W', { key: 'W', code: 'KeyW', altKey: true, shiftKey: true }],
+    ['plain w', { key: 'w', code: 'KeyW' }],
+    ['plain u', { key: 'u', code: 'KeyU' }],
+    ['Cmd+U', { key: 'u', code: 'KeyU', metaKey: true }],
+    ['Shift+U', { key: 'U', code: 'KeyU', shiftKey: true }],
+    ['Cmd+Alt+Shift+U', { ...cmdShiftU, altKey: true }],
+  ] satisfies [string, KeyboardEventInit][])('%s neither toggles nor is prevented, wherever typed', async (_name, init) => {
+    vi.stubGlobal('navigator', MAC)
+    await act(async () => root.render(h(Harness)))
+    for (const [, make] of sources()) {
+      expect(await press(init, make())).toBe(true)
+      expect(pressed()).toBe('false')
+    }
+  })
+
+  test('already-handled, repeating and composing keydowns are ignored and left alone', async () => {
+    vi.stubGlobal('navigator', MAC)
+    await act(async () => root.render(h(Harness)))
+    expect(await press({ ...cmdShiftU, repeat: true })).toBe(true)
+    expect(await press({ ...cmdShiftU, isComposing: true })).toBe(true)
+    const handled = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...cmdShiftU })
+    const claim = (e: Event) => e.preventDefault()
+    document.body.addEventListener('keydown', claim, { once: true })
+    await act(async () => void document.body.dispatchEvent(handled))
+    expect(pressed()).toBe('false')
+  })
+
+  test('the tooltip and aria-keyshortcuts show the real chord for the platform', async () => {
+    vi.stubGlobal('navigator', MAC)
+    await act(async () => root.render(h(Harness)))
+    expect(button().getAttribute('aria-keyshortcuts')).toBe('Meta+Shift+U')
+    await act(async () => button().focus())
+    expect(document.body.textContent).toContain('Wide layout (⇧⌘U)')
+    expect(document.body.textContent).not.toContain('⌥W')
+
+    await act(async () => root.unmount())
+    root = createRoot(host)
+    vi.stubGlobal('navigator', PC)
+    await act(async () => root.render(h(Harness)))
+    expect(button().getAttribute('aria-keyshortcuts')).toBe('Control+Shift+U')
+    await act(async () => button().focus())
+    expect(document.body.textContent).toContain('Wide layout (Ctrl+Shift+U)')
   })
 })

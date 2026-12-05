@@ -1,4 +1,4 @@
-import { SlidersHorizontal } from 'lucide-react'
+import { ChevronDown, SlidersHorizontal } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -9,7 +9,6 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { cn } from '@/lib/utils'
 import type { TaskState } from '@/rpc/bindings/method.roster.output'
 import { type BoardSearch, PRESETS, activePreset, applyPreset, filterCount } from './boardMemory'
-import { FilterChips } from './FilterChips'
 import { PRIORITIES, STATES } from './helpers'
 
 /** How long typing rests before the title search reaches the URL. */
@@ -122,23 +121,24 @@ export function FilterControls({ search, onChange }: { search: BoardSearch; onCh
 
 /**
  * The "Filters" button: a popover on desktop with the controls; on a phone a bottom sheet that also holds the search
- * box and the chips row (they do not fit the bar), the button reading `Filters (n)`.
+ * box (it does not fit the bar), the button reading `Filters (n)`, with a chevron beside it that collapses the chips
+ * row the page shows under the bar (`chipsOpen`, owned by the board; the chips are not repeated in the sheet).
  */
 export function FilterMenu({
   search,
-  shown,
-  total,
   phone,
   onChange,
+  chipsOpen,
+  onChipsOpenChange,
 }: {
   search: BoardSearch
-  shown: number
-  total: number
   phone: boolean
   onChange(patch: Partial<BoardSearch>): void
+  chipsOpen: boolean
+  onChipsOpenChange(open: boolean): void
 }) {
   const n = filterCount(search)
-  return (
+  const menu = (
     <ResponsivePopover
       title="Filter tasks"
       side="bottom"
@@ -146,7 +146,7 @@ export function FilterMenu({
       popoverClassName="w-80"
       showTitle
       trigger={
-        <Button variant="outline" size="sm" className="text-[13px]" aria-label={n > 0 ? `Filters, ${n} active` : 'Filters'}>
+        <Button variant="outline" size="sm" className={cn('text-[13px]', phone && 'h-11 rounded-r-none')} aria-label={n > 0 ? `Filters, ${n} active` : 'Filters'}>
           <SlidersHorizontal /> Filters
           {phone ? n > 0 && ` (${n})` : n > 0 && <Badge className="h-4 min-w-4 justify-center px-1 text-[10px]">{n}</Badge>}
         </Button>
@@ -155,8 +155,23 @@ export function FilterMenu({
       <div className="flex flex-col gap-3 p-2">
         {phone && <SearchBox value={search.q} onCommit={(q) => onChange({ q })} className="w-full" />}
         <FilterControls search={search} onChange={onChange} />
-        {phone && <FilterChips search={search} shown={shown} total={total} onChange={onChange} className="border-t border-border-subtle pt-3" />}
       </div>
     </ResponsivePopover>
+  )
+  if (!phone) return menu
+  return (
+    <div className="flex items-center" data-slot="filter-menu">
+      {menu}
+      <Button
+        variant="outline"
+        size="sm"
+        className="h-11 w-11 rounded-l-none border-l-0 px-0"
+        aria-label={chipsOpen ? 'Hide filter chips' : 'Show filter chips'}
+        aria-expanded={chipsOpen}
+        onClick={() => onChipsOpenChange(!chipsOpen)}
+      >
+        <ChevronDown className={cn('transition-transform', chipsOpen && 'rotate-180')} aria-hidden />
+      </Button>
+    </div>
   )
 }

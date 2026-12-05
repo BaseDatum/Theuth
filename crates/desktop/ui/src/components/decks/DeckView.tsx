@@ -36,7 +36,7 @@ import {
 } from 'lucide-react'
 import { type KeyboardEvent, useContext, useEffect, useMemo, useState } from 'react'
 import type { DeckInteractContextValue } from '@/components/chat/surface/deck-context'
-import { useLibraryOrigin } from '@/components/library/origin'
+import { keepLibraryOrigin, useLibraryOrigin } from '@/components/library/origin'
 import { SidebarLead } from '@/components/nav/SectionBand'
 import { useInsideTile, useSetTileTitle } from '@/components/tiles/tile-context'
 import { Button } from '@/components/ui/button'
@@ -1173,7 +1173,7 @@ function DeckViewInner({
         <Link
           to="/decks/$id"
           params={{ id: deckId }}
-          search={section ? { section } : {}}
+          search={(prev) => ({ ...keepLibraryOrigin(prev), ...(section ? { section } : {}) })}
           data-deck-view-live
           className="inline-flex items-center rounded-md border border-border-subtle px-2.5 py-1 text-xs font-medium text-fg-secondary hover:bg-layer-2 hover:text-fg-primary"
         >
@@ -1830,7 +1830,7 @@ function DeckViewInner({
                   <Link
                     to="/decks/$id"
                     params={{ id: deckId }}
-                    search={snapshotId ? { snapshot: snapshotId } : {}}
+                    search={(prev) => ({ ...keepLibraryOrigin(prev), ...(snapshotId ? { snapshot: snapshotId } : {}) })}
                     className="inline-block text-fg-secondary underline hover:text-fg-primary"
                   >
                     Show all sections

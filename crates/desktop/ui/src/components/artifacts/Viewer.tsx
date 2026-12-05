@@ -8,7 +8,7 @@ import { notify as toast } from '@/lib/notify'
 import { Streamdown } from 'streamdown'
 import { AppView } from '@/components/apps/AppView'
 import { ArchiveView } from '@/components/artifacts/ArchiveView'
-import { sessionLabel } from '@/components/artifacts/List'
+import { sessionLabel } from '@/components/artifacts/sessionLabel'
 import { MermaidView } from '@/components/artifacts/MermaidView'
 import { Model3DView } from '@/components/model3d/Model3DView'
 import { classifyArtifactRoute } from '@/components/model3d/rpc'
@@ -25,6 +25,7 @@ import { Img, useDocumentUrl, useFileUrl } from '@/components/chat/Attachments'
 import { HtmlPage } from '@/components/chat/HtmlPage'
 import { CitationsProvider, References } from '@/components/chat/Citations'
 import { fenced, markdownComponents, plugins, rehypePlugins, shikiTheme } from '@/components/chat/MessageAssistant'
+import { useOriginBandShown } from '@/components/nav/SectionBand'
 import { SectionRow } from '@/components/nav/SectionRow'
 import { SearchReturn } from '@/components/sidebar/SearchReturn'
 import { SearchTrigger } from '@/components/sidebar/SearchTrigger'
@@ -45,7 +46,7 @@ import { PopoutLoadingPhase } from '@/components/launch/PopoutLoadingScreen'
 import { POPOUT, isSoloPopout, openPopout } from '@/lib/popout'
 import { privateOwner } from '@/lib/private'
 import { queryKeys, useApi } from '@/lib/rpc'
-import { libraryReturnSearch, useLibraryOrigin } from '@/components/library/origin'
+import { keepLibraryOrigin, libraryBackTarget, useLibraryOrigin } from '@/components/library/origin'
 import { isSearchDestination, useSearchOrigin } from '@/lib/search'
 import { cn } from '@/lib/utils'
 import { useEngines } from '@/link/engines'
@@ -681,7 +682,7 @@ export function Viewer() {
     if (!mobile) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
-      void (fromLibrary ? navigate({ to: '/library', search: libraryReturnSearch() }) : navigate({ to: '/artifacts' }))
+      void navigate(libraryBackTarget(fromLibrary))
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -746,7 +747,7 @@ export function Viewer() {
               onOpenChange={(open) => {
                 if (open) setVersionsRequested(true)
               }}
-              onValueChange={(id) => void navigate({ to: '/artifacts/$callId', params: { callId: id } })}
+              onValueChange={(id) => void navigate({ to: '/artifacts/$callId', params: { callId: id }, search: (prev) => keepLibraryOrigin(prev) })}
             >
               <SelectTrigger size="sm" className="h-8 shrink-0 text-xs" aria-label="Version">
                 <SelectValue />
@@ -802,15 +803,15 @@ export function Viewer() {
 }
 
 /**
- * The bar over the pane body. In the shell (97b) it is the 44 px `SectionRow` under the Explorer's band, lined up with
- * the rail's filter row; a popped window keeps the 52 px drag bar (back chevron and search trigger under `md`, 49 §5.1).
+ * The bar over the pane body. In the shell (97b) it is the 44 px `SectionRow`; a popped window keeps the 52 px drag bar
+ * (back chevron and search trigger under `md`, 49 §5.1). Back is the Library: its saved filter when this page was opened
+ * from it, else its Artifacts chip. Where the shell already draws the Library band (opened from the Library, main window)
+ * the row has no second back control.
  */
 function Frame({ title, actions, children }: { title?: ReactNode; actions?: ReactNode; children: ReactNode }) {
-  // Opened from the full Library: the shell's Library band is the way back on desktop; the phone chevron goes there too.
-  const fromLibrary = useLibraryOrigin()
-  const backTo = fromLibrary ? '/library' : '/artifacts'
-  const backSearch = fromLibrary ? libraryReturnSearch() : undefined
-  const backLabel = fromLibrary ? 'Back to Library' : 'Back to artifacts'
+  const back = libraryBackTarget(useLibraryOrigin())
+  const bandShown = useOriginBandShown()
+  const backLabel = 'Back to Library'
   return (
     <article className="flex min-h-0 min-w-0 flex-1 flex-col">
       {isSoloPopout() ? (
@@ -819,7 +820,7 @@ function Frame({ title, actions, children }: { title?: ReactNode; actions?: Reac
           className="flex h-[52px] shrink-0 items-center gap-1 border-b border-border-subtle px-3"
         >
           <Button asChild variant="ghost" size="icon-sm" className="md:hidden" aria-label={backLabel}>
-            <Link to={backTo} search={backSearch}>
+            <Link to={back.to} search={back.search}>
               <ChevronLeft />
             </Link>
           </Button>
@@ -828,7 +829,7 @@ function Frame({ title, actions, children }: { title?: ReactNode; actions?: Reac
           <SearchTrigger className="md:hidden" />
         </header>
       ) : (
-        <SectionRow back={{ to: backTo, label: backLabel, search: backSearch, className: 'md:hidden' }}>
+        <SectionRow back={bandShown ? undefined : { to: back.to, label: backLabel, search: back.search }}>
           {title ?? <span className="flex-1" />}
           {actions}
         </SectionRow>

@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { Contact, Monitor } from 'lucide-react'
 import { expect, test, vi } from 'vitest'
 import { InsideTileProvider } from '@/components/tiles/tile-context'
-import { rememberLibraryReturn, resetLibraryReturn } from '@/components/library/origin'
+import { rememberLibraryReturn, resetLibraryReturn, withLibraryOrigin } from '@/components/library/origin'
 import { LibraryOriginBand, SectionBand, TabBand } from './SectionBand'
 
 type State = { location: { pathname: string; search: Record<string, unknown> } }
@@ -265,4 +265,50 @@ test('695f inside a view tile there is no origin band, and a page SectionBand ke
   expect(renderToStaticMarkup(createElement(InsideTileProvider, null, createElement(LibraryOriginBand)))).toBe('')
   expect(renderToStaticMarkup(createElement(InsideTileProvider, null, createElement(SectionBand, { group: 'library' })))).toContain('data-library-back-band')
   env.search = {}
+})
+
+// A plain "← Library" (the page's own band, `from` lost) falls back to the saved filter only when the user opened an item
+// from the Library recently; `from=library` itself (a tile or pop-out page, where the shell band is absent) always restores.
+const plainHref = () => {
+  env.pathname = '/notes/n1'
+  const html = render('library')
+  return /data-library-back-band[\s\S]*?href="([^"]+)"/.exec(html)![1]!.replaceAll('&amp;', '&')
+}
+
+test('plain Library band: bare /library when nothing was opened from the Library', () => {
+  resetLibraryReturn()
+  rememberLibraryReturn({ q: 'budget', sort: 'name' })
+  env.search = {}
+  expect(plainHref()).toBe('/library')
+  resetLibraryReturn()
+})
+
+test('plain Library band: restores the saved filter after an item was opened from the Library, until that goes stale', () => {
+  resetLibraryReturn()
+  rememberLibraryReturn({ q: 'budget', sort: 'name' })
+  const now = vi.spyOn(Date, 'now')
+  const t0 = 1_800_000_000_000
+  now.mockReturnValue(t0)
+  void withLibraryOrigin((() => Promise.resolve()) as never)({ to: '/notes/$id', params: { id: 'n1' } } as never)
+  env.search = {}
+  now.mockReturnValue(t0 + 5 * 60_000)
+  const fresh = new URL(plainHref(), 'http://x')
+  expect(fresh.pathname).toBe('/library')
+  expect(fresh.searchParams.get('q')).toBe('budget')
+  expect(fresh.searchParams.get('sort')).toBe('name')
+  now.mockReturnValue(t0 + 31 * 60_000)
+  expect(plainHref()).toBe('/library')
+  now.mockRestore()
+  resetLibraryReturn()
+})
+
+test('plain Library band: with ?from=library present (no shell band: a tile) the saved filter is restored regardless of age', () => {
+  resetLibraryReturn()
+  rememberLibraryReturn({ q: 'budget' })
+  env.search = { from: 'library' }
+  env.popout = { kind: 'page' }
+  expect(new URL(plainHref(), 'http://x').searchParams.get('q')).toBe('budget')
+  env.popout = null
+  env.search = {}
+  resetLibraryReturn()
 })
