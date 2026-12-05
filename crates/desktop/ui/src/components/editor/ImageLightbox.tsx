@@ -2,7 +2,7 @@ import { Check, Copy, Download, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-rea
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
-import { extOf, saveBlob, triggerDownload } from '@/lib/files'
+import { blobOfUrl, extOf, peekBlob, saveBlob, saveLabel, saveOrOfferShare, sharesFiles, triggerDownload } from '@/lib/files'
 import { notify as toast } from '@/lib/notify'
 import { isDesktop, openExternal } from '@/lib/platform'
 import { useConnection } from '@/store/connection'
@@ -91,10 +91,20 @@ export function imageToPngBlob(src: string, imgEl?: HTMLImageElement | null): Pr
 
 /**
  * Tauri-safe image download: on desktop shells, persists via `saveBlob` (attachment store + Finder reveal);
+ * on iOS, opens the share sheet (`saveOrOfferShare`: in the tap when `src` is a cached blob, else after a "Share" toast);
  * on web/mobile (or when disconnected), triggers a standard `<a download>` (or external open for cross-origin URLs).
  */
 export async function downloadImage(src: string, filename: string): Promise<void> {
   if (!src) return
+  if (sharesFiles()) {
+    try {
+      await saveOrOfferShare(filename, peekBlob(src), () => blobOfUrl(src))
+    } catch (err) {
+      if (!/^https?:/i.test(src)) throw err
+      openExternal(src)
+    }
+    return
+  }
   if (isDesktop()) {
     const api = useConnection.getState().api
     if (api) {
@@ -434,7 +444,7 @@ export function ImageLightbox({ open, src: initialSrc, resolveSrc, name, caption
           <button type="button" className={iconBtn} aria-label="Copy image" title="Copy image" disabled={!resolvedSrc || loadError} onClick={handleCopy}>
             {copied ? <Check className="size-4 text-success" /> : <Copy className="size-4" />}
           </button>
-          <button type="button" className={iconBtn} aria-label="Download image" title="Download" disabled={!resolvedSrc || loadError} onClick={handleDownload}>
+          <button type="button" className={iconBtn} aria-label={saveLabel('image')} title={saveLabel()} disabled={!resolvedSrc || loadError} onClick={handleDownload}>
             <Download className="size-4" />
           </button>
           <span className="mx-1 h-4 w-px bg-border-subtle" aria-hidden />

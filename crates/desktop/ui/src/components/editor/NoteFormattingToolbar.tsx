@@ -33,7 +33,7 @@ import {
 } from 'lucide-react'
 import { type ComponentType, type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useState } from 'react'
 import { type LinkPopoverTrigger, formatEditorShortcut } from '@/components/editor/editorShortcuts'
-import { extFor, isLocal, readBytes, saveBlob, triggerDownload } from '@/lib/files'
+import { extFor, isLocal, peekBlob, readBytes, saveBlob, saveOrOfferShare, sharesFiles, triggerDownload } from '@/lib/files'
 import { notify } from '@/lib/notify'
 import { container, isMobile, openExternal } from '@/lib/platform'
 import { useEngines } from '@/link/engines'
@@ -401,6 +401,20 @@ export async function downloadNoteBlockFile({
       }
       throw err
     }
+  }
+
+  // iOS: `<a download>` is ignored in WKWebView — the share sheet, in the tap's turn when the attachment is cached.
+  if (sharesFiles()) {
+    try {
+      await saveOrOfferShare(displayName, peekBlob(url), () => fetchBlockBlob({ url, resolveFileUrl, api }))
+    } catch (err) {
+      if (!isAttachmentPath(url) && /^https?:/i.test(url)) {
+        openExternal(url)
+        return
+      }
+      throw err
+    }
+    return
   }
 
   if (isAttachmentPath(url)) {

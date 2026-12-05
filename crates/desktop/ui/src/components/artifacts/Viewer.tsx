@@ -38,7 +38,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useSearchFocus } from '@/hooks/use-search-focus'
 import { parseCsv } from '@/lib/csv'
-import { extOf, fmtBytes, isLocal, readBytes } from '@/lib/files'
+import { extOf, fmtBytes, isLocal, readBytes, saveLabel } from '@/lib/files'
 import { touch } from '@/lib/platform'
 import { isIosDevice } from '@/lib/ios-zoom-guard'
 import { isMacDesktop } from '@/lib/hotkeys'
@@ -609,7 +609,7 @@ function Body({ a, fill, popped }: { a: Artifact; fill: boolean; popped: boolean
         <span className="text-sm">{a.mime}</span>
         <Button variant="outline" onClick={() => saveAs(api, a, isLocal(active)).catch(fail)}>
           <Download />
-          {isLocal(active) ? 'Save as…' : 'Download'}
+          {isLocal(active) ? 'Save as…' : saveLabel()}
         </Button>
       </div>
     )
