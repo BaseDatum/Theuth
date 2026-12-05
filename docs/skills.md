@@ -25,8 +25,11 @@ missing directory means no skills.
 | any other `*.md`              | one skill                                                  |
 | `README.md`, `LICENSE.md`, `CHANGELOG.md`, `CONTRIBUTING.md` (any case) | ignored |
 | `.git/`, other extensions     | ignored                                                    |
+| `learned/`, `retired/` (top level of `skills/`) | not skills: dreaming's per-skill notes and the skills it retired |
 
-Subdirectories are for organisation only; they do not affect names.
+Subdirectories are for organisation only; they do not affect names. The
+top-level `*.md` skill files replicate to the other engines of your mesh;
+directory skills and git clones do not (sync clones with `sync_skills`).
 
 ## Front matter
 
@@ -37,8 +40,10 @@ Optional YAML between `---` delimiters at the top of the file:
 | `name`        | file stem, or directory name for `SKILL.md` |                                                |
 | `description` | first non-empty line of the body         | shown in the index                                |
 | `always`      | `false`                                  | `true`: body inlined into the system prompt, not indexed |
+| `origin`      | none                                     | `dreaming` marks a skill the nightly routine made; such skills list after the others and only those can be retired by it |
 | `notebook_insight` | `false`                             | `true`: listed by `insight_skills()`; `insight_run(source, {skill})` uses the body as the instruction and the description as the section heading (design 144 §4.3) |
 
+Invalid front matter logs a warning and the whole file is used as the body.
 Unknown keys (`license`, `allowed-tools`, `metadata`, …) are ignored, so
 third-party `SKILL.md` repos load as they are. The body is everything after
 the front matter. A file with no front matter is still a skill. Duplicate
@@ -69,10 +74,11 @@ manifest. Its skills show `[repo-name]` in `/skills` and refuse `add_skill` /
 |                      | `remove_skill_repo` | `rm -rf skills/<name>` if it has `.git`                       |
 | `/skills sync`       | `sync_skills`       | `git pull --ff-only` in every repo; per-repo `updated` / `unchanged` / `error` |
 
-Names are `[a-z0-9][a-z0-9._-]*`. Git is the user's `git` binary; without it
+Names given to `add_skill` and repo clone names are `[a-z0-9][a-z0-9._-]*`. Git is the user's `git` binary; without it
 the repo operations report that and everything else works. Changes are live
 on the next model call. Same operations over RPC: `list_skills`, `load_skill`,
-`use_skill`, `add_skill`, `remove_skill`, `add_skill_repo`, `remove_skill_repo`,
+`use_skill` (`session?`, `name`, `args`, `files?`), `use_skills` (several skills in
+one input), `add_skill`, `remove_skill`, `add_skill_repo`, `remove_skill_repo`,
 `sync_skills`.
 
 ## Example
@@ -108,6 +114,16 @@ Never run `git push`.
 Call `load_skill()` (python: `await load_skill(name="…")`) to get a skill's full instructions.
 - commit: Write a conventional commit message for staged changes
 ```
+
+## Bundled skills
+
+On every start the binary rewrites the skills it owns when their text
+differs (edits to them are overwritten; everything else in `skills/` is never
+touched): `harness`, `visualize`, `pdf`, `loops`, `routines`, `apps`, `notes`,
+`board`, `whiteboard`, `decks`, `environments`, `decide`, `double`,
+`native-apps`, `cells`, `forma`, `svg-craft`. Plugins add `autoresearch` and
+`dreaming` (while enabled) and `codeindex` (a copy you edited is kept). The
+site's [Skills reference](/docs/reference/skills) lists what each one covers.
 
 ## prompt.md
 
