@@ -60,6 +60,10 @@ const REVOKE_TIMEOUT: Duration = Duration::from_secs(3);
 const KEEPALIVE: Duration = Duration::from_secs(300);
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// Retry backoff when a peer with a pinned ML-KEM key answers `CLOSE 3` (Refused):
+/// a mixed-version hub failover (241 §5.5) can transiently refuse v2 handshakes, so
+/// keep retrying slowly (capped at 5 min) instead of permanently terminating `control()`.
+const PINNED_REFUSED_BACKOFF: Duration = Duration::from_secs(5 * 60);
 const STABLE_AFTER: Duration = Duration::from_secs(60);
 
 /// The plugin.
@@ -246,8 +250,12 @@ fn start_control(ctx: &Arc<Ctx>, id: String) {
 enum Ended {
     /// Relay or node closed; `Some` = when the session came up.
     Closed(Option<Instant>),
-    /// `CLOSE 3` at the handshake: the node no longer knows us.
+    /// `CLOSE 3` at the handshake without a pinned ML-KEM key: the node no longer knows us.
     Revoked,
+    /// `CLOSE 3` at the handshake while `mlkem_pub` is pinned: may be a transient mixed-version
+    /// hub failover (241 §5.5) rather than true revocation; retry with long backoff instead of
+    /// terminating `control()`.
+    RefusedPinned,
 }
 
 /// One node's control conn for the process lifetime: park, `IK` mode 0,
@@ -256,10 +264,17 @@ async fn control(ctx: Arc<Ctx>, id: String, cancel: CancellationToken) {
     ctx.register(&id).await;
     let mut backoff = BACKOFF_MIN;
     while !cancel.is_cancelled() {
+        let mut pinned_refused = false;
         match session(&ctx, &id, &cancel).await {
             Ok(Ended::Revoked) => {
                 revoked(&ctx, &id).await;
                 return;
+            }
+            Ok(Ended::RefusedPinned) => {
+                tracing::warn!(
+                    "node {id}: handshake refused (CLOSE 3) with pinned ML-KEM key; retrying in {PINNED_REFUSED_BACKOFF:?}"
+                );
+                pinned_refused = true;
             }
             Ok(Ended::Closed(since)) => {
                 if since.is_some_and(|t| t.elapsed() >= STABLE_AFTER) {
@@ -272,12 +287,19 @@ async fn control(ctx: Arc<Ctx>, id: String, cancel: CancellationToken) {
         if cancel.is_cancelled() {
             break;
         }
-        let jitter = backoff.mul_f64(rand::random_range(0.8..1.2));
+        let wait = if pinned_refused {
+            PINNED_REFUSED_BACKOFF
+        } else {
+            backoff
+        };
+        let jitter = wait.mul_f64(rand::random_range(0.8..1.2));
         tokio::select! {
             _ = cancel.cancelled() => break,
             _ = tokio::time::sleep(jitter) => {}
         }
-        backoff = (backoff * 2).min(BACKOFF_MAX);
+        if !pinned_refused {
+            backoff = (backoff * 2).min(BACKOFF_MAX);
+        }
     }
 }
 
@@ -310,7 +332,13 @@ async fn session(ctx: &Arc<Ctx>, id: &str, cancel: &CancellationToken) -> anyhow
     let (transport, hello_bytes) =
         match conn::handshake(&mut sock, &ctx.identity, &key, mlkem_pub.as_ref(), 0).await {
             Ok(t) => t,
-            Err(HandshakeError::Refused) => return Ok(Ended::Revoked),
+            Err(HandshakeError::Refused) => {
+                return Ok(if mlkem_pub.is_some() {
+                    Ended::RefusedPinned
+                } else {
+                    Ended::Revoked
+                });
+            }
             Err(HandshakeError::Offline) => return Ok(Ended::Closed(None)),
             Err(HandshakeError::Other(e)) => return Err(e),
         };
@@ -428,8 +456,8 @@ fn precheck(
     key: &str,
     given: Option<&str>,
 ) -> Result<(Parsed, String), String> {
-    let parsed =
-        link::pairing::parse(key).ok_or("not a pairing key (expected https://<relay>/link#1.…)")?;
+    let parsed = link::pairing::parse(key)
+        .ok_or("not a pairing key (expected https://<relay>/link#1.… or #2.…)")?;
     if parsed.relay_host.is_empty() {
         return Err("pairing key has no relay host".into());
     }

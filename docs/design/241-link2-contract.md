@@ -128,7 +128,7 @@ Inspecting `snow` 0.10.0 directly (`snow-0.10.0/src/params/patterns.rs#L534-L545
    - Fresh encapsulation per connection: `(ct, mlkem_ss) = ML-KEM-768.Encaps(responder_mlkem_pub)`.
    - Derives `handshake_psk = HKDF-SHA256("theuth-link-2", mlkem_ss, "session")`.
    - Builds `Noise_IKpsk2_25519_AESGCM_SHA256` initiator with `prologue_v2` and `psk(2, handshake_psk)`.
-   - Sends `OP_DATA` carrying msg 1 (`1184` or `1185` bytes total) with payload:
+   - Sends `OP_DATA` carrying msg 1 (`1185` (mode 0) or `1186` bytes total) with payload:
      ```
      payload1 = 0x01 (1B kind = Session) ‖ ct (1088B) ‖ ([] for mode 0, else [mode: u8])
      ```
@@ -297,3 +297,14 @@ JSON extensions (all optional, serde skip_serializing_if = Option::is_none):
    - **V3 — Tamper / negative cases:** Flip 1 bit in `ct` → implicit rejection yields wrong `mlkem_ss` → wrong `psk2` → initiator rejects `msg2` AEAD tag (and responder never enrolls); wrong `pairing_psk` → initiator rejects `msg2`; cross-version replay (link-2 `msg1` fed to link-1-only responder or link-1 `msg1` with modified prologue) → refused.
    - **V4 — Link-1 regression + opportunistic upgrade:** Link-1 `IK` session returns `SessionHello { mlkem_pub: Some(...) }`; TS `LinkTransport` persists `mlkemPub` and reconnects using v2 `IKpsk2`.
    - **V5 — Relay `NKpsk2` & fallback (`crates/relay/tests/link2_uplink.rs`):** Upgraded engine ↔ upgraded relay negotiates `theuth-link-2` (`NKpsk2`); upgraded engine ↔ v1-only mock relay falls back to `theuth-link-1` (`NK`) while upgraded device ↔ upgraded engine still completes `theuth-link-2` `IKpsk2` end-to-end through that v1-only relay.
+
+---
+
+## 7. Review fixes (2026-12-05)
+
+1. **Atomic device-key rotation (`crates/secrets/src/vault/rotation.rs`):** `rotate_device_key()` verifies both `mesh/device_key` and `mesh/device_mlkem_key` versions and writes both rows in a single `BEGIN IMMEDIATE` transaction, refreshing the in-memory cache and emitting one change notification after commit. `finish_device_reset()` clears `device_reset_pending` in the same transaction so retries and post-commit restarts never rotate `mesh/device_key` twice.
+2. **MeshUplink restart race (`crates/link/src/state.rs`, `crates/link/src/mesh_uplink.rs`):** Added monotonic `State::mesh_uplink_gen` carried by each `MeshUplink`; `set_connected()` and frame handlers are no-ops unless the caller's generation still owns `State::mesh_uplink_gen`, preventing a stopping uplink's teardown from clobbering a replacement uplink's state or draining its conns.
+3. **`cache_mesh_identity` regression (`crates/link/src/lib.rs`):** Preserves the existing cached `Identity` when `existing.private == id.private && existing.mlkem.is_some() && id.mlkem.is_none()`.
+4. **Responder-side anti-downgrade (`crates/link/migrations/0005_device_v2_confirmed.sql`, `crates/link/src/{devices,store,follow,conn}.rs`):** Added nullable `v2_confirmed_ms INTEGER` on `devices` (replica-compatible), stamped when a device commits a v2 pairing (`0x02`) or completes its first v2 session (`0x01`). `conn::respond()` refuses link-1 `IK` (`CLOSE 3`) whenever `identity.mlkem.is_some()` and `v2_confirmed_ms` is set, while unconfirmed devices with `mlkem_pub` still receive link-1 + `SessionHello.mlkem_pub`. Unified `mlkem_pub` and `v2_confirmed_ms` onto `devices::Row`, removing unused `Devices::mlkem_pub` / `Store::device_mlkem_pub` accessors.
+5. **Atomic `identity.mlkem` creation & corrupt recovery (`crates/link/src/identity.rs`):** Writes the 64-byte seed to a sibling `0600` temp file, fsyncs, and publishes via `hard_link(tmp, path)` + `remove_file(tmp)` (preserving `AlreadyExists` race semantics without exposing a 0-byte file). Existing 0-byte or wrong-length `identity.mlkem` files are logged with a warning and atomically regenerated via temp + fsync + rename.
+6. **Cloud phone-only claim master password upgrade (`crates/desktop/ui/src/components/cloud/phoneLink.ts`):** When `linkNode()` connects without `mlkemPub` and the first `LinkTransport` connect learns `mlkem_pub` from `SessionHello`, it closes and reconnects once over `theuth-link-2` before calling `vaultApi(c).addPassword(null, password)` (unupgraded nodes stay on link-1).

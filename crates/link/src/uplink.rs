@@ -160,7 +160,11 @@ pub(crate) fn offered_subprotocol(identity: &Identity) -> &'static str {
 }
 
 /// Inspect the relay's `Sec-WebSocket-Protocol` response header: `true` for `theuth-link-2`,
-/// `false` for `theuth-link-1` (or absent in legacy/mock relays).
+/// `false` for `theuth-link-1` or absent.
+///
+/// Leaving `None` as link-1 fallback is intentional: older deployed relays and reverse proxies
+/// may omit echoing `Sec-WebSocket-Protocol` on upgrade while still speaking link-1 `NK`
+/// (and end-to-end device↔engine `theuth-link-2` `IKpsk2` still works opaquely over `OP_DATA`).
 pub(crate) fn selected_v2(
     resp: &tokio_tungstenite::tungstenite::handshake::client::Response,
 ) -> anyhow::Result<bool> {
@@ -171,6 +175,7 @@ pub(crate) fn selected_v2(
         .map(str::trim)
     {
         Some(PROTOCOL_V2) => Ok(true),
+        // Deployed relays may omit the response header; treat absent as link-1 NK.
         Some(PROTOCOL) | None => Ok(false),
         Some(other) => anyhow::bail!("unexpected relay subprotocol: {other}"),
     }

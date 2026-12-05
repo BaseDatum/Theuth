@@ -581,20 +581,24 @@ fn prologue_v2(id: &[u8; 32], mlkem_pub: &[u8; MLKEM768_PK_LEN]) -> [u8; 88] {
 }
 
 /// RFC 5869 HKDF-SHA256 with 32-byte output (contract §3.2, §4.1).
-fn hkdf_sha256_32(salt: &[u8], ikm: &[u8], info: &[u8]) -> [u8; 32] {
+fn hkdf_sha256_32(salt: &[u8], ikm: &[u8], info: &[u8]) -> zeroize::Zeroizing<[u8; 32]> {
     use hmac::{Hmac, KeyInit as _, Mac as _};
     use sha2::Sha256;
+    use zeroize::Zeroizing;
 
     type HmacSha256 = Hmac<Sha256>;
 
     let mut extract = HmacSha256::new_from_slice(salt).expect("HMAC accepts any key length");
     extract.update(ikm);
-    let prk = extract.finalize().into_bytes();
+    let prk = Zeroizing::new(extract.finalize().into_bytes());
 
     let mut expand = HmacSha256::new_from_slice(&prk).expect("HMAC accepts any key length");
     expand.update(info);
     expand.update(&[0x01]);
-    expand.finalize().into_bytes().into()
+    let okm = Zeroizing::new(expand.finalize().into_bytes());
+    let mut out = Zeroizing::new([0u8; 32]);
+    out.copy_from_slice(&okm);
+    out
 }
 
 /// Read one `OP_HELLO` (`conn = 0`) frame before `deadline`; closes the socket on failure.
@@ -1117,7 +1121,7 @@ mod tests {
         }
         let ss = dk.decapsulate_slice(&ct_bytes).unwrap();
         let psk = hkdf_sha256_32(PROTOCOL_V2.as_bytes(), ss.as_slice(), HKDF_INFO_UPLINK);
-        hs.set_psk(2, &psk).unwrap();
+        hs.set_psk(2, psk.as_slice()).unwrap();
 
         let n2 = hs.write_message(engine_caps_payload, &mut buf).unwrap();
         assert!(hs.is_handshake_finished());
