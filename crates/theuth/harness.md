@@ -25,7 +25,7 @@ real path. Everything below is relative to it.
 | `mcp/*.json` | MCP servers, one or many per file, any `mcp.json` shape | ~1 s (watched) |
 | `mcp/config.yaml` | risk gates per server / tool (below) | ~1 s (watched) |
 | `mcp/repos/` | `add_mcp_repo` clones; `cwd: "repos/<name>"` in an entry runs from one | - |
-| `oauth/<ns>.json`, `oauth/mcp/<server>.json` | login tokens (providers, MCP servers); 0600 | - |
+| `oauth/<ns>.json`, `oauth/mcp/<server>.json` | legacy/fallback login tokens (0600); replicated logins live in `secrets.sqlite` as vault rows `oauth/<ns>` (providers) and `oauth/mcp.<server>` (MCP servers) | - |
 | `acp/agents.yaml` | external harnesses runnable as subagents (`spawn_subagent{agent}`) | startup |
 | `knowledge/` | the knowledge bundle (markdown, git history); `knowledge.sqlite` is a derived index | live |
 | `sessions.sqlite` | every session's history; `/sessions`, `/resume <id>` | live |

@@ -1175,5 +1175,37 @@ impl ::tools::secrets::Secrets for GatedHook {
     }
 }
 
+/// The `tools::secrets` OAuth grants hook while the vault may be sealed: delegates to the open
+/// [`Vault`]'s [`::oauth::Grants`] implementation once unsealed, and refuses writes/removes with
+/// [`Gate::sealed_text`] while sealed.
+pub struct GatedGrants {
+    gate: Arc<Gate>,
+}
+
+impl GatedGrants {
+    /// Wrap `gate` as an [`::oauth::Grants`] handle.
+    pub fn new(gate: Arc<Gate>) -> Self {
+        Self { gate }
+    }
+}
+
+#[async_trait::async_trait]
+impl ::oauth::Grants for GatedGrants {
+    fn load(&self, ns: &str) -> Option<(u32, String)> {
+        let vault = self.gate.vault()?;
+        ::oauth::Grants::load(vault.as_ref(), ns)
+    }
+
+    async fn store(&self, ns: &str, json: &str, expected: Option<u32>) -> Result<bool, String> {
+        let vault = self.gate.vault().ok_or_else(|| self.gate.sealed_text())?;
+        ::oauth::Grants::store(vault.as_ref(), ns, json, expected).await
+    }
+
+    async fn remove(&self, ns: &str) -> Result<(), String> {
+        let vault = self.gate.vault().ok_or_else(|| self.gate.sealed_text())?;
+        ::oauth::Grants::remove(vault.as_ref(), ns).await
+    }
+}
+
 #[cfg(test)]
 mod tests;
