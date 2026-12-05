@@ -17,8 +17,13 @@ fn main() {
         println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
         // Keep the debug `t` and test Mach-O images below Apple Silicon's
         // 0x180000000 dyld shared cache base: STABS entries in __LINKEDIT push
-        // the linked binary over 2 GiB (dyld abort 134). `dev-full` (PROFILE =
-        // "dev-full") keeps STABS for debugger sessions.
+        // the linked binary over 2 GiB (dyld abort 134).
+        // Panic messages still keep file:line (compile-time `Location`, logged
+        // by the panic hook in `main.rs`); debug builds lose file:line only on
+        // backtrace frames and lldb source stepping. `--profile dev-full`
+        // (`PROFILE = "dev-full"`) keeps STABS for debugger sessions.
+        // Debug `t` is already ~2 GiB, so the next big dependency needs
+        // per-package `debug = false` in Cargo.toml.
         if std::env::var("PROFILE").as_deref() == Ok("debug") {
             println!("cargo:rustc-link-arg=-Wl,-S");
         }
