@@ -1,24 +1,24 @@
 ---
 title: Whiteboards
-description: An infinite spatial canvas (labelled Boards in the sidebar) for thinking, comparing variants, and annotating with freehand ink alongside your agents.
+description: An infinite spatial canvas (open from Library, `/whiteboards`) for thinking, comparing variants, and annotating with freehand ink alongside your agents.
 ---
 
 ## What a whiteboard is
 
-A **Whiteboard** is an infinite spatial canvas where you and your agents arrange versioned cards — HTML page mockups, diagrams, notes, code excerpts, diffs, images, terminals, web views, live tasks, live decks, and sticky notes — organized into frames and connected by explicit links.
+A **Whiteboard** is an infinite spatial canvas where you and your agents arrange versioned cards — HTML page mockups, diagrams, notes, code excerpts, diffs, images, terminals, web views, live tasks, live decks, 3D models, and sticky notes — organized into frames and connected by explicit links.
 
 Linear chat works well for step-by-step coding and debugging, but design and architecture work branches: comparing variants side by side, keeping requirements visible while a mockup evolves, and pointing directly at what to change. On a whiteboard, cards stay where they are placed, refinements stack as versions on the same card, rejected directions stay dimmed with their reason, and freehand ink marks carry visual feedback straight to the agent.
 
-> **Boards in the sidebar vs. explainer `board` notes vs. Decks**
+> **Whiteboards vs. explainer `board` notes vs. Decks**
 >
-> - **Whiteboards** (labelled **Boards** in the sidebar, `/whiteboards`) are infinite canvases of cards, frames, links, and ink (`DocKind::Whiteboard`, `wb_*` tools).
+> - **Whiteboards** (**Library › Whiteboards**, `/whiteboards`; **New board** in the Library popover creates one) are infinite canvases of cards, frames, links, and ink (`DocKind::Whiteboard`, `wb_*` tools).
 > - **Explainer boards** (`DocKind::Board`) are long-form, code-anchored notes that live under **Library › Notes** with a `board` badge. See [Documents, notes and boards](/docs/workspace/documents#explainer-boards-explanations-you-can-point-at).
 > - **Decks** (`/decks`) are live-updating operational dashboards backed by review-gated Monty Python scripts. See [Decks](/docs/workspace/decks).
 
 ## Opening and creating a whiteboard
 
-- **Sidebar:** click **Boards** in the sidebar (or the **Boards** icon in the collapsed icon rail) to open the quick menu with **New whiteboard**, your recent whiteboards, and **All whiteboards →** (`/whiteboards`). Drag **Boards** or any whiteboard item onto the workspace to open it as a pane.
-- **Library:** open **Library › Whiteboards** (`/whiteboards`) to browse, rename, or delete whiteboards.
+- **Library popover:** click **Library** in the sidebar, then **New board** (under *New*) to create a whiteboard, or pick one of your recent whiteboards. Drag a whiteboard row onto the workspace to open it as a pane.
+- **Library page:** open **Library › Whiteboards** (`/whiteboards`) to browse, rename, or delete whiteboards.
 - **From a chat:** ask an agent to create one (`wb_create`), or open an existing whiteboard beside the chat with `show_whiteboard`. An artifact card's menu also offers **Add to whiteboard…**, and a chat that creates, opens, or binds a whiteboard shows a **Whiteboard** entry in its composer activity bar.
 
 Opening a whiteboard from `/whiteboards/$id` fills the window or pane; opening it through `show_whiteboard` places it as a tile beside the chat on desktop (or full-window on iPad). Deleting sessions never deletes a whiteboard — whiteboards live independently in your document store (`~/.theuth/documents/<id>/`).
@@ -42,6 +42,7 @@ Every item on the canvas is a **card** with a kind, title, position, and state (
 | `view` | A live app route (such as `/tasks/graph?project=…`) |
 | `task` | Live task card synced from the task store (state, title, owner, priority, blockers) |
 | `deck` | Live reference to a [Deck](/docs/workspace/decks) (streams updates in place without rewriting the whiteboard) |
+| `model` | A 3D model artifact shown by reference in a viewer (optional camera `view` preset such as `iso`, `front`, `top`, `hero`; height 160–1200 px) |
 
 - **Version stacks:** refining a card (`wb_update`) pushes a new version onto the same card (`v2 of 2` scrubber) instead of littering the canvas. Sticky, note, diagram, and deck cards update in place.
 - **Frames:** group related cards (such as design variants at the same device preset) into a named region. Dragging a frame moves its member cards together.
@@ -60,10 +61,10 @@ Live cards sit under a transparent shield so panning and zooming never get trapp
 A whiteboard keeps its chrome out of the way. In the bottom-right sits the translucent **composer pill** (showing the bound session and an input field). Click the pill's grabber or tap empty canvas to raise the control cluster:
 
 - **Ink tools** (pen, marker, eraser, colour) — draw directly over cards or empty canvas. On iPad, Apple Pencil draws immediately while fingers pan and zoom (two-finger tap undoes, three-finger tap redoes), and Pencil double-tap / squeeze switches tools. On desktop or web, pick a pen tool or press `P` to draw with the pointer.
-- **+ Add** — place a sticky, note, artifact, file excerpt, diff, terminal, web view, image, or clipboard item.
+- **+ Add** — place a sticky, note, web view, image, app view, task cards, or clipboard item; inside a session-bound whiteboard also an artifact, file excerpt, diff, or terminal.
 - **Link** (`L`) — connect two cards explicitly.
 - **Frame** (`F`) — drag a named frame around cards.
-- **Select** (`V`) — lasso cards and ink to move, dim, delete, pin marks, or ask the agent about the selection.
+- **Hand** (`H`) — pan only; **Select** (`V`) — lasso cards and ink to move, dim, delete, pin marks, or ask the agent about the selection.
 - **Fit** (`⌘0` / `Ctrl+0`), **Outline** (`O`), **Follow** (let the agent pan/zoom your view with `wb_focus`), **Undo / Redo**, and **Present** (`Shift+P`).
 
 ### How ink reaches the agent
@@ -84,11 +85,14 @@ Freehand strokes anchored to a card follow a simple lifecycle:
 
 | Key | Action |
 | --- | --- |
-| `V` / `P` / `E` | Select / Pen / Eraser |
+| `V` / `H` / `P` / `E` | Select / Hand / Pen / Eraser |
 | `L` / `F` / `N` | Link mode / Frame / New sticky |
 | `O` | Toggle Outline view |
 | `Shift+P` | Toggle Present mode (`Esc` exits) |
 | `Space` + drag | Pan canvas |
+| `⌘Z` / `⇧⌘Z` (`Ctrl+Z` / `Ctrl+Y`) | Undo / redo |
+| `Delete` / `Backspace` | Archive selected cards, remove frames and links, erase selected ink |
+| `Enter` | Enter the selected live card |
 | `⌘0` (`Ctrl+0`) | Zoom to fit |
 | `⌘↩` (`Ctrl+Enter`) | Focus whiteboard composer |
 | `Esc` | Exit Present mode, leave an entered card, or clear tool/chrome |
