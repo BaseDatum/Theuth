@@ -506,6 +506,17 @@ mod tests {
     }
 
     #[test]
+    fn mentions_ignores_escaped_placeholders_and_handles_utf8() {
+        assert!(!mentions(&serde_json::json!({"a": r"\{{secret:GITHUB}}"})));
+        assert!(!mentions(&serde_json::json!({"a": r"é\{{secret:GITHUB}}→"})));
+        assert!(mentions(&serde_json::json!({"a": "é{{secret:GITHUB}}→"})));
+        assert!(mentions(&serde_json::json!({
+            "a": r"\{{secret:A}} {{secret:B}}"
+        })));
+        assert!(!mentions(&serde_json::json!({"a": r"é\"})));
+    }
+
+    #[test]
     fn identity_when_nothing_installed() {
         let mut args = serde_json::json!({"a": "{{secret:X}}"});
         assert_eq!(expand(&mut args), Ok(0));

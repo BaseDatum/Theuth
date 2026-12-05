@@ -2588,6 +2588,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn expand_backslash_escape_unknown_and_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = open(dir.path()).await;
+        v.set("tok", "super-secret-token-value", None, "user")
+            .await
+            .unwrap();
+
+        // Escaped unknown placeholder passes through literally (backslash removed, no error).
+        let mut unknown_esc = serde_json::json!({
+            "doc": r"quote \{{secret:MISSING}} literally"
+        });
+        assert_eq!(v.expand(&mut unknown_esc).unwrap(), 0);
+        assert_eq!(unknown_esc["doc"], "quote {{secret:MISSING}} literally");
+
+        // Escaped known placeholder passes through literally and never leaks the value.
+        let mut known_esc = serde_json::json!({
+            "cur": r"example: \{{secret:tok}}",
+            "prev": r"older: \{{secret:tok:-1}}",
+            "ext": r"ext: \{{secret:aws/prod/db#pw}}"
+        });
+        assert_eq!(v.expand(&mut known_esc).unwrap(), 0);
+        assert_eq!(known_esc["cur"], "example: {{secret:tok}}");
+        assert_eq!(known_esc["prev"], "older: {{secret:tok:-1}}");
+        assert_eq!(known_esc["ext"], "ext: {{secret:aws/prod/db#pw}}");
+        assert!(!known_esc.to_string().contains("super-secret-token-value"));
+
+        // Mixed escaped + unescaped and adjacent placeholders in one string.
+        let mut mixed = serde_json::json!({
+            "a": r"doc \{{secret:tok}} live {{secret:tok}} end",
+            "b": r"{{secret:tok}}\{{secret:MISSING}}\{{secret:tok}}"
+        });
+        assert_eq!(v.expand(&mut mixed).unwrap(), 2);
+        assert_eq!(
+            mixed["a"],
+            "doc {{secret:tok}} live super-secret-token-value end"
+        );
+        assert_eq!(
+            mixed["b"],
+            "super-secret-token-value{{secret:MISSING}}{{secret:tok}}"
+        );
+
+        // Unescaped behaviour and output scrubbing are unchanged.
+        let mut unescaped_err = serde_json::json!({"a": "{{secret:MISSING}}"});
+        assert_eq!(
+            v.expand(&mut unescaped_err).unwrap_err(),
+            "unknown secret MISSING; secret_list shows the names"
+        );
+        assert_eq!(
+            v.redact("leaked super-secret-token-value here"),
+            "leaked {{secret:tok}} here"
+        );
+    }
+
+    #[tokio::test]
+    async fn expand_utf8_boundaries_and_edge_cases() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = open(dir.path()).await;
+        v.set("X", "val-of-x-1234", None, "user").await.unwrap();
+
+        let mut args = serde_json::json!({
+            "mb_unescaped": "é{{secret:X}}→",
+            "mb_escaped_known": r"é\{{secret:X}}→",
+            "mb_escaped_unknown": r"é\{{secret:NOPE}}→",
+            "emoji_escaped": r"🦀\{{secret:X}}🎉",
+            "start_escaped": r"\{{secret:NOPE}}",
+            "end_escaped": r"é\{{secret:NOPE}}",
+            "end_unescaped": "é{{secret:X}}",
+            "lone_backslash_end": r"abc\",
+            "mb_backslash_end": r"é\",
+            "only_backslash": r"\",
+            "backslash_non_placeholder": r"é\{{notsecret}}"
+        });
+        assert_eq!(v.expand(&mut args).unwrap(), 2);
+        assert_eq!(args["mb_unescaped"], "éval-of-x-1234→");
+        assert_eq!(args["mb_escaped_known"], "é{{secret:X}}→");
+        assert_eq!(args["mb_escaped_unknown"], "é{{secret:NOPE}}→");
+        assert_eq!(args["emoji_escaped"], "🦀{{secret:X}}🎉");
+        assert_eq!(args["start_escaped"], "{{secret:NOPE}}");
+        assert_eq!(args["end_escaped"], "é{{secret:NOPE}}");
+        assert_eq!(args["end_unescaped"], "éval-of-x-1234");
+        assert_eq!(args["lone_backslash_end"], r"abc\");
+        assert_eq!(args["mb_backslash_end"], r"é\");
+        assert_eq!(args["only_backslash"], r"\");
+        assert_eq!(args["backslash_non_placeholder"], r"é\{{notsecret}}");
+    }
+
+    #[tokio::test]
     async fn redact_all_versions_and_base64() {
         let dir = tempfile::tempdir().unwrap();
         let v = open(dir.path()).await;
