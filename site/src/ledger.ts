@@ -122,7 +122,7 @@ export const LEDGER: { group: string; doc: string; items: [string, string, strin
       ],
       [
         "visualize",
-        "A mermaid, json-render or openui fence in the model's reply renders as a picture in the TUI and the app; on Slack, Signal, Telegram and WhatsApp a connected desktop or web client draws it as a PNG, and text stands in when none is open. json-render has a typed catalog of fifty-seven components: cards, tables, metrics, timelines, checklists, charts, state machines, swimlanes, a Graph with typed nodes and edges laid out by ELK. A block that fails to render goes back to the model for up to three fix-up rounds; you never see a red card, at worst one dim diagram omitted.",
+        "A mermaid, json-render or openui fence in the model's reply renders as a picture in the TUI and the app; on Slack, Signal, Telegram and WhatsApp a connected desktop or web client draws it as a PNG, and text stands in when none is open. json-render has a typed catalog of sixty-two components: cards, tables, metrics, timelines, checklists, charts, state machines, swimlanes, a Graph with typed nodes and edges laid out by ELK. A block that fails to render goes back to the model for up to three fix-up rounds; you never see a red card, at worst one dim diagram omitted.",
         "Architecture, flows and status boards arrive as one picture, on your phone's messenger too, and a typo in the picture is the model's problem, not yours.",
       ],
       [
@@ -274,7 +274,7 @@ export const LEDGER: { group: string; doc: string; items: [string, string, strin
       ],
       [
         "archive",
-        "Archive a chat from its row menu or the multi-select bar; archived trees collapse into one Archived group and stay searchable, marked. The title model also tags every session with up to four words, shown on the row and to a model picking peers.",
+        "Archive a chat from its row menu or the multi-select bar; archived trees collapse into one Archived group and stay searchable, marked. The title model also tags every session with up to four keywords, shown on the row and to a model picking peers.",
         "The sidebar shows what you are working on without deleting what you might need.",
       ],
       [
