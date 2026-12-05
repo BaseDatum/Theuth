@@ -75,6 +75,9 @@ struct Retry {
     /// on that draft, so it is no failure the user sees — no warning, no
     /// notice, not `stalled` — only a backoff.
     kept: bool,
+    /// Non-retryable failure (e.g. HTTP 400 rejecting a thinking parameter):
+    /// logged once at WARN and parked until a compactor switch or manual retry.
+    parked: bool,
 }
 
 impl Retry {
@@ -84,11 +87,23 @@ impl Retry {
     /// environmental error (401, no credit, unknown model) fails every unit
     /// and must stall visibly, not fold the whole backlog.
     fn mechanical(&self, last_ok: Option<Instant>) -> bool {
-        self.cost
-            || (self.hard >= MECH_AFTER
-                && self.since.elapsed() >= MECH_AGE
-                && last_ok.is_some_and(|t| t > self.since))
+        !self.parked
+            && (self.cost
+                || (self.hard >= MECH_AFTER
+                    && self.since.elapsed() >= MECH_AGE
+                    && last_ok.is_some_and(|t| t > self.since)))
     }
+}
+
+/// An HTTP 400 whose error text mentions `thinking` (e.g. Anthropic rejecting
+/// `thinking: disabled` on Sonnet/Opus 5.5) will never succeed on retry:
+/// log once at WARN and park the node until a compactor switch or manual retry.
+fn is_thinking_400(e: &str) -> bool {
+    let lower = e.to_ascii_lowercase();
+    lower.contains("thinking")
+        && lower
+            .split(|c: char| !c.is_ascii_digit())
+            .any(|tok| tok == "400")
 }
 
 /// R2-2: a failure that is no provider's transient refusal but the call
@@ -435,6 +450,7 @@ impl State {
                 r.at = now;
                 r.hard = 0;
                 r.cost = false;
+                r.parked = false;
             }
             for n in live.tripped.values_mut() {
                 *n = (*n).min(TRIP_LIMIT - 1);
@@ -789,7 +805,7 @@ impl Live {
                     .filter(|(_, r)| !r.kept)
                     .max_by(|a, b| a.1.failures.cmp(&b.1.failures).then(b.0.cmp(a.0)))
             })?;
-        let next_retry_at = (!self.running.contains(key)).then(|| {
+        let next_retry_at = (!self.running.contains(key) && !r.parked).then(|| {
             let left = r.at.saturating_duration_since(Instant::now());
             (Utc::now() + chrono::Duration::from_std(left).unwrap_or_default())
                 .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
@@ -811,7 +827,9 @@ impl Live {
             return false;
         }
         let front = (0u8, self.frontier(cfg));
-        self.failed.get(&front).is_some_and(|r| r.failures >= 2)
+        self.failed
+            .get(&front)
+            .is_some_and(|r| r.failures >= 2 || r.parked)
     }
 
     /// 137G: the unsettled level-0 backlog; `None` when empty and not paused.
@@ -1911,7 +1929,11 @@ fn schedule(state: &Arc<State>) {
     let drafting = live.drafting();
     let frontier = if drafting { t } else { live.frontier(cfg) };
     let due = |live: &Live, key: &(u8, u64)| {
-        !live.running.contains(key) && live.failed.get(key).is_none_or(|r| r.at <= now)
+        !live.running.contains(key)
+            && live
+                .failed
+                .get(key)
+                .is_none_or(|r| !r.parked && r.at <= now)
     };
     let level0_busy = live.running.iter().any(|k| k.0 == 0);
     let merging = live.running.iter().any(|k| k.0 > 0);
@@ -2936,6 +2958,7 @@ fn record_failure(state: &State, live: &mut Live, key: (u8, u64), e: &str, model
     // A guard trip in a drafting session keeps the draft: a backoff, no
     // warning and no notice (the session reads on the draft).
     let kept = live.drafting() && e.starts_with(NO_PASSING_LINE);
+    let parked = is_thinking_400(e);
     live.failed.insert(
         key,
         Retry {
@@ -2947,10 +2970,22 @@ fn record_failure(state: &State, live: &mut Live, key: (u8, u64), e: &str, model
             error: one_line(e, 300),
             model: model.to_owned(),
             kept,
+            parked,
         },
     );
     if kept {
         tracing::debug!(session = %state.session, l = key.0, i = key.1, model, failures, error = %e, "endless: line refused by the guards; the draft stays");
+        return;
+    }
+    if parked {
+        if live.reported.insert(key) {
+            tracing::warn!(session = %state.session, l = key.0, i = key.1, model, error = %e, "endless: node parked on non-retryable thinking 400");
+            live.pending_error = Some(format!(
+                "{}+{}: {e}",
+                id_n(key.0, key.1).0,
+                id_n(key.0, key.1).1
+            ));
+        }
         return;
     }
     if live.reported.insert(key) && !e.starts_with(OVER_COST) {
@@ -3216,7 +3251,7 @@ fn emit_progress(state: &Arc<State>) -> Duration {
     let next_retry = live
         .failed
         .iter()
-        .filter(|(k, r)| r.at > now && !live.running.contains(*k))
+        .filter(|(k, r)| !r.parked && r.at > now && !live.running.contains(*k))
         .map(|(_, r)| r.at - now)
         .min()
         .unwrap_or(Duration::from_secs(60));
@@ -3304,7 +3339,8 @@ pub(crate) async fn quiet_for_tests(inner: &Inner, session: SessionId, max: Dura
             };
             let drafts = live.drafts.iter().filter(|i| !given_up(i)).count();
             let failing = live.failed.iter().any(|(k, r)| {
-                r.failures >= 2 && (k.0 > 0 || (live.drafts.contains(&k.1) && !given_up(&k.1)))
+                (r.failures >= 2 || r.parked)
+                    && (k.0 > 0 || (live.drafts.contains(&k.1) && !given_up(&k.1)))
             });
             (
                 unbuilt == 0
@@ -5416,5 +5452,73 @@ mod tests {
         let mut slot = Some(gen_of(3));
         assert_eq!(fill_gen_cache(&mut slot, gen_of(2)).n, 3);
         assert_eq!(slot.as_ref().map(|g| g.n), Some(3));
+    }
+
+    #[test]
+    fn thinking_400_classification_is_targeted() {
+        assert!(is_thinking_400(
+            "Web stream error: status 400. Body: {\"error\":{\"message\":\"To turn thinking off on this model, send thinking: between_tools instead of disabled\"}}"
+        ));
+        assert!(is_thinking_400("400: thinking.enabled is not supported"));
+        assert!(!is_thinking_400("500: thinking service unavailable"));
+        assert!(!is_thinking_400("400: prompt is too long: 210000 > 200000"));
+        assert!(!is_thinking_400("compactor spent its reply on thinking"));
+        assert!(!is_thinking_400("status 4000 thinking"));
+    }
+
+    #[tokio::test]
+    async fn thinking_400_parks_node_without_retry_until_switch_or_reset() {
+        let dir = crate::test_dir("pump-park-400");
+        let store = crate::store::Store::open(&dir.path().join("sessions.sqlite"), None)
+            .await
+            .unwrap();
+        let session = SessionId::new();
+        let cfg = Arc::new(RwLock::new(super::EndlessConfig::default()));
+        let state = State {
+            session,
+            store,
+            rt: runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf()),
+            cfg: cfg.clone(),
+            current: RwLock::new(Current {
+                key: String::new(),
+                compactor: Arc::new(Sized(resolved_for_tests("anthropic/claude-sonnet-5-5"))),
+                cancel: CancellationToken::new(),
+            }),
+            queues: Queues::default(),
+            live: Mutex::new(Live::new(crate::store::endless::EndlessMeta::default())),
+            wake: Notify::new(),
+            built_tx: watch::channel(0).0,
+            ingest: tokio::sync::Mutex::new(()),
+        };
+        let key = (0u8, 0u64);
+        let err = "status 400: To turn thinking off on this model, send thinking: between_tools instead of disabled";
+        {
+            let mut live = state.live.lock();
+            record_failure(&state, &mut live, key, err, "anthropic/claude-sonnet-5-5");
+            let r = live.failed.get(&key).expect("recorded");
+            assert!(r.parked, "thinking 400 must park the node");
+            assert!(!r.mechanical(Some(Instant::now())));
+            let fold_cfg = live.fold_cfg(&cfg.read());
+            let stalled = live.stalled(fold_cfg).expect("stalled");
+            assert!(
+                stalled.next_retry_at.is_none(),
+                "parked node must not advertise a scheduled retry"
+            );
+            assert!(live.pending_error.is_some());
+        }
+        // A second record_failure on the same key does not re-emit pending_error.
+        {
+            let mut live = state.live.lock();
+            live.pending_error = None;
+            record_failure(&state, &mut live, key, err, "anthropic/claude-sonnet-5-5");
+            assert!(live.pending_error.is_none());
+        }
+        // Switching compactor (`retry_once`) unparks the node so the new model tries it.
+        state.retry_once();
+        {
+            let live = state.live.lock();
+            let r = live.failed.get(&key).expect("still tracked");
+            assert!(!r.parked, "compactor switch unparks the node");
+        }
     }
 }

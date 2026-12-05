@@ -181,12 +181,38 @@ pub fn thinking_off(model: &Resolved) -> Option<ReasoningEffort> {
 /// 5, Opus 5) and nothing elsewhere. Fable and Mythos are marked off by
 /// default, so `Zero` sends nothing — and they then think adaptively (3 of 4
 /// probe replies empty at 600 tokens) — while `disabled` is a 400 ("use
-/// thinking.type.adaptive and output_config.effort"). For them `Low`, which
-/// genai sends as `thinking: {type: "adaptive"}` + `output_config.effort:
-/// "low"` (probe: 4 of 4 text replies, 0 thinking tokens).
+/// thinking.type.adaptive and output_config.effort"). Sonnet and Opus at
+/// version 5.5 or later also reject `thinking: {type: "disabled"}` with
+/// HTTP 400 ("To turn thinking off on this model, send thinking:
+/// between_tools instead of disabled"). For all of them `Low`, which genai
+/// sends as `thinking: {type: "adaptive"}` + `output_config.effort: "low"`
+/// (probe: 4 of 4 text replies, 0 thinking tokens). Older and other models
+/// stay `Zero`.
 pub fn anthropic_off(slug: &str) -> ReasoningEffort {
+    let lower = slug.to_ascii_lowercase();
     // genai's own family test for these two (`legacy_is_fable_or_mythos`).
-    if slug.contains("fable") || slug.contains("mythos") {
+    if lower.contains("fable") || lower.contains("mythos") {
+        return ReasoningEffort::Low;
+    }
+    // Sonnet and Opus at version 5.5+ reject `thinking: {type: "disabled"}`.
+    let adaptive_only = lower.split_once("claude-").is_some_and(|(_, rest)| {
+        let mut seg = rest.split(['-', '.', '@', ':']);
+        let family = seg.next().unwrap_or_default();
+        if !matches!(family, "sonnet" | "opus") {
+            return false;
+        }
+        let Some(major) = seg.next().and_then(|m| m.parse::<u32>().ok()) else {
+            return false;
+        };
+        // Only treat short numeric segments as minor versions; ignore YYYYMMDD dates.
+        let minor = seg
+            .next()
+            .filter(|s| (1..=3).contains(&s.len()))
+            .and_then(|m| m.parse::<u32>().ok())
+            .unwrap_or(0);
+        (major, minor) >= (5, 5)
+    });
+    if adaptive_only {
         ReasoningEffort::Low
     } else {
         ReasoningEffort::Zero
@@ -2710,5 +2736,48 @@ mod tests {
             .unwrap();
         assert!(b.tries < 0 && b.calls.is_empty());
         assert!(fake.sent.lock().is_empty(), "no call over the cap");
+    }
+
+    #[test]
+    fn anthropic_off_uses_adaptive_low_for_sonnet_and_opus_5_5_plus_and_fable_mythos() {
+        for slug in [
+            "claude-sonnet-5-5",
+            "anthropic/claude-sonnet-5-5",
+            "claude-sonnet-5.5",
+            "claude-sonnet-5-5-20260601",
+            "claude-sonnet-5-6",
+            "claude-opus-5-5",
+            "anthropic/claude-opus-5-5",
+            "claude-opus-5.5",
+            "claude-opus-6-0",
+            "claude-sonnet-6",
+            "claude-fable-5-1",
+            "anthropic/claude-fable-5-1",
+            "claude-mythos-5",
+        ] {
+            assert!(
+                matches!(anthropic_off(slug), ReasoningEffort::Low),
+                "{slug} should map to Low"
+            );
+        }
+        for slug in [
+            "claude-sonnet-5",
+            "claude-sonnet-5-0",
+            "claude-sonnet-5-4",
+            "claude-sonnet-5-20260101",
+            "claude-opus-5",
+            "claude-opus-5-1",
+            "claude-haiku-5-5",
+            "claude-sonnet-4-5",
+            "claude-3-5-sonnet-20240620",
+            "gpt-5.5",
+            "openai/gpt-5.5",
+            "gemini-2.5-pro",
+        ] {
+            assert!(
+                matches!(anthropic_off(slug), ReasoningEffort::Zero),
+                "{slug} should stay Zero"
+            );
+        }
     }
 }
