@@ -2,6 +2,7 @@ import { Theta, Wordmark } from "./components/brand";
 import { Close, Phone, Proof, Trust } from "./sections/Day";
 import { Hero } from "./sections/Hero";
 import { Evening, Morning, Overnight } from "./sections/Night";
+import { Pyramid } from "./Pyramid";
 import { GITHUB, useDownload } from "./sections/ui";
 
 const navLink = "nav-link font-mono text-[11.5px] tracking-[0.08em] text-fg-2 uppercase";
@@ -31,6 +32,7 @@ export function App() {
       <a href="#main" className="skip-link btn btn-primary">
         Skip to content
       </a>
+      <Pyramid />
       <header className="border-b border-well">
         <div className="wrap flex h-16 items-center justify-between gap-4">
           <Logo />

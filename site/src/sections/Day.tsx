@@ -26,7 +26,7 @@ const TRUST = [
 export function Trust() {
   return (
     <Act id="trust" time="Always" label="Why you can leave it alone" title="Leave it alone. Not in the dark.">
-      <div className="grid border-t border-well lg:grid-cols-3">
+      <div className="grid border-t border-well bg-page/85 lg:grid-cols-3">
         {TRUST.map((c) => (
           <article
             key={c.label}
@@ -121,7 +121,7 @@ export function Proof() {
   const cell = "py-8 md:py-[clamp(28px,4vw,56px)]";
   return (
     <Act id="proof" time="Other lives" label="Same habit" title="The same night. A different job.">
-      <div className="grid border-t border-well md:grid-cols-2">
+      <div className="grid border-t border-well bg-page/85 md:grid-cols-2">
         <div className={`${cell} md:pr-[clamp(0px,3vw,48px)]`}>
           <Mono>A finance engineer</Mono>
           <p className="quote mt-[18px]">“It helps me do the work of ten people.”</p>
