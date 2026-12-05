@@ -300,7 +300,13 @@ export class LinkTransport implements Transport {
       const { engines, add } = useEngines.getState()
       const cur = engines.find((h) => h.id === this.engine.id) ?? this.engine
       let mlkemPub = cur.mlkemPub ?? this.#mlkemPub
-      if (!wasV2 && mlkemPub === undefined && typeof this.hello.mlkem_pub === 'string') {
+      if (
+        !wasV2 &&
+        mlkemPub === undefined &&
+        this.hello &&
+        typeof this.hello === 'object' &&
+        typeof this.hello.mlkem_pub === 'string'
+      ) {
         const decoded = unb64url(this.hello.mlkem_pub)
         if (decoded && isValidMlkemPub(decoded)) {
           mlkemPub = b64url(decoded)

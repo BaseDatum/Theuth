@@ -250,7 +250,11 @@ export async function prologueV2(
   engineX25519Pub: Uint8Array<ArrayBuffer> | string,
   engineMlkemPub: Uint8Array<ArrayBuffer>,
 ): Promise<Uint8Array<ArrayBuffer>> {
-  if (typeof engineX25519Pub !== 'string' && engineX25519Pub.length !== 32) {
+  if (typeof engineX25519Pub === 'string') {
+    if (engineX25519Pub.length !== 43) {
+      throw new Error('noise: invalid X25519 public key id length')
+    }
+  } else if (engineX25519Pub.length !== 32) {
     throw new Error('noise: invalid X25519 public key length')
   }
   if (engineMlkemPub.length !== MLKEM768_PK_LEN) {
