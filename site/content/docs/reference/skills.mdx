@@ -43,6 +43,7 @@ Optional YAML between `---` delimiters at the top of the file:
 | `name` | file stem, or directory name for `SKILL.md` | the name in the index and in `load_skill` |
 | `description` | first non-empty line of the body | one line shown in the index |
 | `always` | `false` | `true`: the body is inlined into every system prompt instead of being indexed |
+| `notebook_insight` | `false` | `true`: the skill can be run as a notebook insight: its body is the instruction and its description the section heading |
 | `origin` | none | `dreaming` marks a skill the nightly routine made; such skills are listed after the others and only they can be retired by it |
 
 Unknown keys (`license`, `allowed-tools`, `metadata`, …) are ignored, so
