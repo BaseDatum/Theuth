@@ -364,6 +364,8 @@ impl XSearchTool {
         credential(vault, login, self.env_key.clone())
     }
 
+    /// Unguarded call (no session), for tests.
+    #[cfg(test)]
     async fn run(&self, a: XSearchArgs) -> ToolOutput {
         self.run_for_session(a, None).await
     }
