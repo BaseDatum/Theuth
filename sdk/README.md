@@ -4,10 +4,17 @@ A theuth plugin is a folder: `plugin.yaml` (the contract the install card shows)
 newline-delimited JSON-RPC 2.0 on stdin/stdout (design 216 §6). These SDKs make that program a short script.
 Each is one vendored file, no dependencies beyond the language's standard library (Rust: `serde_json`).
 
-`t plugin new <name> --lang py|js|sh|go|rb|rs` copies `templates/<lang>/` and the SDK file into
-`~/.theuth/plugins/<name>/`, renaming `presses`. `--raw` copies `templates/raw-py` or `templates/raw-sh`:
-the same plugin without an SDK, the shape of the 216 examples. `py`, `js` and `sh` need no compile step;
-`go run .` and `cargo run` compile on first start (the language's cost, not theuth's).
+`t plugin new <name> --lang py|js|sh|go|rb|rs` (default `py`; no running engine needed) copies
+`templates/<lang>/` and the SDK file into `~/.theuth/plugins/<name>/`, renaming `presses`. The name is
+lowercase letters, digits and `-`, starts with a letter, at most 32 characters. `--raw` copies
+`templates/raw-py` or `templates/raw-sh` (only `py` and `sh` have one): the same plugin without an SDK, the
+shape of the 216 examples. The new plugin waits for approval: press Approve in theuth or run
+`t plugin approve <name>`. `py`, `js` and `sh` need no compile step; `go run .` and `cargo run` compile on
+first start (the language's cost, not theuth's).
+
+Two more CLI helpers: `t plugin check <folder> [--sync] [--json]` validates a folder without starting it
+(`--sync` also runs the program with `--theuth-manifest` and warns where code and `plugin.yaml` drift), and
+`t plugin catalog [topic]` prints the event catalog (also in [catalog.md](catalog.md)).
 
 | Lang | SDK file (copied beside your code) | Hello world | `run:` |
 |---|---|---|---|
@@ -135,7 +142,10 @@ answers. Requests nobody handles get `-32601` at once.
   unset). `Status{Dot, Badge, Label, Tooltip, Placement}`, `UI{Text, Buttons, Source, Format, Placement}`.
   `State.All()` returns a copy. gofmt makes `theuth.go` the longest SDK file.
 - **Rust**: `mod theuth; use theuth::*;`, then `plugin().action("inc", |req| …)`. Handlers return `()`,
-  strings, `serde_json::Value` or `Result<_, RpcError>`; panics become `-32603` / tool errors.
+  strings, `serde_json::Value` or `Result<_, RpcError>`; panics become `-32603` / tool errors. No default
+  arguments: `status(dot, badge, label)` / `status_with(Status)`, `ui(text, buttons)` / `ui_with(Ui)`,
+  `notify(title, body)` / `notify_with(title, body, level, open)`, `log(msg)` / `log_with(msg, level, fields)`.
+  `run()` never returns.
 - **Ruby**: `plugin.action("inc") { |req| … }`; keyword arguments as in Python (`plugin.status(dot:, badge:)`).
   `Plugin#send` is the protocol `send`; use `__send__` for Ruby's. `plugin.cancelled` is a frozen snapshot.
 - **bash**: see [bash helpers](#bash-helpers).
@@ -226,6 +236,9 @@ The conformance suite runs every SDK against one scripted host (`conformance/hos
 ```
 bash sdk/conformance/check.sh            # all languages; or: check.sh py js sh go rb rs raw
 ```
+
+It needs `python3` and `perl`; Rust builds hold the machine build lock (`$THEUTH_BUILD_LOCK`, default
+`/tmp/theuth-build.lock`; set it empty to disable).
 
 It stages each fixture (`conformance/plugins/<lang>/`) and template with its SDK file the way `plugin new`
 does, and checks: paint after `hello`, a `ping` from `on_start`, action/tool/command/render/query replies,
