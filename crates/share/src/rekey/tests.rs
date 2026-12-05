@@ -751,3 +751,210 @@ fn unhandled_removals_skip_known_rows() {
     let row = RekeyRow::new(vec!["x".into()], 0);
     assert_eq!(unhandled_removals(&["x".into(), "y".into()], &[row]), vec!["y".to_string()]);
 }
+
+/// 241 review blocker 3a: crash between `replace` (Ed25519) and `replace_pq` (ML-DSA-65);
+/// on retry in `RekeyState::Writing`, the holder detects `cur_pq == old_pq` while
+/// `k.public() == pending.public()` and completes `replace_pq` before `Settling`. Also
+/// verifies `settled()` refuses to return a settled key while the PQ key is unrotated.
+#[tokio::test]
+async fn pq_rekey_crash_between_replace_and_replace_pq_recovers() {
+    struct FailFirstPqKeys {
+        inner: Arc<Replica>,
+        fail_pq_once: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl MeshKeys for FailFirstPqKeys {
+        fn current(&self) -> anyhow::Result<Option<(u32, SecretKey)>> {
+            self.inner.current()
+        }
+        async fn replace(&self, fresh: &SecretKey, expected: u32) -> anyhow::Result<Option<u32>> {
+            self.inner.replace(fresh, expected).await
+        }
+        fn current_pq(&self) -> anyhow::Result<Option<(u32, pqsig::SigningKey)>> {
+            self.inner.current_pq()
+        }
+        async fn replace_pq(
+            &self,
+            fresh: &pqsig::SigningKey,
+            expected: Option<u32>,
+        ) -> anyhow::Result<Option<u32>> {
+            if self.fail_pq_once.swap(false, Ordering::SeqCst) {
+                anyhow::bail!("simulated crash before replace_pq");
+            }
+            self.inner.replace_pq(fresh, expected).await
+        }
+        fn vault_members(&self) -> anyhow::Result<Vec<String>> {
+            self.inner.vault_members()
+        }
+        fn synced(&self) -> bool {
+            self.inner.synced()
+        }
+    }
+
+    let old_ed = fresh_secret();
+    let old_pq = pqsig::SigningKey::from_seed(&[0x31; pqsig::SEED_LEN]);
+    let mesh = Arc::new(Mesh::default());
+    let vault = Replica::new(&mesh);
+    vault.cas(SHARE_KEY, old_ed.to_bytes().to_vec(), None);
+    vault.cas(SHARE_KEY_PQ, old_pq.to_seed().as_slice().to_vec(), None);
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("share.sqlite")).await.unwrap();
+    let edge = Edge::new(old_ed.public());
+    store.put_share_edge(&edge.row(), 1).await.unwrap();
+    let stash = Stash::in_data_dir(dir.path());
+    let edges = Edges(vec![edge.clone()]);
+
+    let keys = FailFirstPqKeys {
+        inner: vault.clone(),
+        fail_pq_once: AtomicBool::new(true),
+    };
+    let rk = Rekeyer {
+        store: &store,
+        stash: &stash,
+        keys: &keys,
+        edges: &edges,
+        settle_ms: MIN,
+        heal_ms: 60 * MIN,
+    };
+
+    let mut row = RekeyRow::new(vec![fresh_secret().public().to_string()], 10);
+    row.enter(RekeyState::Writing, 10);
+    store.put_rekey(&row).await.unwrap();
+
+    // First attempt: `replace` succeeds, then `replace_pq` fails (simulated crash).
+    let err = rk.step(&mut row, 10).await.unwrap_err();
+    assert!(err.to_string().contains("simulated crash"));
+    assert_eq!(row.state, RekeyState::Writing);
+    let (ed_ver, cur_ed) = vault.current().unwrap().unwrap();
+    let (pq_ver, cur_pq) = vault.current_pq().unwrap().unwrap();
+    assert_eq!(ed_ver, 2, "Ed25519 rotated before crash");
+    assert_eq!(pq_ver, 1, "PQ key still at v1 after crash");
+    assert_eq!(cur_pq.verifying_key(), old_pq.verifying_key());
+
+    // `settled()` must refuse to proceed while `cur_pq == old_pq`.
+    let mut probe_row = row.clone();
+    probe_row.to_pub = Some(cur_ed.public());
+    probe_row.state = RekeyState::Sending;
+    assert!(
+        rk.settled(&mut probe_row, 10 + MIN).unwrap().is_none(),
+        "settled() must reject unrotated PQ key"
+    );
+    assert_eq!(
+        probe_row.state,
+        RekeyState::Writing,
+        "owner of pending should bounce back to Writing to finish PQ rotation"
+    );
+
+    // Retry in Writing completes `replace_pq` using the stashed pending PQ key before Settling.
+    let (pending_ed, pending_pq) = stash.get_pair(&row.id, "pending").unwrap().unwrap();
+    let pending_pq = pending_pq.expect("pending PQ key stashed");
+    assert_eq!(pending_ed.public(), cur_ed.public());
+    assert_eq!(rk.step(&mut row, 20).await.unwrap(), Step::Progress);
+    assert_eq!(row.state, RekeyState::Settling);
+    let (pq_ver_after, new_pq) = vault.current_pq().unwrap().unwrap();
+    assert_eq!(pq_ver_after, 2, "PQ rotation completed on retry");
+    assert_eq!(new_pq.verifying_key(), pending_pq.verifying_key());
+    assert_ne!(new_pq.verifying_key(), old_pq.verifying_key());
+
+    // Now Settling -> Sending -> settled() succeeds with the rotated PQ key.
+    assert_eq!(rk.step(&mut row, 20 + MIN).await.unwrap(), Step::Progress);
+    assert_eq!(row.state, RekeyState::Sending);
+    let (settled_ed, settled_pq) = rk.settled(&mut row, 20 + MIN).unwrap().expect("settled");
+    assert_eq!(settled_ed.public(), cur_ed.public());
+    assert_eq!(settled_pq.unwrap().verifying_key(), new_pq.verifying_key());
+}
+
+/// 241 review blocker 3b: if `replace_pq` hits a CAS miss (`Ok(None)` because another
+/// writer rotated `mesh/share_key_mldsa` concurrently), `Writing` re-reads the winning PQ
+/// key and reconciles `pending` in `rekey.stash`.
+#[tokio::test]
+async fn pq_rekey_replace_pq_cas_miss_reconciles_stash() {
+    struct RacyPqKeys {
+        inner: Arc<Replica>,
+        winner_pq: pqsig::SigningKey,
+        raced: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl MeshKeys for RacyPqKeys {
+        fn current(&self) -> anyhow::Result<Option<(u32, SecretKey)>> {
+            self.inner.current()
+        }
+        async fn replace(&self, fresh: &SecretKey, expected: u32) -> anyhow::Result<Option<u32>> {
+            self.inner.replace(fresh, expected).await
+        }
+        fn current_pq(&self) -> anyhow::Result<Option<(u32, pqsig::SigningKey)>> {
+            self.inner.current_pq()
+        }
+        async fn replace_pq(
+            &self,
+            fresh: &pqsig::SigningKey,
+            expected: Option<u32>,
+        ) -> anyhow::Result<Option<u32>> {
+            if !self.raced.swap(true, Ordering::SeqCst) {
+                // Another writer sneaks in and wins the CAS on `mesh/share_key_mldsa`.
+                let won = self
+                    .inner
+                    .cas(SHARE_KEY_PQ, self.winner_pq.to_seed().as_slice().to_vec(), expected);
+                assert!(won.is_some());
+            }
+            // Now caller's CAS with the stale `expected` misses (`Ok(None)`).
+            self.inner.replace_pq(fresh, expected).await
+        }
+        fn vault_members(&self) -> anyhow::Result<Vec<String>> {
+            self.inner.vault_members()
+        }
+        fn synced(&self) -> bool {
+            self.inner.synced()
+        }
+    }
+
+    let old_ed = fresh_secret();
+    let old_pq = pqsig::SigningKey::from_seed(&[0x51; pqsig::SEED_LEN]);
+    let winner_pq = pqsig::SigningKey::from_seed(&[0x52; pqsig::SEED_LEN]);
+    let mesh = Arc::new(Mesh::default());
+    let vault = Replica::new(&mesh);
+    vault.cas(SHARE_KEY, old_ed.to_bytes().to_vec(), None);
+    vault.cas(SHARE_KEY_PQ, old_pq.to_seed().as_slice().to_vec(), None);
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("share.sqlite")).await.unwrap();
+    let edge = Edge::new(old_ed.public());
+    store.put_share_edge(&edge.row(), 1).await.unwrap();
+    let stash = Stash::in_data_dir(dir.path());
+    let edges = Edges(vec![edge]);
+    let keys = RacyPqKeys {
+        inner: vault.clone(),
+        winner_pq: winner_pq.clone(),
+        raced: AtomicBool::new(false),
+    };
+    let rk = Rekeyer {
+        store: &store,
+        stash: &stash,
+        keys: &keys,
+        edges: &edges,
+        settle_ms: MIN,
+        heal_ms: 60 * MIN,
+    };
+
+    let mut row = RekeyRow::new(vec![fresh_secret().public().to_string()], 10);
+    row.enter(RekeyState::Writing, 10);
+    store.put_rekey(&row).await.unwrap();
+
+    assert_eq!(rk.step(&mut row, 10).await.unwrap(), Step::Progress);
+    assert_eq!(row.state, RekeyState::Settling);
+
+    let (_, cur_ed) = vault.current().unwrap().unwrap();
+    let (_, cur_pq) = vault.current_pq().unwrap().unwrap();
+    assert_eq!(cur_pq.verifying_key(), winner_pq.verifying_key());
+
+    // `pending` in `rekey.stash` must be reconciled to `(cur_ed, Some(winner_pq))`.
+    let (pending_ed, pending_pq) = stash.get_pair(&row.id, "pending").unwrap().unwrap();
+    assert_eq!(pending_ed.public(), cur_ed.public());
+    assert_eq!(
+        pending_pq.expect("reconciled PQ key").verifying_key(),
+        winner_pq.verifying_key()
+    );
+}

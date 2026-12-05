@@ -669,27 +669,82 @@ impl Rekeyer<'_> {
                     anyhow::bail!("mesh/share_key is gone");
                 };
                 let cur_pq = self.keys.current_pq()?;
-                // A crash after the write: the stash's `old` names `K`; a vault key that is no
-                // longer `K` means the write happened (ours or another holder's).
-                let old = match self.stash.get(&row.id, "old")? {
-                    Some(old) => old,
+                // A crash after the write: the stash's `old` names `(K, K_pq)`; a vault key
+                // that is no longer `K` means the Ed25519 write happened (ours or another
+                // holder's). Check independently whether `mesh/share_key_mldsa` still needs
+                // its lockstep rotation completed (241 §3.2).
+                let (old, old_pq) = match self.stash.get_pair(&row.id, "old")? {
+                    Some(pair) => pair,
                     None => {
-                        self.stash
-                            .put_pair(&row.id, "old", &k, cur_pq.as_ref().map(|(_, sk)| sk))?;
-                        k.clone()
+                        let cur_pq_sk = cur_pq.as_ref().map(|(_, sk)| sk);
+                        self.stash.put_pair(&row.id, "old", &k, cur_pq_sk)?;
+                        (k.clone(), cur_pq_sk.cloned())
                     }
                 };
                 row.from_pub = Some(old.public());
                 if k.public() == old.public() {
-                    let fresh = fresh_secret();
-                    let fresh_pq = pqsig::SigningKey::generate();
-                    self.stash
-                        .put_pair(&row.id, "pending", &fresh, Some(&fresh_pq))?;
+                    let (fresh, fresh_pq) = match self.stash.get_pair(&row.id, "pending")? {
+                        Some((ed, Some(pq))) => (ed, pq),
+                        _ => {
+                            let fresh = fresh_secret();
+                            let fresh_pq = pqsig::SigningKey::generate();
+                            self.stash
+                                .put_pair(&row.id, "pending", &fresh, Some(&fresh_pq))?;
+                            (fresh, fresh_pq)
+                        }
+                    };
                     if self.keys.replace(&fresh, v).await?.is_some() {
-                        let expected_pq = cur_pq.map(|(pv, _)| pv);
-                        let _ = self.keys.replace_pq(&fresh_pq, expected_pq).await?;
+                        let expected_pq = cur_pq.as_ref().map(|(pv, _)| *pv);
+                        if self.keys.replace_pq(&fresh_pq, expected_pq).await?.is_none() {
+                            let winner_pq = self.keys.current_pq()?.map(|(_, sk)| sk);
+                            self.stash
+                                .put_pair(&row.id, "pending", &fresh, winner_pq.as_ref())?;
+                        }
                     } else {
                         self.stash.drop_role(&row.id, "pending")?;
+                    }
+                } else if let Some((pending_ed, pending_pq)) =
+                    self.stash.get_pair(&row.id, "pending")?
+                    && k.public() == pending_ed.public()
+                {
+                    let pq_still_old = match (cur_pq.as_ref(), old_pq.as_ref()) {
+                        (None, _) => true,
+                        (Some((_, cur)), Some(old_k)) => {
+                            cur.verifying_key() == old_k.verifying_key()
+                        }
+                        (Some(_), None) => false,
+                    };
+                    if pq_still_old {
+                        let fresh_pq = match pending_pq {
+                            Some(pq) => pq,
+                            None => {
+                                let pq = pqsig::SigningKey::generate();
+                                self.stash.put_pair(
+                                    &row.id,
+                                    "pending",
+                                    &pending_ed,
+                                    Some(&pq),
+                                )?;
+                                pq
+                            }
+                        };
+                        let expected_pq = cur_pq.as_ref().map(|(pv, _)| *pv);
+                        if self.keys.replace_pq(&fresh_pq, expected_pq).await?.is_none() {
+                            let winner_pq = self.keys.current_pq()?.map(|(_, sk)| sk);
+                            self.stash.put_pair(
+                                &row.id,
+                                "pending",
+                                &pending_ed,
+                                winner_pq.as_ref(),
+                            )?;
+                        }
+                    } else if let Some((_, cur)) = cur_pq.as_ref()
+                        && pending_pq
+                            .as_ref()
+                            .is_none_or(|p| p.verifying_key() != cur.verifying_key())
+                    {
+                        self.stash
+                            .put_pair(&row.id, "pending", &pending_ed, Some(cur))?;
                     }
                 }
                 row.enter(RekeyState::Settling, now);
@@ -702,6 +757,16 @@ impl Rekeyer<'_> {
                 let Some((_, s)) = self.keys.current()? else {
                     anyhow::bail!("mesh/share_key is gone");
                 };
+                let s_pq = self.keys.current_pq()?.map(|(_, sk)| sk);
+                if !self.pq_rotated_ok(row, s_pq.as_ref())? {
+                    if let Some((pending_ed, _)) = self.stash.get_pair(&row.id, "pending")?
+                        && pending_ed.public() == s.public()
+                    {
+                        row.enter(RekeyState::Writing, now);
+                        return self.save(row).await;
+                    }
+                    return Ok(Step::Wait);
+                }
                 row.to_pub = Some(s.public());
                 row.enter(RekeyState::Sending, now);
                 self.save(row).await
@@ -712,7 +777,29 @@ impl Rekeyer<'_> {
         }
     }
 
-    /// The settled key `(S, S_pq)` (must still be the vault's key; else settle again).
+    /// Check that the ML-DSA-65 share key rotated away from the stashed `old` PQ key (when
+    /// one existed).
+    fn pq_rotated_ok(
+        &self,
+        row: &RekeyRow,
+        s_pq: Option<&pqsig::SigningKey>,
+    ) -> anyhow::Result<bool> {
+        let old_pq = match self.stash.get_pair(&row.id, "old")? {
+            Some((_, pq)) => pq,
+            None => match row.from_pub.and_then(|p| self.stash.find_pair(&p).transpose()) {
+                Some(pair) => pair?.1,
+                None => None,
+            },
+        };
+        Ok(match (old_pq.as_ref(), s_pq) {
+            (Some(old_k), Some(cur_k)) => cur_k.verifying_key() != old_k.verifying_key(),
+            (Some(_), None) => false,
+            (None, _) => true,
+        })
+    }
+
+    /// The settled key `(S, S_pq)` (must still be the vault's key and, when `old` had a PQ
+    /// key, `S_pq` must also have rotated away from `old_pq`; else settle again).
     fn settled(
         &self,
         row: &mut RekeyRow,
@@ -721,12 +808,20 @@ impl Rekeyer<'_> {
         let Some((_, s)) = self.keys.current()? else {
             anyhow::bail!("mesh/share_key is gone");
         };
-        if Some(s.public()) != row.to_pub {
-            row.enter(RekeyState::Settling, now);
-            row.updated_ms = now;
+        let s_pq = self.keys.current_pq()?.map(|(_, sk)| sk);
+        let pq_ok = self.pq_rotated_ok(row, s_pq.as_ref())?;
+        if Some(s.public()) != row.to_pub || !pq_ok {
+            if !pq_ok
+                && let Some((pending_ed, _)) = self.stash.get_pair(&row.id, "pending")?
+                && pending_ed.public() == s.public()
+            {
+                row.enter(RekeyState::Writing, now);
+            } else {
+                row.enter(RekeyState::Settling, now);
+                row.updated_ms = now;
+            }
             return Ok(None);
         }
-        let s_pq = self.keys.current_pq()?.map(|(_, sk)| sk);
         Ok(Some((s, s_pq)))
     }
 
