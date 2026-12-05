@@ -3,7 +3,7 @@ title: Development
 description: Repository anatomy, the Rust and Bun toolchain, just recipes for checking, testing, the wire contract and packaging, plugin authoring against the runtime trait, the desktop app, and how this site is built.
 ---
 
-theuth is a single Rust workspace of 72 crates, three Bun projects (the
+theuth is a single Rust workspace of 82 crates, three Bun projects (the
 desktop UI and the `packages/apps` and `packages/documents` bundles that `t`
 runs in-process) and this site. This page is the map and the exact commands.
 Design rationale lives in the numbered design documents inside the
@@ -14,12 +14,12 @@ repository; they are internal working notes and are not published here.
 | Path | What |
 |---|---|
 | `crates/` | every workspace member (`members = ["crates/*"]`, resolver 3, edition 2024) |
-| `docs/` | the plugin authoring guide (`plugins.md`), the skills format (`skills.md`), update setup and the internal design documents |
+| `docs/` | the plugin authoring guide (`plugins.md`), the skills format (`skills.md`), harness plugins (`harness-plugins.md`), update and push-notification setup (`update-setup.md`, `push-setup.md`) and the internal design documents (`design/`) |
 | `justfile` | every build, test, packaging and release recipe |
 | `scripts/` | packaging and release scripts, model fetching (`fetch-models.sh`), remote builds, smoke drivers (`scripts/apps/`, `scripts/durability-mesh/`, `scripts/restart-clarity/`, `scripts/telegram-live-proof/`) and `scripts/tests/` |
 | `bindings/` | generated, not committed: `openrpc.json` (the composed wire contract), `methods.json`, `typescript/`, `surface-catalog.json` |
 | `packages/apps`, `packages/documents` | TypeScript sources of the in-process bundles: the OpenUI app check/merge and Mermaid parse bundles (`just apps-bundle`) and the documents helper (`just documents-bundle`), both committed under `crates/js-runtime/js` |
-| `deploy/relay`, `deploy/share-edge`, `deploy/computer`, `deploy/vm`, `deploy/update` | link relay and iroh relay images, compose and Kubernetes manifests; the share edge (image, compose, systemd unit, Kubernetes); an engine in a container; the sandbox VM image; the Linux CLI tarball builder |
+| `deploy/relay`, `deploy/share-edge`, `deploy/do`, `deploy/computer`, `deploy/vm`, `deploy/update` | link relay and iroh relay images, compose and Kubernetes manifests; the share edge (image, compose, systemd unit, Kubernetes); the DigitalOcean droplet layout that hosts the public services (Terraform, DNS, host files); an engine in a container; the sandbox VM image; the Linux CLI tarball builder |
 | `vendor/` | patched `libsqlite3-sys`, `pbjson-types`, `a2a-client`, `flexaudio-os-macos` and `ptts`; each patch says why in the root `Cargo.toml` |
 | `site/` | this website: React Router (SPA mode) with the docs under `site/content/docs/` |
 | `assets/`, `.cargo/config.toml`, `rust-toolchain.toml` | images; cmake policy shim and the aarch64-linux linker and flags; `channel = "stable"` |
@@ -40,13 +40,14 @@ or events of their own.
 | `tools` | tool registry, approval gate, `shell` and PTY jobs, file tools, the MCP client |
 | `agent` | the model loop (genai), sqlite sessions, Fractal context, skills, subagents, the Python runtime |
 | `tui` | the terminal UI (iocraft) |
-| `desktop`, `tauri-plugin-ink` | Tauri 2 shell: macOS menubar app, Windows and Linux desktop, iOS link client; UI under `desktop/ui`, native companions under `desktop/companion*`; native freehand/Apple Pencil ink capture for Whiteboards |
+| `environments`, `access-rules`, `guard`, `webhooks` | toggleable access bundles for sessions (YAML store, materializer, tools, owner RPC); the host, URL and path rule matcher they share with tools and guard; the OS-level sandbox trampoline and per-session filtering proxy for guarded environments; signed webhook receivers, endpoint approvals and the event store |
+| `desktop`, `tauri-plugin-ink`, `tauri-plugin-push`, `winstream` | Tauri 2 shell: macOS menubar app, Windows and Linux desktop, iOS link client; UI under `desktop/ui`, native companions under `desktop/companion*`; native freehand/Apple Pencil ink capture for Whiteboards; remote push registration (APNs on iOS, FCM on Android, a stub on desktop); native window capture, hardware video encoding and input injection behind the live window tiles |
 | `secrets`, `secrets-aws`, `secrets-bitwarden`, `aws-profiles` (library), `oauth` (library) | encrypted and sealed vault; AWS Secrets Manager external backend; Bitwarden and Sends external backend; shared AWS profile discovery; PKCE loopback login and token store |
 | `plugins` | external out-of-process plugin host (`~/.theuth/plugins/`), JSON-RPC broker, HMAC-signed grants, `plugin_*` agent tools and UI placements |
 | `models`, `markdown`, `cursor`, `chat-common` (libraries) | bundled models.dev catalog; streaming markdown; Cursor protocol client; helpers the chat adapters share |
 | `web`, `scrape`, `search-providers`, `search` (library), `routes`, `firecrawl-native` (library) | `search_web`/`read_url`, crawler, external engines, shared fuzzy matching, learned site routes, vendored crawler heuristics |
 | `browser`, `computer`, `webprofile` | embedded headless browser; screen, pointer, accessibility tree and clipboard; the shared, mesh-replicated browser profile |
-| `codeindex`, `knowledge`, `document`, `decks`, `artifact`, `app`, `surface` (library) | code symbol index; knowledge bundle; Yjs documents and Whiteboards; collaborative live Decks with review-gated Monty scripts; `show` files and PDFs; OpenUI apps; Mermaid/json-render catalog |
+| `codeindex`, `knowledge`, `document`, `decks`, `artifact`, `app`, `surface` (library), `svg-toolkit`, `theuth-3d`, `theuth-3d-spec` | code symbol index; knowledge bundle; Yjs documents and Whiteboards; collaborative live Decks with review-gated Monty scripts; `show` files and PDFs; OpenUI apps; Mermaid/json-render catalog; the in-process SVG and raster toolkit; the 3D layer (forma kernel, `.scene3d` rendering and tools) and its pure interchange types |
 | `js-runtime` (library), `app-parser-stub` | the in-process `deno_core` runtime for the documents and app bundles; the `theuth-app-parser-<hash>` compatibility stub kept for installed updaters |
 | `schedule`, `tasks`, `roster`, `cells` | routines; task board and Projects; agents as files; user cells |
 | `decision`, `double`, `dreaming`, `autoresearch`, `evalcore` (library) | local decision oracle; the owner's double; the nightly routine; measured experiment loops; the eval core autoresearch and dreaming share |
@@ -92,7 +93,7 @@ From `crates/platform/src/target.rs`:
 | Windows | x86_64, arm64 | Windows 10 22H2; meetings need Windows 11 |
 | Linux | x86_64, arm64 | glibc 2.35 declared; the shipped CLI tarballs are built on Ubuntu 24.04 and need glibc 2.39; systemd user sessions for the service, PipeWire 0.3 or later for meetings; musl unsupported |
 | iOS (link client only) | arm64 | iOS 17 |
-| Android (link client only) | arm64 | minSdk 26; no build recipe in the repository |
+| Android (link client only) | arm64 | minSdk 26; no `just` recipe, build with `scripts/package-android.sh` (AAB by default) |
 
 The release pipeline produces five native platform targets: the macOS app (with
 the native companion nested inside) and CLI (`arm64`), Linux desktop
