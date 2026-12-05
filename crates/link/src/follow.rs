@@ -131,13 +131,12 @@ impl Message<secrets::SecretsEvent> for LinkActor {
                 }
                 if let Ok(vault_mlkem) =
                     secrets::mesh_device_mlkem_key_existing(&self.ctx.rt).await
+                    && vault_mlkem.as_deref() != cached_mlkem.as_deref()
                 {
-                    if vault_mlkem.as_deref() != cached_mlkem.as_deref() {
-                        tracing::info!(
-                            "mesh ML-KEM device key updated: the mesh uplink restarts under it"
-                        );
-                        self.drop_mesh_identity(me).await;
-                    }
+                    tracing::info!(
+                        "mesh ML-KEM device key updated: the mesh uplink restarts under it"
+                    );
+                    self.drop_mesh_identity(me).await;
                 }
             }
         }

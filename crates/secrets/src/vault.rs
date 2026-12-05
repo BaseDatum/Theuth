@@ -647,7 +647,7 @@ impl Vault {
         }
         let mut fresh = Zeroizing::new([0u8; 32]);
         rand::fill(&mut *fresh);
-        let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(&*fresh));
+        let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(fresh.as_slice()));
         let wrote = self
             .set_if_version(Self::MESH_SHARE_KEY, &encoded, "share", None)
             .await
@@ -689,7 +689,7 @@ impl Vault {
         }
         let mut fresh = Zeroizing::new([0u8; 32]);
         rand::fill(&mut *fresh);
-        let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(&*fresh));
+        let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(fresh.as_slice()));
         match self
             .set_if_version(Self::MESH_DEVICE_KEY, &encoded, "link", None)
             .await
@@ -718,7 +718,7 @@ impl Vault {
         }
         let mut fresh = Zeroizing::new([0u8; 64]);
         rand::fill(&mut *fresh);
-        let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(&*fresh));
+        let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(fresh.as_slice()));
         match self
             .set_if_version(Self::MESH_DEVICE_MLKEM_KEY, &encoded, "link", None)
             .await
@@ -3616,7 +3616,7 @@ mod tests {
         let (mesh_key, key_id) = v.current();
         let mut alt = Zeroizing::new([0x55u8; 64]);
         alt[0] = 0xAA;
-        let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(&*alt));
+        let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(alt.as_slice()));
         let id = store::id(Vault::MESH_DEVICE_MLKEM_KEY, 2);
         sqlx::query(
             "INSERT INTO vault (id, name, version, ciphertext, note, source, updated_ms, key_id, expires_ms) \

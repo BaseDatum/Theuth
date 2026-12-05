@@ -950,13 +950,13 @@ impl Vault {
             if let Some(v) = dev_ver {
                 let mut fresh = Zeroizing::new([0u8; 32]);
                 rand::fill(&mut *fresh);
-                let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(&*fresh));
+                let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(fresh.as_slice()));
                 plans.push((Self::MESH_DEVICE_KEY, v, dev_note, encoded));
             }
             if let Some(v) = mlkem_ver {
                 let mut fresh = Zeroizing::new([0u8; 64]);
                 rand::fill(&mut *fresh);
-                let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(&*fresh));
+                let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(fresh.as_slice()));
                 plans.push((Self::MESH_DEVICE_MLKEM_KEY, v, mlkem_note, encoded));
             }
 
