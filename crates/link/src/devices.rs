@@ -283,10 +283,12 @@ impl Devices {
     }
 
     /// Atomically confirm `theuth-link-3` for the active device with `key`:
-    /// pins `mldsa_pub` if currently `None` (never overwrites an existing key),
-    /// stamps `v3_confirmed_ms` if `None`, and stamps `v2_confirmed_ms` if `None`.
-    /// Returns `true` when the device is active (persisting `Op::ConfirmV3` only when
-    /// at least one column changed), and `false` when the device is unknown or revoked.
+    /// pins `mldsa_pub` if currently `None` (never overwrites an existing key; returns `false`
+    /// if an existing pinned key differs from `mldsa_pub`), stamps `v3_confirmed_ms` if `None`,
+    /// and stamps `v2_confirmed_ms` if `None`.
+    /// Returns `true` when the device is active and matches `mldsa_pub` (persisting
+    /// `Op::ConfirmV3` only when at least one column changed), and `false` when the device is
+    /// unknown, revoked, or pinned to a different `mldsa_pub`.
     pub fn confirm_v3(
         &mut self,
         key: &[u8; 32],
@@ -296,6 +298,11 @@ impl Devices {
         let Some(row) = self.rows.iter_mut().find(|r| &r.key == key && r.active()) else {
             return false;
         };
+        if let (Some(existing), Some(presented)) = (row.mldsa_pub.as_deref(), mldsa_pub.as_deref())
+            && existing != presented
+        {
+            return false;
+        }
         let mut changed = false;
         if row.mldsa_pub.is_none()
             && let Some(pk) = mldsa_pub.as_ref()

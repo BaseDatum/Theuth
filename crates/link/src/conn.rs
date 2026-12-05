@@ -983,21 +983,33 @@ async fn serve(c: &mut Conn, uplink: Uplink) -> Option<[u8; 32]> {
                 Refused,
                 Cancelled,
             }
-            let tofu_pk = v3.need_mldsa_pub.then(|| b64(&dev_pk));
+            let presented_b64 = b64(&dev_pk);
             let admit = {
                 let mut st = c.ctx.lock();
-                if st.devices.by_key(&key).is_none() {
-                    Admit::Refused
-                } else if c.cancel.is_cancelled() {
-                    Admit::Cancelled
-                } else if st.devices.confirm_v3(&key, tofu_pk, now_ms()) {
-                    if let Some(h) = uplink.conns(&mut st).get_mut(&c.id) {
-                        h.device = Some(key);
-                        h.pending_key = None;
+                match st.devices.by_key(&key) {
+                    None => Admit::Refused,
+                    Some(row) => {
+                        let key_ok = match row.mldsa_pub.as_deref() {
+                            Some(existing) => existing == presented_b64,
+                            None => v3.need_mldsa_pub,
+                        };
+                        if !key_ok {
+                            Admit::Refused
+                        } else if c.cancel.is_cancelled() {
+                            Admit::Cancelled
+                        } else if st
+                            .devices
+                            .confirm_v3(&key, Some(presented_b64), now_ms())
+                        {
+                            if let Some(h) = uplink.conns(&mut st).get_mut(&c.id) {
+                                h.device = Some(key);
+                                h.pending_key = None;
+                            }
+                            Admit::Ok
+                        } else {
+                            Admit::Refused
+                        }
                     }
-                    Admit::Ok
-                } else {
-                    Admit::Refused
                 }
             };
             match admit {

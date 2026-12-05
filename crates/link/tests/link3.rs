@@ -1836,6 +1836,155 @@ async fn v3_revoke_during_device_auth_window_refuses_without_mode_handler_or_onl
     );
 }
 
+#[tokio::test]
+async fn v3_concurrent_tofu_race_pins_exactly_one_and_refuses_different_mldsa_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = pq3_identity();
+    let device_a = pq3_identity();
+    // Same X25519 static key & ML-KEM seed as device_a, but a DIFFERENT ML-DSA-65 keypair.
+    let mut other_mldsa_seed = [0u8; MLDSA65_SEED_LEN];
+    rand::fill(&mut other_mldsa_seed);
+    let device_b = Identity::from_private_and_pq(
+        device_a.private,
+        device_a.mlkem_seed().unwrap(),
+        &other_mldsa_seed,
+    );
+    assert_eq!(device_a.public, device_b.public);
+    assert_ne!(
+        device_a.mldsa_public().unwrap(),
+        device_b.mldsa_public().unwrap()
+    );
+
+    let mut devices = Devices::empty();
+    devices.insert(Row {
+        id: device_id(&device_a.public),
+        key: device_a.public,
+        name: "Upgrading Phone".into(),
+        platform: "ios".into(),
+        paired_at_ms: 100,
+        last_seen_ms: 0,
+        revoked_ms: None,
+        push: None,
+        mlkem_pub: Some(device_a.mlkem.as_ref().unwrap().public_b64()),
+        v2_confirmed_ms: Some(100),
+        mldsa_pub: None,
+        v3_confirmed_ms: None,
+    });
+    let (ctx, calls) = test_ctx(
+        dir.path(),
+        engine.clone(),
+        None,
+        devices,
+        PendingRows::new(None, None),
+    );
+
+    // Open BOTH first-v3 TOFU sessions concurrently so both see need_mldsa_pub = true.
+    let (hs_a, msg1_a) = initiator::session_v3(
+        &device_a,
+        &engine.public,
+        engine.mlkem_public().unwrap(),
+        engine.mldsa_public().unwrap(),
+        0,
+    )
+    .unwrap();
+    let (hs_b, msg1_b) = initiator::session_v3(
+        &device_b,
+        &engine.public,
+        engine.mlkem_public().unwrap(),
+        engine.mldsa_public().unwrap(),
+        0,
+    )
+    .unwrap();
+
+    let mut live_a = LiveConn::spawn_engine(&ctx, 1);
+    let mut live_b = LiveConn::spawn_engine(&ctx, 2);
+    live_a.send(msg1_a).await;
+    live_b.send(msg1_b).await;
+
+    let (op, _, msg2_a) = live_a.recv_frame().await;
+    assert_eq!(op, OP_DATA);
+    let (mut t_a, hello_a_bytes, h_a) = initiator::finish_with_hash(hs_a, &msg2_a).unwrap();
+    let hello_a: serde_json::Value = serde_json::from_slice(&hello_a_bytes).unwrap();
+    assert_eq!(hello_a["need_mldsa_pub"], true);
+    let (op, _, eng_a) = live_a.recv_frame().await;
+    assert_eq!(op, OP_DATA);
+    initiator::verify_engine_auth_session(&mut t_a, &eng_a, engine.mldsa_public().unwrap(), &h_a)
+        .unwrap();
+
+    let (op, _, msg2_b) = live_b.recv_frame().await;
+    assert_eq!(op, OP_DATA);
+    let (mut t_b, hello_b_bytes, h_b) = initiator::finish_with_hash(hs_b, &msg2_b).unwrap();
+    let hello_b: serde_json::Value = serde_json::from_slice(&hello_b_bytes).unwrap();
+    assert_eq!(hello_b["need_mldsa_pub"], true);
+    let (op, _, eng_b) = live_b.recv_frame().await;
+    assert_eq!(op, OP_DATA);
+    initiator::verify_engine_auth_session(&mut t_b, &eng_b, engine.mldsa_public().unwrap(), &h_b)
+        .unwrap();
+
+    // Send DeviceAuth + pipelined `info` RPC on both sessions concurrently.
+    let dev_auth_a = initiator::write_device_auth(&mut t_a, &device_a, &h_a, true).unwrap();
+    let dev_auth_b = initiator::write_device_auth(&mut t_b, &device_b, &h_b, true).unwrap();
+    live_a.send(dev_auth_a).await;
+    send_app_record(
+        &live_a,
+        &mut t_a,
+        br#"{"jsonrpc":"2.0","id":1,"method":"info","params":[]}"#,
+    )
+    .await;
+    live_b.send(dev_auth_b).await;
+    send_app_record(
+        &live_b,
+        &mut t_b,
+        br#"{"jsonrpc":"2.0","id":2,"method":"info","params":[]}"#,
+    )
+    .await;
+
+    let (frame_a, frame_b) = tokio::join!(live_a.recv_frame(), live_b.recv_frame());
+    let (winner_a, winner_b) = (frame_a.0 == OP_DATA, frame_b.0 == OP_DATA);
+    assert_ne!(
+        winner_a, winner_b,
+        "exactly one concurrent TOFU session must succeed and the other must be refused: a={frame_a:?} b={frame_b:?}"
+    );
+    let (loser_frame, expected_pinned_b64) = if winner_a {
+        let mut buf = vec![0u8; MAX_MSG];
+        let n = t_a.read_message(&frame_a.2, &mut buf).unwrap();
+        let resp: serde_json::Value = serde_json::from_slice(&buf[1..n]).unwrap();
+        assert_eq!(resp["id"], 1);
+        (frame_b, device_a.mldsa.as_ref().unwrap().public_b64())
+    } else {
+        let mut buf = vec![0u8; MAX_MSG];
+        let n = t_b.read_message(&frame_b.2, &mut buf).unwrap();
+        let resp: serde_json::Value = serde_json::from_slice(&buf[1..n]).unwrap();
+        assert_eq!(resp["id"], 2);
+        (frame_a, device_b.mldsa.as_ref().unwrap().public_b64())
+    };
+    assert_eq!(loser_frame.0, OP_CLOSE);
+    assert_eq!(loser_frame.2, Bytes::from_static(&[CLOSE_REFUSED]));
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "only the winning TOFU session's mode handler may run"
+    );
+    {
+        let st = ctx.lock();
+        let row = st.devices.by_key(&device_a.public).unwrap();
+        assert_eq!(row.mldsa_pub.as_deref(), Some(expected_pinned_b64.as_str()));
+        assert!(row.v3_confirmed_ms.is_some());
+    }
+
+    // Confirm confirm_v3 directly refuses a different mldsa_pub too.
+    assert!(
+        !ctx.lock()
+            .devices
+            .confirm_v3(&device_a.public, Some("different-key".into()), 999),
+        "confirm_v3 must refuse mismatched mldsa_pub"
+    );
+    live_a.cancel.cancel();
+    live_b.cancel.cancel();
+}
+
 #[test]
 fn link3_deterministic_vectors_match_fixture() {
     let generated = generate_vectors();
