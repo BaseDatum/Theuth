@@ -199230,6 +199230,19 @@
           "x-theuth-aliases": [
             "edgeNowMs"
           ]
+        },
+        {
+          "name": "sig_v2",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "sigV2"
+          ]
         }
       ],
       "result": {
