@@ -73,16 +73,22 @@ export function LibraryBackBand({ pathname, restore = false }: { pathname: strin
   )
 }
 
+/** True where the shell draws the Library band (`LibraryOriginBand`): the page was opened from the full Library, in the main window. A page there needs no back control of its own. */
+export function useOriginBandShown(): boolean {
+  const origin = useLibraryOrigin()
+  const insideTile = useInsideTile()
+  // Tiles and pop-outs are not the Library's pages: no band (a page pop-out is outside the shell and never carries the origin).
+  return origin && !insideTile && !isPopout()
+}
+
 /**
  * The Library back band over any page opened from the full Library (`?from=library`), rendered once by the shell above the
  * routed page. Pages that draw their own `SectionBand group="library"` defer to it (see `SectionBand`). Nothing otherwise.
  */
 export function LibraryOriginBand() {
-  const origin = useLibraryOrigin()
-  const insideTile = useInsideTile()
+  const shown = useOriginBandShown()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
-  // Tiles and pop-outs are not the Library's pages: no band (a page pop-out is outside the shell and never carries the origin).
-  return origin && !insideTile && !isPopout() ? <LibraryBackBand pathname={pathname} restore /> : null
+  return shown ? <LibraryBackBand pathname={pathname} restore /> : null
 }
 
 /** Top-level header bar for the Vault screen (`/secrets` / `/vault`): no Library back-bar. */
@@ -115,7 +121,7 @@ export function SectionBand({ group }: { group: Group }) {
   const discovery = useConnection(s => s.discovery)
   const navigate = useNavigate()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
-  const fromLibrary = useLibraryOrigin() && !useInsideTile() && !isPopout()
+  const fromLibrary = useOriginBandShown()
   if (sectionOf(pathname) === 'vault') {
     return <VaultBand />
   }

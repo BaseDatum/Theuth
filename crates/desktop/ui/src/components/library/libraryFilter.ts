@@ -348,10 +348,16 @@ export function filterToSearch(filter: LibraryFilterState): LibraryReturnSearch 
   return { ...(q ? { q } : {}), ...(filter.sort === 'name' || filter.sort === 'type' ? { sort: filter.sort } : {}) }
 }
 
-/** Rebuild the filter a `/library?q=&sort=` search describes; no search = `INITIAL_FILTER_STATE`. */
+/**
+ * Rebuild the filter a `/library?q=&sort=&type=` search describes; no search = `INITIAL_FILTER_STATE`. `type` (a canonical
+ * type or alias) selects that type chip ahead of the chips in `q`, unless `q` already has it; an unknown `type` is ignored.
+ */
 export function filterFromSearch(search: LibraryReturnSearch, registry: LibraryRegistry = defaultLibraryRegistry()): LibraryFilterState {
   const { tokens, text } = parseQueryInput(search.q ?? '', registry)
-  return { tokens, text, sort: search.sort ?? INITIAL_FILTER_STATE.sort }
+  const type = search.type ? normalizeLibraryType(search.type, registry) : null
+  const withType: FilterToken[] =
+    type && !tokens.some((t) => t.kind === 'type' && t.value === type) ? [{ kind: 'type', value: type }, ...tokens] : tokens
+  return { tokens: withType, text, sort: search.sort ?? INITIAL_FILTER_STATE.sort }
 }
 
 /**

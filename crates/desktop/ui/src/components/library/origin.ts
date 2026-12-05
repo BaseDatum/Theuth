@@ -18,13 +18,26 @@ export type LibraryOriginSearch = { from?: typeof LIBRARY_ORIGIN }
 export const libraryOriginSearch = (s: Record<string, unknown>): LibraryOriginSearch =>
   s.from === LIBRARY_ORIGIN ? { from: LIBRARY_ORIGIN } : {}
 
-/** The Library's own search: `q` is the omnibox text (`type:artifact sub:pdf budget`), `sort` a non-default order. */
-export type LibraryReturnSearch = { q?: string; sort?: 'name' | 'type' }
+/**
+ * The Library's own search: `q` is the omnibox text (`type:artifact sub:pdf budget`), `sort` a non-default order, `type` a
+ * type chip selected at mount (`/library?type=artifact`: what an old `/artifacts` link and "back to the artifacts" mean).
+ * Back restores through `q` alone (the chips are tokens in it), so the remembered filter never carries `type`.
+ */
+export type LibraryReturnSearch = { q?: string; sort?: 'name' | 'type'; type?: string }
 
 export const validateLibrarySearch = (s: Record<string, unknown>): LibraryReturnSearch => ({
   ...(typeof s.q === 'string' && s.q !== '' ? { q: s.q } : {}),
   ...(s.sort === 'name' || s.sort === 'type' ? { sort: s.sort } : {}),
+  ...(typeof s.type === 'string' && s.type !== '' ? { type: s.type } : {}),
 })
+
+/** The Library with its Artifacts chip selected: where the retired `/artifacts` list now lives. */
+export const ARTIFACTS_LIBRARY = { to: '/library', search: { type: 'artifact' } } as const
+
+/** Where "back" from a page goes: the Library's saved filter when it was opened from there, else the Artifacts chip. */
+export function libraryBackTarget(fromLibrary: boolean): { to: '/library'; search: LibraryReturnSearch } {
+  return fromLibrary ? { to: '/library', search: libraryReturnSearch() } : ARTIFACTS_LIBRARY
+}
 
 const STORAGE_KEY = 'theuth.library.return'
 let remembered: LibraryReturnSearch | null = null

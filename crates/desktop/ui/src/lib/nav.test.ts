@@ -1,6 +1,6 @@
 import { Feather, Hourglass, Pyramid } from 'lucide-react'
 import { expect, test } from 'vitest'
-import { GROUPS, groupOf, pageTitle, projectsLandingTab, sectionOf, tabOf } from './nav'
+import { GROUPS, groupOf, pageTitle, projectsLandingTab, sectionOf, tabOf, tabTarget } from './nav'
 
 test('the sidebar Projects entry lands on Tasks, falling back to the first supported tab', () => {
   expect(projectsLandingTab(() => true)?.to).toBe('/tasks')
@@ -104,4 +104,12 @@ test('223: Agents keeps Agents, Routines and Autoresearch; Projects holds the pr
   expect(pageTitle('/secrets')).toBe('Vault')
   expect(pageTitle('/vault')).toBe('Vault')
   expect(pageTitle('/projects/theuth')).toBeUndefined()
+})
+
+test('the Artifacts tab lists in the Library behind its chip; every other tab opens its own page; detail pages still belong to the tab', () => {
+  expect(tabTarget('/artifacts')).toEqual({ to: '/library', search: { type: 'artifact' } })
+  for (const { to } of GROUPS.library.filter((t) => t.to !== '/artifacts')) expect(tabTarget(to)).toEqual({ to })
+  expect(tabOf('library', '/artifacts/c1')).toBe('/artifacts')
+  expect(groupOf('/artifacts/c1')).toBe('library')
+  expect(pageTitle('/library')).toBe('Library')
 })

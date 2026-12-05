@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   terminalActiveCalls: [] as boolean[],
   extraItems: [] as LibraryRow[],
+  search: {} as Record<string, unknown>,
 }))
 
 const MOCK_ITEMS: LibraryRow[] = [
@@ -83,7 +84,7 @@ vi.mock('@tanstack/react-router', async (original) => ({
     h('a', { href: to, ...rest }, children),
   useNavigate: () => mocks.navigate,
   useRouterState: ({ select }: { select: (s: { location: { pathname: string; search: object } }) => unknown }) =>
-    select({ location: { pathname: '/library', search: {} } }),
+    select({ location: { pathname: '/library', search: mocks.search } }),
 }))
 
 vi.mock('@/components/library/useLibraryItems', () => ({
@@ -217,6 +218,7 @@ beforeEach(() => {
   mocks.navigate.mockReset()
   mocks.terminalActiveCalls = []
   mocks.extraItems = []
+  mocks.search = {}
 })
 
 afterEach(async () => {
@@ -224,6 +226,17 @@ afterEach(async () => {
 })
 
 describe('UnifiedLibrary', () => {
+  test('/library?type=artifact mounts with the Artifacts chip selected, together with q and sort', async () => {
+    mocks.search = { type: 'artifact', q: 'latency', sort: 'name' }
+    const host = await mountLibrary()
+
+    expect(host.querySelector('[data-type-chip="artifact"]')?.getAttribute('aria-pressed')).toBe('true')
+    expect(host.querySelector('[data-type-chip="note"]')?.getAttribute('aria-pressed')).toBe('false')
+    expect(host.querySelector('[data-type-chip="all"]')?.getAttribute('aria-pressed')).toBe('false')
+    const rows = [...host.querySelectorAll('[data-library-row]')].map((el) => el.getAttribute('data-library-row'))
+    expect(rows).toEqual(['artifact:call-1'])
+  })
+
   test('renders unified list newest-first with live counts and omits secrets and the retired header vault link', async () => {
     const host = await mountLibrary()
 
