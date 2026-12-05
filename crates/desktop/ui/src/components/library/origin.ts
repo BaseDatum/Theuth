@@ -18,6 +18,9 @@ export type LibraryOriginSearch = { from?: typeof LIBRARY_ORIGIN }
 export const libraryOriginSearch = (s: Record<string, unknown>): LibraryOriginSearch =>
   s.from === LIBRARY_ORIGIN ? { from: LIBRARY_ORIGIN } : {}
 
+/** For a function updater on a destination page that rebuilds its search: the previous search's `from=library`, if it had one. */
+export const keepLibraryOrigin = (prev: object): LibraryOriginSearch => libraryOriginSearch(prev as Record<string, unknown>)
+
 /**
  * The Library's own search: `q` is the omnibox text (`type:artifact sub:pdf budget`), `sort` a non-default order, `type` a
  * type chip selected at mount (`/library?type=artifact`: what an old `/artifacts` link and "back to the artifacts" mean).
@@ -40,33 +43,73 @@ export function libraryBackTarget(fromLibrary: boolean): { to: '/library'; searc
 }
 
 const STORAGE_KEY = 'theuth.library.return'
+/** How long after the Library last opened an item a plain "← Library" (whose `from` was lost) still restores the filter. */
+export const FRESH_MS = 30 * 60_000
 let remembered: LibraryReturnSearch | null = null
+/** When the Library last opened an item (ms since epoch); 0 = never in this tab session. */
+let openedAt = 0
+let loaded = false
 
-/** Record the Library's current filter so Back from a destination restores it. */
-export function rememberLibraryReturn(search: LibraryReturnSearch): void {
-  remembered = search
+/** One storage entry: the filter, plus `openedAt` beside it (`validateLibrarySearch` ignores the extra key). */
+function persist(): void {
   try {
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(search))
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...remembered, ...(openedAt > 0 ? { openedAt } : {}) }))
   } catch {
     // Storage unavailable (private mode / quota): the in-memory copy still serves this page load.
   }
 }
 
-/** The filter to restore on Back; empty (Library defaults) when nothing was remembered. */
-export function libraryReturnSearch(): LibraryReturnSearch {
-  if (remembered) return remembered
+function load(): void {
+  if (loaded) return
+  loaded = true
   try {
     const raw = sessionStorage.getItem(STORAGE_KEY)
-    if (raw) remembered = validateLibrarySearch(JSON.parse(raw))
+    if (!raw) return
+    const entry: unknown = JSON.parse(raw)
+    if (typeof entry !== 'object' || entry === null) return
+    remembered ??= validateLibrarySearch(entry as Record<string, unknown>)
+    const at = (entry as { openedAt?: unknown }).openedAt
+    if (typeof at === 'number' && Number.isFinite(at)) openedAt = at
   } catch {
     // Corrupt entry: fall through to defaults.
   }
+}
+
+/** Record the Library's current filter so Back from a destination restores it. */
+export function rememberLibraryReturn(search: LibraryReturnSearch): void {
+  load()
+  remembered = search
+  persist()
+}
+
+/** The Library opened an item (`withLibraryOrigin`): a plain "← Library" on a page that loses `from` may now restore the filter. */
+export function markLibraryOpened(): void {
+  load()
+  openedAt = Date.now()
+  persist()
+}
+
+/** The filter to restore on Back; empty (Library defaults) when nothing was remembered. */
+export function libraryReturnSearch(): LibraryReturnSearch {
+  load()
   return remembered ?? {}
+}
+
+/**
+ * Whether a plain "← Library" (no `from=library` on the page) should still restore the filter: the Library opened an
+ * item within `FRESH_MS`. A page reached any other way (a chat link, a citation) long after the Library was left keeps a
+ * bare `/library`.
+ */
+export function libraryReturnFresh(): boolean {
+  load()
+  return openedAt > 0 && Date.now() - openedAt <= FRESH_MS
 }
 
 /** Test seam: forget the remembered filter. */
 export function resetLibraryReturn(): void {
   remembered = null
+  openedAt = 0
+  loaded = false
   try {
     sessionStorage.removeItem(STORAGE_KEY)
   } catch {
@@ -92,7 +135,10 @@ function withOrigin(search: unknown): unknown {
 
 /** `navigate` that stamps `from=library` on every destination; what the full Library page hands its sources. */
 export function withLibraryOrigin(navigate: LibraryNavigate): LibraryNavigate {
-  const stamped = (opts: { search?: unknown }) => navigate({ ...opts, search: withOrigin(opts.search) } as never)
+  const stamped = (opts: { search?: unknown }) => {
+    markLibraryOpened()
+    return navigate({ ...opts, search: withOrigin(opts.search) } as never)
+  }
   // The router's `navigate` is generic over every route; the wrapper only adds one search key to whatever it is given.
   return stamped as unknown as LibraryNavigate
 }

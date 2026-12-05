@@ -46,7 +46,7 @@ import { PopoutLoadingPhase } from '@/components/launch/PopoutLoadingScreen'
 import { POPOUT, isSoloPopout, openPopout } from '@/lib/popout'
 import { privateOwner } from '@/lib/private'
 import { queryKeys, useApi } from '@/lib/rpc'
-import { libraryBackTarget, useLibraryOrigin } from '@/components/library/origin'
+import { keepLibraryOrigin, libraryBackTarget, useLibraryOrigin } from '@/components/library/origin'
 import { isSearchDestination, useSearchOrigin } from '@/lib/search'
 import { cn } from '@/lib/utils'
 import { useEngines } from '@/link/engines'
@@ -747,7 +747,7 @@ export function Viewer() {
               onOpenChange={(open) => {
                 if (open) setVersionsRequested(true)
               }}
-              onValueChange={(id) => void navigate({ to: '/artifacts/$callId', params: { callId: id } })}
+              onValueChange={(id) => void navigate({ to: '/artifacts/$callId', params: { callId: id }, search: (prev) => keepLibraryOrigin(prev) })}
             >
               <SelectTrigger size="sm" className="h-8 shrink-0 text-xs" aria-label="Version">
                 <SelectValue />

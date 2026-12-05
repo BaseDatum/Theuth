@@ -37,13 +37,15 @@ vi.mock('@tanstack/react-router', async (original) => ({
   }: {
     to: string
     params?: { id: string }
-    search?: Record<string, string | undefined>
+    search?: Record<string, string | undefined> | ((prev: Record<string, string | undefined>) => Record<string, string | undefined>)
     children: ReactNode
   }) => {
+    // A function updater (what a destination page's Link uses to keep `from=library`) resolves against an empty current search.
+    const resolved = typeof search === 'function' ? search({}) : search
     const base = params ? to.replace('$id', encodeURIComponent(params.id)) : to
     const qs = new URLSearchParams()
-    if (search) {
-      for (const [k, v] of Object.entries(search)) {
+    if (resolved) {
+      for (const [k, v] of Object.entries(resolved)) {
         if (v !== undefined && v !== '') qs.set(k, v)
       }
     }
