@@ -328,7 +328,7 @@ fn apply_landlock_caps(caps: &nono::CapabilitySet, require_network: bool) -> any
     // THEUTH_GUARD_ALLOW_WEAK_NET=1 is explicitly set on ABI < V4.
     let fallback = nono::Sandbox::apply_auto_with_abi(caps, &detected)?;
     if require_network
-        && let nono::SeccompNetFallback::ProxyOnly { proxy_port, .. } = fallback
+        && let nono::sandbox::SeccompNetFallback::ProxyOnly { proxy_port, .. } = fallback
     {
         eprintln!(
             "guard-exec: warning: {ALLOW_WEAK_NET_ENV}=1 enabled on Linux Landlock {} (< V4); \
