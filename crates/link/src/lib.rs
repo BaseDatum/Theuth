@@ -223,6 +223,18 @@ pub(crate) async fn existing_mesh_identity(ctx: &Ctx) -> Result<Option<Identity>
 
 fn cache_mesh_identity(ctx: &Ctx, id: Identity) -> Identity {
     let mut st = ctx.lock();
+    if let Some(existing) = st.mesh_identity.as_ref()
+        && existing.private == id.private
+        && existing.mlkem.is_some()
+        && id.mlkem.is_none()
+    {
+        let kept = existing.clone();
+        st.mesh.get_or_insert(MeshLink {
+            device_id: kept.id.clone(),
+            connected: false,
+        });
+        return kept;
+    }
     st.mesh_identity = Some(id.clone());
     st.mesh.get_or_insert(MeshLink {
         device_id: id.id.clone(),
@@ -881,6 +893,7 @@ impl runtime::Plugin for LinkPlugin {
             mesh_conns: Default::default(),
             uplink: None,
             mesh_uplink: None,
+            mesh_uplink_gen: 0,
             guests: Default::default(),
         };
         let ctx = Ctx::new(rt.clone(), state);
@@ -969,5 +982,37 @@ mod mesh_link_tests {
             minted,
             "minted once"
         );
+    }
+
+    /// 241 review fix 3: a slower `existing_mesh_identity` read without ML-KEM must not overwrite
+    /// an already-cached ML-KEM identity for the same X25519 private key.
+    #[tokio::test]
+    async fn cache_mesh_identity_does_not_regress_mlkem_to_none() {
+        let priv_key = [7u8; 32];
+        let with_mlkem = Identity::from_private_and_mlkem(priv_key, [9u8; 64]);
+        let without_mlkem = Identity::from_private(priv_key);
+        let ctx = crate::mesh_uplink::testing::ctx("ws://x", None, None);
+
+        let first = cache_mesh_identity(&ctx, with_mlkem.clone());
+        assert!(first.mlkem.is_some());
+
+        let second = cache_mesh_identity(&ctx, without_mlkem);
+        assert!(second.mlkem.is_some(), "must keep existing ML-KEM identity");
+        assert_eq!(
+            second.mlkem_public(),
+            with_mlkem.mlkem_public(),
+            "returned identity matches cached ML-KEM key"
+        );
+        assert_eq!(
+            ctx.lock().mesh_identity.as_ref().and_then(|i| i.mlkem_public()),
+            with_mlkem.mlkem_public(),
+            "state must retain ML-KEM identity"
+        );
+
+        // A genuinely different private key (e.g. after rotation) replaces the cached identity.
+        let rotated = Identity::from_private([8u8; 32]);
+        let third = cache_mesh_identity(&ctx, rotated.clone());
+        assert_eq!(third.private, rotated.private);
+        assert!(third.mlkem.is_none());
     }
 }

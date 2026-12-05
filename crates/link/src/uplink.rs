@@ -543,6 +543,7 @@ mod liveness_tests {
                 mesh_conns: Default::default(),
                 uplink: None,
                 mesh_uplink: None,
+                mesh_uplink_gen: 0,
                 guests: Default::default(),
             },
         );

@@ -141,6 +141,10 @@ pub struct State {
     pub uplink: Option<UplinkHandle>,
     /// Live handle to the mesh uplink when registered (42 §5.6).
     pub mesh_uplink: Option<UplinkHandle>,
+    /// Monotonic generation id of the active [`crate::mesh_uplink::MeshUplink`]; incremented on
+    /// every `MeshUplink::start` so a stopping previous uplink's teardown cannot clobber the
+    /// replacement uplink's `mesh`/`mesh_uplink`/`mesh_conns`.
+    pub mesh_uplink_gen: u64,
     /// Guest handshakes admitted lately (59 §8.3 rate limit): tokens left and when they were last refilled.
     pub guests: Bucket,
 }
