@@ -192,12 +192,17 @@ pub trait ArtifactArtifactsApi {
     ) -> RpcResult<artifact::snapshot::FenceSnapshotReply>;
     /// Every artifact shown in `session` (`null` = every session), newest
     /// first; `descendants: true` (default `false`) widens to the session's
-    /// subtree (35 §3.5).
+    /// subtree (35 §3.5). Optional `limit`, `after` (newer-than), and `before`
+    /// (older-than) page by `(created_at DESC, rowid DESC)`; omitted returns
+    /// every matching row.
     #[method(name = "list_artifacts", with_extensions)]
     async fn list_artifacts(
         &self,
         session: Option<SessionId>,
         descendants: Option<bool>,
+        limit: Option<u32>,
+        after: Option<artifact::Cursor>,
+        before: Option<artifact::Cursor>,
     ) -> RpcResult<Vec<artifact::Artifact>>;
     /// Copy artifact `id`'s blob to `dest` (parent created; refuses to
     /// overwrite); returns the written path (35 §3.5). A private artifact
@@ -620,6 +625,9 @@ impl ArtifactArtifactsApiServer for Server {
         ext: &Extensions,
         session: Option<SessionId>,
         descendants: Option<bool>,
+        limit: Option<u32>,
+        after: Option<artifact::Cursor>,
+        before: Option<artifact::Cursor>,
     ) -> RpcResult<Vec<artifact::Artifact>> {
         self.authorize_opt(ext, session).await?;
         send(
@@ -627,6 +635,9 @@ impl ArtifactArtifactsApiServer for Server {
             artifact::List {
                 session,
                 descendants: descendants.unwrap_or(false),
+                limit,
+                after,
+                before,
             },
         )
         .await

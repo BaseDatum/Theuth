@@ -78,7 +78,7 @@ impl ArtifactsApps {
             match request {
                 Request::ListArtifacts { session, pick, apps } => {
                     let result = async {
-                        let mut items = api.list_artifacts(Some(session), Some(true)).await.map_err(crate::reason)?;
+                        let mut items = api.list_artifacts(Some(session), Some(true), None, None, None).await.map_err(crate::reason)?;
                         if apps { items.retain(|a| a.kind == artifact::Kind::App); }
                         let sessions = if pick && !items.is_empty() { api.list_sessions().await.map_err(crate::reason)? } else { Vec::new() };
                         Ok((items, sessions))

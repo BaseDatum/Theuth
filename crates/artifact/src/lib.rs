@@ -81,8 +81,8 @@ pub use media_notes::{
 };
 pub use pdf::{Diag, Source};
 pub use store::{
-    Claim, CommitError, Invocation, InvocationStatus, MAX_INVOCATION_RESULT, MAX_LIST_INVOCATIONS,
-    State, Stores, args_hash,
+    Claim, CommitError, Invocation, InvocationStatus, ListPage, MAX_INVOCATION_RESULT,
+    MAX_LIST_INVOCATIONS, State, Stores, args_hash,
 };
 pub use svg::Raster;
 pub use tileview::{
@@ -225,6 +225,17 @@ impl Kind {
     }
 }
 
+/// Keyset pagination cursor for [`List`] / `list_artifacts`: identifies a row in the
+/// total order `ORDER BY created_at DESC, rowid DESC`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct Cursor {
+    /// Unix seconds (`artifacts.created_at`).
+    pub created_at: i64,
+    /// SQLite row id (`artifacts.rowid`).
+    pub rowid: i64,
+}
+
 /// One shown file: an immutable snapshot with a name and a version (35 §3.3).
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -262,10 +273,23 @@ pub struct Artifact {
     pub media: Option<MediaMeta>,
     /// Unix seconds.
     pub created_at: i64,
+    /// SQLite `rowid` of this record, paired with `created_at` to form a [`Cursor`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rowid: Option<i64>,
     /// Resolved project label (design 233 §10): live root session's project, else
     /// `source_doc`'s project, else `notebook`'s project, else `project_snapshot`.
     #[serde(default)]
     pub project: Option<String>,
+}
+
+impl Artifact {
+    /// Keyset pagination cursor for this record, when backed by a SQLite row.
+    pub fn cursor(&self) -> Option<Cursor> {
+        self.rowid.map(|rowid| Cursor {
+            created_at: self.created_at,
+            rowid,
+        })
+    }
 }
 
 /// Event: a `show` call completed (35 §3.3). Wire shape `{ "type": "ArtifactShown", … }`.
@@ -300,13 +324,21 @@ pub struct Show {
 
 /// `ask` → `Vec<Artifact>`, newest first. `session: Some` → that session;
 /// `descendants` widens to its subtree (asked from the agent supervisor).
-/// `None` → every session (the explorer).
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+/// `None` → every session (the explorer). Optional `limit`, `after` (newer-than),
+/// and `before` (older-than) page by `(created_at DESC, rowid DESC)`.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct List {
     /// Root session; `None` = every session.
     pub session: Option<SessionId>,
     /// Include every session under it.
     pub descendants: bool,
+    /// Maximum number of rows to return; `None` = all rows.
+    pub limit: Option<u32>,
+    /// Return only rows strictly newer than this cursor.
+    pub after: Option<Cursor>,
+    /// Return only rows strictly older than this cursor.
+    pub before: Option<Cursor>,
 }
 
 /// `ask` → `Result<PathBuf, String>`: copy the blob to `dest` (parent created;
@@ -594,8 +626,13 @@ impl Message<List> for ArtifactActor {
         };
         // Leaves the mailbox: `descendants` asks the agent supervisor.
         tokio::spawn(async move {
+            let page = ListPage {
+                limit: m.limit,
+                after: m.after,
+                before: m.before,
+            };
             let list = state
-                .list(m.session, m.descendants)
+                .list_page(m.session, m.descendants, page)
                 .await
                 .unwrap_or_else(|e| {
                     tracing::error!(session = ?m.session, "artifacts unreadable: {e:#}");

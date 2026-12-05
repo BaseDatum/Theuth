@@ -320,6 +320,7 @@ async fn publish_open_call_edit_end_to_end() {
             .ask(artifact::List {
                 session: Some(session),
                 descendants: false,
+                ..Default::default()
             })
             .await
             .unwrap();
