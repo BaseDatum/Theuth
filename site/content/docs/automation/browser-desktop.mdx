@@ -70,6 +70,10 @@ The companion's voice key does **point and say**: hold it (⌃S on macOS, Ctrl+A
 
 Once a session's headless browser is running, a globe appears in the composer bar (or a **Live browser** row in the narrow menu). It opens a **Live browser** tile beside the chat (a dialog where nothing tiles, such as a phone) that polls a screenshot of the session's current page every 500 ms. While it loads it says *Connecting…*; when the isolate is closed or idle it says the browser is closed or idle. You can watch; you cannot click or type into it. When the chat also has web view tiles, the globe lists them under **Browsers** beside *Agent's browser (live)*. The model can open the view for you with `browser_show`; the terminal UI ignores that call, and it is refused while the session is attached to a tile.
 
+### Live native window panes (`show_window`)
+
+`show_window` pulls one live native window of a desktop (macOS, Windows, Linux X11 or Wayland, or a paired mesh engine) into a pane beside the chat, so you can watch it and drive it with the mouse and keyboard at low latency; it is a stream of that single window, unlike the polled screenshots of **Live browser**. Name the window by `window_id` (`w-<CGWindowID>` on macOS, `hwnd-<hex>` on Windows, `x11-<xid>`, `wl-<id>`, or `wl-pick` to choose one with the Wayland portal picker; ids come from `computer_windows`), or by `app` / `title` when exactly one window matches. Prefix the id with `<engine>:` or pass `engine` to open a window on another engine of your [mesh](/docs/automation/mesh). `interactive: false` makes the pane view-only. theuth's own windows are always refused. If no app is connected, the card in the chat opens the pane later. Remote devices (the web app, iOS) can view and control windows over the link relay according to `computer.remote_windows` (see [Configuration](#configuration)).
+
 ### Logins, CAPTCHAs and other things that need you
 
 A login wall in the headless browser has several real answers, roughly in order of preference:
@@ -199,6 +203,10 @@ Every mutating step asks by default. If that is too chatty for a long task you t
 | `screen_context.accessibility` | `auto` | `off` never reads the accessibility tree for point and say |
 | `screen_context.max_elements` | `6` | elements reported per gesture |
 | `screen_context.value_chars` | `80` | cap on each label or value |
+| `remote_windows` | `allow` | [live window panes](#live-native-window-panes-show_window) opened from a remote owner device: `allow` (view and control), `view_only` (streaming only; remote input, resize and focus refused) or `off` (remote window listing and opening refused) |
+| `window_hevc` | `true` | allow HEVC negotiation for window streams when the client and host hardware support it |
+| `windows_vdd` | `auto` | Windows only: `auto` uses an already-installed Virtual Display Driver when one is present (theuth never installs one), `off` always streams the window in place |
+| `linux_portal_tokens` | unset | Linux Wayland: path override for the file that stores the screen-capture portal's restore token (default `<data dir>/window-portal-tokens.json`) |
 
 ### `routes:`
 
@@ -247,6 +255,7 @@ On an attached tile every acting call is raised to mutating, and so is a read of
 |---|---|---|---|
 | `show_web` | read-only | `url`, `title?` | opens a web view tile; see [Web views and tiles](/docs/workspace/web-views) |
 | `web_views` | read-only | none | the session's tiles and what each shows now |
+| `show_window` | mutating | `window_id?`, `app?`, `title?`, `engine?`, `interactive?` (default true) | opens a live native window pane; see [Live native window panes](#live-native-window-panes-show_window) |
 
 ### `computer_*`: pointer and keyboard
 
