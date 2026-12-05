@@ -25,7 +25,7 @@ each other; most subcommands talk to a running engine over JSON-RPC.
 | `t --slack-setup [--app <A…>]` | create or update the Slack app from the bundled manifest, verify tokens, write secrets and config |
 | `t --slack-manifest` | print the Slack app manifest (no data dir needed) |
 | `t --telegram-setup` | verify a @BotFather token with `getMe`, store it as the `telegram_bot` secret, register the bot's command menus, print a `t.me/<bot>?start=<code>` pairing link and QR, wait up to 10 min for the owner's `/start`, write `telegram.owner` / `telegram.enabled`. Refuses while an engine runs on this data dir (`daemon running: use /telegram link or the telegram_link tool`) |
-| `t --update [--stop-cells]` | one update check now; prints `up to date (<version>)`, `theuth <from> → <to>`, or asks for `sudo t --update` when the binary is not writable; exit 1 on `update: <error>`. A Homebrew install runs `brew upgrade --formula theuth`. Logs go to stderr (`RUST_LOG=debug t --update`). While user cells run on this data dir's engine it asks `wait / stop / cancel`; without a terminal it refuses unless `--stop-cells` |
+| `t --update [--stop-cells] [--channel stable\|dev]` | one update check now (`--channel` overrides `update.channel` for this run); prints `up to date (<version>)`, `theuth <from> → <to>`, or asks for `sudo t --update` when the binary is not writable; exit 1 on `update: <error>`. A Homebrew install runs `brew upgrade --formula theuth`. Logs go to stderr (`RUST_LOG=debug t --update`). While user cells run on this data dir's engine it asks `wait / stop / cancel`; without a terminal it refuses unless `--stop-cells` |
 | `t --secret-set NAME [--secret-note <text>]`, `t --secret-rm NAME`, `t --secret-list` | vault management; see [Secrets](/docs/reference/secrets) |
 | `t --app-parser-hash` | print the app library hash this build embeds. Apps are validated in-process; the updater still probes a new binary with this flag, and releases ship a small `theuth-app-parser-<hash>` compatibility stub for older updaters |
 | `t --licenses` | print the embedded `NOTICE`, `LICENSE` (AGPL-3.0) and `THIRD-PARTY-NOTICES` and exit |
@@ -41,12 +41,12 @@ engine) prints `engine already running (pid N, <host>, since HH:MM, ws://…)`
 and exits 0, so launchd, systemd and the desktop app do not restart-loop.
 The TUI, `-p` and `--acp` attach to the running engine instead; they exit 3
 when it has no socket yet or the attach fails, and so does a second
-`--link-signal`. `t --update` exits 1 on failure; print mode exits 0 when the
+`--link-signal` or `--link-whatsapp`. `t --update` exits 1 on failure; print mode exits 0 when the
 turn ends.
 
 ## Subcommands
 
-Most subcommands (`t mesh`, `t tasks`, `t session`, `t sandbox`, `t mcp`, and most of `t plugin` and `t vault`) talk to a running engine; otherwise they print `no harness on <listen>; start t --headless first` and exit 1. Offline exceptions—`t mesh k8s`, `t mesh add --k8s --dry-run`, `t plugin new|logs|check`, `t vault init`, `t vault methods` (without `--engine`), `t dreaming dry-run`, `t double train-b`—run without an engine. Results are pretty-printed JSON unless noted.
+Most subcommands (`t mesh`, `t tasks`, `t session`, `t sandbox`, `t mcp`, and most of `t plugin` and `t vault`) talk to a running engine; otherwise they print `no harness on <listen>; start t --headless first` and exit 1. Offline exceptions—`t mesh k8s`, `t mesh add --k8s --dry-run`, `t plugin new|logs|check|catalog`, `t vault init`, `t vault methods` (without `--engine`), `t dreaming dry-run`, `t double train-b`, `t tx`—run without an engine. Results are pretty-printed JSON unless noted.
 
 | Command | Does |
 |---|---|
@@ -62,10 +62,18 @@ Most subcommands (`t mesh`, `t tasks`, `t session`, `t sandbox`, `t mcp`, and mo
 | `t mesh k8s destroy <name> [--context <c>] [--namespace <ns>] [--delete-volume]` | delete a node's Deployment, Secret, NetworkPolicy and ServiceAccount; add `--delete-volume` to also delete its PVCs (`t mesh remove <id>` removes it from the mesh) |
 | `t mesh k8s storage-classes [--context <c>]` | list available StorageClasses (default marked) for `--storage-class` |
 | `t mesh remove <id>` | unpair an engine and rotate the vault key; see [Mesh](/docs/automation/mesh#unpair-vault-key-rotation-and-device-reset) |
-| `t mesh hub prefer\|eligible\|never` | this engine's willingness to hold the hub lease (`mesh.hub`) |
+| `t mesh name <name>` | rename the mesh itself (replicated to every machine) |
+| `t mesh hub prefer\|eligible\|never [--node <name\|id>]` | a machine's willingness to hold the hub lease (this engine by default; `mesh.hub`) |
+| `t mesh hub-now <node>` | make a machine (name or id) the hub immediately |
+| `t mesh class auto\|server\|desktop\|laptop\|container\|vm [--node <name\|id>]` | set a machine's class override (this engine by default) |
 | `t mesh devices list\|add [name]\|revoke <id>\|rename <id> <name>\|claim <claim>` | paired link devices; `add` prints the QR, string and pending id (5 min); `claim` arms a one-time `L1.…` link claim from a phone-made cloud node |
 | `t tasks list [--owner agent:<n>\|user] [--state todo,doing,…] [--engine <n>] [--project <label>]` | the task board; states `todo`, `doing`, `review`, `blocked`, `done`, `cancelled` |
 | `t session context <session>` | the context-window breakdown of a session |
+| `t log status`, `t log reindex` | the derived local log index (`log.sqlite`): state, backfill progress, row and session counts, size and last optimize time; or rebuild it atomically from `sessions.sqlite` (markers and session state are kept) |
+| `t tx list [--session <id>] [--path <file>] [--limit <n>] [--all] [--json]` | per-file copy-on-write transactions recorded by the built-in file tools (`edit`, `write_file`, `move_text`, `copy_text`, `indent`), newest first (default 20; `--limit 0` for all; `--all` includes undone). Runs offline against `<data_dir>/tx` |
+| `t tx show <id> [--json]` | one transaction by id or unique prefix |
+| `t tx undo [<id>] [--last <n>] [--session <id>] [--path <file>] [--force] [--json]` | roll back one transaction, or the last `n` active ones newest-first (default 1); `--force` overwrites files modified externally since |
+| `t tx prune [--max-entries <n>] [--max-bytes <n>] [--max-age-days <n>] [--json]` | compact the journal and sweep unreferenced pre-image blobs, overriding `tools.tx.*` for this run |
 | `t sandbox ls` | recorded sandboxes (`no sandboxes` when none) |
 | `t sandbox start <name>`, `t sandbox stop <name> [--force]` | lifecycle; `stop` refuses while sessions run unless `--force` |
 | `t sandbox rm <name> [--keep-snapshots true\|false]` | destroy; snapshots kept by default |
@@ -93,6 +101,7 @@ Most subcommands (`t mesh`, `t tasks`, `t session`, `t sandbox`, `t mcp`, and mo
 | `t dreaming dry-run [--data-dir <dir>] [--json]` | the nightly dreaming routine's recall and rule-only tidy over a data dir with zero writes; prints the counts the night's journal would show. No engine needed; run it on a copy |
 | `t double train-b --bundle <dir> --out <dir> [--device auto\|metal\|cuda\|cpu]` | train a Tier B adapter for the double from a bundle, without an engine; needs a `t` built with `--features decision/train`. Exit 0 done, 2 bad input or missing checkpoint, 3 paused at the run cap (re-run to resume), 1 other failure |
 | `t subprocess` | the Python runtime worker; spawned by the engine, never run by hand |
+| `t guard-exec --policy <file> -- <cmd…>` | the OS-sandbox trampoline the `guard` layer spawns: reads and unlinks the policy file, applies the sandbox, then `exec`s the command; exits 126 when the sandbox cannot be applied (127 when the command is not found). Not for interactive use |
 
 ## theuth-relay
 
@@ -172,6 +181,7 @@ with its name and sent as typed.
 | `/shake [images\|documents\|surfaces\|tools\|notes\|agents\|messages\|summary]` | remove chosen content from the context without dropping what came after |
 | `/undo`, `/redo`, `/edit [n]`, `/regen [n]`, `/fork [n]` | turn-level history editing (picker without `n`) |
 | `/clear` | drop the conversation, keep the session and its settings |
+| `/log [on\|off\|status]` | log memory mode: keep the raw event log searchable with markers (`off` returns to the previous mode); see `t log` above |
 | `/cancel` | abort the running turn (`Esc`; three `Esc` within 1 s also stop its subagents) |
 
 ### Sessions and navigation
@@ -199,12 +209,13 @@ with its name and sent as typed.
 | Command | Does |
 |---|---|
 | `/approvals [on\|off] [always]` | approval prompts; `always` persists to `config.yaml`. See [Tools and permissions](/docs/reference/tools-permissions) |
+| `/always-ask [<tool> [on\|off] [always]]` | a tool that always needs your approval even with approvals off; `always` applies to every chat; no argument lists them |
 | `/communication [on\|off] [always]`, `/peers [scope owner\|isolated [alias]]`, `/a2a [reload]` | agent-to-agent communication: status with its exact blocker; peers and pending requests (`Enter` opens, `i` inspects, `a` answers); network status, `reload` swaps `peers.yaml` |
 | `/mcp [add <url\|json>\|sync]`, `/tools` (same) | MCP servers; see [MCP](/docs/reference/mcp) |
 | `/skills [add <url>\|rm <name>\|sync]`, `/<skill> [words]` | skills; see [Skills](/docs/reference/skills) |
 | `/plugins` | external plugins: state, content, restart, enable/disable, logs (approve in the app or via `t plugin approve`); running plugins can also add their own slash commands. See [Plugins](/docs/reference/plugins) |
 | `/acp [add <registry-id>\|remove <name>]` | external ACP harnesses; see [External harnesses](/docs/automation/harnesses) |
-| `/secrets [add [name]\|rm <name>\|restore <name> [n]]` | the vault |
+| `/secrets [add [name]\|rm <name>\|restore <name> [n]\|connect aws\|bw\|send-file <abs path>]` | the vault, AWS and Bitwarden connections, and Bitwarden Sends |
 | `/share [list\|stop [id\|all]]` | public shares of the whole mesh; `stop` alone stops all, never asks. While anything is live the status line shows `● LIVE N · <domain>`. See [Public sharing](/docs/automation/sharing) |
 | `/link [on\|off\|pair\|rm <n>\|name <n> <name>\|relay <url>]` | phone and browser pairing |
 | `/mesh devices [list\|add [name]\|rm <id>\|name <id> <name>]` | the same devices from the mesh's view |
