@@ -26,7 +26,7 @@ The agent decides between a static picture and an app on its own, but you can si
 
 | Frontend | What you get |
 |---|---|
-| Desktop app | The live panel: the artifact card in chat opens it on the right, the `/artifacts` explorer and search also open it |
+| Desktop app | The live panel: the artifact card in chat opens it on the right; **Library › Artifacts** and search also open it |
 | Browser UI through the relay (`/link`) | The same bundle, so the same live panel, from any paired device |
 | TUI | A receipt card marked `interactive on desktop/web`; `Ctrl+O` shows the `.openui` source read-only, `o` opens the file with the OS, `/apps` lists them |
 | Signal / Telegram / WhatsApp | The `.openui` source as a file, captioned with a note that it is interactive on desktop/web |
@@ -107,7 +107,7 @@ app:
   enabled: true   # false: no `app` tool, no prompt block, no parser, no app RPC
 ```
 
-With `app.enabled: false` the agent has no `app` tool and the TUI hides `/apps` (typing it says `apps are off (app.enabled); /artifacts lists their sources`). Existing apps stay readable as source in `/artifacts`, the desktop explorer and `Ctrl+O`. See [Configuration](/docs/reference/configuration).
+With `app.enabled: false` the agent has no `app` tool and the TUI hides `/apps` (typing it says `apps are off (app.enabled); /artifacts lists their sources`). Existing apps stay readable as source in `/artifacts`, **Library › Artifacts** in the desktop app and `Ctrl+O`. See [Configuration](/docs/reference/configuration).
 
 ## The parser
 
