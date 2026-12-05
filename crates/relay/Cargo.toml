@@ -21,6 +21,8 @@ tower-http = { workspace = true }
 dashmap = { workspace = true }
 bytes = { workspace = true }
 snow = { workspace = true }
+# Post-quantum hybrid uplink handshake (design 241, theuth-link-2).
+ml-kem = { version = "0.3.4", features = ["getrandom", "zeroize"] }
 base64 = { workspace = true }
 clap = { workspace = true }
 tracing = { workspace = true }
