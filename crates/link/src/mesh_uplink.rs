@@ -337,6 +337,7 @@ async fn run_once(
                         id,
                         ConnHandle {
                             device: None,
+                            pending_key: None,
                             inbound: tx,
                             cancel: token.clone(),
                         },

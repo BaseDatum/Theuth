@@ -121,6 +121,7 @@ impl LiveConn {
             id,
             ConnHandle {
                 device: None,
+                pending_key: None,
                 inbound: in_tx.clone(),
                 cancel: cancel.clone(),
             },
@@ -147,6 +148,7 @@ impl LiveConn {
             id,
             ConnHandle {
                 device: None,
+                pending_key: None,
                 inbound: in_tx.clone(),
                 cancel: cancel.clone(),
             },
@@ -1661,6 +1663,177 @@ fn generate_vectors() -> Link3Vectors {
         session_mode3,
         session_tofu_upgrade,
     }
+}
+
+#[tokio::test]
+async fn v3_revoke_during_device_auth_window_refuses_without_mode_handler_or_online_event() {
+    #[derive(kameo::Actor)]
+    struct EventSpy {
+        events: Arc<std::sync::Mutex<Vec<link::LinkEvent>>>,
+    }
+    impl kameo::message::Message<link::LinkEvent> for EventSpy {
+        type Reply = ();
+        async fn handle(
+            &mut self,
+            msg: link::LinkEvent,
+            _: &mut kameo::message::Context<Self, ()>,
+        ) {
+            self.events.lock().unwrap().push(msg);
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let engine = pq3_identity();
+    let device = pq3_identity();
+    let dev_id = device_id(&device.public);
+
+    let mut devices = Devices::empty();
+    devices.insert(Row {
+        id: dev_id.clone(),
+        key: device.public,
+        name: "Phone".into(),
+        platform: "ios".into(),
+        paired_at_ms: 100,
+        last_seen_ms: 0,
+        revoked_ms: None,
+        push: None,
+        mlkem_pub: Some(device.mlkem.as_ref().unwrap().public_b64()),
+        v2_confirmed_ms: Some(100),
+        mldsa_pub: Some(device.mldsa.as_ref().unwrap().public_b64()),
+        v3_confirmed_ms: Some(100),
+    });
+
+    let (ctx, calls) = test_ctx(
+        dir.path(),
+        engine.clone(),
+        None,
+        devices,
+        PendingRows::new(None, None),
+    );
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let spy = <EventSpy as kameo::actor::Spawn>::spawn(EventSpy {
+        events: events.clone(),
+    });
+    ctx.rt.subscribe::<EventSpy, link::LinkEvent>(&spy).await;
+
+    // 1. Sub-case A: device starts v3 session, receives msg2 + EngineAuth, then its row is
+    //    revoked while DeviceAuth is in flight (even without cancelling the token, the post-verify
+    //    locked check must refuse with CLOSE_REFUSED before mode dispatch or online event).
+    let (hs, msg1) = initiator::session_v3(
+        &device,
+        &engine.public,
+        engine.mlkem_public().unwrap(),
+        engine.mldsa_public().unwrap(),
+        0,
+    )
+    .unwrap();
+    let mut live = LiveConn::spawn_engine(&ctx, 1);
+    live.send(msg1).await;
+
+    let (op, _, msg2) = live.recv_frame().await;
+    assert_eq!(op, OP_DATA);
+    let (mut t, _, h) = initiator::finish_with_hash(hs, &msg2).unwrap();
+    let (op, _, eng_auth) = live.recv_frame().await;
+    assert_eq!(op, OP_DATA);
+    initiator::verify_engine_auth_session(&mut t, &eng_auth, engine.mldsa_public().unwrap(), &h)
+        .unwrap();
+
+    // During the 10 s DeviceAuth window, pending_key is tracked and device is not yet online.
+    {
+        let st = ctx.lock();
+        let ch = st.conns.get(&1).expect("conn handle present");
+        assert_eq!(ch.pending_key, Some(device.public));
+        assert_eq!(ch.device, None);
+        assert!(!st.online(&device.public));
+    }
+
+    // Revoke the row in State::devices during the window (without cancelling the conn token).
+    assert!(ctx.lock().devices.remove(&dev_id).is_some());
+
+    // Now the device sends a cryptographically valid DeviceAuth + pipelined `info` RPC.
+    let dev_auth = initiator::write_device_auth(&mut t, &device, &h, false).unwrap();
+    live.send(dev_auth).await;
+    send_app_record(
+        &live,
+        &mut t,
+        br#"{"jsonrpc":"2.0","id":1,"method":"info","params":[]}"#,
+    )
+    .await;
+
+    assert_eq!(
+        live.recv_frame().await,
+        (OP_CLOSE, 1, Bytes::from_static(&[CLOSE_REFUSED])),
+        "revoked device must be refused after DeviceAuth verification"
+    );
+    // Let any spawned tasks / events settle.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "no mode handler may run");
+    assert!(!ctx.lock().online(&device.public));
+    assert!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|e| !matches!(e, link::LinkEvent::LinkDevice { .. })),
+        "no LinkDevice online/offline event may be published: {:?}",
+        events.lock().unwrap()
+    );
+
+    // 2. Sub-case B: re-pair (re-activate) and verify cancelling via `matches_key` during the
+    //    DeviceAuth window closes the conn immediately with CLOSE_NORMAL and no online event.
+    ctx.lock().devices.insert(Row {
+        id: dev_id.clone(),
+        key: device.public,
+        name: "Phone".into(),
+        platform: "ios".into(),
+        paired_at_ms: 200,
+        last_seen_ms: 0,
+        revoked_ms: None,
+        push: None,
+        mlkem_pub: Some(device.mlkem.as_ref().unwrap().public_b64()),
+        v2_confirmed_ms: Some(200),
+        mldsa_pub: Some(device.mldsa.as_ref().unwrap().public_b64()),
+        v3_confirmed_ms: Some(200),
+    });
+    let (hs2, msg1_2) = initiator::session_v3(
+        &device,
+        &engine.public,
+        engine.mlkem_public().unwrap(),
+        engine.mldsa_public().unwrap(),
+        0,
+    )
+    .unwrap();
+    let mut live2 = LiveConn::spawn_engine(&ctx, 2);
+    live2.send(msg1_2).await;
+    let (op, _, msg2_2) = live2.recv_frame().await;
+    assert_eq!(op, OP_DATA);
+    let (_t2, _, _h2) = initiator::finish_with_hash(hs2, &msg2_2).unwrap();
+    let (op, _, _eng2) = live2.recv_frame().await;
+    assert_eq!(op, OP_DATA);
+
+    {
+        let mut st = ctx.lock();
+        for c in st.all_conns().filter(|c| c.matches_key(&device.public)) {
+            c.cancel.cancel();
+        }
+        st.devices.remove(&dev_id);
+    }
+    assert_eq!(
+        live2.recv_frame().await,
+        (OP_CLOSE, 2, Bytes::from_static(&[link::uplink::CLOSE_NORMAL])),
+        "pending_key cancellation during DeviceAuth window must close immediately"
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|e| !matches!(e, link::LinkEvent::LinkDevice { .. })),
+        "still no LinkDevice events: {:?}",
+        events.lock().unwrap()
+    );
 }
 
 #[test]

@@ -452,13 +452,15 @@ impl Message<Revoke> for LinkActor {
                 .devices
                 .any_by_id(&m.id)
                 .ok_or_else(|| format!("unknown device {}", m.id))?;
-            if !row.active() {
-                return Ok(());
-            }
             let key = row.key;
-            // Each conn task (either uplink) sends CLOSE 0 and removes itself.
-            for c in st.all_conns().filter(|c| c.device == Some(key)) {
+            let active = row.active();
+            // Always cancel any conn for this key (established or in the pre-DeviceAuth window),
+            // even when the row is already inactive (repeated revoke).
+            for c in st.all_conns().filter(|c| c.matches_key(&key)) {
                 c.cancel.cancel();
+            }
+            if !active {
+                return Ok(());
             }
             st.devices.remove(&m.id);
             self.push_buckets.remove(&m.id);
@@ -483,7 +485,7 @@ impl Message<DeleteDevice> for LinkActor {
                 .any_by_id(&m.id)
                 .map(|r| r.key)
                 .ok_or_else(|| format!("unknown device {}", m.id))?;
-            for c in st.all_conns().filter(|c| c.device == Some(key)) {
+            for c in st.all_conns().filter(|c| c.matches_key(&key)) {
                 c.cancel.cancel();
             }
             st.devices.delete(&m.id).is_some_and(|r| r.active())
@@ -505,20 +507,19 @@ impl LinkActor {
     pub(crate) async fn revoke_all_devices(&mut self) -> u32 {
         let ids: Vec<String> = {
             let mut st = self.ctx.lock();
-            let rows: Vec<(String, [u8; 32])> = st
-                .devices
-                .rows()
-                .filter(|r| r.active())
-                .map(|r| (r.id.clone(), r.key))
-                .collect();
-            for (id, key) in &rows {
-                for c in st.all_conns().filter(|c| c.device == Some(*key)) {
+            // Cancel conns (established or pre-DeviceAuth) for every known device, active or already inactive.
+            let all_keys: Vec<[u8; 32]> = st.devices.all().iter().map(|r| r.key).collect();
+            for key in &all_keys {
+                for c in st.all_conns().filter(|c| c.matches_key(key)) {
                     c.cancel.cancel();
                 }
+            }
+            let active_ids: Vec<String> = st.devices.rows().map(|r| r.id.clone()).collect();
+            for id in &active_ids {
                 st.devices.remove(id);
                 self.push_buckets.remove(id);
             }
-            rows.into_iter().map(|(id, _)| id).collect()
+            active_ids
         };
         for id in &ids {
             self.ctx
@@ -635,7 +636,7 @@ impl Message<DropGuest> for LinkActor {
         let st = self.ctx.lock();
         // Each conn task (either uplink — a guest may arrive on the mesh identity, 69 §5) sends
         // CLOSE 0 and removes itself.
-        for c in st.all_conns().filter(|c| c.device == Some(m.key)) {
+        for c in st.all_conns().filter(|c| c.matches_key(&m.key)) {
             c.cancel.cancel();
         }
     }

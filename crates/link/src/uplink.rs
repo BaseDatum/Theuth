@@ -384,6 +384,7 @@ async fn run_once(ctx: &Arc<Ctx>, cancel: &CancellationToken) -> anyhow::Result<
                     id,
                     ConnHandle {
                         device: None,
+                        pending_key: None,
                         inbound: tx,
                         cancel: token.clone(),
                     },

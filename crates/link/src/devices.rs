@@ -285,7 +285,8 @@ impl Devices {
     /// Atomically confirm `theuth-link-3` for the active device with `key`:
     /// pins `mldsa_pub` if currently `None` (never overwrites an existing key),
     /// stamps `v3_confirmed_ms` if `None`, and stamps `v2_confirmed_ms` if `None`.
-    /// Returns `true` if any column changed.
+    /// Returns `true` when the device is active (persisting `Op::ConfirmV3` only when
+    /// at least one column changed), and `false` when the device is unknown or revoked.
     pub fn confirm_v3(
         &mut self,
         key: &[u8; 32],
@@ -310,15 +311,14 @@ impl Devices {
             row.v3_confirmed_ms = Some(at_ms);
             changed = true;
         }
-        if !changed {
-            return false;
+        if changed {
+            let id = row.id.clone();
+            self.write(Op::ConfirmV3 {
+                id,
+                mldsa_pub,
+                at_ms,
+            });
         }
-        let id = row.id.clone();
-        self.write(Op::ConfirmV3 {
-            id,
-            mldsa_pub,
-            at_ms,
-        });
         true
     }
 

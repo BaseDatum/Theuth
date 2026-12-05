@@ -837,6 +837,11 @@ async fn serve(c: &mut Conn, uplink: Uplink) -> Option<[u8; 32]> {
             }
             other => (other, None),
         };
+        if let Some(Handshake::Session { key, .. } | Handshake::Pair { key, .. }) = hs.as_ref()
+            && let Some(h) = uplink.conns(&mut guard).get_mut(&c.id)
+        {
+            h.pending_key = Some(*key);
+        }
         (hs, v3_ctx)
     };
     let (mut transport, key, mut pending, msg2, mode, v2) = match hs {
@@ -961,7 +966,8 @@ async fn serve(c: &mut Conn, uplink: Uplink) -> Option<[u8; 32]> {
             return None;
         }
 
-        // 3. Verified! Commit pairing or confirm v3 + mark_online before dispatching any mode handler.
+        // 3. Verified! Commit pairing or atomically re-check active row + confirm v3 + mark online
+        //    under a single lock before dispatching any mode handler.
         if let Some((hello, psk)) = pending.take() {
             let ok = match uplink {
                 Uplink::Mesh => commit_mesh_pairing(c, &key, hello, true, true).await,
@@ -972,9 +978,47 @@ async fn serve(c: &mut Conn, uplink: Uplink) -> Option<[u8; 32]> {
                 return None;
             }
         } else {
+            enum Admit {
+                Ok,
+                Refused,
+                Cancelled,
+            }
             let tofu_pk = v3.need_mldsa_pub.then(|| b64(&dev_pk));
-            c.ctx.lock().devices.confirm_v3(&key, tofu_pk, now_ms());
-            mark_online(c, &key, uplink).await;
+            let admit = {
+                let mut st = c.ctx.lock();
+                if st.devices.by_key(&key).is_none() {
+                    Admit::Refused
+                } else if c.cancel.is_cancelled() {
+                    Admit::Cancelled
+                } else if st.devices.confirm_v3(&key, tofu_pk, now_ms()) {
+                    if let Some(h) = uplink.conns(&mut st).get_mut(&c.id) {
+                        h.device = Some(key);
+                        h.pending_key = None;
+                    }
+                    Admit::Ok
+                } else {
+                    Admit::Refused
+                }
+            };
+            match admit {
+                Admit::Ok => {
+                    c.ctx
+                        .rt
+                        .publish(LinkEvent::LinkDevice {
+                            id: device_id(&key),
+                            online: true,
+                        })
+                        .await;
+                }
+                Admit::Refused => {
+                    c.close(CLOSE_REFUSED).await;
+                    return None;
+                }
+                Admit::Cancelled => {
+                    c.close(CLOSE_NORMAL).await;
+                    return None;
+                }
+            }
         }
     } else if pending.is_none() {
         mark_online(c, &key, uplink).await;
@@ -2309,6 +2353,7 @@ async fn mark_online(c: &Conn, key: &[u8; 32], uplink: Uplink) {
         let mut st = c.ctx.lock();
         if let Some(h) = uplink.conns(&mut st).get_mut(&c.id) {
             h.device = Some(*key);
+            h.pending_key = None;
         }
     }
     c.ctx
@@ -2880,6 +2925,7 @@ mod tests {
             id,
             ConnHandle {
                 device: None,
+                pending_key: None,
                 inbound,
                 cancel: cancel.clone(),
             },
@@ -4218,6 +4264,7 @@ mod tests {
             1,
             ConnHandle {
                 device: None,
+                pending_key: None,
                 inbound: in_tx.clone(),
                 cancel: cancel.clone(),
             },

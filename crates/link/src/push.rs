@@ -845,6 +845,7 @@ mod tests {
                 1,
                 ConnHandle {
                     device: Some(dev_key),
+                    pending_key: None,
                     inbound: tx,
                     cancel: CancellationToken::new(),
                 },

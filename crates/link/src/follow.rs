@@ -336,19 +336,28 @@ async fn refresh(ctx: Arc<Ctx>, store: Store) {
 /// or deleted elsewhere loses its conns here (`CLOSE 0`, as a local revoke).
 pub(crate) fn reload_devices(ctx: &Ctx, rows: Vec<Row>) -> bool {
     let mut st = ctx.lock();
-    if !st.devices.stale(&rows) {
-        return false;
-    }
-    let mut cut: Vec<[u8; 32]> = rows
+    let inactive_keys: Vec<[u8; 32]> = rows
         .iter()
-        .filter(|r| !r.active() && st.devices.by_key(&r.key).is_some())
+        .filter(|r| !r.active())
         .map(|r| r.key)
         .collect();
+    if !st.devices.stale(&rows) {
+        if !inactive_keys.is_empty() {
+            for c in st
+                .all_conns()
+                .filter(|c| inactive_keys.iter().any(|k| c.matches_key(k)))
+            {
+                c.cancel.cancel();
+            }
+        }
+        return false;
+    }
+    let mut cut = inactive_keys;
     cut.extend(st.devices.reload(rows));
     if !cut.is_empty() {
         for c in st
             .all_conns()
-            .filter(|c| c.device.is_some_and(|k| cut.contains(&k)))
+            .filter(|c| cut.iter().any(|k| c.matches_key(k)))
         {
             c.cancel.cancel();
         }
@@ -517,6 +526,7 @@ mod tests {
             9,
             ConnHandle {
                 device: Some(key),
+                pending_key: None,
                 inbound: tx,
                 cancel: cancel.clone(),
             },
@@ -561,6 +571,7 @@ mod tests {
             4,
             ConnHandle {
                 device: Some(keys[0]),
+                pending_key: None,
                 inbound: tx,
                 cancel: cancel.clone(),
             },
@@ -601,6 +612,7 @@ mod tests {
                 n as u32,
                 ConnHandle {
                     device: Some(key),
+                    pending_key: None,
                     inbound: tx,
                     cancel: cancel.clone(),
                 },
@@ -685,6 +697,7 @@ mod tests {
             3,
             ConnHandle {
                 device: Some(rows[0].key),
+                pending_key: None,
                 inbound: tx,
                 cancel: cancel.clone(),
             },
@@ -754,6 +767,127 @@ mod tests {
                 .all()
                 .iter()
                 .all(|r| r.revoked_ms.is_some())
+        );
+    }
+
+    /// Blocker 1: `Revoke`, `DeleteDevice`, `ResetDevices`, and replicated revoke must cancel
+    /// both established conns and pre-`DeviceAuth` (`pending_key`) conns, even when the row is
+    /// already marked inactive (repeated revoke).
+    #[tokio::test]
+    async fn revoke_and_replicated_revoke_kill_pending_and_already_inactive_conns() {
+        let ctx = ctx("ws://x", None, Some(identity()));
+        let key_a = [11u8; 32];
+        let key_b = [12u8; 32];
+        let id_a = crate::devices::device_id(&key_a);
+        let id_b = crate::devices::device_id(&key_b);
+        for (id, key) in [(&id_a, key_a), (&id_b, key_b)] {
+            ctx.lock().devices.insert(Row {
+                id: id.clone(),
+                key,
+                name: "Phone".into(),
+                platform: "ios".into(),
+                paired_at_ms: 1,
+                last_seen_ms: 0,
+                revoked_ms: None,
+                push: None,
+                mlkem_pub: None,
+                v2_confirmed_ms: None,
+                mldsa_pub: None,
+                v3_confirmed_ms: None,
+            });
+        }
+        let actor = LinkActor::spawn(LinkActor {
+            ctx: ctx.clone(),
+            config_path: std::env::temp_dir().join("theuth-link-revoke-pending-test.yaml"),
+            uplink: None,
+            pair_timer: None,
+            follower: mesh::lease::Follower::default(),
+            mesh: None,
+            mesh_loading: false,
+            mesh_ready: false,
+            pushed: Default::default(),
+            push_seeded: false,
+            push_buckets: Default::default(),
+        });
+
+        // 1. Pre-DeviceAuth conn (`pending_key` set, `device: None`) is cancelled by Revoke.
+        let pending_cancel = tokio_util::sync::CancellationToken::new();
+        let (tx1, _rx1) = tokio::sync::mpsc::channel(1);
+        ctx.lock().conns.insert(
+            1,
+            ConnHandle {
+                device: None,
+                pending_key: Some(key_a),
+                inbound: tx1,
+                cancel: pending_cancel.clone(),
+            },
+        );
+        actor.ask(crate::Revoke { id: id_a.clone() }).await.unwrap();
+        assert!(
+            pending_cancel.is_cancelled(),
+            "Revoke must cancel pre-DeviceAuth pending_key conn"
+        );
+        assert!(ctx.lock().devices.is_revoked(&key_a));
+
+        // 2. Repeated Revoke on an ALREADY inactive row still kills a live session conn.
+        let stray_live = tokio_util::sync::CancellationToken::new();
+        let (tx2, _rx2) = tokio::sync::mpsc::channel(1);
+        ctx.lock().mesh_conns.insert(
+            2,
+            ConnHandle {
+                device: Some(key_a),
+                pending_key: None,
+                inbound: tx2,
+                cancel: stray_live.clone(),
+            },
+        );
+        actor.ask(crate::Revoke { id: id_a.clone() }).await.unwrap();
+        assert!(
+            stray_live.is_cancelled(),
+            "repeated Revoke on an already-inactive row must still kill live sessions"
+        );
+
+        // 3. Replicated revoke (`reload_devices`) cancels a pre-DeviceAuth `pending_key` conn.
+        let rep_pending = tokio_util::sync::CancellationToken::new();
+        let (tx3, _rx3) = tokio::sync::mpsc::channel(1);
+        ctx.lock().mesh_conns.insert(
+            3,
+            ConnHandle {
+                device: None,
+                pending_key: Some(key_b),
+                inbound: tx3,
+                cancel: rep_pending.clone(),
+            },
+        );
+        let mut rows = ctx.lock().devices.all().to_vec();
+        for r in &mut rows {
+            if r.id == id_b {
+                r.revoked_ms = Some(99);
+            }
+        }
+        assert!(reload_devices(&ctx, rows));
+        assert!(
+            rep_pending.is_cancelled(),
+            "replicated revoke must cancel pre-DeviceAuth pending_key conn"
+        );
+
+        // 4. ResetDevices cancels a stray conn on an already-inactive row too.
+        let stray_reset = tokio_util::sync::CancellationToken::new();
+        let (tx4, _rx4) = tokio::sync::mpsc::channel(1);
+        ctx.lock().conns.insert(
+            4,
+            ConnHandle {
+                device: Some(key_b),
+                pending_key: None,
+                inbound: tx4,
+                cancel: stray_reset.clone(),
+            },
+        );
+        let revoked_count = actor.ask(crate::ResetDevices).await.unwrap();
+        assert_eq!(revoked_count, 0, "both rows were already inactive");
+        assert!(
+            stray_reset.is_cancelled(),
+            "ResetDevices must cancel conns even for already-inactive rows"
         );
     }
 }
