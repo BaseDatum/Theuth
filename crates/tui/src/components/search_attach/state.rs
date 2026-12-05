@@ -2283,6 +2283,7 @@ mod tests {
             archived: false,
             parent: None,
             root: None,
+            project: None,
         }
     }
 
@@ -2620,6 +2621,8 @@ mod tests {
             origin: None,
             media: None,
             created_at: 0,
+            rowid: None,
+            project: None,
         };
         let content = ArtifactSearchHit {
             artifact: art.clone(),
@@ -2629,6 +2632,7 @@ mod tests {
                 ranges: vec![],
             },
             content_coverage: ContentCoverage::Complete,
+            project: None,
         };
         let Act::Send(r) = s.activate(Hit::Artifact(content)) else {
             panic!()
@@ -2644,6 +2648,7 @@ mod tests {
                 ranges: vec![],
             },
             content_coverage: ContentCoverage::MetadataOnly,
+            project: None,
         };
         let Act::Send(r) = s.activate(Hit::Artifact(name)) else {
             panic!()

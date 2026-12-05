@@ -1621,6 +1621,7 @@
             archived: false,
             parent: None,
             root: None,
+            project: None,
         }
     }
 
@@ -7156,6 +7157,7 @@
                 name: "note.md".into(), title: "note.md".into(), kind: artifact::Kind::Markdown,
                 mime: "text/markdown".into(), bytes: 4, version: 1, path: path.clone(),
                 source: None, preview: None, pages: None, origin: None, media: None, created_at: 0,
+                rowid: None, project: None,
             },
         }));
         assert!(model.component_open_latest_entry());
@@ -7256,6 +7258,8 @@
             origin: None,
             media: None,
             created_at: 0,
+            rowid: None,
+            project: None,
         };
         // Another session's artifact is not ours.
         m.apply(wire_event("artifact.shown", artifact::ArtifactShown {
@@ -7363,6 +7367,8 @@
             origin: None,
             media: None,
             created_at: 0,
+            rowid: None,
+            project: None,
         };
         // The app's `ArtifactShown` joins the `app` card by call_id like `show`.
         m.apply(wire_event("artifact.shown", artifact::ArtifactShown {
