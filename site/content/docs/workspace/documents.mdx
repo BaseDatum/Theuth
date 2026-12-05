@@ -18,7 +18,7 @@ This page covers three document-like surfaces in theuth: immutable **Artifacts**
 > **Don't confuse explainer `board` notes with Whiteboards or Decks**
 >
 > - **Explainer boards** (covered [below](#explainer-boards-explanations-you-can-point-at)) are structured, code-anchored notes (`DocKind::Board`) under **Library › Notes**.
-> - **Whiteboards** (labelled **Boards** in the sidebar, `/whiteboards`) are infinite spatial canvases of cards, frames, links, and freehand ink (`DocKind::Whiteboard`, `wb_*` tools). See [Whiteboards](/docs/workspace/whiteboards).
+> - **Whiteboards** (**Library › Whiteboards**, `/whiteboards`) are infinite spatial canvases of cards, frames, links, and freehand ink (`DocKind::Whiteboard`, `wb_*` tools). See [Whiteboards](/docs/workspace/whiteboards).
 > - **Decks** (`/decks`) are live collaborative dashboards backed by review-gated Monty Python scripts (`DocKind::Deck`, `deck_*` tools). See [Decks](/docs/workspace/decks).
 
 Knowledge concepts, meeting notes and notebook notes are documents too: they open the same editor as a note. See [Knowledge](/docs/workspace/knowledge), [Meetings](/docs/workspace/meetings) and [Notebooks](/docs/workspace/notebooks) for what is specific to them. Code blocks you can run with one press live in notes and chat replies alike; they have their own page: [Cells](/docs/workspace/cells).
@@ -32,6 +32,7 @@ When the deliverable is a file, the agent calls `show` instead of pasting the co
 | Argument | What it does |
 |---|---|
 | `path` | Shows a file that exists (one the agent wrote, a screenshot, a document). A `.md` or `.typ` path with a `.pdf` `name` is compiled to PDF. |
+| `paths` | Several absolute image paths shown together as one gallery card with a lightbox. `compare_to` beside an image `path` gives a before/after slider instead. |
 | `content` + `name` | Writes the text once and shows it. The extension of `name` picks the rendering. |
 | `edits` + `name` | Fixes the text last sent under `name` with `[{old, new, all?}]` replacements (all or nothing) and shows the result as the next version. `[]` republishes unchanged. |
 
@@ -50,6 +51,9 @@ The kind follows the file extension:
 | PDF | `.pdf` | the PDF viewer | opens with the OS |
 | HTML | `.html`, `.htm` | a live page (below) | source inline; `o` opens it with the OS |
 | Mermaid | `.mmd`, `.mermaid` | the rendered diagram | source |
+| Video | `.mp4`, `.webm`, `.mov`, `.m4v` | an interactive player (probed metadata, captions beside the file) | opens with the OS |
+| Audio | `.mp3`, `.wav`, `.ogg`, `.m4a`, `.flac`, `.aac` | an interactive player with waveform | opens with the OS |
+| 3D model / scene | `.glb`, `.gltf`, `.stl`, `.3mf`, `.scene3d` | a 3D viewer | opens with the OS |
 | Archive | `.zip`, `.tar`, `.tar.gz` / `.tgz`, `.tar.bz2` / `.tbz2` | a browsable file tree | listing |
 | Text and code | `.txt`, `.log`, `.json`, `.yaml`, `.toml`, `.rs`, `.py`, `.ts`, `.go`, `.sh`, `.sql`, `.diff` and other source extensions | syntax highlighted | inline |
 | File | anything else (Office files included) | **Save as…** / **Download** | opens with the OS |
@@ -108,7 +112,7 @@ The page is drawn as a sheet of paper: an A4 portrait page (1:√2) centred on t
 
 ### Creating a note
 
-- In the sidebar, **Note** (the note icon with a plus) creates a note and opens it: in its own window on the desktop app, as a page on a phone. Its pop-out button always opens the new note in its own window.
+- In the sidebar, open **Library** and choose **New note**: the note is created and opened (in its own window on the desktop app, as a page on a phone). Its pop-out button always opens the new note in its own window.
 - In **Library** › **Notes**, press **New note**. When notes are grouped by project, each project header has a `+` (`New note in "<project>"`), and **New note** files the note in the one project left open when all others are collapsed.
 - From the composer's `+` menu choose **New note**: the note is created and attached to the current chat.
 - Ask the agent: "start a note for …". Its `doc_create` lands in the same list (optionally in a project or a notebook).
@@ -128,6 +132,9 @@ The editor is BlockNote: paragraphs, headings 1 to 3, bullet, numbered and check
 - **Diagram**: a Mermaid chart, rendered in place.
 - **Cell**: code you run with one press (see [Cells](/docs/workspace/cells)).
 - **Ask theuth…**: opens the note's chat with `about block <id>:` in the composer.
+- **Image** and **File** blocks (the standard BlockNote blocks): the file is stored under the document's `attachments/` folder and shown in place; images open in a lightbox.
+
+Type `[[` to link another note (the autocomplete lists recent notes and offers to create one); `⌘F` / `Ctrl+F` opens find and replace inside the note. A note with at least two headings shows an outline rail beside the page on wide windows.
 
 A code block whose language is `mermaid` or `json-render` shows the rendered diagram; click it (or **Edit source**) to edit the source, and leave the block to see the picture again. `json-render` blocks use the same component catalog as chat replies: cards, tables, metrics, timelines, charts and diagrams such as `Graph`, `Sequence`, `StateMachine`, `Swimlane`, `Gantt` and `Sankey` ([Apps](/docs/workspace/apps) explains how these surfaces differ from apps).
 
@@ -158,7 +165,11 @@ The agent edits documents with block tools:
 | `doc_delete` | removes blocks with their children |
 | `doc_move` | reorders blocks, keeping ids and authorship |
 | `doc_create` | a new note (`kind: note`, default) or board (`kind: board` with a repository `root`), optionally in a `project` or a `notebook` |
-| `doc_export` | a `.pdf` (default) or `.md` export (see [Exporting](#exporting)) |
+| `doc_list` | notes and boards, newest first; filter by `kind` (`note`, `board`, `all`), `project` or a `query` over title and body (`limit` default 50) |
+| `doc_attach` | copies a local file into the document attachment store and returns the markdown (`![…](attachments/…)` or `[…](attachments/…)`) to insert; `doc_read_attachment` reads such a file back |
+| `doc_snapshots`, `doc_snapshot_read`, `doc_snapshot_create`, `doc_restore` | list kept snapshots, read one as markdown, save a labelled one (default label `manual`), restore one (the current state is saved as `before-restore` first) |
+| `doc_undo` | undoes this session's last block edit, one level, and refuses when anyone else has edited since |
+| `doc_export` | a `.pdf` (default), `markdown` or `bundle` (`.zip`) export (see [Exporting](#exporting)) |
 
 `doc` accepts a document id, `knowledge:<concept id>` or `meeting:<meeting id>`. The agent reads the outline, changes the smallest run of blocks, and is instructed never to rewrite text a person typed unless asked. Edits are regular undoable changes; **Undo last agent edit** reverts the most recent one. `doc_insert` refuses an insert whose cells do not validate and names each problem.
 
@@ -173,14 +184,16 @@ Snapshots are full copies of the document taken at meaningful moments, listed by
 - `artifact-v<N>`: each time a markdown artifact's document becomes a new version
 - `meeting-before-summary` and `meeting-summary`: around the meeting summary turn
 - `import-file`: before a large edit that arrived through the file (for example a `git pull` or the agent's `write_file`)
+- `before-agent-edit`: before an agent edit that removes more than half of a document's blocks
+- `before-restore`: before any restore, so a restore is always reversible
 
-Labelled snapshots are never pruned. `documents.snapshots_keep` (default 30) applies only to automatic `daily` snapshots, and no code path writes those in the current build, so in practice every snapshot is kept. There is no button to take a snapshot by hand; knowledge concepts have a separate git **History** sheet with per-commit restore.
+The agent can also save a labelled snapshot itself (`doc_snapshot_create`) before a big rewrite. `documents.snapshots_keep` (default 30) prunes only the automatic `daily` and `before-agent-edit` kinds; every other snapshot is kept. There is no button to take a snapshot by hand; knowledge concepts have a separate git **History** sheet with per-commit restore.
 
 ### Limits
 
 A document may grow to `documents.max_doc_bytes` (default 8 MiB) of CRDT state; an edit that would cross it is refused with `DocTooLarge` and the editor closes with `closed · document full (8 MiB); reload`. One update from an editor may be at most 48 KiB; the editor batches offline edits under that cap, and a single refused one shows `closed · update too large (48 KiB); reload`. In both cases reload the page: the engine's state is authoritative and the refused local edit is dropped.
 
-Images, video, audio and file blocks cannot be placed inside a document; attach them to the chat instead.
+Images and files can be placed in a note (see Editing). The agent does the same with `doc_attach`, which accepts images up to 5 MiB, audio up to 16 MiB and PDFs or other files up to 32 MiB.
 
 ### The derived markdown file
 
@@ -217,7 +230,7 @@ In a [mesh](/docs/automation/mesh), every machine holds a replicated copy of you
 
 ## Explainer boards: explanations you can point at
 
-An explainer board is a note of kind `board` (`DocKind::Board`) that the agent draws when the answer to a question about code in a working tree needs a diagram and more than a paragraph: "how does X work", "walk me through this change", "what did commit N change", "explain this codebase". (This is separate from the **Boards** sidebar item, which opens [Whiteboards](/docs/workspace/whiteboards), and from live [Decks](/docs/workspace/decks).) It has fixed sections (**What and why → Map → How it works → Decisions and trade-offs → Checks → Open questions**, any of which may be omitted), prose whose claims about code are links, `Excerpt` blocks quoting the exact lines that carry a mechanism, and one diagram per idea whose nodes and steps point at code: a `Graph` (map or flow), `Sequence` (calls over time), `StateMachine` (a lifecycle), `Entities` (a schema or key types), `Swimlane` (handoffs between owners) or `GraphDelta` (what a change added, removed and rewired).
+An explainer board is a note of kind `board` (`DocKind::Board`) that the agent draws when the answer to a question about code in a working tree needs a diagram and more than a paragraph: "how does X work", "walk me through this change", "what did commit N change", "explain this codebase". (This is separate from [Whiteboards](/docs/workspace/whiteboards), which the Library popover's **New board** creates, and from live [Decks](/docs/workspace/decks).) It has fixed sections (**What and why → Map → How it works → Decisions and trade-offs → Checks → Open questions**, any of which may be omitted), prose whose claims about code are links, `Excerpt` blocks quoting the exact lines that carry a mechanism, and one diagram per idea whose nodes and steps point at code: a `Graph` (map or flow), `Sequence` (calls over time), `StateMachine` (a lifecycle), `Entities` (a schema or key types), `Swimlane` (handoffs between owners) or `GraphDelta` (what a change added, removed and rewired).
 
 You cannot create an explainer board from the UI; ask the agent ("draw a board: how does the approval gate work?"). It appears in **Library › Notes** with a `board` badge and draws itself progressively while you watch (`theuth is drawing · <section>`). The agent ends with a `theuth://notes/<id>` link in chat.
 
@@ -249,9 +262,9 @@ Attached references appear as chips above the composer and as a line like `[atta
 
 ## Exporting
 
-**Notes, boards and other documents.** The **Export** button in the document bar offers **Markdown…**, **PDF…** and **Copy Markdown**. On the local desktop a save dialog opens and the file is written to the path you choose (`Saved <file>` with a **Reveal** action). From a browser or phone through the relay the export is stored as an artifact instead and opens in the viewer, grouped under **Exports** in the explorer. PDFs are A4, typeset from the markdown; board diagrams are included as vector pictures when exported from the desktop, and as text when the agent exports. Each cell is exported with its last output (as an `output` block, capped at 8 KiB) and its run line (`ran 14:38 · exit 0 · 33 s · expect ✓`).
+**Notes, boards and other documents.** The **Export** button in the document bar offers **Markdown…**, **PDF…**, **Bundle (.zip)…** and **Copy Markdown**. On the local desktop a save dialog opens and the file is written to the path you choose (`Saved <file>` with a **Reveal** action). From a browser or phone through the relay the export is stored as an artifact instead and opens in the viewer, grouped under **Exports** in the explorer. PDFs are A4, typeset from the markdown; board diagrams are included as vector pictures when exported from the desktop, and as text when the agent exports. Each cell is exported with its last output (as an `output` block, capped at 8 KiB) and its run line (`ran 14:38 · exit 0 · 33 s · expect ✓`).
 
-The agent exports with `doc_export(doc, format?, dest?)`: `format` is `pdf` (default) or `markdown`; without `dest` the file becomes an artifact card in the chat, with `dest` (an absolute path under your home folder) it is written there. Ask "export this note as PDF".
+The agent exports with `doc_export(doc, format?, dest?)`: `format` is `pdf` (default), `markdown` or `bundle` (a `.zip` with the PDF, the rewritten Markdown, the original images, rendered diagrams and tables, and a manifest); without `dest` the file becomes an artifact card in the chat, with `dest` (an absolute path under your home folder) it is written there. Ask "export this note as PDF".
 
 **Artifacts.** An artifact is already a file: **Save as…** (local) or **Download** (remote) copies it where you like, and the TUI's `e` in the `/artifacts` picker copies it to `~/Downloads/<name>`. What you save is exactly what was shown.
 
@@ -304,7 +317,6 @@ When theuth runs as an MCP server (Settings › MCP), MCP clients get document t
 
 - Editing documents is a desktop and web (relay) feature. The TUI can attach notes to messages (`/attach`), find them with `/search`, and open knowledge as raw markdown through `/knowledge`, but has no document viewer or editor.
 - Sharing needs a relay; apps and artifacts cannot be shared by link ([Apps](/docs/workspace/apps)).
-- Images and other files cannot be placed inside a document.
 - Boards are created only by the agent.
 - Comments, suggestions and a version-browsing UI beyond **Snapshots…** do not exist.
 
