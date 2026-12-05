@@ -171,7 +171,7 @@ enum Event {
     Resolved(ApprovalResolved),
     Ask(AskRequested),
     AskDone(AskResolved),
-    Artifact(ArtifactShown),
+    Artifact(Box<ArtifactShown>),
     Secret(secrets::SecretsEvent),
     /// 67 §4.4: the hub lease moved.
     Lease(mesh::LeaseState),
@@ -233,7 +233,7 @@ impl Message<AskResolved> for Bus {
 impl Message<ArtifactShown> for Bus {
     type Reply = ();
     async fn handle(&mut self, m: ArtifactShown, _: &mut Context<Self, ()>) {
-        let _ = self.tx.send(Event::Artifact(m));
+        let _ = self.tx.send(Event::Artifact(Box::new(m)));
     }
 }
 
@@ -4260,6 +4260,7 @@ pub(crate) mod tests {
                 origin: None,
                 media: None,
                 created_at: 0,
+                project: None,
             },
         }
     }
@@ -4269,7 +4270,10 @@ pub(crate) mod tests {
         let f = fixture();
         f.bind(OWNER);
         f.chan
-            .route(Event::Artifact(artifact(f.stub.session, f._dir.path())))
+            .route(Event::Artifact(Box::new(artifact(
+                f.stub.session,
+                f._dir.path(),
+            ))))
             .await;
         let upload = format!("upload_file {DM} 100.1 [report.md] Weekly report");
         f.until(|calls| calls.contains(&upload)).await;
@@ -4293,7 +4297,7 @@ pub(crate) mod tests {
             .parent_of
             .insert(child, (f.stub.session, "grep-logs".into()));
         f.chan
-            .route(Event::Artifact(artifact(child, f._dir.path())))
+            .route(Event::Artifact(Box::new(artifact(child, f._dir.path()))))
             .await;
         let upload = format!("upload_file {DM} 100.1 [report.md] Weekly report");
         f.until(|calls| calls.contains(&upload)).await;
@@ -4310,7 +4314,7 @@ pub(crate) mod tests {
         ev.artifact.name = "panel.openui".into();
         ev.artifact.title = "Panel".into();
         ev.artifact.path = f._dir.path().join("missing.openui");
-        f.chan.route(Event::Artifact(ev)).await;
+        f.chan.route(Event::Artifact(Box::new(ev))).await;
         let want = format!("post_blocks {DM} 100.1 1 blocks");
         f.until(|calls| calls.contains(&want)).await;
         assert!(
@@ -4342,7 +4346,7 @@ pub(crate) mod tests {
             "meshes": meshes,
         }))
         .unwrap();
-        while body.len() % 4 != 0 {
+        while !body.len().is_multiple_of(4) {
             body.push(b' ');
         }
         let total = (12 + 8 + body.len()) as u32;
@@ -4404,7 +4408,7 @@ pub(crate) mod tests {
         ev.artifact.path = glb_path;
         ev.artifact.preview = Some(preview_path);
 
-        f.chan.route(Event::Artifact(ev)).await;
+        f.chan.route(Event::Artifact(Box::new(ev))).await;
         let want = format!(
             "upload_file {DM} 100.1 [flange.preview.png] Flange · 4 parts · 36.7 kB"
         );
@@ -4443,7 +4447,7 @@ pub(crate) mod tests {
         ev.artifact.path = scene_path;
         ev.artifact.preview = None;
 
-        f.chan.route(Event::Artifact(ev)).await;
+        f.chan.route(Event::Artifact(Box::new(ev))).await;
         f.until(|calls| {
             calls.iter().any(|c| {
                 c.starts_with(&format!("upload_file {DM} 100.1 [plot.preview.png] Residuals · 2 layers · "))
@@ -4535,7 +4539,10 @@ pub(crate) mod tests {
     async fn artifact_for_an_unbound_session_posts_nothing() {
         let f = fixture();
         f.chan
-            .route(Event::Artifact(artifact(SessionId::new(), f._dir.path())))
+            .route(Event::Artifact(Box::new(artifact(
+                SessionId::new(),
+                f._dir.path(),
+            ))))
             .await;
         assert!(f.api.calls().is_empty());
         assert!(f.chan.lock().workers.is_empty());

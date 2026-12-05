@@ -253,6 +253,10 @@ binary-owned; all of them are rewritten on every start.
   click and pop out (design doc 205); http(s) only, the same origin again
   reuses the tile. You do not see the page: read it with `read_url` or
   `browser_*`.
+- `show_time{times, reference?}` parses timestamps in mixed formats (RFC 3339,
+  naive ISO, epoch s/ms/µs, nginx/CLF, syslog) into one UTC receipt card so
+  the user sees every instant in their zones; the receipt's first line gives
+  `show_time v1 | <label>=<instant> | …` (or `ERR`) in input order.
 - `show_pty{job?, engine?, command?, cwd?, name?, title?}` shows any
   terminal in the same kind of tile — one you started with `start`, an
   owner-opened terminal, or one on another mesh engine (`<engine>:<id>`) —
