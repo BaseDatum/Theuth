@@ -1551,14 +1551,30 @@ impl Net {
                 if token != payload.token {
                     anyhow::bail!("pairing token mismatch in reply");
                 }
+                // 241 §3.1: verify PQ identity binding BEFORE learning the peer or adopting
+                // its vault key. Reject bad/swapped bindings and downgrades of pinned peers.
+                let remote = conn.remote_id();
+                match pq_binding {
+                    Some(ref binding) => {
+                        if !self
+                            .record_peer_pq_binding(remote, binding, "PairAck")
+                            .await
+                        {
+                            conn.close(0u32.into(), b"bad pq binding");
+                            anyhow::bail!("peer PQ identity binding rejected");
+                        }
+                    }
+                    None => {
+                        if self.has_pinned_pq_key(&remote).await {
+                            conn.close(0u32.into(), b"pq downgrade");
+                            anyhow::bail!("peer omitted PQ identity binding for pinned key");
+                        }
+                    }
+                }
                 // The addresses we just dialed are known-good, and may be ones the
                 // peer cannot see itself (a VM's loopback port, 79 smoke bug 9).
                 me.addrs = pairing::union(&payload.addrs, &me.addrs);
                 self.learn(me.clone(), &peers).await?;
-                if let Some(binding) = pq_binding {
-                    self.record_peer_pq_binding(conn.remote_id(), &binding, "PairAck")
-                        .await;
-                }
                 (me, adopted, rank, keyring)
             }
             Msg::PairReject { reason } => anyhow::bail!("pairing refused: {reason}"),
@@ -1901,7 +1917,10 @@ impl Net {
                 }
                 Ok(Msg::PqIdentity { binding, peers }) => {
                     let _ = send.finish();
-                    self.pq_identity_frame(peer, binding, peers).await;
+                    if !self.pq_identity_frame(peer, binding, peers).await {
+                        conn.close(0u32.into(), b"bad pq identity");
+                        break;
+                    }
                 }
                 Ok(other) => tracing::debug!("mesh: ignoring {other:?} from {}", peer.fmt_short()),
                 Err(e) => tracing::debug!("mesh: control stream from {}: {e:#}", peer.fmt_short()),
@@ -2118,15 +2137,52 @@ impl Net {
         }
     }
 
+    /// Whether `peer` already has a pinned ML-DSA-65 public key in `peer_pq_keys`.
+    async fn has_pinned_pq_key(&self, peer: &EndpointId) -> bool {
+        if self
+            .peer_pq_keys
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains_key(peer)
+        {
+            return true;
+        }
+        let eid = EngineId(peer.to_string());
+        match self.store.get_peer_pq_key(&eid).await {
+            Ok(Some(vk)) => {
+                self.peer_pq_keys
+                    .write()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .entry(*peer)
+                    .or_insert(vk);
+                true
+            }
+            Ok(None) => false,
+            Err(e) => {
+                tracing::warn!(
+                    "mesh: failed to check peer_pq_keys for {}: {e:#}",
+                    peer.fmt_short()
+                );
+                true
+            }
+        }
+    }
+
     /// Handle an incoming [`Msg::PqIdentity`] frame from authenticated peer `remote`.
+    /// Returns `false` when the remote's own binding fails verification or attempts a key
+    /// swap so the caller closes the control connection.
     async fn pq_identity_frame(
         &self,
         remote: EndpointId,
         binding: pqsig::IdentityBinding,
         peers: Vec<pqsig::IdentityBinding>,
-    ) {
-        self.record_peer_pq_binding(remote, &binding, "PqIdentity")
-            .await;
+    ) -> bool {
+        if !self
+            .record_peer_pq_binding(remote, &binding, "PqIdentity")
+            .await
+        {
+            return false;
+        }
         for entry in peers.into_iter().take(PQ_IDENTITY_PEERS_MAX) {
             let Ok(eid) = binding_endpoint_id(&entry) else {
                 tracing::warn!(
@@ -2149,6 +2205,7 @@ impl Net {
             self.record_peer_pq_binding(eid, &entry, "PqIdentity.peers")
                 .await;
         }
+        true
     }
 
     /// Verify `binding` against `expected` (Ed25519 + ML-DSA-65 hybrid AND) and pin its
@@ -2305,6 +2362,40 @@ impl Net {
             .await;
             return Ok(());
         }
+        // 241 §3.1: verify PQ identity binding BEFORE adopting vault key or learning the peer.
+        match pq_binding {
+            Some(ref binding) => {
+                if !self
+                    .record_peer_pq_binding(peer, binding, "PairHello")
+                    .await
+                {
+                    let _ = write_msg(
+                        &mut send,
+                        &Msg::PairReject {
+                            reason: "invalid or mismatched PQ identity binding".into(),
+                        },
+                    )
+                    .await;
+                    let _ = send.finish();
+                    conn.close(0u32.into(), b"bad pq binding");
+                    return Ok(());
+                }
+            }
+            None => {
+                if self.has_pinned_pq_key(&peer).await {
+                    let _ = write_msg(
+                        &mut send,
+                        &Msg::PairReject {
+                            reason: "missing PQ identity binding for pinned peer".into(),
+                        },
+                    )
+                    .await;
+                    let _ = send.finish();
+                    conn.close(0u32.into(), b"pq downgrade");
+                    return Ok(());
+                }
+            }
+        }
         // 79 F5: the fresh side takes the established side's key. Decided here
         // with the pre-pairing counts on both ends; a pre-F5 dialer sends no
         // rank and adopts our key from the string as before.
@@ -2329,10 +2420,6 @@ impl Net {
             pq_binding: Some(self.pq_binding()),
         };
         self.learn(me, &peers).await.map_err(user_err)?;
-        if let Some(binding) = pq_binding {
-            self.record_peer_pq_binding(peer, &binding, "PairHello")
-                .await;
-        }
         if !dialer_owns {
             crate::keys::after_pairing(self, rank.as_ref(), &keyring);
         }
@@ -4425,8 +4512,13 @@ pub(crate) mod tests {
             send.write_all(raw).await.unwrap();
             let _ = send.finish();
         }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(
+            conn.close_reason().is_none(),
+            "unknown variant frame must not close control conn"
+        );
 
-        // 2a. Mismatched ed25519_pk (another key's binding) is rejected.
+        // 2a. Mismatched ed25519_pk (another key's binding) is rejected and closes the conn.
         let stranger_sk = SecretKey::generate();
         let stranger_pq = pqsig::SigningKey::generate();
         let stranger_binding = crate::identity::compute_binding(&stranger_sk, &stranger_pq);
@@ -4443,8 +4535,17 @@ pub(crate) mod tests {
             .unwrap();
             let _ = send.finish();
         }
+        assert!(
+            eventually(5, async || conn.close_reason().is_some()).await,
+            "mismatched ed25519_pk PqIdentity must close control conn"
+        );
+        assert_eq!(a.peer_pq_key(&peer_id.0), None);
 
-        // 2b. Tampered ML-DSA-65 signature is rejected.
+        // 2b. Tampered ML-DSA-65 signature is rejected and closes the conn.
+        let conn = peer_ep
+            .connect(a.endpoint.addr(), ALPN_MESH.as_bytes())
+            .await
+            .unwrap();
         let pq1 = pqsig::SigningKey::generate();
         let vk1 = pq1.verifying_key();
         let valid_binding = crate::identity::compute_binding(&peer_sk, &pq1);
@@ -4467,8 +4568,17 @@ pub(crate) mod tests {
             .unwrap();
             let _ = send.finish();
         }
+        assert!(
+            eventually(5, async || conn.close_reason().is_some()).await,
+            "tampered ML-DSA-65 PqIdentity must close control conn"
+        );
+        assert_eq!(a.peer_pq_key(&peer_id.0), None);
 
-        // 2c. Tampered Ed25519 signature is rejected.
+        // 2c. Tampered Ed25519 signature is rejected and closes the conn.
+        let conn = peer_ep
+            .connect(a.endpoint.addr(), ALPN_MESH.as_bytes())
+            .await
+            .unwrap();
         let mut tampered_ed = valid_binding.clone();
         let mut raw_ed = data_encoding::BASE64URL_NOPAD
             .decode(tampered_ed.sig_ed25519.as_bytes())
@@ -4488,14 +4598,18 @@ pub(crate) mod tests {
             .unwrap();
             let _ = send.finish();
         }
-
-        // Give `a` a moment to process the bad frames; nothing should be pinned and conn stays up.
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        assert!(conn.close_reason().is_none(), "control conn stays open");
+        assert!(
+            eventually(5, async || conn.close_reason().is_some()).await,
+            "tampered Ed25519 PqIdentity must close control conn"
+        );
         assert_eq!(a.peer_pq_key(&peer_id.0), None);
 
         // 3 & 4. Valid binding for `peer` + transitive binding for unpaired stranger:
-        //        `peer` is pinned, unpaired stranger is ignored.
+        //        `peer` is pinned, unpaired stranger is ignored, control conn stays open.
+        let conn = peer_ep
+            .connect(a.endpoint.addr(), ALPN_MESH.as_bytes())
+            .await
+            .unwrap();
         {
             let (mut send, _recv) = conn.open_bi().await.unwrap();
             write_msg(
@@ -4513,6 +4627,7 @@ pub(crate) mod tests {
             eventually(5, async || a.peer_pq_key(&peer_id.0) == Some(vk1.clone())).await,
             "valid PqIdentity should pin peer's ML-DSA-65 key"
         );
+        assert!(conn.close_reason().is_none(), "valid PqIdentity keeps conn open");
         assert_eq!(
             a.peer_pq_key(&stranger_sk.public().to_string()),
             None,
@@ -4520,6 +4635,7 @@ pub(crate) mod tests {
         );
 
         // 5. Key swap attempt: same Ed25519 peer sends a valid binding for a DIFFERENT ML-DSA key.
+        //    Rejected, pin remains immutable, and control connection is closed.
         let pq2 = pqsig::SigningKey::generate();
         let swap_binding = crate::identity::compute_binding(&peer_sk, &pq2);
         {
@@ -4535,7 +4651,10 @@ pub(crate) mod tests {
             .unwrap();
             let _ = send.finish();
         }
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(
+            eventually(5, async || conn.close_reason().is_some()).await,
+            "key-swap PqIdentity must close control conn"
+        );
         assert_eq!(
             a.peer_pq_key(&peer_id.0),
             Some(vk1.clone()),
@@ -4547,8 +4666,220 @@ pub(crate) mod tests {
             "persisted pin in peer_pq_keys must stay immutable"
         );
 
-        conn.close(0u32.into(), b"done");
         peer_ep.close().await;
         a.shutdown().await;
+    }
+
+    /// 241 review should-fix 4: pairing verifies `pq_binding` BEFORE learning the peer or
+    /// adopting vault keys, rejecting invalid bindings, key swaps, and missing bindings for
+    /// already-pinned peers on both `PairHello` (acceptor) and `PairAck` (dialer).
+    #[tokio::test]
+    async fn pairing_rejects_bad_or_downgraded_pq_binding_before_learning() {
+        // --- Acceptor side (PairHello) ---
+        let (acceptor, _da) = node("acceptor").await;
+        let dialer_sk = SecretKey::generate();
+        let dialer_eid = dialer_sk.public();
+        let dialer_id = EngineId(dialer_eid.to_string());
+        let dialer_ep = bare(dialer_sk.clone()).await;
+
+        let dialer_entry = PeerEntry {
+            id: dialer_id.clone(),
+            name: "dialer".into(),
+            addrs: vec![],
+            hub_pref: HubPref::Eligible,
+            added_ms: now_ms(),
+            removed_ms: None,
+        };
+
+        // 1. PairHello with tampered pq_binding -> PairReject, dialer NOT learned.
+        let pq1 = pqsig::SigningKey::generate();
+        let valid_binding = crate::identity::compute_binding(&dialer_sk, &pq1);
+        let mut bad_binding = valid_binding.clone();
+        let mut raw = data_encoding::BASE64URL_NOPAD
+            .decode(bad_binding.sig_mldsa.as_bytes())
+            .unwrap();
+        raw[0] ^= 0xff;
+        bad_binding.sig_mldsa = data_encoding::BASE64URL_NOPAD.encode(&raw);
+
+        let token = pairing::parse(&acceptor.pairing_string().await)
+            .unwrap()
+            .token;
+        {
+            let conn = dialer_ep
+                .connect(acceptor.endpoint.addr(), ALPN_MESH.as_bytes())
+                .await
+                .unwrap();
+            let (mut send, mut recv) = conn.open_bi().await.unwrap();
+            write_msg(
+                &mut send,
+                &Msg::PairHello {
+                    token,
+                    me: dialer_entry.clone(),
+                    peers: vec![],
+                    vault_key: None,
+                    rank: None,
+                    keyring: vec![],
+                    pq_binding: Some(bad_binding),
+                },
+            )
+            .await
+            .unwrap();
+            let reply = read_msg(&mut recv).await;
+            assert!(
+                matches!(reply, Ok(Msg::PairReject { .. }) | Err(_)),
+                "bad PairHello pq_binding must be rejected, got {reply:?}"
+            );
+            conn.close(0u32.into(), b"done");
+        }
+        assert!(
+            !acceptor.is_paired(&dialer_eid),
+            "rejected bad PairHello must not learn peer"
+        );
+        assert_eq!(acceptor.peer_pq_key(&dialer_id.0), None);
+
+        // 2. Pre-pin dialer's PQ key, then send PairHello with pq_binding: None (downgrade)
+        //    -> PairReject, dialer NOT learned.
+        acceptor
+            .store
+            .put_peer_pq_key(&dialer_id, &pq1.verifying_key(), &valid_binding, now_ms())
+            .await
+            .unwrap();
+        let token = pairing::parse(&acceptor.pairing_string().await)
+            .unwrap()
+            .token;
+        {
+            let conn = dialer_ep
+                .connect(acceptor.endpoint.addr(), ALPN_MESH.as_bytes())
+                .await
+                .unwrap();
+            let (mut send, mut recv) = conn.open_bi().await.unwrap();
+            write_msg(
+                &mut send,
+                &Msg::PairHello {
+                    token,
+                    me: dialer_entry.clone(),
+                    peers: vec![],
+                    vault_key: None,
+                    rank: None,
+                    keyring: vec![],
+                    pq_binding: None,
+                },
+            )
+            .await
+            .unwrap();
+            let reply = read_msg(&mut recv).await;
+            assert!(
+                matches!(reply, Ok(Msg::PairReject { .. }) | Err(_)),
+                "downgrade PairHello for pinned peer must be rejected, got {reply:?}"
+            );
+            conn.close(0u32.into(), b"done");
+        }
+        assert!(
+            !acceptor.is_paired(&dialer_eid),
+            "downgrade PairHello must not learn peer"
+        );
+
+        dialer_ep.close().await;
+        acceptor.shutdown().await;
+
+        // --- Dialer side (PairAck) ---
+        // Fake acceptor that replies with either a bad pq_binding or None (downgrade).
+        async fn run_fake_acceptor(
+            ep: Endpoint,
+            reply_binding: Option<pqsig::IdentityBinding>,
+        ) -> tokio::task::JoinHandle<()> {
+            tokio::spawn(async move {
+                let Some(inc) = ep.accept().await else { return };
+                let Ok(conn) = inc.await else { return };
+                let Ok((mut send, mut recv)) = conn.accept_bi().await else { return };
+                let Ok(Msg::PairHello { token, .. }) = read_msg(&mut recv).await else { return };
+                let _ = write_msg(
+                    &mut send,
+                    &Msg::PairAck {
+                        token,
+                        me: PeerEntry {
+                            id: EngineId(ep.id().to_string()),
+                            name: "evil-acceptor".into(),
+                            addrs: vec![],
+                            hub_pref: HubPref::Eligible,
+                            added_ms: now_ms(),
+                            removed_ms: None,
+                        },
+                        peers: vec![],
+                        adopted: false,
+                        rank: None,
+                        keyring: vec![],
+                        pq_binding: reply_binding,
+                    },
+                )
+                .await;
+                let _ = send.finish();
+                let _ = conn.closed().await;
+            })
+        }
+
+        let (dialer, _dd) = node("dialer").await;
+        let evil_sk = SecretKey::generate();
+        let evil_eid = evil_sk.public();
+        let evil_id = EngineId(evil_eid.to_string());
+        let evil_ep = Endpoint::builder(presets::Minimal)
+            .secret_key(evil_sk.clone())
+            .relay_mode(RelayMode::Disabled)
+            .alpns(vec![ALPN_MESH.as_bytes().to_vec()])
+            .bind_addr("127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap())
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+        let evil_addrs: Vec<TransportAddr> = evil_ep.addr().addrs.into_iter().collect();
+        let pair_str = pairing::build(&pairing::Payload {
+            id: evil_eid,
+            name: "evil-acceptor".into(),
+            relay: String::new(),
+            addrs: evil_addrs,
+            token: "tok-bad-ack".into(),
+            vault_key: None,
+            vault_key_id: None,
+        });
+
+        let evil_pq = pqsig::SigningKey::generate();
+        let evil_valid = crate::identity::compute_binding(&evil_sk, &evil_pq);
+        let mut evil_bad = evil_valid.clone();
+        let mut raw = data_encoding::BASE64URL_NOPAD
+            .decode(evil_bad.sig_ed25519.as_bytes())
+            .unwrap();
+        raw[0] ^= 0xff;
+        evil_bad.sig_ed25519 = data_encoding::BASE64URL_NOPAD.encode(&raw);
+
+        // 3. PairAck with bad pq_binding -> add_peer errors and does NOT learn evil peer.
+        let srv = run_fake_acceptor(evil_ep.clone(), Some(evil_bad)).await;
+        let err = dialer.add_peer(&pair_str).await.unwrap_err();
+        assert!(
+            err.to_string().contains("PQ identity binding rejected"),
+            "unexpected error: {err:#}"
+        );
+        assert!(!dialer.is_paired(&evil_eid), "bad PairAck must not learn peer");
+        let _ = srv.await;
+
+        // 4. Pre-pin evil's PQ key, then PairAck omits pq_binding -> add_peer errors and does NOT learn.
+        dialer
+            .store
+            .put_peer_pq_key(&evil_id, &evil_pq.verifying_key(), &evil_valid, now_ms())
+            .await
+            .unwrap();
+        let srv2 = run_fake_acceptor(evil_ep.clone(), None).await;
+        let err2 = dialer.add_peer(&pair_str).await.unwrap_err();
+        assert!(
+            err2.to_string().contains("omitted PQ identity binding"),
+            "unexpected error: {err2:#}"
+        );
+        assert!(
+            !dialer.is_paired(&evil_eid),
+            "downgrade PairAck must not learn peer"
+        );
+        let _ = srv2.await;
+
+        evil_ep.close().await;
+        dialer.shutdown().await;
     }
 }
