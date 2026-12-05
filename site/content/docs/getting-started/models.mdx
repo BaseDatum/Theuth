@@ -153,7 +153,7 @@ Settings › Models › **Defaults** holds three pickers, each with its effort:
 | Default | Used by | Config / command |
 |---|---|---|
 | **New sessions** | every new chat (`anthropic/claude-sonnet-4-5` out of the box) | `agent.model`, `agent.effort` |
-| **Subagents** | theuth subagents spawned without an explicit model; *Same as new sessions* when unset. External harnesses (Claude Code, Codex, OpenCode, omp) keep their own model | `agent.subagents.model`, `agent.subagents.effort`; `/subagent [model\|off]` on the desktop |
+| **Subagents** | theuth subagents spawned without an explicit model; *Same as new sessions* when unset. External harnesses (Claude Code, Codex, OpenCode, omp, Antigravity) keep their own model | `agent.subagents.model`, `agent.subagents.effort`; `/subagent [model\|off]` on the desktop |
 | **theuth agent** | the built-in root on the Agents page: its desk and the work it starts for tasks; *Same as new sessions* when unset | Settings only |
 
 Settings › Models › **Helpers** holds the side models: **Title model** (names chats; `/title [model|off]`, `agent.title_model`), **Vision fallback model** (below), **Escalation model** (answers what the local decision model abstains on; `/escalate` on the desktop) and **Knowledge harvester model** (writes memories as a chat runs; unset, each chat harvests with its own model, and a chat can pick its own in its model menu).

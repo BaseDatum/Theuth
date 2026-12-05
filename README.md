@@ -10,7 +10,7 @@
 
 <p>
   A single-process, local-first Rust AI harness that orchestrates models, external coding agents, tools, and machines over a typed internal bus and an encrypted peer-to-peer mesh.<br>
-  Drive it from your terminal, native desktop, iOS, and iPadOS apps, editors over ACP, MCP clients, Slack, Signal, or Telegram — with your sessions, knowledge, and blind secrets vault staying on hardware you control.
+  Drive it from your terminal, native desktop, iOS, and iPadOS apps, editors over ACP, MCP clients, Slack, Signal, WhatsApp, or Telegram — with your sessions, knowledge, and blind secrets vault staying on hardware you control.
 </p>
 
 <p>
@@ -77,7 +77,7 @@ t --update                      # verify signature and self-update to the latest
 
 ## Why theuth
 
-- **Model-agnostic orchestrator & external coding agents** — Switch across Anthropic, OpenAI, Gemini, AWS Bedrock, Ollama, and custom OpenAI-compatible gateways, or delegate codebases directly to external coding harnesses (**Claude Code**, **Codex**, **OpenCode**, **omp** over ACP, plus **Cursor**) alongside recursive `theuth` subagents running an embedded persistent Python sandbox.
+- **Model-agnostic orchestrator & external coding agents** — Switch across Anthropic, OpenAI, Gemini, AWS Bedrock, Ollama, and custom OpenAI-compatible gateways, or delegate codebases directly to external coding harnesses over ACP (**Claude Code**, **Codex**, **OpenCode**, **omp**, **Antigravity**) — as top-level chats or orchestrated children — alongside recursive `theuth` subagents running an embedded persistent Python sandbox. A Cursor, ChatGPT, Claude or SuperGrok subscription signs in with `/login` and serves as a model provider.
 - **Leaderless encrypted mesh across your machines** — Pair laptops, workstations, remote servers, and isolated Linux microVMs over `iroh` QUIC and Noise-encrypted relays with zero open ports. Sessions, tasks, and replicated state follow you across engines, and any paired device can drive any node.
 - **Blind secrets vault & unified approval gate** — Store credentials in an XChaCha20-Poly1305 vault (keyed by your OS keychain) or connect AWS Secrets Manager and Bitwarden / Vaultwarden. Agents reference secrets solely via `{{secret:NAME}}` placeholders — substituted at tool execution time and scrubbed from output, never entering model context — while every mutating or destructive call flows through one policy-enforced approval gate.
 - **Local-first by default** — Everything lives under `~/.theuth`: SQLite session transcripts with compaction epochs, `gix`-versioned Markdown knowledge, Yjs-backed collaborative documents, on-device Parakeet TDT / Nemotron STT and Kyutai Pocket TTS, and a local `candle` decision model for fast bulk classification and your personal approval double.
@@ -88,11 +88,11 @@ t --update                      # verify signature and self-update to the latest
 
 | Domain | Included in the Single Engine |
 | :--- | :--- |
-| **Workspace & Surfaces** | Ratatui TUI, native Tauri 2 Desktop, iOS & iPadOS apps, live interactive **OpenUI Lang** apps, side-by-side **Web / PTY / File / Diff / Note** tiles, **Whiteboards** with Apple Pencil ink, **Notebooks** with source indexing, **Code-Anchored Boards**, one-press **User Cells**, and compiled **Typst PDFs** |
+| **Workspace & Surfaces** | Ratatui TUI, native Tauri 2 Desktop, iOS & iPadOS apps, live interactive **OpenUI Lang** apps, side-by-side **Web / PTY / File / Diff / Note** tiles, **Whiteboards** with Apple Pencil ink, collaborative live **Decks**, **Notebooks** with source indexing, **Code-Anchored Boards**, one-press **User Cells**, and compiled **Typst PDFs** |
 | **Delegation & Automation** | **Standing Agents** with charters & budgets, **Kanban Tasks** with dependency graphs, cron/interval **Schedules** & `until` **Loops**, zero-token Python **Watcher** sensors, measured git-worktree **Autoresearch** studies, nightly **Dreaming** memory consolidation, and the **Owner's Double** |
 | **Local AI & Capture** | On-device **Parakeet TDT** (ONNX / MLX) & **Nemotron** streaming dictation, **Pocket TTS** read-aloud & **Live Talk**, bot-free macOS **Meetings** with live briefs, embedded headless **Browser** (`obscura`) with cookie import & JSON **Route Learning**, site **Crawler** (`firecrawl-native`), and OS Accessibility **Desktop Control** |
-| **Connectivity & Isolation** | Encrypted **`iroh` Mesh**, **Sandboxes** (microsandbox Linux desktop VMs, Docker, SSH nodes), owner-approved **Contacts** & **A2A 1.0** remote peer exports, and SNI-spliced **Public HTTPS Sharing** (`theuth-share-edge`, default edge [tun.zip](https://tun.zip)) |
-| **Extensibility** | Hot-reloaded **MCP** servers (`~/.theuth/mcp/`), **`t mcp`** server mode for external MCP clients, **External Plugins** with SDKs in 6 languages (`python`, `ts`, `go`, `rust`, `ruby`, `sh`), and reusable Markdown **Skills** |
+| **Connectivity & Isolation** | Encrypted **`iroh` Mesh**, **Sandboxes** (microsandbox Linux desktop VMs, Docker, SSH nodes), always-on **Cloud nodes** (DigitalOcean, Fly.io, Kubernetes), toggleable **Environments** with OS-level guard sandboxes, owner-approved **Contacts** & **A2A 1.0** remote peer exports, and SNI-spliced **Public HTTPS Sharing** (`theuth-share-edge`, default edge [tun.zip](https://tun.zip)) |
+| **Extensibility** | Hot-reloaded **MCP** servers (`~/.theuth/mcp/`), **`t mcp`** server mode for external MCP clients, **External Plugins** with SDKs in 6 languages (`py`, `js`, `go`, `rs`, `rb`, `sh` — `t plugin new <name> --lang …`), signed **Webhook** endpoints that fire routines, and reusable Markdown **Skills** |
 
 ---
 
@@ -110,6 +110,7 @@ Every client attaches to the same engine over typed JSON-RPC, keeping sessions, 
 | **Slack** | `t --slack-setup` | Socket Mode bot with Block Kit approvals, threaded subagent activity, and out-of-band file handoff |
 | **Signal** | `t --link-signal` | Linked-device bridge for private chats, approvals, voice notes, and file delivery |
 | **Telegram** | `t --telegram-setup` | Long-polling bot with deep-link pairing, command menus, and threaded approvals |
+| **WhatsApp** | `t --link-whatsapp` | Linked-device bridge, paired by QR like Signal |
 
 ---
 
@@ -138,7 +139,7 @@ flowchart TB
 
     subgraph mesh["External Harnesses, Mesh & State"]
         direction LR
-        M1["External Agents<br/>(Claude Code · Codex · OpenCode · Cursor)"]
+        M1["External Agents<br/>(Claude Code · Codex · OpenCode · omp · Antigravity)"]
         M2["Encrypted iroh Mesh<br/>(Nodes · MicroVMs · A2A · Share Edge)"]
         M3["Local Data Dir (~/.theuth)<br/>(SQLite · gix · Yjs · Encrypted Vault)"]
     end
@@ -154,18 +155,18 @@ flowchart TB
     class RPC,CAP mid;
 ```
 
-### Workspace Map (70 Crates)
+### Workspace Map (82 Crates)
 
 | Domain | Crates (`crates/*`) |
 | :--- | :--- |
 | **Engine & RPC (11)** | `theuth`, `runtime`, `wire`, `rpc`, `rpc-core`, `rpc-core-macros`, `rpc-compose`, `platform`, `models`, `oauth`, `update` |
 | **Agent, Delegation & Automation (9)** | `agent`, `acp`, `cursor`, `roster`, `tasks`, `schedule`, `autoresearch`, `dreaming`, `evalcore` |
 | **Tools, Code & Local AI (13)** | `tools`, `codeindex`, `cells`, `computer`, `decision`, `double`, `voice`, `voice-mlx`, `talk`, `meeting`, `js-runtime`, `app-parser-stub`, `plugins` |
-| **Documents, Knowledge & Search (7)** | `document`, `knowledge`, `artifact`, `app`, `surface`, `markdown`, `search` |
+| **Documents, Knowledge, Decks & Visuals (11)** | `document`, `knowledge`, `artifact`, `app`, `surface`, `markdown`, `search`, `decks`, `svg-toolkit`, `theuth-3d`, `theuth-3d-spec` |
 | **Browser, Web & Scraping (7)** | `browser`, `web`, `webprofile`, `routes`, `scrape`, `firecrawl-native`, `search-providers` |
-| **Secrets & Security (4)** | `secrets`, `secrets-aws`, `secrets-bitwarden`, `aws-profiles` |
-| **Mesh, Sandboxes, Relay & Sharing (11)** | `mesh`, `nodes`, `replica`, `sessionsync`, `sandbox`, `link`, `relay`, `a2a`, `share`, `share-edge`, `share-proto` |
-| **Clients, Channels & MCP (8)** | `tui`, `desktop`, `tauri-plugin-ink`, `mcp-server`, `slack`, `signal`, `telegram`, `chat-common` |
+| **Secrets, Environments & Security (7)** | `secrets`, `secrets-aws`, `secrets-bitwarden`, `aws-profiles`, `environments`, `access-rules`, `guard` |
+| **Mesh, Sandboxes, Relay, Cloud & Sharing (12)** | `mesh`, `nodes`, `replica`, `sessionsync`, `sandbox`, `cloudnodes`, `link`, `relay`, `a2a`, `share`, `share-edge`, `share-proto` |
+| **Clients, Channels & MCP (12)** | `tui`, `desktop`, `winstream`, `tauri-plugin-ink`, `tauri-plugin-push`, `mcp-server`, `slack`, `signal`, `telegram`, `whatsapp`, `webhooks`, `chat-common` |
 
 Deep dives: [`docs/design/00-architecture.md`](docs/design/00-architecture.md) · [`docs/plugins.md`](docs/plugins.md) · [`sdk/README.md`](sdk/README.md)
 
