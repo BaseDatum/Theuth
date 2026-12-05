@@ -21,7 +21,7 @@ On a fresh desktop install with no models configured yet (`onboarding.completed:
 
 ### Tray and global shortcuts
 
-The tray icon toggles the window on a left click. Its menu has **Open**, **New chat**, **Knowledge**, **Start meeting…** (macOS only), **Settings** and **Quit**. The tray title shows `●N` while N tool approvals are waiting.
+The tray icon toggles the window on a left click. Its menu has **Open**, **New chat**, **Knowledge**, **Start meeting…** (macOS only), **Settings** and **Quit**. While any [public share](/docs/automation/sharing) is live, **Stop public sharing (N)** appears first and stops them all without a confirmation. The tray title shows `●N` while N tool approvals are waiting.
 
 `⌥Space` (`Alt+Space` on Windows and Linux) shows or hides the window from anywhere, and `⌥Esc` cancels every running session. Both are system-wide shortcuts and can be rebound under **Settings › General › Shortcuts**; if another app already owns the chord the app reports `Could not register …; another app holds it`.
 
@@ -34,21 +34,19 @@ The sidebar header holds the **Engine switcher** (which node you are looking at)
 Below the header, the sidebar lists (top to bottom):
 
 - **Inbox**, with a count badge: everything that needs you in one list (see [Inbox](#inbox)).
-- **Workspace**: returns to the active named pane workspace (`/workspace`). Hover its chevron or right-click to open the workspace switcher (`` ⌘` ``).
+- **Spaces**: your named pane workspaces. Clicking the row opens an anchored popover to switch, edit or create a Space (`` ⌘` `` also opens the switcher); see [Universal panes and workspaces](#universal-panes-and-workspaces).
 - **Chat** (`⇧⌘O`): opens a new chat. When paired with other machines, a `▸` menu (**New chat on…**) starts a chat on another machine.
-- **Task**: opens a new task pane (or modal).
-- **Projects**: opens the Projects area, with a top tab band switching between **Projects** (`/projects`) and **Tasks** (`/tasks`). See [Projects](/docs/workspace/projects) and [Tasks](/docs/automation/tasks).
+- **Task**: opens a new task pane (or modal). Shown only on engines that can create tasks.
 - **Agents**: opens the Agents area, with tabs for **Agents** (`/agents`), **Routines** (`/routines`), and **Autoresearch** (`/autoresearch`). See [Agents](/docs/automation/agents), [Schedules](/docs/automation/schedules), and [Autoresearch](/docs/automation/autoresearch).
-- **Terminals**: opens and manages standalone interactive shells on your local or remote mesh nodes (`/terminal/$engine/$shell`). See [Cloud nodes](/docs/automation/cloud-nodes).
-- **Note**: creates a new collaborative note and opens it in a workspace pane (or pops it out into its own window).
-- **Meeting**: opens the start-meeting form (`/meetings/new`) on engines that can record. See [Meetings](/docs/workspace/meetings).
-- **Boards**: quick menu and list for **Whiteboards** (`/whiteboards`) — infinite spatial canvases for cards, frames, links, and ink. See [Whiteboards](/docs/workspace/whiteboards). (Code-explainer `board` notes live under **Library › Notes**; see [Documents, notes and boards](/docs/workspace/documents).)
-- **Decks**: quick menu and list for live collaborative **Decks** (`/decks`). See [Decks](/docs/workspace/decks).
-- **Secrets**: opens the encrypted secrets vault (`/secrets`). See [Secrets](/docs/reference/secrets).
-- **Library**: opens the Library tab band — **Artifacts**, **Knowledge**, **Skills**, **Notes**, **Whiteboards**, **Decks**, **Notebooks**, **Meetings**, and **Secrets**.
+- **Projects**: opens the Projects area, with tabs for **Projects** (`/projects`) and **Tasks** (`/tasks`). See [Projects](/docs/workspace/projects) and [Tasks](/docs/automation/tasks).
+- **Library**: a command popover rather than a page. It has a **Search library or create…** box, **New note**, **New board**, **New deck** and **New terminal**, your most recent items across kinds, and **Open full Library**. The full Library has tabs for **Artifacts**, **Knowledge**, **Skills**, **Notes**, **Boards** (whiteboards, `/whiteboards`), **Decks**, **Terminals** (standalone interactive shells on your local or mesh nodes), **Notebooks** and **Meetings**. See [Whiteboards](/docs/workspace/whiteboards), [Decks](/docs/workspace/decks), [Notebooks](/docs/workspace/notebooks), [Meetings](/docs/workspace/meetings), [Documents, notes and boards](/docs/workspace/documents) and [Cloud nodes](/docs/automation/cloud-nodes). Code-explainer `board` notes live under **Notes**.
+- **Vault**: opens the encrypted secrets vault (`/secrets`). See [Secrets](/docs/reference/secrets).
 - **Costs**: spend dashboard, subscription usage limits, and the **Subscription value** card (`/costs`).
 - **Desks**: your persistent agents' desks.
 - **Plugin items**: sidebar entries contributed by enabled external plugins. See [Plugins](/docs/reference/plugins).
+
+Every top-level row except Spaces has hover buttons to open it in a new pane beside the chat or in a new window.
+
 - **The chat list**: **Active** (chats running now or recently active; how long they linger is set under **Settings › General › Appearance**), **Pinned**, then date groups (or collapsible project groups once any session carries a project label), and **Archived (N)** collapsed at the bottom. While an agent works its row shows its one-line status (see [Status line](#status-line)).
 - **Get started checklist** (while active) and **Settings** in the footer, with the app version beside it and a small dot when an update is waiting to install.
 
@@ -58,7 +56,7 @@ Each chat row has a `…` menu: **Rename**, **Open in new window**, **Pin**/**Un
 
 ## Universal panes and workspaces
 
-Every surface in theuth — chats, notes, tasks, terminals, artifacts, web views, whiteboards, decks, Inbox, Library, and Settings — can live as a pane or tab inside a persisted **Workspace** (`/workspace`):
+Every surface in theuth — chats, notes, tasks, terminals, artifacts, web views, whiteboards, decks, Inbox, Library, and Settings — can live as a pane or tab inside a persisted **Workspace** (`/workspace`; the sidebar and shortcuts call them **Spaces**):
 
 - **Drag to split or tab:** drag any chat row, sidebar item, or tray tile onto the workspace. Dropping on a pane's edge splits it there; dropping on its middle or tab bar adds it as a tab. Clicking a chat row shows it in the focused pane.
 - **Named workspaces:** keep separate layouts for different projects or tasks (persisted across restarts). Press `` ⌘` `` (`` Ctrl+` ``) to open the workspace switcher, `⌘1`–`⌘9` (`Ctrl+1`–`Ctrl+9`) to jump directly, and `⇧⌘N` (`Ctrl+Shift+N`) to create a new workspace.
@@ -139,7 +137,7 @@ The composer box holds:
   - **Approval shield:** shows whether approvals are on, off, or waiting (pulsing red with a jump link to the pending card); click to switch this chat's approval level or view active **Always-Ask** rules.
   - **Model picker:** right-aligned, adapting its label to pane width; click to search models, star favorites, set reasoning effort, or pick an advisor (and on top-level ACP harness sessions, switch harness options).
   - **Talk button** (waveform): opens a live spoken [Talk](/docs/workspace/voice#talk) session in a pane beside the chat.
-  - **Mic button:** tap (`Ctrl+D`) for live caret dictation; press and hold to record a voice note. See [Voice](/docs/workspace/voice).
+  - **Mic button:** tap (`⌘D`, `Ctrl+D` on Windows and Linux) for live caret dictation; press and hold to record a voice note. See [Voice](/docs/workspace/voice).
   - **Send** (or **Steer** and **Stop** while running).
 
 On the **New chat** view (`/new`), selectors below the composer let you choose **New chat on [machine ▾]** (in a mesh), the **Harness** (native theuth or an installed external ACP harness; see [Harnesses](/docs/automation/harnesses)), **Fractal context (`∞`)**, and **Private** mode.
@@ -263,7 +261,7 @@ Defaults on macOS; on Windows and Linux `⌘` is `Ctrl`. All bindings are rebind
 | `⇧⌘C` | Copy last response |
 | `⇧⌘;` | Copy last code block |
 | `⌘/` | Show shortcuts |
-| `Ctrl+D` | Dictate |
+| `⌘D` | Dictate |
 | `⌃S` (`Ctrl+Alt+Space`) | Ask theuth about the screen (system-wide) |
 | `⌘T` | Stop the talk |
 | `Enter` / `Shift+Enter` | Send / New line |
