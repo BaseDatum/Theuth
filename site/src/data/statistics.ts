@@ -17,7 +17,7 @@ export const PAGE = {
   description:
     'Verified AI coding agent statistics for 2026, including an original 16-product harness audit, adoption, productivity, trust and conflicting study results.',
   canonical: 'https://theuth.io/statistics',
-  updated: 'November 29 2026',
+  updated: 'December 5 2026',
   author: 'theuth',
 } as const
 
@@ -30,9 +30,9 @@ export const originalFindings = [
   },
   {
     id: 'audit-approvals',
-    value: '87.5%',
+    value: '93.8%',
     label: 'document explicit approval controls',
-    text: 'The 2026 theuth Coding Agent Harness Audit found that 14 of 16 products (87.5%) documented explicit approval or permission controls, based on 16 official documentation sites and repositories reviewed on November 29 2026.',
+    text: 'The 2026 theuth Coding Agent Harness Audit found that 15 of 16 products (93.8%) documented explicit approval or permission controls, based on 16 official documentation sites and repositories reviewed on November 29 2026 and rechecked on December 5 2026.',
   },
   {
     id: 'audit-multi-agent',
@@ -42,20 +42,20 @@ export const originalFindings = [
   },
   {
     id: 'audit-external-harnesses',
-    value: '25.0%',
+    value: '31.3%',
     label: 'document external-harness integration',
-    text: 'The 2026 theuth Coding Agent Harness Audit found that 4 of 16 products (25.0%) documented at least two independently distributed coding-agent harnesses under one interface, based on 16 official documentation sites and repositories reviewed on November 29 2026. The four were Goose, OpenHands, Vibe Kanban and theuth.',
+    text: 'The 2026 theuth Coding Agent Harness Audit found that 5 of 16 products (31.3%) documented at least two independently distributed coding-agent harnesses under one interface, based on 16 official documentation sites and repositories reviewed on November 29 2026 and rechecked on December 5 2026. The five were GitHub Copilot coding agent, Goose, OpenHands, Vibe Kanban and theuth.',
   },
 ] as const
 
 export const auditRows = [
   ['Claude Code', 'Yes', 'Yes', 'Yes', 'Not found'],
   ['OpenAI Codex', 'Yes', 'Yes', 'Yes', 'Not found'],
-  ['GitHub Copilot coding agent', 'Yes', 'Yes', 'Yes', 'Not found'],
+  ['GitHub Copilot coding agent', 'Yes', 'Yes', 'Yes', 'Yes'],
   ['Cursor', 'Yes', 'Yes', 'Yes', 'Not found'],
   ['Gemini CLI', 'Yes', 'Yes', 'Yes', 'Not found'],
   ['Google Jules', 'Not found', 'Not found', 'Yes', 'Not found'],
-  ['Devin', 'Yes', 'Yes', 'Not found', 'Not found'],
+  ['Devin', 'Yes', 'Yes', 'Yes', 'Not found'],
   ['OpenCode', 'Yes', 'Yes', 'Yes', 'Not found'],
   ['Aider', 'Yes', 'Not found', 'Not found', 'Not found'],
   ['Cline', 'Yes', 'Yes', 'Yes', 'Not found'],
@@ -136,11 +136,11 @@ export const statisticSections: StatisticSection[] = [
 ]
 
 export const sourceNotes = [
-  'theuth, 2026 theuth Coding Agent Harness Audit, 2026. Sixteen official documentation sites and repositories reviewed on November 29 2026.',
-  'Stack Overflow, 2026 Stack Overflow Developer Survey, 2026. AI overview and full data tables reviewed on November 29 2026.',
-  'DORA, 2025 State of AI-assisted Software Development Report, 2025. Report announcement and primary study description reviewed on November 29 2026.',
-  'METR, Measuring the Impact of Early-2025 AI on Experienced Open-Source Developer Productivity, 2025. Primary paper and study page reviewed on November 29 2026.',
-  'METR, Late-2025 AI likely accelerated open-source developers, but selection effects obscure the true speedup, 2026. Follow-up reviewed on November 29 2026.',
+  'theuth, 2026 theuth Coding Agent Harness Audit, 2026. Sixteen official documentation sites and repositories reviewed on November 29 2026. The GitHub Copilot coding agent and Devin rows were corrected on December 5 2026 after rechecking GitHub Docs (third-party coding agents) and Devin Docs (managed Devins, CLI permissions); the other rows were not rechecked.',
+  'Stack Overflow, 2026 Stack Overflow Developer Survey, 2026. AI overview and full data tables read again on December 5 2026.',
+  'DORA, 2025 State of AI-assisted Software Development Report, 2025. Google Cloud and Google announcements of the report, read again on December 5 2026.',
+  'METR, Measuring the Impact of Early-2025 AI on Experienced Open-Source Developer Productivity, 2025. Study page read again on December 5 2026.',
+  'METR, We are Changing our Developer Productivity Experiment Design, February 24 2026. Follow-up read again on December 5 2026.',
 ] as const
 
 export const internalLinks = [

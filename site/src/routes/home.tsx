@@ -6,14 +6,14 @@ export const meta: MetaFunction = () => [
   {
     name: 'description',
     content:
-      'theuth directs any model and any coding agent on computers you own, end to end encrypted between them. It shares the work and keeps the keys.',
+      'theuth is an AI harness that does the work and runs your other coding agents, works across your machines together and keeps your keys at home.',
   },
   { tagName: 'link', rel: 'canonical', href: 'https://theuth.io/' },
   { property: 'og:type', content: 'website' },
   { property: 'og:title', content: 'theuth: your agents, your machines, your keys' },
   {
     property: 'og:description',
-    content: 'One harness that directs any model and any coding agent on computers you own. It shares the work and keeps the keys.',
+    content: 'One harness that briefs Claude Code, Codex, OpenCode, omp and Antigravity, runs across your machines together and keeps your keys at home.',
   },
   { property: 'og:image', content: 'https://theuth.io/og.jpg' },
   { property: 'og:url', content: 'https://theuth.io' },
@@ -37,9 +37,9 @@ const HOME_JSON_LD = JSON.stringify({
       name: 'theuth',
       url: 'https://theuth.io/',
       description:
-        'theuth directs models and coding agents on computers you own, connects your machines and keeps secret values out of model context.',
+        'theuth is an AI harness that briefs, steers and verifies other coding agents, connects your machines, cloud nodes, contacts and paired phone, and keeps secret values out of model context.',
       applicationCategory: 'DeveloperApplication',
-      operatingSystem: 'macOS, Windows, Linux, iOS, iPadOS',
+      operatingSystem: 'macOS, Windows, Linux, iOS and iPadOS (TestFlight beta)',
       downloadUrl: 'https://theuth.io/#install',
       installUrl: 'https://theuth.io/docs/getting-started/installation',
       softwareHelp: 'https://theuth.io/docs',
@@ -47,9 +47,12 @@ const HOME_JSON_LD = JSON.stringify({
       publisher: { '@id': 'https://theuth.io/#organization' },
       sameAs: ['https://github.com/BaseDatum/Theuth'],
       featureList: [
-        'Briefs, steers and verifies Claude Code, Codex, OpenCode and omp as child agents',
-        'Connects your machines, contacts and paired phone',
+        'Briefs, steers and verifies Claude Code, Codex, OpenCode, omp and Antigravity as child agents',
+        'Runs routines, webhook events, notebooks, meetings, Decks, whiteboards and autoresearch studies',
+        'Joins your machines, cloud nodes, sandbox VMs, contacts and paired phone into one encrypted mesh',
+        'Reaches you in Slack, Signal, Telegram and WhatsApp',
         'Stores secrets in an encrypted vault whose values are never shown to the model',
+        'Terminates TLS for public shares on your machine, so the sharing edge forwards ciphertext',
       ],
     },
   ],

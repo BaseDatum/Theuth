@@ -12,12 +12,12 @@ export const meta: MetaFunction = () => [
   {
     name: 'description',
     content:
-      'theuth directs any model and any coding agent on computers you own, end to end encrypted between them. It shares the work and keeps the keys.',
+      'theuth is an AI harness that does the work and runs your other coding agents, works across your machines together and keeps your keys at home.',
   },
   { property: 'og:title', content: 'theuth: your agents, your machines, your keys' },
   {
     property: 'og:description',
-    content: 'One harness that directs any model and any coding agent on computers you own. It shares the work and keeps the keys.',
+    content: 'One harness that briefs Claude Code, Codex, OpenCode, omp and Antigravity, runs across your machines together and keeps your keys at home.',
   },
   { property: 'og:image', content: 'https://theuth.io/og.jpg' },
   { property: 'og:url', content: 'https://theuth.io' },

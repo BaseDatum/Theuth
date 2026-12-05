@@ -82,8 +82,8 @@ const homeText = htmlToText(extract(homeHtml, 'main'))
 const statsText = htmlToText(extract(statsHtml, 'article'))
 
 const summary =
-  'theuth is an AI harness that runs on your machines, directs models and external coding agents, connects your devices and keeps secret values out of model context.'
-const llms = `# theuth\n\n> ${summary}\n\n## Primary pages.\n\n- [theuth](${SITE}/): Product overview, installation and the agent, machine and key model.\n- [AI agent statistics for 2026](${SITE}/statistics): Sourced statistics, methodology and places where studies disagree.\n- [Why theuth](${SITE}/docs/getting-started/why-theuth): Direct comparisons and answers about coding agents, cloud sandboxes, MCP, secrets and sharing.\n\n## Documentation.\n\n${pages
+  'theuth is an AI harness that does the work and runs your other coding agents (Claude Code, Codex, OpenCode, omp, Antigravity) as children it briefs, steers and verifies, runs across your machines together as one encrypted mesh and keeps your keys at home in a vault the model never reads.'
+const llms = `# theuth\n\n> ${summary}\n\n## Primary pages.\n\n- [theuth](${SITE}/): Product overview, installation and the model of agents, machines and keys.\n- [AI agent statistics for 2026](${SITE}/statistics): Sourced statistics, methodology and places where studies disagree.\n- [Why theuth](${SITE}/docs/getting-started/why-theuth): Direct comparisons and answers about coding agents, cloud sandboxes, MCP, secrets and sharing.\n\n## Documentation.\n\n${pages
   .map((page) => `- [${page.title}](${SITE}${page.url}): ${page.description}`)
   .join('\n')}\n`
 const normalizedLlms = normalizeGeneratedCopy(llms)

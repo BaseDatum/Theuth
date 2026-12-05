@@ -20,7 +20,7 @@ export const meta: MetaFunction = () => [
   { property: 'og:url', content: PAGE.canonical },
   { property: 'og:image', content: 'https://theuth.io/og.jpg' },
   { property: 'article:published_time', content: '2026-11-29' },
-  { property: 'article:modified_time', content: '2026-11-29' },
+  { property: 'article:modified_time', content: '2026-12-05' },
   { name: 'twitter:card', content: 'summary' },
   { name: 'twitter:title', content: PAGE.title },
   { name: 'twitter:description', content: PAGE.description },
@@ -35,7 +35,7 @@ const structuredData = {
       headline: PAGE.h1,
       description: PAGE.description,
       datePublished: '2026-11-29',
-      dateModified: '2026-11-29',
+      dateModified: '2026-12-05',
       mainEntityOfPage: PAGE.canonical,
       author: { '@type': 'Organization', name: 'theuth', url: 'https://theuth.io' },
       publisher: { '@type': 'Organization', name: 'theuth', url: 'https://theuth.io' },
@@ -45,7 +45,7 @@ const structuredData = {
         { '@type': 'CreativeWork', name: '2026 Stack Overflow Developer Survey', author: { '@type': 'Organization', name: 'Stack Overflow' } },
         { '@type': 'CreativeWork', name: '2025 State of AI-assisted Software Development Report', author: { '@type': 'Organization', name: 'DORA' } },
         { '@type': 'CreativeWork', name: 'Measuring the Impact of Early-2025 AI on Experienced Open-Source Developer Productivity', author: { '@type': 'Organization', name: 'METR' } },
-        { '@type': 'CreativeWork', name: 'Late-2025 AI likely accelerated open-source developers, but selection effects obscure the true speedup', author: { '@type': 'Organization', name: 'METR' } },
+        { '@type': 'CreativeWork', name: 'We are Changing our Developer Productivity Experiment Design', author: { '@type': 'Organization', name: 'METR' } },
       ],
     },
     {
@@ -55,7 +55,7 @@ const structuredData = {
       description: 'A reproducible review of four documented capabilities across 16 AI coding agents and harnesses.',
       creator: { '@type': 'Organization', name: 'theuth', url: 'https://theuth.io' },
       dateCreated: '2026-11-29',
-      dateModified: '2026-11-29',
+      dateModified: '2026-12-05',
       temporalCoverage: '2026-11-29',
       measurementTechnique: 'Explicit observations from official product documentation and official repositories using fixed capability definitions.',
       variableMeasured: [
@@ -111,7 +111,7 @@ export default function Statistics() {
       <main id="main">
         <article className="mx-auto max-w-[1400px] px-6 pt-16 pb-28 md:px-10 md:pt-24">
           <header className="max-w-[1120px] border-b border-well pb-14">
-            <p className="index">RESEARCH / VERIFIED NOVEMBER 29 2026</p>
+            <p className="index">RESEARCH / VERIFIED DECEMBER 5 2026</p>
             <h1 className="display mt-7 text-[clamp(48px,7.5vw,104px)]">{PAGE.h1}</h1>
             <p className="mt-8 max-w-[43em] text-[18px] leading-relaxed text-fg-2">
               Original documentation research and primary-sourced figures on adoption, productivity, trust and multi-agent work. Every number carries its sample and every disagreement stays visible.
@@ -128,7 +128,7 @@ export default function Statistics() {
             <h2 id="page-built-title" className="bg-page/85 p-6 text-[20px] font-medium md:p-7">How this page was built and what changed.</h2>
             <div className="bg-page/85 p-6 text-[15px] leading-relaxed text-fg-2 md:p-7">
               <p>We reviewed official product documentation for the original audit and read every third-party figure in its primary study. Roundup-only claims were excluded. Third-party citations stay in plain text so this page does not leak outbound links.</p>
-              <p className="mt-4 text-fg-3"><strong className="font-medium text-fg-2">Changelog:</strong> November 29 2026, first edition. Added the 16-product harness audit, 19 primary-sourced figures, the audit matrix and an explicit comparison of conflicting productivity results.</p>
+              <p className="mt-4 text-fg-3"><strong className="font-medium text-fg-2">Changelog:</strong> December 5 2026, reread all 19 third-party figures against the Stack Overflow, DORA and METR pages and found no changes. Corrected two audit rows: GitHub Copilot coding agent now documents Claude and Codex agents under one interface, and Devin documents approval controls in its CLI. Approvals moved from 14 to 15 of 16 and external harnesses from 4 to 5 of 16. Renamed the METR follow-up to its published title. November 29 2026, first edition.</p>
             </div>
           </section>
 
@@ -148,7 +148,7 @@ export default function Statistics() {
               <section id="key-takeaways" aria-labelledby="key-takeaways-title">
                 <p className="index">01 / ORIGINAL RESEARCH</p>
                 <h2 id="key-takeaways-title" className="display mt-4 text-[clamp(42px,5vw,72px)]">Key takeaways.</h2>
-                <p className="mt-5 max-w-[46em] text-[16px] leading-relaxed text-fg-2">The original findings come first because these are the numbers only this audit supplies. They describe documentation found on one date, not market share or proof that an undocumented feature is absent.</p>
+                <p className="mt-5 max-w-[46em] text-[16px] leading-relaxed text-fg-2">The original findings come first because these are the numbers only this audit supplies. They describe documentation found on the dates checked, not market share or proof that an undocumented feature is absent.</p>
                 <ol className="mt-9 grid gap-px border border-well bg-well md:grid-cols-2">
                   {originalFindings.map((finding) => (
                     <li key={finding.id} className="bg-page/85 p-7 backdrop-blur-[2px] md:p-8">
@@ -163,7 +163,7 @@ export default function Statistics() {
               <section id="original-harness-audit" className="mt-20" aria-labelledby="original-audit-title">
                 <p className="index">02 / AUDIT EVIDENCE</p>
                 <h2 id="original-audit-title" className="display mt-4 text-[clamp(40px,4.6vw,66px)]">What the 2026 coding agent harness audit measured.</h2>
-                <p className="mt-5 max-w-[48em] text-[16px] leading-relaxed text-fg-2">The sample is 16 named products with public official documentation, including theuth. It is purposive rather than random. A cell says Yes only when an official page explicitly documents the capability. Not found means not found in the pages checked on November 29 2026.</p>
+                <p className="mt-5 max-w-[48em] text-[16px] leading-relaxed text-fg-2">The sample is 16 named products with public official documentation, including theuth. It is purposive rather than random. A cell says Yes only when an official page explicitly documents the capability. Not found means not found in the pages checked on November 29 2026. The GitHub Copilot coding agent and Devin rows were corrected on December 5 2026.</p>
                 <div className="mt-8 overflow-x-auto border border-well bg-page/85">
                   <table className="w-full min-w-[820px] border-collapse text-left text-[13px]">
                     <caption className="p-5 text-left leading-relaxed text-fg-3">Multi-agent includes subagents or multiple sessions. External harnesses requires at least two independently distributed coding-agent products under one interface.</caption>
@@ -186,7 +186,7 @@ export default function Statistics() {
                     </tbody>
                   </table>
                 </div>
-                <p className="mt-5 max-w-[52em] text-[14px] leading-relaxed text-fg-3">The raw dataset records every evidence observation, URL, checked date and negative result. Percentages use a denominator of 16 and round to one decimal place. This audit does not estimate adoption, revenue, security quality or market share.</p>
+                <p className="mt-5 max-w-[52em] text-[14px] leading-relaxed text-fg-3">Percentages use a denominator of 16 and round to one decimal place. This audit does not estimate adoption, revenue, security quality or market share.</p>
               </section>
 
               {statisticSections.map((section, sectionIndex) => (
@@ -213,7 +213,7 @@ export default function Statistics() {
                   <section className="bg-page/85 p-7 md:p-8">
                     <h3 className="text-[21px] font-medium">The later METR result is not a clean reversal.</h3>
                     <p className="mt-4 text-[15px] leading-relaxed text-fg-2">METR’s 2026 follow-up reported raw estimates of an 18% speedup for returning participants and 4% for new recruits using later tools. Its confidence intervals included no effect. Participant and task selection plus unreliable time reporting for concurrent agents led METR to warn that the true effect remained uncertain. Treat the follow-up as weak evidence rather than a definitive new benchmark.</p>
-                    <p className="mt-3 font-mono text-[12px] leading-relaxed text-fg-3">METR, Late-2025 AI likely accelerated open-source developers, but selection effects obscure the true speedup, 2026.</p>
+                    <p className="mt-3 font-mono text-[12px] leading-relaxed text-fg-3">METR, We are Changing our Developer Productivity Experiment Design, February 24 2026.</p>
                   </section>
                   <section className="bg-page/85 p-7 md:p-8">
                     <h3 className="text-[21px] font-medium">Adoption rates measure different categories.</h3>
@@ -232,11 +232,11 @@ export default function Statistics() {
                 <div className="mt-8 grid gap-px border border-well bg-well md:grid-cols-2">
                   <div className="bg-page/85 p-7">
                     <h3 className="text-[20px] font-medium">Original audit method.</h3>
-                    <p className="mt-4 text-[14px] leading-relaxed text-fg-2">We reviewed 16 official documentation sites and repositories on November 29 2026. Every positive observation required explicit documentation. Every negative means not found in the checked pages, not proof of absence. The raw evidence file preserves the observation text, URL, date and computation rule for each of 64 capability observations.</p>
+                    <p className="mt-4 text-[14px] leading-relaxed text-fg-2">We reviewed 16 official documentation sites and repositories on November 29 2026 and rechecked two rows on December 5 2026. Every positive observation required explicit documentation. Every negative means not found in the checked pages, not proof of absence. The audit holds 64 capability observations, four for each of the 16 products.</p>
                   </div>
                   <div className="bg-page/85 p-7">
                     <h3 className="text-[20px] font-medium">Third-party standard.</h3>
-                    <p className="mt-4 text-[14px] leading-relaxed text-fg-2">We included only figures read in the original survey, report or study on November 29 2026. We excluded roundup-only claims and values hidden behind unreadable scripts. Survey denominators vary by question, so each atomic statistic carries its own denominator where the source supplies one.</p>
+                    <p className="mt-4 text-[14px] leading-relaxed text-fg-2">We included only figures read in the original survey, report or study and read again on December 5 2026. We excluded roundup-only claims and values hidden behind unreadable scripts. Survey denominators vary by question, so each atomic statistic carries its own denominator where the source supplies one.</p>
                   </div>
                 </div>
                 <ol className="mt-8 space-y-4 border-t border-well pt-7 text-[13px] leading-relaxed text-fg-3">
