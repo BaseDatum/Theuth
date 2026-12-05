@@ -19,11 +19,9 @@ const tooltipFor = (mode: MemoryMode): string => {
   return `${MEMORY_MODE_LABELS[mode]}: ${s.slice(0, 1).toLowerCase()}${s.slice(1)}`
 }
 
-const DEFAULT_TITLES: Record<MemoryMode, string> = {
-  epochs: tooltipFor('epochs'),
-  endless: tooltipFor('endless'),
-  log: tooltipFor('log'),
-}
+// No module-level table built from MEMORY_MODE_LABELS: in the production bundle that import can still be
+// uninitialised when this module evaluates (shared-chunk cycle), which crashed the desktop at start with
+// "undefined is not an object (evaluating 'M[e]')". Compute titles at render instead.
 
 export type ModePickerVariant = 'flat' | 'segmented'
 
@@ -73,7 +71,7 @@ export function ModePicker({
         {MEMORY_MODES.map((mode) => {
           const block = disabledModes?.[mode]
           const itemDisabled = disabled || Boolean(block)
-          const title = typeof block === 'string' && block ? block : (titles?.[mode] ?? DEFAULT_TITLES[mode])
+          const title = typeof block === 'string' && block ? block : (titles?.[mode] ?? tooltipFor(mode))
           return (
             <ToggleGroupItem key={mode} value={mode} disabled={itemDisabled} title={title} className="touch-manipulation pointer-coarse:min-h-10">
               {MEMORY_MODE_LABELS[mode]}
@@ -99,7 +97,7 @@ export function ModePicker({
       {MEMORY_MODES.map((mode) => {
         const block = disabledModes?.[mode]
         const itemDisabled = disabled || Boolean(block)
-        const title = typeof block === 'string' && block ? block : (titles?.[mode] ?? DEFAULT_TITLES[mode])
+        const title = typeof block === 'string' && block ? block : (titles?.[mode] ?? tooltipFor(mode))
         return (
           <ToggleGroupPrimitive.Item
             key={mode}
