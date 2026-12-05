@@ -111,6 +111,24 @@ test('iOS: NotAllowedError (gesture expired) raises a Share toast whose click sh
   expect(share).toHaveBeenCalledTimes(1)
 })
 
+test('iOS: saveOrShare shares the File alone (no title/text/url, which WKWebView turns into a stray text.txt)', async () => {
+  env.ios = true
+  await saveOrShare(new Blob(['x']), 'a.png', 'image/png')
+  expect(share).toHaveBeenCalledTimes(1)
+  expect(Object.keys(share.mock.calls[0]?.[0] as object)).toEqual(['files'])
+})
+
+test('iOS: the Share toast action shares the File alone', async () => {
+  env.ios = true
+  stubShare({ share: 'denied' })
+  await saveOrShare(new Blob(['x']), 'a.png', 'image/png')
+  const [, o] = toast.mock.calls[0] as [string, { action: { onClick: () => void } }]
+  stubShare()
+  o.action.onClick()
+  expect(share).toHaveBeenCalledTimes(1)
+  expect(Object.keys(share.mock.calls[0]?.[0] as object)).toEqual(['files'])
+})
+
 test.each([
   ['plain browser', false],
   ['desktop shell', true],

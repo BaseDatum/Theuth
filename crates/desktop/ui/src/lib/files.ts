@@ -356,7 +356,8 @@ export async function saveOrShare(blob: Blob, name: string, mime?: string): Prom
   const file = new File([blob], name, { type: mimeFor(blob, name, mime) })
   if (!sharesFiles() || !navigator.canShare({ files: [file] })) return downloadBlob(blob, name)
   try {
-    await navigator.share({ files: [file], title: name })
+    // WKWebView turns `title` into a second item (a stray text.txt), so share the File alone; the file's name travels on the File.
+    await navigator.share({ files: [file] })
     return 'shared'
   } catch (e) {
     const err = (e as { name?: string } | null)?.name
@@ -390,7 +391,7 @@ function offerShare(blob: Blob, name: string, mime?: string): void {
       label: 'Share',
       onClick: () => {
         const file = new File([blob], name, { type: mimeFor(blob, name, mime) })
-        navigator.share({ files: [file], title: name }).catch((e: unknown) => {
+        navigator.share({ files: [file] }).catch((e: unknown) => {
           if ((e as { name?: string } | null)?.name !== 'AbortError') downloadBlob(blob, name)
         })
       },
