@@ -17,10 +17,11 @@ points at a different `config.yaml`; the default is `<data_dir>/config.yaml`.
 
 On every start (`first_run`) the binary creates `mcp/`, `acp/` and `skills/`,
 writes `config.yaml`, `prompt.md` and `acp/agents.yaml` if they are missing,
-and rewrites the thirteen binary-owned skills (`harness.md`, `visualize.md`,
-`pdf.md`, `loops.md`, `routines.md`, `apps.md`, `board.md`, `whiteboard.md`,
-`decks.md`, `decide.md`, `double.md`, `native-apps.md`, `cells.md`) whenever
-their content differs. The dreaming plugin writes its own `skills/dreaming.md`
+and rewrites the seventeen binary-owned skills (`harness.md`, `visualize.md`,
+`pdf.md`, `loops.md`, `routines.md`, `apps.md`, `notes.md`, `board.md`,
+`whiteboard.md`, `decks.md`, `environments.md`, `decide.md`, `double.md`,
+`native-apps.md`, `cells.md`, `forma.md`, `svg-craft.md`) whenever their
+content differs. The dreaming plugin writes its own `skills/dreaming.md`
 and `sensors/dreaming.py` the same way, and `schedules/dreaming.md` once.
 Nothing else is ever overwritten.
 
@@ -185,19 +186,23 @@ unset.
 | `compact_style` | `summary` | `summary`, `cut` or `snap` |
 | `compaction.tail_tokens` / `image_tokens` / `target_tokens` | `40000` / `30000` / `120000` | post-compaction ceilings for the verbatim tail, snap images, head + tail |
 | `title_model`, `vision_model`, `escalate_model` | `null` | session titles; image questions from a text-only main model; tier 2 of the decision oracle (unset = `title_model`, then the session's model) |
+| `approval_model` / `approval_effort` | `null` / `low` | the model that explains a pending tool approval in plain language; unset = `title_model`, then the session's model |
 | `title_effort`, `vision_effort`, `escalate_effort` | `null` | reasoning effort of that call (a level the model lists, or a token budget), sent when that setting's model answers; a model change drops one the new model does not take. `voice.polish_effort` does the same for `voice.polish_model` |
 | `knowledge_harvester_model` / `knowledge_harvester_effort` | `null` | default model of the knowledge harvest when the session has no own pick; unset = the session's model |
 | `openrouter.provider` / `referer` / `title` | `null` | built-in OpenRouter provider (`openrouter/<model>` ids): `provider` preferences JSON sent verbatim, `HTTP-Referer` and `X-OpenRouter-Title` overrides; key = vault secret `openrouter` (or `open_router`), else `OPENROUTER_API_KEY` / `OPEN_ROUTER_API_KEY`. The built-in Zen provider (`opencode/<model>` ids) needs only the vault secret `opencode` or `OPENCODE_API_KEY` and has no config keys |
 | `subagents.model` / `effort` | `null` | defaults for `spawn_subagent` when the call omits them, then `agent.model` / `agent.effort` |
 | `subagents.max_depth` | `1` | sessions at this depth or deeper cannot spawn |
 | `subagents.max_concurrent` / `max_concurrent_external` | `16` / `32` | concurrent child turns per orchestrator tree: native children; external ACP harness and mesh-node children (a separate pool). Further spawns queue and the parent is told |
+| `subagents.compact_at` / `compact_style` | `null` | auto-compaction fraction and style for child sessions; unset = `agent.compact_at` / `agent.compact_style` |
 | `subagents.max_runtime_secs` | `600` | a child turn over this is stopped and reported `timed out` |
 | `subagents.reply_timeout_secs` | `120` | `send_message{await_reply}` wait |
 | `knowledge.hint_limit` / `hint_rounds` / `harvest_every` / `harvest_max` | `5` / `4` / `3` / `8` | lines per `<knowledge>` hint, hint cadence in tool rounds, tool-using turns per harvest (`0` = off), concepts per harvest |
 | `activity.first_update_secs` / `silent_secs` | `60` / `180` | an external harness child is stalled (its parent is woken) with no update this long after a prompt, or this long silent mid-turn with no tool running; `0` = never |
 | `broadcast.max_targets` | `32` | sessions one `/broadcast` may address |
 | `auto_archive.enabled` / `after` | `true` / `14d` | automatically archive idle root chat trees (not desks, pinned chats or busy trees) after this duration (humantime such as `14d`, `36h`, minimum `1h`); swept hourly |
+| `memory_default.chat` / `desk` / `meeting` | unset | context mode of new chats, desks without a `memory:` field and new meetings: `epochs`, `endless` or `log`. Unset falls back to the legacy `endless.default_*` switches: chats and meetings `epochs`, desks `log` |
 | `endless.*` | see below | Fractal context |
+| `log.*` | see below | log context mode and its `log.sqlite` index |
 
 The built-in theuth agent's model is `roster.theuth_model` (below); a pick
 inside a chat applies to that chat only.
@@ -211,7 +216,7 @@ keys; ranges are enforced on write and clamped on read.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `default_chat` / `default_desk` / `default_meeting` | `false` / `true` / `false` | initial state of the switch for new chats, desks without a `memory:` field and meeting sessions |
+| `default_chat` / `default_desk` / `default_meeting` | `false` / `false` / `false` | legacy switches: `true` makes new chats, desks without a `memory:` field and meeting sessions start in the `endless` context mode. Superseded per kind by `agent.memory_default.*` (below) |
 | `view_bytes` | `128000` | summary view budget (16000 to 256000); `meeting_view_bytes` `32000` for a meeting's earlier part |
 | `model` / `effort` | `null` | compactor model; unset = the session's own model. The effort applies only with `model`; unset = thinking off |
 | `profile` | `auto` | compactor prompt: `auto`, `standard` or `small` (a short prompt for small local models) |
@@ -230,6 +235,21 @@ keys; ranges are enforced on write and clamped on read.
 | `jobs` / `tries` / `retry_secs` / `settle_secs` | `8` / `5` / `10` / `45` | compactor calls in flight per session; attempts per node; retry delay; how long a turn waits for the view |
 | `node_bytes` / `slack` / `cap_chars` / `backfill_max_units` | `512` / `0.125` / `30000` / `2000` | one summary line's ceiling; fold slack band; tool-result cut size; units covered when switched on mid-chat |
 
+### agent.log (log context mode)
+
+Log mode keeps the raw event log searchable (`log.sqlite`, rebuildable with
+`t log reindex`) and shows the model trim markers. Select it per session with
+`/log on`. All keys are optional, applied live and range-checked.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `index` / `trigram` | `true` / `true` | build and keep `log.sqlite` for every session (off: log mode cannot be selected); maintain the trigram table for substring search |
+| `index_cap_chars` | `65536` | per-part cap of indexed text (4096 to 1048576) |
+| `marker_turns` / `marker_bytes` | `8` / `300` | turns covered by one trim marker (1 to 64); byte ceiling of one rendered marker (120 to 1000) |
+| `view_bytes` | `16000` | marker view budget before coarsening (4000 to 64000) |
+| `prefetch_bytes` | `2000` | per-turn recall prefetch; `0` = off (0 to 8000) |
+| `query_ms` / `query_rows` / `query_bytes` | `2000` / `200` / `16000` | limits of one `log_query` call: timeout (200 to 10000), rows (10 to 2000), bytes (2000 to 64000) |
+
 ### advisor, acp, durability, surface
 
 | Key | Default | Meaning |
@@ -242,6 +262,7 @@ keys; ranges are enforced on write and clamped on read.
 | `acp.idle_stop_secs` | `1800` | an idle external harness child's process is stopped; the next input resumes it. `0` = never |
 | `durability.resume` | `auto` | open turns at boot: `auto` resumes them, `ask` raises an Inbox item per turn, `off` resumes on the next input |
 | `durability.resume_parallel` / `drain_secs` / `journal_keep_days` | `4` / `10` / `7` | turns resumed at once; graceful-shutdown budget for in-flight tool calls; finished-turn journal retention |
+| `durability.partial_checkpoint_ms` / `pty_snapshot_secs` / `handoff_tokens` | `5000` / `5` / `4000` | how often a streaming reply's partial text is checkpointed; PTY screen snapshot cadence; size of the handoff note a resumed turn is given |
 | `durability.acp_respawn_window_days` / `acp_respawn_parallel` | `7` / `4` | how far back boot looks for ACP children cut off mid-prompt; how many respawn at once |
 | `surface.enabled` / `correct` / `correct_rounds` | `true` / `true` / `3` | Mermaid and json-render blocks in replies; fix-up rounds on invalid blocks |
 
@@ -252,6 +273,7 @@ keys; ranges are enforced on write and clamped on read.
 | `policy.read_only` / `mutating` / `destructive` | `allow` / `ask` / `ask` | `allow`, `ask` or `deny` per risk class; see [Tools and permissions](/docs/reference/tools-permissions) |
 | `approvals` | `true` | `false` turns every `ask` into `allow`; `/approvals off always` writes it |
 | `approval_timeout_secs` | `300` | an unanswered approval is denied after this |
+| `approval_ux.*` | see meaning | grouping and plain-language explanation of pending approvals: `group_similar` (`true`), `min_group_size` (`3`), `collect_window_ms` (`1500`), `collapse_after` (`5`), `explain_mode` (`group`, `each` or `off`; default `group`), `explain_flagged` (`true`), `skip_obvious` (`true`). The explainer model is `agent.approval_model`; see [Tools and permissions](/docs/reference/tools-permissions) |
 | `ask_timeout_secs` | `1800` | `ask_user` gives up (the model sees "no answer") |
 | `job_grace_secs` | `3` | `shell` replies inline if the job exits within this; `0` = always a job stub |
 | `job_timeout_secs` | `1800` | default and maximum `shell` timeout; the process group is killed |
@@ -261,6 +283,8 @@ keys; ranges are enforced on write and clamped on read.
 | `pty_shell` | `null` | program for `start`; default `$SHELL`, on Windows `pwsh.exe` else `powershell.exe` |
 | `login_path` | `true` | seed `shell`'s `PATH` from your login shell; `THEUTH_NO_LOGIN_PATH=1` also disables it |
 | `reminder_max_secs` | `86400` | ceiling for `remind_me_in` |
+| `tx.enabled` / `max_entries` / `max_bytes` / `max_age_days` | `true` / `500` / `268435456` / `30` | the per-file copy-on-write journal behind `t tx` (see [CLI](/docs/reference/cli)): record every write of the built-in file tools; retention by entry count, pre-image bytes (256 MiB) and age (`0` = no age limit) |
+| `terminals.history.*` | see meaning | (top-level `terminals` section) durable terminal history: `enabled` (`true`), `max_bytes_per_terminal` (50 MiB), `max_plain_bytes_per_terminal` (10 MiB), `max_total_bytes` (2 GiB over unpinned finished terminals; `0` = unlimited), `shell_integration` (`true`; OSC 133/7 hooks injected at spawn through the environment, never your dotfiles), `checkpoint_secs` (`30`), `summary_bytes` (`32768`), `zstd_level` (`3`, 1 to 19) |
 | `builtins.disabled` | `[]` | builtin tool names and category keys switched **Off always** for the whole harness (Settings › Tools › Builtins); per-chat **Off here** is not config |
 | `always_ask` | `[]` | harness-wide Always-Ask entries: tool names, `mcp:<server>`, or `secret:<backend>/<conn>:<dir>` (`read`, `write`, `delete`, `send`) that always require a human approval card regardless of `tools.approvals: false`, routines or the Double; see [Tools and permissions](/docs/reference/tools-permissions) |
 | `categories.custom` / `mcp_assignments` / `tool_assignments` / `default_disabled` | `[]` / `{}` / `{}` / `[]` | user-defined high-level tool categories (`{id, label, description}`), MCP server and builtin tool category overrides, and category ids (`tcat:*`) hidden by default on new root interactive sessions (Settings › Tools › Categories) |
@@ -344,6 +368,7 @@ See [Notebooks](/docs/workspace/notebooks).
 | `browser.capture_entries` / `capture_body_bytes` | `256` / `2097152` | network capture ring |
 | `computer.enabled` | `true` | `computer_*` tools; the OS permission prompts are the consent, actions still ask |
 | `computer.max_edge` | `1568` | screenshot long edge after scaling |
+| `computer.remote_windows` / `window_hevc` | `allow` / `true` | remote devices viewing native windows (`allow`, `view_only`, `off`); allow HEVC negotiation for window streams. Also `windows_vdd` (`auto` or `off`) and `linux_portal_tokens` (path override for the Wayland portal token store); see [Browser and desktop](/docs/automation/browser-desktop) |
 | `computer.screen_context.max_edge` / `crop_edge` / `max_crops` | `1568` / `1024` / `3` | `screen_context` overview size, crop downscale threshold, crops per call |
 | `computer.screen_context.accessibility` / `max_elements` / `value_chars` | `auto` / `6` / `80` | `off` never reads the accessibility tree; elements reported per gesture; label length cap |
 
@@ -355,6 +380,7 @@ See [Notebooks](/docs/workspace/notebooks).
 | `link.relay` | `wss://relay.theuth.io` | your `theuth-relay` URL when self-hosting |
 | `link.name` | `""` | display name in the QR and on devices; empty = hostname |
 | `link.max_devices` / `guest_handshakes_per_minute` | `16` / `10` | paired devices; share-link guests admitted per minute |
+| `link.push` | `true` | send remote push notifications to registered phones |
 | `nodes.enabled` | `true` | `false`: no dials, nodes invisible; `nodes.yaml` kept |
 | `mesh.relay` | `https://iroh.relay.theuth.io` | iroh relay when hole punching fails; `public` = n0's relays; `none`, `off` or `""` = never dial a relay (LAN only) |
 | `mesh.discovery` | `true` | DNS/pkarr and mDNS peer lookup |
@@ -401,6 +427,7 @@ in Settings › Sharing. See [Public sharing](/docs/automation/sharing).
 | `a2a.public_url` | `null` | HTTPS base your reverse proxy publishes; without it the listener is plain HTTP for loopback development |
 | `a2a.contact_window_secs` | `600` | how long an Add contact window and its invite ticket stay open; see [Contacts](/docs/automation/contacts) |
 | `update.enabled` | `true` | silent self-update of the `t` binary: download the release tarball, verify its signature, replace `t` and its helpers on disk, live at next start; `t --update` still works when `false`. The CLI updater handles `.tar.gz` releases (macOS and Linux, not the Windows CLI zip); the desktop app updates macOS `.app`, Windows NSIS and Linux AppImage installs |
+| `update.channel` | `stable` | `stable` (production releases, `latest.json`) or `dev` (pre-release dev builds from `latest-dev.json` plus newer stable releases); `t --update --channel <c>` overrides it for one run |
 | `update.url` | `null` | single release manifest URL override; unset tries GitHub Releases (`https://github.com/BaseDatum/Theuth/releases/latest/download/latest.json`) → Wasabi S3 (`https://s3.us-central-1.wasabisys.com/theuth-releases/latest.json`) → self-hosted S3 (`https://s3.rwx.dev/theuth/releases/latest.json`) in order |
 | `update.interval_secs` | `null` | CLI manifest check interval in seconds; unset = `1800` (30 min, plus up to 120 s jitter); minimum `60` |
 | `artifact.enabled` / `fonts` | `true` / `[]` | the `show` tool; extra font directories for PDF compilation |
@@ -451,6 +478,7 @@ Role-based subsystem gating lets headless, cloud, sandbox or non-hub engines ski
 | `voice.standby_secs` / `input_devices` / `duck_media` | `8` / `[]` / `off` | keep the mic open after a dictation (`0` = close at once); ordered input devices (`[]` = system default); media while dictating: `off`, `duck` (volume down) or `pause` |
 | `voice.polish_enabled` | `true` | `false`: the engine never runs Polish, whatever a client asks; an explicit rewrite is not affected |
 | `voice.polish_model` / `polish_effort` / `polish_profiles` | `null` / `null` / `{}` | Polish model (unset = title model, then the session's model); its effort; instruction overrides per destination kind |
+| `voice.rewrite_template` | `null` | system-prompt template for rewrite-on-selection; unset = the built-in |
 | `voice.history.enabled` / `rows` / `audio_mib` / `learn` | `true` / `200` / `64` / `true` | local dictation history: rows kept, audio budget in MiB, learn corrections |
 | `voice.player_buffer_ms` / `player_device` | `200` / `null` | daemon speaker ring; output device by name |
 | `talk.enabled` | `true` | live spoken conversation; `false`: `talk_*` answers "talk is disabled" |
@@ -489,6 +517,7 @@ ICS calendar URLs are vault rows, not config keys. See
 | `dreaming.budget_usd` | `1.0` | the night's spend, checked before every model call; Settings accepts up to 1000 |
 | `dreaming.run_timeout` / `digest` | `45m` / `Mon 08:00` | the routine's `run_timeout:`; weekly digest time |
 | `dreaming.models.triage` / `tidy` / `propose` / `judge` | `null` | per-tier models: triage unset = local `decide_many` only; tidy = `agent.model`; propose = tidy; judge = `agent.escalate_model` when it differs from the proposer, else the proposer. `dreaming.efforts.*` sets each tier's effort |
+| `dreaming.lifetimes.record` / `fact` / `procedure` / `entity` | `14` / `30` / `90` / `60` | days before dreaming archives a `record` or an unopened `procedure`, and re-verifies a `fact` or `entity`/host/project concept |
 | `dreaming.caps.*` | `triage: 300, merges: 40, archives: 60, verifications: 15, cases: 60, edits_per_target: 4, targets: 3, rows_per_week: 3` | per-night counts; Inbox rows per 7 days |
 | `dreaming.gate.margin` / `max_regression` / `min_val_cases` / `val_fraction` | `0.1` / `0.2` / `3` / `0.34` | the held-out replay gate an edit must pass |
 | `dreaming.preferences.auto_from_explicit` / `cap_lines` | `true` / `20` | promote a preference backed by two explicit instructions without asking; lines in the block |
@@ -525,6 +554,11 @@ The full `autoresearch` section, including `defaults.*`, `models.*`,
 | `tasks.place_prefer` / `project_order` / `home_offline_ask_secs` | `[]` / `[]` / `300` | preferred engines; project rank; when to ask about moving tasks off an unreachable home engine |
 | `cells.enabled` | `true` | runnable cells in chat, notes and notebooks |
 | `cells.kernel_idle_hours` / `max_kernels` | `12` / `16` | idle kernel shutdown; live kernels engine-wide |
+| `cells.monty_workers` / `pty_cols` / `pty_rows` / `kill_after_secs` | `4` / `100` / `30` / `5` | size of the cells-owned Python (Monty) pool; fixed kernel terminal size; Kill becomes available this long after Stop |
+| `cells.agent_bytes` / `correct_rounds` / `notify_after_secs` | `8192` / `1` / `30` | head-plus-tail cap of a cell's output shown to the agent; `<cell_error>` fix-up rounds per turn; seconds a run must last before its end notifies while unfocused |
+| `cells.after_max_age_mins` / `render_scrollback` / `ui_tail_lines` | `60` / `10000` / `200` | an `after` gate's run must be younger than this; render-only scrollback rows; lines a finished static view shows |
+| `cells.export_output_bytes` / `replicate_bytes` / `login_env_timeout_secs` | `8192` / `16384` / `10` | `output` fence cap in exported markdown; replicated latest-run text cap; login-environment capture timeout |
+| `cells.instance_idle_mins` / `nudge` / `nudge_max` / `nudge_cooldown_secs` | `10` / `true` / `0` / `20` | minutes before an idle shell instance closes; after a finished turn, promote a plain run-me code fence of the reply to a runnable cell; automatic promotions per session (`0` = unlimited); least seconds between attempts |
 | `cells.retention_days` / `store_max_mb` | `30` / `2048` | run history retention and size cap |
 | `sessions.takeover_secs` / `release_wait_secs` / `orphan_keep_days` | `300` / `10` / `7` | transcript replication across mesh engines |
 | `sessions.harness_outbox_ttl_secs` | `604800` | an input for a session owned elsewhere waits this long before it is dropped with a local note |
