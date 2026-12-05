@@ -36,7 +36,7 @@ Sessions started from a channel are ordinary sessions: they appear in the deskto
 
 **Routing to a named agent.** On Slack, Signal and WhatsApp, start a message with an agent's name and a colon — `researcher: find three recent papers on …` — and the turn goes to that roster agent instead of theuth; `theuth: …` returns to the default. Telegram does not do this: every Telegram message goes to theuth, and a leading `name:` is sent as ordinary text. Agents are described in [Agents](/docs/automation/agents).
 
-**Several engines.** In a [mesh](/docs/automation/mesh) only the engine holding the hub lease opens the Slack socket (the others report `Disconnected` with reason `hub lease held elsewhere`). Telegram's `getUpdates` long poll is single-consumer in the same way, so only the hub polls and the others report `disconnected: hub lease held elsewhere`; an engine that loses the lease confirms the updates it consumed before it stops, and a message that two hubs see during a handover is answered once. Every engine stays linked to Signal and WhatsApp and listens, but only the hub answers; the others drop the message silently.
+**Several engines.** In a [mesh](/docs/automation/mesh) only the engine holding the hub lease opens the Slack socket (the others report `Disconnected` with reason `hub lease held elsewhere`). Telegram's `getUpdates` long poll is single-consumer in the same way, so only the hub polls and the others report `disconnected: hub lease held elsewhere`; an engine that loses the lease confirms the updates it consumed before it stops, and a message that two hubs see during a handover is answered once. Every engine stays linked to Signal and WhatsApp and listens, but only the hub answers; the others drop the message silently. All four channels are hub-only subsystems: `subsystems.slack`, `subsystems.signal`, `subsystems.telegram` and `subsystems.whatsapp` in `config.yaml` take `auto` (the default: follow the hub lease), `on` (start on this engine regardless) or `off` (never start here).
 
 ## Walkthrough: set up Slack and send the first DM
 
@@ -217,6 +217,10 @@ All four sections live in `~/.theuth/config.yaml`; any key can be overridden wit
 | `tools` | `all` | Which tool calls become task cards in the thread: `all`, `errors`, `none`. |
 | `reasoning` | `true` | Post the model's reasoning as a quoted message. |
 | `approvals` | `all` | Where approvals for sessions *not* bound to a Slack thread (terminal, desktop, routines) go: `all` = the owner's DM, `threads` = nowhere on Slack. |
+| `plan` | `true` | Post the model's plan as a plan message in the thread. |
+| `deliveries` | `hidden` | What a `message_user` delivery renders in Slack; `hidden` (the only value) posts nothing and counts it in `slack_status`. |
+| `blocks` | `true` | Render simple `json-render` cards as native Block Kit; `false` flattens them into code blocks. |
+| `pictures` | `true` | Send diagram fences as PNG images uploaded into the thread; `false` sends their text fallback only. |
 
 ### `signal:`
 
@@ -226,6 +230,7 @@ All four sections live in `~/.theuth/config.yaml`; any key can be overridden wit
 | `device_name` | `theuth` | Name shown under *Linked devices* on the phone. |
 | `owner` | `""` | Your number in E.164 form. Written by `t --link-signal --owner`. |
 | `allowed` | `[]` | Further numbers that may text the bot. Each gets its own isolated session. |
+| `pictures` | `true` | Send diagrams (`json-render`, `mermaid`, `openui`) as PNG attachments drawn by a connected desktop/web client; `false` sends their text fallback. |
 
 ### `telegram:`
 
@@ -237,6 +242,7 @@ All four sections live in `~/.theuth/config.yaml`; any key can be overridden wit
 | `groups` | `[]` | Chat ids (negative for groups) where mentions and commands are honoured. Empty = private chats only. |
 | `tools` | `all` | Which tool batches get an activity card: `all`, `errors`, `none`. |
 | `reasoning` | `true` | Keep the model's reasoning text in the expandable quote; `false` keeps only the thinking indicator. |
+| `pictures` | `true` | Send diagrams and other picture fences as images; `false` sends their text fallback. |
 | `approvals` | `all` | Where approvals for sessions *not* bound to a Telegram thread go: `all` = the owner's chat, `threads` = nowhere on Telegram. |
 
 `owner`, `allowed` and `groups` change live when edited from chat, the desktop or the `telegram_*` RPC methods (the owner is removed from `allowed` automatically). Setting the `telegram_bot` secret while the channel is unconfigured starts it at once; replacing the token under a running channel applies at the next restart.
@@ -308,7 +314,7 @@ Commands that need a session answer `no active thread here; run it in a DM with 
 | `/compact [summary\|cut\|snap\|style …]`, `/clear`, `/undo`, `/redo` | Context management, as in the terminal. |
 | `/model [id]`, `/effort [level\|clear]` | Model and reasoning effort for this session. |
 | `/agents`, `/jobs [kill <id>]`, `/prompt` | Subagent tree, background jobs, system prompt. |
-| `/skills …`, `/mcp …`, `/login [name]`, `/logout <name>`, `/provider [add <name> <url> <key>\|rm <name>]` | Skills, MCP, OAuth, custom providers. |
+| `/skills …`, `/mcp …`, `/login [name]`, `/logout <name>`, `/provider [add [name [url [key]]]\|refresh <name>\|rm <name>]` | Skills, MCP, OAuth, custom providers. |
 
 Owner only:
 
@@ -337,7 +343,7 @@ The commands are registered as native bot commands, so Telegram's `/` menu lists
 | `/compact [summary\|cut\|snap\|style …]`, `/clear`, `/undo`, `/redo` | Context management, as in the terminal. |
 | `/model [id]`, `/effort [level\|clear]` | Model and reasoning effort for this session. |
 | `/agents`, `/jobs [kill <id>]`, `/prompt` | Subagent tree with buttons, background jobs, system prompt. |
-| `/skills …`, `/mcp …`, `/login [name]`, `/logout <name>`, `/provider [add <name> <url> <key>\|rm <name>]` | Skills, MCP, OAuth, custom providers. |
+| `/skills …`, `/mcp …`, `/login [name]`, `/logout <name>`, `/provider [add [name [url [key]]]\|refresh <name>\|rm <name>]` | Skills, MCP, OAuth, custom providers. |
 
 Owner only (anyone else gets `This command is restricted to the owner.`):
 
