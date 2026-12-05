@@ -10,7 +10,7 @@
 //! Revoked rows are deleted [`REVOKED_TTL_MS`] after their revocation, expired
 //! `pending` rows on every refresh ([`crate::store::Op::Purge`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -96,6 +96,10 @@ pub struct Row {
     pub revoked_ms: Option<u64>,
     /// Push notification registration (42 §6.1); `None` when unregistered or revoked.
     pub push: Option<PushReg>,
+    /// Device's optional ML-KEM-768 encapsulation key (base64url, 241 §3.5).
+    pub mlkem_pub: Option<String>,
+    /// Unix ms when this device first completed a `theuth-link-2` pairing or session (241 review fix 4).
+    pub v2_confirmed_ms: Option<u64>,
 }
 
 impl Row {
@@ -143,8 +147,6 @@ pub fn device_id(key: &[u8; 32]) -> String {
 /// only (the store failed to open, or a test).
 pub struct Devices {
     rows: Vec<Row>,
-    /// Per-device optional ML-KEM-768 encapsulation key (base64url), keyed by `Device.id` (241 §3.5).
-    mlkem_pubs: HashMap<String, String>,
     store: Option<Store>,
     /// Inserted here, not yet seen in the table: a reload keeps them.
     unflushed: HashSet<String>,
@@ -157,7 +159,6 @@ impl Devices {
     pub fn empty() -> Self {
         Self {
             rows: Vec::new(),
-            mlkem_pubs: HashMap::new(),
             store: None,
             unflushed: HashSet::new(),
             deleted: HashSet::new(),
@@ -166,30 +167,16 @@ impl Devices {
 
     /// Load the table.
     pub async fn open(store: Store) -> Self {
-        let pairs = store.devices_with_mlkem().await.unwrap_or_else(|e| {
+        let rows = store.devices().await.unwrap_or_else(|e| {
             tracing::warn!("link.sqlite: devices: {e:#}");
             Vec::new()
         });
-        let mut rows = Vec::with_capacity(pairs.len());
-        let mut mlkem_pubs = HashMap::new();
-        for (row, mlkem) in pairs {
-            if let Some(pk) = mlkem {
-                mlkem_pubs.insert(row.id.clone(), pk);
-            }
-            rows.push(row);
-        }
         Self {
             rows,
-            mlkem_pubs,
             store: Some(store),
             unflushed: HashSet::new(),
             deleted: HashSet::new(),
         }
-    }
-
-    /// Stored ML-KEM-768 public key (base64url) for device `id`, if recorded.
-    pub fn mlkem_pub(&self, id: &str) -> Option<&str> {
-        self.mlkem_pubs.get(id).map(String::as_str)
     }
 
     /// The table's rows differ from the mirror in a way a reload must pick up: a row (or a
@@ -203,16 +190,6 @@ impl Devices {
                 .rows
                 .iter()
                 .any(|m| !self.unflushed.contains(&m.id) && !table.iter().any(|r| r.id == m.id))
-    }
-
-    /// [`Self::stale`] including `mlkem_pub` changes.
-    pub fn stale_with_mlkem(&self, table: &[(Row, Option<String>)]) -> bool {
-        table.iter().any(|(r, m)| {
-            !self.deleted.contains(&r.id)
-                && (!self.rows.contains(r) || self.mlkem_pubs.get(&r.id) != m.as_ref())
-        }) || self.rows.iter().any(|m| {
-            !self.unflushed.contains(&m.id) && !table.iter().any(|(r, _)| r.id == m.id)
-        })
     }
 
     /// Replace the mirror with what the table holds now (replicated rows), keeping local inserts
@@ -238,34 +215,6 @@ impl Devices {
             .filter(|r| !self.deleted.contains(&r.id))
             .collect();
         self.rows.extend(kept);
-        let live_ids: HashSet<&str> = self.rows.iter().map(|r| r.id.as_str()).collect();
-        self.mlkem_pubs.retain(|id, _| live_ids.contains(id.as_str()));
-        gone
-    }
-
-    /// [`Self::reload`] preserving `mlkem_pub` values from the table (and unflushed local inserts).
-    pub fn reload_with_mlkem(&mut self, table: Vec<(Row, Option<String>)>) -> Vec<[u8; 32]> {
-        let mut table_rows = Vec::with_capacity(table.len());
-        let mut table_mlkem = HashMap::new();
-        for (r, m) in table {
-            if let Some(pk) = m {
-                table_mlkem.insert(r.id.clone(), pk);
-            }
-            table_rows.push(r);
-        }
-        let kept_mlkem: HashMap<String, String> = self
-            .mlkem_pubs
-            .iter()
-            .filter(|(id, _)| self.unflushed.contains(*id) && !table_mlkem.contains_key(*id))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        let gone = self.reload(table_rows);
-        self.mlkem_pubs.clear();
-        for r in &self.rows {
-            if let Some(pk) = table_mlkem.get(&r.id).or_else(|| kept_mlkem.get(&r.id)) {
-                self.mlkem_pubs.insert(r.id.clone(), pk.clone());
-            }
-        }
         gone
     }
 
@@ -294,6 +243,26 @@ impl Devices {
         self.rows().find(|r| &r.key == key)
     }
 
+    /// Whether the active device with `key` has completed a `theuth-link-2` pairing or session.
+    pub fn is_v2_confirmed(&self, key: &[u8; 32]) -> bool {
+        self.by_key(key).is_some_and(|r| r.v2_confirmed_ms.is_some())
+    }
+
+    /// Record that the active device with `key` completed a `theuth-link-2` session;
+    /// writes once (`v2_confirmed_ms` stays at its first timestamp). Returns `true` if updated.
+    pub fn confirm_v2(&mut self, key: &[u8; 32], at_ms: u64) -> bool {
+        let Some(row) = self.rows.iter_mut().find(|r| &r.key == key && r.active()) else {
+            return false;
+        };
+        if row.v2_confirmed_ms.is_some() {
+            return false;
+        }
+        row.v2_confirmed_ms = Some(at_ms);
+        let id = row.id.clone();
+        self.write(Op::ConfirmV2 { id, at_ms });
+        true
+    }
+
     /// The key belongs to a revoked row (69 §5: a revoked device is refused, not treated as a
     /// stranger).
     pub fn is_revoked(&self, key: &[u8; 32]) -> bool {
@@ -316,26 +285,6 @@ impl Devices {
         self.deleted.remove(&row.id);
         self.unflushed.insert(row.id.clone());
         self.write(Op::PutDevice(row.clone()));
-        self.rows.push(row);
-    }
-
-    /// Upsert a device row together with its optional ML-KEM-768 encapsulation key (241 §3.5).
-    pub fn insert_with_mlkem(&mut self, row: Row, mlkem_pub: Option<String>) {
-        self.rows.retain(|r| r.key != row.key);
-        self.deleted.remove(&row.id);
-        self.unflushed.insert(row.id.clone());
-        match &mlkem_pub {
-            Some(pk) => {
-                self.mlkem_pubs.insert(row.id.clone(), pk.clone());
-            }
-            None => {
-                self.mlkem_pubs.remove(&row.id);
-            }
-        }
-        self.write(Op::PutDeviceWithMlkem {
-            row: row.clone(),
-            mlkem_pub,
-        });
         self.rows.push(row);
     }
 
@@ -368,7 +317,6 @@ impl Devices {
         }
         self.unflushed.remove(id);
         self.deleted.insert(id.to_owned());
-        self.mlkem_pubs.remove(id);
         self.write(Op::DeleteDevice(id.to_owned()));
         Some(row)
     }
@@ -581,6 +529,8 @@ mod tests {
             last_seen_ms: 0,
             revoked_ms: None,
             push: None,
+            mlkem_pub: None,
+            v2_confirmed_ms: None,
         }
     }
 

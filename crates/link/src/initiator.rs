@@ -159,7 +159,8 @@ mod tests {
             key,
             msg2,
             mode,
-        }) = respond(&msg1, &h, "Studio", |k| k == &d.public, |_| None)
+            ..
+        }) = respond(&msg1, &h, "Studio", |k| k == &d.public, |_| false, |_| None)
         else {
             panic!("expected session");
         };
@@ -183,7 +184,7 @@ mod tests {
         // IK msg1: e (32) ‖ enc(s) (32+16) ‖ enc(payload) (0+16).
         assert_eq!(msg1.len(), 32 + 48 + 16);
         let Some(Handshake::Session { mode, .. }) =
-            respond(&msg1, &h, "h", |k| k == &d.public, |_| None)
+            respond(&msg1, &h, "h", |k| k == &d.public, |_| false, |_| None)
         else {
             panic!("expected session");
         };
@@ -208,6 +209,7 @@ mod tests {
             &h,
             "Node",
             |_| false,
+            |_| false,
             |hint| hint.is_none().then_some(psk),
         )
         else {
@@ -231,6 +233,6 @@ mod tests {
             .build_initiator()
             .unwrap();
         let (_, m1) = msg1(hs, &[1, 1]).unwrap();
-        assert!(respond(&m1, &h, "h", |k| k == &d.public, |_| None).is_none());
+        assert!(respond(&m1, &h, "h", |k| k == &d.public, |_| false, |_| None).is_none());
     }
 }

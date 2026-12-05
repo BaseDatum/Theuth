@@ -109,6 +109,11 @@ impl MeshUplink {
     pub fn serving(&self) -> bool {
         *self.serve.borrow()
     }
+
+    /// Monotonic generation id assigned when this uplink started.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
 }
 
 /// Dial, register `identity` at `<relay>/h/<identity.id>?role=harness` and

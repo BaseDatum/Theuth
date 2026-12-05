@@ -293,9 +293,9 @@ async fn refresh(ctx: Arc<Ctx>, store: Store) {
         if let Err(e) = store.apply(&Op::Purge { now_ms: now_ms() }).await {
             tracing::debug!("link.sqlite: purge: {e:#}");
         }
-        match store.devices_with_mlkem().await {
+        match store.devices().await {
             Ok(rows) => {
-                if reload_devices_with_mlkem(&ctx, rows) {
+                if reload_devices(&ctx, rows) {
                     ctx.rt.publish(LinkEvent::DevicesChanged).await;
                 }
             }
@@ -314,7 +314,6 @@ async fn refresh(ctx: Arc<Ctx>, store: Store) {
 /// rename or a delete from another engine, a purge); `false` when nothing changed. The table may
 /// also *lag* the mirror by a queued local write — that direction is left alone. A device revoked
 /// or deleted elsewhere loses its conns here (`CLOSE 0`, as a local revoke).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn reload_devices(ctx: &Ctx, rows: Vec<Row>) -> bool {
     let mut st = ctx.lock();
     if !st.devices.stale(&rows) {
@@ -326,29 +325,6 @@ pub(crate) fn reload_devices(ctx: &Ctx, rows: Vec<Row>) -> bool {
         .map(|r| r.key)
         .collect();
     cut.extend(st.devices.reload(rows));
-    if !cut.is_empty() {
-        for c in st
-            .all_conns()
-            .filter(|c| c.device.is_some_and(|k| cut.contains(&k)))
-        {
-            c.cancel.cancel();
-        }
-    }
-    true
-}
-
-/// [`reload_devices`] preserving optional `mlkem_pub` values from `link.sqlite`.
-pub(crate) fn reload_devices_with_mlkem(ctx: &Ctx, rows: Vec<(Row, Option<String>)>) -> bool {
-    let mut st = ctx.lock();
-    if !st.devices.stale_with_mlkem(&rows) {
-        return false;
-    }
-    let mut cut: Vec<[u8; 32]> = rows
-        .iter()
-        .filter(|(r, _)| !r.active() && st.devices.by_key(&r.key).is_some())
-        .map(|(r, _)| r.key)
-        .collect();
-    cut.extend(st.devices.reload_with_mlkem(rows));
     if !cut.is_empty() {
         for c in st
             .all_conns()
@@ -491,6 +467,8 @@ mod tests {
             last_seen_ms: 0,
             revoked_ms: None,
             push: None,
+            mlkem_pub: None,
+            v2_confirmed_ms: None,
         };
         assert!(
             reload_devices(&ctx, vec![row.clone()]),
@@ -548,6 +526,8 @@ mod tests {
                 last_seen_ms: 0,
                 revoked_ms: None,
                 push: None,
+                mlkem_pub: None,
+                v2_confirmed_ms: None,
             })
             .collect();
         assert!(reload_devices(&ctx, rows.clone()));
@@ -586,6 +566,8 @@ mod tests {
                 last_seen_ms: 0,
                 revoked_ms: None,
                 push: None,
+                mlkem_pub: None,
+                v2_confirmed_ms: None,
             });
             let (tx, _rx) = tokio::sync::mpsc::channel(1);
             let cancel = tokio_util::sync::CancellationToken::new();
@@ -662,6 +644,8 @@ mod tests {
                 last_seen_ms: 0,
                 revoked_ms: None,
                 push: None,
+                mlkem_pub: None,
+                v2_confirmed_ms: None,
             })
             .collect();
         for r in &rows {
@@ -717,6 +701,8 @@ mod tests {
             last_seen_ms: 0,
             revoked_ms: None,
             push: None,
+            mlkem_pub: None,
+            v2_confirmed_ms: None,
         });
         let mut actor = LinkActor {
             ctx: ctx.clone(),

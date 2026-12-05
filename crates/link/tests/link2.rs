@@ -79,16 +79,19 @@ fn v2_pairing_handshake_round_trip() {
             hello: got_hello,
             psk: got_psk,
             msg2,
+            v2,
         }) = respond(
             &msg1,
             &harness,
             "Studio Mac",
+            |_| false,
             |_| false,
             |hint| (hint == expected_pending.as_deref()).then_some(raw_psk),
         )
         else {
             panic!("expected v2 Handshake::Pair");
         };
+        assert!(v2);
 
         assert_eq!(key, device.public);
         assert_eq!(got_hello.name, "Sky's iPhone");
@@ -138,10 +141,19 @@ fn v2_session_handshake_modes_0_and_3() {
             key,
             msg2,
             mode: got_mode,
-        }) = respond(&msg1, &harness, "Studio", |k| k == &device.public, |_| None)
+            v2,
+        }) = respond(
+            &msg1,
+            &harness,
+            "Studio",
+            |k| k == &device.public,
+            |_| false,
+            |_| None,
+        )
         else {
             panic!("expected v2 Handshake::Session for mode {mode}");
         };
+        assert!(v2);
         assert_eq!(key, device.public);
         assert_eq!(got_mode, mode);
 
@@ -197,9 +209,14 @@ fn v2_tampered_ct_fails_handshake() {
     let n = init_hs.write_message(&payload1, &mut msg1).unwrap();
     msg1.truncate(n);
 
-    let Some(Handshake::Session { msg2, .. }) =
-        respond(&msg1, &harness, "Studio", |k| k == &device.public, |_| None)
-    else {
+    let Some(Handshake::Session { msg2, .. }) = respond(
+        &msg1,
+        &harness,
+        "Studio",
+        |k| k == &device.public,
+        |_| false,
+        |_| None,
+    ) else {
         panic!("responder decapsulates implicitly and replies with msg2 under rejected key");
     };
     assert!(
@@ -243,6 +260,7 @@ fn v2_tampered_ct_fails_handshake() {
         &harness,
         "Studio",
         |_| false,
+        |_| false,
         |_| Some(raw_psk),
     ) else {
         panic!("responder replies with msg2 under implicitly-rejected key");
@@ -256,7 +274,17 @@ fn v2_tampered_ct_fails_handshake() {
     let (_, mut valid_msg1) =
         initiator::session_v2(&device, &harness.public, resp_pk, 0).unwrap();
     valid_msg1[100] ^= 0x01;
-    assert!(respond(&valid_msg1, &harness, "Studio", |k| k == &device.public, |_| None).is_none());
+    assert!(
+        respond(
+            &valid_msg1,
+            &harness,
+            "Studio",
+            |k| k == &device.public,
+            |_| false,
+            |_| None
+        )
+        .is_none()
+    );
 }
 
 #[test]
@@ -272,7 +300,15 @@ fn v2_msg1_rejected_by_v1_only_responder() {
     )
     .unwrap();
     assert!(
-        respond(&msg1, &harness_v1, "Old", |k| k == &device.public, |_| None).is_none(),
+        respond(
+            &msg1,
+            &harness_v1,
+            "Old",
+            |k| k == &device.public,
+            |_| false,
+            |_| None
+        )
+        .is_none(),
         "v1-only responder must refuse v2 msg1"
     );
 }
@@ -289,10 +325,19 @@ fn v1_initiator_against_mlkem_responder_receives_mlkem_pub() {
         key,
         msg2,
         mode,
-    }) = respond(&msg1, &harness, "Upgraded", |k| k == &device.public, |_| None)
+        v2,
+    }) = respond(
+        &msg1,
+        &harness,
+        "Upgraded",
+        |k| k == &device.public,
+        |_| false,
+        |_| None,
+    )
     else {
         panic!("expected link-1 Handshake::Session");
     };
+    assert!(!v2);
     assert_eq!((key, mode), (device.public, 0));
     let (mut dev_transport, hello_bytes) = initiator::finish(hs, &msg2).unwrap();
     let hello: serde_json::Value = serde_json::from_slice(&hello_bytes).unwrap();
@@ -319,13 +364,114 @@ fn v1_initiator_against_mlkem_responder_receives_mlkem_pub() {
         mlkem_pub: None,
     };
     let (phs, pmsg1) = initiator::pair(&device, &harness.public, &psk, &pair_hello).unwrap();
-    let Some(Handshake::Pair { msg2, .. }) =
-        respond(&pmsg1, &harness, "Upgraded", |_| false, |_| Some(psk))
-    else {
+    let Some(Handshake::Pair { msg2, v2, .. }) = respond(
+        &pmsg1,
+        &harness,
+        "Upgraded",
+        |_| false,
+        |_| false,
+        |_| Some(psk),
+    ) else {
         panic!("expected link-1 Handshake::Pair");
     };
+    assert!(!v2);
     let (_, accept) = initiator::finish(phs, &msg2).unwrap();
     assert_eq!(accept, br#"{"name":"Upgraded"}"#);
+}
+
+/// 241 review fix 4: responder refuses link-1 IK once `v2_confirmed_ms` is set on a device
+/// (when the responder has ML-KEM), while an unconfirmed device that already has `mlkem_pub`
+/// stored (e.g. paired via `#1`) still gets link-1 + `SessionHello.mlkem_pub`.
+#[test]
+fn responder_refuses_link1_for_v2_confirmed_device_but_allows_unconfirmed_with_mlkem_pub() {
+    let harness = pq_identity();
+    let device = pq_identity();
+
+    let mut devices = Devices::empty();
+    devices.insert(Row {
+        id: device_id(&device.public),
+        key: device.public,
+        name: "Phone".into(),
+        platform: "ios".into(),
+        paired_at_ms: 100,
+        last_seen_ms: 0,
+        revoked_ms: None,
+        push: None,
+        mlkem_pub: Some(device.mlkem.as_ref().unwrap().public_b64()),
+        v2_confirmed_ms: None,
+    });
+
+    // 1. Unconfirmed device with mlkem_pub stored still gets link-1 + SessionHello.mlkem_pub.
+    let (hs, msg1) = initiator::session(&device, &harness.public, 0).unwrap();
+    let Some(Handshake::Session { msg2, v2, .. }) = respond(
+        &msg1,
+        &harness,
+        "Upgraded",
+        |k| devices.by_key(k).is_some(),
+        |k| devices.is_v2_confirmed(k),
+        |_| None,
+    ) else {
+        panic!("unconfirmed device with mlkem_pub must still be allowed link-1");
+    };
+    assert!(!v2);
+    let (_, hello_bytes) = initiator::finish(hs, &msg2).unwrap();
+    let hello: serde_json::Value = serde_json::from_slice(&hello_bytes).unwrap();
+    assert_eq!(
+        hello["mlkem_pub"].as_str(),
+        Some(harness.mlkem.as_ref().unwrap().public_b64().as_str())
+    );
+
+    // 2. Once v2_confirmed_ms is set, link-1 IK is refused (CLOSE 3 path).
+    assert!(devices.confirm_v2(&device.public, 200));
+    assert!(!devices.confirm_v2(&device.public, 300), "confirm_v2 writes once");
+    assert!(devices.is_v2_confirmed(&device.public));
+
+    let (_, downgrade_msg1) = initiator::session(&device, &harness.public, 0).unwrap();
+    assert!(
+        respond(
+            &downgrade_msg1,
+            &harness,
+            "Upgraded",
+            |k| devices.by_key(k).is_some(),
+            |k| devices.is_v2_confirmed(k),
+            |_| None,
+        )
+        .is_none(),
+        "v2-confirmed device must be refused on link-1 IK"
+    );
+
+    // 3. The v2-confirmed device still succeeds over theuth-link-2.
+    let (hs_v2, msg1_v2) =
+        initiator::session_v2(&device, &harness.public, harness.mlkem_public().unwrap(), 0)
+            .unwrap();
+    let Some(Handshake::Session { msg2, v2, .. }) = respond(
+        &msg1_v2,
+        &harness,
+        "Upgraded",
+        |k| devices.by_key(k).is_some(),
+        |k| devices.is_v2_confirmed(k),
+        |_| None,
+    ) else {
+        panic!("v2-confirmed device must still connect via link-2");
+    };
+    assert!(v2);
+    initiator::finish(hs_v2, &msg2).unwrap();
+
+    // 4. A v1-only responder (identity.mlkem == None) does not refuse link-1.
+    let harness_v1 = Identity::from_private(harness.private);
+    let (_, msg1_v1_resp) = initiator::session(&device, &harness_v1.public, 0).unwrap();
+    assert!(
+        respond(
+            &msg1_v1_resp,
+            &harness_v1,
+            "Legacy",
+            |k| devices.by_key(k).is_some(),
+            |k| devices.is_v2_confirmed(k),
+            |_| None,
+        )
+        .is_some(),
+        "v1-only responder must not refuse link-1"
+    );
 }
 
 #[test]
@@ -465,7 +611,7 @@ fn identity_mlkem_persists_across_reload_and_upgrades_v1_dir() {
 }
 
 #[tokio::test]
-async fn devices_store_persists_mlkem_pub() {
+async fn devices_store_persists_mlkem_pub_and_v2_confirmed() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join(DB)).await.unwrap();
     let engine = replica::engine::Engine::open(&dir.path().join("replica.sqlite"))
@@ -484,20 +630,34 @@ async fn devices_store_persists_mlkem_pub() {
         last_seen_ms: 0,
         revoked_ms: None,
         push: None,
+        mlkem_pub: Some(pk_b64.clone()),
+        v2_confirmed_ms: None,
     };
+    store.apply(&Op::PutDevice(row.clone())).await.unwrap();
+    let devices = Devices::open(store.clone()).await;
+    let loaded = devices.by_id(&row.id).unwrap();
+    assert_eq!(loaded.mlkem_pub.as_deref(), Some(pk_b64.as_str()));
+    assert_eq!(loaded.v2_confirmed_ms, None);
+    assert!(!devices.is_v2_confirmed(&key));
+
+    // ConfirmV2 sets v2_confirmed_ms once and persists across reopen.
     store
-        .apply(&Op::PutDeviceWithMlkem {
-            row: row.clone(),
-            mlkem_pub: Some(pk_b64.clone()),
+        .apply(&Op::ConfirmV2 {
+            id: row.id.clone(),
+            at_ms: 500,
         })
         .await
         .unwrap();
-    assert_eq!(
-        store.device_mlkem_pub(&row.id).await.unwrap().as_deref(),
-        Some(pk_b64.as_str())
-    );
-    let devices = Devices::open(store.clone()).await;
-    assert_eq!(devices.mlkem_pub(&row.id), Some(pk_b64.as_str()));
+    store
+        .apply(&Op::ConfirmV2 {
+            id: row.id.clone(),
+            at_ms: 999,
+        })
+        .await
+        .unwrap();
+    let devices2 = Devices::open(store.clone()).await;
+    assert_eq!(devices2.by_id(&row.id).unwrap().v2_confirmed_ms, Some(500));
+    assert!(devices2.is_v2_confirmed(&key));
 }
 
 #[tokio::test]
@@ -598,6 +758,7 @@ async fn uplink_negotiates_v2_nkpsk2_and_falls_back_to_v1() {
             mesh_conns: Default::default(),
             uplink: None,
             mesh_uplink: None,
+            mesh_uplink_gen: 0,
             guests: Default::default(),
         },
     );
@@ -680,6 +841,7 @@ async fn uplink_negotiates_v2_nkpsk2_and_falls_back_to_v1() {
             mesh_conns: Default::default(),
             uplink: None,
             mesh_uplink: None,
+            mesh_uplink_gen: 0,
             guests: Default::default(),
         },
     );

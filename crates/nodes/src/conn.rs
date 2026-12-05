@@ -330,7 +330,7 @@ mod tests {
             msg2,
             mode,
             ..
-        }) = respond(&msg1, &h, "node", |k| k == &d.public, |_| None)
+        }) = respond(&msg1, &h, "node", |k| k == &d.public, |_| false, |_| None)
         else {
             panic!("expected session");
         };
@@ -377,7 +377,7 @@ mod tests {
         // 1. Link-1 session learns mlkem_pub from SessionHello.
         let (hs, msg1) = initiator::session(&d, &h.public, 0).unwrap();
         let Some(Handshake::Session { msg2, .. }) =
-            respond(&msg1, &h, "pq-node", |k| k == &d.public, |_| None)
+            respond(&msg1, &h, "pq-node", |k| k == &d.public, |_| false, |_| None)
         else {
             panic!("expected link-1 session");
         };
@@ -394,7 +394,7 @@ mod tests {
             msg2: msg2_v2,
             mode,
             ..
-        }) = respond(&msg1_v2, &h, "pq-node", |k| k == &d.public, |_| None)
+        }) = respond(&msg1_v2, &h, "pq-node", |k| k == &d.public, |_| false, |_| None)
         else {
             panic!("expected v2 session");
         };
