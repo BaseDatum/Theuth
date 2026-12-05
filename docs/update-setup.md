@@ -1,11 +1,34 @@
 # Update: operator setup
 
-Status: checklist · 2026-09-18 · companion to design/39-update.md and 46-apps.md §2.1
+Status: checklist · first written 2026-09-18, revised 2026-12-05 for the GitHub Actions pipeline and the
+GitHub → Wasabi → self-hosted S3 manifest chain · companion to design/39-update.md and 46-apps.md §2.1
 
 Everything a human configures outside the repo before the first release
-works. Once per product, not per release, except §6. Env values live in
-`.env.signing` (gitignored, loaded by `scripts/load-signing-env.sh`);
-`.env.signing.example` names each one.
+works. Once per product, not per release, except §6. Env values for the local
+scripts live in `.env.signing` (gitignored, loaded by `scripts/load-signing-env.sh`);
+`.env.signing.example` names each one. The same names are repository secrets
+for CI (see "Two ways to publish").
+
+## Two ways to publish
+
+| Path | What runs | Where the secrets live |
+|---|---|---|
+| **CI (normal)** | pushing a `v*` tag (or running the workflow by hand with a `tag` and optional `prerelease` input) starts `.github/workflows/release.yml`: prepare and TypeScript bindings, macOS aarch64, Linux (x86_64, arm64) and Windows (x86_64, arm64) builds, a sign-and-publish job (S3, Wasabi mirror, Homebrew tap, GitHub Release), the iOS build and TestFlight upload, and the Docker images | repository secrets: `APPLE_*`, `THEUTH_UPDATE_KEY`, `THEUTH_UPDATE_KEY_PASSWORD`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `WASABI_ACCESS_KEY_ID`, `WASABI_SECRET_ACCESS_KEY`, `HOMEBREW_TAP_TOKEN` or `HOMEBREW_TAP_SSH_KEY`; optional repository variables override the endpoints and buckets (`THEUTH_S3_*`, `WASABI_S3_*`); the header of the workflow file lists them all |
+| **Local (hotfix, backfill, dev channel)** | `just release` and the scripts under it (§5–§6), `scripts/mirror-wasabi.sh` for the Wasabi copy, `scripts/release-dev.sh` for the dev channel (§9) | `.env.signing` on the release Mac |
+
+Without `HOMEBREW_TAP_TOKEN` or `HOMEBREW_TAP_SSH_KEY` the CI job still
+publishes to S3 and GitHub but skips the tap bump; set one of them (§4).
+
+Clients read the release manifest from the first endpoint that answers, in
+order: the GitHub Releases `latest.json`
+(`https://github.com/BaseDatum/Theuth/releases/latest/download/latest.json`),
+the Wasabi mirror (`https://s3.us-central-1.wasabisys.com/theuth-releases/latest.json`),
+then the self-hosted bucket of §1 (`https://s3.rwx.dev/theuth/releases/latest.json`).
+The `update:` config section (`enabled`, `url`, `interval_secs`, `channel`) and
+the `THEUTH_UPDATE__<KEY>` env overrides are in the user docs'
+Configuration page (`site/content/docs/reference/configuration.mdx`); `update.url` (or the desktop's
+`THEUTH_UPDATE_URL`) replaces the whole chain with that single URL and no fallback, which is
+what the scratch-bucket checks in §7 rely on.
 
 ## 1. Bucket
 
@@ -133,6 +156,10 @@ Public repo `basedatum/homebrew-tap` (`brew tap basedatum/tap`). `Formula/`
 and `Casks/` stay empty until `release-s3.sh` writes `theuth.rb` (39 §5.3).
 Nobody edits those files by hand.
 
+CI pushes with the `HOMEBREW_TAP_TOKEN` secret (a fine-grained PAT with
+`contents: write` on `BaseDatum/homebrew-tap`) or the `HOMEBREW_TAP_SSH_KEY` deploy key;
+the steps below are for the local scripts.
+
 1. The release Mac must push over ssh without a prompt:
 
    ```sh
@@ -183,6 +210,10 @@ its two `SHASUMS256` sums — bump all three together). No host needs Bun.
    installs skip that version and pick up the next one.
 
 ## 6. First release walkthrough
+
+This is the local pipeline (`just release`). The CI path runs the same gates through
+`scripts/release-s3.sh` after the platform jobs have staged their artifacts; after either, run
+`scripts/mirror-wasabi.sh` (CI does it itself) when the Wasabi mirror is missing the version.
 
 1. On each Linux host at the release commit: `just stage-linux` (§5).
 2. On the release Mac, bump `[workspace.package] version` in `Cargo.toml`

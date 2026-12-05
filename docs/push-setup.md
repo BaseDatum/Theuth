@@ -159,6 +159,7 @@ Reference:
 
 `deploy/do/host/compose.yaml` configures `relay` with:
 - Command flags: `--push-serve open --push-upstream none --proxy-hops 1`
+  (Other relay push settings and their defaults: `--push-serve off|open|registered` / `THEUTH_RELAY_PUSH_SERVE`, default `off`; `--push-callers` / `THEUTH_RELAY_PUSH_CALLERS`, a YAML caller allowlist/quotas file reloaded on `SIGHUP`; `--push-max-per-sec` / `THEUTH_RELAY_PUSH_MAX_PER_SEC`, default `200`; `--proxy-hops` / `THEUTH_RELAY_PROXY_HOPS`, default `0`; `--push-upstream` / `THEUTH_RELAY_PUSH_UPSTREAM`, `none` disables forwarding.)
 - Env paths inside container: `THEUTH_RELAY_APNS_KEY=/run/secrets/theuth-relay/apns.p8` and `THEUTH_RELAY_FCM_CREDENTIALS=/run/secrets/theuth-relay/fcm.json`
 - Isolated read-only volume mount: `/srv/theuth/secrets/relay:/run/secrets/theuth-relay:ro` (kept separate from `/srv/theuth/secrets/tunzip-dns.json` so `relay` cannot read the Porkbun DNS secret)
 
