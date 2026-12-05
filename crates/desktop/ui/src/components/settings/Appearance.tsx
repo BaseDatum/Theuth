@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Row, Section } from '@/components/settings/shared'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { TimeZones } from '@/components/settings/TimeZones'
 import { Switch } from '@/components/ui/switch'
 import { useAnimations } from '@/lib/animations'
 import { useBoards } from '@/lib/boards'
@@ -65,6 +66,11 @@ export function Appearance() {
           description="Show theuth's mid-turn notes to the model (continue, tool rounds, context pressure) in the chat. Display only."
         >
           <Switch checked={showNudges} onCheckedChange={useNudges.getState().setShow} />
+        </Row>
+      </Section>
+      <Section title="Time zones">
+        <Row label="Preferred zones" description="Time cards in the chat show each moment in these zones, in the order listed." wide>
+          <TimeZones />
         </Row>
       </Section>
       <Section title="Sidebar">
