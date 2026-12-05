@@ -1023,6 +1023,49 @@ mod tests {
         assert_eq!(&p[56..88], Sha256::digest(mlkem_pub).as_slice());
     }
 
+    #[test]
+    fn link2_vectors_fixture_agrees_with_relay() {
+        use ml_kem::{B32, EncapsulationKey768};
+
+        const FIXTURE: &str = include_str!("../../link/tests/fixtures/link2_vectors.json");
+        let v: serde_json::Value = serde_json::from_str(FIXTURE).expect("valid fixture JSON");
+
+        assert_eq!(v["protocol_v2"].as_str(), Some(PROTOCOL_V2));
+
+        let resp_x25519_pub: [u8; 32] = hex::decode(v["resp_x25519_pub"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert_eq!(base64url(&resp_x25519_pub), v["resp_id"].as_str().unwrap());
+
+        let resp_mlkem_pub: [u8; MLKEM768_PK_LEN] =
+            hex::decode(v["resp_mlkem_pub"].as_str().unwrap())
+                .unwrap()
+                .try_into()
+                .unwrap();
+        let ek_key = ml_kem::Key::<EncapsulationKey768>::try_from(resp_mlkem_pub.as_slice())
+            .expect("valid key length");
+        let ek = EncapsulationKey768::new(&ek_key).expect("valid ML-KEM-768 pubkey");
+
+        let m_bytes: [u8; 32] = hex::decode(v["m"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let m_arr: B32 = m_bytes.into();
+        let (ct, ss) = ek.encapsulate_deterministic(&m_arr);
+        assert_eq!(hex::encode(ct.as_slice()), v["ct"].as_str().unwrap());
+        assert_eq!(hex::encode(ss.as_slice()), v["mlkem_ss"].as_str().unwrap());
+
+        let pro = prologue_v2(&resp_x25519_pub, &resp_mlkem_pub);
+        assert_eq!(hex::encode(pro), v["prologue_v2"].as_str().unwrap());
+
+        let uplink_psk = hkdf_sha256_32(PROTOCOL_V2.as_bytes(), ss.as_slice(), HKDF_INFO_UPLINK);
+        assert_eq!(
+            hex::encode(uplink_psk),
+            v["handshake_psk_uplink"].as_str().unwrap()
+        );
+    }
+
     /// Complete an in-process engine-side `Noise_NKpsk2` responder handshake against the relay.
     async fn engine_v2_handshake(
         ws: &mut Ws,
