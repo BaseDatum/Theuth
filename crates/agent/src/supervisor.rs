@@ -122,8 +122,7 @@ use crate::{
     DeleteLogIndex, EndlessConfigChanged, EndlessFold, EndlessPause, EndlessRecall, EndlessRetry,
     EndlessZoom, EpochsSettings, EpochsSettingsChanged, GetEndlessSettings, GetEpochsSettings,
     GetLogIndexStatus, GetLogSettings, GetMemoryDefaults, LogConfigChanged, MemoryDefaultConfig,
-    MemoryDefaults, MemoryDefaultsChanged, MemoryDefaultsInput, RebuildLogIndex, RenderMemoryView,
-    SessionMemoryQuery,
+    MemoryDefaults, MemoryDefaultsChanged, RebuildLogIndex, RenderMemoryView, SessionMemoryQuery,
     SetAgentCompactorModel, SetEndlessSettings, SetEpochsSettings, SetLogSettings,
     SetMemoryDefaults, SetSessionAgentTail, SetSessionCompactorModel, SetSessionMemory,
     SetSessionTail, SetSessionViewBytes,
@@ -17762,6 +17761,7 @@ async fn apply_initial_session_environments(
 pub(crate) mod tests {
     use super::*;
     use crate::CreateSessionOptions;
+    use crate::MemoryDefaultsInput;
     use crate::ObservedState;
     use crate::context::ContextAttachment;
 
