@@ -195,7 +195,7 @@ pub(crate) async fn load_mesh_identity(ctx: &Ctx) -> Result<Identity, String> {
         .map_err(|e| format!("mesh device mlkem key: {e:#}"))?;
     Ok(cache_mesh_identity(
         ctx,
-        Identity::from_private_and_mlkem(*key, *mlkem),
+        Identity::from_private_and_mlkem(*key, &mlkem),
     ))
 }
 
@@ -217,7 +217,7 @@ pub(crate) async fn existing_mesh_identity(ctx: &Ctx) -> Result<Option<Identity>
         .map_err(|e| format!("mesh device mlkem key: {e:#}"))?;
     Ok(Some(cache_mesh_identity(
         ctx,
-        Identity::from_private_with_opt_mlkem(*k, mlkem.map(|m| *m)),
+        Identity::from_private_with_opt_mlkem(*k, mlkem.as_deref()),
     )))
 }
 
@@ -989,7 +989,7 @@ mod mesh_link_tests {
     #[tokio::test]
     async fn cache_mesh_identity_does_not_regress_mlkem_to_none() {
         let priv_key = [7u8; 32];
-        let with_mlkem = Identity::from_private_and_mlkem(priv_key, [9u8; 64]);
+        let with_mlkem = Identity::from_private_and_mlkem(priv_key, &[9u8; 64]);
         let without_mlkem = Identity::from_private(priv_key);
         let ctx = crate::mesh_uplink::testing::ctx("ws://x", None, None);
 

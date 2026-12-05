@@ -371,7 +371,7 @@ mod tests {
             .unwrap();
         let mut seed = [0u8; link::identity::MLKEM768_SEED_LEN];
         rand::fill(&mut seed);
-        let h = Identity::from_private_and_mlkem(kp_h.private.as_slice().try_into().unwrap(), seed);
+        let h = Identity::from_private_and_mlkem(kp_h.private.as_slice().try_into().unwrap(), &seed);
         let d = identity();
 
         // 1. Link-1 session learns mlkem_pub from SessionHello.

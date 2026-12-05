@@ -52,13 +52,15 @@ pub struct MlKemIdentity {
 
 impl MlKemIdentity {
     /// Derive an ML-KEM-768 keypair from its 64-byte FIPS 203 seed (`d ‖ z`).
-    pub fn from_seed(seed: [u8; MLKEM768_SEED_LEN]) -> Self {
-        let dk = DecapsulationKey768::from_seed(seed.into());
+    pub fn from_seed(seed: &[u8; MLKEM768_SEED_LEN]) -> Self {
+        let mut owned = Zeroizing::new([0u8; MLKEM768_SEED_LEN]);
+        owned.copy_from_slice(seed);
+        let dk = DecapsulationKey768::from_seed((*owned).into());
         let ek_bytes = dk.encapsulation_key().to_bytes();
         let mut public = [0u8; MLKEM768_PK_LEN];
         public.copy_from_slice(ek_bytes.as_slice());
         Self {
-            seed: Zeroizing::new(seed),
+            seed: owned,
             dk,
             public,
         }
@@ -68,7 +70,7 @@ impl MlKemIdentity {
     pub fn generate() -> Self {
         let mut seed = Zeroizing::new([0u8; MLKEM768_SEED_LEN]);
         rand::fill(&mut *seed);
-        Self::from_seed(*seed)
+        Self::from_seed(&seed)
     }
 
     /// The 64-byte FIPS 203 seed (`d ‖ z`).
@@ -85,9 +87,9 @@ impl MlKemIdentity {
     pub fn decapsulate(&self, ct: &[u8; MLKEM768_CT_LEN]) -> Zeroizing<[u8; MLKEM768_SS_LEN]> {
         let ct_arr: ml_kem::Ciphertext<MlKem768> = (*ct).into();
         let ss = self.dk.decapsulate(&ct_arr);
-        let mut out = [0u8; MLKEM768_SS_LEN];
+        let mut out = Zeroizing::new([0u8; MLKEM768_SS_LEN]);
         out.copy_from_slice(ss.as_slice());
-        Zeroizing::new(out)
+        out
     }
 }
 
@@ -138,41 +140,9 @@ impl Identity {
         };
 
         let mlkem_path = dir.join("identity.mlkem");
-        let mlkem_seed: Zeroizing<[u8; MLKEM768_SEED_LEN]> = match std::fs::read(&mlkem_path) {
-            Ok(bytes) => {
-                let bytes = Zeroizing::new(bytes);
-                let arr: [u8; MLKEM768_SEED_LEN] = bytes.as_slice().try_into().map_err(|_| {
-                    anyhow::anyhow!(
-                        "{}: expected {MLKEM768_SEED_LEN} bytes",
-                        mlkem_path.display()
-                    )
-                })?;
-                Zeroizing::new(arr)
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let mut seed = Zeroizing::new([0u8; MLKEM768_SEED_LEN]);
-                rand::fill(&mut *seed);
-                std::fs::create_dir_all(dir)?;
-                match write_private(&mlkem_path, seed.as_slice()) {
-                    Ok(()) => seed,
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        let bytes = Zeroizing::new(std::fs::read(&mlkem_path)?);
-                        let arr: [u8; MLKEM768_SEED_LEN] =
-                            bytes.as_slice().try_into().map_err(|_| {
-                                anyhow::anyhow!(
-                                    "{}: expected {MLKEM768_SEED_LEN} bytes",
-                                    mlkem_path.display()
-                                )
-                            })?;
-                        Zeroizing::new(arr)
-                    }
-                    Err(e) => return Err(e.into()),
-                }
-            }
-            Err(e) => return Err(e.into()),
-        };
+        let mlkem_seed = load_or_create_mlkem_seed(dir, &mlkem_path)?;
 
-        Ok(Self::from_private_and_mlkem(private, *mlkem_seed))
+        Ok(Self::from_private_and_mlkem(private, &mlkem_seed))
     }
 
     /// Derive public key and id from a private X25519 scalar (link-1-only: `mlkem = None`).
@@ -187,7 +157,10 @@ impl Identity {
     }
 
     /// Derive an X25519 + ML-KEM-768 identity from both private seeds.
-    pub fn from_private_and_mlkem(private: [u8; 32], mlkem_seed: [u8; MLKEM768_SEED_LEN]) -> Self {
+    pub fn from_private_and_mlkem(
+        private: [u8; 32],
+        mlkem_seed: &[u8; MLKEM768_SEED_LEN],
+    ) -> Self {
         let public = public_of(&private);
         Self {
             private,
@@ -200,7 +173,7 @@ impl Identity {
     /// Derive an identity from a private X25519 scalar and an optional ML-KEM-768 seed.
     pub fn from_private_with_opt_mlkem(
         private: [u8; 32],
-        mlkem_seed: Option<[u8; MLKEM768_SEED_LEN]>,
+        mlkem_seed: Option<&[u8; MLKEM768_SEED_LEN]>,
     ) -> Self {
         match mlkem_seed {
             Some(seed) => Self::from_private_and_mlkem(private, seed),
@@ -258,10 +231,10 @@ pub fn hkdf_sha256_32(salt: &[u8], ikm: &[u8], info: &[u8]) -> Zeroizing<[u8; 32
     let mut expand = Hmac::<Sha256>::new_from_slice(&prk).expect("HMAC accepts any key size");
     expand.update(info);
     expand.update(&[0x01]);
-    let okm = expand.finalize().into_bytes();
-    let mut out = [0u8; 32];
+    let okm = Zeroizing::new(expand.finalize().into_bytes());
+    let mut out = Zeroizing::new([0u8; 32]);
     out.copy_from_slice(&okm);
-    Zeroizing::new(out)
+    out
 }
 
 /// Derive the `theuth-link-2` pairing Noise `psk2` from `pairing_psk ‖ mlkem_ss` (241 §4.1).
@@ -307,9 +280,9 @@ pub fn encapsulate_mlkem(
     let (ct, ss) = ek.encapsulate();
     let mut ct_out = [0u8; MLKEM768_CT_LEN];
     ct_out.copy_from_slice(ct.as_slice());
-    let mut ss_out = [0u8; MLKEM768_SS_LEN];
+    let mut ss_out = Zeroizing::new([0u8; MLKEM768_SS_LEN]);
     ss_out.copy_from_slice(ss.as_slice());
-    Ok((ct_out, Zeroizing::new(ss_out)))
+    Ok((ct_out, ss_out))
 }
 
 /// Deterministic ML-KEM-768 encapsulation with caller-supplied randomness `m` (for test vectors).
@@ -323,9 +296,9 @@ pub fn encapsulate_mlkem_deterministic(
     let (ct, ss) = ek.encapsulate_deterministic(&m_arr);
     let mut ct_out = [0u8; MLKEM768_CT_LEN];
     ct_out.copy_from_slice(ct.as_slice());
-    let mut ss_out = [0u8; MLKEM768_SS_LEN];
+    let mut ss_out = Zeroizing::new([0u8; MLKEM768_SS_LEN]);
     ss_out.copy_from_slice(ss.as_slice());
-    Ok((ct_out, Zeroizing::new(ss_out)))
+    Ok((ct_out, ss_out))
 }
 
 /// X25519 public key for `private` via snow's DH implementation (clamping included).
@@ -341,6 +314,130 @@ pub fn public_of(private: &[u8; 32]) -> [u8; 32] {
 
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     platform::files::create_private(path, bytes)
+}
+
+/// Load `<dir>/identity.mlkem` (64-byte FIPS 203 seed), creating it atomically when missing
+/// (write to 0600 sibling temp file, fsync, `hard_link` to preserve `AlreadyExists` race
+/// semantics, then unlink temp). A 0-byte or wrong-length file is treated as corrupt (e.g. a
+/// crash during an older write) and regenerated atomically with a warning.
+fn load_or_create_mlkem_seed(
+    dir: &Path,
+    mlkem_path: &Path,
+) -> anyhow::Result<Zeroizing<[u8; MLKEM768_SEED_LEN]>> {
+    let parse = |bytes: &[u8]| -> Option<Zeroizing<[u8; MLKEM768_SEED_LEN]>> {
+        if bytes.len() != MLKEM768_SEED_LEN {
+            return None;
+        }
+        let mut seed = Zeroizing::new([0u8; MLKEM768_SEED_LEN]);
+        seed.copy_from_slice(bytes);
+        Some(seed)
+    };
+    let regenerate = |reason: &str, len: usize| -> anyhow::Result<Zeroizing<[u8; MLKEM768_SEED_LEN]>> {
+        tracing::warn!(
+            path = %mlkem_path.display(),
+            len,
+            expected = MLKEM768_SEED_LEN,
+            "{reason}; regenerating"
+        );
+        let mut seed = Zeroizing::new([0u8; MLKEM768_SEED_LEN]);
+        rand::fill(&mut *seed);
+        std::fs::create_dir_all(dir)?;
+        replace_private_atomic(mlkem_path, seed.as_slice())?;
+        Ok(seed)
+    };
+
+    match std::fs::read(mlkem_path) {
+        Ok(raw) => {
+            let raw = Zeroizing::new(raw);
+            if let Some(seed) = parse(&raw) {
+                Ok(seed)
+            } else {
+                regenerate("corrupt identity.mlkem", raw.len())
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut seed = Zeroizing::new([0u8; MLKEM768_SEED_LEN]);
+            rand::fill(&mut *seed);
+            std::fs::create_dir_all(dir)?;
+            match create_private_atomic(mlkem_path, seed.as_slice()) {
+                Ok(()) => Ok(seed),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let raw = Zeroizing::new(std::fs::read(mlkem_path)?);
+                    if let Some(winner) = parse(&raw) {
+                        Ok(winner)
+                    } else {
+                        regenerate("corrupt identity.mlkem after creation race", raw.len())
+                    }
+                }
+                Err(e) => Err(e.into()),
+            }
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn write_temp_private_synced(dir_sibling: &Path, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    let base = dir_sibling.file_name().unwrap_or_default();
+
+    loop {
+        let mut name = std::ffi::OsString::from(".");
+        name.push(base);
+        name.push(format!(
+            ".{pid}.{}.tmp",
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let tmp = dir_sibling.with_file_name(name);
+        let open_res = {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                opts.mode(0o600);
+            }
+            opts.open(&tmp)
+        };
+        match open_res {
+            Ok(mut f) => {
+                let res = (|| -> std::io::Result<()> {
+                    #[cfg(not(unix))]
+                    platform::files::set_private(&tmp)?;
+                    f.write_all(bytes)?;
+                    f.sync_all()?;
+                    Ok(())
+                })();
+                if let Err(e) = res {
+                    drop(f);
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(e);
+                }
+                return Ok(tmp);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Atomically publish `bytes` at `path` (0600, synced) with `AlreadyExists` semantics
+/// via `hard_link(tmp, path)` + `remove_file(tmp)`.
+fn create_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = write_temp_private_synced(path, bytes)?;
+    let link_res = std::fs::hard_link(&tmp, path);
+    let _ = std::fs::remove_file(&tmp);
+    link_res
+}
+
+/// Atomically replace an existing corrupt file at `path` (0600, synced) via `rename`.
+fn replace_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = write_temp_private_synced(path, bytes)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// `Noise_<pattern>_25519_AESGCM_SHA256` params.
@@ -384,5 +481,49 @@ mod tests {
         let private: [u8; 32] = kp.private.as_slice().try_into().unwrap();
         assert_eq!(public_of(&private).as_slice(), kp.public.as_slice());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 241 review fix 5: a 0-byte or truncated `identity.mlkem` is regenerated atomically
+    /// without failing startup or altering the X25519 `identity`, with 0600 perms and no
+    /// leftover temp files.
+    #[test]
+    fn corrupt_zero_byte_mlkem_file_is_regenerated_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let initial = Identity::load_or_create(dir.path()).unwrap();
+        let mlkem_path = dir.path().join("identity.mlkem");
+        assert_eq!(std::fs::metadata(&mlkem_path).unwrap().len(), 64);
+
+        // Truncate identity.mlkem to 0 bytes (simulating a crash mid-create).
+        std::fs::write(&mlkem_path, b"").unwrap();
+        let recovered = Identity::load_or_create(dir.path()).unwrap();
+        assert_eq!(recovered.public, initial.public, "X25519 identity preserved");
+        assert_eq!(recovered.id, initial.id);
+        let recovered_pk = *recovered.mlkem_public().expect("mlkem regenerated");
+        assert_eq!(std::fs::metadata(&mlkem_path).unwrap().len(), 64);
+
+        // Reloading reads the newly regenerated key stably.
+        let reloaded = Identity::load_or_create(dir.path()).unwrap();
+        assert_eq!(reloaded.mlkem_public(), Some(&recovered_pk));
+
+        // Wrong-length (non-zero) corrupt file is also regenerated.
+        std::fs::write(&mlkem_path, b"short").unwrap();
+        let recovered2 = Identity::load_or_create(dir.path()).unwrap();
+        assert_eq!(recovered2.public, initial.public);
+        assert_eq!(std::fs::metadata(&mlkem_path).unwrap().len(), 64);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&mlkem_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "identity.mlkem must be owner-only 0600");
+        }
+
+        // No leftover `.identity.mlkem.*.tmp` files.
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
     }
 }

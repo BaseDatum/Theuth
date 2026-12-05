@@ -23,7 +23,8 @@ use runtime::Runtime;
 
 use crate::LinkActor;
 use crate::devices::Row;
-use crate::identity::{Identity, now_ms};
+use crate::identity::{Identity, MLKEM768_SEED_LEN, now_ms};
+use zeroize::Zeroizing;
 use crate::mesh_uplink::MeshUplink;
 use crate::state::Ctx;
 use crate::store::{Op, PendingRow, Store};
@@ -107,19 +108,21 @@ impl Message<secrets::SecretsEvent> for LinkActor {
         if !matches!(m, secrets::SecretsEvent::Changed) {
             return;
         }
-        let cached = self
-            .ctx
-            .lock()
-            .mesh_identity
-            .as_ref()
-            .map(|i| (i.private, i.mlkem_seed().copied()));
+        let cached = self.ctx.lock().mesh_identity.as_ref().map(|i| {
+            let mlkem = i.mlkem_seed().map(|s| {
+                let mut z = Zeroizing::new([0u8; MLKEM768_SEED_LEN]);
+                z.copy_from_slice(s);
+                z
+            });
+            (Zeroizing::new(i.private), mlkem)
+        });
         let me = ctx.actor_ref().clone();
         match cached {
             None => self.sync_mesh(me).await,
             // 183 D11 + 241 §3.5: watch both `mesh/device_key` and `mesh/device_mlkem_key`.
             Some((private, cached_mlkem)) => {
                 if let Ok(Some(k)) = secrets::mesh_device_key_existing(&self.ctx.rt).await
-                    && *k != private
+                    && k.as_ref() != private.as_ref()
                 {
                     tracing::info!("mesh device key reset: the mesh uplink restarts under it");
                     self.revoke_all_devices().await;
@@ -129,8 +132,7 @@ impl Message<secrets::SecretsEvent> for LinkActor {
                 if let Ok(vault_mlkem) =
                     secrets::mesh_device_mlkem_key_existing(&self.ctx.rt).await
                 {
-                    let vault_seed = vault_mlkem.as_deref().copied();
-                    if vault_seed != cached_mlkem {
+                    if vault_mlkem.as_deref() != cached_mlkem.as_deref() {
                         tracing::info!(
                             "mesh ML-KEM device key updated: the mesh uplink restarts under it"
                         );

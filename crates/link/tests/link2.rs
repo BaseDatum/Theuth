@@ -30,7 +30,7 @@ fn pq_identity() -> Identity {
     let priv_key: [u8; 32] = kp.private.as_slice().try_into().unwrap();
     let mut mlkem_seed = [0u8; MLKEM768_SEED_LEN];
     rand::fill(&mut mlkem_seed);
-    Identity::from_private_and_mlkem(priv_key, mlkem_seed)
+    Identity::from_private_and_mlkem(priv_key, &mlkem_seed)
 }
 
 fn v1_identity() -> Identity {
@@ -998,7 +998,7 @@ fn generate_vectors() -> Link2Vectors {
     let m: [u8; 32] = std::array::from_fn(|i| 0xC0u8.wrapping_add(i as u8));
     let pairing_psk: [u8; 32] = std::array::from_fn(|i| 0x55u8.wrapping_add(i as u8));
 
-    let resp = Identity::from_private_and_mlkem(resp_x25519_priv, resp_mlkem_seed);
+    let resp = Identity::from_private_and_mlkem(resp_x25519_priv, &resp_mlkem_seed);
     let init = Identity::from_private(init_x25519_priv);
     let resp_mlkem_pub = *resp.mlkem_public().unwrap();
 

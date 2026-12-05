@@ -3815,7 +3815,7 @@ mod tests {
         use crate::mesh_uplink::testing;
 
         let (hpriv, _) = keypair();
-        let mesh = Identity::from_private_and_mlkem(hpriv, [0x42u8; 64]);
+        let mesh = Identity::from_private_and_mlkem(hpriv, &[0x42u8; 64]);
         let ctx = testing::ctx("ws://x", Some(mesh.clone()), Some(mesh.clone()));
         dispatch_with_info(&ctx);
         let mesh_pk = *mesh.mlkem_public().unwrap();
@@ -3828,7 +3828,7 @@ mod tests {
             expires_at_ms: now_ms() + 60_000,
         });
         let (d1priv, _) = keypair();
-        let dev1 = Identity::from_private_and_mlkem(d1priv, [0x11u8; 64]);
+        let dev1 = Identity::from_private_and_mlkem(d1priv, &[0x11u8; 64]);
         let (hs1, msg1) = initiator::pair_v2(
             &dev1,
             &mesh.public,
@@ -3889,7 +3889,7 @@ mod tests {
 
         // B. Device 2 has mlkem_pub stored (as after a #1 pairing) but v2_confirmed_ms = None.
         let (d2priv, _) = keypair();
-        let dev2 = Identity::from_private_and_mlkem(d2priv, [0x22u8; 64]);
+        let dev2 = Identity::from_private_and_mlkem(d2priv, &[0x22u8; 64]);
         ctx.lock().devices.insert(Row {
             id: device_id(&dev2.public),
             key: dev2.public,
