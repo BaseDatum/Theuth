@@ -10,15 +10,17 @@ A **cloud node** is an always-on headless theuth engine running on your own clou
 | Provider | What it creates | Where you can create it | Notes |
 |---|---|---|---|
 | **DigitalOcean** | Ubuntu 24.04 Droplet (native `t` under systemd), Block Storage volume mounted at `/data`, zero-inbound Cloud Firewall | Desktop app, iPhone / iPad | Supports Sign in with DigitalOcean (OAuth), live pricing from DigitalOcean's API, and the **Watchable desktop** toggle. |
-| **Fly.io** | Fly App, encrypted persistent Volume (`/data`), and Machine running `ghcr.io/basedatum/theuth/engine` | Desktop app, iPhone / iPad | Paste a Fly API token or import from `~/.fly/config.yml`. Repos meant to survive Machine replacement belong under `/data` (Fly allows one volume per Machine). |
+| **Fly.io** (beta) | Fly App, encrypted persistent Volume (`/data`), and Machine running `ghcr.io/basedatum/theuth/engine` | Desktop app, iPhone / iPad | Paste a Fly API token or import from `~/.fly/config.yml`. Repos meant to survive Machine replacement belong under `/data` (Fly allows one volume per Machine). |
 | **Kubernetes** | One-replica Deployment (`Recreate`), ServiceAccount (`automountServiceAccountToken: false`), two PVCs (`/data` and `/workspace`), optional `NetworkPolicy` | Desktop app wizard, `t mesh add --k8s` CLI | Desktop / CLI only (requires `kubectl` on `PATH` and a reachable kubeconfig). |
 | **Install via SSH** | Native `t` installed over your system `ssh` client (`t --install-service --no-pair` + mesh pairing) | Desktop app wizard, `t mesh add --ssh` CLI | Desktop / CLI only. Uses `~/.ssh/config` or manual host/user/port; never requires `sudo` and installs as the SSH login user. |
+
+AWS Lightsail is listed in the app as a provider but is not available yet (coming soon).
 
 Every cloud resource is tagged so theuth can list and clean up only what it created: `theuth-managed` + `theuth-node:<name>` on DigitalOcean, matching metadata on Fly.io, and labels `theuth.io/managed=true` + `theuth.io/node=<name>` on Kubernetes.
 
 ## Creating a cloud node in the app
 
-Open the wizard from Settings › Network › **Machines** › **+ Add cloud node** (route `/cloud/new`), or from the engine switcher on iPhone and iPad (**Add a cloud node**).
+Open the wizard from Settings › Compute › **Cloud nodes** › **+ Add cloud node** (route `/cloud/new`), or from the engine switcher (**Add a cloud node**, on iPhone and iPad too).
 
 ### 1. Choose a provider and connect credentials
 
@@ -45,7 +47,7 @@ The create job persists in `<data_dir>/cloudnodes/<name>.json`, so you can close
 3. **Install**: downloads and verifies the newest signed `t` release with `minisign` into `/data/bin/t`.
 4. **Join**: the node dials into your mesh and appears as a reachable peer.
 5. **Vault**: enrolls device unlock and applies your master password if provided.
-6. **Ready**: the node is online in Settings › Network › **Machines** and in the new-chat machine picker.
+6. **Ready**: the node is online in Settings › Compute › **Cloud nodes**, in Settings › Network › **Mesh** and in the new-chat machine picker.
 
 ## Phone-only cloud nodes (iPhone and iPad)
 
@@ -55,29 +57,29 @@ When you set up theuth on an iPhone or iPad with no desktop engine yet, the on-d
 2. When the node boots, `theuth-install.sh join` runs `t mesh devices claim <claim>`, which turns Link on, arms a one-time pairing on the node's engine identity, and publishes a MAC-authenticated claim record to the relay.
 3. The phone verifies the MAC, completes the Noise `IKpsk2` pairing over the relay, consumes and deletes the claim, and applies your master password over that encrypted link.
 
-**Important for phone-only nodes:** because the phone is not a mesh peer, device unlock does not apply — your **master password** is the node's unlock method. After a node restart, the node boots sealed and the app prompts you to unlock it. Always set a master password on a phone-only node (or add one later from Settings › Network › **Machines** › **Set master password**).
+**Important for phone-only nodes:** because the phone is not a mesh peer, device unlock does not apply — your **master password** is the node's unlock method. After a node restart, the node boots sealed and the app prompts you to unlock it. Always set a master password on a phone-only node (or add one later from Settings › Compute › **Cloud nodes** › **Set master password**).
 
 ## Managing cloud nodes
 
-In Settings › Network › **Machines**, each cloud node shows its provider and region chip, live status (`online`, `LAN`, `Relay`, `Syncing mesh history…` while bootstrapping, `sealed`, or `offline`), version, monthly cost (when available from the provider), and a **⋯** menu:
+In Settings › Compute › **Cloud nodes**, each cloud node shows its provider and region chip, live status (`online`, `LAN`, `Relay`, `Syncing mesh history…` while bootstrapping, `sealed`, or `offline`), version, monthly cost (when available from the provider), and a **⋯** menu:
 
 | Action | What it does |
 |---|---|
 | **Restart** | Restarts the node through the provider API. |
-| **Resize** | Resizes the node between 2 GB, 4 GB, and 8 GB RAM. |
+| **Resize…** | Resizes the node between 2 GB, 4 GB, and 8 GB RAM. |
 | **Update now** | Applies a newer release (on cloud VMs/containers, restarts so `theuth-install.sh install` fetches and verifies the newest signed release; on paired machines, triggers remote update directly). |
 | **Open terminal** | Opens an interactive login shell over the mesh — no SSH required (see [Standalone node terminals](#standalone-node-terminals)). |
 | **View desktop** | Opens the noVNC viewer over the mesh (and over Link mode 3 from remote iOS/iPad/web clients) when the watchable desktop is enabled. Input stays read-only until you click **Take over** (red frame); click **Hand back** to return to watch-only. |
 | **View logs** | Tails the node's redacted `logs/theuth.log.<date>` over the mesh. |
-| **Destroy…** | Confirmation names the node and monthly saving, with **Keep disk** checked by default. |
+| **Destroy…** | Confirmation names the node and the monthly saving, with the option to keep the disk (on by default: "Keep the N GB disk … so you can bring it back"). |
 
-**Destroying and keeping the disk:** keeping the `/data` volume preserves the node's mesh identity, vault, sessions, and `/data/bin/t`, and leaves the peer paired. Recreating a node with the same name reattaches that disk and rejoins as the same engine without needing a new ticket. Deleting the disk removes the node from your mesh (`mesh_remove`).
+**Destroying and keeping the disk.** keeping the `/data` volume preserves the node's mesh identity, vault, sessions, and `/data/bin/t`, and leaves the peer paired. Recreating a node with the same name reattaches that disk and rejoins as the same engine without needing a new ticket. Deleting the disk removes the node from your mesh (`mesh_remove`).
 
 ## Standalone node terminals
 
 Every paired machine and cloud node supports standalone login shells without SSH:
 
-- Open a shell from Settings › Network › **Machines** › **Open terminal**, or from the **Terminals** entry in the desktop sidebar.
+- Open a shell from Settings › Network › **Mesh** › **Machines in this mesh** › **Open terminal** (or **Open terminal** in a cloud node's **⋯** menu), or from the **Terminals** entry in the desktop sidebar.
 - On desktop and browser, a node terminal opens in its own OS pop-out window (route `/terminal/$engine/$shell`) or inside a workspace pane; on iPhone and iPad it opens in a bottom sheet. Closing a pop-out window or sheet ends the remote shell cleanly (`SIGHUP`).
 - Each node terminal includes a docked floating **session composer** at the bottom-right so you can start or message sessions on that engine without leaving the terminal.
 - Because the terminal runs over the mesh (`theuth/pty/1`) rather than inbound TCP port 22, it works even on locked-down cloud VMs and Kubernetes pods.
@@ -156,7 +158,7 @@ Both VM nodes (DigitalOcean) and container nodes (Fly.io, Kubernetes) use `theut
 ## Safety and permissions
 
 - **Zero inbound ports on cloud nodes**: DigitalOcean nodes attach a Cloud Firewall with no inbound rules and no SSH keys; Kubernetes nodes create no `Service` and mount no cluster API token (`automountServiceAccountToken: false`, non-root UID 1000, `allowPrivilegeEscalation: false`, all capabilities dropped). Outbound mesh traffic is end-to-end encrypted over iroh QUIC.
-- **Root inside a DigitalOcean VM**: the `engine` user (UID 1000) on a DigitalOcean VM has passwordless `sudo` so agents running on that dedicated node can install packages and manage services. Use `--deny-cluster-network` on Kubernetes if you want to prevent workloads in the pod from reaching other cluster services.
+- **Root inside a DigitalOcean VM**: the `engine` user (UID 1000) on a DigitalOcean VM has passwordless `sudo` so agents running on that dedicated node can install packages and manage services. On Kubernetes, `--deny-cluster-network` keeps the pod from reaching other cluster services.
 - **Sealed vault**: new cloud nodes configure `secrets.key_store: sealed` automatically and enroll device unlock (plus your optional master password) over the encrypted mesh link — never placing an unwrapped vault key or password in user-data.
 - **Install via SSH**: never uses `sudo`, never modifies `sshd`, and never opens inbound ports; it installs `t` under the SSH login user's home and pairs it into your mesh.
 
@@ -164,7 +166,7 @@ Both VM nodes (DigitalOcean) and container nodes (Fly.io, Kubernetes) use `theut
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| Cloud node create fails with expired ticket | The VM or image pull took longer than the 15-minute ticket window | Open Settings › Network › **Machines**, **Destroy** the failed node with **Keep disk** checked, then create it again to mint a fresh ticket. |
+| Cloud node create fails with expired ticket | The VM or image pull took longer than the 15-minute ticket window | Open Settings › Compute › **Cloud nodes**, **Destroy…** the failed node with the keep-disk option on, then create it again to mint a fresh ticket. |
 | `t mesh add --k8s` refuses without `--storage-class` | The cluster has StorageClasses but no default StorageClass | Run `t mesh k8s storage-classes` and pass `--storage-class <name>`. |
 | `t mesh add --k8s --deny-cluster-network` refuses with no CIDRs | Your kubeconfig user cannot read cluster node pod/service CIDRs | Pass explicit CIDRs with repeatable `--deny-cidr` flags (for example `--deny-cidr 10.0.0.0/8`). |
 | Wizard warns about `flannel` when enabling **Block cluster network** | Flannel does not enforce Kubernetes `NetworkPolicy` objects | Expect cluster egress not to be blocked unless your cluster runs a policy-enforcing CNI (such as Calico or Cilium). |
