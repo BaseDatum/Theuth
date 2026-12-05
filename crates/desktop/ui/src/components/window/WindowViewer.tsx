@@ -12,10 +12,12 @@ import {
   Keyboard,
   Maximize2,
   Minimize2,
+  MousePointer2,
   MousePointerClick,
   RotateCcw,
 } from 'lucide-react'
 import {
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type TouchEvent as ReactTouchEvent,
@@ -29,7 +31,8 @@ import { isVisibleHost } from '@/components/chat/TerminalViewer'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { useIsMobile } from '@/hooks/use-mobile'
-import { useNeedsTerminalKeys } from '@/lib/mobile'
+import { usePointerCoarse, useNeedsTerminalKeys } from '@/lib/mobile'
+import { isMobile as isMobileShell } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { LinkWindowChannel } from '@/link/window-channel'
 import { useConnection } from '@/store/connection'
@@ -54,6 +57,13 @@ import {
   encodeClientControlFrame,
   windowRpc,
 } from './wire'
+import {
+  type PointerSample,
+  SCROLL_SUPPRESS_MS,
+  type Trackpad,
+  type TrackpadAction,
+  createTrackpad,
+} from './trackpadGestures'
 
 // ---------------------------------------------------------------------------
 // Letterbox & exact pointer coordinate mapping (§4.2)
@@ -360,6 +370,9 @@ export interface WindowToolbarProps {
   showPickWindow: boolean
   showKeyboardToggle: boolean
   keyboardOpen: boolean
+  showTouchModeToggle: boolean
+  touchMode: TouchMode
+  onToggleTouchMode: () => void
   onToggleControlMode: () => void
   onToggleSyncSize: () => void
   onSendChord: (chord: string) => void
@@ -392,7 +405,10 @@ export function WindowToolbar(p: WindowToolbarProps) {
   return (
     <div
       data-window-toolbar=""
-      className="flex h-9 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-subtle bg-elevated px-2 text-xs text-fg-secondary"
+      className={cn(
+        'flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-subtle bg-elevated px-2 text-xs text-fg-secondary',
+        p.showTouchModeToggle ? 'min-h-11' : 'h-9',
+      )}
     >
       {/* Connection status dot + codec/encoder pill */}
       <span
@@ -542,6 +558,22 @@ export function WindowToolbar(p: WindowToolbarProps) {
           </Button>
         )}
 
+        {/* Touch mode: direct touch vs trackpad (touch-primary devices only) */}
+        {p.showTouchModeToggle && (
+          <Button
+            size="icon-xs"
+            variant={p.touchMode === 'trackpad' ? 'secondary' : 'ghost'}
+            className="min-h-11 min-w-11"
+            data-window-touch-mode={p.touchMode}
+            aria-label="Trackpad mode"
+            aria-pressed={p.touchMode === 'trackpad'}
+            title="Trackpad: drag moves a cursor, tap clicks at the cursor"
+            onClick={p.onToggleTouchMode}
+          >
+            <MousePointer2 className="size-5" />
+          </Button>
+        )}
+
         {/* Pop out / Focus native window on host */}
         <Button
           size="icon-xs"
@@ -593,6 +625,28 @@ const LONG_PRESS_MOVE_PX = 12
 const DOUBLE_TAP_MS = 320
 const DOUBLE_TAP_DIST_PX = 24
 
+/** Per device; `direct` taps where the finger lands, `trackpad` drives a virtual cursor (`trackpadGestures`). */
+export type TouchMode = 'direct' | 'trackpad'
+const TOUCH_MODE_KEY = 'theuth.window.touchMode'
+/** Activations closer than this are one (the first frame and the pane press arrive together). */
+const FOCUS_GUARD_MS = 300
+
+function readTouchMode(): TouchMode {
+  try {
+    return localStorage.getItem(TOUCH_MODE_KEY) === 'trackpad' ? 'trackpad' : 'direct'
+  } catch {
+    return 'direct'
+  }
+}
+
+function writeTouchMode(mode: TouchMode): void {
+  try {
+    localStorage.setItem(TOUCH_MODE_KEY, mode)
+  } catch {
+    // Storage blocked or full: the choice lasts for this session only.
+  }
+}
+
 function mouseButtonOf(button: number): MouseButton {
   if (button === 1) return 'middle'
   if (button === 2) return 'right'
@@ -615,6 +669,8 @@ export interface WindowViewerProps {
   interactive?: boolean
   preferHevc?: boolean
   onTitleChange?: (title: string) => void
+  /** This window's pane is the one the user is in: opening/activating it focuses the host window and parks its pointer in it. */
+  active?: boolean
 }
 
 export function WindowViewer({
@@ -625,6 +681,7 @@ export function WindowViewer({
   interactive: propInteractive = true,
   preferHevc = false,
   onTitleChange,
+  active = true,
 }: WindowViewerProps) {
   const client = useConnection((s) => s.client)
   const isMobile = useIsMobile()
@@ -637,6 +694,8 @@ export function WindowViewer({
     setActiveWindowId(initialWindowId)
     resolvedWindowIdRef.current = initialWindowId
     clickTrackerRef.current.reset()
+    firstFrameRef.current = false
+    setFirstFrame(false)
   }, [initialWindowId])
 
   const [conn, setConn] = useState<WindowConnState>('connecting')
@@ -658,6 +717,14 @@ export function WindowViewer({
   const [keyboardOpen, setKeyboardOpen] = useState(false)
   const [stickyMod, setStickyMod] = useState<{ primary: boolean; alt: boolean }>({ primary: false, alt: false })
   const [emptyWaylandList, setEmptyWaylandList] = useState(false)
+  const touchPrimary = usePointerCoarse() || isMobileShell()
+  const [storedTouchMode, setTouchMode] = useState<TouchMode>(readTouchMode)
+  // A mouse device never runs trackpad mode, whatever an earlier session stored.
+  const touchMode: TouchMode = touchPrimary ? storedTouchMode : 'direct'
+  const [cursor, setCursor] = useState({ x: 0.5, y: 0.5 })
+  const [, setLayoutTick] = useState(0)
+  const [firstFrame, setFirstFrame] = useState(false)
+  const firstFrameRef = useRef(false)
 
   const containerRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -859,6 +926,10 @@ export function WindowViewer({
                 setLogicalW(frame.header.logicalW)
                 setLogicalH(frame.header.logicalH)
               }
+              if (!firstFrameRef.current) {
+                firstFrameRef.current = true
+                setFirstFrame(true)
+              }
               decoder?.handleFrame(frame)
               break
             case FrameType.Geometry:
@@ -1032,6 +1103,84 @@ export function WindowViewer({
     return mapClientPointToWindow(clientX, clientY, rect, w, h, cw > 0 ? cw : w, ch > 0 ? ch : h)
   }, [])
 
+  // Trackpad touch mode: the virtual cursor and gesture machine (`trackpadGestures`), fed by the touch handlers below.
+  const trackpadRef = useRef<Trackpad | null>(null)
+  trackpadRef.current ??= createTrackpad({
+    bounds: () => logicalSizeRef.current,
+    pointsPerPx: () => {
+      const el = canvasRef.current ?? containerRef.current
+      const { w, h } = logicalSizeRef.current
+      if (!el || w <= 0) return 1
+      const r = el.getBoundingClientRect()
+      const { w: cw, h: ch } = decodedSizeRef.current
+      const { drawW } = computeLetterboxRect(r.width, r.height, cw > 0 ? cw : w, ch > 0 ? ch : h)
+      return drawW > 0 ? w / drawW : 1
+    },
+  })
+  const trackpadTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  const runTrackpad = useCallback(
+    function run(actions: TrackpadAction[]) {
+      const tp = trackpadRef.current
+      if (!tp) return
+      const modifiers: KeyModifiers = { shift: false, ctrl: false, alt: false, meta: false }
+      for (const a of actions) {
+        if (a.kind === 'move') sendInput({ kind: 'move', x: a.x, y: a.y })
+        else if (a.kind === 'scroll') sendInput({ kind: 'scroll', x: a.x, y: a.y, dx: a.dx, dy: a.dy, pixel_delta: true, modifiers })
+        else sendInput({ kind: a.kind, x: a.x, y: a.y, button: a.button, click_count: a.click_count, modifiers })
+      }
+      const c = tp.cursor()
+      setCursor((prev) => (prev.x === c.x && prev.y === c.y ? prev : c))
+      clearTimeout(trackpadTimerRef.current)
+      trackpadTimerRef.current = undefined
+      const deadline = tp.nextDeadline()
+      if (deadline !== null) {
+        trackpadTimerRef.current = setTimeout(() => {
+          trackpadTimerRef.current = undefined
+          run(tp.tick(Date.now()))
+        }, Math.max(0, deadline - Date.now()))
+      }
+    },
+    [sendInput],
+  )
+  const runTrackpadRef = useRef(runTrackpad)
+  runTrackpadRef.current = runTrackpad
+
+  // Leaving trackpad mode (or unmounting) drops the gesture state and releases a held drag.
+  useEffect(() => {
+    if (touchMode !== 'trackpad') return
+    return () => runTrackpadRef.current(trackpadRef.current?.reset() ?? [])
+  }, [touchMode])
+
+  // The cursor is positioned in px over the painted content: re-measure when the surface resizes.
+  useEffect(() => {
+    const el = containerRef.current
+    if (touchMode !== 'trackpad' || !el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => setLayoutTick((n) => n + 1))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [touchMode])
+
+  // Open / activate: ask the host to focus the window AND put its pointer where the trackpad cursor is (window centre
+  // for direct touch). Once the first frame has arrived and the pane is the active one; at most once per activation.
+  const lastFocusAtRef = useRef(-Infinity)
+  const requestFocus = useCallback(() => {
+    if (!interactive) return
+    const now = Date.now()
+    if (now - lastFocusAtRef.current < FOCUS_GUARD_MS) return
+    lastFocusAtRef.current = now
+    const c = touchMode === 'trackpad' && trackpadRef.current ? trackpadRef.current.cursor() : { x: 0.5, y: 0.5 }
+    const warp_to = { x: Math.round(c.x * 1e4) / 1e4, y: Math.round(c.y * 1e4) / 1e4 }
+    if (sendControl({ op: 'focus', pop_out: false, warp_to })) return
+    // The unary `window_focus` RPC has no pointer position: the fallback focuses without warp_to.
+    if (rpc) void rpc.windowFocus(resolvedWindowIdRef.current, false, engine ?? null).catch(() => undefined)
+  }, [interactive, touchMode, sendControl, rpc, engine])
+  const requestFocusRef = useRef(requestFocus)
+  requestFocusRef.current = requestFocus
+  useEffect(() => {
+    if (active && firstFrame) requestFocusRef.current()
+  }, [active, firstFrame])
+
   const handlePointerMove = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
       if (!interactive || e.pointerType === 'touch') return
@@ -1171,7 +1320,8 @@ export function WindowViewer({
     [interactive, sendInput],
   )
 
-  // iOS / touch gestures (§4.2): single tap, double tap, 450 ms long-press right click, 2-finger scroll.
+  // iOS / touch gestures (§4.2). Direct mode: single tap, double tap, 450 ms long-press right click, 2-finger scroll.
+  // Trackpad mode: the same touch events feed `trackpadGestures` (the cursor moves relatively, taps click at the cursor).
   const touchStateRef = useRef<{
     startX: number
     startY: number
@@ -1184,6 +1334,9 @@ export function WindowViewer({
     lastTapAt: number
     lastTapX: number
     lastTapY: number
+    /** A two-finger gesture ended less than `SCROLL_SUPPRESS_MS` ago: taps are lift jitter, not clicks. */
+    suppressUntil: number
+    suppressed: boolean
   }>({
     startX: 0,
     startY: 0,
@@ -1196,6 +1349,8 @@ export function WindowViewer({
     lastTapAt: 0,
     lastTapX: 0,
     lastTapY: 0,
+    suppressUntil: 0,
+    suppressed: false,
   })
 
   const clearLongPress = () => {
@@ -1206,9 +1361,25 @@ export function WindowViewer({
     }
   }
 
+  const feedTrackpad = useCallback(
+    (list: ArrayLike<{ identifier: number; clientX: number; clientY: number }>, type: PointerSample['type']) => {
+      const tp = trackpadRef.current
+      if (!tp) return
+      const t = Date.now()
+      const actions: TrackpadAction[] = []
+      for (let i = 0; i < list.length; i++) {
+        const f = list[i]!
+        actions.push(...tp.feed({ id: f.identifier, x: f.clientX, y: f.clientY, t, type }))
+      }
+      runTrackpad(actions)
+    },
+    [runTrackpad],
+  )
+
   const handleTouchStart = useCallback(
     (e: ReactTouchEvent<HTMLDivElement>) => {
       if (!interactive) return
+      if (touchMode === 'trackpad') return feedTrackpad(e.changedTouches, 'down')
       const st = touchStateRef.current
       clearLongPress()
       if (e.touches.length === 2) {
@@ -1225,6 +1396,7 @@ export function WindowViewer({
         st.twoFinger = false
         st.moved = false
         st.longPressFired = false
+        st.suppressed = Date.now() < st.suppressUntil
         st.startX = t.clientX
         st.startY = t.clientY
         const pt = projectPointer(t.clientX, t.clientY)
@@ -1239,12 +1411,13 @@ export function WindowViewer({
         }
       }
     },
-    [interactive, projectPointer, sendInput],
+    [interactive, touchMode, feedTrackpad, projectPointer, sendInput],
   )
 
   const handleTouchMove = useCallback(
     (e: ReactTouchEvent<HTMLDivElement>) => {
       if (!interactive) return
+      if (touchMode === 'trackpad') return feedTrackpad(e.changedTouches, 'move')
       const st = touchStateRef.current
       if (e.touches.length === 2 && st.twoFinger) {
         e.preventDefault()
@@ -1278,18 +1451,23 @@ export function WindowViewer({
         }
       }
     },
-    [interactive, projectPointer, sendInput],
+    [interactive, touchMode, feedTrackpad, projectPointer, sendInput],
   )
 
   const handleTouchEnd = useCallback(
     (e: ReactTouchEvent<HTMLDivElement>) => {
       if (!interactive) return
+      if (touchMode === 'trackpad') return feedTrackpad(e.changedTouches, 'up')
       const st = touchStateRef.current
       clearLongPress()
-      if (st.twoFinger || st.moved || st.longPressFired) {
-        if (e.touches.length === 0) st.twoFinger = false
+      if (st.twoFinger) {
+        if (e.touches.length === 0) {
+          st.twoFinger = false
+          st.suppressUntil = Date.now() + SCROLL_SUPPRESS_MS
+        }
         return
       }
+      if (st.moved || st.longPressFired || st.suppressed) return
       const t = e.changedTouches[0]
       if (!t) return
       const pt = projectPointer(t.clientX, t.clientY)
@@ -1306,7 +1484,19 @@ export function WindowViewer({
       sendInput({ kind: 'mouse_down', x: pt.x, y: pt.y, button: 'left', click_count: clickCount, modifiers: mods })
       sendInput({ kind: 'mouse_up', x: pt.x, y: pt.y, button: 'left', click_count: clickCount, modifiers: mods })
     },
-    [interactive, projectPointer, sendInput],
+    [interactive, touchMode, feedTrackpad, projectPointer, sendInput],
+  )
+
+  // The OS took the touches (system gesture, alert): nothing may click, and a held drag is released.
+  const handleTouchCancel = useCallback(
+    (e: ReactTouchEvent<HTMLDivElement>) => {
+      if (touchMode === 'trackpad') return feedTrackpad(e.changedTouches, 'cancel')
+      const st = touchStateRef.current
+      clearLongPress()
+      st.moved = true
+      st.twoFinger = false
+    },
+    [touchMode, feedTrackpad],
   )
 
   // Header actions: prefer the open binary control channel first (bound to the server's
@@ -1350,10 +1540,20 @@ export function WindowViewer({
     setActiveWindowId('wl-pick')
     resolvedWindowIdRef.current = 'wl-pick'
     clickTrackerRef.current.reset()
+    firstFrameRef.current = false
+    setFirstFrame(false)
     consecutiveFailuresRef.current = 0
     setClosedReason(null)
     setBannerError(null)
     setAttempt((n) => n + 1)
+  }, [])
+
+  const handleToggleTouchMode = useCallback(() => {
+    setTouchMode((m) => {
+      const next: TouchMode = m === 'trackpad' ? 'direct' : 'trackpad'
+      writeTouchMode(next)
+      return next
+    })
   }, [])
 
   const handleToggleKeyboard = useCallback(() => {
@@ -1398,6 +1598,17 @@ export function WindowViewer({
     capabilities?.platform === 'linux-wayland' && (emptyWaylandList || activeWindowId === 'wl-pick' || conn === 'closed')
   const primaryModLabel = (capabilities?.platform ?? 'macos') === 'macos' ? 'Cmd' : 'Ctrl'
 
+  // Where the virtual cursor is drawn: over the painted (letterboxed) content; percent of the surface until it is measured.
+  const surface = containerRef.current
+  const decoded = decodedSizeRef.current
+  const painted = surface
+    ? computeLetterboxRect(surface.clientWidth, surface.clientHeight, decoded.w > 0 ? decoded.w : logicalW, decoded.h > 0 ? decoded.h : logicalH)
+    : null
+  const cursorStyle: CSSProperties =
+    painted && painted.drawW > 0
+      ? { left: painted.drawX + cursor.x * painted.drawW, top: painted.drawY + cursor.y * painted.drawH }
+      : { left: `${cursor.x * 100}%`, top: `${cursor.y * 100}%` }
+
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-neutral-950/90" data-window-viewer={activeWindowId}>
       <WindowToolbar
@@ -1416,6 +1627,9 @@ export function WindowViewer({
         showPickWindow={showPickWindow}
         showKeyboardToggle={needsTouchKeys || isMobile}
         keyboardOpen={keyboardOpen}
+        showTouchModeToggle={touchPrimary}
+        touchMode={touchMode}
+        onToggleTouchMode={handleToggleTouchMode}
         onToggleControlMode={handleToggleControlMode}
         onToggleSyncSize={() => setSyncSize((s) => !s)}
         onSendChord={handleSendChord}
@@ -1452,11 +1666,33 @@ export function WindowViewer({
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchCancel}
       >
         <canvas
           ref={canvasRef}
           className="h-full w-full object-contain"
         />
+
+        {/* Trackpad mode: the virtual cursor. Positioned (never animated) over the painted content, kept while the stream reconnects. */}
+        {touchMode === 'trackpad' && (
+          <svg
+            data-window-trackpad-cursor=""
+            aria-hidden
+            width={18}
+            height={18}
+            viewBox="0 0 20 20"
+            className="pointer-events-none absolute z-10 -mt-px -ml-px"
+            style={cursorStyle}
+          >
+            <path
+              d="M1 1 L1 15 L4.8 11.6 L8 18.2 L10.9 16.9 L7.8 10.4 L13 10.4 Z"
+              fill="#ffffff"
+              stroke="#0a0a0a"
+              strokeWidth={1.4}
+              strokeLinejoin="round"
+            />
+          </svg>
+        )}
 
         {/* Hidden input for iOS/mobile soft keyboard */}
         <input
