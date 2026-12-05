@@ -8,7 +8,7 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui
 import { PinchZoom } from '@/components/ui/pinch-zoom'
 import { ResponsivePopover } from '@/components/ui/responsive-popover'
 import { type AttachRef, DRAG_TYPE, KIND_LABEL, type Kind, attachTo } from '@/lib/attach'
-import { extOf, readBytes, resolveDocument, resolveFile, saveBlob } from '@/lib/files'
+import { extOf, peekBlob, readBytes, resolveDocument, resolveFile, saveBlob, saveLabel, saveOrOfferShare, sharesFiles } from '@/lib/files'
 import { container, isMobile, touch } from '@/lib/platform'
 import { type PopoutTarget, canPopout, openPopout } from '@/lib/popout'
 import { cn } from '@/lib/utils'
@@ -47,9 +47,11 @@ function isPdfFile(ref: AttachRef): boolean {
 
 /** Save any attached file (including extensionless or arbitrary binary files) without extension restrictions. */
 async function downloadFileRef(api: Api, ref: AttachRef): Promise<void> {
+  const name = ref.title || ref.id.slice(ref.id.lastIndexOf('/') + 1) || 'file'
+  // iOS: the share sheet, started in the tap's turn when the attachment is cached (`saveOrOfferShare`).
+  if (sharesFiles()) return saveOrOfferShare(name, peekBlob(ref.id), async () => new Blob([await readBytes(api, ref.id)]))
   const bytes = await readBytes(api, ref.id)
   const blob = new Blob([bytes])
-  const name = ref.title || ref.id.slice(ref.id.lastIndexOf('/') + 1) || 'file'
   const ext = fileExt(ref)
   if (!ext && (container() === 'web' || isMobile())) {
     const a = document.createElement('a')
@@ -337,7 +339,7 @@ export function AttachChip({ item: ref, again, onRemove, className }: { item: At
                 </Button>
               )}
               <Button variant="ghost" size="sm" className="pointer-coarse:min-h-11" onClick={onDownloadClick}>
-                <Download /> {previewableFile ? 'Save' : 'Download'}
+                <Download /> {previewableFile ? 'Save' : saveLabel()}
               </Button>
             </>
           ) : (

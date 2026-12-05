@@ -16,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { useSidebarActions, useSidebarIsMobile } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
+import { TouchRowsProvider } from '@/components/ui/touch-rows'
 import type { AttachRef } from '@/lib/attach'
 import { activeSpaceDefaultProject, resolveDefaultProject } from '@/lib/cross-space'
 import { lastProject, MAIN_ID, rememberProject, setSpaceProjects, useActiveLens } from '@/lib/lens'
@@ -50,6 +51,8 @@ const TASK_DIALOG_PHONE = `${TASK_DIALOG_BASE} top-0 left-0 h-[var(--visible-ban
 /** Phone: every button, link and select inside the form is at least a 44 px touch target. */
 const PHONE_TOUCH =
   '[&_a]:inline-flex [&_a]:min-h-11 [&_a]:items-center [&_button]:min-h-11 [&_button]:min-w-11 [&_select]:min-h-11'
+/** The scrolling body is a flex column: its children keep their natural height (an `overflow-hidden` box has min-height 0 and would be squashed to nothing) and the column scrolls. */
+const SCROLL_CHILDREN = '[&>*]:shrink-0'
 /** A select/combobox trigger as the value half of a phone row: borderless, right-aligned, its tap area stretched over the whole row. */
 const ROW_TRIGGER =
   'h-11 min-w-0 max-w-full flex-1 justify-end gap-2 border-0 bg-transparent px-0 text-sm font-normal shadow-none after:absolute after:inset-0 hover:bg-transparent data-[size=default]:h-11 data-[size=sm]:h-11 dark:border-0 dark:bg-transparent dark:hover:bg-transparent'
@@ -794,6 +797,7 @@ export function CreateTaskForm({
   )
 
   return (
+    <TouchRowsProvider value={phone}>
     <div
       ref={formRoot}
       className={cn('flex min-h-0 flex-1 flex-col overflow-hidden', phone && PHONE_TOUCH)}
@@ -834,7 +838,7 @@ export function CreateTaskForm({
       )}
 
       {/* Scrollable body */}
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-5 py-4 max-md:px-4">
+      <div className={cn('flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-5 py-4 max-md:px-4', SCROLL_CHILDREN)}>
         <input
           ref={titleRef}
           autoFocus={!(phone || coarse)}
@@ -880,9 +884,9 @@ export function CreateTaskForm({
                 {whereField}
                 {harnessField}
               </div>
-              <Field phone label="Accent">
+              <AccentRow>
                 <AccentSwatches value={accent} onChange={setAccent} disabled={create.isPending} />
-              </Field>
+              </AccentRow>
               {doneWhenBlock}
               {attachmentsBlock}
               {relationships}
@@ -950,6 +954,7 @@ export function CreateTaskForm({
         </footer>
       )}
     </div>
+    </TouchRowsProvider>
   )
 }
 
@@ -1357,6 +1362,7 @@ function EditTaskBody({
   )
 
   return (
+    <TouchRowsProvider value={phone}>
     <div className={cn('flex min-h-0 flex-1 flex-col overflow-hidden', phone && PHONE_TOUCH)}>
       {/* Header */}
       <header className={cn('flex shrink-0 flex-wrap items-center gap-2 border-b border-border-subtle px-4 py-2.5', phone && 'min-h-14 pr-2')}>
@@ -1395,6 +1401,7 @@ function EditTaskBody({
         ref={body}
         className={cn(
           'flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-5 py-4 text-sm max-md:px-4',
+          SCROLL_CHILDREN,
           phone && 'pb-[max(1rem,var(--safe-bottom,0px))]',
         )}
       >
@@ -1427,9 +1434,9 @@ function EditTaskBody({
                 {whereField}
                 {harnessField}
               </div>
-              <Field phone label="Accent">
+              <AccentRow>
                 <AccentField task={t} />
-              </Field>
+              </AccentRow>
               {doneWhenBlock}
               {attachmentsBlock}
               {relationships}
@@ -1456,6 +1463,7 @@ function EditTaskBody({
         )}
       </div>
     </div>
+    </TouchRowsProvider>
   )
 }
 
@@ -1469,6 +1477,16 @@ function Field({ phone, label, hint, children }: { phone: boolean; label: string
         {hint && <span className="text-fg-tertiary"> · {hint}</span>}
       </span>
       <div className="flex min-w-0 flex-1 items-center justify-end gap-2">{children}</div>
+    </div>
+  )
+}
+
+/** Phone: the accent swatches on a row of their own, label above in normal flow (eleven 44 px swatches wrap to several lines and must not cover it). */
+function AccentRow({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="px-1 text-sm text-fg-secondary">Accent</span>
+      {children}
     </div>
   )
 }

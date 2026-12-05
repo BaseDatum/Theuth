@@ -1,7 +1,7 @@
 import { createBlockSpec, defaultBlockSpecs, filenameFromURL } from '@blocknote/core'
 import { fileConfig, fileToExternalHTML, parseFileBlock } from '@theuth/documents/schema'
 import { isAttachmentPath } from '@/components/editor/noteImages'
-import { extOf, fileSize, fmtBytes, pin, saveBlob, triggerDownload, unpin } from '@/lib/files'
+import { blobOfUrl, extOf, fileSize, fmtBytes, peekBlob, pin, saveBlob, saveOrOfferShare, sharesFiles, triggerDownload, unpin } from '@/lib/files'
 import { notify as toast } from '@/lib/notify'
 import { isDesktop, openExternal } from '@/lib/platform'
 import { useConnection } from '@/store/connection'
@@ -83,6 +83,15 @@ async function downloadResolvedUrl(resolvedUrl: string, displayName: string): Pr
         return
       }
     }
+  }
+  // iOS: `<a download>` is ignored in WKWebView; share the cached blob in this turn, else offer it.
+  if (sharesFiles()) {
+    try {
+      await saveOrOfferShare(displayName, peekBlob(resolvedUrl), () => blobOfUrl(resolvedUrl))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not save file')
+    }
+    return
   }
   triggerDownload(resolvedUrl, displayName)
 }

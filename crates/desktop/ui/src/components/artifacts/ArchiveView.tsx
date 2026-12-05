@@ -6,7 +6,7 @@ import { notify as toast } from '@/lib/notify'
 import { saveAs } from '@/components/chat/ArtifactCard'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { fmtBytes, isLocal } from '@/lib/files'
+import { fmtBytes, isLocal, saveLabel } from '@/lib/files'
 import { privateOwner } from '@/lib/private'
 import { useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
@@ -120,7 +120,7 @@ export function ArchiveView({ a }: { a: Artifact }) {
   const download = (
     <Button variant="outline" size="sm" onClick={() => saveAs(api, a, isLocal(active)).catch(fail)}>
       <Download />
-      {isLocal(active) ? 'Save as…' : 'Download'}
+      {isLocal(active) ? 'Save as…' : saveLabel()}
     </Button>
   )
   return (

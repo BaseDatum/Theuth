@@ -62328,6 +62328,20 @@
               "null"
             ]
           },
+          "remote_parent": {
+            "description": "Parent session id on the calling engine when this root was opened over\na node connection by a parent on another engine; `None` for local\nsessions and proxies.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remote_parent_engine": {
+            "description": "Calling engine's device id as this engine knows it when `remote_parent`\nis set; `None` if unknown or for local sessions and proxies.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "retention": {
             "allOf": [
               {
@@ -75503,6 +75517,20 @@
           "project": {
             "default": null,
             "description": "Effective project label (51 §3): stored on the root, shown on every\nrow of its tree.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remote_parent": {
+            "description": "Parent session id on the calling engine when this root was opened over\na node connection by a parent on another engine; `None` for local\nsessions and proxies.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remote_parent_engine": {
+            "description": "Calling engine's device id as this engine knows it when `remote_parent`\nis set; `None` if unknown or for local sessions and proxies.",
             "type": [
               "string",
               "null"
