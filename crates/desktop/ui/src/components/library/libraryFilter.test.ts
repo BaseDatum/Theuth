@@ -29,6 +29,7 @@ import {
   upsertToken,
 } from './libraryFilter'
 import { type LibraryRow, librarySources } from './librarySources'
+import { artifactsSource } from './sources/artifacts'
 
 const NOW = new Date(2026, 11, 3, 15, 0, 0).getTime() // 2026-12-03 15:00 local
 const HOUR = 3_600_000
@@ -204,6 +205,38 @@ describe('registry derivation and multi-source type merging', () => {
     }
     const res = applyLibraryFilter([snippetRow], INITIAL_FILTER_STATE, NOW, reg)
     expect(res.counts.byType.snippet).toBe(1)
+  })
+})
+
+describe('artifact sub-types', () => {
+  // Wire spellings of `Kind` in crates/artifact/src/lib.rs (`Kind::as_str`).
+  const KINDS = ['markdown', 'text', 'csv', 'image', 'video', 'audio', 'svg', 'pdf', 'html', 'app', 'archive', 'mermaid', 'model', 'scene', 'file']
+
+  test('artifactsSource declares one labelled sub-type per artifact kind, values unique', () => {
+    const subs = artifactsSource.subTypes ?? []
+    expect(subs.map((s) => s.value).sort()).toEqual([...KINDS].sort())
+    expect(new Set(subs.map((s) => s.value)).size).toBe(subs.length)
+    for (const s of subs) expect(s.label.trim()).not.toBe('')
+    expect(subs.find((s) => s.value === 'pdf')?.label).toBe('PDF')
+  })
+
+  test('the default registry derives the artifact sub-types from artifactsSource', () => {
+    const reg = deriveLibraryRegistry(librarySources)
+    expect(reg.metaByType.artifact?.subTypes).toEqual(
+      (artifactsSource.subTypes ?? []).map((s) => ({ value: s.value.toLowerCase(), label: s.label })),
+    )
+    for (const k of KINDS) expect(parseSingleToken(`sub:${k}`, reg)).toEqual({ kind: 'sub', value: k })
+    expect(parseSingleToken('sub:PDF', reg)).toEqual({ kind: 'sub', value: 'pdf' })
+    expect(parseSingleToken('sub:nonsense', reg)).toBeNull()
+  })
+
+  test('sub:pdf keeps only artifact rows whose sub is pdf and counts every kind present', () => {
+    const art = (id: string, sub: string): LibraryRow => ({ key: `artifact:${id}`, id, type: 'artifact', sub, title: id, updatedAt: NOW, open: noop })
+    const items = [art('a', 'pdf'), art('b', 'image'), art('c', 'markdown'), art('d', 'pdf')]
+    const tokens = [{ kind: 'type' as const, value: 'artifact' }, { kind: 'sub' as const, value: 'pdf' }]
+    const res = applyLibraryFilter(items, { ...INITIAL_FILTER_STATE, tokens }, NOW)
+    expect(res.items.map((r) => r.id).sort()).toEqual(['a', 'd'])
+    expect(res.counts.bySub).toEqual({ pdf: 2, image: 1, markdown: 1 })
   })
 })
 

@@ -57,6 +57,7 @@ pub struct MeshUplink {
     cancel: CancellationToken,
     serve: watch::Sender<bool>,
     has_mlkem: bool,
+    has_mldsa: bool,
     generation: u64,
 }
 
@@ -70,6 +71,7 @@ impl MeshUplink {
         token: CancellationToken,
     ) -> Self {
         let has_mlkem = identity.mlkem.is_some();
+        let has_mldsa = identity.mldsa.is_some();
         let (generation, stale_tokens) = {
             let mut st = ctx.lock();
             st.mesh_uplink_gen = st.mesh_uplink_gen.wrapping_add(1);
@@ -89,6 +91,7 @@ impl MeshUplink {
             cancel: token,
             serve,
             has_mlkem,
+            has_mldsa,
             generation,
         }
     }
@@ -96,6 +99,11 @@ impl MeshUplink {
     /// Whether this uplink was started with an ML-KEM-768 identity.
     pub(crate) fn has_mlkem(&self) -> bool {
         self.has_mlkem
+    }
+
+    /// Whether this uplink was started with an ML-DSA-65 identity.
+    pub(crate) fn has_mldsa(&self) -> bool {
+        self.has_mldsa
     }
 
     /// Lease lost or shutdown: stop serving and never redial. The supervisor
@@ -329,6 +337,7 @@ async fn run_once(
                         id,
                         ConnHandle {
                             device: None,
+                            pending_key: None,
                             inbound: tx,
                             cancel: token.clone(),
                         },
@@ -616,6 +625,7 @@ mod tests {
             cancel: cancel.clone(),
             serve,
             has_mlkem: false,
+            has_mldsa: false,
             generation: 1,
         };
         assert!(up.serving());

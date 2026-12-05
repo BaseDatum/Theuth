@@ -1,5 +1,5 @@
 // Board | List toggle visual check, dev only: `bunx vite` then open `/src/dev/tasks-list-fixture.html?mock=1` (`/src/dev/tasks-list-phone.html?mock=1` frames it at 360 px) (dark; `&light`
-// for light; `&view=list|board` forces a view, else the URL carries none and a phone-width window opens the list). The real
+// for light; `&filter=not-blocked|active|needs-you` starts with that preset, `&popover` opens the Filters popover; `&view=list|board` forces a view, else the URL carries none and a phone-width window opens the list). The real
 // Board on the mock tasks of `tasks/mock.ts` plus a few more so the list scrolls; no engine (discovery `legacy`).
 import '@/styles.css'
 import { QueryClientProvider } from '@tanstack/react-query'
@@ -32,6 +32,10 @@ const more = [
   { title: 'Archive the 2024 incident reports', state: 'done', priority: 'low' },
   { title: 'Cut the 0.9 release branch', state: 'done', priority: 'high' },
   { title: 'Child: update the runbook links', state: 'todo', priority: 'medium', parent: TASKS[0]?.id ?? null },
+  // 242: tasks that wait on something: a blocked one, and todo/review ones whose blockers are still open.
+  { title: 'Publish the changelog once the release branch is cut', state: 'todo', priority: 'high', blockers: ['0192a000-0000-7000-8000-000000000001'] },
+  { title: 'Wait for the vendor to confirm the new rate limits', state: 'blocked', priority: 'urgent', blockers: ['person:vendor'] },
+  { title: 'Sign off the pricing page', state: 'review', priority: 'medium', blockers: ['0192a000-0000-7000-8000-000000000103'] },
 ] as const
 more.forEach((m, i) => {
   const base = TASKS[i % TASKS.length]
@@ -43,7 +47,7 @@ more.forEach((m, i) => {
     state: m.state,
     priority: m.priority,
     parent: 'parent' in m ? m.parent : null,
-    blockers: [],
+    blockers: 'blockers' in m ? [...m.blockers] : [],
     checkout: m.state === 'doing' ? base.checkout : null,
     updated_ms: Date.now() - (i + 1) * 1.7 * H,
   })
@@ -63,10 +67,16 @@ const root = createRootRoute({
 const tasks = createRoute({ getParentRoute: () => root, path: '/tasks' })
 const index = createRoute({ getParentRoute: () => tasks, path: '/', component: Board, validateSearch: parseBoardSearch })
 const view = query.get('view')
+const FILTERS: Record<string, string> = {
+  'not-blocked': '&hide=%5B%22blocked%22%5D&unblocked=true',
+  active: '&hide=%5B%22backlog%22%2C%22blocked%22%2C%22done%22%2C%22cancelled%22%5D',
+  'needs-you': '&needsYou=true',
+}
 const router = createRouter({
   routeTree: root.addChildren([tasks.addChildren([index])]),
-  history: createMemoryHistory({ initialEntries: [view ? `/tasks?project=&view=${view}` : '/tasks?project='] }),
+  history: createMemoryHistory({ initialEntries: [`/tasks?project=${view ? `&view=${view}` : ''}${FILTERS[query.get('filter') ?? ''] ?? ''}`] }),
 })
+if (query.has('popover')) setTimeout(() => document.querySelector<HTMLButtonElement>('button[aria-label^="Filters"]')?.click(), 1500)
 
 createRoot(document.getElementById('root') as HTMLElement).render(
   <StrictMode>

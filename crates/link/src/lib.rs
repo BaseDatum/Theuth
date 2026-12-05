@@ -179,11 +179,12 @@ impl LinkActor {
     }
 }
 
-/// [`LinkActor::mesh_identity`]: both `mesh/device_key` and `mesh/device_mlkem_key`,
-/// minted if absent.
+/// [`LinkActor::mesh_identity`]: `mesh/device_key`, `mesh/device_mlkem_key`, and
+/// `mesh/device_mldsa_key`, minted if absent.
 pub(crate) async fn load_mesh_identity(ctx: &Ctx) -> Result<Identity, String> {
     if let Some(id) = ctx.lock().mesh_identity.clone()
         && id.mlkem.is_some()
+        && id.mldsa.is_some()
     {
         return Ok(id);
     }
@@ -193,9 +194,12 @@ pub(crate) async fn load_mesh_identity(ctx: &Ctx) -> Result<Identity, String> {
     let mlkem = secrets::mesh_device_mlkem_key(&ctx.rt)
         .await
         .map_err(|e| format!("mesh device mlkem key: {e:#}"))?;
+    let mldsa = secrets::mesh_device_mldsa_key(&ctx.rt)
+        .await
+        .map_err(|e| format!("mesh device mldsa key: {e:#}"))?;
     Ok(cache_mesh_identity(
         ctx,
-        Identity::from_private_and_mlkem(*key, &mlkem),
+        Identity::from_private_and_pq(*key, &mlkem, &mldsa),
     ))
 }
 
@@ -215,25 +219,26 @@ pub(crate) async fn existing_mesh_identity(ctx: &Ctx) -> Result<Option<Identity>
     let mlkem = secrets::mesh_device_mlkem_key_existing(&ctx.rt)
         .await
         .map_err(|e| format!("mesh device mlkem key: {e:#}"))?;
+    let mldsa = secrets::mesh_device_mldsa_key_existing(&ctx.rt)
+        .await
+        .map_err(|e| format!("mesh device mldsa key: {e:#}"))?;
     Ok(Some(cache_mesh_identity(
         ctx,
-        Identity::from_private_with_opt_mlkem(*k, mlkem.as_deref()),
+        Identity::from_private_with_opt_pq(*k, mlkem.as_deref(), mldsa.as_deref()),
     )))
 }
 
-fn cache_mesh_identity(ctx: &Ctx, id: Identity) -> Identity {
+fn cache_mesh_identity(ctx: &Ctx, mut id: Identity) -> Identity {
     let mut st = ctx.lock();
     if let Some(existing) = st.mesh_identity.as_ref()
         && existing.private == id.private
-        && existing.mlkem.is_some()
-        && id.mlkem.is_none()
     {
-        let kept = existing.clone();
-        st.mesh.get_or_insert(MeshLink {
-            device_id: kept.id.clone(),
-            connected: false,
-        });
-        return kept;
+        if existing.mlkem.is_some() && id.mlkem.is_none() {
+            id.mlkem = existing.mlkem.clone();
+        }
+        if existing.mldsa.is_some() && id.mldsa.is_none() {
+            id.mldsa = existing.mldsa.clone();
+        }
     }
     st.mesh_identity = Some(id.clone());
     st.mesh.get_or_insert(MeshLink {
@@ -270,6 +275,10 @@ pub async fn mint_mesh_link_id(vault: &secrets::Vault, holder: bool) -> Result<S
         .mesh_device_mlkem_key()
         .await
         .map_err(|e| format!("mesh device mlkem key: {e:#}"))?;
+    let _ = vault
+        .mesh_device_mldsa_key()
+        .await
+        .map_err(|e| format!("mesh device mldsa key: {e:#}"))?;
     Ok(identity::b64(&identity::public_of(&key)))
 }
 
@@ -443,13 +452,15 @@ impl Message<Revoke> for LinkActor {
                 .devices
                 .any_by_id(&m.id)
                 .ok_or_else(|| format!("unknown device {}", m.id))?;
-            if !row.active() {
-                return Ok(());
-            }
             let key = row.key;
-            // Each conn task (either uplink) sends CLOSE 0 and removes itself.
-            for c in st.all_conns().filter(|c| c.device == Some(key)) {
+            let active = row.active();
+            // Always cancel any conn for this key (established or in the pre-DeviceAuth window),
+            // even when the row is already inactive (repeated revoke).
+            for c in st.all_conns().filter(|c| c.matches_key(&key)) {
                 c.cancel.cancel();
+            }
+            if !active {
+                return Ok(());
             }
             st.devices.remove(&m.id);
             self.push_buckets.remove(&m.id);
@@ -474,7 +485,7 @@ impl Message<DeleteDevice> for LinkActor {
                 .any_by_id(&m.id)
                 .map(|r| r.key)
                 .ok_or_else(|| format!("unknown device {}", m.id))?;
-            for c in st.all_conns().filter(|c| c.device == Some(key)) {
+            for c in st.all_conns().filter(|c| c.matches_key(&key)) {
                 c.cancel.cancel();
             }
             st.devices.delete(&m.id).is_some_and(|r| r.active())
@@ -496,20 +507,19 @@ impl LinkActor {
     pub(crate) async fn revoke_all_devices(&mut self) -> u32 {
         let ids: Vec<String> = {
             let mut st = self.ctx.lock();
-            let rows: Vec<(String, [u8; 32])> = st
-                .devices
-                .rows()
-                .filter(|r| r.active())
-                .map(|r| (r.id.clone(), r.key))
-                .collect();
-            for (id, key) in &rows {
-                for c in st.all_conns().filter(|c| c.device == Some(*key)) {
+            // Cancel conns (established or pre-DeviceAuth) for every known device, active or already inactive.
+            let all_keys: Vec<[u8; 32]> = st.devices.all().iter().map(|r| r.key).collect();
+            for key in &all_keys {
+                for c in st.all_conns().filter(|c| c.matches_key(key)) {
                     c.cancel.cancel();
                 }
+            }
+            let active_ids: Vec<String> = st.devices.rows().map(|r| r.id.clone()).collect();
+            for id in &active_ids {
                 st.devices.remove(id);
                 self.push_buckets.remove(id);
             }
-            rows.into_iter().map(|(id, _)| id).collect()
+            active_ids
         };
         for id in &ids {
             self.ctx
@@ -585,8 +595,17 @@ impl Message<DevicePairStart> for LinkActor {
             ));
         }
         let (pending_id, psk, expires_ms) = st.pending.create(&name)?;
-        let string = match identity.mlkem_public() {
-            Some(mlkem_pub) => pairing::build_v2(
+        let string = match (identity.mlkem_public(), identity.mldsa_hash()) {
+            (Some(mlkem_pub), Some(mldsa_hash)) => pairing::build_v3(
+                &st.cfg.relay,
+                &identity.public,
+                &psk,
+                &name,
+                Some(&pending_id),
+                mlkem_pub,
+                &mldsa_hash,
+            ),
+            (Some(mlkem_pub), None) => pairing::build_v2(
                 &st.cfg.relay,
                 &identity.public,
                 &psk,
@@ -594,7 +613,7 @@ impl Message<DevicePairStart> for LinkActor {
                 Some(&pending_id),
                 mlkem_pub,
             ),
-            None => pairing::build(
+            _ => pairing::build(
                 &st.cfg.relay,
                 &identity.public,
                 &psk,
@@ -617,7 +636,7 @@ impl Message<DropGuest> for LinkActor {
         let st = self.ctx.lock();
         // Each conn task (either uplink — a guest may arrive on the mesh identity, 69 §5) sends
         // CLOSE 0 and removes itself.
-        for c in st.all_conns().filter(|c| c.device == Some(m.key)) {
+        for c in st.all_conns().filter(|c| c.matches_key(&m.key)) {
             c.cancel.cancel();
         }
     }

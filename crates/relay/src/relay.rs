@@ -26,6 +26,8 @@ use crate::record;
 pub const PROTOCOL: &str = "theuth-link-1";
 /// WebSocket subprotocol for link-2 (post-quantum hybrid Noise, design 241).
 pub const PROTOCOL_V2: &str = "theuth-link-2";
+/// WebSocket subprotocol for link-3 (post-quantum hybrid confidentiality + ML-DSA-65 auth, design 241).
+pub const PROTOCOL_V3: &str = "theuth-link-3";
 const NOISE: &str = "Noise_NK_25519_AESGCM_SHA256";
 const NOISE_V2: &str = "Noise_NKpsk2_25519_AESGCM_SHA256";
 /// ML-KEM-768 (FIPS 203) encapsulation key length in bytes.
@@ -1388,5 +1390,83 @@ mod tests {
         .unwrap();
         expect_policy_close(&mut ws).await;
         assert!(relay.live(&id_url).is_none());
+    }
+
+    #[tokio::test]
+    async fn v3_subprotocol_negotiation_and_5279b_opaque_frame_forwarding() {
+        let (addr, relay) = spawn_test_relay(true).await;
+        let (kp, id, id_b64) = gen_x25519();
+
+        // Offer [theuth-link-3, theuth-link-2, theuth-link-1] -> server selects theuth-link-3
+        // and runs existing NKpsk2 hello_v2 on the uplink.
+        let (mut up_ws, selected) = ws_connect(
+            &format!("ws://{addr}/h/{id_b64}?role=harness"),
+            "theuth-link-3, theuth-link-2, theuth-link-1",
+        )
+        .await;
+        assert_eq!(selected.as_deref(), Some(PROTOCOL_V3));
+
+        let relay_caps =
+            engine_v2_handshake(&mut up_ws, &kp.private, &id, &[frame::CAP_PUSH_GONE], false)
+                .await
+                .expect("v3 uplink NKpsk2 handshake should succeed");
+        assert_eq!(relay_caps, frame::CAP_PUSH);
+
+        let up = wait_registered(&relay, &id).await;
+        assert_eq!(up.caps, frame::CAP_PUSH_GONE);
+
+        // Device socket offering [theuth-link-3, theuth-link-2, theuth-link-1] negotiates v3.
+        let (mut dev_ws, dev_selected) = ws_connect(
+            &format!("ws://{addr}/h/{id_b64}"),
+            "theuth-link-3, theuth-link-2, theuth-link-1",
+        )
+        .await;
+        assert_eq!(dev_selected.as_deref(), Some(PROTOCOL_V3));
+
+        let Some(Ok(WsMessage::Binary(pres))) = dev_ws.next().await else {
+            panic!("expected PRESENCE");
+        };
+        let pf = frame::decode_device(&pres).unwrap();
+        assert_eq!((pf.op, &pf.payload[..]), (frame::PRESENCE, &[1u8][..]));
+
+        let Some(Ok(WsMessage::Binary(open_raw))) = up_ws.next().await else {
+            panic!("expected OPEN");
+        };
+        let of = frame::decode_uplink(&open_raw).unwrap();
+        assert_eq!(of.op, frame::OPEN);
+        let conn = of.conn;
+
+        // Forward a 5,279-byte frame (EngineAuth/DeviceAuth PK_PRESENT=1 encrypted size) both ways.
+        let dev_auth: Vec<u8> = (0..5279).map(|i| ((i * 31 + 7) & 0xff) as u8).collect();
+        dev_ws
+            .send(WsMessage::Binary(frame::encode_device(
+                frame::DATA,
+                &dev_auth,
+            )))
+            .await
+            .unwrap();
+        let Some(Ok(WsMessage::Binary(up_data))) = up_ws.next().await else {
+            panic!("expected 5279B DATA on uplink");
+        };
+        let df = frame::decode_uplink(&up_data).unwrap();
+        assert_eq!(
+            (df.op, df.conn, &df.payload[..]),
+            (frame::DATA, conn, &dev_auth[..])
+        );
+
+        let eng_auth: Vec<u8> = (0..5279).map(|i| ((i * 17 + 3) & 0xff) as u8).collect();
+        up_ws
+            .send(WsMessage::Binary(frame::encode_uplink(
+                frame::DATA,
+                conn,
+                &eng_auth,
+            )))
+            .await
+            .unwrap();
+        let Some(Ok(WsMessage::Binary(dev_data))) = dev_ws.next().await else {
+            panic!("expected 5279B DATA on device");
+        };
+        let rf = frame::decode_device(&dev_data).unwrap();
+        assert_eq!((rf.op, &rf.payload[..]), (frame::DATA, &eng_auth[..]));
     }
 }

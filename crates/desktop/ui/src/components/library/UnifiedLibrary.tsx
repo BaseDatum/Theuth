@@ -399,9 +399,16 @@ export function UnifiedLibrary() {
     [allItems, deferredFilter, filterNow],
   )
 
+  // Only sub-types with matching rows (or already selected, so they stay togglable off). `counts.bySub` ignores the sub filter itself,
+  // so picking one chip keeps its siblings.
   const activeSubTypes = useMemo(
-    () => (activeTypes.size > 0 ? getSubTypesForTypes(activeTypes, defaultLibraryRegistry()) : []),
-    [activeTypes],
+    () =>
+      activeTypes.size > 0
+        ? getSubTypesForTypes(activeTypes, defaultLibraryRegistry()).filter(
+            (st) => (counts.bySub[st.value] ?? 0) > 0 || activeSubs.has(st.value),
+          )
+        : [],
+    [activeTypes, activeSubs, counts.bySub],
   )
 
   const rowVirtualizer = useVirtualizer({
