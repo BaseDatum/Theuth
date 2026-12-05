@@ -36,7 +36,7 @@ share = { workspace = true }
 tgbot = { workspace = true }
 # tgbot's reqwest links aws-lc-rs; rustls panics on the first TLS dial unless a
 # process provider is installed (21 §2.1). `Api::new` installs it when missing.
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
+rustls = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 futures = { workspace = true }

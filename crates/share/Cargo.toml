@@ -50,7 +50,7 @@ hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1.21", features = ["tokio", "service", "server-auto", "client-legacy", "http1", "http2"] }
 http-body-util = "0.1"
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs"] }
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+rustls = { workspace = true }
 arc-swap = "1.9.3"
 listeners = "0.6.1"
 # 221 B5: held at the rc bitwarden-crypto pins (`=0.6.0-rc.8`, sdk-internal@2b06afa); one semver slot.

@@ -33,7 +33,7 @@ slack-morphism = { workspace = true }
 reqwest = { workspace = true }
 # Both `ring` (reqwest) and `aws-lc-rs` (morphism's hyper-rustls) are linked; rustls
 # panics unless one is installed as the process provider (21 §2.1). `Api::new` does it.
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
+rustls = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 futures = { workspace = true }
