@@ -59,6 +59,7 @@ Nothing else is ever overwritten.
 | `meetings.sqlite`, `meetings/` | meetings, transcripts and audio | live |
 | `autoresearch/`, `autoresearch.sqlite` | study worktrees and ledgers; see [Autoresearch](/docs/automation/autoresearch) | live |
 | `dreaming/`, `double.sqlite` | dreaming ledgers; the double's examples, predictions and versions | live |
+| `environments/` | one YAML file per environment (`<name>.yaml`, drafts and approved revisions under `approved/`); not a `config.yaml` section; see [Environments](/docs/reference/environments) | live |
 | `agents/`, `decisions/`, `models/`, `sandbox/`, `signal/`, `telegram/`, `whatsapp/`, `link/` | roster agents, decision logs, local speech, decision and embedding models, sandbox VM state, Signal linked-device state and inbox, Telegram thread bindings (`threads.json`) and inbox, WhatsApp linked-device state (`wa.db`) and inbox, link identity | plugin-specific |
 | `*.sqlite` (`mesh`, `replica`, `link`, `mcp`, `skills`, `tasks`, `roster`, `cells`) | replication and plugin state | live |
 
@@ -297,7 +298,9 @@ Log mode keeps the raw event log searchable (`log.sqlite`, rebuildable with
 | `secrets.key_store` | `auto` | `auto`, `keychain`, `file` or `sealed`; `auto` = keychain when one answers, else `secrets.key` with a warning; `sealed` = envelope encryption in `vault-keys.json` unlocked only by password or paired mesh device (no key file or keychain item); see [Secrets](/docs/reference/secrets) |
 | `secrets.tools` | `true` | `false`: no `secret_*` tools, no prompt block, `{{secret:…}}` stays literal, nothing is scrubbed |
 | `secrets.request_timeout_secs` | `1800` | `secret_request` gives up after this |
-| `secrets.external.timeout_secs` / `send_max_file_mb` / `copy_link_needs_press` | `20` / `100` / `true` | external secret backend call timeout; max file upload size for Bitwarden Sends; require a human press to copy a Send link from non-UI callers |
+| `secrets.external.timeout_secs` / `copy_link_needs_press` | `20` / `true` | bound on every external secret backend call, in seconds; require a human press to copy a Send link from non-UI callers. A leftover `send_max_file_mb` key still loads but does nothing: theuth sets no Send size limit of its own |
+| `secrets.ux.allow_vault_show` / `reveal_timeout_secs` / `clipboard_clear_secs` / `card_ttl_secs` | `true` / `15` / `30` / `600` | `secret_show` cards: allow showing local vault secrets; seconds a revealed value stays visible (5–120); seconds before a copied value leaves the clipboard (5–300); lifetime of an in-memory card grant (30–3600) |
+| `secrets.ux.batch_approvals_enabled` / `batch_idle_secs` / `batch_max_secs` / `allow_session_remember` | `true` / `5` / `30` / `true` | coalesce rapid secret-read approvals into one desktop card: idle window after the last arrival (0–30), longest window from the first (5–120, at least the idle window); offer "don't ask again for these secrets this session" on the batch card |
 | `secrets.connections.<conn>.*` | `{}` | named external secret stores (`backend: aws` or `bw`) plus per-connection safety settings (`send_owner_only: true`, `allow_permanent_delete: false`, `delete_recovery_days: 30`, `remember_unlock: false`, `lock_after_idle_secs: 900`, `lock_on_sleep: true`, `agent_may_request_login: false`, `expose_password_history: false`, `expose_totp_seed: false`, `write_scope: personal`, `mcp_config_refs: false`, `manage_all_sends: false`, `send_link_to_agent: false`, `allow_reveal: true`) and backend keys (profile, region, server URLs). Managed in Settings › Agent › Secrets |
 | `knowledge.enabled` | `true` | `false`: no store, no `knowledge_*` tools, no hints, no harvest |
 | `knowledge.sync_secs` | `300` | seconds between bundle syncs with every connected mesh engine; a sync also runs on connect |
@@ -425,6 +428,7 @@ in Settings › Sharing. See [Public sharing](/docs/automation/sharing).
 | `a2a.enabled` | `false` | remote agents over A2A; also needs agent messaging on (`agent.communication`) |
 | `a2a.listen` | `127.0.0.1:7780` | loopback only; restart to change |
 | `a2a.public_url` | `null` | HTTPS base your reverse proxy publishes; without it the listener is plain HTTP for loopback development |
+| `a2a.mdns_types` | `[_a2a._tcp, _agent._tcp, _lad-a2a._tcp]` | DNS-SD service types for LAN discovery of contacts: while an Add contact window is open the first is advertised and all are browsed (nothing runs outside a window) |
 | `a2a.contact_window_secs` | `600` | how long an Add contact window and its invite ticket stay open; see [Contacts](/docs/automation/contacts) |
 | `update.enabled` | `true` | silent self-update of the `t` binary: download the release tarball, verify its signature, replace `t` and its helpers on disk, live at next start; `t --update` still works when `false`. The CLI updater handles `.tar.gz` releases (macOS and Linux, not the Windows CLI zip); the desktop app updates macOS `.app`, Windows NSIS and Linux AppImage installs |
 | `update.channel` | `stable` | `stable` (production releases, `latest.json`) or `dev` (pre-release dev builds from `latest-dev.json` plus newer stable releases); `t --update --channel <c>` overrides it for one run |
@@ -456,7 +460,7 @@ External out-of-process plugins under `<data_dir>/plugins/` (macOS and Linux onl
 
 ### subsystems
 
-Role-based subsystem gating lets headless, cloud, sandbox or non-hub engines skip plugins they cannot use. Each key accepts `auto` (default), `on` (always start, even off the hub) or `off` (never start). Plugins not listed below always start.
+Role-based subsystem gating lets headless, cloud, sandbox or non-hub engines skip plugins they cannot use. Each key accepts `auto` (default), `on` (always start, even off the hub) or `off` (never start); `true`/`false` are accepted as `on`/`off`. Plugins not listed below always start. A subsystem whose own `<name>.enabled` is `false` is still started and runs its disabled path; the startup log only reports it as skipped.
 
 | Key | Default | Auto rule |
 |---|---|---|
@@ -527,13 +531,29 @@ ICS calendar URLs are vault rows, not config keys. See
 | `double.ladder.grace_secs` / `mutating_opt_in` | `30` / `false` | countdown before an acting answer lands; default opt-in for new mutating classes |
 | `double.ladder.caps.read_only` / `mutating` / `destructive` | `2` / `1` / `1` | highest rung per risk class; destructive never climbs past 1 |
 | `double.training.venue` / `window` / `idle_min` / `run_cap_min` | `auto` / `02:00-06:00` / `15` / `90` | `auto`, `local`, `node:<name>` or `off`; hours, required idle and minutes per night for adapter training |
+| `double.training.triggers.labels` / `days` | `200` / `7` | Tier B becomes eligible after this many new labels since the active version's data, or this many days since it was trained, whichever comes first (Tier A runs every 25 labels or nightly regardless) |
+| `double.training.tiers.a.enabled` | `true` | Tier A: temperatures, k-NN and heads, in process |
+| `double.training.tiers.b.enabled` / `local` | `true` / `false` | Tier B: the LoRA adapter, gate-promoted. `local: false` trains only on a mesh GPU node; `true` also allows this machine, inside the window, on AC power and idle, aborting within a step on keyboard or mouse activity |
+| `double.training.tiers.b.rank` / `batch` / `epochs` / `lr` | `8` / `16` / `3` / `0.0001` | adapter LoRA rank, rows per optimiser step, passes over the corpus per run, learning rate |
+| `double.training.tiers.c.enabled` | `false` | Tier C, the full fine-tune: owner action only, never scheduled; `double_train(c, …)` is refused while off |
 | `double.training.share_data` | `true` | ship scrubbed training bundles to your own GPU nodes (never a VM) |
 | `double.retention_days` / `model.checkpoint` / `model.adapter_rank` | `365` / `default` / `8` | row retention (golden rows and the last 1,000 per class kept); decision checkpoint; adapter rank |
 | `autoresearch.enabled` / `root` | `true` / `null` | studies; unset root = `<data_dir>/autoresearch` |
 | `autoresearch.max_parallel` / `confirm_budget_usd` / `keep_finished_days` | `4` / `50` / `14` | largest `parallel:` a study may ask for; draft budgets above this must be typed; finished worktrees kept |
 | `autoresearch.gate.z` / `z_fast` / `z_discard` / `z_suspicious` / `confirm_runs` | `2.0` / `3.5` / `1.0` / `8.0` / `2` | the sequential keep gate |
 | `autoresearch.noise.max_cv` / `plateau.window` | `0.05` / `12` | baseline noise that refuses a start; experiments without a keep before explore mode |
-| `autoresearch.review.model` / `notify.new_best` | `null` / `false` | reviewer (unset = another vendor's model; `off` disables); channel ping on a new best |
+| `autoresearch.gate.remeasure_after` / `remeasure_every` / `regime_sigma` | `6` / `5` / `10.0` | take an incumbent sample when its newest is older than this many experiments; and after every this many keeps; a keep this many σ away opens a new segment automatically (`0` disables) |
+| `autoresearch.pause.crash_streak` / `custody_refusals` | `4` / `2` | consecutive crashes, or custody refusals, that pause a study |
+| `autoresearch.review.model` / `effort` | `null` / `null` | reviewer model (unset = another vendor's model; `off` disables) and its effort (unset = no reasoning setting) |
+| `autoresearch.review.on_suspicious` / `pause_after` | `revert` / `3` | a SUSPICIOUS verdict reverts the keep, keeps the patch and raises an Inbox row with Restore (`flag` only marks it); review flags that pause the study |
+| `autoresearch.models.executor` / `executor_effort` | `null` / `null` | the study session's model and effort (unset = `agent.model` / `agent.effort`) |
+| `autoresearch.models.advisor` / `advisor_effort` | `null` / `null` | the plateau consult's model (unset = the advisor of `advisor.*` when configured, else the executor) and its effort |
+| `autoresearch.brief.max_bytes` / `recent` / `dead_ends` / `ideas` | `12288` / `8` / `30` / `12` | caps on the brief each fire starts from: whole brief in bytes; recent experiment rows; dead-end lines; open ideas |
+| `autoresearch.brief.playbook_bytes` / `code_map_tokens` | `4096` / `1200` | playbook cap (`experiment_notes` refuses above it); `code_map` budget in tokens |
+| `autoresearch.novelty.threshold` | `0.6` | similarity above which a past discarded experiment counts as the same idea |
+| `autoresearch.bench.lock` / `max_load` / `wait` | `builtin` / `0.5` / `20m` | bench slot (`builtin` = a `mkdir` slot under `/tmp/theuth-bench-slots/`, or a wrapper command); 1-minute load average ÷ cores a scored sample waits for; longest wait per experiment, after which the sample runs flagged `noisy` |
+| `autoresearch.defaults.repeats` / `bench_timeout` / `checks_timeout` / `crash_retries` / `parallel` | `3` / `600s` / `300s` / `2` / `1` | pre-filled values of a new draft; `defaults.budget.*` pre-fills `usd` / `per_experiment_usd` / `hours` / `experiments` as `20` / `1.5` / `10` / `120` |
+| `autoresearch.git.author` / `notify.new_best` | `null` / `false` | author of the plugin's commits (unset = `theuth autoresearch <noreply@theuth.local>`); channel ping on a new best |
 
 The full `autoresearch` section, including `defaults.*`, `models.*`,
 `brief.*`, `bench.*` and `pause.*`, is on
@@ -573,11 +593,13 @@ The full `autoresearch` section, including `defaults.*`, `models.*`,
 | `slack.enabled` | `true` | the daemon opens Socket Mode when `slack_bot` and `slack_app` secrets exist (`--headless` only) |
 | `slack.owner` / `allowed` / `channels` | `""` / `[]` / `[]` | owner member id; more user ids; channel ids where `@theuth` is honoured (empty = DMs only) |
 | `slack.tools` / `reasoning` / `approvals` | `all` / `true` / `all` | task cards per tool call (`all`, `errors`, `none`); quoted reasoning; where approvals for unbound sessions go (`all` = owner DM, `threads` = nowhere) |
-| `slack.plan` / `deliveries` / `blocks` / `pictures` | `true` / `hidden` / `true` / `true` | the plan message; subagent and job deliveries post nothing; json-render as Block Kit; other diagrams as PNGs |
+| `slack.plan` / `deliveries` / `blocks` / `pictures` | `true` / `hidden` / `true` / `true` | post the plan message; subagent and job deliveries (`hidden` is the only value: they post nothing and are only counted in Slack status); `json-render` fences as Block Kit (`false` = code blocks); other diagram fences (`mermaid`, `openui`, json-render without a block form) as PNGs uploaded into the thread (`false` = text fallback) |
+| `slack.canvases` | `false` | reserved: parsed, currently unused |
 | `telegram.enabled` | `true` | the daemon polls the Bot API when the `telegram_bot` secret exists (`--headless` only) |
 | `telegram.owner` / `allowed` / `groups` | unset / `[]` / `[]` | owner's numeric user id (written by `--telegram-setup` or pairing); more user ids; chat ids where mentions and commands are honoured (empty = private chats only) |
 | `telegram.tools` / `reasoning` / `approvals` | `all` / `true` / `all` | activity cards per tool batch (`all`, `errors`, `none`); reasoning text in the expandable quote; where approvals for unbound sessions go (`all` = owner chat, `threads` = nowhere) |
 | `telegram.pictures` | `true` | diagrams as pictures; `false` = text fallback |
+| `telegram.api_host` | unset | tests only: replaces `https://api.telegram.org` to point an engine at a fake Bot API server |
 | `whatsapp.enabled` | `true` | the daemon starts the channel when a device is linked (`--headless` only) |
 | `whatsapp.device_name` / `owner` / `allowed` | `theuth` / `""` / `[]` | linked-device name; owner E.164 (written by `--link-whatsapp`); more numbers |
 | `whatsapp.pictures` | `true` | diagrams go out as PNG attachments drawn by a connected desktop or web client; `false` sends the text fallback |
@@ -632,6 +654,7 @@ Keep API keys out of this file: provider keys live in the
 
 ## Other configuration files
 
+- `environments/<name>.yaml`: access bundles. There is no `environments:` section in `config.yaml`; see [Environments](/docs/reference/environments).
 - `providers.yaml`: named OpenAI-compatible gateways, `name: {base_url}`;
   the key is the vault secret of the same name. `/provider add` writes both
   and fetches `GET {base}models` into `models.json`.
