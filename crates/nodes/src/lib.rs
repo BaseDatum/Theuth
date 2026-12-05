@@ -62,9 +62,10 @@ const REVOKE_TIMEOUT: Duration = Duration::from_secs(3);
 const KEEPALIVE: Duration = Duration::from_secs(300);
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
-/// Retry backoff when a peer with a pinned ML-KEM key answers `CLOSE 3` (Refused):
-/// a mixed-version hub failover (241 §5.5) can transiently refuse v2 handshakes, so
-/// keep retrying slowly (capped at 5 min) instead of permanently terminating `control()`.
+/// Retry backoff when a peer with a pinned ML-KEM or ML-DSA key answers `CLOSE 3` (Refused):
+/// a mixed-version hub failover (241 §5.5, link-3 §2.3 C.3) can transiently refuse
+/// link-2/link-3 handshakes, so keep retrying slowly (capped at 5 min) instead of permanently
+/// terminating `control()`.
 const PINNED_REFUSED_BACKOFF: Duration = Duration::from_secs(5 * 60);
 const STABLE_AFTER: Duration = Duration::from_secs(60);
 
@@ -253,11 +254,11 @@ fn start_control(ctx: &Arc<Ctx>, id: String) {
 enum Ended {
     /// Relay or node closed; `Some` = when the session came up.
     Closed(Option<Instant>),
-    /// `CLOSE 3` at the handshake without a pinned ML-KEM key: the node no longer knows us.
+    /// `CLOSE 3` at the handshake without a pinned ML-KEM or ML-DSA key: the node no longer knows us.
     Revoked,
-    /// `CLOSE 3` at the handshake while `mlkem_pub` is pinned: may be a transient mixed-version
-    /// hub failover (241 §5.5) rather than true revocation; retry with long backoff instead of
-    /// terminating `control()`.
+    /// `CLOSE 3` at the handshake while `mlkem_pub` or `mldsa_pub` is pinned: may be a transient
+    /// mixed-version hub failover (241 §5.5, link-3 §2.3 C.3) rather than true revocation; retry
+    /// with long backoff (5 min) instead of terminating `control()`.
     RefusedPinned,
 }
 

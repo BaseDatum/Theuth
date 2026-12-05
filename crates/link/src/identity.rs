@@ -122,6 +122,8 @@ pub struct MlDsaIdentity {
     pub verifying_key: pqsig::VerifyingKey,
     /// Serialized 1,952-byte ML-DSA-65 verifying (public) key.
     pub public: [u8; MLDSA65_PK_LEN],
+    /// Cached `SHA-256(public)` (32 bytes).
+    public_hash: [u8; 32],
 }
 
 impl MlDsaIdentity {
@@ -132,11 +134,13 @@ impl MlDsaIdentity {
         let sk = pqsig::SigningKey::from_seed(&owned);
         let verifying_key = sk.verifying_key();
         let public = verifying_key.to_bytes();
+        let public_hash = verifying_key.sha256();
         Self {
             seed: owned,
             sk,
             verifying_key,
             public,
+            public_hash,
         }
     }
 
@@ -159,7 +163,7 @@ impl MlDsaIdentity {
 
     /// `SHA-256(public)` (32 bytes).
     pub fn public_hash(&self) -> [u8; 32] {
-        self.verifying_key.sha256()
+        self.public_hash
     }
 
     /// Sign `tag ‖ body` deterministically under FIPS 204 Algorithm 2 (`ctx = b""`).

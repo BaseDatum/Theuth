@@ -169,6 +169,8 @@ pub enum Handshake {
         v3: bool,
         /// Final post-msg2 Noise handshake hash `h` (`Some` on v3, `None` on v1/v2).
         handshake_hash: Option<[u8; 32]>,
+        /// Decoded device ML-DSA-65 verifying key from `hello.mldsa_pub` (`Some` on v3, `None` on v1/v2).
+        device_mldsa_pub: Option<Box<[u8; MLDSA65_PK_LEN]>>,
     },
 }
 
@@ -279,7 +281,7 @@ pub fn respond_with_policy(
                 V2_KIND_PAIR => {
                     let hello: PairHello = serde_json::from_slice(body).ok()?;
                     // v3 pairing requires a valid ML-DSA-65 verifying key in PairHello (validate before consuming PSK).
-                    hello.mldsa_pub.as_deref().and_then(decode_mldsa_pub)?;
+                    let device_mldsa_pub = hello.mldsa_pub.as_deref().and_then(decode_mldsa_pub)?;
                     let pairing_psk = psk(hello.pending.as_deref())?;
                     let handshake_psk = derive_pair_psk_v3(&pairing_psk, &mlkem_ss);
                     hs.set_psk(2, handshake_psk.as_slice()).ok()?;
@@ -296,6 +298,7 @@ pub fn respond_with_policy(
                         v2: true,
                         v3: true,
                         handshake_hash: Some(handshake_hash),
+                        device_mldsa_pub: Some(Box::new(device_mldsa_pub)),
                     })
                 }
                 _ => None,
@@ -400,6 +403,7 @@ pub fn respond_with_policy(
                         v2: true,
                         v3: false,
                         handshake_hash: None,
+                        device_mldsa_pub: None,
                     })
                 }
                 _ => None,
@@ -507,6 +511,7 @@ pub fn respond_with_policy(
         v2: false,
         v3: false,
         handshake_hash: None,
+        device_mldsa_pub: None,
     })
 }
 
@@ -806,35 +811,34 @@ async fn serve(c: &mut Conn, uplink: Uplink) -> Option<[u8; 32]> {
                 v3: true,
                 hello,
                 handshake_hash: Some(h),
+                device_mldsa_pub: Some(expected_pk),
                 transport,
                 key,
                 psk,
                 msg2,
                 v2,
-            }) => {
-                let expected = hello.mldsa_pub.as_deref().and_then(decode_mldsa_pub);
-                match (responder_mldsa, expected) {
-                    (Some(mldsa), Some(expected_pk)) => (
-                        Some(Handshake::Pair {
-                            transport,
-                            key,
-                            hello,
-                            psk,
-                            msg2,
-                            v2,
-                            v3: true,
-                            handshake_hash: Some(h),
-                        }),
-                        Some(V3Context {
-                            responder_mldsa: mldsa,
-                            handshake_hash: h,
-                            need_mldsa_pub: false,
-                            expected_device_mldsa: Some(expected_pk),
-                        }),
-                    ),
-                    _ => (None, None),
-                }
-            }
+            }) => match responder_mldsa {
+                Some(mldsa) => (
+                    Some(Handshake::Pair {
+                        transport,
+                        key,
+                        hello,
+                        psk,
+                        msg2,
+                        v2,
+                        v3: true,
+                        handshake_hash: Some(h),
+                        device_mldsa_pub: None,
+                    }),
+                    Some(V3Context {
+                        responder_mldsa: mldsa,
+                        handshake_hash: h,
+                        need_mldsa_pub: false,
+                        expected_device_mldsa: Some(*expected_pk),
+                    }),
+                ),
+                None => (None, None),
+            },
             other => (other, None),
         };
         if let Some(Handshake::Session { key, .. } | Handshake::Pair { key, .. }) = hs.as_ref()
