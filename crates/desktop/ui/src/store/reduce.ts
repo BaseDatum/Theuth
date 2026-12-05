@@ -112,6 +112,7 @@ export function empty(id: string): SessionSlice {
     remindersExpanded: false,
     kernelsExpanded: false,
     linksExpanded: false,
+    artifactsExpanded: false,
     docsExpanded: {},
     todosShown: false,
   };
