@@ -373,6 +373,7 @@ async fn a_divergence_is_a_conflict_only_once_our_chain_reaches_it() {
             &BTreeSet::new(),
             &BTreeMap::new(),
         )],
+        ..rosters::Carried::default()
     };
     assert!(c3.ctx.ingest(&carried, &n1.eid()).await);
     assert_eq!(state(&c3).await.1.unwrap().head().hash, rogue.hash());
@@ -675,6 +676,7 @@ async fn a_rogue_member_is_the_limit_and_the_remedy_is_a_fresh_pairing() {
             &BTreeSet::new(),
             &BTreeMap::new(),
         )],
+        ..rosters::Carried::default()
     };
     assert!(c.ctx.ingest(&carried, &n1.eid()).await);
     assert!(admits(&c, &n1.eid()) && admits(&c, &z1), "the stated limit");
@@ -767,6 +769,7 @@ async fn an_existing_contact_bases_on_its_pins_copy_only() {
             &BTreeSet::new(),
             &BTreeMap::new(),
         )],
+        ..rosters::Carried::default()
     };
     assert!(
         !c.ctx.ingest(&only_n2, &n1.eid()).await,

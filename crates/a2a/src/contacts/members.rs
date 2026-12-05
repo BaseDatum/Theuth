@@ -121,6 +121,8 @@ impl Ctx {
             let mine = rosters::membership(&members, &pins);
             let mut copies = records::chain_copies(r, &c.id);
             if let Some(v) = rosters::decide(&copies, &mine, &me, &pins, &added) {
+                // TODO(241-integrate): once mesh::Net exposes `sign_pq(&[u8]) -> Vec<u8>`,
+                // switch to `rosters::sign_with_pq(&c.id, v, &mine, &me, &|m| net.sign(m), &|m| net.sign_pq(m))`.
                 let copy = rosters::sign(&c.id, v, &mine, &me, &|m| net.sign(m));
                 tracing::info!(record = %c.id, version = v, members = mine.len(), "191: roster signed");
                 w.push(records::roster_row(&copy));
@@ -188,6 +190,7 @@ impl Ctx {
                         .then(|| rosters::carried(&c.id, &copies, &records::our_pins(r, c), added))
                 })
                 .collect(),
+            pq_bindings: BTreeMap::new(),
         }
     }
 
@@ -200,6 +203,8 @@ impl Ctx {
         };
         let r = self.records().await?;
         let added: BTreeMap<String, u64> = self.mesh_members().await?.into_iter().collect();
+        // TODO(241-integrate): once mesh::Net exposes local + peer PQ `IdentityBinding`s,
+        // call `rosters::attach_pq_bindings(&mut carried, &bindings)` before returning.
         Ok(Self::carried_for(&r, &root, &added))
     }
 
@@ -229,6 +234,8 @@ impl Ctx {
         let added: BTreeMap<String, u64> = members.into_iter().collect();
         for f in due {
             let mut body = Self::carried_for(r, &f.id, &added);
+            // TODO(241-integrate): once mesh::Net exposes local + peer PQ `IdentityBinding`s,
+            // call `rosters::attach_pq_bindings(&mut body, &bindings)` before trimming.
             // Within the body cap the contact enforces (413 above it).
             rosters::trim(&mut body, rosters::NOTICE_BYTES_MAX);
             if body.chains.is_empty() {
@@ -343,6 +350,8 @@ impl Ctx {
             }
         }
         let hops = rosters::hops(&copies, pin, to.unwrap_or(u64::MAX));
+        // TODO(241-integrate): once mesh::Net exposes local + peer PQ `IdentityBinding`s,
+        // call `rosters::path_answer_with_bindings(chain, &hops, from, &bindings)`.
         Ok(rosters::path_answer(chain, &hops, from))
     }
 
@@ -387,10 +396,6 @@ impl Ctx {
     /// Nothing another machine of this mesh holds is ever adopted. Returns whether a state
     /// changed (then the gate is restaged).
     pub(crate) async fn ingest(&self, carried: &Carried, from: &str) -> bool {
-        let copies = rosters::verified(carried.copies());
-        if copies.is_empty() {
-            return false;
-        }
         let root = {
             let live = self.shared.read();
             match live.staged.contact_by_eid(from) {
@@ -398,6 +403,13 @@ impl Ctx {
                 None => return false,
             }
         };
+        let pinned = self.all_pq_pins();
+        let (copies, learned) =
+            rosters::verified_with_pq(carried.copies(), &pinned, &carried.pq_bindings);
+        if copies.is_empty() {
+            return false;
+        }
+        let mut accepted_signers: BTreeSet<String> = BTreeSet::new();
         let changed = {
             let _serial = self.roster_lock.lock().await;
             let Ok(r) = self.records().await else {
@@ -445,6 +457,8 @@ impl Ctx {
                     Admit::Disagree => None,
                 };
                 if let Some((l, moved)) = next {
+                    accepted_signers.extend(l.signers.iter().cloned());
+                    accepted_signers.extend(l.head().members.iter().cloned());
                     w.push(records::local_row(&m.id, &l));
                     if moved {
                         w.push(records::head_row(&m.id, &me, &l, conflict));
@@ -454,6 +468,13 @@ impl Ctx {
             !w.is_empty() && self.write_rows(w).await
         };
         if changed {
+            for (eid, pk) in learned {
+                if accepted_signers.contains(&eid)
+                    && let Err(e) = self.pin_pq_key(&eid, &pk)
+                {
+                    tracing::warn!(%eid, "241: failed to pin learned roster PQ key: {e}");
+                }
+            }
             let _ = self.reconcile_now().await;
         }
         changed
@@ -504,6 +525,7 @@ impl Ctx {
         let net = self.net().ok_or("this engine has no mesh endpoint")?;
         let mut from = 0;
         let mut out = Vec::new();
+        let mut bindings: BTreeMap<String, pqsig::IdentityBinding> = BTreeMap::new();
         for _ in 0..CONTINUATIONS_MAX {
             let mut q = format!(
                 "{}?chain={chain}&pin={pin}&from={from}",
@@ -522,6 +544,17 @@ impl Ctx {
             if a.chain != chain {
                 return Err("proof path of another chain".into());
             }
+            for (eid, b) in a.pq_bindings {
+                if let Some(prev) = bindings.get(&eid) {
+                    if prev.mldsa_pk != b.mldsa_pk {
+                        return Err(format!(
+                            "proof path carried conflicting PQ bindings for {eid}"
+                        ));
+                    }
+                } else {
+                    bindings.insert(eid, b);
+                }
+            }
             out.extend(
                 Chain {
                     chain: a.chain,
@@ -534,7 +567,14 @@ impl Ctx {
                 _ => break,
             }
         }
-        Ok(rosters::verified(out))
+        let pinned = self.all_pq_pins();
+        let (verified, learned) = rosters::verified_with_pq(out, &pinned, &bindings);
+        for (eid, pk) in learned {
+            if let Err(e) = self.pin_pq_key(&eid, &pk) {
+                tracing::warn!(%eid, "241: failed to pin proof-path PQ key: {e}");
+            }
+        }
+        Ok(verified)
     }
 
     /// Proof paths of `chain` from up to [`TARGETS_MAX`] of `targets` (asking until
