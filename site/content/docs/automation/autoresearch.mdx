@@ -107,7 +107,7 @@ World studies touch live systems, so they have extra rules:
 - the **run table**: every experiment, its verdict and its notes, with detail per experiment,
 - when finished, the **changesets**: independent changes to review and merge, plus the holdout result and the report.
 
-The study's routine also appears in Routines with a `study` badge and its headline. In the terminal UI, `/autoresearch` lists studies, `/autoresearch <slug>` opens one, `/autoresearch pause|resume|stop|stop_now <slug>` and `/autoresearch steer <slug> <text>` act directly, and anything else is treated as a goal.
+The study's routine also appears in Routines with a `study` badge and its headline. In the terminal UI, `/autoresearch` (or `/autoresearch list`) lists studies, `/autoresearch <slug>` opens one, `/autoresearch pause|resume|stop|stop_now <slug>` and `/autoresearch steer <slug> <text>` act directly, and anything else is treated as a goal.
 
 ## Tools
 
@@ -147,8 +147,11 @@ Settings › Autoresearch (under the Agent settings) edits the `autoresearch:` s
 | `pause.crash_streak` / `custody_refusals` | `4` / `2` | Consecutive crashes or custody refusals that pause the study. |
 | `review.model` | unset | Unset: first configured model of another vendor than the executor, else the executor. `off` disables review. |
 | `review.on_suspicious` | `revert` | `revert` or `flag`. |
+| `review.effort` | unset | Reasoning effort for the reviewer (unset: no reasoning setting). |
 | `review.pause_after` | `3` | Review flags that pause the study. |
 | `models.executor` / `advisor` | unset | Executor defaults to `agent.model`; advisor to the Advisor model, else the executor. The advisor is consulted once at a plateau. |
+| `models.executor_effort` / `advisor_effort` | unset | Reasoning effort beside each model; the executor's falls back to `agent.effort`. |
+| `brief.*` | `max_bytes: 12288, recent: 8, dead_ends: 30, ideas: 12, playbook_bytes: 4096, code_map_tokens: 1200` | Caps on the brief a fire receives (`experiment_notes` refuses a playbook above `playbook_bytes`). |
 | `novelty.threshold` | `0.6` | Similarity to a past discard that counts as a repeat. |
 | `bench` | `lock: builtin, max_load: 0.5, wait: 20m` | Bench slot and load wait. |
 | `max_parallel` | `4` | Largest `parallel` a study may ask for. |
