@@ -27,7 +27,9 @@ use kameo::message::{Context, Message};
 use kameo::reply::DelegatedReply;
 use link::LinkEvent;
 use link::conn::PairHello;
-use link::identity::{Identity, MLKEM768_PK_LEN, b64, decode_mlkem_pub, now_ms};
+use link::identity::{
+    Identity, MLDSA65_PK_LEN, MLKEM768_PK_LEN, b64, decode_mlkem_pub, decode_mldsa_pub, now_ms,
+};
 use link::pairing::Parsed;
 use runtime::Runtime;
 use tokio::time::Instant;
@@ -147,10 +149,10 @@ impl Ctx {
         if row.revoked {
             return None;
         }
-        let mlkem_pub = match row.mlkem_pub_bytes() {
-            Ok(pk) => pk,
+        let (mlkem_pub, mldsa_pub) = match row.pq_keys() {
+            Ok(keys) => keys,
             Err(e) => {
-                tracing::warn!("node {}: {e}; refusing to downgrade to link-1", row.name);
+                tracing::warn!("node {}: {e}; refusing to downgrade", row.name);
                 return None;
             }
         };
@@ -163,6 +165,7 @@ impl Ctx {
                 relay: row.relay.clone(),
                 harness_pub: row.key,
                 mlkem_pub,
+                mldsa_pub,
                 identity: self.identity.clone(),
                 online: live.online.clone(),
                 children: live.children.clone(),
@@ -272,7 +275,7 @@ async fn control(ctx: Arc<Ctx>, id: String, cancel: CancellationToken) {
             }
             Ok(Ended::RefusedPinned) => {
                 tracing::warn!(
-                    "node {id}: handshake refused (CLOSE 3) with pinned ML-KEM key; retrying in {PINNED_REFUSED_BACKOFF:?}"
+                    "node {id}: handshake refused (CLOSE 3) with pinned PQ key; retrying in {PINNED_REFUSED_BACKOFF:?}"
                 );
                 pinned_refused = true;
             }
@@ -306,13 +309,14 @@ async fn control(ctx: Arc<Ctx>, id: String, cancel: CancellationToken) {
 /// One socket: park until `PRESENCE 1`, handshake, `info`, then hold until
 /// the conn closes or `cancel`.
 async fn session(ctx: &Arc<Ctx>, id: &str, cancel: &CancellationToken) -> anyhow::Result<Ended> {
-    let (relay, key, mlkem_pub) = {
+    let (relay, key, mlkem_pub, mldsa_pub) = {
         let st = ctx.lock();
         let row = st
             .store
             .by_id(id)
             .ok_or_else(|| anyhow::anyhow!("row gone"))?;
-        (row.relay.clone(), row.key, row.mlkem_pub_bytes()?)
+        let (kem, dsa) = row.pq_keys()?;
+        (row.relay.clone(), row.key, kem, dsa)
     };
     let mut sock = tokio::select! {
         _ = cancel.cancelled() => return Ok(Ended::Closed(None)),
@@ -329,26 +333,43 @@ async fn session(ctx: &Arc<Ctx>, id: &str, cancel: &CancellationToken) -> anyhow
             None => anyhow::bail!("relay closed the socket while parked"),
         }
     }
-    let (transport, hello_bytes) =
-        match conn::handshake(&mut sock, &ctx.identity, &key, mlkem_pub.as_ref(), 0).await {
-            Ok(t) => t,
-            Err(HandshakeError::Refused) => {
-                return Ok(if mlkem_pub.is_some() {
-                    Ended::RefusedPinned
-                } else {
-                    Ended::Revoked
-                });
-            }
-            Err(HandshakeError::Offline) => return Ok(Ended::Closed(None)),
-            Err(HandshakeError::Other(e)) => return Err(e),
-        };
-    // 241 §3.4: opportunistically learn `mlkem_pub` on a link-1 session (never overwrite an
-    // already pinned key).
+    let (transport, hello_bytes) = match conn::handshake(
+        &mut sock,
+        &ctx.identity,
+        &key,
+        mlkem_pub.as_ref(),
+        mldsa_pub.as_ref(),
+        0,
+    )
+    .await
+    {
+        Ok(t) => t,
+        Err(HandshakeError::Refused) => {
+            return Ok(if mlkem_pub.is_some() || mldsa_pub.is_some() {
+                Ended::RefusedPinned
+            } else {
+                Ended::Revoked
+            });
+        }
+        Err(HandshakeError::Offline) => return Ok(Ended::Closed(None)),
+        Err(HandshakeError::Other(e)) => return Err(e),
+    };
+    // 241 §3.4 & link-3 §2.3 C.1: opportunistically learn `mlkem_pub` (on link-1) and
+    // `mldsa_pub` (on link-2/link-1) from `SessionHello`, never overwriting already-pinned keys.
+    let parsed_hello = serde_json::from_slice::<conn::SessionHello>(&hello_bytes).ok();
     let learned_mlkem = if mlkem_pub.is_none() {
-        serde_json::from_slice::<conn::SessionHello>(&hello_bytes)
-            .ok()
-            .and_then(|h| h.mlkem_pub)
+        parsed_hello
+            .as_ref()
+            .and_then(|h| h.mlkem_pub.clone())
             .filter(|s| decode_mlkem_pub(s).is_some())
+    } else {
+        None
+    };
+    let learned_mldsa = if mldsa_pub.is_none() && (mlkem_pub.is_some() || learned_mlkem.is_some()) {
+        parsed_hello
+            .as_ref()
+            .and_then(|h| h.mldsa_pub.clone())
+            .filter(|s| decode_mldsa_pub(s).is_some())
     } else {
         None
     };
@@ -367,8 +388,21 @@ async fn session(ctx: &Arc<Ctx>, id: &str, cancel: &CancellationToken) -> anyhow
         if row.mlkem_pub.is_none()
             && let Some(pk) = learned_mlkem
         {
-            tracing::info!("node {}: learned ML-KEM key from SessionHello; upgrading to link-2", row.name);
+            tracing::info!(
+                "node {}: learned ML-KEM key from SessionHello; upgrading to link-2",
+                row.name
+            );
             row.mlkem_pub = Some(pk);
+        }
+        if row.mldsa_pub.is_none()
+            && row.mlkem_pub.is_some()
+            && let Some(pk) = learned_mldsa
+        {
+            tracing::info!(
+                "node {}: learned ML-DSA key from SessionHello; upgrading to link-3",
+                row.name
+            );
+            row.mldsa_pub = Some(pk);
         }
         let pending = row.revoke_pending.clone();
         if let Err(e) = store.save() {
@@ -457,7 +491,7 @@ fn precheck(
     given: Option<&str>,
 ) -> Result<(Parsed, String), String> {
     let parsed = link::pairing::parse(key)
-        .ok_or("not a pairing key (expected https://<relay>/link#1.… or #2.…)")?;
+        .ok_or("not a pairing key (expected https://<relay>/link#1.…, #2.…, or #3.…)")?;
     if parsed.relay_host.is_empty() {
         return Err("pairing key has no relay host".into());
     }
@@ -507,13 +541,17 @@ async fn add(ctx: Arc<Ctx>, m: Add) -> Result<Node, String> {
         platform: "theuth".to_owned(),
         pending: parsed.pending.clone(),
         mlkem_pub: ctx.identity.mlkem.as_ref().map(|m| m.public_b64()),
+        mldsa_pub: ctx.identity.mldsa.as_ref().map(|m| m.public_b64()),
     };
-    let (transport, accept) = match conn::pair(&mut sock, &ctx.identity, &parsed, &hello).await {
-        Ok(x) => x,
-        Err(HandshakeError::Refused) => return Err("pairing key expired or already used".into()),
-        Err(HandshakeError::Offline) => return Err(format!("{} is offline", parsed.name)),
-        Err(HandshakeError::Other(e)) => return Err(format!("pairing failed: {e:#}")),
-    };
+    let (transport, accept, engine_mldsa_pk) =
+        match conn::pair(&mut sock, &ctx.identity, &parsed, &hello).await {
+            Ok(x) => x,
+            Err(HandshakeError::Refused) => {
+                return Err("pairing key expired or already used".into());
+            }
+            Err(HandshakeError::Offline) => return Err(format!("{} is offline", parsed.name)),
+            Err(HandshakeError::Other(e)) => return Err(format!("pairing failed: {e:#}")),
+        };
     // The first decrypted record enrols us (31 §4.3); discovery now precedes info.
     let rpc = Rpc::new(Channel::new(sock, transport));
     let info = rpc
@@ -533,6 +571,7 @@ async fn add(ctx: Arc<Ctx>, m: Add) -> Result<Node, String> {
         last_seen_ms: 0,
         revoke_pending: Vec::new(),
         mlkem_pub: parsed.mlkem_pub.as_ref().map(|pk| b64(pk)),
+        mldsa_pub: engine_mldsa_pk.as_ref().map(|pk| b64(pk)),
         revoked: false,
     };
     let node = row.node(false, 0);
@@ -553,37 +592,39 @@ async fn fresh_rpc(
     relay: &str,
     key: &[u8; 32],
     mlkem_pub: Option<&[u8; MLKEM768_PK_LEN]>,
+    mldsa_pub: Option<&[u8; MLDSA65_PK_LEN]>,
 ) -> Result<Rpc, String> {
     let mut sock = conn::open(relay, key).await.map_err(|e| format!("{e:#}"))?;
     if conn::presence(&mut sock).await != Some(true) {
         return Err("offline".into());
     }
-    let (transport, _) = conn::handshake(&mut sock, &ctx.identity, key, mlkem_pub, 0)
-        .await
-        .map_err(|e| e.to_string())?;
+    let (transport, _) =
+        conn::handshake(&mut sock, &ctx.identity, key, mlkem_pub, mldsa_pub, 0)
+            .await
+            .map_err(|e| e.to_string())?;
     Ok(Rpc::new(Channel::new(sock, transport)))
 }
 
 /// `Remove` off the mailbox: self-revoke on the node (best effort), then row,
 /// task, registration, event.
 async fn remove(ctx: Arc<Ctx>, id: String) -> Result<(), String> {
-    let (name, live, relay, key, mlkem_pub) = {
+    let (name, live, relay, key, pq_keys) = {
         let mut st = ctx.lock();
         let row = st
             .store
             .by_id(&id)
             .ok_or_else(|| format!("unknown node {id}"))?;
-        let mlkem_pub = row.mlkem_pub_bytes();
+        let pq_keys = row.pq_keys();
         let (name, relay, key) = (row.name.clone(), row.relay.clone(), row.key);
-        (name, st.live.remove(&id), relay, key, mlkem_pub)
+        (name, st.live.remove(&id), relay, key, pq_keys)
     };
     let our = link::devices::device_id(&ctx.identity.public);
     let revoke = async {
         let rpc = match live.as_ref().and_then(|l| l.rpc.clone()) {
             Some(r) => r,
             None => {
-                let pk = mlkem_pub.map_err(|e| e.to_string())?;
-                Arc::new(fresh_rpc(&ctx, &relay, &key, pk.as_ref()).await?)
+                let (kem, dsa) = pq_keys.map_err(|e| e.to_string())?;
+                Arc::new(fresh_rpc(&ctx, &relay, &key, kem.as_ref(), dsa.as_ref()).await?)
             }
         };
         rpc.link_revoke_device(&our).await
@@ -869,6 +910,7 @@ mod tests {
             last_seen_ms: 0,
             revoke_pending: vec![],
             mlkem_pub: None,
+            mldsa_pub: None,
             revoked: false,
         };
         assert_eq!(describe(&row, false), "offline");
@@ -876,5 +918,25 @@ mod tests {
         row.version = "0.4.1".into();
         assert_eq!(describe(&row, true), "linux · theuth 0.4.1");
         assert_eq!(describe(&row, false), "linux · offline");
+    }
+
+    #[test]
+    fn precheck_accepts_v3_pairing_string() {
+        let kem_pk = link::identity::MlKemIdentity::generate().public;
+        let dsa_hash = link::identity::MlDsaIdentity::generate().public_hash();
+        let key = link::pairing::build_v3(
+            "wss://relay.example",
+            &[1; 32],
+            &[2; 32],
+            "pq3-box",
+            None,
+            &kem_pk,
+            &dsa_hash,
+        );
+        let (parsed, name) = precheck(&our(), &[], &BTreeMap::new(), &key, None).unwrap();
+        assert_eq!(parsed.version, 3);
+        assert_eq!(name, "pq3-box");
+        assert_eq!(parsed.mlkem_pub, Some(kem_pk));
+        assert_eq!(parsed.mldsa_hash, Some(dsa_hash));
     }
 }

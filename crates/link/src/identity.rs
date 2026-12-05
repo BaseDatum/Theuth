@@ -1,6 +1,6 @@
-//! Harness X25519 + ML-KEM-768 identity (`<data_dir>/link/identity` and
-//! `<data_dir>/link/identity.mlkem`, 31 §4.1, 241 §3.5) and the Noise / HKDF
-//! constants every handshake shares.
+//! Harness X25519 + ML-KEM-768 + ML-DSA-65 identity (`<data_dir>/link/identity`,
+//! `<data_dir>/link/identity.mlkem`, and `<data_dir>/link/identity.mldsa`, 31 §4.1, 241 §3.5,
+//! 241 link-3 §3) and the Noise / HKDF / ML-DSA constants every handshake shares.
 
 use std::path::Path;
 
@@ -20,8 +20,10 @@ pub const SUITE: &str = "25519_AESGCM_SHA256";
 pub const PROTOCOL: &str = "theuth-link-1";
 /// Link-2 post-quantum hybrid subprotocol / prologue prefix (241 §4.1).
 pub const PROTOCOL_V2: &str = "theuth-link-2";
-/// WebSocket `Sec-WebSocket-Protocol` offer order for v2-capable clients/uplinks (241 §4.1).
-pub const SUBPROTOCOLS: &str = "theuth-link-2, theuth-link-1";
+/// Link-3 post-quantum hybrid confidentiality + ML-DSA-65 auth subprotocol / prologue prefix (241 link-3 §3).
+pub const PROTOCOL_V3: &str = "theuth-link-3";
+/// WebSocket `Sec-WebSocket-Protocol` offer order for v3-capable clients/uplinks (241 link-3 §3).
+pub const SUBPROTOCOLS: &str = "theuth-link-3, theuth-link-2, theuth-link-1";
 
 /// FIPS 203 ML-KEM-768 seed length (`d ‖ z`, bytes).
 pub const MLKEM768_SEED_LEN: usize = 64;
@@ -32,14 +34,32 @@ pub const MLKEM768_CT_LEN: usize = 1088;
 /// FIPS 203 ML-KEM-768 shared secret length (bytes).
 pub const MLKEM768_SS_LEN: usize = 32;
 
+/// FIPS 204 ML-DSA-65 seed length (bytes).
+pub const MLDSA65_SEED_LEN: usize = pqsig::SEED_LEN;
+/// FIPS 204 ML-DSA-65 verifying (public) key length (bytes).
+pub const MLDSA65_PK_LEN: usize = pqsig::PK_LEN;
+/// FIPS 204 ML-DSA-65 signature length (bytes).
+pub const MLDSA65_SIG_LEN: usize = pqsig::SIG_LEN;
+
 /// RFC 5869 HKDF-SHA256 salt for `theuth-link-2` (241 §4.1).
 pub const HKDF_SALT_V2: &[u8] = b"theuth-link-2";
-/// HKDF `info` for `theuth-link-2` pairing handshakes (`IKpsk2`).
+/// RFC 5869 HKDF-SHA256 salt for `theuth-link-3` (241 link-3 §3).
+pub const HKDF_SALT_V3: &[u8] = b"theuth-link-3";
+/// HKDF `info` for `theuth-link-2` / `theuth-link-3` pairing handshakes (`IKpsk2`).
 pub const HKDF_INFO_PAIR: &[u8] = b"pair";
-/// HKDF `info` for `theuth-link-2` session handshakes (`IKpsk2`).
+/// HKDF `info` for `theuth-link-2` / `theuth-link-3` session handshakes (`IKpsk2`).
 pub const HKDF_INFO_SESSION: &[u8] = b"session";
-/// HKDF `info` for `theuth-link-2` relay uplink handshakes (`NKpsk2`).
+/// HKDF `info` for `theuth-link-2` / `theuth-link-3` relay uplink handshakes (`NKpsk2`).
 pub const HKDF_INFO_UPLINK: &[u8] = b"uplink";
+
+/// ML-DSA-65 domain-separation tag for responder (`EngineAuth`) channel-binding signatures (26 B).
+pub const ENGINE_AUTH_TAG_V3: &[u8] = b"theuth-link-3/engine-auth\0";
+/// ML-DSA-65 domain-separation tag for initiator (`DeviceAuth`) channel-binding signatures (26 B).
+pub const DEVICE_AUTH_TAG_V3: &[u8] = b"theuth-link-3/device-auth\0";
+/// Version byte of `EngineAuth` / `DeviceAuth` raw Noise Transport Record #0 frames.
+pub const AUTH_VERSION_V3: u8 = 0x03;
+/// Flag bit 0 (`PK_PRESENT`) of `EngineAuth` / `DeviceAuth` frames; bits 1..7 MUST be 0.
+pub const AUTH_FLAG_PK: u8 = 0x01;
 
 /// Independent ML-KEM-768 static keypair derived from a 64-byte FIPS 203 seed (`d ‖ z`).
 #[derive(Clone)]
@@ -93,7 +113,62 @@ impl MlKemIdentity {
     }
 }
 
-/// The harness static keypair and its derived id (plus optional independent ML-KEM-768 keypair).
+/// Independent ML-DSA-65 static signing keypair derived from a 32-byte FIPS 204 seed.
+#[derive(Clone)]
+pub struct MlDsaIdentity {
+    seed: Zeroizing<[u8; MLDSA65_SEED_LEN]>,
+    sk: pqsig::SigningKey,
+    /// Decoded FIPS 204 verifying key.
+    pub verifying_key: pqsig::VerifyingKey,
+    /// Serialized 1,952-byte ML-DSA-65 verifying (public) key.
+    pub public: [u8; MLDSA65_PK_LEN],
+}
+
+impl MlDsaIdentity {
+    /// Derive an ML-DSA-65 keypair from its 32-byte FIPS 204 seed.
+    pub fn from_seed(seed: &[u8; MLDSA65_SEED_LEN]) -> Self {
+        let mut owned = Zeroizing::new([0u8; MLDSA65_SEED_LEN]);
+        owned.copy_from_slice(seed);
+        let sk = pqsig::SigningKey::from_seed(&owned);
+        let verifying_key = sk.verifying_key();
+        let public = verifying_key.to_bytes();
+        Self {
+            seed: owned,
+            sk,
+            verifying_key,
+            public,
+        }
+    }
+
+    /// Generate a fresh random ML-DSA-65 keypair.
+    pub fn generate() -> Self {
+        let mut seed = Zeroizing::new([0u8; MLDSA65_SEED_LEN]);
+        rand::fill(&mut *seed);
+        Self::from_seed(&seed)
+    }
+
+    /// The 32-byte FIPS 204 seed.
+    pub fn seed(&self) -> &[u8; MLDSA65_SEED_LEN] {
+        &self.seed
+    }
+
+    /// `base64url_nopad(public)` (2,603 ASCII chars).
+    pub fn public_b64(&self) -> String {
+        b64(&self.public)
+    }
+
+    /// `SHA-256(public)` (32 bytes).
+    pub fn public_hash(&self) -> [u8; 32] {
+        self.verifying_key.sha256()
+    }
+
+    /// Sign `tag ‖ body` deterministically under FIPS 204 Algorithm 2 (`ctx = b""`).
+    pub fn sign_tagged(&self, tag: &[u8], body: &[u8]) -> [u8; MLDSA65_SIG_LEN] {
+        self.sk.sign_tagged(tag, body).to_bytes()
+    }
+}
+
+/// The harness static keypair and its derived id (plus optional independent ML-KEM-768 and ML-DSA-65 keypairs).
 #[derive(Clone)]
 pub struct Identity {
     /// X25519 private scalar as snow stores it.
@@ -104,11 +179,13 @@ pub struct Identity {
     pub id: String,
     /// Independent ML-KEM-768 static identity (`None` for link-1-only identities).
     pub mlkem: Option<MlKemIdentity>,
+    /// Independent ML-DSA-65 static identity (`None` for link-1/link-2-only identities).
+    pub mldsa: Option<MlDsaIdentity>,
 }
 
 impl Identity {
-    /// Load `<dir>/identity` (32B X25519) and `<dir>/identity.mlkem` (64B FIPS 203 seed),
-    /// lazily creating either file owner-only (`0600`) when absent.
+    /// Load `<dir>/identity` (32B X25519), `<dir>/identity.mlkem` (64B FIPS 203 seed), and
+    /// `<dir>/identity.mldsa` (32B FIPS 204 seed), lazily creating missing files owner-only (`0600`).
     pub fn load_or_create(dir: &Path) -> anyhow::Result<Self> {
         let path = dir.join("identity");
         let private: [u8; 32] = match std::fs::read(&path) {
@@ -140,12 +217,14 @@ impl Identity {
         };
 
         let mlkem_path = dir.join("identity.mlkem");
-        let mlkem_seed = load_or_create_mlkem_seed(dir, &mlkem_path)?;
+        let mlkem_seed = load_or_create_seed::<MLKEM768_SEED_LEN>(dir, &mlkem_path, "identity.mlkem")?;
+        let mldsa_path = dir.join("identity.mldsa");
+        let mldsa_seed = load_or_create_seed::<MLDSA65_SEED_LEN>(dir, &mldsa_path, "identity.mldsa")?;
 
-        Ok(Self::from_private_and_mlkem(private, &mlkem_seed))
+        Ok(Self::from_private_and_pq(private, &mlkem_seed, &mldsa_seed))
     }
 
-    /// Derive public key and id from a private X25519 scalar (link-1-only: `mlkem = None`).
+    /// Derive public key and id from a private X25519 scalar (link-1-only: `mlkem = None`, `mldsa = None`).
     pub fn from_private(private: [u8; 32]) -> Self {
         let public = public_of(&private);
         Self {
@@ -153,10 +232,11 @@ impl Identity {
             public,
             id: b64(&public),
             mlkem: None,
+            mldsa: None,
         }
     }
 
-    /// Derive an X25519 + ML-KEM-768 identity from both private seeds.
+    /// Derive an X25519 + ML-KEM-768 identity from both private seeds (link-2-only: `mldsa = None`).
     pub fn from_private_and_mlkem(
         private: [u8; 32],
         mlkem_seed: &[u8; MLKEM768_SEED_LEN],
@@ -167,6 +247,23 @@ impl Identity {
             public,
             id: b64(&public),
             mlkem: Some(MlKemIdentity::from_seed(mlkem_seed)),
+            mldsa: None,
+        }
+    }
+
+    /// Derive a full link-3 X25519 + ML-KEM-768 + ML-DSA-65 identity from all three seeds.
+    pub fn from_private_and_pq(
+        private: [u8; 32],
+        mlkem_seed: &[u8; MLKEM768_SEED_LEN],
+        mldsa_seed: &[u8; MLDSA65_SEED_LEN],
+    ) -> Self {
+        let public = public_of(&private);
+        Self {
+            private,
+            public,
+            id: b64(&public),
+            mlkem: Some(MlKemIdentity::from_seed(mlkem_seed)),
+            mldsa: Some(MlDsaIdentity::from_seed(mldsa_seed)),
         }
     }
 
@@ -175,9 +272,22 @@ impl Identity {
         private: [u8; 32],
         mlkem_seed: Option<&[u8; MLKEM768_SEED_LEN]>,
     ) -> Self {
-        match mlkem_seed {
-            Some(seed) => Self::from_private_and_mlkem(private, seed),
-            None => Self::from_private(private),
+        Self::from_private_with_opt_pq(private, mlkem_seed, None)
+    }
+
+    /// Derive an identity from a private X25519 scalar and optional ML-KEM-768 / ML-DSA-65 seeds.
+    pub fn from_private_with_opt_pq(
+        private: [u8; 32],
+        mlkem_seed: Option<&[u8; MLKEM768_SEED_LEN]>,
+        mldsa_seed: Option<&[u8; MLDSA65_SEED_LEN]>,
+    ) -> Self {
+        let public = public_of(&private);
+        Self {
+            private,
+            public,
+            id: b64(&public),
+            mlkem: mlkem_seed.map(MlKemIdentity::from_seed),
+            mldsa: mldsa_seed.map(MlDsaIdentity::from_seed),
         }
     }
 
@@ -189,6 +299,21 @@ impl Identity {
     /// The 64-byte ML-KEM-768 seed, if present.
     pub fn mlkem_seed(&self) -> Option<&[u8; MLKEM768_SEED_LEN]> {
         self.mlkem.as_ref().map(MlKemIdentity::seed)
+    }
+
+    /// The 1,952-byte ML-DSA-65 public key, if present.
+    pub fn mldsa_public(&self) -> Option<&[u8; MLDSA65_PK_LEN]> {
+        self.mldsa.as_ref().map(|m| &m.public)
+    }
+
+    /// The 32-byte ML-DSA-65 seed, if present.
+    pub fn mldsa_seed(&self) -> Option<&[u8; MLDSA65_SEED_LEN]> {
+        self.mldsa.as_ref().map(MlDsaIdentity::seed)
+    }
+
+    /// `SHA-256(mldsa_public)`, if present.
+    pub fn mldsa_hash(&self) -> Option<[u8; 32]> {
+        self.mldsa.as_ref().map(MlDsaIdentity::public_hash)
     }
 
     /// `"theuth-link-1" ‖ harness_id` as bytes.
@@ -206,6 +331,18 @@ impl Identity {
             .as_ref()
             .map(|m| prologue_v2_for(&self.public, &m.public))
     }
+
+    /// `theuth-link-3` 120-byte prologue:
+    /// `"theuth-link-3" ‖ harness_id ‖ SHA-256(mlkem_pub) ‖ SHA-256(mldsa_pub)`.
+    /// `None` unless this identity carries both ML-KEM and ML-DSA keys.
+    pub fn prologue_v3(&self) -> Option<[u8; 120]> {
+        match (self.mlkem.as_ref(), self.mldsa.as_ref()) {
+            (Some(kem), Some(dsa)) => {
+                Some(prologue_v3_for(&self.public, &kem.public, &dsa.public_hash()))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Build the 88-byte `theuth-link-2` prologue (241 §4.1):
@@ -219,6 +356,29 @@ pub fn prologue_v2_for(harness_pub: &[u8; 32], mlkem_pub: &[u8; MLKEM768_PK_LEN]
     out[13..56].copy_from_slice(id.as_bytes());
     out[56..88].copy_from_slice(&pk_hash);
     out
+}
+
+/// Build the 120-byte `theuth-link-3` prologue (241 link-3 §3):
+/// `b"theuth-link-3" (13B) ‖ ASCII(base64url_nopad(resp_x25519_pub)) (43B) ‖ SHA-256(resp_mlkem_pub) (32B) ‖ mldsa_hash (32B)`.
+pub fn prologue_v3_for(
+    harness_pub: &[u8; 32],
+    mlkem_pub: &[u8; MLKEM768_PK_LEN],
+    mldsa_hash: &[u8; 32],
+) -> [u8; 120] {
+    let id = b64(harness_pub);
+    debug_assert_eq!(id.len(), 43);
+    let kem_hash = Sha256::digest(mlkem_pub);
+    let mut out = [0u8; 120];
+    out[..13].copy_from_slice(PROTOCOL_V3.as_bytes());
+    out[13..56].copy_from_slice(id.as_bytes());
+    out[56..88].copy_from_slice(&kem_hash);
+    out[88..120].copy_from_slice(mldsa_hash);
+    out
+}
+
+/// Compute `SHA-256(mldsa_pub)` (32 bytes).
+pub fn mldsa_pub_hash(mldsa_pub: &[u8; MLDSA65_PK_LEN]) -> [u8; 32] {
+    Sha256::digest(mldsa_pub).into()
 }
 
 /// RFC 5869 HKDF-SHA256 producing a single 32-byte output block (241 §3.2, §4.1):
@@ -256,6 +416,105 @@ pub fn derive_session_psk(mlkem_ss: &[u8; MLKEM768_SS_LEN]) -> Zeroizing<[u8; 32
 /// Derive the `theuth-link-2` uplink (`NKpsk2`) Noise `psk2` from `mlkem_ss` (241 §4.1).
 pub fn derive_uplink_psk(mlkem_ss: &[u8; MLKEM768_SS_LEN]) -> Zeroizing<[u8; 32]> {
     hkdf_sha256_32(HKDF_SALT_V2, mlkem_ss, HKDF_INFO_UPLINK)
+}
+
+/// Derive the `theuth-link-3` pairing Noise `psk2` from `pairing_psk ‖ mlkem_ss` (241 link-3 §3).
+pub fn derive_pair_psk_v3(
+    pairing_psk: &[u8; 32],
+    mlkem_ss: &[u8; MLKEM768_SS_LEN],
+) -> Zeroizing<[u8; 32]> {
+    let mut ikm = Zeroizing::new([0u8; 64]);
+    ikm[..32].copy_from_slice(pairing_psk);
+    ikm[32..].copy_from_slice(mlkem_ss);
+    hkdf_sha256_32(HKDF_SALT_V3, ikm.as_slice(), HKDF_INFO_PAIR)
+}
+
+/// Derive the `theuth-link-3` session Noise `psk2` from `mlkem_ss` (241 link-3 §3).
+pub fn derive_session_psk_v3(mlkem_ss: &[u8; MLKEM768_SS_LEN]) -> Zeroizing<[u8; 32]> {
+    hkdf_sha256_32(HKDF_SALT_V3, mlkem_ss, HKDF_INFO_SESSION)
+}
+
+/// Validate a 1,952-byte ML-DSA-65 verifying key per FIPS 204.
+pub fn validate_mldsa_pub(pk: &[u8; MLDSA65_PK_LEN]) -> anyhow::Result<pqsig::VerifyingKey> {
+    pqsig::VerifyingKey::from_bytes(pk).map_err(|_| anyhow::anyhow!("invalid ML-DSA-65 public key"))
+}
+
+/// Decode and FIPS 204-validate a base64url-encoded ML-DSA-65 verifying key.
+pub fn decode_mldsa_pub(s: &str) -> Option<[u8; MLDSA65_PK_LEN]> {
+    let raw = unb64(s)?;
+    let arr: [u8; MLDSA65_PK_LEN] = raw.try_into().ok()?;
+    validate_mldsa_pub(&arr).ok()?;
+    Some(arr)
+}
+
+/// Verify an ML-DSA-65 signature over `tag ‖ body` (`ctx = b""`) under `pk`.
+pub fn verify_mldsa_tagged(
+    pk: &[u8; MLDSA65_PK_LEN],
+    tag: &[u8],
+    body: &[u8],
+    sig: &[u8; MLDSA65_SIG_LEN],
+) -> bool {
+    let Ok(vk) = pqsig::VerifyingKey::from_bytes(pk) else {
+        return false;
+    };
+    let Ok(sig) = pqsig::Signature::from_bytes(sig) else {
+        return false;
+    };
+    vk.verify_tagged(tag, body, &sig).is_ok()
+}
+
+/// Encode a `theuth-link-3` `EngineAuth` or `DeviceAuth` plaintext frame (241 link-3 §3):
+/// - `pk = None`: `0x03 ‖ 0x00 ‖ sig[3309]` (3,311 B)
+/// - `pk = Some(pk)`: `0x03 ‖ 0x01 ‖ pk[1952] ‖ sig[3309]` (5,263 B)
+pub fn encode_auth_frame(
+    pk: Option<&[u8; MLDSA65_PK_LEN]>,
+    sig: &[u8; MLDSA65_SIG_LEN],
+) -> Vec<u8> {
+    let cap = 2 + pk.map_or(0, |_| MLDSA65_PK_LEN) + MLDSA65_SIG_LEN;
+    let mut out = Vec::with_capacity(cap);
+    out.push(AUTH_VERSION_V3);
+    out.push(if pk.is_some() { AUTH_FLAG_PK } else { 0x00 });
+    if let Some(pk) = pk {
+        out.extend_from_slice(pk);
+    }
+    out.extend_from_slice(sig);
+    out
+}
+
+/// Decode and strictly validate a `theuth-link-3` `EngineAuth` or `DeviceAuth` plaintext frame:
+/// - version MUST be `0x03` (`AUTH_VERSION_V3`)
+/// - reserved flag bits 1..7 MUST be 0
+/// - `PK_PRESENT` (`0x01`) MUST equal `expect_pk`
+/// - exact byte length MUST match `3311` (`!expect_pk`) or `5263` (`expect_pk`).
+pub fn decode_auth_frame(
+    plain: &[u8],
+    expect_pk: bool,
+) -> Option<(Option<[u8; MLDSA65_PK_LEN]>, [u8; MLDSA65_SIG_LEN])> {
+    if plain.len() < 2 || plain[0] != AUTH_VERSION_V3 {
+        return None;
+    }
+    let flags = plain[1];
+    if (flags & !AUTH_FLAG_PK) != 0 {
+        return None;
+    }
+    let has_pk = (flags & AUTH_FLAG_PK) != 0;
+    if has_pk != expect_pk {
+        return None;
+    }
+    if has_pk {
+        if plain.len() != 2 + MLDSA65_PK_LEN + MLDSA65_SIG_LEN {
+            return None;
+        }
+        let pk: [u8; MLDSA65_PK_LEN] = plain[2..2 + MLDSA65_PK_LEN].try_into().ok()?;
+        let sig: [u8; MLDSA65_SIG_LEN] = plain[2 + MLDSA65_PK_LEN..].try_into().ok()?;
+        Some((Some(pk), sig))
+    } else {
+        if plain.len() != 2 + MLDSA65_SIG_LEN {
+            return None;
+        }
+        let sig: [u8; MLDSA65_SIG_LEN] = plain[2..].try_into().ok()?;
+        Some((None, sig))
+    }
 }
 
 /// Validate a 1,184-byte ML-KEM-768 encapsulation key per FIPS 203 modulus checks.
@@ -316,57 +575,58 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     platform::files::create_private(path, bytes)
 }
 
-/// Load `<dir>/identity.mlkem` (64-byte FIPS 203 seed), creating it atomically when missing
-/// (write to 0600 sibling temp file, fsync, `hard_link` to preserve `AlreadyExists` race
-/// semantics, then unlink temp). A 0-byte or wrong-length file is treated as corrupt (e.g. a
-/// crash during an older write) and regenerated atomically with a warning.
-fn load_or_create_mlkem_seed(
+/// Load an `N`-byte PQ seed file (`identity.mlkem` or `identity.mldsa`), creating it atomically
+/// when missing (write to 0600 sibling temp file, fsync, `hard_link` to preserve `AlreadyExists`
+/// race semantics, then unlink temp). A 0-byte or wrong-length file is treated as corrupt (e.g.
+/// a crash during an older write) and regenerated atomically with a warning.
+fn load_or_create_seed<const N: usize>(
     dir: &Path,
-    mlkem_path: &Path,
-) -> anyhow::Result<Zeroizing<[u8; MLKEM768_SEED_LEN]>> {
-    let parse = |bytes: &[u8]| -> Option<Zeroizing<[u8; MLKEM768_SEED_LEN]>> {
-        if bytes.len() != MLKEM768_SEED_LEN {
+    seed_path: &Path,
+    label: &str,
+) -> anyhow::Result<Zeroizing<[u8; N]>> {
+    let parse = |bytes: &[u8]| -> Option<Zeroizing<[u8; N]>> {
+        if bytes.len() != N {
             return None;
         }
-        let mut seed = Zeroizing::new([0u8; MLKEM768_SEED_LEN]);
+        let mut seed = Zeroizing::new([0u8; N]);
         seed.copy_from_slice(bytes);
         Some(seed)
     };
-    let regenerate = |reason: &str, len: usize| -> anyhow::Result<Zeroizing<[u8; MLKEM768_SEED_LEN]>> {
+    let regenerate = |reason: &str, len: usize| -> anyhow::Result<Zeroizing<[u8; N]>> {
         tracing::warn!(
-            path = %mlkem_path.display(),
+            path = %seed_path.display(),
             len,
-            expected = MLKEM768_SEED_LEN,
+            expected = N,
             "{reason}; regenerating"
         );
-        let mut seed = Zeroizing::new([0u8; MLKEM768_SEED_LEN]);
+        let mut seed = Zeroizing::new([0u8; N]);
         rand::fill(&mut *seed);
         std::fs::create_dir_all(dir)?;
-        replace_private_atomic(mlkem_path, seed.as_slice())?;
+        replace_private_atomic(seed_path, seed.as_slice())?;
         Ok(seed)
     };
 
-    match std::fs::read(mlkem_path) {
+    match std::fs::read(seed_path) {
         Ok(raw) => {
             let raw = Zeroizing::new(raw);
             if let Some(seed) = parse(&raw) {
                 Ok(seed)
             } else {
-                regenerate("corrupt identity.mlkem", raw.len())
+                regenerate(&format!("corrupt {label}"), raw.len())
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let mut seed = Zeroizing::new([0u8; MLKEM768_SEED_LEN]);
+            let mut seed = Zeroizing::new([0u8; N]);
             rand::fill(&mut *seed);
             std::fs::create_dir_all(dir)?;
-            match create_private_atomic(mlkem_path, seed.as_slice()) {
+            match create_private_atomic(seed_path, seed.as_slice()) {
                 Ok(()) => Ok(seed),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let raw = Zeroizing::new(std::fs::read(mlkem_path)?);
+                    let raw = Zeroizing::new(std::fs::read(seed_path)?);
                     if let Some(winner) = parse(&raw) {
                         Ok(winner)
                     } else {
-                        regenerate("corrupt identity.mlkem after creation race", raw.len())
+                        regenerate(&format!("corrupt {label} after creation race"), raw.len())
                     }
                 }
                 Err(e) => Err(e.into()),
@@ -519,6 +779,59 @@ mod tests {
         }
 
         // No leftover `.identity.mlkem.*.tmp` files.
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
+    }
+
+    /// 241 link-3 §3: a 0-byte or truncated `identity.mldsa` is regenerated atomically
+    /// without failing startup or altering `identity` or `identity.mlkem`, with 0600 perms
+    /// and no leftover temp files.
+    #[test]
+    fn corrupt_zero_byte_mldsa_file_is_regenerated_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let initial = Identity::load_or_create(dir.path()).unwrap();
+        let mldsa_path = dir.path().join("identity.mldsa");
+        assert_eq!(
+            std::fs::metadata(&mldsa_path).unwrap().len(),
+            MLDSA65_SEED_LEN as u64
+        );
+
+        std::fs::write(&mldsa_path, b"").unwrap();
+        let recovered = Identity::load_or_create(dir.path()).unwrap();
+        assert_eq!(recovered.public, initial.public, "X25519 identity preserved");
+        assert_eq!(
+            recovered.mlkem_public(),
+            initial.mlkem_public(),
+            "ML-KEM identity preserved"
+        );
+        let recovered_pk = *recovered.mldsa_public().expect("mldsa regenerated");
+        assert_eq!(
+            std::fs::metadata(&mldsa_path).unwrap().len(),
+            MLDSA65_SEED_LEN as u64
+        );
+
+        let reloaded = Identity::load_or_create(dir.path()).unwrap();
+        assert_eq!(reloaded.mldsa_public(), Some(&recovered_pk));
+
+        std::fs::write(&mldsa_path, b"short").unwrap();
+        let recovered2 = Identity::load_or_create(dir.path()).unwrap();
+        assert_eq!(recovered2.public, initial.public);
+        assert_eq!(
+            std::fs::metadata(&mldsa_path).unwrap().len(),
+            MLDSA65_SEED_LEN as u64
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&mldsa_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "identity.mldsa must be owner-only 0600");
+        }
+
         let leftovers: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .filter_map(Result::ok)

@@ -479,6 +479,8 @@ mod tests {
                 push,
                 mlkem_pub: None,
                 v2_confirmed_ms: None,
+                mldsa_pub: None,
+                v3_confirmed_ms: None,
             }
         }
 

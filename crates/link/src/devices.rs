@@ -100,6 +100,10 @@ pub struct Row {
     pub mlkem_pub: Option<String>,
     /// Unix ms when this device first completed a `theuth-link-2` pairing or session (241 review fix 4).
     pub v2_confirmed_ms: Option<u64>,
+    /// Device's optional ML-DSA-65 verifying key (base64url, 2,603 chars, 241 link-3 §3).
+    pub mldsa_pub: Option<String>,
+    /// Unix ms when this device first completed a `theuth-link-3` pairing or session (241 link-3 §3).
+    pub v3_confirmed_ms: Option<u64>,
 }
 
 impl Row {
@@ -260,6 +264,61 @@ impl Devices {
         row.v2_confirmed_ms = Some(at_ms);
         let id = row.id.clone();
         self.write(Op::ConfirmV2 { id, at_ms });
+        true
+    }
+
+    /// Whether the active device with `key` has completed a `theuth-link-3` pairing or session.
+    pub fn is_v3_confirmed(&self, key: &[u8; 32]) -> bool {
+        self.by_key(key).is_some_and(|r| r.v3_confirmed_ms.is_some())
+    }
+
+    /// Policy summary for an active device (used by `conn::respond`).
+    pub fn auth_policy(&self, key: &[u8; 32]) -> Option<crate::conn::DeviceAuthPolicy> {
+        let row = self.by_key(key)?;
+        Some(crate::conn::DeviceAuthPolicy {
+            v2_confirmed: row.v2_confirmed_ms.is_some(),
+            v3_confirmed: row.v3_confirmed_ms.is_some(),
+            has_mldsa_pub: row.mldsa_pub.is_some(),
+        })
+    }
+
+    /// Atomically confirm `theuth-link-3` for the active device with `key`:
+    /// pins `mldsa_pub` if currently `None` (never overwrites an existing key),
+    /// stamps `v3_confirmed_ms` if `None`, and stamps `v2_confirmed_ms` if `None`.
+    /// Returns `true` if any column changed.
+    pub fn confirm_v3(
+        &mut self,
+        key: &[u8; 32],
+        mldsa_pub: Option<String>,
+        at_ms: u64,
+    ) -> bool {
+        let Some(row) = self.rows.iter_mut().find(|r| &r.key == key && r.active()) else {
+            return false;
+        };
+        let mut changed = false;
+        if row.mldsa_pub.is_none()
+            && let Some(pk) = mldsa_pub.as_ref()
+        {
+            row.mldsa_pub = Some(pk.clone());
+            changed = true;
+        }
+        if row.v2_confirmed_ms.is_none() {
+            row.v2_confirmed_ms = Some(at_ms);
+            changed = true;
+        }
+        if row.v3_confirmed_ms.is_none() {
+            row.v3_confirmed_ms = Some(at_ms);
+            changed = true;
+        }
+        if !changed {
+            return false;
+        }
+        let id = row.id.clone();
+        self.write(Op::ConfirmV3 {
+            id,
+            mldsa_pub,
+            at_ms,
+        });
         true
     }
 
@@ -531,6 +590,8 @@ mod tests {
             push: None,
             mlkem_pub: None,
             v2_confirmed_ms: None,
+            mldsa_pub: None,
+            v3_confirmed_ms: None,
         }
     }
 
