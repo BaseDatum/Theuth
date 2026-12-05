@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import type { Task } from '@/rpc/bindings/method.roster.output'
 import { receiveComponent } from '@/rpc/bindings/receive'
 import {
-  BOARD_KEY, type BoardSearch, type BoardStore, PRESETS, activePreset, applyFilters, applyPreset, boardEntryRedirect, filterCount, hasOpenBlocker, parseBoardSearch, recallBoard,
+  BOARD_KEY, type BoardSearch, type BoardStore, PRESETS, activePreset, applyBaseFilters, applyFilters, applyPreset, boardEntryRedirect, filterCount, hasOpenBlocker, parseBoardSearch, recallBoard,
   rememberBoard, rememberOpenedTask, resolveView, takeOpenedTask,
 } from './boardMemory'
 
@@ -183,13 +183,16 @@ const task = (t: Partial<Task>): Task =>
 
 const byId = (ts: readonly Task[]): ReadonlyMap<string, Task> => new Map(ts.map((t) => [t.id, t]))
 
+const uuid = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`
+const DOING = uuid(1)
+
 const TASKS = [
   task({ id: 'blocked-person', title: 'Ask Sky about pricing', state: 'blocked', blockers: ['person:sky'], priority: 'high' }),
-  task({ id: 'blocked-task', title: 'Wait for deploy', state: 'blocked', blockers: ['doing'], priority: 'urgent' }),
-  task({ id: 'todo-open', title: 'Draft the landing page', state: 'todo', blockers: ['doing'], priority: 'low' }),
+  task({ id: 'blocked-task', title: 'Wait for deploy', state: 'blocked', blockers: [DOING], priority: 'urgent' }),
+  task({ id: 'todo-open', title: 'Draft the landing page', state: 'todo', blockers: [DOING], priority: 'low' }),
   task({ id: 'todo-resolved', title: 'Copy deck', state: 'todo', blockers: [], resolved_blockers: ['t0'], priority: 'medium' }),
   task({ id: 'todo-free', title: 'Triage alerts', state: 'todo', priority: 'urgent' }),
-  task({ id: 'doing', title: 'Fix the flaky DEPLOY', state: 'doing', priority: 'high' }),
+  task({ id: DOING, title: 'Fix the flaky DEPLOY', state: 'doing', priority: 'high' }),
   task({ id: 'review-me', title: 'Review runbook', state: 'review', owner: { type: 'user' } }),
   task({ id: 'review-other', title: 'Review notes', state: 'review', owner: { type: 'agent', name: 'writer' }, reviewer: { type: 'agent', name: 'ops' } }),
   task({ id: 'done', title: 'Release 0.9', state: 'done', priority: 'low' }),
@@ -201,18 +204,18 @@ const ids = (s: BoardSearch) => applyFilters(TASKS, s, byId(TASKS)).map((t) => t
 test("applyFilters: 'Not blocked' drops the blocked state AND any task with an open blocker, keeps the rest", () => {
   const search = applyPreset({}, 'not-blocked')
   expect(search).toEqual({ hide: ['blocked'], unblocked: true })
-  expect(ids(search)).toEqual(['todo-resolved', 'todo-free', 'doing', 'review-me', 'review-other', 'done', 'backlog'])
+  expect(ids(search)).toEqual(['todo-resolved', 'todo-free', DOING, 'review-me', 'review-other', 'done', 'backlog'])
   // the cancelled switch is separate: off, cancelled is out; on, it is back
   expect(ids({ ...search, cancelled: true })).toContain('cancelled')
 })
 
 test("applyFilters: 'unblocked' alone hides open blockers whatever the state, not the blocked state", () => {
-  expect(ids({ unblocked: true })).toEqual(['todo-resolved', 'todo-free', 'doing', 'review-me', 'review-other', 'done', 'backlog'])
-  expect(ids({ hide: ['blocked'] })).toEqual(['todo-open', 'todo-resolved', 'todo-free', 'doing', 'review-me', 'review-other', 'done', 'backlog'])
+  expect(ids({ unblocked: true })).toEqual(['todo-resolved', 'todo-free', DOING, 'review-me', 'review-other', 'done', 'backlog'])
+  expect(ids({ hide: ['blocked'] })).toEqual(['todo-open', 'todo-resolved', 'todo-free', DOING, 'review-me', 'review-other', 'done', 'backlog'])
 })
 
 test("applyFilters: 'Active' shows only todo, doing and review", () => {
-  expect(ids(applyPreset({}, 'active'))).toEqual(['todo-open', 'todo-resolved', 'todo-free', 'doing', 'review-me', 'review-other'])
+  expect(ids(applyPreset({}, 'active'))).toEqual(['todo-open', 'todo-resolved', 'todo-free', DOING, 'review-me', 'review-other'])
 })
 
 test("applyFilters: 'Needs you' is what the queue counts: blocked on a decision or person, reviews you own", () => {
@@ -220,20 +223,20 @@ test("applyFilters: 'Needs you' is what the queue counts: blocked on a decision 
 })
 
 test('applyFilters: hide combinations, cancelled via hide equals the switch off', () => {
-  expect(ids({ hide: ['done', 'backlog', 'blocked'] })).toEqual(['todo-open', 'todo-resolved', 'todo-free', 'doing', 'review-me', 'review-other'])
+  expect(ids({ hide: ['done', 'backlog', 'blocked'] })).toEqual(['todo-open', 'todo-resolved', 'todo-free', DOING, 'review-me', 'review-other'])
   expect(ids({ cancelled: true, hide: ['cancelled'] })).toEqual(ids({}))
   expect(ids({ cancelled: true })).toContain('cancelled')
 })
 
 test('applyFilters: q is a case-insensitive title substring', () => {
-  expect(ids({ q: 'deploy' })).toEqual(['blocked-task', 'doing'])
+  expect(ids({ q: 'deploy' })).toEqual(['blocked-task', DOING])
   expect(ids({ q: '  REVIEW ' })).toEqual(['review-me', 'review-other'])
   expect(ids({ q: 'zzz' })).toEqual([])
 })
 
 test('applyFilters: prio keeps only the listed priorities', () => {
   expect(ids({ prio: ['urgent'] })).toEqual(['blocked-task', 'todo-free'])
-  expect(ids({ prio: ['urgent', 'high'] })).toEqual(['blocked-person', 'blocked-task', 'todo-free', 'doing'])
+  expect(ids({ prio: ['urgent', 'high'] })).toEqual(['blocked-person', 'blocked-task', 'todo-free', DOING])
 })
 
 test('applyFilters composes with state, agent, machine and cancelled — a hidden state plus that state yields nothing', () => {
@@ -268,25 +271,25 @@ test('presets: applyPreset replaces the filter fields only; activePreset needs a
 // 882: the engine counts a blocker as open only while its task exists and is not done/cancelled; the raw list keeps closed and deleted ones.
 test("a done blocker still listed in `blockers` is not open: shown under 'Not blocked', not under 'Blocked by open tasks'", () => {
   const all = [
-    task({ id: 'dep', state: 'done' }),
-    task({ id: 'dep2', state: 'cancelled' }),
-    task({ id: 'live', state: 'doing' }),
-    task({ id: 'after-done', title: 'after done', state: 'todo', blockers: ['dep'] }),
-    task({ id: 'after-cancelled', title: 'after cancelled', state: 'todo', blockers: ['dep2'] }),
-    task({ id: 'mixed', title: 'one closed one open', state: 'todo', blockers: ['dep', 'live'] }),
+    task({ id: uuid(10), state: 'done' }),
+    task({ id: uuid(11), state: 'cancelled' }),
+    task({ id: uuid(12), state: 'doing' }),
+    task({ id: 'after-done', title: 'after done', state: 'todo', blockers: [uuid(10)] }),
+    task({ id: 'after-cancelled', title: 'after cancelled', state: 'todo', blockers: [uuid(11)] }),
+    task({ id: 'mixed', title: 'one closed one open', state: 'todo', blockers: [uuid(10), uuid(12)] }),
   ]
   const notBlocked = applyFilters(all, applyPreset({}, 'not-blocked'), byId(all)).map((t) => t.id)
   expect(notBlocked).toContain('after-done')
   expect(notBlocked).toContain('after-cancelled')
   expect(notBlocked).not.toContain('mixed')
-  expect(applyFilters(all, { unblocked: true }, byId(all)).map((t) => t.id)).toEqual(['dep', 'live', 'after-done', 'after-cancelled'])
+  expect(applyFilters(all, { unblocked: true }, byId(all)).map((t) => t.id)).toEqual([uuid(10), uuid(12), 'after-done', 'after-cancelled'])
   expect(hasOpenBlocker(all[3]!, byId(all))).toBe(false)
   expect(hasOpenBlocker(all[5]!, byId(all))).toBe(true)
 })
 
 test('a blocker whose task is gone from the full list is deleted, so closed (as the engine); person/decision blockers stay open', () => {
   const all = [
-    task({ id: 'ghost-after', state: 'todo', blockers: ['deleted-task'] }),
+    task({ id: 'ghost-after', state: 'todo', blockers: [uuid(13)] }),
     task({ id: 'person-after', state: 'todo', blockers: ['person:sky'] }),
     task({ id: 'decision-after', state: 'todo', blockers: ['decision:d1'] }),
   ]
@@ -296,7 +299,61 @@ test('a blocker whose task is gone from the full list is deleted, so closed (as 
 })
 
 test('the blocker lookup is the full task map, not the filtered rows: a blocker hidden by the bar still blocks', () => {
-  const blocker = task({ id: 'b1', state: 'doing', project: 'other' })
-  const mine = task({ id: 'mine', state: 'todo', blockers: ['b1'], project: 'sre' })
+  const blocker = task({ id: uuid(14), state: 'doing', project: 'other' })
+  const mine = task({ id: 'mine', state: 'todo', blockers: [uuid(14)], project: 'sre' })
   expect(applyFilters([mine], { unblocked: true }, byId([blocker, mine]))).toEqual([])
+})
+
+// The engine's `closed_task` (ledger.rs): a blocker is closed only when it is a UUID (no ':') naming a task that is done/cancelled or gone.
+// Anything else — free text from `blocked {on}`, the harness's `no continuation`, `person:`/`decision:` refs — is open.
+const blockedOn = (...blockers: string[]) => task({ id: 'subject', state: 'review', blockers })
+
+test.each([
+  ['the harness text `no continuation`', 'no continuation'],
+  ['free text from `blocked {on}`', 'waiting on vendor reply'],
+  ['a person ref', 'person:x'],
+  ['a decision ref', 'decision:y'],
+  ['free text that holds a colon but no UUID', 'see ticket: 42'],
+  ['a UUID with a colon suffix', `${uuid(20)}:note`],
+])('hasOpenBlocker: %s is open', (_name, b) => {
+  expect(hasOpenBlocker(blockedOn(b), byId([]))).toBe(true)
+})
+
+test.each(['todo', 'doing', 'review', 'blocked', 'backlog'] as const)('hasOpenBlocker: a UUID task in %s is open', (state) => {
+  const dep = task({ id: uuid(21), state })
+  expect(hasOpenBlocker(blockedOn(dep.id), byId([dep]))).toBe(true)
+})
+
+test.each(['done', 'cancelled'] as const)('hasOpenBlocker: a %s UUID task is closed', (state) => {
+  const dep = task({ id: uuid(22), state })
+  expect(hasOpenBlocker(blockedOn(dep.id), byId([dep]))).toBe(false)
+})
+
+test('hasOpenBlocker: a UUID missing from the map is a deleted task, closed', () => {
+  expect(hasOpenBlocker(blockedOn(uuid(23)), byId([]))).toBe(false)
+})
+
+test('hasOpenBlocker: an uppercase UUID is still a UUID (Uuid::parse_str is case-insensitive)', () => {
+  const dep = task({ id: 'ABCDEF01-0000-4000-8000-000000000024', state: 'done' })
+  expect(hasOpenBlocker(blockedOn(dep.id), byId([dep]))).toBe(false)
+  expect(hasOpenBlocker(blockedOn(dep.id), byId([]))).toBe(false)
+})
+
+test('hasOpenBlocker: one open blocker among closed ones keeps the task blocked', () => {
+  const done = task({ id: uuid(25), state: 'done' })
+  expect(hasOpenBlocker(blockedOn(done.id, 'no continuation'), byId([done]))).toBe(true)
+})
+
+test("applyFilters: 'Not blocked' hides a review row whose blocker is free text (kept across Blocked → Review)", () => {
+  const all = [task({ id: 'r1', state: 'review', blockers: ['no continuation'] }), task({ id: 'r2', state: 'review', blockers: ['waiting on vendor reply'] }), task({ id: 'r3', state: 'review' })]
+  expect(applyFilters(all, applyPreset({}, 'not-blocked'), byId(all)).map((t) => t.id)).toEqual(['r3'])
+})
+
+test('byId built from the filtered rows loses a hidden blocker: the failure mode the board must avoid (it passes the full map)', () => {
+  const blocker = task({ id: uuid(26), state: 'doing', owner: { type: 'agent', name: 'writer' } })
+  const mine = task({ id: 'mine', state: 'todo', blockers: [uuid(26)], owner: { type: 'user' } })
+  const rows = [blocker, mine]
+  const filtered = applyBaseFilters(rows, { agent: 'user' })
+  expect(applyFilters(filtered, { agent: 'user', unblocked: true }, byId(rows))).toEqual([])
+  expect(applyFilters(filtered, { agent: 'user', unblocked: true }, byId(filtered)).map((t) => t.id)).toEqual(['mine'])
 })
