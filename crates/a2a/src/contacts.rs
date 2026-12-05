@@ -1568,10 +1568,19 @@ impl crate::Ctx {
                 ("pinned_by", pinned_by),
             ],
         ));
-        self.commit_records(w).await?;
+        let agents = self.agents()?;
+        self.ask(
+            &agents,
+            agent::communication::network::WriteContactRecords(w),
+        )
+        .await?;
+        // Close the inviter's window before `reconcile_now` stages the new contact and
+        // publishes `A2aChanged`, so observers never see a newly pinned contact with the
+        // window still open.
         if role == Role::Inviter {
             self.close_window();
         }
+        self.reconcile_now().await?;
         if let Some(net) = self.net() {
             net.join_network().await;
         }
