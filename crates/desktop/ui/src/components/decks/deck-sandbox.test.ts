@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { JSONUIProvider, Renderer, type Spec } from '@json-render/react'
 import { DeckInteractContext, type DeckInteractContextValue } from '@/components/chat/surface/deck-context'
-import { parseActionArgs, registry } from '@/components/chat/surface/registry'
+import { getRegistry, parseActionArgs } from '@/components/chat/surface/registry'
 
 const tauriEnv = vi.hoisted(() => ({
   tauri: false,
@@ -676,7 +676,7 @@ describe('Deck interactive json-render components isolation & L1 control/args ha
   it('keeps ActionButton, StreamControls, and ResultBanner strictly inert outside DeckInteractContext (ordinary chat fences)', async () => {
     await act(async () => {
       root.render(
-        h(JSONUIProvider, { registry, children: h(Renderer, { spec, registry }) }),
+        h(JSONUIProvider, { registry: getRegistry(), children: h(Renderer, { spec, registry: getRegistry() }) }),
       )
     })
 
@@ -725,7 +725,7 @@ describe('Deck interactive json-render components isolation & L1 control/args ha
         h(
           DeckInteractContext.Provider,
           { value: baseCtx },
-          h(JSONUIProvider, { registry, children: h(Renderer, { spec, registry }) }),
+          h(JSONUIProvider, { registry: getRegistry(), children: h(Renderer, { spec, registry: getRegistry() }) }),
         ),
       )
     })
@@ -759,7 +759,7 @@ describe('Deck interactive json-render components isolation & L1 control/args ha
         h(
           DeckInteractContext.Provider,
           { value: { ...baseCtx, scriptRev: null, runtimeState: 'stopped' } },
-          h(JSONUIProvider, { registry, children: h(Renderer, { spec, registry }) }),
+          h(JSONUIProvider, { registry: getRegistry(), children: h(Renderer, { spec, registry: getRegistry() }) }),
         ),
       )
     })
@@ -775,7 +775,7 @@ describe('Deck interactive json-render components isolation & L1 control/args ha
           h(
             DeckInteractContext.Provider,
             { value: { ...baseCtx, scriptRev: 1, runtimeState: st } },
-            h(JSONUIProvider, { registry, children: h(Renderer, { spec, registry }) }),
+            h(JSONUIProvider, { registry: getRegistry(), children: h(Renderer, { spec, registry: getRegistry() }) }),
           ),
         )
       })

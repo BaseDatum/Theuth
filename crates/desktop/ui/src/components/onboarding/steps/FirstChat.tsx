@@ -14,7 +14,7 @@ import { STARTERS, type Starter, type StarterId, starterPrompt } from './content
 /** The side panel: what the card under the pointer or focus produces, and the exact prompt it sends. */
 function Preview({ starter: s }: { starter: Starter }) {
   const Icon = ICON[s.id]
-  const prompt = starterPrompt(s.id, s.id === 'tour' ? MACHINE : s.id === 'research' ? 'your topic' : s.id === 'project' ? 'your folder' : '')
+  const prompt = starterPrompt(s.id, s.id === 'tour' ? machine() : s.id === 'research' ? 'your topic' : s.id === 'project' ? 'your folder' : '')
   return (
     <div className="flex flex-col gap-5">
       <span className="flex size-10 items-center justify-center rounded-lg bg-layer-1 text-fg-accent">
@@ -39,7 +39,7 @@ function Preview({ starter: s }: { starter: Starter }) {
 
 const ICON: Record<StarterId, typeof HardDrive> = { tour: HardDrive, page: LayoutDashboard, research: Telescope, project: FolderTree }
 /** `This Mac` → `Mac`: the tour card names the machine it runs on. */
-const MACHINE = LOCAL_NAME.replace(/^This /, '')
+const machine = () => LOCAL_NAME.replace(/^This /, '')
 
 /** Step 3 of 3: one line on what chat is, then four prompts that show the reach, each sent at once; or the plain composer. */
 export function FirstChat({ onStart, onOwn, onBack }: { onStart(text: string): Promise<void>; onOwn(): void; onBack(): void }) {
@@ -51,7 +51,7 @@ export function FirstChat({ onStart, onOwn, onBack }: { onStart(text: string): P
     setBusy(id)
     setError(null)
     try {
-      await onStart(starterPrompt(id, id === 'tour' ? MACHINE : value))
+      await onStart(starterPrompt(id, id === 'tour' ? machine() : value))
     } catch (e) {
       setError({ message: e instanceof Error ? e.message : String(e), id, value })
       setBusy(null)

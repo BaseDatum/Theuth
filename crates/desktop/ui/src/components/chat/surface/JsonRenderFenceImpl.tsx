@@ -8,7 +8,7 @@ import { DisclosureScope, FenceScope } from '../disclosure'
 import { FenceContext, FenceFallback, type JsonRenderFenceProps } from './FenceContext'
 import { type ParseResult, parseSpec } from './parse'
 import { openSpec } from './streaming'
-import { registry } from './registry'
+import { getRegistry } from './registry'
 import { unwrapRoot, useBare } from './bare'
 
 /**
@@ -51,6 +51,7 @@ function Surface({ spec, loading, title }: { spec: Spec; loading: boolean; title
         ? claimSurfaceEntrance(`jr:${ctx.session ?? ''}:${ctx.entry ?? ''}:${spec.root}`)
         : false
   }
+  const registry = getRegistry()
   const shown = useMemo(() => (bare ? unwrapRoot(spec) : spec), [bare, spec])
   return (
     <div className={cn(bare ? 'flex h-full min-h-0 flex-col overflow-auto text-sm' : 'my-4 text-sm', enterRef.current && 'paper-surface-enter')} data-streamdown="json-render" data-bare={bare || undefined} title={title}>

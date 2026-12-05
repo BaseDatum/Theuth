@@ -13,7 +13,7 @@ import type { LibraryRow, LibrarySource, LibrarySourceContext, LibrarySourceResu
 import { EMPTY_ROWS, LIBRARY_QUERY_OPTIONS } from './helpers'
 
 const WHITEBOARDS_LIMIT = 500
-const WHITEBOARDS_QUERY_KEY = [...whiteboardsKey, WHITEBOARDS_LIMIT] as const
+const whiteboardsQueryKey = () => [...whiteboardsKey, WHITEBOARDS_LIMIT] as const
 
 export const whiteboardsSource: LibrarySource = {
   type: 'whiteboard',
@@ -33,7 +33,7 @@ export const whiteboardsSource: LibrarySource = {
     const whiteboardsQ = useQuery({
       ...LIBRARY_QUERY_OPTIONS,
       enabled: canWhiteboards && hasDocQuery,
-      queryKey: WHITEBOARDS_QUERY_KEY,
+      queryKey: whiteboardsQueryKey(),
       queryFn: async () =>
         (await ctx.api.doc_list(WHITEBOARD_KIND, WHITEBOARDS_LIMIT)).sort(
           (a, b) => Number(b.updated_ms - a.updated_ms),

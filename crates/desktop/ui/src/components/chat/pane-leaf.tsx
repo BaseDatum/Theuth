@@ -20,12 +20,12 @@ export function renderPaneLeaf(id: string, first: boolean): ReactNode {
   )
 }
 
-/** Every tile kind is one Trellis view type of the panes (`Panes`). */
-export const PANE_KINDS = Object.keys(TILE_KINDS)
+/** Every tile kind is one Trellis view type of the panes (`Panes`). Functions, not consts: computed at render, not at module init. */
+export const paneKinds = () => Object.keys(TILE_KINDS)
 /** Every view type's tab icon. */
-export const PANE_ICONS: Record<string, ReactNode> = {
+export const paneIcons = (): Record<string, ReactNode> => ({
   [CHAT]: <MessageSquare />,
   [DRAFT_TYPE]: <SquarePen />,
   [WEB]: <Globe />,
   ...Object.fromEntries(Object.entries(TILE_ICONS).map(([kind, Icon]) => [tileType(kind), <Icon />])),
-}
+})

@@ -727,10 +727,13 @@ function SnapshotImage({ node: _node, src, alt, ...rest }: ComponentProps<'img'>
 
 // Object.assign, not a spread: @react-three/fiber widens JSX.IntrinsicElements (e.g. a three `line`),
 // and a spread of `Components` then fails to re-check against `Components` (design 236).
-const snapshotMarkdownComponents: Components = Object.assign<Components, Components, Components>({}, markdownComponents, {
-  a: SnapshotLink,
-  img: SnapshotImage,
-})
+// Built on first use, not at module init: `markdownComponents` is an imported const (release chunk order).
+let snapshotMarkdownComponentsCache: Components | undefined
+const snapshotMarkdownComponents = (): Components =>
+  (snapshotMarkdownComponentsCache ??= Object.assign<Components, Components, Components>({}, markdownComponents, {
+    a: SnapshotLink,
+    img: SnapshotImage,
+  }))
 
 /** Read-only markdown renderer for version-history snapshot previews (matches chat/artifact markdown). */
 function SnapshotMarkdownPreview({ text }: { text: string }) {
@@ -748,7 +751,7 @@ function SnapshotMarkdownPreview({ text }: { text: string }) {
             mode="static"
             plugins={plugins}
             rehypePlugins={rehypePlugins}
-            components={snapshotMarkdownComponents}
+            components={snapshotMarkdownComponents()}
             shikiTheme={shikiTheme}
             linkSafety={{ enabled: false }}
             className={SNAPSHOT_MD_CLASS}

@@ -70,9 +70,14 @@ import { cn } from 'cn'
  * The schema of 59 §9.2 with the React frontmatter block, the UI's code block (languages table, diagram render),
  * and the pinning image/file blocks; identical ProseMirror shape to the helper's.
  */
-const schema = createDocumentSchema(frontmatterBlock, codeBlock, imageBlock, fileBlock)
+// Built on first use, not at module init: the block specs and `CODE_BLOCK_OPTIONS` are imported consts (release chunk order).
+const buildSchema = () => createDocumentSchema(frontmatterBlock, codeBlock, imageBlock, fileBlock)
+let schemaCache: ReturnType<typeof buildSchema> | undefined
+const getSchema = () => (schemaCache ??= buildSchema())
 /** Code block colours: the app's shiki (`lib/shiki.ts`), loaded when the first code block needs it. */
-const highlighter = SyntaxHighlightingExtension(CODE_BLOCK_OPTIONS)
+const buildHighlighter = () => SyntaxHighlightingExtension(CODE_BLOCK_OPTIONS)
+let highlighterCache: ReturnType<typeof buildHighlighter> | undefined
+const getHighlighter = () => (highlighterCache ??= buildHighlighter())
 
 /** Starter chart of the "Diagram" slash item: a second entry for `codeBlock`, `language: mermaid`. */
 const DIAGRAM_STARTER = 'flowchart LR\n  A --> B'
@@ -256,7 +261,7 @@ export function Editor({
   guestResolverRef.current = guestResolver
   const editor = useCreateBlockNote(
     withCollaboration({
-      schema,
+      schema: getSchema(),
       // 71 §2.3: `code:` anchors keep their href in the editor too (render, paste) — the same gate as the helper's.
       links,
       placeholders: notePlaceholders(coarse),
@@ -270,7 +275,7 @@ export function Editor({
       },
       extensions: [
         revealExtension(provider, AGENT_COLOR_VAR),
-        highlighter,
+        getHighlighter(),
         editorShortcutsExtension({
           onOpenLink: () => {
             if (coarseRef.current) return false

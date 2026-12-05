@@ -2,7 +2,7 @@ import { Check, Search, X } from 'lucide-react'
 import { type KeyboardEvent, memo, startTransition, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 import {
-  DEFAULT_LIBRARY_REGISTRY,
+  defaultLibraryRegistry,
   extractCompletedTokenOnSpace,
   type FilterToken,
   getOmniboxSuggestions,
@@ -44,7 +44,7 @@ export const LibraryOmnibox = memo(function LibraryOmnibox({
   text,
   availableTypes,
   projects,
-  registry = DEFAULT_LIBRARY_REGISTRY,
+  registry = defaultLibraryRegistry(),
   onTokensChange,
   onTextChange,
   className,

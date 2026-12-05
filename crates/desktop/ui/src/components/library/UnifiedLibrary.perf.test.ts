@@ -4,7 +4,7 @@ import { act, createElement as h, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { SidebarProvider } from '@/components/ui/sidebar'
-import { applyLibraryFilter, DEFAULT_LIBRARY_REGISTRY, INITIAL_FILTER_STATE, LIBRARY_TYPES } from './libraryFilter'
+import { applyLibraryFilter, defaultLibraryRegistry, INITIAL_FILTER_STATE, libraryTypes } from './libraryFilter'
 import type { LibraryRow } from './librarySources'
 import type { UseLibraryItemsResult } from './useLibraryItems'
 
@@ -16,7 +16,7 @@ function makeSyntheticRows(count: number): LibraryRow[] {
   const rows: LibraryRow[] = new Array(count)
   const noop = () => {}
   for (let i = 0; i < count; i++) {
-    const type = LIBRARY_TYPES[i % LIBRARY_TYPES.length]!
+    const type = libraryTypes()[i % libraryTypes().length]!
     const w1 = WORDS[i % WORDS.length]!
     const w2 = WORDS[(i * 7 + 3) % WORDS.length]!
     rows[i] = {
@@ -54,7 +54,7 @@ vi.mock('@tanstack/react-router', async (original) => ({
 vi.mock('@/components/library/useLibraryItems', () => ({
   useLibraryItems: (): UseLibraryItemsResult => ({
     items: SYNTHETIC_3000,
-    availableTypes: [...LIBRARY_TYPES],
+    availableTypes: [...libraryTypes()],
     projects: PROJECTS,
     capabilities: { note: true, whiteboard: true, deck: true, notebook: true, skill: true, meeting: true, terminal: true, brief: true },
     isLoading: false,
@@ -126,18 +126,18 @@ function setInputValue(input: HTMLInputElement, value: string) {
 describe('UnifiedLibrary performance (3,000 synthetic rows)', () => {
   test('benchmarks filter pipeline and initial render / keystroke', async () => {
     // Warm up JIT slightly
-    applyLibraryFilter(SYNTHETIC_3000, { ...INITIAL_FILTER_STATE, text: 'ben' }, NOW, DEFAULT_LIBRARY_REGISTRY)
+    applyLibraryFilter(SYNTHETIC_3000, { ...INITIAL_FILTER_STATE, text: 'ben' }, NOW, defaultLibraryRegistry())
 
     const runs = 10
     const tFilterStart = performance.now()
     for (let i = 0; i < runs; i++) {
-      applyLibraryFilter(SYNTHETIC_3000, { ...INITIAL_FILTER_STATE, text: 'bench', sort: 'updated' }, NOW, DEFAULT_LIBRARY_REGISTRY)
+      applyLibraryFilter(SYNTHETIC_3000, { ...INITIAL_FILTER_STATE, text: 'bench', sort: 'updated' }, NOW, defaultLibraryRegistry())
     }
     const filterUpdatedMs = (performance.now() - tFilterStart) / runs
 
     const tNameStart = performance.now()
     for (let i = 0; i < runs; i++) {
-      applyLibraryFilter(SYNTHETIC_3000, { ...INITIAL_FILTER_STATE, text: '', sort: 'name' }, NOW, DEFAULT_LIBRARY_REGISTRY)
+      applyLibraryFilter(SYNTHETIC_3000, { ...INITIAL_FILTER_STATE, text: '', sort: 'name' }, NOW, defaultLibraryRegistry())
     }
     const filterNameMs = (performance.now() - tNameStart) / runs
 

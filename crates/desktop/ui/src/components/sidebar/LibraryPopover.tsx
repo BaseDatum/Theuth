@@ -93,8 +93,6 @@ export type LibraryRowItem = LibraryNewItem | LibraryRecentItem
 const POP_ROW =
   'flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-[13px] text-fg-secondary outline-hidden hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-[highlighted=true]:bg-accent data-[highlighted=true]:text-accent-foreground disabled:pointer-events-none disabled:opacity-50 pointer-coarse:h-10'
 
-const ROW_ACTION = SIDEBAR_ROW_ACTION_CLASS
-
 /** Map modifier keys on click or Enter to one of the four Library open modes. */
 export function resolveOpenMode(e: {
   metaKey?: boolean
@@ -374,7 +372,7 @@ function NewRow({
               aria-label="Choose terminal node"
               title="Choose node…"
               data-library-terminal-nodes
-              className={ROW_ACTION}
+              className={SIDEBAR_ROW_ACTION_CLASS}
               onClick={(e) => {
                 e.stopPropagation()
                 onShowNodes()
@@ -888,7 +886,7 @@ export function LibraryPopoverBody({
         <div className="flex items-center gap-1 border-b border-border-subtle px-1 pb-1.5">
           <button
             type="button"
-            className={ROW_ACTION}
+            className={SIDEBAR_ROW_ACTION_CLASS}
             aria-label="Back to library"
             onClick={() => {
               setChoosingNode(false)

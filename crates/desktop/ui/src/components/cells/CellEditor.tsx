@@ -58,14 +58,17 @@ class TextMarker extends GutterMarker {
 }
 const RUN = new TextMarker('►', 'Run this line')
 const RUN_DANGER = new TextMarker('►', 'Run this line · asks first', 'text-danger')
-const MARKS = Object.fromEntries(Object.entries(MARK_LOOK).map(([k, l]) => [k, new TextMarker(l.glyph, l.text, l.tone)])) as Record<LineMark['phase'], TextMarker>
+// Built on first use, not at module init: `MARK_LOOK` is an imported const (release chunk order).
+const buildMarks = () => Object.fromEntries(Object.entries(MARK_LOOK).map(([k, l]) => [k, new TextMarker(l.glyph, l.text, l.tone)])) as Record<LineMark['phase'], TextMarker>
+let marksCache: ReturnType<typeof buildMarks> | undefined
+const marks = () => (marksCache ??= buildMarks())
 
 /**
  * Line `n`'s gutter: its run mark, else ► when `hovered` is `n` on a runnable cell — danger-toned on a danger cell
  * (CELLAFTER: danger cells get the ► too; its first press warns).
  */
 export function gutterMark(mark: LineMark | null, n: number, hovered: number | false | null, danger: boolean): TextMarker | null {
-  if (mark?.line === n) return MARKS[mark.phase]
+  if (mark?.line === n) return marks()[mark.phase]
   return hovered === n ? (danger ? RUN_DANGER : RUN) : null
 }
 

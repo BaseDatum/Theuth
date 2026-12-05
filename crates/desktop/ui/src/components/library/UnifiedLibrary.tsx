@@ -74,7 +74,7 @@ import {
   applyLibraryFilter,
   clearSubTokens,
   clearTypeTokens,
-  DEFAULT_LIBRARY_REGISTRY,
+  defaultLibraryRegistry,
   type FilterToken,
   formatRelativeUpdated,
   getSubTypesForTypes,
@@ -86,7 +86,7 @@ import {
   setUpdatedToken,
   toggleSubToken,
   toggleTypeToken,
-  TYPE_META,
+  typeMeta,
   UPDATED_PRESETS,
 } from './libraryFilter'
 import { LibraryOmnibox } from './LibraryOmnibox'
@@ -95,9 +95,9 @@ import { ScrollableChipRow } from './ScrollableChipRow'
 import { useLibraryItems } from './useLibraryItems'
 
 /** Derived icon lookup per registered `LibrarySource` type. */
-export const TYPE_ICON: Readonly<Record<string, LucideIcon>> = Object.fromEntries(
-  Object.entries(TYPE_META).map(([type, meta]) => [type, meta.icon]),
-)
+let typeIconsCache: Readonly<Record<string, LucideIcon>> | undefined
+export const typeIcons = (): Readonly<Record<string, LucideIcon>> =>
+  (typeIconsCache ??= Object.fromEntries(Object.entries(typeMeta()).map(([type, meta]) => [type, meta.icon])))
 
 const FALLBACK_TINT = 'bg-[var(--project-slate)]/16 text-[var(--project-slate)]'
 const ALL_VALUE = '__all__'
@@ -238,7 +238,7 @@ const LibraryRowItem = memo(function LibraryRowItem({
   onAttach,
   onDelete,
 }: LibraryRowItemProps) {
-  const meta = TYPE_META[item.type]
+  const meta = typeMeta()[item.type]
   const Icon = meta?.icon ?? FileText
   const singular = meta?.singular ?? item.type
   const tint = meta?.tint ?? FALLBACK_TINT
@@ -395,12 +395,12 @@ export function UnifiedLibrary() {
   // Only pass ticking `now` into `applyLibraryFilter` when an `updated:` filter is active.
   const filterNow = deferredUpdated ? now : 0
   const { items: rows, counts } = useMemo(
-    () => applyLibraryFilter(allItems, deferredFilter, filterNow, DEFAULT_LIBRARY_REGISTRY),
+    () => applyLibraryFilter(allItems, deferredFilter, filterNow, defaultLibraryRegistry()),
     [allItems, deferredFilter, filterNow],
   )
 
   const activeSubTypes = useMemo(
-    () => (activeTypes.size > 0 ? getSubTypesForTypes(activeTypes, DEFAULT_LIBRARY_REGISTRY) : []),
+    () => (activeTypes.size > 0 ? getSubTypesForTypes(activeTypes, defaultLibraryRegistry()) : []),
     [activeTypes],
   )
 
@@ -510,7 +510,7 @@ export function UnifiedLibrary() {
           text={filter.text}
           availableTypes={availableTypes}
           projects={projects}
-          registry={DEFAULT_LIBRARY_REGISTRY}
+          registry={defaultLibraryRegistry()}
           onTokensChange={setTokens}
           onTextChange={setText}
         />
@@ -609,7 +609,7 @@ export function UnifiedLibrary() {
         </button>
 
         {availableTypes.map((type) => {
-          const meta = TYPE_META[type]
+          const meta = typeMeta()[type]
           const Icon = meta?.icon ?? FileText
           const label = meta?.plural ?? type
           const on = activeTypes.has(type)

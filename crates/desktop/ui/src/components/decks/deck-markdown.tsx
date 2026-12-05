@@ -120,7 +120,8 @@ const hardenTuple = defaultRehypePlugins.harden as
   | [unknown, Record<string, unknown>]
   | undefined
 
-export const DECK_MARKDOWN_REHYPE: PluggableList = rehypePlugins
+// Built on first use, not at module init: `rehypePlugins` is an imported const (release chunk order).
+const buildDeckMarkdownRehype = (): PluggableList => rehypePlugins
   .filter((p) => p !== defaultRehypePlugins.raw)
   .map((p) => {
     if (Array.isArray(p) && p[0] === sanitizeTuple[0]) {
@@ -153,6 +154,8 @@ export const DECK_MARKDOWN_REHYPE: PluggableList = rehypePlugins
     }
     return p
   }) as PluggableList
+let deckMarkdownRehypeCache: PluggableList | undefined
+export const deckMarkdownRehype = (): PluggableList => (deckMarkdownRehypeCache ??= buildDeckMarkdownRehype())
 
 export const deckMarkdownComponents: Components = {
   td: MarkdownTd,
@@ -183,7 +186,7 @@ export function DeckMarkdown({ children, className }: { children: string; classN
       mode="static"
       skipHtml
       plugins={deckMarkdownPlugins}
-      rehypePlugins={DECK_MARKDOWN_REHYPE}
+      rehypePlugins={deckMarkdownRehype()}
       components={deckMarkdownComponents}
       className={
         className ??

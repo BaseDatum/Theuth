@@ -173,7 +173,10 @@ export const COMMANDS: readonly { name: string; hint: string; desc: string }[] =
   { name: '/regen', hint: '', desc: 'regenerate the reply to the last turn' },
   {
     name: '/shake',
-    hint: `[${SHAKE_WORDS.join('|')}]`,
+    // A getter: `SHAKE_WORDS` is an imported const, read at use time, not module init (release chunk order).
+    get hint() {
+      return `[${SHAKE_WORDS.join('|')}]`
+    },
     desc: 'remove context by category, group or item (picker)',
   },
   {

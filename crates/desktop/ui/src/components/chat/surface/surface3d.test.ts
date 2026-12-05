@@ -6,7 +6,7 @@ import { Model3dFence, parseScene3dJson, sceneSummaryLine, validateScene3dSpec }
 import { COMPONENT_NAMES, COMPONENTS, model3DProps, scene3DProps } from './catalog'
 import { JsonRenderFence } from './JsonRenderFence'
 import { parseSpec } from './parse'
-import { registry } from './registry'
+import { getRegistry } from './registry'
 
 const VALID_SCENE = {
   v: 1,
@@ -106,8 +106,8 @@ describe('236 P4 surface catalog & registry (Model3D, Scene3D, model3d fence)', 
   })
 
   test('registry routes Model3D and Scene3D cleanly (snapshot + error + live)', () => {
-    expect(registry.Model3D).toBeTypeOf('function')
-    expect(registry.Scene3D).toBeTypeOf('function')
+    expect(getRegistry().Model3D).toBeTypeOf('function')
+    expect(getRegistry().Scene3D).toBeTypeOf('function')
 
     const snapValue = { appearance: 'light', width: 720, root: null as unknown as HTMLElement, fail: () => {} } satisfies SnapshotMode
     const renderThroughFence = (type: string, props: unknown, snap = false) => {

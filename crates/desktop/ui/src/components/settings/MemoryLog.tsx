@@ -24,13 +24,14 @@ import { useApi } from '@/lib/rpc'
 type LogNumericKey = Exclude<keyof LogConfig, 'index' | 'trigram'>
 type LogFieldRow = readonly [LogNumericKey, string, string, string, number, number]
 
-export const LOG_MARKER_FIELDS: readonly LogFieldRow[] = [
+// Functions, not consts: they read `LOG_RANGES`, an imported const, so they run at render, not at module init (release chunk order).
+export const logMarkerFields = (): readonly LogFieldRow[] => [
   ['marker_turns', 'Turns per marker', 'Turns per marker', 'Trimmed turns grouped into each deterministic marker line. 1–64, default 8.', ...LOG_RANGES.marker_turns],
   ['marker_bytes', 'Marker size limit', 'Marker size limit (bytes)', 'Maximum size of one marker line, in bytes. 120–1000, default 300.', ...LOG_RANGES.marker_bytes],
   ['view_bytes', 'Marker view budget', 'Marker view budget (bytes)', 'Marker view size before older markers are coarsened, in bytes. 4000–64000, default 16000.', ...LOG_RANGES.view_bytes],
 ]
 
-export const LOG_SEARCH_FIELDS: readonly LogFieldRow[] = [
+export const logSearchFields = (): readonly LogFieldRow[] => [
   ['prefetch_bytes', 'Log prefetch size', 'Log prefetch size (bytes)', "Top log search snippets added to each turn's input, in bytes; 0 turns it off. 0–8000, default 2000.", ...LOG_RANGES.prefetch_bytes],
   ['query_ms', 'Query time limit', 'Query time limit (ms)', 'Maximum runtime for a read-only log_query call, in milliseconds. 200–10000, default 2000.', ...LOG_RANGES.query_ms],
   ['query_rows', 'Query row cap', 'Query row cap', 'Maximum rows returned by a log_query call. 10–2000, default 200.', ...LOG_RANGES.query_rows],
@@ -38,7 +39,7 @@ export const LOG_SEARCH_FIELDS: readonly LogFieldRow[] = [
   ['index_cap_chars', 'Indexed text cap', 'Indexed text cap (chars)', 'Per-part character ceiling stored in the index; log_read still returns the full message. 4096–1048576, default 65536.', ...LOG_RANGES.index_cap_chars],
 ]
 
-export const LOG_FIELDS: readonly LogFieldRow[] = [...LOG_MARKER_FIELDS, ...LOG_SEARCH_FIELDS]
+export const logFields = (): readonly LogFieldRow[] => [...logMarkerFields(), ...logSearchFields()]
 
 /** Settings › Context › Log sub-tab: Index, Markers, Search, plus shared Tail and Ledger. */
 export function MemoryLog({ s, busy: endlessBusy, savePending, saveError, patch: patchEndless, models, info }: SharedMemoryProps) {
@@ -155,8 +156,8 @@ export function MemoryLog({ s, busy: endlessBusy, savePending, saveError, patch:
           <Switch aria-label="Trigram substring index" checked={cfg?.trigram ?? LOG_DEFAULTS.trigram} disabled={busy || !(cfg?.index ?? LOG_DEFAULTS.index)} onCheckedChange={(v) => patch({ trigram: v })} />
         </Row>
       </Section>
-      <Section title="Markers">{LOG_MARKER_FIELDS.map(renderField)}</Section>
-      <Section title="Search">{LOG_SEARCH_FIELDS.map(renderField)}</Section>
+      <Section title="Markers">{logMarkerFields().map(renderField)}</Section>
+      <Section title="Search">{logSearchFields().map(renderField)}</Section>
       <TailSection s={s} busy={endlessBusy} savePending={savePending} saveError={saveError} patch={patchEndless} models={models} info={info} sharedWith="Fractal" />
       <LedgerSection s={s} busy={endlessBusy} savePending={savePending} patch={patchEndless} sharedWith="Fractal" showSuggestions={false} />
     </>

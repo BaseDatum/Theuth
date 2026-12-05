@@ -13,7 +13,7 @@ import type { LibraryRow, LibrarySource, LibrarySourceContext, LibrarySourceResu
 import { EMPTY_ROWS, LIBRARY_QUERY_OPTIONS, parseDateMs } from './helpers'
 
 const DECKS_LIMIT = 50
-const DECKS_QUERY_KEY = [...decksKey, DECKS_LIMIT] as const
+const decksQueryKey = () => [...decksKey, DECKS_LIMIT] as const
 
 export const decksSource: LibrarySource = {
   type: 'deck',
@@ -44,7 +44,7 @@ export const decksSource: LibrarySource = {
     const decksQ = useQuery({
       ...LIBRARY_QUERY_OPTIONS,
       enabled: canDecks,
-      queryKey: DECKS_QUERY_KEY,
+      queryKey: decksQueryKey(),
       queryFn: () => ctx.api.deck_list(DECKS_LIMIT) as unknown as Promise<DeckSummary[]>,
     })
 

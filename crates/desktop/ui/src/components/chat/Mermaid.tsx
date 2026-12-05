@@ -78,7 +78,8 @@ type Request = { chart: string; incomplete: boolean }
 type Rendered = { svg: string; background?: string }
 
 /** 135 §2: closed charts' svg by `fnv(chart):epoch`, so a remounted chart paints synchronously at its real height. */
-export const svgCache = new LruCache<string>(64)
+let svgCacheInst: LruCache<string> | undefined
+export const svgCache = (): LruCache<string> => (svgCacheInst ??= new LruCache<string>(64))
 export const svgKey = (chart: string): string => `${fnv(chart)}:${epoch}`
 
 /** Renders run one at a time (mermaid queues them internally too), so a snapshot's palette swap never reaches a chat render. */
@@ -121,7 +122,7 @@ function useRender(chart: string, incomplete: boolean): { svg: string | null; ba
   const snap = useSnapshot()
   const readCache = (c: string): Rendered | null => {
     if (snap) return null
-    const hit = svgCache.get(svgKey(c))
+    const hit = svgCache().get(svgKey(c))
     return hit ? { svg: hit, background: epochBg ?? diagramTokens().background } : null
   }
   const [rendered, setRendered] = useState<Rendered | null>(() => readCache(chart))
@@ -133,7 +134,7 @@ function useRender(chart: string, incomplete: boolean): { svg: string | null; ba
       try {
         const m = await loadMermaid()
         const r = await render(m, req.chart, snap)
-        if (!req.incomplete && !snap) svgCache.set(`${fnv(req.chart)}:${r.epoch}`, r.svg)
+        if (!req.incomplete && !snap) svgCache().set(`${fnv(req.chart)}:${r.epoch}`, r.svg)
         if (!isCurrent()) return
         setRendered({ svg: r.svg, background: r.background })
         setError(null)

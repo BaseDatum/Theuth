@@ -207,13 +207,13 @@ export function graphHash(nodes: readonly NodeModel[], edges: readonly EdgeModel
 }
 
 /** ELK options of the task graph: layered left → right (D8), wider gaps than a chat diagram so the cards breathe. */
-export const TASK_ELK = {
+export const taskElk = () => ({
   ...ELK_OPTIONS,
   'elk.direction': 'RIGHT',
   'elk.spacing.nodeNode': '28',
   'elk.layered.spacing.nodeNodeBetweenLayers': '72',
   'elk.layered.spacing.edgeNodeBetweenLayers': '24',
-}
+})
 
 /**
  * The model as an ELK graph: `n:<id>` nodes in model order, `e:<index>` edges (what `flattenElk` reads back; the index
@@ -224,7 +224,7 @@ export function toElk(m: GraphModel): ElkNode {
   const ids = new Set(m.nodes.map((n) => n.id))
   return {
     id: 'root',
-    layoutOptions: TASK_ELK,
+    layoutOptions: taskElk(),
     children: m.nodes.map((n) => {
       const s = sizeOf(n)
       return { id: `n:${n.id}`, width: s.w, height: s.h }

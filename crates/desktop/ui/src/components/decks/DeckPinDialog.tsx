@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input'
 import { LEGACY_COLORS } from '@/lib/project-style'
 import { cn } from '@/lib/utils'
 import {
-  DECK_PIN_COLORS,
+  deckPinColors,
   DEFAULT_DECK_PIN_ICON,
   deckPinColorClass,
   deckPinIcon,
@@ -152,7 +152,7 @@ export function DeckPinDialog({
                 <Slash className="size-3" />
               </span>
             </button>
-            {DECK_PIN_COLORS.map((key) => {
+            {deckPinColors().map((key) => {
               const selected = color === key
               const nice = key[0]!.toUpperCase() + key.slice(1)
               return (

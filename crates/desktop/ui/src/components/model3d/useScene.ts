@@ -191,7 +191,9 @@ export type ValidationResult =
 
 const HEX_RE = /^#[0-9a-fA-F]{6}$/
 const VALUE_FIELDS = new Set<string>(['x', 'y', 'z', 'height', 'residual'])
-const RAMPS = new Set<string>(RAMP_NAMES)
+// Built on first use, not at module init: `RAMP_NAMES` is an imported const (release chunk order).
+let rampsCache: Set<string> | undefined
+const ramps = (): Set<string> => (rampsCache ??= new Set<string>(RAMP_NAMES))
 
 function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -216,7 +218,7 @@ function checkColor(v: unknown, at: string): { at: string; msg: string } | null 
   }
   if (isObj(v) && typeof v.by === 'string' && typeof v.ramp === 'string') {
     if (!VALUE_FIELDS.has(v.by)) return { at: `${at}/by`, msg: `unknown value field '${v.by}'` }
-    if (!RAMPS.has(v.ramp)) return { at: `${at}/ramp`, msg: `unknown ramp '${v.ramp}'` }
+    if (!ramps().has(v.ramp)) return { at: `${at}/ramp`, msg: `unknown ramp '${v.ramp}'` }
     return null
   }
   return { at, msg: 'color must be #rrggbb or { by, ramp }' }
@@ -421,7 +423,7 @@ export function validateScene3d(raw: unknown): ValidationResult {
         }
         const ce = checkColor(l.color, `${base}/color`)
         if (ce) return { ok: false, ...ce }
-        if (l.ramp !== undefined && (typeof l.ramp !== 'string' || !RAMPS.has(l.ramp))) {
+        if (l.ramp !== undefined && (typeof l.ramp !== 'string' || !ramps().has(l.ramp))) {
           return { ok: false, at: `${base}/ramp`, msg: `unknown ramp '${String(l.ramp)}'` }
         }
         break

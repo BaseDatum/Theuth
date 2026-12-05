@@ -107,8 +107,6 @@ export const HTML_SETTLE_MS = 1500
 export const HTML_POST_HEIGHT_GRACE_MS = 80
 /** Timeout for bridge-assisted self-snapshot from a sandboxed HTML iframe (mirrors `DECK_HTML_SNAPSHOT_TIMEOUT_MS`). */
 export const HTML_SNAPSHOT_TIMEOUT_MS = 3_000
-/** Default raster scale for HTML iframe self-snapshots (matches `captureDomElementToPng`). */
-const HTML_SNAPSHOT_SCALE = DEFAULT_SNAPSHOT_SCALE
 /** Fallback wait when `requestAnimationFrame` is paused in a hidden window. */
 export const FRAME_FALLBACK_MS = 120
 /** Wait budget for pending async diagrams inside `note` / `openui` sections. */
@@ -981,7 +979,7 @@ async function renderOneSection(
           if (!handle) {
             throw new Error('HTML section handle unavailable')
           }
-          const snap = await handle.requestSnapshot(frameWidth, HTML_SNAPSHOT_SCALE, {
+          const snap = await handle.requestSnapshot(frameWidth, DEFAULT_SNAPSHOT_SCALE, /* default raster scale for HTML iframe self-snapshots (matches `captureDomElementToPng`) */ {
             background,
             timeoutMs: deps.htmlSnapshotTimeoutMs,
           })

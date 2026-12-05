@@ -20,7 +20,10 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import { theuthEditorTheme } from '@/lib/codemirror-theme'
 import type { Meta } from "@/rpc/bindings/method.knowledge.output"
 
-const extensions = [yamlFrontmatter({ content: markdown({ base: markdownLanguage, codeLanguages: languages }) }), EditorView.lineWrapping, ...theuthEditorTheme]
+// Built on first render, not at module init: `theuthEditorTheme` is an imported const (release chunk order).
+const buildExtensions = () => [yamlFrontmatter({ content: markdown({ base: markdownLanguage, codeLanguages: languages }) }), EditorView.lineWrapping, ...theuthEditorTheme]
+let extensionsCache: ReturnType<typeof buildExtensions> | undefined
+const extensions = () => (extensionsCache ??= buildExtensions())
 
 /** What a host that swallows Escape itself (a Sheet) calls instead: leave, asking first when dirty. */
 export type EditorHandle = { leave(): void }
@@ -75,7 +78,7 @@ export function Editor({ id, initial, onSaved, onCancel, ref }: Props) {
         value={text}
         autoFocus
         theme="none"
-        extensions={extensions}
+        extensions={extensions()}
         basicSetup={{ lineNumbers: false, foldGutter: false, highlightActiveLine: false }}
         className="min-h-0 flex-1 overflow-auto text-[15px] [&_.cm-editor]:h-full [&_.cm-editor]:bg-transparent [&_.cm-focused]:outline-none [&_.cm-gutters]:bg-transparent"
         height="100%"

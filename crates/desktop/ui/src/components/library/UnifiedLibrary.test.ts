@@ -4,7 +4,7 @@ import { act, createElement as h, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { SidebarProvider } from '@/components/ui/sidebar'
-import { LIBRARY_TYPES } from './libraryFilter'
+import { libraryTypes } from './libraryFilter'
 import type { LibraryRow } from './librarySources'
 import type { UseLibraryItemsOptions, UseLibraryItemsResult } from './useLibraryItems'
 
@@ -116,7 +116,7 @@ vi.mock('@/components/library/useLibraryItems', () => ({
             },
           ]
         : MOCK_ITEMS,
-      availableTypes: [...LIBRARY_TYPES],
+      availableTypes: [...libraryTypes()],
       projects: ['infra', 'theuth'],
       capabilities: {
         note: true,

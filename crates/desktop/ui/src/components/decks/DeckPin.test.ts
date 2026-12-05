@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LayoutDashboard } from 'lucide-react'
 import { DeckPinDialog } from './DeckPinDialog'
 import {
-  DECK_PIN_COLORS,
+  deckPinColors,
   DECK_PIN_ICONS,
   DEFAULT_DECK_PIN_ICON,
   deckPinColorClass,
@@ -100,7 +100,7 @@ describe('DeckPinIcons catalog, search, colours, and ordering', () => {
   })
 
   it('reuses project mineral accent colours and handles legacy colour keys', () => {
-    expect(DECK_PIN_COLORS.length).toBeGreaterThanOrEqual(8)
+    expect(deckPinColors().length).toBeGreaterThanOrEqual(8)
     expect(deckPinColorClass('faience')).toBe('text-project-faience')
     expect(deckPinColorClass('ochre')).toBe('text-project-ochre')
     expect(deckPinColorClass('blue')).toBe('text-project-lapis')

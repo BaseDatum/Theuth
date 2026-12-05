@@ -11,7 +11,7 @@ import {
   formatToken,
   getOmniboxSuggestions,
   INITIAL_FILTER_STATE,
-  LIBRARY_TYPES,
+  libraryTypes,
   type LibrarySourceDescriptor,
   normalizeLibrarySub,
   normalizeLibraryType,
@@ -64,9 +64,9 @@ describe('secrets exclusion', () => {
     }
   })
 
-  test('LIBRARY_TYPES never includes secret or secrets and deriveLibraryRegistry strips them', () => {
-    expect(LIBRARY_TYPES.includes('secret')).toBe(false)
-    expect(LIBRARY_TYPES.includes('secrets')).toBe(false)
+  test('libraryTypes() never includes secret or secrets and deriveLibraryRegistry strips them', () => {
+    expect(libraryTypes().includes('secret')).toBe(false)
+    expect(libraryTypes().includes('secrets')).toBe(false)
 
     const fakeSecretSources: LibrarySourceDescriptor[] = [
       ...librarySources,
@@ -114,7 +114,7 @@ describe('registry derivation and multi-source type merging', () => {
 
     // Only one 'terminal' chip is emitted — no duplicate entry.
     expect(merged.types.filter((t) => t === 'terminal')).toHaveLength(1)
-    expect(merged.types).toEqual(LIBRARY_TYPES)
+    expect(merged.types).toEqual(libraryTypes())
 
     // Merged subTypes contain live, node, and history without duplicates.
     expect(merged.metaByType.terminal?.subTypes.map((s) => s.value)).toEqual(['live', 'node', 'history'])
@@ -399,13 +399,13 @@ describe('filtering, counts, and sorting', () => {
     expect(byName.items[byName.items.length - 1]!.title).toBe('Workspace Pulse')
 
     const byType = applyLibraryFilter(SAMPLE_ITEMS, { ...INITIAL_FILTER_STATE, sort: 'type' }, NOW)
-    expect(byType.items.map((i) => i.type)).toEqual([...LIBRARY_TYPES])
+    expect(byType.items.map((i) => i.type)).toEqual([...libraryTypes()])
   })
 
   test('countByType initializes every non-secret type to 0', () => {
     const empty = countByType([])
     expect(empty.all).toBe(0)
-    for (const t of LIBRARY_TYPES) {
+    for (const t of libraryTypes()) {
       expect(empty.byType[t]).toBe(0)
     }
   })

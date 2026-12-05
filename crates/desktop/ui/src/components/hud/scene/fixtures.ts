@@ -15,7 +15,6 @@ import { DAY_MS, HOUR_MS, localDay, rng, type SceneData, startOfDay } from './mo
 
 const M = 60_000
 const pick = <T,>(arr: readonly T[], u: number): T => arr[Math.floor(u * arr.length)] as T
-const H = HOUR_MS
 
 const agent = (name: string, status: AgentSummary['status'], open_tasks: number, spent_month: number, cap: number | null, desk: string | null): AgentSummary => (receiveComponent("method.roster.output.AgentSummary", {
   file: { name, title: name, reports_to: 'theuth', model: null, effort: null, tools: null, mcp: null, budget: cap === null ? { type: 'none' } : { type: 'monthly', amount: cap, currency: 'USD' }, capabilities: null, paused: status === 'paused', proposed_by: null, runs_in: 'any', body: '' },
@@ -46,7 +45,7 @@ const task = (id: string, title: string, owner: string, state: Task['state'], up
   checkout: progress_at_ms === null ? null : { session: `s-${id}`, engine: 'mac', epoch: 1, progress_at_ms, orphaned: false, taken: false },
   schedule: null,
   created_by: 'user',
-  created_ms: updated_ms - 2 * H,
+  created_ms: updated_ms - 2 * HOUR_MS,
   updated_ms,
   no_progress_count: 0,
   next_wake_after_ms: null,
@@ -57,7 +56,7 @@ const task = (id: string, title: string, owner: string, state: Task['state'], up
 
 const session = (id: string, title: string, updated: number, extra: Partial<SessionSummary> = {}): SessionSummary => (receiveComponent("method.agent.output.SessionSummary", {
   id,
-  created_at: new Date(updated - H).toISOString(),
+  created_at: new Date(updated - HOUR_MS).toISOString(),
   updated_at: new Date(updated).toISOString(),
   title,
   tags: [],
@@ -138,7 +137,7 @@ export const FIXTURE_AGENTS = ['ops-desk', 'research', 'builder', 'analyst', 'do
 
 export function sceneFixture(now: number): Required<SceneData> {
   const midnight = startOfDay(now)
-  const today = (h: number) => Math.min(now - M, midnight + h * H)
+  const today = (h: number) => Math.min(now - M, midnight + h * HOUR_MS)
   const agents = [
     agent('ops-desk', 'working', 4, 12.4, 40, 'desk-ops'),
     agent('research', 'working', 3, 9.1, 25, 'desk-research'),
@@ -149,10 +148,10 @@ export function sceneFixture(now: number): Required<SceneData> {
   const attention: AttentionItem[] = [
     need('approval:ap-4821', 'approval', 'builder · cargo publish --dry-run', now - 12 * M, 'builder', null),
     need(`decision:${T('1198')}:dns`, 'decision', 'ops-desk · rotate relay cert now or at the window?', now - 31 * M, 'ops-desk', T('1198')),
-    need(`review:${T('1188')}`, 'review', 'research · design 126 draft ready', now - 1 * H, 'research', T('1188')),
-    need('hire:analyst-2', 'hire', 'ops-desk proposes an analyst desk', now - 3 * H, 'ops-desk', null),
-    need(`blocked:${T('1203')}`, 'blocked', 'windows build host unreachable', now - 26 * H, 'builder', T('1203')),
-    receiveComponent("method.roster.output.AttentionItem", { ...need('secret:gh-token', 'secret', 'GITHUB_TOKEN rotation requested', now - 50 * H, null, null), session: 'chat-1' }), // Revision 4: via the root's ring
+    need(`review:${T('1188')}`, 'review', 'research · design 126 draft ready', now - 1 * HOUR_MS, 'research', T('1188')),
+    need('hire:analyst-2', 'hire', 'ops-desk proposes an analyst desk', now - 3 * HOUR_MS, 'ops-desk', null),
+    need(`blocked:${T('1203')}`, 'blocked', 'windows build host unreachable', now - 26 * HOUR_MS, 'builder', T('1203')),
+    receiveComponent("method.roster.output.AttentionItem", { ...need('secret:gh-token', 'secret', 'GITHUB_TOKEN rotation requested', now - 50 * HOUR_MS, null, null), session: 'chat-1' }), // Revision 4: via the root's ring
   ]
   // Revision 6: the BOARD panel reads every task in every project — `hud` (9), `relay` (5), unfiled (6); every state present (doing 3, done 7, review 2, blocked 1, cancelled 1, backlog 4, todo 2).
   const tasks: Task[] = [
@@ -166,23 +165,23 @@ export function sceneFixture(now: number): Required<SceneData> {
     task(T('1195'), 'sandbox image', 'builder', 'done', today(12.4)),
     task(T('1190'), 'knowledge +2', 'user', 'done', today(10.0)),
     task(T('1180'), 'mesh relay', 'analyst', 'done', today(8.3), null, 'relay'),
-    task(T('1188'), 'design 126 draft', 'research', 'review', now - 1 * H, null, 'hud'),
-    task(T('1187'), 'relay failover runbook', 'ops-desk', 'review', now - 30 * H, null, 'relay'),
-    task(T('1203'), 'windows build host', 'builder', 'blocked', now - 26 * H, null, 'hud'),
+    task(T('1188'), 'design 126 draft', 'research', 'review', now - 1 * HOUR_MS, null, 'hud'),
+    task(T('1187'), 'relay failover runbook', 'ops-desk', 'review', now - 30 * HOUR_MS, null, 'relay'),
+    task(T('1203'), 'windows build host', 'builder', 'blocked', now - 26 * HOUR_MS, null, 'hud'),
     task(T('1170'), 'old idea', 'user', 'cancelled', today(9.0)),
-    task(T('1160'), 'backlog item', 'user', 'backlog', now - 3 * 24 * H),
-    task(T('1158'), 'compact scene polish', 'user', 'backlog', now - 4 * 24 * H, null, 'hud'),
-    task(T('1157'), 'relay metrics', 'analyst', 'backlog', now - 5 * 24 * H, null, 'relay'),
-    task(T('1156'), 'arc labels at 1400', 'user', 'backlog', now - 6 * 24 * H, null, 'hud'),
-    task(T('1172'), 'spend panel caps', 'builder', 'todo', now - 20 * H, null, 'hud'),
-    task(T('1171'), 'relay cert alarm', 'ops-desk', 'todo', now - 28 * H, null, 'relay'),
+    task(T('1160'), 'backlog item', 'user', 'backlog', now - 3 * 24 * HOUR_MS),
+    task(T('1158'), 'compact scene polish', 'user', 'backlog', now - 4 * 24 * HOUR_MS, null, 'hud'),
+    task(T('1157'), 'relay metrics', 'analyst', 'backlog', now - 5 * 24 * HOUR_MS, null, 'relay'),
+    task(T('1156'), 'arc labels at 1400', 'user', 'backlog', now - 6 * 24 * HOUR_MS, null, 'hud'),
+    task(T('1172'), 'spend panel caps', 'builder', 'todo', now - 20 * HOUR_MS, null, 'hud'),
+    task(T('1171'), 'relay cert alarm', 'ops-desk', 'todo', now - 28 * HOUR_MS, null, 'relay'),
   ]
   // Revision 1: morning-brief fired and finished, standup-notes fired and failed, nightly-digest running, knowledge-sync due at 23:30.
   const routines = [
-    schedule('morning-brief', midnight + 30 * H, today(6.0), false, 'ok'),
-    schedule('standup-notes', midnight + 33 * H, today(9.0), false, 'error: no notes'),
-    schedule('nightly-digest', midnight + 42 * H, now - 18 * M, true, 'ok'),
-    schedule('knowledge-sync', midnight + 23.5 * H, midnight - 0.5 * H, false, 'ok'),
+    schedule('morning-brief', midnight + 30 * HOUR_MS, today(6.0), false, 'ok'),
+    schedule('standup-notes', midnight + 33 * HOUR_MS, today(9.0), false, 'error: no notes'),
+    schedule('nightly-digest', midnight + 42 * HOUR_MS, now - 18 * M, true, 'ok'),
+    schedule('knowledge-sync', midnight + 23.5 * HOUR_MS, midnight - 0.5 * HOUR_MS, false, 'ok'),
   ]
   // Revision 4: four active roots — chat-1 running with 3 live children (2 running), chat-2 running alone, chat-3 idle with one
   // running child, chat-4 idle but recent — plus the not-shown kinds: an old root, an advisor, an archived chat.
@@ -200,7 +199,7 @@ export function sceneFixture(now: number): Required<SceneData> {
     session('child-22', 'subagent 22', now - 2 * M, { parent: 'chat-1', name: 'w22', running: true }),
     session('child-23', 'subagent 23', now - 10 * M, { parent: 'chat-1', name: 'w23' }),
     session('child-c1', 'onboarding research', now - 1 * M, { parent: 'chat-3', name: 'c1', running: true }),
-    session('old-chat', 'last week', now - 5 * 24 * H),
+    session('old-chat', 'last week', now - 5 * 24 * HOUR_MS),
     session('adv-1', 'advisor', now - 1 * M, { kind: 'advisor', running: true }),
     session('arch-1', 'archived chat', now - 1 * M, { archived: true }),
   ]
@@ -226,17 +225,17 @@ export function sceneFixture(now: number): Required<SceneData> {
   const r = rng('fixture-field')
   const actors = ['agent:ops-desk', 'agent:research', 'agent:builder', 'agent:analyst', 'user', 'system']
   const quiet: ActivityEntry['kind'][] = ['task_commented', 'task_moved', 'task_nudged', 'task_created', 'task_reassigned']
-  const hoursSoFar = Math.max(0.5, (now - midnight) / H)
+  const hoursSoFar = Math.max(0.5, (now - midnight) / HOUR_MS)
   for (let i = 0; i < 180; i++) {
     const h = Math.min(hoursSoFar - 0.01, 0.5 + r() * hoursSoFar)
-    activityToday.push(row(midnight + h * H, pick(quiet, r()), pick(actors, r()), T('1150'), `note ${i}`))
+    activityToday.push(row(midnight + h * HOUR_MS, pick(quiet, r()), pick(actors, r()), T('1150'), `note ${i}`))
   }
   activityToday.sort((a, b) => b.ts_ms - a.ts_ms)
   // A week of arrivals, dense in working hours.
   const activityWeek: ActivityEntry[] = []
   const rw = rng('fixture-week')
   for (let i = 0; i < 480; i++) {
-    const back = rw() * 7 * 24 * H
+    const back = rw() * 7 * 24 * HOUR_MS
     const ts = now - back
     const hour = new Date(ts).getHours()
     if (hour < 8 || hour > 20 ? rw() < 0.15 : true) activityWeek.push(row(ts, 'task_commented', pick(actors, rw()), T('1150'), `week ${i}`))

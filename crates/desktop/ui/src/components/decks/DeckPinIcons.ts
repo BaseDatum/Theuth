@@ -442,7 +442,7 @@ export function searchDeckPinIcons(query: string): readonly DeckPinIconEntry[] {
 }
 
 /** Accent colour palette keys reused from `project-style.ts` (mineral `--project-*` tokens). */
-export const DECK_PIN_COLORS: readonly string[] = Object.keys(COLORS)
+export const deckPinColors = (): readonly string[] => Object.keys(COLORS)
 
 /** Resolve a Deck pin accent colour key to its Tailwind text token (or undefined for default/neutral). */
 export function deckPinColorClass(color?: string | null): string | undefined {

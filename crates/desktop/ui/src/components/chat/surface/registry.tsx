@@ -1034,4 +1034,6 @@ function SurfaceScene3DView({
 }
 
 /** json-render registry over the v0 catalog; the only thing `JsonRenderFence` needs. */
-export const { registry } = defineRegistry(catalog, { components })
+// Built on first use, not at module init: `catalog` is an imported const (release chunk order).
+let registryCache: ReturnType<typeof defineRegistry>['registry'] | undefined
+export const getRegistry = () => (registryCache ??= defineRegistry(catalog, { components }).registry)

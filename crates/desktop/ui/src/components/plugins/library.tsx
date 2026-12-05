@@ -9,12 +9,14 @@ import { Streamdown, defaultRehypePlugins } from 'streamdown'
 import { markdownComponents, rehypePlugins } from '@/components/chat/MessageAssistant'
 
 /** The chat's sanitize/harden steps without `raw`: HTML in a plugin's markdown stays unparsed, and `skipHtml` drops it. */
-const MARKDOWN_REHYPE = rehypePlugins.filter((p) => p !== defaultRehypePlugins.raw)
+// Filtered on first render, not at module init: `rehypePlugins` is an imported const (release chunk order).
+let markdownRehypeCache: typeof rehypePlugins | undefined
+const markdownRehype = () => (markdownRehypeCache ??= rehypePlugins.filter((p) => p !== defaultRehypePlugins.raw))
 
 /** A plugin's markdown, from a `markdown` surface or an OpenUI `MarkDownRenderer`. */
 export function PluginMarkdown({ children }: { children: string }) {
   return (
-    <Streamdown mode="static" skipHtml rehypePlugins={MARKDOWN_REHYPE} components={markdownComponents} className="[&_a]:underline [&_a]:underline-offset-2 [&_p]:my-1">
+    <Streamdown mode="static" skipHtml rehypePlugins={markdownRehype()} components={markdownComponents} className="[&_a]:underline [&_a]:underline-offset-2 [&_p]:my-1">
       {children}
     </Streamdown>
   )

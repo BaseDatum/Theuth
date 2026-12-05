@@ -23,8 +23,13 @@ export const keys = {
   tasksList: (f: TaskFilter) => ['tasks', 'list', f] as const,
   task: (id: string) => ['tasks', 'get', id] as const,
   taskEvents: (id: string) => ['tasks', 'events', id] as const,
-  agents: queryKeys.roster,
-  engineAgents: [...queryKeys.roster, 'engine-agents'] as const,
+  // Getters: `queryKeys` is an imported const, read at use time, not module init (release chunk order).
+  get agents() {
+    return queryKeys.roster
+  },
+  get engineAgents() {
+    return [...queryKeys.roster, 'engine-agents'] as const
+  },
   mesh: ['mesh'] as const,
 }
 

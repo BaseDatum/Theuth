@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { copyField, fromGetter } from '@/components/settings/copy/fields'
 import { MemoryEpochs } from '@/components/settings/MemoryEpochs'
 import { ADVANCED, MemoryFractal } from '@/components/settings/MemoryFractal'
-import { LOG_FIELDS, MemoryLog } from '@/components/settings/MemoryLog'
+import { logFields, MemoryLog } from '@/components/settings/MemoryLog'
 import { Row, Section, useAction } from '@/components/settings/shared'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
@@ -22,7 +22,7 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import type { EndlessConfig } from '@/rpc/bindings/method.agent.output'
 import { useConnection } from '@/store/connection'
 
-export { ADVANCED, LOG_FIELDS }
+export { ADVANCED, logFields }
 
 const DEFAULT_ROWS: readonly (readonly [keyof MemoryDefaults, string, string])[] = [
   ['chat', 'Chats', "Default mode for new chats; each draft can still pick its own mode."],

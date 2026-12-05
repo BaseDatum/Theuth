@@ -16,7 +16,7 @@ const render = (code: string) => renderToStaticMarkup(createElement(MermaidFence
 test('a chart never rendered shows the placeholder; a cached chart paints its svg on the first render', () => {
   expect(render(chart)).toContain('Rendering diagram…')
   // What the first mount's render queue stores once mermaid returns (135 §2: the second mount must not wait for it).
-  svgCache.set(svgKey(chart), '<svg data-cached="1"></svg>')
+  svgCache().set(svgKey(chart), '<svg data-cached="1"></svg>')
   const html = render(chart)
   expect(html).toContain('<svg data-cached="1"></svg>')
   expect(html).not.toContain('Rendering diagram…')

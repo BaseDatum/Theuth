@@ -36,9 +36,10 @@ export const FIXED_SECRET_MASK = '•••••••••••••••�
 export const FIXED_TOTP_MASK = '••• •••'
 /** SVG circle circumference for r=8 (`2 * Math.PI * 8`). */
 export const TOTP_CIRCUMFERENCE = 2 * Math.PI * 8
-export const DEFAULT_REVEAL_TIMEOUT_SECS = SECRET_UX_DEFAULTS.reveal_timeout_secs
-export const DEFAULT_CLIPBOARD_CLEAR_SECS = SECRET_UX_DEFAULTS.clipboard_clear_secs
-export const DEFAULT_CARD_TTL_SECS = SECRET_UX_DEFAULTS.card_ttl_secs
+// Read at use time, not module init: `SECRET_UX_DEFAULTS` is an imported const (release chunk order).
+export const defaultRevealTimeoutSecs = () => SECRET_UX_DEFAULTS.reveal_timeout_secs
+export const defaultClipboardClearSecs = () => SECRET_UX_DEFAULTS.clipboard_clear_secs
+export const defaultCardTtlSecs = () => SECRET_UX_DEFAULTS.card_ttl_secs
 export const DEFAULT_TOTP_PERIOD_SECS = 30
 /** Countdown ring turns red strictly below 6 seconds. */
 export const TOTP_URGENT_SECS = 6
@@ -137,8 +138,8 @@ export function fallbackCardFromTool(tool: Tool, session: string, cardId: string
     expired: true,
     approved_by_you: true,
     allow_reveal: false,
-    reveal_timeout_secs: DEFAULT_REVEAL_TIMEOUT_SECS,
-    clipboard_clear_secs: DEFAULT_CLIPBOARD_CLEAR_SECS,
+    reveal_timeout_secs: defaultRevealTimeoutSecs(),
+    clipboard_clear_secs: defaultClipboardClearSecs(),
   }
 }
 
@@ -173,8 +174,8 @@ function FieldRow({
   const refreshingTotp = useRef(false)
   const mounted = useRef(true)
 
-  const revealTimeoutMs = Math.max(1, card.reveal_timeout_secs || DEFAULT_REVEAL_TIMEOUT_SECS) * 1000
-  const clipboardClearSecs = Math.max(1, card.clipboard_clear_secs || DEFAULT_CLIPBOARD_CLEAR_SECS)
+  const revealTimeoutMs = Math.max(1, card.reveal_timeout_secs || defaultRevealTimeoutSecs()) * 1000
+  const clipboardClearSecs = Math.max(1, card.clipboard_clear_secs || defaultClipboardClearSecs())
   const canReveal = !expired && !mobile && card.allow_reveal
   const canCopy = !expired && card.allow_reveal
 
@@ -388,8 +389,8 @@ export function SecretShowCardBody({
   const totalMs = Math.max(1000, card.expires_ms - card.created_ms)
   const leftMs = Math.max(0, card.expires_ms - now)
   const pct = expired ? 0 : Math.max(0, Math.min(100, (leftMs / totalMs) * 100))
-  const clearSecs = card.clipboard_clear_secs || DEFAULT_CLIPBOARD_CLEAR_SECS
-  const ttlMins = Math.max(1, Math.round(totalMs / 60_000) || Math.round(DEFAULT_CARD_TTL_SECS / 60))
+  const clearSecs = card.clipboard_clear_secs || defaultClipboardClearSecs()
+  const ttlMins = Math.max(1, Math.round(totalMs / 60_000) || Math.round(defaultCardTtlSecs() / 60))
   const shownTime = new Date(card.created_ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
 
   const askAgain = () => {

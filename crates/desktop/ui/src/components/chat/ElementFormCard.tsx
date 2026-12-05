@@ -181,7 +181,7 @@ function FormFrame({
   )
 }
 
-const SHELL = `my-2 min-w-0 overflow-hidden rounded-xl border border-border-subtle ${toolCardFill} text-sm`
+const shell = () => `my-2 min-w-0 overflow-hidden rounded-xl border border-border-subtle ${toolCardFill} text-sm`
 
 /**
  * A pending form: chrome, frame, Submit and Cancel. `onAnswered` runs when this window's answer was taken. Cancel stays
@@ -254,7 +254,7 @@ export function ElementFormPanel({ form, onAnswered }: { form: ElementFormReques
 
   const label = `Form from ${origin?.text ?? 'an unknown origin'}`
   return (
-    <section className={SHELL} aria-label={label} data-element-form={form.id}>
+    <section className={shell()} aria-label={label} data-element-form={form.id}>
       <header className="flex min-w-0 flex-col gap-0.5 border-b border-border-subtle px-4 py-2">
         <div className="flex min-w-0 items-center gap-2">
           {origin?.secure ? (
@@ -352,14 +352,14 @@ export function ElementFormCard({ tool, session, readOnly }: { tool: Tool; sessi
 
   if (outcome) {
     return (
-      <div className={cn(SHELL, 'px-4 py-3')}>
+      <div className={cn(shell(), 'px-4 py-3')}>
         <ElementFormOutcome outcome={outcome} origin={done?.origin ?? null} receipt={receipt} focus={answered} />
       </div>
     )
   }
   if (!form || readOnly) {
     return (
-      <div className={cn(SHELL, 'flex min-w-0 items-center gap-2 px-4 py-3')}>
+      <div className={cn(shell(), 'flex min-w-0 items-center gap-2 px-4 py-3')}>
         <Lock className="size-4 shrink-0 text-fg-secondary" aria-hidden="true" />
         <span className={cn('min-w-0 flex-1 wrap-anywhere', result?.isError ? 'text-danger' : 'text-fg-secondary')}>
           {result ? receiptLine(result.output) : readOnly && form ? 'A form is waiting for an answer' : 'Waiting for the form…'}

@@ -25,7 +25,7 @@ const MODES: readonly { id: Mode; icon: typeof Sparkles; label: string; hint: st
 ]
 
 /** A change in any of these changes what `list_models` offers. */
-const KEYS = [queryKeys.models, queryKeys.providers, queryKeys.logins] as const
+const keys = () => [queryKeys.models, queryKeys.providers, queryKeys.logins] as const
 
 /** Step 2: a subscription sign-in, an API key or a local server; Continue once `list_models` offers something. */
 export function ConnectModel({ onConnected, onBack, onNext }: { onConnected(provider: string): void; onBack(): void; onNext(): void }) {
@@ -39,7 +39,7 @@ export function ConnectModel({ onConnected, onBack, onNext }: { onConnected(prov
   const qc = useQueryClient()
   const connected = useCallback(
     (provider: string) => {
-      for (const key of KEYS) void qc.invalidateQueries({ queryKey: key })
+      for (const key of keys()) void qc.invalidateQueries({ queryKey: key })
       onConnected(provider)
     },
     [qc, onConnected],

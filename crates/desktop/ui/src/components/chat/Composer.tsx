@@ -230,7 +230,7 @@ export function placeholderFor(o: { readOnly?: boolean; running: boolean; export
   return remote || '…'
 }
 
-const NONE = EMPTY.pastes
+const none = () => EMPTY.pastes
 const NO_SKILLS: readonly string[] = []
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp)$/i
 
@@ -247,7 +247,7 @@ export function pastedFiles(data: { items?: ArrayLike<Pick<DataTransferItem, 'ki
  * and a held chip per reference in `refs` (59 §5.4 "Ask theuth…", 66 §7.8 "Attach to chat…").
  */
 export function prefillDraft(session: string | null, text: string, refs: AttachRef[] = [], panel = false): void {
-  useDrafts.getState().set(`${panel ? 'panel:' : ''}${session ?? ''}`, { text, pastes: refs.reduce((held, r) => attachRef(r, held), NONE) })
+  useDrafts.getState().set(`${panel ? 'panel:' : ''}${session ?? ''}`, { text, pastes: refs.reduce((held, r) => attachRef(r, held), none()) })
 }
 /** Append `text` to `session`'s draft, keeping what is typed and held (73 §6.8 "Ask about this"); `head` is prepended only when the draft is empty. */
 export function appendDraft(session: string, text: string, head = ''): void {
@@ -1255,7 +1255,7 @@ export function Composer({
 
   const reset = () => {
     setText('')
-    setPastes(NONE)
+    setPastes(none())
     shelf.current = new Map()
     setSelected(0)
     setInlineWord(null)

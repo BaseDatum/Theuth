@@ -159,11 +159,13 @@ export function deriveLibraryRegistry(
   }
 }
 
-export const DEFAULT_LIBRARY_REGISTRY: LibraryRegistry = deriveLibraryRegistry(librarySources)
+// Derived on first use, not at module init: `librarySources` is an imported const (release chunk order).
+let defaultRegistryCache: LibraryRegistry | undefined
+export const defaultLibraryRegistry = (): LibraryRegistry => (defaultRegistryCache ??= deriveLibraryRegistry(librarySources))
 
-export const LIBRARY_TYPES: readonly LibraryItemType[] = DEFAULT_LIBRARY_REGISTRY.types
+export const libraryTypes = (): readonly LibraryItemType[] => defaultLibraryRegistry().types
 
-export const TYPE_META: Readonly<Record<string, TypeDisplayMeta>> = DEFAULT_LIBRARY_REGISTRY.metaByType
+export const typeMeta = (): Readonly<Record<string, TypeDisplayMeta>> => defaultLibraryRegistry().metaByType
 
 export const UPDATED_PRESETS = [
   { value: '24h', label: 'Last 24h' },
@@ -218,7 +220,7 @@ function getRowSearchFields(item: LibraryRow): RowSearchCache {
 /** Normalize a raw string to a canonical `LibraryItemType`, or `null` if unknown (including `secret`/`secrets`). */
 export function normalizeLibraryType(
   raw: string,
-  registry: LibraryRegistry = DEFAULT_LIBRARY_REGISTRY,
+  registry: LibraryRegistry = defaultLibraryRegistry(),
 ): LibraryItemType | null {
   const key = raw.trim().toLowerCase()
   if (!key || FORBIDDEN_TYPES.has(key)) return null
@@ -228,7 +230,7 @@ export function normalizeLibraryType(
 /** Normalize a raw `sub:` token value against registered source `subTypes`, or return `null` if unknown. */
 export function normalizeLibrarySub(
   raw: string,
-  registry: LibraryRegistry = DEFAULT_LIBRARY_REGISTRY,
+  registry: LibraryRegistry = defaultLibraryRegistry(),
 ): string | null {
   const key = raw.trim().toLowerCase()
   if (!key || FORBIDDEN_TYPES.has(key)) return null
@@ -290,7 +292,7 @@ export function formatToken(token: FilterToken): string {
  */
 export function parseSingleToken(
   segment: string,
-  registry: LibraryRegistry = DEFAULT_LIBRARY_REGISTRY,
+  registry: LibraryRegistry = defaultLibraryRegistry(),
 ): FilterToken | null {
   const trimmed = segment.trim()
   const colon = trimmed.indexOf(':')
@@ -323,7 +325,7 @@ export function parseSingleToken(
  */
 export function parseQueryInput(
   input: string,
-  registry: LibraryRegistry = DEFAULT_LIBRARY_REGISTRY,
+  registry: LibraryRegistry = defaultLibraryRegistry(),
 ): { tokens: FilterToken[]; text: string } {
   const tokens: FilterToken[] = []
   const freeParts: string[] = []
@@ -345,7 +347,7 @@ export function parseQueryInput(
  */
 export function extractCompletedTokenOnSpace(
   input: string,
-  registry: LibraryRegistry = DEFAULT_LIBRARY_REGISTRY,
+  registry: LibraryRegistry = defaultLibraryRegistry(),
 ): { token: FilterToken; remaining: string } | null {
   if (!TRAILING_WHITESPACE_RE.test(input)) return null
   const trimmedEnd = input.trimEnd()
@@ -478,7 +480,7 @@ export function filterBaseItems(
 /** Count items per `LibraryItemType` plus `all` total from the type-unfiltered base list. */
 export function countByType(
   baseItems: readonly LibraryRow[],
-  registry: LibraryRegistry = DEFAULT_LIBRARY_REGISTRY,
+  registry: LibraryRegistry = defaultLibraryRegistry(),
 ): {
   all: number
   byType: Record<LibraryItemType, number>
@@ -529,7 +531,7 @@ function sortLibraryItemsInPlace(
 export function sortLibraryItems(
   items: readonly LibraryRow[],
   sort: LibrarySort,
-  registry: LibraryRegistry = DEFAULT_LIBRARY_REGISTRY,
+  registry: LibraryRegistry = defaultLibraryRegistry(),
 ): LibraryRow[] {
   return sortLibraryItemsInPlace([...items], sort, registry)
 }
@@ -539,7 +541,7 @@ export function applyLibraryFilter(
   items: readonly LibraryRow[],
   state: LibraryFilterState,
   nowMs: number = Date.now(),
-  registry: LibraryRegistry = DEFAULT_LIBRARY_REGISTRY,
+  registry: LibraryRegistry = defaultLibraryRegistry(),
 ): {
   items: LibraryRow[]
   counts: { all: number; byType: Record<LibraryItemType, number>; bySub: Record<string, number> }
@@ -592,7 +594,7 @@ export function applyLibraryFilter(
 /** Collect merged sub-types for the given type list in registry order (deduplicated by `value`). */
 export function getSubTypesForTypes(
   types: Iterable<LibraryItemType>,
-  registry: LibraryRegistry = DEFAULT_LIBRARY_REGISTRY,
+  registry: LibraryRegistry = defaultLibraryRegistry(),
 ): LibrarySubType[] {
   const seen = new Set<string>()
   const out: LibrarySubType[] = []
@@ -621,7 +623,7 @@ export function getOmniboxSuggestions({
   tokens,
   availableTypes,
   projects = [],
-  registry = DEFAULT_LIBRARY_REGISTRY,
+  registry = defaultLibraryRegistry(),
 }: {
   input: string
   tokens: readonly FilterToken[]

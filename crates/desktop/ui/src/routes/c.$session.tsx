@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useEffect } from 'react'
 import { messagingSearch, type MessagingSearch, useMessagingSheet, withoutMessaging } from '@/components/chat/messaging-sheet'
-import { PANE_ICONS, PANE_KINDS, renderPaneLeaf } from '@/components/chat/pane-leaf'
+import { paneIcons, paneKinds, renderPaneLeaf } from '@/components/chat/pane-leaf'
 import { Panes } from '@/components/chat/Panes'
 import { SearchSession } from '@/components/chat/SearchSession'
 import { openAcrossLenses, resolveSessionRootProject } from '@/lib/cross-space'
@@ -142,7 +142,7 @@ function SessionRoute() {
   if (seq !== undefined) return <SearchSession key={`${session}:${seq}`} session={session} seq={seq} />
   if (resolution.kind !== 'mount') {
     // Keep the active Space's panes mounted untouched while waiting or while PeekHost / Space switch handles the cross-Space target.
-    return <Panes session={focused ?? leaves[0] ?? null} kinds={PANE_KINDS} icons={PANE_ICONS} render={renderPaneLeaf} />
+    return <Panes session={focused ?? leaves[0] ?? null} kinds={paneKinds()} icons={paneIcons()} render={renderPaneLeaf} />
   }
   return <RoutedSessionPanes session={session} />
 }
@@ -152,7 +152,7 @@ function RoutedSessionPanes({ session }: { session: string }) {
   // The URL names the focused pane: a sidebar click lands in it, a pane press moves the URL to it.
   useRoutedPane(session)
   // A draft leaf (a dropped New chat) has no session yet; it renders the `/` body until its first send.
-  return <Panes session={session} kinds={PANE_KINDS} icons={PANE_ICONS} render={renderPaneLeaf} />
+  return <Panes session={session} kinds={paneKinds()} icons={paneIcons()} render={renderPaneLeaf} />
 }
 
 /** 171 §14.3: scroll to and focus the newest cell named `cell` (or with that ordinal) once the transcript has mounted it; gives up after 10 s. */
