@@ -22,7 +22,7 @@ ARG THEUTH_MANIFEST=https://s3.rwx.dev/theuth/releases/latest.json
 # exits 127 before main).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git python3 ripgrep tar zstd minisign tini util-linux \
-      libgbm1 libwayland-client0 libxcb1 libasound2t64 libpipewire-0.3-0t64 \
+      libgbm1 libwayland-client0 libxcb1 libxkbcommon0 libasound2t64 libpipewire-0.3-0t64 \
  && rm -rf /var/lib/apt/lists/*
 
 # theuth_<version>_linux-<arch>.tar.gz + .sig from the release bucket, verified

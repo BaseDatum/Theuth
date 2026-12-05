@@ -46,7 +46,7 @@ RUN set -eu; \
       xfce4 xfce4-terminal xfce4-session dbus-x11 tigervnc-standalone-server tigervnc-tools \
       novnc websockify fonts-dejavu-core firefox-esr curl git \
       python3 ripgrep tar zstd minisign xdg-utils xauth x11-utils \
-      x11-xserver-utils procps libgbm1 libpipewire-0.3-0t64; \
+      x11-xserver-utils procps libgbm1 libxkbcommon0 libpipewire-0.3-0t64; \
     curl -fsSL https://deb.nodesource.com/setup_lts.x | bash -; \
     apt-get install -y --no-install-recommends nodejs; \
     curl -fsSL https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh; \

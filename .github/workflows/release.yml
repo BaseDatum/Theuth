@@ -773,7 +773,7 @@ jobs:
             exit 1
           fi
 
-          SMOKE_DEPS='apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq --no-install-recommends libgbm1 libwayland-client0 libxcb1 libasound2t64 libpipewire-0.3-0 >/dev/null 2>&1 && '
+          SMOKE_DEPS='apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq --no-install-recommends libgbm1 libwayland-client0 libxcb1 libxkbcommon0 libasound2t64 libpipewire-0.3-0 >/dev/null 2>&1 && '
           OUT="$(docker run --rm --platform "$DOCKER_PLATFORM" \
             -v "$PWD/target/release/dist/$TGZ:/tmp/t.tgz:ro" ubuntu:24.04 \
             sh -c "${SMOKE_DEPS}tar -xzf /tmp/t.tgz -C /tmp && /tmp/t --version && /tmp/t --app-parser-hash && /tmp/$HELPER --version")"

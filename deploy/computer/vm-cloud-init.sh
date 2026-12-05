@@ -65,7 +65,7 @@ chown engine:engine /data
 apt-get update -q
 DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
 	ca-certificates curl git python3 ripgrep tar zstd minisign \
-	libgbm1 libwayland-client0 libxcb1 libasound2t64 libpipewire-0.3-0t64
+	libgbm1 libwayland-client0 libxcb1 libxkbcommon0 libasound2t64 libpipewire-0.3-0t64
 
 mkdir -p /usr/local/share/theuth
 printf '%s' '__PUBKEY__' >/usr/local/share/theuth/pubkey.txt

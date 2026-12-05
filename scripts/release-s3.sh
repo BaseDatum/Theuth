@@ -402,7 +402,7 @@ else
     # Depends — libwebkit2gtk-4.1-0, libgtk-3-0 — pull the same libraries in), so a bare ubuntu:24.04
     # image fails in the loader before the binary runs. Install the libraries the loader names, not the
     # whole webkit stack: the gate still tests glibc, the tarball layout and the binary itself.
-    SMOKE_DEPS='apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq --no-install-recommends libgbm1 libwayland-client0 libxcb1 libasound2t64 libpipewire-0.3-0 >/dev/null 2>&1 && '
+    SMOKE_DEPS='apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq --no-install-recommends libgbm1 libwayland-client0 libxcb1 libxkbcommon0 libasound2t64 libpipewire-0.3-0 >/dev/null 2>&1 && '
     out="$(docker run --rm --platform "$plat" -v "$PWD/$DIST:/d:ro" ubuntu:24.04 \
       bash -c "${SMOKE_DEPS}tar xzf /d/$f -C /tmp && /tmp/t --version && echo wants=\$(/tmp/t --app-parser-hash) && /tmp/$HELPER --version && printf '' | /tmp/$HELPER" 2>&1)" || fail 7 "$f: $out"
     [[ "$out" == *"$VERSION"* ]] || fail 7 "$f printed '$out', expected $VERSION"
