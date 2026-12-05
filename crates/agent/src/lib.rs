@@ -280,9 +280,9 @@ pub use dreaming_ledger::{
 };
 pub use endless::{
     AgentTail, Backfill, Backlog, DESK_LOG_LONG_TAIL, DescribeImages, Endless, EndlessConfig,
-    EndlessProgress, EndlessStats, GuardTrips, MemoryDefaultConfig, MemoryDefaults, MemoryMode,
-    Profile, SessionMemory, SetMode, Stalled, TailMode, TailOverride, UnitFilter, ViewLine,
-    resolved_compactor_model,
+    EndlessProgress, EndlessStats, GuardTrips, MemoryDefaultConfig, MemoryDefaults,
+    MemoryDefaultsInput, MemoryMode, Profile, SessionMemory, SetMode, Stalled, TailMode,
+    TailOverride, UnitFilter, ViewLine, resolved_compactor_model,
 };
 pub use loop_::SUBAGENT_COMPACT_AT;
 pub use graph::{
@@ -1726,12 +1726,13 @@ pub struct EndlessConfigChanged(pub EndlessConfig);
 pub struct GetMemoryDefaults;
 
 /// `ask` → `Result<MemoryDefaults, String>`: persist `agent.memory_default.*`
-/// and mirror the legacy `agent.endless.default_*` booleans, applying live and
-/// publishing [`MemoryDefaultsChanged`] + [`EndlessConfigChanged`].
+/// (merging optional fields such as `subagent`) and mirror the legacy
+/// `agent.endless.default_*` booleans, applying live and publishing
+/// [`MemoryDefaultsChanged`] + [`EndlessConfigChanged`].
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct SetMemoryDefaults {
     /// Per-kind defaults to store.
-    pub defaults: MemoryDefaults,
+    pub defaults: MemoryDefaultsInput,
 }
 
 /// Bus event: per-kind context mode defaults changed; the roster and the
@@ -4967,7 +4968,7 @@ pub struct AgentConfig {
     pub openrouter: OpenRouterConfig,
     /// Endless memory mode defaults and compactor settings (137 §11.1).
     pub endless: EndlessConfig,
-    /// Per-kind context mode defaults (`agent.memory_default.{chat,desk,meeting}`).
+    /// Per-kind context mode defaults (`agent.memory_default.{chat,desk,meeting,subagent}`).
     pub memory_default: MemoryDefaultConfig,
     /// Log memory mode and derived index settings (235 §8).
     pub log: LogConfig,

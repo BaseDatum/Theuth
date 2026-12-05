@@ -122,7 +122,8 @@ use crate::{
     DeleteLogIndex, EndlessConfigChanged, EndlessFold, EndlessPause, EndlessRecall, EndlessRetry,
     EndlessZoom, EpochsSettings, EpochsSettingsChanged, GetEndlessSettings, GetEpochsSettings,
     GetLogIndexStatus, GetLogSettings, GetMemoryDefaults, LogConfigChanged, MemoryDefaultConfig,
-    MemoryDefaults, MemoryDefaultsChanged, RebuildLogIndex, RenderMemoryView, SessionMemoryQuery,
+    MemoryDefaults, MemoryDefaultsChanged, MemoryDefaultsInput, RebuildLogIndex, RenderMemoryView,
+    SessionMemoryQuery,
     SetAgentCompactorModel, SetEndlessSettings, SetEpochsSettings, SetLogSettings,
     SetMemoryDefaults, SetSessionAgentTail, SetSessionCompactorModel, SetSessionMemory,
     SetSessionTail, SetSessionViewBytes,
@@ -7617,6 +7618,15 @@ impl Message<SpawnChild> for Agents {
         )
         .await
         .map_err(|e| format!("{e:#}"))?;
+        if agent_name.is_none() {
+            let retention = if self.private_member.contains_key(&m.parent) {
+                Retention::Private
+            } else {
+                Retention::Durable
+            };
+            let memory = self.resolve_subagent_memory(retention);
+            self.apply_durable_memory(id, memory).await?;
+        }
         if let (Some(_), Some(model)) = (&agent_name, &m.model) {
             self.requested_models.insert(id, model.clone());
         }
@@ -10103,6 +10113,18 @@ impl Agents {
         }
     }
 
+    /// Resolve a native subagent's memory mode from `memory_defaults().subagent`,
+    /// degrading `Log` → `Epochs` for private sessions or when `agent.log.index`
+    /// is off. Subagents never inherit their parent's mode.
+    fn resolve_subagent_memory(&self, retention: Retention) -> MemoryMode {
+        let mode = self.memory_defaults().subagent;
+        if mode == MemoryMode::Log && (retention != Retention::Durable || !self.cfg.log.index) {
+            MemoryMode::Epochs
+        } else {
+            mode
+        }
+    }
+
     /// Apply a non-epochs memory mode to a newly created durable session.
     async fn apply_durable_memory(&self, id: SessionId, memory: MemoryMode) -> Result<(), String> {
         if memory == MemoryMode::Endless {
@@ -12143,6 +12165,16 @@ impl Message<SetMemoryDefaults> for Agents {
             )
             .map_err(|e| format!("config.yaml: {e}"))?;
         }
+        if let Some(subagent) = d.subagent {
+            runtime::write_nested_config_value(
+                &path,
+                "agent",
+                "memory_default",
+                "subagent",
+                subagent.as_str(),
+            )
+            .map_err(|e| format!("config.yaml: {e}"))?;
+        }
         // Mirror legacy booleans so older clients still read something sensible.
         let mut endless = self.endless.config();
         endless.default_chat = d.chat == MemoryMode::Endless;
@@ -12156,20 +12188,29 @@ impl Message<SetMemoryDefaults> for Agents {
             runtime::write_nested_config_value(&path, "agent", "endless", key, &value.to_string())
                 .map_err(|e| format!("config.yaml: {e}"))?;
         }
+        let next_subagent = d.subagent.or(self.cfg.memory_default.subagent);
         {
             let cfg = Arc::make_mut(&mut self.cfg);
             cfg.memory_default = MemoryDefaultConfig {
                 chat: Some(d.chat),
                 desk: Some(d.desk),
                 meeting: Some(d.meeting),
+                subagent: next_subagent,
             };
             cfg.endless = endless.clone();
         }
+        let resolved = self.memory_defaults();
         self.endless.set_config(endless.clone());
         self.rt.publish(EndlessConfigChanged(endless)).await;
-        self.rt.publish(MemoryDefaultsChanged(d)).await;
-        tracing::info!(chat = %d.chat, desk = %d.desk, meeting = %d.meeting, "memory defaults written");
-        Ok(d)
+        self.rt.publish(MemoryDefaultsChanged(resolved)).await;
+        tracing::info!(
+            chat = %resolved.chat,
+            desk = %resolved.desk,
+            meeting = %resolved.meeting,
+            subagent = %resolved.subagent,
+            "memory defaults written"
+        );
+        Ok(resolved)
     }
 }
 
@@ -23847,24 +23888,28 @@ pub(crate) mod tests {
         let dir = a.rt.data_dir.clone();
         let agents = Agents::spawn(a);
 
-        // Initial defaults: chat=epochs, desk=log, meeting=epochs.
+        // Initial defaults: chat=epochs, desk=log, meeting=epochs, subagent=epochs.
         assert_eq!(
             agents.ask(GetMemoryDefaults).await.unwrap(),
             MemoryDefaults {
                 chat: MemoryMode::Epochs,
                 desk: MemoryMode::Log,
                 meeting: MemoryMode::Epochs,
+                subagent: MemoryMode::Epochs,
             }
         );
 
-        // Save Log for chat & meeting, Epochs for desk.
+        // Save Log for chat & meeting, Epochs for desk & subagent.
         let want = MemoryDefaults {
             chat: MemoryMode::Log,
             desk: MemoryMode::Epochs,
             meeting: MemoryMode::Log,
+            subagent: MemoryMode::Epochs,
         };
         let got = agents
-            .ask(SetMemoryDefaults { defaults: want })
+            .ask(SetMemoryDefaults {
+                defaults: want.into(),
+            })
             .await
             .unwrap();
         assert_eq!(got, want);
@@ -23882,6 +23927,7 @@ pub(crate) mod tests {
             "chat: log",
             "desk: epochs",
             "meeting: log",
+            "subagent: epochs",
             "default_chat: false",
             "default_desk: false",
             "default_meeting: false",
@@ -23923,6 +23969,7 @@ pub(crate) mod tests {
             chat: MemoryMode::Endless,
             desk: MemoryMode::Epochs,
             meeting: MemoryMode::Log,
+            subagent: MemoryMode::Epochs,
         };
         assert_eq!(agents.ask(GetMemoryDefaults).await.unwrap(), after_old_on);
         let yaml_on = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
@@ -23941,6 +23988,7 @@ pub(crate) mod tests {
                 chat: MemoryMode::Epochs,
                 desk: MemoryMode::Epochs,
                 meeting: MemoryMode::Log,
+                subagent: MemoryMode::Epochs,
             }
         );
         let yaml_off = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
@@ -23958,11 +24006,12 @@ pub(crate) mod tests {
             chat: MemoryMode::Log,
             desk: MemoryMode::Log,
             meeting: MemoryMode::Log,
+            subagent: MemoryMode::Log,
         };
         assert_eq!(
             agents
                 .ask(SetMemoryDefaults {
-                    defaults: saved_while_off,
+                    defaults: saved_while_off.into(),
                 })
                 .await
                 .unwrap(),
@@ -23985,10 +24034,11 @@ pub(crate) mod tests {
         // Set default chat mode to Log (with log.index = true by default).
         agents
             .ask(SetMemoryDefaults {
-                defaults: MemoryDefaults {
+                defaults: MemoryDefaultsInput {
                     chat: MemoryMode::Log,
                     desk: MemoryMode::Endless,
                     meeting: MemoryMode::Epochs,
+                    subagent: None,
                 },
             })
             .await
@@ -24140,10 +24190,11 @@ pub(crate) mod tests {
         // 7. NewRootSession also picks up Endless default.
         agents
             .ask(SetMemoryDefaults {
-                defaults: MemoryDefaults {
+                defaults: MemoryDefaultsInput {
                     chat: MemoryMode::Endless,
                     desk: MemoryMode::Endless,
                     meeting: MemoryMode::Epochs,
+                    subagent: None,
                 },
             })
             .await
@@ -24207,6 +24258,154 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(store.session_memory(child).await.unwrap(), MemoryMode::Log);
+    }
+
+    /// Native subagents (`SpawnChild`) start in `agent.memory_default.subagent`
+    /// (with `Log` → `Epochs` degradation when the log index is off), without
+    /// inheriting their parent's context mode.
+    #[tokio::test]
+    async fn spawned_subagent_uses_configured_memory_default() {
+        let (_scratch, a) = agents_with(false).await;
+        let store = a.store.clone();
+        let agents = Agents::spawn(a);
+
+        // Parent in Epochs; configure `agent.memory_default.subagent: log` with log index on.
+        let parent = agents
+            .ask(CreateSession {
+                options: crate::CreateSessionOptions {
+                    memory: Some(MemoryMode::Epochs),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap()
+            .session;
+        assert_eq!(
+            store.session_memory(parent).await.unwrap(),
+            MemoryMode::Epochs
+        );
+
+        agents
+            .ask(SetMemoryDefaults {
+                defaults: MemoryDefaultsInput {
+                    chat: MemoryMode::Epochs,
+                    desk: MemoryMode::Log,
+                    meeting: MemoryMode::Epochs,
+                    subagent: Some(MemoryMode::Log),
+                },
+            })
+            .await
+            .unwrap();
+
+        let (_, child_log, _) = agents
+            .ask(spawn(parent, "worker-log", "check something"))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.session_memory(child_log).await.unwrap(),
+            MemoryMode::Log
+        );
+
+        // When `agent.log.index` is off, `subagent: log` degrades to `Epochs`.
+        let mut log_cfg = agents.ask(GetLogSettings).await.unwrap();
+        log_cfg.index = false;
+        agents
+            .ask(SetLogSettings { config: log_cfg })
+            .await
+            .unwrap();
+        let (_, child_degraded, _) = agents
+            .ask(spawn(parent, "worker-degraded", "check again"))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.session_memory(child_degraded).await.unwrap(),
+            MemoryMode::Epochs
+        );
+
+        // `subagent: endless` starts the native child in Endless even under an Epochs parent.
+        agents
+            .ask(SetMemoryDefaults {
+                defaults: MemoryDefaultsInput {
+                    chat: MemoryMode::Epochs,
+                    desk: MemoryMode::Log,
+                    meeting: MemoryMode::Epochs,
+                    subagent: Some(MemoryMode::Endless),
+                },
+            })
+            .await
+            .unwrap();
+        let (_, child_endless, _) = agents
+            .ask(spawn(parent, "worker-endless", "check endless"))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.session_memory(child_endless).await.unwrap(),
+            MemoryMode::Endless
+        );
+    }
+
+    /// `memory_defaults_set` merges optional fields: a payload that omits
+    /// `subagent` (as sent by older three-field clients) leaves the stored
+    /// `agent.memory_default.subagent` value unchanged in memory and on disk.
+    #[tokio::test]
+    async fn memory_defaults_set_without_subagent_preserves_stored_value() {
+        let (_scratch, a) = agents_with(false).await;
+        let dir = a.rt.data_dir.clone();
+        let agents = Agents::spawn(a);
+
+        // Persist `subagent: log`.
+        let initial = agents
+            .ask(SetMemoryDefaults {
+                defaults: MemoryDefaultsInput {
+                    chat: MemoryMode::Epochs,
+                    desk: MemoryMode::Log,
+                    meeting: MemoryMode::Epochs,
+                    subagent: Some(MemoryMode::Log),
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(initial.subagent, MemoryMode::Log);
+
+        // Simulate an older three-field client sending no `subagent` key.
+        let legacy_payload: MemoryDefaultsInput =
+            serde_json::from_str(r#"{"chat":"log","desk":"endless","meeting":"log"}"#).unwrap();
+        assert_eq!(legacy_payload.subagent, None);
+
+        let merged = agents
+            .ask(SetMemoryDefaults {
+                defaults: legacy_payload,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            merged,
+            MemoryDefaults {
+                chat: MemoryMode::Log,
+                desk: MemoryMode::Endless,
+                meeting: MemoryMode::Log,
+                subagent: MemoryMode::Log,
+            }
+        );
+        assert_eq!(agents.ask(GetMemoryDefaults).await.unwrap(), merged);
+
+        let yaml = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+        assert!(yaml.contains("subagent: log"), "{yaml}");
+
+        // Explicitly sending `subagent: epochs` updates it.
+        let reset = agents
+            .ask(SetMemoryDefaults {
+                defaults: MemoryDefaultsInput {
+                    chat: MemoryMode::Log,
+                    desk: MemoryMode::Endless,
+                    meeting: MemoryMode::Log,
+                    subagent: Some(MemoryMode::Epochs),
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(reset.subagent, MemoryMode::Epochs);
     }
 
     /// `epochs_settings_get/set` validates bounds, persists `agent.compact_at`
