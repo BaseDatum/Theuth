@@ -15,6 +15,7 @@ A theuth session is one model talking to you and calling tools. Everything on th
 | Task | A unit of work on a board with an owner, a state, blockers, a live dependency graph and a thread; grouped under [Projects](/docs/workspace/projects); agents are *woken* by task events | **Task** and **Projects** in the sidebar; `/tasks/graph`; `t tasks list`; `/tasks` | [Tasks](/docs/automation/tasks) |
 | Routine (schedule) | A markdown file with `cron:`, `every:` or `at:` and a prompt; each fire is a turn in that routine's own session, optionally looping until a check passes, shown with a live flow graph | **Routines** in the sidebar; `/schedules` | [Schedules](/docs/automation/schedules) |
 | Watcher | A routine with `when: <sensor>.py …`: a small Python sensor polled on a cadence; the prompt runs only when the sensor says *fire* | Same Routines list, with a **Test** button and a *last check* column | [Watchers](/docs/automation/watchers) |
+| Webhook event | A signed webhook (GitHub, Stripe, Slack, Standard Webhooks, HMAC or bearer) received at a permanent `events.<name>.<domain>` URL and verified against a vault secret; a routine with `on:` starts from it | Settings › Sharing › Events; the same Routines list with an **event** badge | [Webhook events](/docs/automation/events) |
 | Autoresearch study | A measured experiment loop: the agent tries one idea per run in its own git worktree, the harness runs your benchmark, and a change is kept only when it beats the noise | **Autoresearch** tab; `/autoresearch <goal>` | [Autoresearch](/docs/automation/autoresearch) |
 | Owner's Double | A local model trained on your approval and clarification habits that can answer eligible routine cards automatically while skipping `always_ask` and human-only cards | `/double`; Settings › Learning › Double; `/double` in the terminal | [Owner's Double](/docs/automation/double) |
 | Channel | Slack, Signal, Telegram and WhatsApp as frontends: messages become turns, approvals become buttons or reactions, voice notes are transcribed | Settings › Channels | [Channels](/docs/automation/channels) |
@@ -108,6 +109,7 @@ See [Configuration](/docs/reference/configuration) for the file format and the r
 | See what is in progress, blocked or waiting for my decision, or group work by project | [Tasks](/docs/automation/tasks) and [Projects](/docs/workspace/projects) |
 | Run something every weekday morning, tonight at 21:30, or until a check passes | [Schedules](/docs/automation/schedules) |
 | Be told when a file appears or a pull request changes, without polling myself | [Watchers](/docs/automation/watchers) |
+| Start a routine when GitHub, Stripe or Slack sends me a webhook | [Webhook events](/docs/automation/events) |
 | Let the agent improve a number overnight (speed, size, a score) without gaming the benchmark | [Autoresearch](/docs/automation/autoresearch) |
 | Teach a local model my approval habits so routine cards resolve automatically | [Owner's Double](/docs/automation/double) |
 | Talk to theuth from Slack or my phone, including voice notes | [Channels](/docs/automation/channels) |

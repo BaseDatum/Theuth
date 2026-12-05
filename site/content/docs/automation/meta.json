@@ -8,6 +8,7 @@
     "tasks",
     "schedules",
     "watchers",
+    "events",
     "autoresearch",
     "double",
     "mesh",

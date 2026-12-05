@@ -105,7 +105,7 @@ The first time a missing artifact (or its preview), attachment or spilled tool o
 | Meeting recordings and transcripts | stay on the machine that recorded them; the meeting's notes document replicates. |
 | Deck runtime: script revisions, run state, triggers, trust grants | belong to the Deck's home machine; the Deck's sections replicate as a document ([Decks](/docs/workspace/decks)). |
 | Cloned repositories: `skills/<repo>/`, `mcp/repos/` | pull them on each machine (`sync_skills`, `sync_mcp`). |
-| Plugins and their grants, webhook endpoints (`events/`) | per machine; approve each on the machine that runs it ([Security](/docs/reference/security)). |
+| Plugins and their grants, webhook endpoints (`events/`) | per machine; approve each on the machine that runs it ([Security](/docs/reference/security); endpoints: [Webhook events](/docs/automation/events)). |
 | Cloud-node records | kept by the machine that created the node. |
 | Public-sharing switch, the vault's own data key and unlock settings | per machine by design. |
 | Search indexes, the code index, the event log | rebuilt locally from what replicates. |
