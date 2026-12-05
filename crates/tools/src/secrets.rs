@@ -317,6 +317,51 @@ pub fn install(s: Arc<dyn Secrets>) {
     }
 }
 
+static OAUTH_GRANTS: OnceLock<Arc<dyn ::oauth::Grants>> = OnceLock::new();
+
+#[cfg(test)]
+static TEST_GRANTS_OVERRIDE: std::sync::RwLock<Option<Arc<dyn ::oauth::Grants>>> =
+    std::sync::RwLock::new(None);
+
+/// Scoped test-only override for [`OAUTH_GRANTS`]; restores `None` on drop so
+/// tests that assert the uninstalled fallback path stay isolated.
+#[cfg(test)]
+pub(crate) struct TestGrantsGuard;
+
+#[cfg(test)]
+impl Drop for TestGrantsGuard {
+    fn drop(&mut self) {
+        if let Ok(mut g) = TEST_GRANTS_OVERRIDE.write() {
+            *g = None;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_grants_override(g: Arc<dyn ::oauth::Grants>) -> TestGrantsGuard {
+    *TEST_GRANTS_OVERRIDE.write().expect("test grants lock") = Some(g);
+    TestGrantsGuard
+}
+
+/// Install the vault-backed OAuth grants store (for replicated MCP OAuth
+/// credentials). Once per process; a second call is logged and ignored.
+pub fn install_grants(g: Arc<dyn ::oauth::Grants>) {
+    if OAUTH_GRANTS.set(g).is_err() {
+        tracing::warn!("oauth grants hook already installed; second install ignored");
+    }
+}
+
+/// The installed vault-backed OAuth grants store, if any.
+pub fn oauth_grants() -> Option<Arc<dyn ::oauth::Grants>> {
+    #[cfg(test)]
+    if let Ok(g) = TEST_GRANTS_OVERRIDE.read()
+        && let Some(grants) = g.as_ref()
+    {
+        return Some(Arc::clone(grants));
+    }
+    OAUTH_GRANTS.get().cloned()
+}
+
 /// Whether any string leaf of `args` contains a placeholder. A cheap scan
 /// that needs no vault: the gate uses it to raise the action to `Ask`.
 pub fn mentions(args: &serde_json::Value) -> bool {

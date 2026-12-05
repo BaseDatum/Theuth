@@ -1446,6 +1446,8 @@ struct State {
     logins: ::oauth::Logins,
     /// Per-`(server, env)` MCP instances for active session environments (232 §6).
     env_pool: Arc<EnvMcpPool>,
+    /// Whether legacy `<data_dir>/oauth/mcp/*.json` files have been migrated into the vault.
+    migrated: bool,
 }
 
 /// 187: a failed start and when the next one may run.
@@ -1908,7 +1910,7 @@ impl Mcp {
             tools,
             auth: if state.login.contains_key(&name) {
                 McpAuth::Required
-            } else if self.auth_path(&name).exists() {
+            } else if oauth::has_credentials(&name, &self.auth_dir) {
                 McpAuth::LoggedIn
             } else {
                 McpAuth::None
@@ -2122,7 +2124,10 @@ impl Message<McpLogin> for Mcp {
         let mut manager = AuthorizationManager::new(url.as_str())
             .await
             .map_err(|e| e.to_string())?;
-        manager.set_credential_store(oauth::FileStore::new(self.auth_path(&name)));
+        manager.set_credential_store(oauth::McpCredStore::login(
+            name.clone(),
+            self.auth_path(&name),
+        ));
         // Resolve before configuring the client (design doc 05 §6).
         let resolved = manager
             .resolve_metadata_from_challenge(self.state.login.get(&name).map(String::as_str))
@@ -2148,7 +2153,7 @@ impl Message<McpLogin> for Mcp {
         let me = ctx.actor_ref().clone();
         let login = async move {
             match tokio::time::timeout(::oauth::LOGIN_TIMEOUT, back).await {
-                // rmcp exchanges the code and saves through `FileStore`.
+                // rmcp exchanges the code and saves through `McpCredStore`.
                 Ok(Ok(cb)) => session
                     .handle_callback_url(&cb)
                     .await
@@ -2202,11 +2207,7 @@ impl Message<McpLogout> for Mcp {
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Result<(), String> {
         self.known(&m.server)?;
-        if let Err(e) = std::fs::remove_file(self.auth_path(&m.server))
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            return Err(format!("remove tokens: {e}"));
-        }
+        oauth::remove_credentials(&m.server, &self.auth_dir).await?;
         self.restart(ctx.actor_ref(), &[m.server]).await;
         Ok(())
     }
@@ -2501,6 +2502,9 @@ impl Mcp {
     /// as [`Settled`], so the actor never waits on a server. Publishes an
     /// [`McpProgress`] when anything moved.
     async fn reconcile(&mut self, me: &ActorRef<Mcp>) {
+        if !self.state.migrated {
+            self.state.migrated = oauth::migrate_files(&self.auth_dir).await;
+        }
         let want = wanted(&self.dir);
         let gates = load_gates(&self.dir.join("config.yaml"));
         let mut changed = gates != self.state.gates;
@@ -3323,7 +3327,8 @@ async fn connect(name: &str, spec: &ServerSpec, auth_dir: &Path) -> anyhow::Resu
                 let http = reqwest::Client::new();
                 let mut manager = AuthorizationManager::new(url.as_str()).await?;
                 manager.with_client(http.clone())?;
-                manager.set_credential_store(oauth::FileStore::new(
+                manager.set_credential_store(oauth::McpCredStore::runtime(
+                    name.to_owned(),
                     auth_dir.join(format!("{name}.json")),
                 ));
                 // Discovery only when tokens exist; without them the request
@@ -3480,7 +3485,8 @@ async fn connect_with_overlay(
             } else {
                 let mut manager = AuthorizationManager::new(expanded_url.as_str()).await?;
                 manager.with_client(http.clone())?;
-                manager.set_credential_store(oauth::FileStore::new(
+                manager.set_credential_store(oauth::McpCredStore::runtime(
+                    name.to_owned(),
                     auth_dir.join(format!("{name}.json")),
                 ));
                 manager.initialize_from_store().await?;
@@ -3818,6 +3824,7 @@ pub async fn start(
         registry.ask(RegisterTool(tool)).await?;
     }
     let natives = registry.ask(NonMcpToolNames).await?;
+    let auth_dir = ::oauth::Store::new(&rt.data_dir).mcp_dir();
     let mcp = Mcp::spawn_with_mailbox(
         Mcp {
             state: State {
@@ -3826,7 +3833,7 @@ pub async fn start(
                 ..State::default()
             },
             dir: dir.clone(),
-            auth_dir: ::oauth::Store::new(&rt.data_dir).mcp_dir(),
+            auth_dir: auth_dir.clone(),
             registry: registry.clone(),
             policy,
             rt: rt.clone(),
@@ -3839,6 +3846,11 @@ pub async fn start(
     registry.ask(AttachMcp(mcp.downgrade())).await?;
     mcp.register(MCP_ACTOR)?;
     mcp.tell(Reconcile).await?;
+    tokio::spawn(proactive_oauth_refresher(
+        dir.clone(),
+        auth_dir,
+        rt.shutdown.clone(),
+    ));
 
     #[cfg(not(target_os = "ios"))]
     {
@@ -3872,6 +3884,145 @@ pub async fn start(
         });
     }
     Ok(())
+}
+
+/// How often the hub scans HTTP MCP servers for tokens nearing expiry.
+const OAUTH_REFRESH_TICK: Duration = Duration::from_secs(60);
+const OAUTH_REFRESH_BACKOFF_MIN: Duration = Duration::from_secs(60);
+const OAUTH_REFRESH_BACKOFF_MAX: Duration = Duration::from_secs(60 * 60);
+
+/// Hub-only background loop that imports legacy `<auth_dir>/<server>.json`
+/// files once the vault is open and proactively refreshes HTTP MCP OAuth grants
+/// within [`oauth::PROACTIVE_REFRESH_MARGIN_SECS`] of expiry so non-hub peers
+/// receive fresh tokens via vault replication before entering rmcp's 30 s
+/// refresh window.
+async fn proactive_oauth_refresher(
+    dir: PathBuf,
+    auth_dir: PathBuf,
+    shutdown: tokio_util::sync::CancellationToken,
+) {
+    let mut migrated = false;
+    // Per-server failure backoff: `(grant_version, consecutive_failures, next_try)`.
+    let mut backoff: HashMap<String, (u32, u32, tokio::time::Instant)> = HashMap::new();
+    // Wait briefly for `SecretsPlugin` to install the vault grants hook at boot.
+    tokio::select! {
+        () = tokio::time::sleep(Duration::from_secs(2)) => {}
+        () = shutdown.cancelled() => return,
+    }
+    let mut tick = tokio::time::interval(OAUTH_REFRESH_TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        if !migrated {
+            migrated = oauth::migrate_files(&auth_dir).await;
+        }
+        if ::oauth::is_hub() {
+            refresh_due_mcp_oauth(&dir, &auth_dir, &mut backoff).await;
+        } else {
+            backoff.clear();
+        }
+        tokio::select! {
+            _ = tick.tick() => {}
+            () = shutdown.cancelled() => return,
+        }
+    }
+}
+
+async fn refresh_due_mcp_oauth(
+    dir: &Path,
+    auth_dir: &Path,
+    backoff: &mut HashMap<String, (u32, u32, tokio::time::Instant)>,
+) {
+    if secrets::sealed().is_some() {
+        return;
+    }
+    let gates = load_gates(&dir.join("config.yaml"));
+    let servers = desired(dir);
+    backoff.retain(|name, _| servers.contains_key(name));
+    let now = tokio::time::Instant::now();
+    for (name, spec) in servers {
+        if !::oauth::is_hub() {
+            return;
+        }
+        if gates.server_off(&name) {
+            continue;
+        }
+        let Transport::Http { url, headers, .. } = &spec.transport else {
+            continue;
+        };
+        if headers
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("authorization"))
+        {
+            continue;
+        }
+        let Some(version) =
+            oauth::due_for_refresh(&name, auth_dir, oauth::PROACTIVE_REFRESH_MARGIN_SECS)
+        else {
+            backoff.remove(&name);
+            continue;
+        };
+        if let Some((ver, _, next_try)) = backoff.get(&name)
+            && *ver == version
+            && now < *next_try
+        {
+            continue;
+        }
+        match proactive_refresh_one(&name, url, auth_dir).await {
+            Ok(true) => {
+                backoff.remove(&name);
+                tracing::info!(server = %name, "mcp oauth: proactively refreshed token");
+            }
+            Ok(false) => {
+                backoff.remove(&name);
+            }
+            Err(e) => {
+                let failures = backoff
+                    .get(&name)
+                    .filter(|(ver, _, _)| *ver == version)
+                    .map_or(1, |(_, f, _)| f.saturating_add(1));
+                let wait = OAUTH_REFRESH_BACKOFF_MIN
+                    .saturating_mul(1u32 << (failures - 1).min(6))
+                    .min(OAUTH_REFRESH_BACKOFF_MAX);
+                if failures == 1 {
+                    tracing::warn!(
+                        server = %name,
+                        error = %e,
+                        retry_in_secs = wait.as_secs(),
+                        "mcp oauth: proactive refresh failed"
+                    );
+                } else {
+                    tracing::debug!(
+                        server = %name,
+                        error = %e,
+                        failures,
+                        retry_in_secs = wait.as_secs(),
+                        "mcp oauth: proactive refresh still failing"
+                    );
+                }
+                backoff.insert(name, (version, failures, now + wait));
+            }
+        }
+    }
+}
+
+async fn proactive_refresh_one(name: &str, raw_url: &str, auth_dir: &Path) -> anyhow::Result<bool> {
+    let url = expand(raw_url).await?;
+    let http = reqwest::Client::new();
+    let mut manager = AuthorizationManager::new(url.as_str()).await?;
+    manager.with_client(http)?;
+    manager.set_credential_store(oauth::McpCredStore::runtime(
+        name.to_owned(),
+        auth_dir.join(format!("{name}.json")),
+    ));
+    if !manager.initialize_from_store().await? {
+        return Ok(false);
+    }
+    // Re-check after metadata discovery in case an active connection refreshed meanwhile.
+    if oauth::due_for_refresh(name, auth_dir, oauth::PROACTIVE_REFRESH_MARGIN_SECS).is_none() {
+        return Ok(false);
+    }
+    manager.refresh_token().await?;
+    Ok(true)
 }
 
 #[cfg(test)]

@@ -1283,6 +1283,7 @@ impl runtime::Plugin for SecretsPlugin {
             }
         };
         seal::install(gate.clone());
+        ::tools::secrets::install_grants(Arc::new(seal::GatedGrants::new(gate.clone())));
         let hook = Arc::new(seal::GatedHook::new(gate.clone()));
         if cfg.tools {
             ::tools::secrets::install(hook.clone());
@@ -1366,14 +1367,19 @@ async fn replicate(rt: Runtime, vault: Arc<Vault>) {
             // Rows written before the attach (the vault predates 67; the mesh key row can land
             // before the replica is up) never fired a trigger: announce them whole once, else a
             // later column write ships alone and trips NOT NULL on every peer (69 smoke).
-            Ok(h) => match h.announce_unstamped().await {
-                Ok(n) => {
-                    tracing::info!("secrets: vault replicates ({n} pre-existing row(s) announced)")
+            Ok(h) => {
+                match h.announce_unstamped().await {
+                    Ok(n) => {
+                        tracing::info!("secrets: vault replicates ({n} pre-existing row(s) announced)")
+                    }
+                    Err(e) => {
+                        tracing::warn!("secrets: vault replicates; existing rows not announced: {e:#}")
+                    }
                 }
-                Err(e) => {
-                    tracing::warn!("secrets: vault replicates; existing rows not announced: {e:#}")
+                if let Err(e) = v2.refresh().await {
+                    tracing::warn!("secrets: refresh after attach: {e:#}");
                 }
-            },
+            }
             Err(e) => tracing::warn!("secrets: vault is local only: {e:#}"),
         }
     });
@@ -2043,5 +2049,70 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn gated_grants_stores_mcp_oauth_row_hidden_from_list_and_respects_seal() {
+        use ::oauth::Grants as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let gate = seal::Gate::boot(dir.path(), KeyStore::File).await.unwrap();
+        let grants = seal::GatedGrants::new(gate.clone());
+
+        assert!(grants.load("mcp.linear").is_none());
+        assert!(
+            grants
+                .store("mcp.linear", r#"{"client_id":"cid"}"#, None)
+                .await
+                .unwrap()
+        );
+        // Stale CAS precondition is rejected cleanly without erroring.
+        assert!(
+            !grants
+                .store("mcp.linear", r#"{"client_id":"cid2"}"#, None)
+                .await
+                .unwrap()
+        );
+        let (v, json) = grants.load("mcp.linear").expect("grant stored");
+        assert_eq!(v, 1);
+        assert_eq!(json, r#"{"client_id":"cid"}"#);
+        assert!(
+            grants
+                .store("mcp.linear", r#"{"client_id":"cid2"}"#, Some(v))
+                .await
+                .unwrap()
+        );
+        let (v2, json2) = grants.load("mcp.linear").expect("grant updated");
+        assert_eq!(v2, 2);
+        assert_eq!(json2, r#"{"client_id":"cid2"}"#);
+
+        // Hidden from user-facing secret_list.
+        let vault = gate.vault().unwrap();
+        assert!(
+            vault.list().is_empty(),
+            "oauth/mcp.* rows must not appear in vault.list()"
+        );
+
+        // Sealing refuses writes and hides loads.
+        gate.add_password(zeroize::Zeroizing::new("test-passphrase-123".into()))
+            .await
+            .unwrap();
+        gate.seal().unwrap();
+        assert!(grants.load("mcp.linear").is_none());
+        let err = grants
+            .store("mcp.linear", r#"{"client_id":"cid3"}"#, Some(v2))
+            .await
+            .unwrap_err();
+        assert!(err.contains("sealed"), "expected sealed error, got: {err}");
+        let err = grants.remove("mcp.linear").await.unwrap_err();
+        assert!(err.contains("sealed"), "expected sealed error, got: {err}");
+
+        // Unsealing restores access and allows remove().
+        gate.unseal_password(zeroize::Zeroizing::new("test-passphrase-123".into()))
+            .await
+            .unwrap();
+        assert_eq!(grants.load("mcp.linear").map(|(v, _)| v), Some(2));
+        grants.remove("mcp.linear").await.unwrap();
+        assert!(grants.load("mcp.linear").is_none());
     }
 }
