@@ -27,28 +27,28 @@ export type Tab = '/agents' | '/projects' | '/tasks' | '/routines' | '/artifacts
 
 export const GROUPS: Record<Group, readonly { to: Tab; label: string; icon: LucideIcon; required: Requirements }[]> = {
   agents: [
-    { required: agentsRequirements, to: '/agents', label: 'Agents', icon: Feather },
-    { required: routinesRequirements, to: '/routines', label: 'Routines', icon: CalendarClock },
+    { get required() { return agentsRequirements }, to: '/agents', label: 'Agents', icon: Feather },
+    { get required() { return routinesRequirements }, to: '/routines', label: 'Routines', icon: CalendarClock },
     // 140 (Sky, 2026-10-08 23:58): the Study view sits next to Routines — a study is a routine-driven loop.
-    { required: autoresearchRequirements, to: '/autoresearch', label: 'Autoresearch', icon: FlaskConical },
+    { get required() { return autoresearchRequirements }, to: '/autoresearch', label: 'Autoresearch', icon: FlaskConical },
   ],
   projects: [
-    { required: projectsRequirements, to: '/projects', label: 'Projects', icon: Pyramid },
-    { required: tasksRequirements, to: '/tasks', label: 'Tasks', icon: Hourglass },
+    { get required() { return projectsRequirements }, to: '/projects', label: 'Projects', icon: Pyramid },
+    { get required() { return tasksRequirements }, to: '/tasks', label: 'Tasks', icon: Hourglass },
   ],
   // Artifacts first (Sky, 2026-09-27): the most-opened entry.
   library: [
-    { required: artifactsRequirements, to: '/artifacts', label: 'Artifacts', icon: FolderOpen },
-    { required: knowledgeRequirements, to: '/knowledge', label: 'Knowledge', icon: BookOpen },
-    { required: skillsRequirements, to: '/skills', label: 'Skills', icon: Sparkles },
-    { required: notesRequirements, to: '/notes', label: 'Notes', icon: StickyNote },
+    { get required() { return artifactsRequirements }, to: '/artifacts', label: 'Artifacts', icon: FolderOpen },
+    { get required() { return knowledgeRequirements }, to: '/knowledge', label: 'Knowledge', icon: BookOpen },
+    { get required() { return skillsRequirements }, to: '/skills', label: 'Skills', icon: Sparkles },
+    { get required() { return notesRequirements }, to: '/notes', label: 'Notes', icon: StickyNote },
     // 218: a canvas for thinking with the agent (mocks, diagrams, notes, Pencil marks); its own `whiteboard` doc kind.
-    { required: whiteboardRequirements, to: '/whiteboards', label: 'Boards', icon: Presentation },
+    { get required() { return whiteboardRequirements }, to: '/whiteboards', label: 'Boards', icon: Presentation },
     // 229: collaborative live Decks with review-gated Monty streams & interactive sections.
-    { required: deckRequirements, to: '/decks', label: 'Decks', icon: Layers },
-    { required: nodeTerminalRequirements, to: '/terminals', label: 'Terminals', icon: Terminal },
-    { required: notebooksRequirements, to: '/notebooks', label: 'Notebooks', icon: Notebook },
-    { required: meetingRequirements, to: '/meetings', label: 'Meetings', icon: Mic },
+    { get required() { return deckRequirements }, to: '/decks', label: 'Decks', icon: Layers },
+    { get required() { return nodeTerminalRequirements }, to: '/terminals', label: 'Terminals', icon: Terminal },
+    { get required() { return notebooksRequirements }, to: '/notebooks', label: 'Notebooks', icon: Notebook },
+    { get required() { return meetingRequirements }, to: '/meetings', label: 'Meetings', icon: Mic },
   ],
 }
 

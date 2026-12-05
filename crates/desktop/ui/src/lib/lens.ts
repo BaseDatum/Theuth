@@ -6,7 +6,6 @@ import {
   activeSpacesOf,
   applyServerWorkspaces,
   commitEngineMigration,
-  DEFAULT_WORKSPACE_ID,
   DEFAULT_WORKSPACE_NAME,
   getSpaceLastProject,
   isEngineMigrated,
@@ -32,8 +31,10 @@ import {
 } from '@/lib/workspaces-api'
 import { useConnection } from '@/store/connection'
 
+// Literals mirroring panes.ts `DEFAULT_WORKSPACE_ID` / `DEFAULT_WORKSPACE_NAME` (pinned equal by lens.test.ts): a module-level
+// read of those imports can see them uninitialised in a release chunk graph.
 /** Stable id of the built-in Main space (everything: all active projects + Unfiled). Never a server row. */
-export const MAIN_ID = DEFAULT_WORKSPACE_ID
+export const MAIN_ID = 'main'
 
 /** A Space lens over the user's projects (`projects === null` means Main: everything). */
 export type Lens = {
@@ -49,7 +50,7 @@ export type Lens = {
 /** Synthesized Main lens — always first, always active, never a server row. */
 export const MAIN_LENS: Lens = {
   id: MAIN_ID,
-  name: DEFAULT_WORKSPACE_NAME,
+  name: 'Main',
   status: 'active',
   projects: null,
   color: null,

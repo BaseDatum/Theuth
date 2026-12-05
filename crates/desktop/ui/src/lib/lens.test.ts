@@ -28,6 +28,8 @@ import {
   STORAGE_KEY,
   usePanes,
   VERSION,
+  DEFAULT_WORKSPACE_ID,
+  DEFAULT_WORKSPACE_NAME,
   WORKSPACE_LAYOUTS_V2_KEY,
   WORKSPACES_STORAGE_KEY,
 } from './panes'
@@ -549,4 +551,9 @@ test('remote delete of active Space carries live draft:* panes into Main layout 
   expect(usePanes.getState().leaves).toContain(draftId)
   const v2Main = readLayoutsV2().byEngine.local?.spaces[MAIN_ID]?.layout
   expect(Object.keys(v2Main?.views ?? {})).toEqual(expect.arrayContaining(['main-chat', draftId]))
+})
+
+test('MAIN_ID / MAIN_LENS literals match the panes.ts workspace defaults', () => {
+  expect(MAIN_ID).toBe(DEFAULT_WORKSPACE_ID)
+  expect(MAIN_LENS.name).toBe(DEFAULT_WORKSPACE_NAME)
 })

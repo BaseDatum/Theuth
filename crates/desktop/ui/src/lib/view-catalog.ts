@@ -44,7 +44,7 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     group: 'inbox',
     description: 'Pending approvals, questions, and attention items across sessions',
     detail_template: '/attention/<id>',
-    required: attentionRequirements,
+    get required() { return attentionRequirements },
   },
   {
     path: '/agents',
@@ -52,7 +52,7 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     group: 'agents',
     description: 'Roster of configured agents, roles, and desks',
     detail_template: '/agents/<name>',
-    required: agentsRequirements,
+    get required() { return agentsRequirements },
   },
   {
     path: '/projects',
@@ -60,7 +60,7 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     group: 'projects',
     description: 'Projects grouping chats, tasks, and notes, with description and metadata',
     detail_template: '/projects/<name>',
-    required: projectsRequirements,
+    get required() { return projectsRequirements },
   },
   {
     path: '/tasks',
@@ -68,14 +68,14 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     group: 'projects',
     description: 'Task board of a project tracking backlog, active work, and reviews (?project=<name>)',
     detail_template: '/tasks/<id>',
-    required: tasksRequirements,
+    get required() { return tasksRequirements },
   },
   {
     path: '/tasks/graph',
     title: 'Task graph',
     group: 'projects',
     description: 'Dependency graph view of project tasks',
-    required: tasksRequirements,
+    get required() { return tasksRequirements },
   },
   {
     path: '/routines',
@@ -83,7 +83,7 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     group: 'agents',
     description: 'Scheduled prompts, watchers, and recurring loops',
     detail_template: '/routines/<name>',
-    required: routinesRequirements,
+    get required() { return routinesRequirements },
   },
   {
     path: '/autoresearch',
@@ -91,7 +91,7 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     group: 'agents',
     description: 'Automated benchmark experiment studies and results',
     detail_template: '/autoresearch/<slug>',
-    required: autoresearchRequirements,
+    get required() { return autoresearchRequirements },
   },
   {
     path: '/artifacts',
@@ -99,7 +99,7 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     group: 'library',
     description: 'Saved files, pages, PDFs, charts, and interactive apps',
     detail_template: '/artifacts/<callId>',
-    required: artifactsRequirements,
+    get required() { return artifactsRequirements },
   },
   {
     path: '/knowledge',
@@ -107,7 +107,7 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     group: 'library',
     description: 'Durable knowledge base concepts and revision history',
     detail_template: '/knowledge/<concept>',
-    required: knowledgeRequirements,
+    get required() { return knowledgeRequirements },
   },
   {
     path: '/skills',
@@ -115,7 +115,7 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     group: 'library',
     description: 'Installed reusable skills and skill repositories',
     detail_template: '/skills/<name>',
-    required: skillsRequirements,
+    get required() { return skillsRequirements },
   },
   {
     path: '/notes',
@@ -123,7 +123,7 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     group: 'library',
     description: 'Notes, boards, and collaborative block documents',
     detail_template: '/notes/<id>',
-    required: notesRequirements,
+    get required() { return notesRequirements },
   },
   {
     path: '/whiteboards',
@@ -131,7 +131,7 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     group: 'library',
     description: 'Visual whiteboards with cards, frames, links, and marks',
     detail_template: '/whiteboards/<id>',
-    required: whiteboardRequirements,
+    get required() { return whiteboardRequirements },
   },
   {
     path: '/decks',
@@ -139,7 +139,7 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     group: 'library',
     description: 'Collaborative live Decks with review-gated Monty streams and interactive sections',
     detail_template: '/decks/<id>',
-    required: deckRequirements,
+    get required() { return deckRequirements },
   },
   {
     path: '/terminals',
@@ -147,7 +147,7 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     group: 'library',
     description: 'Standalone login shells across connected machines and active session terminals',
     detail_template: '/terminal/<engine>/<shell>',
-    required: nodeTerminalRequirements,
+    get required() { return nodeTerminalRequirements },
   },
   {
     path: '/notebooks',
@@ -155,7 +155,7 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     group: 'library',
     description: 'Research notebooks over sources, notes, and overviews',
     detail_template: '/notebooks/<id>',
-    required: notebooksRequirements,
+    get required() { return notebooksRequirements },
   },
   {
     path: '/meetings',
@@ -163,35 +163,35 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     group: 'library',
     description: 'Recorded meetings, transcripts, notes, and cached briefs',
     detail_template: '/meetings/<id>',
-    required: meetingRequirements,
+    get required() { return meetingRequirements },
   },
   {
     path: '/meetings/new',
     title: 'New meeting',
     group: 'library',
     description: 'Start a new live meeting recording',
-    required: meetingRequirements,
+    get required() { return meetingRequirements },
   },
   {
     path: '/secrets',
     title: 'Vault',
     group: 'vault',
     description: 'Encrypted secrets vault entries and versions',
-    required: secretsRequirements,
+    get required() { return secretsRequirements },
   },
   {
     path: '/costs',
     title: 'Costs',
     group: 'costs',
     description: 'Token usage and cost breakdown dashboard',
-    required: costsRequirements,
+    get required() { return costsRequirements },
   },
   {
     path: '/search',
     title: 'Search',
     group: 'search',
     description: 'Search across sessions, artifacts, knowledge, notes, meetings, sources, and notebooks',
-    required: searchRequirements,
+    get required() { return searchRequirements },
   },
   {
     path: '/settings/appearance',
@@ -206,7 +206,7 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     group: 'vault',
     description: 'Toggleable access bundles (variables, secrets, files, paths, hosts, MCP servers, and guard policy)',
     detail_template: '/vault/environments/<name>',
-    required: environmentsRequirements,
+    get required() { return environmentsRequirements },
   },
 ]
 
