@@ -274,6 +274,11 @@ const TOOL_FAMILIES = [
   ["tasks", "create, checkout, update, move, reassign, note, place"],
   ["agents", "agents_list, agent_draft, agent_put, agent_propose"],
   ["sandbox", "create, share, snapshot, restore, takeover"],
+  ["decks", "deck_create, section_add, script_propose"],
+  ["whiteboards", "wb_place, wb_update, wb_link, wb_frame"],
+  ["environments", "env_put, env_test, env_request, env_login"],
+  ["events", "event_endpoint_create, event_log, event_replay"],
+  ["autoresearch", "autoresearch_draft, status, control"],
   ["share", "share_publish, yours to approve"],
 ];
 
@@ -304,7 +309,7 @@ const SURFACES: { group: string; doc: string; items: { name: string; href?: stri
       {
         name: "iPhone & iPad (TestFlight)",
         href: TESTFLIGHT,
-        body: "Native iOS and iPadOS app paired over the encrypted link, with web-view tiles and Apple Pencil whiteboards. Open to the public on TestFlight.",
+        body: "Native iOS and iPadOS app paired over the encrypted link, with web-view tiles and Apple Pencil whiteboards. A TestFlight beta, open to the public.",
       },
       {
         name: "app.theuth.io",
@@ -353,6 +358,24 @@ const HANDS_BACK = [
     title: "Tiles beside the chat",
     doc: "workspace/web-views",
     body: "The agent opens your dev server, a dashboard or a docs site in a real web view next to the conversation, or a live terminal, a note, a source file that follows its edits, a split diff. Sign in once in a tile and the agent's browser on any of your machines carries on signed in.",
+  },
+  {
+    name: "decks",
+    title: "Live dashboards you both edit",
+    doc: "workspace/decks",
+    body: "A Deck mixes notes, charts and interfaces in one grid that you and the agent edit together. A Python script collects the data on a schedule or on demand, and buttons run actions you declared. Every script waits for your review before it runs.",
+  },
+  {
+    name: "whiteboards",
+    title: "A canvas to think on",
+    doc: "workspace/whiteboards",
+    body: "An infinite canvas of versioned cards: page mockups, diagrams, notes, diffs, terminals, live tasks and decks, joined by links and marked with freehand ink. Compare variants side by side; the agent refines a card in place and never moves what you placed.",
+  },
+  {
+    name: "cells",
+    title: "Commands you run with one press",
+    doc: "workspace/cells",
+    body: "The agent writes a runnable block in a reply or a note, with its folder and its shell shown. Only you press Run, and it gets the result back.",
   },
   {
     name: "notebooks",
@@ -404,7 +427,7 @@ const TEAM = [
     name: "delegation",
     title: "Children with a leash",
     doc: "automation/delegation",
-    body: "spawn_subagent runs a child here, on another machine, or as Claude Code, Codex, OpenCode or omp. theuth shows their own subagents, steers a busy child, nudges a silent one and wakes when one stalls. A child's tool ceiling is the minimum over its ancestors.",
+    body: "spawn_subagent runs a child here, on another machine, or as Claude Code, Codex, OpenCode, omp or Antigravity. theuth shows their own subagents, steers a busy child, nudges a silent one and wakes when one stalls. A child's tool ceiling is the minimum over its ancestors.",
   },
   {
     name: "contacts",
@@ -425,6 +448,24 @@ const TEAM = [
     body: "Pair a laptop, a desktop and a server; sessions, agents, tasks, notes and the vault replicate. A session runs on one machine and you drive it from any other, or move it. The most stable engine holds the channels and schedule ticks.",
   },
   {
+    name: "autoresearch",
+    title: "Experiments while you sleep",
+    doc: "automation/autoresearch",
+    body: "Give it a goal, a benchmark that prints a number and a check. It tries one idea at a time in its own git worktree, runs the benchmark itself and keeps a change only when it beats the measured noise and passes your check. The rest is reverted with the lesson written down.",
+  },
+  {
+    name: "events",
+    title: "A webhook starts a run",
+    doc: "automation/events",
+    body: "A signed webhook from GitHub, Stripe, Slack or any sender that can sign one reaches a permanent public address served from your machine. It is verified against a secret in your vault, logged, and starts the routines that match. No delivery guarantee while the engine is offline.",
+  },
+  {
+    name: "environments",
+    title: "Credentials in a box",
+    doc: "reference/environments",
+    body: "A named bundle of variables, vault references, config files, path and host rules and MCP servers that you switch on for one chat, narrowing what it can touch. The agent drafts one; only you approve it.",
+  },
+  {
     name: "sandboxes",
     title: "A desktop that is not yours",
     doc: "automation/sandboxes",
@@ -434,7 +475,7 @@ const TEAM = [
 
 const SOON = ["Android app"];
 const NOT = [
-  "Discord or WhatsApp",
+  "Discord",
   "Intel Mac builds",
   "A published Docker image: t mesh add --docker builds the engine container locally",
   "Custom domains for public shares; run your own edge on your own domain instead",
@@ -473,7 +514,11 @@ const DOCS_SECTIONS: { title: string; path: string; body: string; links: [string
       ["Voice", "workspace/voice"],
       ["Meetings", "workspace/meetings"],
       ["Documents", "workspace/documents"],
+      ["Whiteboards", "workspace/whiteboards"],
+      ["Decks", "workspace/decks"],
+      ["Cells", "workspace/cells"],
       ["Notebooks", "workspace/notebooks"],
+      ["Projects", "workspace/projects"],
       ["Web views", "workspace/web-views"],
       ["Knowledge", "workspace/knowledge"],
       ["Apps", "workspace/apps"],
@@ -483,15 +528,19 @@ const DOCS_SECTIONS: { title: string; path: string; body: string; links: [string
   {
     title: "Automation",
     path: "automation",
-    body: "Agents, tasks, schedules, other machines, other people, channels.",
+    body: "Agents, harnesses, tasks, schedules, machines, people, channels.",
     links: [
       ["Agents", "automation/agents"],
       ["Delegation", "automation/delegation"],
+      ["External harnesses", "automation/harnesses"],
       ["Tasks", "automation/tasks"],
       ["Schedules", "automation/schedules"],
       ["Watchers", "automation/watchers"],
       ["Autoresearch", "automation/autoresearch"],
+      ["The double", "automation/double"],
+      ["Webhook events", "automation/events"],
       ["Mesh", "automation/mesh"],
+      ["Cloud nodes", "automation/cloud-nodes"],
       ["Contacts", "automation/contacts"],
       ["Sharing", "automation/sharing"],
       ["Sandboxes", "automation/sandboxes"],
@@ -510,6 +559,9 @@ const DOCS_SECTIONS: { title: string; path: string; body: string; links: [string
       ["MCP", "reference/mcp"],
       ["Skills", "reference/skills"],
       ["Secrets", "reference/secrets"],
+      ["Environments", "reference/environments"],
+      ["Plugins", "reference/plugins"],
+      ["Sync", "reference/sync"],
       ["CLI", "reference/cli"],
       ["Troubleshooting", "reference/troubleshooting"],
       ["Development", "reference/development"],
@@ -577,8 +629,8 @@ export function App() {
               Your keys.
             </h1>
             <p className="mt-8 max-w-[28em] text-[18px] leading-relaxed text-fg-2">
-              theuth directs any model and any coding agent on computers you
-              own. It shares the work and keeps the keys.
+              theuth does the work and runs your other coding agents. It runs
+              on all your machines together and keeps your keys at home.
             </p>
             <div className="mt-10 flex flex-wrap gap-3">
               <a href="#install" className="btn btn-primary">
@@ -630,16 +682,18 @@ export function App() {
             </h2>
             <p className="mt-6 max-w-[34em] text-[17px] leading-relaxed text-fg-2">
               theuth is not one more coding agent. It briefs Claude Code, Codex,
-              OpenCode and omp as children over the Agent Client Protocol,
-              watches their own subagents, steers a busy one, nudges a silent one
-              and wakes when one stalls, then reads the diff before it reports
-              back. Around them it does the rest of the work: shell jobs, a real
-              browser, your desktop, files and the web. Mutating and destructive
-              tools ask first.
+              OpenCode, omp and Antigravity as children over the Agent Client
+              Protocol, or opens a chat on any of them directly. It watches their
+              own subagents, steers a busy one, nudges a silent one and wakes
+              when one stalls, then reads the diff before it reports back. Around
+              them it does the rest of the work: shell jobs, a real browser, your
+              desktop, files and the web. Mutating and destructive tools ask
+              first.
             </p>
             <p className="mt-4 max-w-[34em] text-[15px] leading-relaxed text-fg-3">
               A single-process Rust harness. Plugins over a typed bus. Frontends
               attach over JSON-RPC.
+
             </p>
           </div>
         </section>
@@ -701,7 +755,11 @@ export function App() {
                 card in the TUI or the app, Allow and Deny in Slack or Telegram, a
                 thumbs-up on Signal or WhatsApp. Some tools are human-only: publishing to
                 the web waits for you, in person. Any builtin category can be
-                off for one chat or for good.
+                off for one chat or for good. Switch on the{" "}
+                <Doc path="automation/double">double</Doc>, a local model of your
+                own answers, and it learns your routine approvals, suggests one,
+                then, where you allow it, answers after a countdown you can cancel. It only suggests
+                on destructive tools and never sees a secret request.
               </p>
               <pre className="mt-7 border border-well bg-well/60 p-4 font-mono text-[12.5px] leading-6 text-fg-2">
                 {
@@ -738,11 +796,16 @@ export function App() {
                 one leaderless mesh: t mesh pair, or a nearby code both screens
                 confirm, then t mesh add with --ssh for a host you can reach,
                 --docker for a container here, --vm for an isolated Linux
-                desktop. Sessions, agents, tasks, notes and the vault replicate;
-                drive a chat from any machine, or move it.
+                desktop. Always-on cloud nodes on DigitalOcean, Fly.io or
+                Kubernetes join the same way, with a sealed vault. Sessions,
+                agents, tasks, notes and the vault replicate; drive a chat from
+                any machine, or move it.
               </p>
               <Doc path="automation/mesh" className="docs-cta mt-6">
-                Docs: mesh and sandboxes →
+                Docs: mesh →
+              </Doc>
+              <Doc path="automation/cloud-nodes" className="docs-cta mt-2">
+                Docs: cloud nodes →
               </Doc>
             </li>
             <li className="bg-page/85 p-7 backdrop-blur-[2px] md:col-span-12 md:grid md:grid-cols-12 md:gap-10 md:p-9">
@@ -920,8 +983,8 @@ export function App() {
             <div>
               <h2 className="text-[18px] font-medium">iPhone &amp; iPad beta</h2>
               <p className="mt-5 text-[15px] leading-relaxed text-fg-2">
-                Paired over the encrypted link, Liquid Glass chrome, web-view
-                tiles and Apple Pencil whiteboards — open on TestFlight.
+                Paired over the encrypted link, with web-view
+                tiles and Apple Pencil whiteboards. Open on TestFlight.
               </p>
               <a href={TESTFLIGHT} className="btn mt-6">
                 Join the iPhone beta
