@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@tanstack/react-router', () => ({
+  useRouterState: ({ select }: { select: (s: { location: { pathname: string; search: object } }) => unknown }) =>
+    select({ location: { pathname: '/', search: {} } }),
   Link: ({ children, to, ...rest }: { children?: ReactNode; to?: string }) =>
     createElement('a', { href: typeof to === 'string' ? to : '#', ...rest }, children),
   useNavigate: () => vi.fn(),

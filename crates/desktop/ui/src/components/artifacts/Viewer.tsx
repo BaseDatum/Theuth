@@ -45,6 +45,7 @@ import { PopoutLoadingPhase } from '@/components/launch/PopoutLoadingScreen'
 import { POPOUT, isSoloPopout, openPopout } from '@/lib/popout'
 import { privateOwner } from '@/lib/private'
 import { queryKeys, useApi } from '@/lib/rpc'
+import { libraryReturnSearch, useLibraryOrigin } from '@/components/library/origin'
 import { isSearchDestination, useSearchOrigin } from '@/lib/search'
 import { cn } from '@/lib/utils'
 import { useEngines } from '@/link/engines'
@@ -669,20 +670,22 @@ export function Viewer() {
   const navigate = useNavigate()
   const mobile = useIsMobile()
   const origin = useSearchOrigin()
+  const fromLibrary = useLibraryOrigin()
   const [railOpen, setRailOpen] = useState(!popped)
   useEffect(() => {
     if (popped && record.data) document.title = record.data.title
   }, [popped, record.data])
 
-  // Under `md` the viewer is the only pane; `Esc` is the back chevron.
+  // Under `md` the viewer is the only pane; `Esc` is the back chevron (to the Library when opened from it).
   useEffect(() => {
     if (!mobile) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') void navigate({ to: '/artifacts' })
+      if (e.key !== 'Escape') return
+      void (fromLibrary ? navigate({ to: '/library', search: libraryReturnSearch() }) : navigate({ to: '/artifacts' }))
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [mobile, navigate])
+  }, [mobile, navigate, fromLibrary])
 
   // Hooks run before the status branches, so this memo sees `data` unnarrowed; the render below reads `record.data` after them.
   const hit = record.data
@@ -803,6 +806,11 @@ export function Viewer() {
  * the rail's filter row; a popped window keeps the 52 px drag bar (back chevron and search trigger under `md`, 49 §5.1).
  */
 function Frame({ title, actions, children }: { title?: ReactNode; actions?: ReactNode; children: ReactNode }) {
+  // Opened from the full Library: the shell's Library band is the way back on desktop; the phone chevron goes there too.
+  const fromLibrary = useLibraryOrigin()
+  const backTo = fromLibrary ? '/library' : '/artifacts'
+  const backSearch = fromLibrary ? libraryReturnSearch() : undefined
+  const backLabel = fromLibrary ? 'Back to Library' : 'Back to artifacts'
   return (
     <article className="flex min-h-0 min-w-0 flex-1 flex-col">
       {isSoloPopout() ? (
@@ -810,8 +818,8 @@ function Frame({ title, actions, children }: { title?: ReactNode; actions?: Reac
           data-tauri-drag-region={isMacDesktop() || undefined}
           className="flex h-[52px] shrink-0 items-center gap-1 border-b border-border-subtle px-3"
         >
-          <Button asChild variant="ghost" size="icon-sm" className="md:hidden" aria-label="Back to artifacts">
-            <Link to="/artifacts">
+          <Button asChild variant="ghost" size="icon-sm" className="md:hidden" aria-label={backLabel}>
+            <Link to={backTo} search={backSearch}>
               <ChevronLeft />
             </Link>
           </Button>
@@ -820,7 +828,7 @@ function Frame({ title, actions, children }: { title?: ReactNode; actions?: Reac
           <SearchTrigger className="md:hidden" />
         </header>
       ) : (
-        <SectionRow back={{ to: '/artifacts', label: 'Back to artifacts', className: 'md:hidden' }}>
+        <SectionRow back={{ to: backTo, label: backLabel, search: backSearch, className: 'md:hidden' }}>
           {title ?? <span className="flex-1" />}
           {actions}
         </SectionRow>

@@ -42,12 +42,22 @@ pub struct PendingRow {
 /// One queued mutation.
 #[derive(Clone, Debug)]
 pub enum Op {
-    /// Upsert a device row (including optional `mlkem_pub` and `v2_confirmed_ms`).
+    /// Upsert a device row (including optional PQ keys and confirmation timestamps).
     PutDevice(Row),
     /// Set `v2_confirmed_ms = at_ms` if not already set (first v2 session completed).
     ConfirmV2 {
         /// `Device.id`.
         id: String,
+        /// Unix ms.
+        at_ms: u64,
+    },
+    /// Atomically confirm `theuth-link-3`: pins `mldsa_pub` if currently NULL, sets
+    /// `v3_confirmed_ms = at_ms` if NULL, and sets `v2_confirmed_ms = at_ms` if NULL.
+    ConfirmV3 {
+        /// `Device.id`.
+        id: String,
+        /// Device ML-DSA-65 verifying key (base64url) learned on TOFU upgrade, if any.
+        mldsa_pub: Option<String>,
         /// Unix ms.
         at_ms: u64,
     },
@@ -156,7 +166,7 @@ impl Store {
         let rows = sqlx::query(
             "SELECT id, name, platform, static_pub, paired_ms, last_seen_ms, revoked_ms,
                     push_family, push_token, push_app, push_flags, push_keys, push_via, push_at_ms, push_turns,
-                    mlkem_pub, v2_confirmed_ms
+                    mlkem_pub, v2_confirmed_ms, mldsa_pub, v3_confirmed_ms
              FROM devices
              ORDER BY paired_ms, id",
         )
@@ -206,6 +216,8 @@ impl Store {
                 push,
                 mlkem_pub: r.get("mlkem_pub"),
                 v2_confirmed_ms: r.get::<Option<i64>, _>("v2_confirmed_ms").map(|v| v as u64),
+                mldsa_pub: r.get("mldsa_pub"),
+                v3_confirmed_ms: r.get::<Option<i64>, _>("v3_confirmed_ms").map(|v| v as u64),
             });
         }
         Ok(out)
@@ -238,8 +250,8 @@ async fn apply(pool: &SqlitePool, op: &Op) -> anyhow::Result<()> {
             sqlx::query(
                 "INSERT INTO devices (id, name, platform, static_pub, paired_ms, last_seen_ms, revoked_ms,
                                       push_family, push_token, push_app, push_flags, push_keys, push_via, push_at_ms, push_turns,
-                                      mlkem_pub, v2_confirmed_ms)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                      mlkem_pub, v2_confirmed_ms, mldsa_pub, v3_confirmed_ms)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(id) DO UPDATE SET name = excluded.name, platform = excluded.platform,
                  static_pub = excluded.static_pub, paired_ms = excluded.paired_ms,
                  last_seen_ms = excluded.last_seen_ms, revoked_ms = excluded.revoked_ms,
@@ -247,7 +259,8 @@ async fn apply(pool: &SqlitePool, op: &Op) -> anyhow::Result<()> {
                  push_app = excluded.push_app, push_flags = excluded.push_flags,
                  push_keys = excluded.push_keys, push_via = excluded.push_via,
                  push_at_ms = excluded.push_at_ms, push_turns = excluded.push_turns,
-                 mlkem_pub = excluded.mlkem_pub, v2_confirmed_ms = excluded.v2_confirmed_ms",
+                 mlkem_pub = excluded.mlkem_pub, v2_confirmed_ms = excluded.v2_confirmed_ms,
+                 mldsa_pub = excluded.mldsa_pub, v3_confirmed_ms = excluded.v3_confirmed_ms",
             )
             .bind(&d.id)
             .bind(&d.name)
@@ -266,6 +279,8 @@ async fn apply(pool: &SqlitePool, op: &Op) -> anyhow::Result<()> {
             .bind(i64::from(d.push.as_ref().is_none_or(|p| p.turns)))
             .bind(d.mlkem_pub.as_deref())
             .bind(d.v2_confirmed_ms.map(|v| v as i64))
+            .bind(d.mldsa_pub.as_deref())
+            .bind(d.v3_confirmed_ms.map(|v| v as i64))
             .execute(pool)
             .await?;
         }
@@ -273,6 +288,25 @@ async fn apply(pool: &SqlitePool, op: &Op) -> anyhow::Result<()> {
             sqlx::query(
                 "UPDATE devices SET v2_confirmed_ms = ? WHERE id = ? AND v2_confirmed_ms IS NULL",
             )
+            .bind(*at_ms as i64)
+            .bind(id)
+            .execute(pool)
+            .await?;
+        }
+        Op::ConfirmV3 {
+            id,
+            mldsa_pub,
+            at_ms,
+        } => {
+            sqlx::query(
+                "UPDATE devices
+                 SET mldsa_pub = COALESCE(mldsa_pub, ?),
+                     v2_confirmed_ms = COALESCE(v2_confirmed_ms, ?),
+                     v3_confirmed_ms = COALESCE(v3_confirmed_ms, ?)
+                 WHERE id = ?",
+            )
+            .bind(mldsa_pub.as_deref())
+            .bind(*at_ms as i64)
             .bind(*at_ms as i64)
             .bind(id)
             .execute(pool)
@@ -401,6 +435,8 @@ mod tests {
             push: None,
             mlkem_pub: None,
             v2_confirmed_ms: None,
+            mldsa_pub: None,
+            v3_confirmed_ms: None,
         };
         store.apply(&Op::PutDevice(row.clone())).await.unwrap();
         assert_eq!(store.devices().await.unwrap(), std::slice::from_ref(&row));
@@ -465,6 +501,8 @@ mod tests {
             push: None,
             mlkem_pub: None,
             v2_confirmed_ms: None,
+            mldsa_pub: None,
+            v3_confirmed_ms: None,
         };
         store.apply(&Op::PutDevice(row.clone())).await.unwrap();
 

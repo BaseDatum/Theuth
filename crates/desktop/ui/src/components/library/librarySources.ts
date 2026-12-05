@@ -17,11 +17,11 @@
  */
 
 import type { QueryClient } from '@tanstack/react-query'
-import type { useNavigate } from '@tanstack/react-router'
 import type { LucideIcon } from 'lucide-react'
 import type { AttachRef } from '@/lib/attach'
 import type { useApi } from '@/lib/rpc'
 import type { Discovery } from '@/rpc/discovery'
+import type { LibraryNavigate } from './origin'
 import { artifactsSource } from './sources/artifacts'
 import { asksSource } from './sources/asks'
 import { boardsSource } from './sources/boards'
@@ -99,7 +99,7 @@ export interface LibrarySourceContext {
   /** React Query client (for cache invalidation on delete). */
   queryClient: QueryClient
   /** Router navigation function for `row.open()`. */
-  navigate: ReturnType<typeof useNavigate>
+  navigate: LibraryNavigate
   /** Whether popout windows are supported in this environment. */
   canPopout: boolean
 }

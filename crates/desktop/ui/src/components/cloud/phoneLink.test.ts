@@ -136,6 +136,87 @@ test('linkNode: reconnects once over theuth-link-2 before sending master passwor
   ])
 })
 
+test('linkNode: reconnects once over theuth-link-3 before sending master password when first connect learns mlkemPub and mldsaPub', async () => {
+  const log: string[] = []
+  const learnedMlkem = 'M'.repeat(1579)
+  const learnedMldsa = 'D'.repeat(2603)
+  let opens = 0
+  const d: LinkDeps = {
+    ...deps(log),
+    open: async (h) => {
+      opens += 1
+      const idx = opens
+      log.push(`open#${idx} ${h.id} mlkem=${h.mlkemPub ? 'yes' : 'no'} mldsa=${h.mldsaPub ? 'yes' : 'no'}`)
+      if (idx === 1) {
+        // Simulate LinkTransport learning both mlkem_pub and mldsa_pub from link-1 SessionHello.
+        useEngines.getState().add({ ...h, mlkemPub: learnedMlkem, mldsaPub: learnedMldsa })
+      }
+      return {
+        call: async <T,>(method: string, params: unknown[]) => {
+          log.push(`call#${idx} ${method} ${JSON.stringify(params[0])}`)
+          return {} as T
+        },
+        close: () => log.push(`close#${idx}`),
+      }
+    },
+  }
+  const r = await linkNode(d, 'lab', 'correct horse battery')
+  expect(r).toEqual({ engine: { ...ENGINE, mlkemPub: learnedMlkem, mldsaPub: learnedMldsa }, vault: 'set' })
+  expect(log).toEqual([
+    'pairing lab',
+    'pair https://relay.test/link as iPhone',
+    'paired lab',
+    'open#1 node-pub mlkem=no mldsa=no',
+    'close#1',
+    'open#2 node-pub mlkem=yes mldsa=yes',
+    'call#2 vault_add_password null',
+    'close#2',
+  ])
+})
+
+test('linkNode: reconnects once over theuth-link-3 when engine already has mlkemPub and first connect learns mldsaPub', async () => {
+  const log: string[] = []
+  const initialMlkem = 'M'.repeat(1579)
+  const learnedMldsa = 'D'.repeat(2603)
+  const v2Engine: Engine = { ...ENGINE, mlkemPub: initialMlkem }
+  let opens = 0
+  const d: LinkDeps = {
+    ...deps(log),
+    pair: async (key, device) => {
+      log.push(`pair ${key.split('#')[0]} as ${device}`)
+      useEngines.getState().add(v2Engine)
+      return v2Engine
+    },
+    open: async (h) => {
+      opens += 1
+      const idx = opens
+      log.push(`open#${idx} ${h.id} mlkem=${h.mlkemPub ? 'yes' : 'no'} mldsa=${h.mldsaPub ? 'yes' : 'no'}`)
+      if (idx === 1) {
+        useEngines.getState().add({ ...h, mldsaPub: learnedMldsa })
+      }
+      return {
+        call: async <T,>(method: string, params: unknown[]) => {
+          log.push(`call#${idx} ${method} ${JSON.stringify(params[0])}`)
+          return {} as T
+        },
+        close: () => log.push(`close#${idx}`),
+      }
+    },
+  }
+  const r = await linkNode(d, 'lab', 'correct horse battery')
+  expect(r).toEqual({ engine: { ...v2Engine, mldsaPub: learnedMldsa }, vault: 'set' })
+  expect(log).toEqual([
+    'pairing lab',
+    'pair https://relay.test/link as iPhone',
+    'paired lab',
+    'open#1 node-pub mlkem=yes mldsa=no',
+    'close#1',
+    'open#2 node-pub mlkem=yes mldsa=yes',
+    'call#2 vault_add_password null',
+    'close#2',
+  ])
+})
+
 test('linkNode: no password, an older node without the vault, a failing call', async () => {
   const none: string[] = []
   expect((await linkNode(deps(none), 'lab', '')).vault).toBe('none')

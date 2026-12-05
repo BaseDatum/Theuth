@@ -20,6 +20,7 @@ import {
   type LibrarySourceResult,
   librarySources,
 } from './librarySources'
+import { withLibraryOrigin } from './origin'
 import { LIBRARY_QUERY_OPTIONS } from './sources/helpers'
 
 const EMPTY_SET: ReadonlySet<string> = new Set()
@@ -88,6 +89,8 @@ export interface UseLibraryItemsOptions {
    * (React Rules of Hooks).
    */
   sources?: readonly LibrarySource[]
+  /** The full `/library` page: every row opens its destination with `?from=library` (the Library back band). Off in tiles. */
+  origin?: boolean
 }
 
 export interface UseLibraryItemsResult {
@@ -116,10 +119,12 @@ export function useLibraryItems({
   activeTypes = EMPTY_SET,
   activeSubs = EMPTY_SET,
   sources = librarySources,
+  origin = false,
 }: UseLibraryItemsOptions = {}): UseLibraryItemsResult {
   const api = useApi()
   const queryClient = useQueryClient()
-  const navigate = useNavigate()
+  const routerNavigate = useNavigate()
+  const navigate = useMemo(() => (origin ? withLibraryOrigin(routerNavigate) : routerNavigate), [origin, routerNavigate])
   const discovery = useConnection((s) => s.discovery)
   const activeLens = useActiveLens()
 

@@ -42,11 +42,11 @@ import { inLens, lastProject, useActiveLens } from '@/lib/lens'
 import { canPopout, openPopout } from '@/lib/popout'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { fullAt } from '@/lib/time'
+import { recencyBucket } from '@/lib/recency'
 import { cn } from '@/lib/utils'
 import type { DocSummary } from "@/rpc/bindings/method.agent.output"
 
 const PINNED_STORAGE_KEY = 'theuth:notes-pinned'
-const DAY_MS = 86_400_000
 
 /** Header and menu label of a project's new-note action; `null` is the ungrouped bucket. */
 const newNoteLabel = (project: string | null) => (project === null ? 'New note (no project)' : `New note in “${project}”`)
@@ -71,16 +71,6 @@ function writePinnedIds(ids: ReadonlySet<string>): void {
   } catch {
     // Ignore storage quota or restricted-context errors.
   }
-}
-
-/** Today / Yesterday / Previous 7 days / Older, by local calendar day of `updated_ms` (matches SessionList). */
-function recencyBucket(ms: number, now: number): string {
-  const d = new Date(now)
-  const start = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
-  if (ms >= start) return 'Today'
-  if (ms >= start - DAY_MS) return 'Yesterday'
-  if (ms >= start - 7 * DAY_MS) return 'Previous 7 days'
-  return 'Older'
 }
 
 /** Friendly compact relative timestamp (`just now`, `2m ago`, `3h ago`, `5d ago`). */

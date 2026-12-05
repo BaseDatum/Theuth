@@ -8,6 +8,7 @@ import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
 import { ArrowLeft, type LucideIcon, Vault } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useViewDrag } from '@/components/chat/Panes'
+import { libraryReturnSearch, useLibraryOrigin } from '@/components/library/origin'
 import { SidebarToggleIcon } from '@/components/icons/SidebarToggleIcon'
 import { SearchTrigger } from '@/components/sidebar/SearchTrigger'
 import { Button } from '@/components/ui/button'
@@ -30,7 +31,7 @@ export type BandTab = { id: string; label: string; icon: LucideIcon; tag?: React
  * Compact header bar for Library sub-pages (detail views).
  * Replaces the former 10-tab Library strip now that `/library` hosts the unified Library view.
  */
-function LibraryBackBand({ pathname }: { pathname: string }) {
+export function LibraryBackBand({ pathname, restore = false }: { pathname: string; restore?: boolean }) {
   const sidebar = useSidebar()
   const mac = isMacDesktop()
   const insideTile = useInsideTile()
@@ -52,6 +53,8 @@ function LibraryBackBand({ pathname }: { pathname: string }) {
       {!insideTile && <SidebarLead />}
       <Link
         to="/library"
+        // `restore`: the page was opened from the full Library, so Back brings its chips and search with it.
+        search={restore ? libraryReturnSearch() : undefined}
         className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-fg-secondary transition-colors hover:bg-layer-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
       >
         <ArrowLeft className="size-3.5 shrink-0" aria-hidden />
@@ -68,6 +71,18 @@ function LibraryBackBand({ pathname }: { pathname: string }) {
       )}
     </header>
   )
+}
+
+/**
+ * The Library back band over any page opened from the full Library (`?from=library`), rendered once by the shell above the
+ * routed page. Pages that draw their own `SectionBand group="library"` defer to it (see `SectionBand`). Nothing otherwise.
+ */
+export function LibraryOriginBand() {
+  const origin = useLibraryOrigin()
+  const insideTile = useInsideTile()
+  const pathname = useRouterState({ select: (s) => s.location.pathname })
+  // Tiles and pop-outs are not the Library's pages: no band (a page pop-out is outside the shell and never carries the origin).
+  return origin && !insideTile && !isPopout() ? <LibraryBackBand pathname={pathname} restore /> : null
 }
 
 /** Top-level header bar for the Vault screen (`/secrets` / `/vault`): no Library back-bar. */
@@ -100,10 +115,13 @@ export function SectionBand({ group }: { group: Group }) {
   const discovery = useConnection(s => s.discovery)
   const navigate = useNavigate()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
+  const fromLibrary = useLibraryOrigin() && !useInsideTile() && !isPopout()
   if (sectionOf(pathname) === 'vault') {
     return <VaultBand />
   }
   if (group === 'library') {
+    // The shell's `LibraryOriginBand` already shows the Library band (with Back restoring the filter) on this page.
+    if (fromLibrary) return null
     return <LibraryBackBand pathname={pathname} />
   }
   return (

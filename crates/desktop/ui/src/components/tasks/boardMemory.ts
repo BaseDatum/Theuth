@@ -2,11 +2,39 @@
 // truth while the board is open), the horizontal position and the last opened card per window (module memory, gone
 // on reload). Pure functions, no React, so the rules are unit-tested in node.
 
-import type { TaskState } from "@/rpc/bindings/method.roster.output"
-import { STATES } from './helpers'
+import type { Priority, Task, TaskState } from "@/rpc/bindings/method.roster.output"
+import { PRIORITIES, STATES, needsYou, ownerText } from './helpers'
+import { onMachine } from './home'
 
 /** Board filters live in the URL so a board survives reload and can be linked. `project: ''` = all projects. */
-export type BoardSearch = { project?: string; agent?: string; engine?: string; machine?: string; state?: TaskState; cancelled?: boolean }
+export type BoardView = 'board' | 'list'
+export type BoardSearch = {
+  project?: string
+  agent?: string
+  engine?: string
+  machine?: string
+  state?: TaskState
+  cancelled?: boolean
+  view?: BoardView
+  /** 242 filters, all dropped when empty: states to hide, hide tasks with open blockers, title text, priorities to keep, what the queue counts. */
+  hide?: TaskState[]
+  unblocked?: true
+  q?: string
+  prio?: Priority[]
+  needsYou?: true
+}
+
+/** The members of `all` named in `v` (an array), once each, in `all`'s order; undefined when none, so the key is dropped. */
+const known = <T extends string>(v: unknown, all: readonly T[]): T[] | undefined => {
+  if (!Array.isArray(v)) return undefined
+  const kept = all.filter((x) => v.includes(x))
+  return kept.length > 0 ? kept : undefined
+}
+/** Title search text: trimmed, undefined when blank. A number is a hand-typed `?q=404` the router parsed as JSON. */
+const text = (v: unknown): string | undefined => {
+  const t = (typeof v === 'number' ? String(v) : typeof v === 'string' ? v : '').trim()
+  return t === '' ? undefined : t
+}
 
 /** The one set of rules behind the route's `validateSearch` and `recallBoard`: known keys, no empty agent/node, a real state. */
 export function parseBoardSearch(s: Record<string, unknown>): BoardSearch {
@@ -17,8 +45,74 @@ export function parseBoardSearch(s: Record<string, unknown>): BoardSearch {
     ...(typeof s.machine === 'string' && s.machine !== '' && { machine: s.machine }),
     ...(typeof s.state === 'string' && (STATES as readonly string[]).includes(s.state) && { state: s.state as TaskState }),
     ...(s.cancelled === true && { cancelled: true }),
+    ...((s.view === 'board' || s.view === 'list') && { view: s.view }),
+    ...(known(s.hide, STATES) && { hide: known(s.hide, STATES) }),
+    ...(s.unblocked === true && { unblocked: true as const }),
+    ...(text(s.q) && { q: text(s.q) }),
+    ...(known(s.prio, PRIORITIES) && { prio: known(s.prio, PRIORITIES) }),
+    ...(s.needsYou === true && { needsYou: true as const }),
   }
 }
+
+/** The filter fields a preset owns; `q` is the search box, not a preset. */
+type FilterFields = Pick<BoardSearch, 'hide' | 'unblocked' | 'prio' | 'needsYou'>
+export type PresetId = 'active' | 'not-blocked' | 'needs-you'
+export const PRESETS: readonly { id: PresetId; label: string; fields: FilterFields }[] = [
+  // todo, doing, review: everything that is neither parked, finished nor stuck.
+  { id: 'active', label: 'Active', fields: { hide: ['backlog', 'blocked', 'done', 'cancelled'] } },
+  { id: 'not-blocked', label: 'Not blocked', fields: { hide: ['blocked'], unblocked: true } },
+  // The queue's own predicate (`needsYou`, helpers.ts) cannot be said as hide/prio, so it has its flag.
+  { id: 'needs-you', label: 'Needs you', fields: { needsYou: true } },
+]
+
+const key = (f: FilterFields) => JSON.stringify([[...(f.hide ?? [])].sort(), !!f.unblocked, [...(f.prio ?? [])].sort(), !!f.needsYou])
+const sameFields = (a: FilterFields, b: FilterFields): boolean => key(a) === key(b)
+
+/** `search` with the preset's filter fields in place of its own (the other filters, `q` included, stay). */
+export function applyPreset(search: BoardSearch, id: PresetId): BoardSearch {
+  const { hide: _h, unblocked: _u, prio: _p, needsYou: _n, ...rest } = search
+  return { ...rest, ...PRESETS.find((p) => p.id === id)?.fields }
+}
+
+/** The preset whose fields the search carries exactly (and no other filter field), else null. */
+export const activePreset = (search: BoardSearch): PresetId | null => PRESETS.find((p) => sameFields(p.fields, search))?.id ?? null
+
+/** How many chips the 242 filters make: one per hidden state, one each for unblocked, text, priorities, needs-you. */
+export const filterCount = (s: BoardSearch): number => (s.hide?.length ?? 0) + (s.unblocked ? 1 : 0) + (s.q ? 1 : 0) + (s.prio ? 1 : 0) + (s.needsYou ? 1 : 0)
+
+/**
+ * The tasks the bar's existing filters let through (state, agent, machine, the Cancelled switch): the "M" of "N of M".
+ * The engine already narrowed state/agent/engine/project; they are re-applied so one array is the truth for both views.
+ */
+export const applyBaseFilters = (tasks: readonly Task[], s: BoardSearch): Task[] =>
+  tasks.filter(
+    (t) =>
+      (s.state === undefined || t.state === s.state) &&
+      (s.agent === undefined || ownerText(t.owner) === s.agent) &&
+      onMachine(t, s.machine) &&
+      (s.cancelled === true || t.state !== 'cancelled'),
+  )
+
+/** The 242 filters on top of `applyBaseFilters`. A hidden state AND `state=` that state simply yield nothing. */
+export function applyFilters(tasks: readonly Task[], s: BoardSearch): Task[] {
+  const q = s.q?.trim().toLowerCase()
+  return applyBaseFilters(tasks, s).filter(
+    (t) =>
+      !s.hide?.includes(t.state) &&
+      !(s.unblocked && t.blockers.length > 0) &&
+      (!q || t.title.toLowerCase().includes(q)) &&
+      (!s.prio || s.prio.includes(t.priority)) &&
+      (!s.needsYou || needsYou(t)),
+  )
+}
+
+/**
+ * Board or list: the URL's choice, else the remembered one, else the list on a phone (the board's 64 rem of columns is
+ * no use there) and the board everywhere else. Only an explicit toggle is remembered, so a phone first visit stays
+ * "unsaved" and a later desktop visit with no choice still opens the board.
+ */
+export const resolveView = (search: BoardSearch, recalled: BoardSearch, isPhone: boolean): BoardView =>
+  search.view ?? recalled.view ?? (isPhone ? 'list' : 'board')
 
 export const BOARD_KEY = 'theuth_tasks_board'
 

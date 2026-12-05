@@ -14,6 +14,8 @@ import { mergeSourceStatus } from './useDeckLive'
 
 vi.mock('@tanstack/react-router', async (original) => ({
   ...(await original<object>()),
+  useRouterState: ({ select }: { select: (s: { location: { pathname: string; search: object } }) => unknown }) =>
+    select({ location: { pathname: '/', search: {} } }),
   Link: ({
     to,
     params,

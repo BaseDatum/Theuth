@@ -479,6 +479,8 @@ mod tests {
                 push,
                 mlkem_pub: None,
                 v2_confirmed_ms: None,
+                mldsa_pub: None,
+                v3_confirmed_ms: None,
             }
         }
 
@@ -843,6 +845,7 @@ mod tests {
                 1,
                 ConnHandle {
                     device: Some(dev_key),
+                    pending_key: None,
                     inbound: tx,
                     cancel: CancellationToken::new(),
                 },

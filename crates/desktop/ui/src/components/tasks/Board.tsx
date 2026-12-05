@@ -1,5 +1,5 @@
 import { Link, getRouteApi } from '@tanstack/react-router'
-import { Blocks, Circle, CornerLeftUp, Hourglass, ListTree, Network, Play, Plus, Pyramid } from 'lucide-react'
+import { Blocks, Circle, Columns3, CornerLeftUp, Hourglass, List, ListTree, Network, Play, Plus, Pyramid } from 'lucide-react'
 import { type MutableRefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { SectionBand } from '@/components/nav/SectionBand'
 import { SectionRow } from '@/components/nav/SectionRow'
@@ -13,6 +13,8 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { edgeScroll, usePressDrag } from '@/hooks/use-press-drag'
 import { inLens, MAIN_ID, rememberProject, useActiveLens } from '@/lib/lens'
 import { cn } from '@/lib/utils'
@@ -20,11 +22,14 @@ import type { Task } from "@/rpc/bindings/method.roster.output"
 import type { TaskState } from "@/rpc/bindings/method.roster.output"
 import { AttachmentCount } from './Attachments'
 import { NewTaskSheet } from './NewTaskSheet'
-import { recallBoardScroll, rememberBoard, rememberBoardScroll, takeOpenedTask } from './boardMemory'
+import { type BoardView, applyBaseFilters, applyFilters, recallBoard, recallBoardScroll, rememberBoard, rememberBoardScroll, resolveView, takeOpenedTask } from './boardMemory'
+import { TaskList } from './TaskList'
 import { QueueBar, QueueList, useQueue, useQueueOpen } from './Queue'
 import { CardMenu } from './MoveHome'
-import { engines, homeEngine, isMuted, mutedTitle, onMachine } from './home'
-import { STATES, age, canDrag, columns, nodesOf, ownerLabel, parseBlocker, stateChip } from './helpers'
+import { FilterChips } from './FilterChips'
+import { FilterMenu, SearchBox } from './FilterMenu'
+import { engines, homeEngine, isMuted, mutedTitle } from './home'
+import { STATES, age, canDrag, columns, listOrder, nodesOf, ownerLabel, parseBlocker, stateChip } from './helpers'
 import { useAgents, useBoardProjects, useLiveTasks, useMesh, useMoveTask, useTasks } from './queries'
 import { accentColor, type ChildStats, childStats, isAccent, waitingOnChildren } from './hierarchy'
 
@@ -149,7 +154,18 @@ export function Board() {
     void navigate({ search: (s) => ({ ...s, ...patch }), replace: true })
   // 118: the device remembers the RAW url search (a never-picked project stays "first project", `{}` is "no filters");
   // the route's `beforeLoad` brings it back on the next bare entry to `/tasks`.
-  useEffect(() => rememberBoard(search, undefined, activeLens.id), [search, activeLens.id])
+  // The view is kept even when this visit's URL has none (a link from an agent's page): only the toggle changes it.
+  useEffect(() => {
+    const kept = recallBoard(undefined, activeLens.id).view
+    rememberBoard(search.view || !kept ? search : { ...search, view: kept }, undefined, activeLens.id)
+  }, [search, activeLens.id])
+  // The URL's view, else the remembered one, else the list on a phone.
+  const phone = useIsMobile()
+  const view = useMemo(() => resolveView(search, recallBoard(undefined, activeLens.id), phone), [search, activeLens.id, phone])
+  // Both views show the same tasks (`applyFilters`): the engine's rows through the bar's filters and the 242 ones.
+  // `total` is the count before the 242 filters (the "M" of "N of M tasks").
+  const visible = useMemo(() => tasks.data && applyFilters(tasks.data, search), [tasks.data, search])
+  const total = useMemo(() => (tasks.data ? applyBaseFilters(tasks.data, search).length : 0), [tasks.data, search])
   // 118: coming back, show where the user was — the card they opened (scrolled into view, ringed for a moment) or,
   // without one on this board, the horizontal position they left. Once per mount, on the first render with columns.
   const [returned, setReturned] = useState<string | null>(null)
@@ -268,7 +284,27 @@ export function Board() {
           <Switch checked={search.cancelled === true} onCheckedChange={(v) => set({ cancelled: v || undefined })} />
           Cancelled
         </Label>
-        <Button asChild variant="ghost" size="sm" className="ml-auto">
+        {!phone && <SearchBox value={search.q} onCommit={(q) => set({ q })} />}
+        <FilterMenu search={search} shown={visible?.length ?? 0} total={total} phone={phone} onChange={set} />
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          size="sm"
+          value={view}
+          onValueChange={(v) => {
+            if (v) set({ view: v as BoardView })
+          }}
+          aria-label="Tasks view"
+          className="ml-auto"
+        >
+          <ToggleGroupItem value="board" aria-label="Board view">
+            <Columns3 /> Board
+          </ToggleGroupItem>
+          <ToggleGroupItem value="list" aria-label="List view">
+            <List /> List
+          </ToggleGroupItem>
+        </ToggleGroup>
+        <Button asChild variant="ghost" size="sm">
           <Link to="/tasks/graph" search={{ project }}>
             <Network /> Graph
           </Link>
@@ -277,6 +313,9 @@ export function Board() {
           <Plus /> New task
         </Button>
       </SectionRow>
+      {!phone && (
+        <FilterChips search={search} shown={visible?.length ?? 0} total={total} onChange={set} className="shrink-0 border-b border-border-subtle px-3 py-1.5" />
+      )}
       {/*
        * 115: the queue bar is pinned under the filters; below it one vertical scroller holds the queue's rows (when open)
        * and then the board, which is never shorter than the scroller (`min-h-full`): closed, nothing scrolls and the
@@ -293,7 +332,7 @@ export function Board() {
           )}
           <div
             ref={scroller}
-            className="min-h-full flex-1 overflow-x-auto overflow-y-hidden"
+            className={cn('min-h-full flex-1', view === 'board' && 'overflow-x-auto overflow-y-hidden')}
             onScroll={(e) => rememberBoardScroll(e.currentTarget.scrollLeft)}
           >
             {tasks.isPending && (
@@ -303,9 +342,12 @@ export function Board() {
               </div>
             )}
             {tasks.isError && <p className="p-6 text-center text-sm text-fg-tertiary">{tasks.error.message}</p>}
-            {tasks.data && (
+            {visible && view === 'list' && (
+              <TaskList tasks={listOrder(visible, search.cancelled === true)} parentTitles={hierarchy.titles} mesh={mesh.data} returned={returned} />
+            )}
+            {visible && view === 'board' && (
               <div className="flex h-full snap-x gap-3 p-3">
-                {columns(tasks.data.filter((t) => onMachine(t, search.machine)), search.cancelled === true).map(({ state, tasks: col }) => {
+                {columns(visible, search.cancelled === true).filter(({ state }) => !search.hide?.includes(state)).map(({ state, tasks: col }) => {
                   const droppable = drag !== null && canDrag(drag.task.state, state)
                   return (
                     <section

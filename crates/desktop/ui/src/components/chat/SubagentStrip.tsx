@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { type ReactNode, useMemo } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { dotLabel } from '@/components/agents/sessions'
 import { usePayloadDrag, useSessionDrag } from '@/components/chat/Panes'
@@ -7,10 +7,12 @@ import { isMobileLayout } from '@/hooks/use-mobile'
 import { canPopout, openPopout } from '@/lib/popout'
 import { backgroundColors } from '@/lib/background-colors'
 import { useTileHost } from '@/components/tiles/host'
-import { openJobTerminalTile, showArtifact } from '@/components/tiles/open'
+import { openJobTerminalTile } from '@/components/tiles/open'
+import { artifactsCardId } from './ArtifactsCard'
+import { artifactCounts } from './artifactGroups'
 import { targetAction } from './BrowserTargets'
 import type { Tray } from './TrayItems'
-import { artifactDrag, browserDrag, jobsDrag, type TrayDrag, terminalDrag, vmDrag } from './tray-drag'
+import { browserDrag, jobsDrag, type TrayDrag, terminalDrag, vmDrag } from './tray-drag'
 import { STRIP_CAP, stripRows } from '@/lib/session-tree'
 import { nonStreamChildren } from '@/lib/streams'
 import { cn } from '@/lib/utils'
@@ -38,11 +40,13 @@ export function SubagentDashes({ session }: { session: string }) {
 }
 
 /** `drag`: the pane its press-drag opens (`usePayloadDrag`); none where the dash only reveals a card (kernels, reminders). */
-type Dash = { key: string; label: string; color: string; width?: string; beat?: number; open: (() => void) | { terminal: string }; drag?: TrayDrag }
+type Dash = { key: string; label: string; color: string; width?: string; beat?: number; pulse?: number; className?: string; open: (() => void) | { terminal: string }; drag?: TrayDrag }
 
 /**
  * Jobs, terminals, kernels, browsers, artifacts, the desktop then reminders, left-aligned against the grabber's right end; each
  * category's "+N" at its outer (right) end. A dash opens what it stands for (`tray`: the panels the header used to hold).
+ * The session's artifacts are ONE dash however many there are (thousands, many versions of a name): it opens the Artifacts
+ * card, and pulses once when the count grows.
  */
 export function BackgroundDashes({ session, tray }: { session: string; tray: Tray }) {
   const { sessions: store } = useScope()
@@ -58,12 +62,22 @@ export function BackgroundDashes({ session, tray }: { session: string; tray: Tra
     store.getState().setTodosShown(session, true)
     store.getState().setBackgroundExpanded(session, card, true)
   }
+  const files = tray.artifacts.length
+  const names = useMemo(() => new Set(tray.artifacts.map((a) => a.name)).size, [tray.artifacts])
+  const artifactsBeat = useGrowthBeat(session, files)
+  const revealArtifacts = () => {
+    const st = store.getState()
+    const already = st.sessions[session]?.todosShown && st.sessions[session]?.artifactsExpanded
+    st.setTodosShown(session, true)
+    st.setBackgroundExpanded(session, 'artifacts', true)
+    if (already) document.getElementById(artifactsCardId(session))?.scrollIntoView({ block: 'nearest' })
+  }
   const categories: [string, Dash[]][] = [
     ['jobs', [...(jobs ?? [])].map((id) => ({ key: id, label: `Job ${id} · show running jobs`, color: backgroundColors.jobs.bg, beat: beats?.[id], open: reveal('jobs'), drag: jobsDrag(session) }))],
     ['terminals', [...terminalIds].map((id) => ({ key: id, label: `Terminal ${id} · open terminal`, color: backgroundColors.terminals.bg, beat: beats?.[id], open: { terminal: id } }))],
     ['kernels', kernels.map((k) => ({ key: JSON.stringify(k.id), label: `Kernel ${kernelName(k)} · ${phaseText(k)} · show kernels`, color: cn(backgroundColors.kernels.bg, k.phase !== 'ready' && 'motion-safe:animate-pulse'), open: reveal('kernels') }))],
     ['browsers', tray.browsers.map((t) => ({ key: t.kind === 'agent' ? 'agent' : t.id, label: targetAction(t), color: backgroundColors.browser.bg, open: () => tray.openBrowser(t), drag: browserDrag(session, t) }))],
-    ['artifacts', tray.artifacts.map((a) => ({ key: a.call_id, label: `Artifact ${a.title} · open`, color: backgroundColors.artifacts.bg, width: backgroundColors.artifacts.dash, open: () => showArtifact(session, a.call_id), drag: artifactDrag(session, a.call_id, a.title) }))],
+    ['artifacts', files ? [{ key: 'artifacts', label: `Artifacts · ${artifactCounts(names, files)} · show artifacts`, color: backgroundColors.artifacts.bg, width: backgroundColors.artifacts.dash, className: artifactsBeat ? 'dash-pulse' : undefined, pulse: artifactsBeat, open: revealArtifacts }] : []],
     ['desktops', tray.vm ? [{ key: tray.vm.name, label: `Desktop of ${tray.vm.name}`, color: backgroundColors.desktop.bg, open: tray.vm.open, drag: vmDrag(session, tray.vm.name) }] : []],
     ['reminders', [...(reminders ?? [])].map((id) => ({ key: id, label: `Reminder ${id} · ${details?.get(id)?.message ?? 'pending'}`, color: backgroundColors.reminders.bg, open: reveal('reminders') }))],
   ]
@@ -73,7 +87,7 @@ export function BackgroundDashes({ session, tray }: { session: string; tray: Tra
     groups.push(
       <div key={category} className="flex min-w-0 flex-wrap-reverse items-center gap-px" aria-label={`${dashes.length} ${category}`}>
         {dashes.slice(0, STRIP_CAP).map((d) => {
-          const dash = <ActivityDash color={d.color} width={d.width} beat={d.beat} />
+          const dash = <ActivityDash key={d.pulse} color={d.color} width={d.width} beat={d.beat} className={d.className} />
           return typeof d.open === 'function'
             ? <DashButton key={d.key} label={d.label} onClick={d.open} drag={d.drag}>{dash}</DashButton>
             : <TerminalLink key={d.key} session={session} job={d.open.terminal} label={d.label} name={`Terminal ${d.open.terminal}`} className={DASH_HIT}>{dash}</TerminalLink>
@@ -83,6 +97,19 @@ export function BackgroundDashes({ session, tray }: { session: string; tray: Tra
     )
   }
   return groups.length ? <>{groups}</> : null
+}
+
+/** A count that ticks up once per growth, from its first non-zero sight on (loading a session's list is not growth); resets on another session. */
+function useGrowthBeat(session: string, count: number): number {
+  const [beat, setBeat] = useState(0)
+  const seen = useRef<{ session: string; count: number } | null>(null)
+  useEffect(() => {
+    const prev = seen.current
+    seen.current = count > 0 ? { session, count } : null
+    if (prev && prev.session !== session) setBeat(0)
+    else if (prev && count > prev.count) setBeat((b) => b + 1)
+  }, [session, count])
+  return beat
 }
 
 /** A dash that opens its item on a click and, pressed and dragged (a finger: held first), into a pane. */
