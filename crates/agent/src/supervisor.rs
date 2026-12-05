@@ -10185,6 +10185,10 @@ impl Agents {
             self.install_cap(id, cap).await;
         }
         if let Some(remote) = remote {
+            self.store
+                .set_remote_parent(id, &remote.session, remote.engine.as_deref())
+                .await
+                .map_err(|e| e.to_string())?;
             self.remote_parent.insert(id, remote);
         }
         Ok(id)
@@ -15994,6 +15998,16 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
     let cell_jobs = Arc::new(CellJobs::default());
     #[cfg(not(target_os = "ios"))]
     let idle_stop = Duration::from_secs(cfg.acp.idle_stop_secs);
+    let remote_parent: HashMap<SessionId, RemoteParent> = store
+        .remote_parents()
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("load remote_parents: {e:#}");
+            Vec::new()
+        })
+        .into_iter()
+        .map(|(id, session, engine)| (id, RemoteParent { session, engine }))
+        .collect();
     register_session_project_resolver(store.clone());
     let agents = Agents::spawn_with_mailbox(
         Agents {
@@ -16062,7 +16076,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             child_errors: HashMap::new(),
             caps: HashMap::new(),
             requested_models: HashMap::new(),
-            remote_parent: HashMap::new(),
+            remote_parent,
             owned_children: HashMap::new(),
             last_stop: HashMap::new(),
             last_input: HashMap::new(),
@@ -17327,6 +17341,16 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
     let mut boot_paused = pause::paused_desks(&store, &dir).await;
     let sync = pause::sync_held(&store, &dir, &boot_paused).await;
     boot_paused.extend(sync);
+    let remote_parent: HashMap<SessionId, RemoteParent> = store
+        .remote_parents()
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("load remote_parents: {e:#}");
+            Vec::new()
+        })
+        .into_iter()
+        .map(|(id, session, engine)| (id, RemoteParent { session, engine }))
+        .collect();
     Agents {
         rt,
         logins: oauth::Logins::default(),
@@ -17392,7 +17416,7 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         child_errors: HashMap::new(),
         caps: HashMap::new(),
         requested_models: HashMap::new(),
-        remote_parent: HashMap::new(),
+        remote_parent,
         owned_children: HashMap::new(),
         last_stop: HashMap::new(),
         last_input: HashMap::new(),
@@ -25209,6 +25233,69 @@ pub(crate) mod tests {
                 .unwrap()
                 .iter()
                 .all(|p| p.address != "parent")
+        );
+    }
+
+    /// 0095: `create_durable` with a `RemoteParent` persists it on the root
+    /// and a restarted supervisor reloads `remote_parent` from the store so
+    /// peer listing (`remote_parent_row`), `parent` addressing, and
+    /// `peer_context` work identically after restart.
+    #[tokio::test]
+    async fn remote_parent_survives_supervisor_restart() {
+        let scratch = crate::test_dir("remote_parent_restart");
+        let dir = scratch.path().to_path_buf();
+        let mut a = agents_on(dir.clone(), Some("engine-b"), true).await;
+
+        let remote_root = a
+            .create_durable(
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(RemoteParent {
+                    session: "parent-sid".into(),
+                    engine: Some("engine-a".into()),
+                }),
+            )
+            .await
+            .unwrap();
+        let local_root = a
+            .create_durable(None, None, None, None, None, None)
+            .await
+            .unwrap();
+
+        let row = a.store.session(remote_root).await.unwrap().unwrap();
+        assert_eq!(row.remote_parent.as_deref(), Some("parent-sid"));
+        assert_eq!(row.remote_parent_engine.as_deref(), Some("engine-a"));
+
+        a.store.close().await;
+        drop(a);
+
+        let mut a2 = agents_on(dir, Some("engine-b"), true).await;
+        let restored = a2
+            .remote_parent
+            .get(&remote_root)
+            .expect("remote_parent restored at startup");
+        assert_eq!(restored.session, "parent-sid");
+        assert_eq!(restored.engine.as_deref(), Some("engine-a"));
+        assert!(!a2.remote_parent.contains_key(&local_root));
+
+        assert_eq!(
+            a2.resolve_all(remote_root, &["parent".to_owned()]).await,
+            vec![Ok("parent".to_owned())]
+        );
+        let dir_rows = a2.directory(remote_root).await.unwrap();
+        assert_eq!(dir_rows[0].address, "parent");
+        assert!(
+            dir_rows[0].name.contains("parent-sid") && dir_rows[0].name.contains("engine-a"),
+            "{}",
+            dir_rows[0].name
+        );
+        assert!(a2.peer_context(remote_root).contains("parent-sid"));
+        assert!(a2.peer_context(remote_root).contains("engine-a"));
+        assert!(
+            a2.resolve_all(local_root, &["parent".to_owned()]).await[0].is_err()
         );
     }
 

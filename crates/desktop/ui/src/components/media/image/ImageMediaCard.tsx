@@ -13,7 +13,7 @@ import {
 } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { downloadImage, imageToPngBlob } from '@/components/editor/ImageLightbox'
-import { pin, putAttachment, resolveFile, unpin } from '@/lib/files'
+import { pin, putAttachment, resolveFile, saveLabel, unpin } from '@/lib/files'
 import { notify as toast } from '@/lib/notify'
 import { privateOwner } from '@/lib/private'
 import { useApi } from '@/lib/rpc'
@@ -540,8 +540,8 @@ export function ImageMediaCard({
           <button
             type="button"
             className={iconBtn}
-            title="Download image"
-            aria-label="Download image"
+            title={saveLabel('image')}
+            aria-label={saveLabel('image')}
             disabled={!activeSrc}
             onClick={handleDownload}
           >

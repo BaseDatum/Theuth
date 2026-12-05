@@ -3859,6 +3859,17 @@ pub struct SessionSummary {
     /// 232 §13.6: active environment names on this session (empty when bare).
     #[serde(default)]
     pub environments: Vec<String>,
+    /// Parent session id on the calling engine when this root was opened over
+    /// a node connection by a parent on another engine; `None` for local
+    /// sessions and proxies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub remote_parent: Option<String>,
+    /// Calling engine's device id as this engine knows it when `remote_parent`
+    /// is set; `None` if unknown or for local sessions and proxies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub remote_parent_engine: Option<String>,
 }
 
 fn one() -> u32 {

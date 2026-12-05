@@ -19,6 +19,7 @@ import { NoteViewCard } from './NoteViewCard'
 import { WhiteboardViewCard } from './WhiteboardViewCard'
 import { FileViewCard } from './FileViewCard'
 import { DiffViewCard } from './DiffViewCard'
+import { ShowTimeCard, isShowTimeCard } from './ShowTimeCard'
 import { ViewOpenedCard } from './ViewOpenedCard'
 import { RosterCard, rosterRows } from './RosterCard'
 import { Attachments } from './Attachments'
@@ -114,6 +115,8 @@ export const MessageTool = memo(function MessageTool({ tool, session, readOnly }
       <ElementFormCard tool={tool} session={session} readOnly={readOnly} />
     ) : tool.name === 'show_view' || tool.name === 'show_deck' ? (
       <ViewOpenedCard tool={tool} session={session} />
+    ) : tool.name === 'show_time' && isShowTimeCard(tool) ? (
+      <ShowTimeCard tool={tool} />
     ) : tool.name === 'show_pty' ? (
       <PtyViewCard tool={tool} session={session} />
     ) : tool.name === 'show_window' ? (

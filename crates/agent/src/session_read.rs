@@ -474,6 +474,8 @@ mod tests {
             stream_of: None,
             stream_fork_seq: None,
             environments: Vec::new(),
+            remote_parent: None,
+            remote_parent_engine: None,
         }
     }
 
