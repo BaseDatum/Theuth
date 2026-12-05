@@ -44,6 +44,7 @@ pub mod preview;
 pub mod render_tool;
 pub mod rpc_support;
 pub mod search;
+pub mod show_time;
 pub mod snapshot;
 pub mod sniff;
 pub mod store;
@@ -80,6 +81,7 @@ pub use media_notes::{
     MediaNotesAddTool, MediaNotesArgs, MediaNotesTool, MediaNotesUpdated, NewMediaNote,
 };
 pub use pdf::{Diag, Source};
+pub use show_time::{SHOW_TIME_PROMPT, ShowTimeArgs, ShowTimeTool, TimeArg};
 pub use store::{
     Claim, CommitError, Invocation, InvocationStatus, MAX_INVOCATION_RESULT, MAX_LIST_INVOCATIONS,
     State, Stores, args_hash,
@@ -1277,6 +1279,9 @@ impl runtime::Plugin for ArtifactPlugin {
                         rt: rt.clone(),
                     })))
                     .await;
+                let _ = reg
+                    .ask(::tools::RegisterTool(Arc::new(show_time::ShowTimeTool)))
+                    .await;
                 #[cfg(not(target_os = "ios"))]
                 let _ = reg
                     .ask(::tools::RegisterTool(Arc::new(tileview::ShowPtyTool {
@@ -1360,6 +1365,12 @@ impl runtime::Plugin for ArtifactPlugin {
                     })
                     .await;
                 let _ = reg
+                    .ask(::tools::RegisterPrompt {
+                        plugin: "show_time",
+                        text: show_time::SHOW_TIME_PROMPT.to_owned(),
+                    })
+                    .await;
+                let _ = reg
                     .tell(::tools::RegisterLifecycle {
                         owner: "artifact",
                         opened: Some(actor.clone().recipient()),
@@ -1439,6 +1450,7 @@ mod tests {
         assert!(names.iter().any(|n| n == "media_control"));
         assert!(names.iter().any(|n| n == "media_notes"));
         assert!(names.iter().any(|n| n == "media_notes_add"));
+        assert!(names.iter().any(|n| n == "show_time"));
 
         rt.shutdown.cancel();
         evict_actor::<ArtifactActor>(ARTIFACT_ACTOR).await;
