@@ -51,6 +51,8 @@
 #   THEUTH_S3_PUBLIC_BASE_URL   public base for downloads (default: ${ENDPOINT}/${BUCKET}/${PREFIX})
 #   THEUTH_UPDATE_KEY           minisign private key: path (~/.tauri/theuth.key) or base64 contents
 #   THEUTH_UPDATE_KEY_PASSWORD  its password (empty for --ci keys)
+#   PQSIG_RELEASE_SEED          optional: base64url-nopad 32-byte ML-DSA-65 seed (cargo run -p pqsig --example release_keygen);
+#                               when set, writes signature_pq alongside signature in latest.json (241 §3.4)
 #   THEUTH_RELEASE_LINUX        present | require | skip (default: present). present = every Linux CLI
 #                            tarball found in dist/ or staging/ ships (at least one; a missing arch is a
 #                            WARN, its latest.json keys and formula branch are omitted); require = both
@@ -583,8 +585,17 @@ else
   MANIFEST="$(jq -n --arg v "$VERSION" '{version: $v, platforms: {}}')"
 fi
 platform() { # key file
-  MANIFEST="$(jq --arg k "$1" --arg u "$PUB_VER/$2" --arg s "$(cat "$DIST/$2.sig")" \
-    '.platforms[$k] = {url: $u, signature: $s}' <<<"$MANIFEST")"
+  local sig_pq=""
+  if [[ -n "${PQSIG_RELEASE_SEED:-}" ]]; then
+    sig_pq="$(cargo run --locked --quiet -p pqsig --example release_sign -- "$VERSION" "$DIST/$2")"
+    [[ -n "$sig_pq" ]] || { echo "error: PQ signature not produced for $2" >&2; exit 1; }
+    echo "    $1: signature_pq (${#sig_pq} chars)"
+    MANIFEST="$(jq --arg k "$1" --arg u "$PUB_VER/$2" --arg s "$(cat "$DIST/$2.sig")" --arg spq "$sig_pq" \
+      '.platforms[$k] = {url: $u, signature: $s, signature_pq: $spq}' <<<"$MANIFEST")"
+  else
+    MANIFEST="$(jq --arg k "$1" --arg u "$PUB_VER/$2" --arg s "$(cat "$DIST/$2.sig")" \
+      '.platforms[$k] = {url: $u, signature: $s}' <<<"$MANIFEST")"
+  fi
 }
 if [[ -z "$ADD" ]]; then
   platform darwin-aarch64 "$APP_TGZ"

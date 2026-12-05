@@ -29,6 +29,7 @@ use minisign_verify::{PublicKey, Signature};
 use runtime::Runtime;
 use semver::Version;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncWriteExt as _;
 use tokio::time::Instant;
 
@@ -59,6 +60,13 @@ pub const URL: &str = GITHUB_URL;
 /// Tauri's encoding (the `.pub` file, base64). Shared with the desktop's
 /// `tauri.conf.json` by value; the release script checks the two match.
 pub const PUBKEY: &str = include_str!("../pubkey.txt");
+
+/// Optional ML-DSA-65 release public key (design 241 §3.4).
+///
+/// Empty until the owner generates the release keypair with
+/// `cargo run -p pqsig --example release_keygen` and commits the public key
+/// here; while empty, post-quantum verification is a no-op.
+pub const PUBKEY_PQ: &str = include_str!("../pubkey_pq.txt");
 
 /// Delay before the first check after start (39 §9).
 const FIRST_CHECK: Duration = Duration::from_secs(60);
@@ -618,11 +626,14 @@ struct Manifest {
     platforms: HashMap<String, Platform>,
 }
 
-/// One `platforms` entry: the tarball and its `.sig` file contents.
+/// One `platforms` entry: the tarball and its `.sig` file contents, plus an
+/// optional ML-DSA-65 signature (`signature_pq`, design 241 §3.4).
 #[derive(Clone, Deserialize)]
 struct Platform {
     url: String,
     signature: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signature_pq: Option<String>,
 }
 
 /// 39 §1.7: newer, same major.
@@ -746,6 +757,7 @@ async fn check_and_apply_for_config(
             current,
             applied,
             pubkey_b64,
+            PUBKEY_PQ,
             cfg.channel,
         )
         .await;
@@ -759,6 +771,7 @@ async fn check_and_apply_for_config(
                 current,
                 applied,
                 pubkey_b64,
+                PUBKEY_PQ,
                 UpdateChannel::Stable,
             )
             .await
@@ -772,6 +785,7 @@ async fn check_and_apply_for_config(
                 current,
                 applied,
                 pubkey_b64,
+                PUBKEY_PQ,
             )
             .await
         }
@@ -879,6 +893,7 @@ async fn apply_candidate(
     current: &Version,
     applied: Option<&str>,
     pubkey_b64: &str,
+    pubkey_pq: &str,
     homebrew: bool,
     has_next: bool,
 ) -> anyhow::Result<InstallAttempt> {
@@ -928,10 +943,13 @@ async fn apply_candidate(
     ));
     match download(
         client,
+        &version,
         &platform.url,
         &platform.signature,
+        platform.signature_pq.as_deref(),
         &archive,
         pubkey_b64,
+        pubkey_pq,
     )
     .await
     {
@@ -987,6 +1005,7 @@ async fn check_and_apply_chain_from(
     current: &Version,
     applied: Option<&str>,
     pubkey_b64: &str,
+    pubkey_pq: &str,
     homebrew: bool,
     channel: UpdateChannel,
     mut errors: Vec<String>,
@@ -1006,7 +1025,8 @@ async fn check_and_apply_chain_from(
         offset += next_rel;
         let has_next = offset < endpoints.len();
         match apply_candidate(
-            client, candidate, data_dir, exe, current, applied, pubkey_b64, homebrew, has_next,
+            client, candidate, data_dir, exe, current, applied, pubkey_b64, pubkey_pq, homebrew,
+            has_next,
         )
         .await?
         {
@@ -1026,6 +1046,28 @@ async fn check_and_apply_with(
     applied: Option<&str>,
     pubkey_b64: &str,
 ) -> anyhow::Result<Outcome> {
+    check_and_apply_with_pq(
+        endpoints,
+        data_dir,
+        exe,
+        current,
+        applied,
+        pubkey_b64,
+        PUBKEY_PQ,
+    )
+    .await
+}
+
+#[cfg(test)]
+async fn check_and_apply_with_pq(
+    endpoints: &[&str],
+    data_dir: &Path,
+    exe: &Path,
+    current: &Version,
+    applied: Option<&str>,
+    pubkey_b64: &str,
+    pubkey_pq: &str,
+) -> anyhow::Result<Outcome> {
     check_and_apply_with_channel(
         endpoints,
         data_dir,
@@ -1033,11 +1075,13 @@ async fn check_and_apply_with(
         current,
         applied,
         pubkey_b64,
+        pubkey_pq,
         UpdateChannel::Stable,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn check_and_apply_with_channel(
     endpoints: &[&str],
     data_dir: &Path,
@@ -1045,6 +1089,7 @@ async fn check_and_apply_with_channel(
     current: &Version,
     applied: Option<&str>,
     pubkey_b64: &str,
+    pubkey_pq: &str,
     channel: UpdateChannel,
 ) -> anyhow::Result<Outcome> {
     if endpoints.is_empty() {
@@ -1062,6 +1107,7 @@ async fn check_and_apply_with_channel(
         current,
         applied,
         pubkey_b64,
+        pubkey_pq,
         homebrew,
         channel,
         Vec::new(),
@@ -1073,6 +1119,7 @@ async fn check_and_apply_with_channel(
 /// Dev-channel selection: resolve both the dev manifest and the stable fallback
 /// chain, then install the highest version that is newer than `current` and has
 /// this platform's key.
+#[allow(clippy::too_many_arguments)]
 async fn check_and_apply_dev_with(
     dev_url: &str,
     stable_endpoints: &[&str],
@@ -1081,6 +1128,7 @@ async fn check_and_apply_dev_with(
     current: &Version,
     applied: Option<&str>,
     pubkey_b64: &str,
+    pubkey_pq: &str,
 ) -> anyhow::Result<Outcome> {
     if stable_endpoints.is_empty() {
         anyhow::bail!("no update endpoints configured");
@@ -1099,7 +1147,8 @@ async fn check_and_apply_dev_with(
         (Some(dev_c), Some((stable_c, next_stable_idx))) => {
             if dev_c.remote > stable_c.remote {
                 match apply_candidate(
-                    &client, dev_c, data_dir, exe, current, applied, pubkey_b64, homebrew, false,
+                    &client, dev_c, data_dir, exe, current, applied, pubkey_b64, pubkey_pq,
+                    homebrew, false,
                 )
                 .await?
                 {
@@ -1109,8 +1158,8 @@ async fn check_and_apply_dev_with(
             } else {
                 let has_next = next_stable_idx < stable_endpoints.len();
                 match apply_candidate(
-                    &client, stable_c, data_dir, exe, current, applied, pubkey_b64, homebrew,
-                    has_next,
+                    &client, stable_c, data_dir, exe, current, applied, pubkey_b64, pubkey_pq,
+                    homebrew, has_next,
                 )
                 .await?
                 {
@@ -1127,6 +1176,7 @@ async fn check_and_apply_dev_with(
                             current,
                             applied,
                             pubkey_b64,
+                            pubkey_pq,
                             homebrew,
                             UpdateChannel::Dev,
                             errors,
@@ -1139,7 +1189,8 @@ async fn check_and_apply_dev_with(
         }
         (Some(dev_c), None) => {
             match apply_candidate(
-                &client, dev_c, data_dir, exe, current, applied, pubkey_b64, homebrew, false,
+                &client, dev_c, data_dir, exe, current, applied, pubkey_b64, pubkey_pq, homebrew,
+                false,
             )
             .await?
             {
@@ -1150,7 +1201,8 @@ async fn check_and_apply_dev_with(
         (None, Some((stable_c, next_stable_idx))) => {
             let has_next = next_stable_idx < stable_endpoints.len();
             match apply_candidate(
-                &client, stable_c, data_dir, exe, current, applied, pubkey_b64, homebrew, has_next,
+                &client, stable_c, data_dir, exe, current, applied, pubkey_b64, pubkey_pq,
+                homebrew, has_next,
             )
             .await?
             {
@@ -1167,6 +1219,7 @@ async fn check_and_apply_dev_with(
                         current,
                         applied,
                         pubkey_b64,
+                        pubkey_pq,
                         homebrew,
                         UpdateChannel::Dev,
                         errors,
@@ -1251,14 +1304,19 @@ enum DownloadError {
 }
 
 /// Step 2: stream `url` to `dest`, hashing as it lands; verify against
-/// `signature` (Tauri-encoded `.sig`) before returning. `dest` is left in
-/// place on error for the caller to remove.
+/// `signature` (Tauri-encoded `.sig`) and optional ML-DSA-65 `signature_pq`
+/// (design 241 §3.4) before returning. `dest` is left in place on error for
+/// the caller to remove.
+#[allow(clippy::too_many_arguments)]
 async fn download(
     client: &reqwest::Client,
+    version: &str,
     url: &str,
     signature: &str,
+    signature_pq: Option<&str>,
     dest: &Path,
     pubkey_b64: &str,
+    pubkey_pq: &str,
 ) -> Result<(), DownloadError> {
     let pk = pubkey_from(pubkey_b64).map_err(DownloadError::Fatal)?;
     let sig = Signature::decode(
@@ -1272,6 +1330,7 @@ async fn download(
         .verify_stream(&sig)
         .context("signature")
         .map_err(DownloadError::Fatal)?;
+    let mut hasher = Sha256::new();
     let mut resp = client
         .get(url)
         .send()
@@ -1292,6 +1351,7 @@ async fn download(
         .map_err(DownloadError::Transport)?
     {
         verifier.update(&chunk);
+        hasher.update(&chunk);
         file.write_all(&chunk).await.map_err(|e| {
             DownloadError::Fatal(anyhow::Error::new(e).context(dest.display().to_string()))
         })?;
@@ -1303,6 +1363,10 @@ async fn download(
     verifier
         .finalize()
         .context("signature does not verify")
+        .map_err(DownloadError::Fatal)?;
+    let sha: [u8; 32] = hasher.finalize().into();
+    pqsig::verify_release_optional(pubkey_pq, version, url, &sha, signature_pq, true)
+        .context("PQ signature does not verify")
         .map_err(DownloadError::Fatal)?;
     Ok(())
 }
@@ -4599,5 +4663,238 @@ mod tests {
 
         rt.shutdown.cancel();
         assert!(!task.await.unwrap());
+    }
+
+    fn manifest_json_with_pq(
+        version: &str,
+        platform_key: &str,
+        payload_url: &str,
+        sig: &str,
+        sig_pq: Option<&str>,
+    ) -> Vec<u8> {
+        let mut entry = serde_json::json!({
+            "url": payload_url,
+            "signature": sig,
+        });
+        if let Some(spq) = sig_pq {
+            entry["signature_pq"] = serde_json::Value::String(spq.to_owned());
+        }
+        serde_json::json!({
+            "version": version,
+            "platforms": {
+                platform_key: entry,
+            }
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn manifest_parses_optional_signature_pq() {
+        let m: Manifest = serde_json::from_str(
+            r#"{"version":"2.40.0","platforms":{
+                "cli-linux-x86_64":{"url":"https://example.com/a.tar.gz","signature":"s"},
+                "cli-macos-aarch64":{"url":"https://example.com/b.tar.gz","signature":"s2","signature_pq":"pqsig-b64"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(m.platforms["cli-linux-x86_64"].signature_pq, None);
+        assert_eq!(
+            m.platforms["cli-macos-aarch64"].signature_pq.as_deref(),
+            Some("pqsig-b64")
+        );
+        assert!(
+            pqsig::parse_release_pubkey(PUBKEY_PQ).unwrap().is_none(),
+            "committed PUBKEY_PQ must stay empty until the owner generates the release key"
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_pq_pubkey_accepts_with_and_without_signature_pq() {
+        let key = host_platform_key();
+        let tgz = test_tgz();
+
+        for sig_pq in [None, Some("ignored-when-pubkey-empty")] {
+            let payload_holder = Arc::new(std::sync::OnceLock::<String>::new());
+            let payload_ref = Arc::clone(&payload_holder);
+            let k = key.clone();
+            let tgz_c = tgz.clone();
+            let sig_pq_owned = sig_pq.map(str::to_owned);
+            let server = spawn_mock_server(move |path| match path {
+                "/latest.json" => (
+                    200,
+                    manifest_json_with_pq(
+                        "2.2.0",
+                        &k,
+                        payload_ref.get().unwrap(),
+                        TEST_SIG,
+                        sig_pq_owned.as_deref(),
+                    ),
+                ),
+                "/payload.tar.gz" => (200, tgz_c.clone()),
+                _ => (404, Vec::new()),
+            })
+            .await;
+            payload_holder.set(server.url("/payload.tar.gz")).unwrap();
+
+            let (dir, exe) = installed();
+            let data_dir = tempfile::tempdir().unwrap();
+            let endpoints = [server.url("/latest.json")];
+            let endpoint_refs: Vec<&str> = endpoints.iter().map(String::as_str).collect();
+
+            let outcome = check_and_apply_with(
+                &endpoint_refs,
+                data_dir.path(),
+                &exe,
+                &v("2.1.0"),
+                None,
+                TEST_PUBKEY,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                outcome,
+                Outcome::Applied {
+                    from: "2.1.0".into(),
+                    to: "2.2.0".into(),
+                }
+            );
+            assert_eq!(std::fs::read(&exe).unwrap(), TEST_BINARY);
+            assert!(names(&data_dir.path().join("updates")).is_empty());
+            drop(dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn pq_pubkey_verifies_valid_and_rejects_invalid_without_touching_exe() {
+        let key = host_platform_key();
+        let tgz = test_tgz();
+        let sha: [u8; 32] = Sha256::digest(&tgz).into();
+
+        let sk = pqsig::SigningKey::from_seed(&[0x42u8; pqsig::SEED_LEN]);
+        let pubkey_pq = sk.verifying_key().to_b64url();
+        let other_sk = pqsig::SigningKey::from_seed(&[0x99u8; pqsig::SEED_LEN]);
+
+        let valid_sig = pqsig::sign_release(&sk, "2.2.0", "payload.tar.gz", &sha).to_b64url();
+        let wrong_key_sig =
+            pqsig::sign_release(&other_sk, "2.2.0", "payload.tar.gz", &sha).to_b64url();
+        let wrong_version_sig =
+            pqsig::sign_release(&sk, "2.2.1", "payload.tar.gz", &sha).to_b64url();
+        let wrong_filename_sig =
+            pqsig::sign_release(&sk, "2.2.0", "other.tar.gz", &sha).to_b64url();
+
+        // Happy path: valid Ed25519 + valid ML-DSA-65 signature installs the update.
+        {
+            let payload_holder = Arc::new(std::sync::OnceLock::<String>::new());
+            let payload_ref = Arc::clone(&payload_holder);
+            let k = key.clone();
+            let tgz_c = tgz.clone();
+            let sig_c = valid_sig.clone();
+            let server = spawn_mock_server(move |path| match path {
+                "/latest.json" => (
+                    200,
+                    manifest_json_with_pq(
+                        "2.2.0",
+                        &k,
+                        payload_ref.get().unwrap(),
+                        TEST_SIG,
+                        Some(&sig_c),
+                    ),
+                ),
+                "/payload.tar.gz" => (200, tgz_c.clone()),
+                _ => (404, Vec::new()),
+            })
+            .await;
+            payload_holder.set(server.url("/payload.tar.gz")).unwrap();
+
+            let (dir, exe) = installed();
+            let data_dir = tempfile::tempdir().unwrap();
+            let endpoints = [server.url("/latest.json")];
+            let endpoint_refs: Vec<&str> = endpoints.iter().map(String::as_str).collect();
+
+            let outcome = check_and_apply_with_pq(
+                &endpoint_refs,
+                data_dir.path(),
+                &exe,
+                &v("2.1.0"),
+                None,
+                TEST_PUBKEY,
+                &pubkey_pq,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                outcome,
+                Outcome::Applied {
+                    from: "2.1.0".into(),
+                    to: "2.2.0".into(),
+                }
+            );
+            assert_eq!(std::fs::read(&exe).unwrap(), TEST_BINARY);
+            assert!(names(&data_dir.path().join("updates")).is_empty());
+            drop(dir);
+        }
+
+        // Failure paths: missing, malformed, wrong key, wrong version, wrong filename.
+        let bad_cases: &[(&str, Option<&str>)] = &[
+            ("missing signature_pq", None),
+            ("malformed signature_pq", Some("not-valid-base64!!!")),
+            ("wrong signing key", Some(&wrong_key_sig)),
+            ("wrong version", Some(&wrong_version_sig)),
+            ("wrong filename", Some(&wrong_filename_sig)),
+        ];
+        for &(label, sig_pq) in bad_cases {
+            let payload_holder = Arc::new(std::sync::OnceLock::<String>::new());
+            let payload_ref = Arc::clone(&payload_holder);
+            let k = key.clone();
+            let tgz_c = tgz.clone();
+            let sig_pq_owned = sig_pq.map(str::to_owned);
+            let server = spawn_mock_server(move |path| match path {
+                "/latest.json" => (
+                    200,
+                    manifest_json_with_pq(
+                        "2.2.0",
+                        &k,
+                        payload_ref.get().unwrap(),
+                        TEST_SIG,
+                        sig_pq_owned.as_deref(),
+                    ),
+                ),
+                "/payload.tar.gz" => (200, tgz_c.clone()),
+                _ => (404, Vec::new()),
+            })
+            .await;
+            payload_holder.set(server.url("/payload.tar.gz")).unwrap();
+
+            let (dir, exe) = installed();
+            let data_dir = tempfile::tempdir().unwrap();
+            let endpoints = [server.url("/latest.json")];
+            let endpoint_refs: Vec<&str> = endpoints.iter().map(String::as_str).collect();
+
+            let err = check_and_apply_with_pq(
+                &endpoint_refs,
+                data_dir.path(),
+                &exe,
+                &v("2.1.0"),
+                None,
+                TEST_PUBKEY,
+                &pubkey_pq,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                format!("{err:#}").contains("PQ signature does not verify"),
+                "{label}: unexpected error: {err:#}"
+            );
+            assert_eq!(
+                std::fs::read(&exe).unwrap(),
+                b"old",
+                "{label}: installed exe must remain untouched"
+            );
+            assert!(
+                names(&data_dir.path().join("updates")).is_empty(),
+                "{label}: partial download must be cleaned up"
+            );
+            drop(dir);
+        }
     }
 }
