@@ -79,9 +79,9 @@ pub async fn declare_wire(rt: &Runtime) -> anyhow::Result<()> {
     rt.register_wire_event::<LinkEvent>().await
 }
 
-/// Render `text` as a unicode half-block QR code without quiet zone.
+/// Render `text` as a unicode half-block QR code without quiet zone (`EcLevel::L` for v2 density).
 pub fn qr(text: &str) -> String {
-    match qrcode::QrCode::new(text) {
+    match qrcode::QrCode::with_error_correction_level(text, qrcode::EcLevel::L) {
         Ok(code) => code
             .render::<qrcode::render::unicode::Dense1x2>()
             .quiet_zone(false)
@@ -179,15 +179,24 @@ impl LinkActor {
     }
 }
 
-/// [`LinkActor::mesh_identity`]: the row, minted if absent.
+/// [`LinkActor::mesh_identity`]: both `mesh/device_key` and `mesh/device_mlkem_key`,
+/// minted if absent.
 pub(crate) async fn load_mesh_identity(ctx: &Ctx) -> Result<Identity, String> {
-    if let Some(id) = ctx.lock().mesh_identity.clone() {
+    if let Some(id) = ctx.lock().mesh_identity.clone()
+        && id.mlkem.is_some()
+    {
         return Ok(id);
     }
     let key = secrets::mesh_device_key(&ctx.rt)
         .await
         .map_err(|e| format!("mesh device key: {e:#}"))?;
-    Ok(cache_mesh_identity(ctx, Identity::from_private(*key)))
+    let mlkem = secrets::mesh_device_mlkem_key(&ctx.rt)
+        .await
+        .map_err(|e| format!("mesh device mlkem key: {e:#}"))?;
+    Ok(cache_mesh_identity(
+        ctx,
+        Identity::from_private_and_mlkem(*key, *mlkem),
+    ))
 }
 
 /// The mesh identity when the mesh has one — never minted (`follow`: a hub *serves* the mesh
@@ -200,12 +209,21 @@ pub(crate) async fn existing_mesh_identity(ctx: &Ctx) -> Result<Option<Identity>
     let key = secrets::mesh_device_key_existing(&ctx.rt)
         .await
         .map_err(|e| format!("mesh device key: {e:#}"))?;
-    Ok(key.map(|k| cache_mesh_identity(ctx, Identity::from_private(*k))))
+    let Some(k) = key else {
+        return Ok(None);
+    };
+    let mlkem = secrets::mesh_device_mlkem_key_existing(&ctx.rt)
+        .await
+        .map_err(|e| format!("mesh device mlkem key: {e:#}"))?;
+    Ok(Some(cache_mesh_identity(
+        ctx,
+        Identity::from_private_with_opt_mlkem(*k, mlkem.map(|m| *m)),
+    )))
 }
 
 fn cache_mesh_identity(ctx: &Ctx, id: Identity) -> Identity {
     let mut st = ctx.lock();
-    let id = st.mesh_identity.get_or_insert(id).clone();
+    st.mesh_identity = Some(id.clone());
     st.mesh.get_or_insert(MeshLink {
         device_id: id.id.clone(),
         connected: false,
@@ -236,6 +254,10 @@ pub async fn mint_mesh_link_id(vault: &secrets::Vault, holder: bool) -> Result<S
         .mesh_device_key()
         .await
         .map_err(|e| format!("mesh device key: {e:#}"))?;
+    let _ = vault
+        .mesh_device_mlkem_key()
+        .await
+        .map_err(|e| format!("mesh device mlkem key: {e:#}"))?;
     Ok(identity::b64(&identity::public_of(&key)))
 }
 
@@ -323,7 +345,7 @@ impl Message<Pair> for LinkActor {
                     st.cfg.max_devices
                 ));
             }
-            let p = Pending::new(&st.cfg.relay, &identity.public, st.name());
+            let p = Pending::new_for(&st.cfg.relay, identity, st.name());
             st.pairing = Some(p.clone());
             p
         };
@@ -551,14 +573,25 @@ impl Message<DevicePairStart> for LinkActor {
             ));
         }
         let (pending_id, psk, expires_ms) = st.pending.create(&name)?;
-        Ok(PairingPayload {
-            string: pairing::build(
+        let string = match identity.mlkem_public() {
+            Some(mlkem_pub) => pairing::build_v2(
+                &st.cfg.relay,
+                &identity.public,
+                &psk,
+                &name,
+                Some(&pending_id),
+                mlkem_pub,
+            ),
+            None => pairing::build(
                 &st.cfg.relay,
                 &identity.public,
                 &psk,
                 &name,
                 Some(&pending_id),
             ),
+        };
+        Ok(PairingPayload {
+            string,
             expires_ms,
             pending_id,
         })

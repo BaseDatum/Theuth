@@ -1212,6 +1212,26 @@ pub async fn mesh_device_key_existing(
     vault.mesh_device_key_if_set()
 }
 
+/// The mesh's independent ML-KEM-768 seed (241 §3.5): the `mesh/device_mlkem_key`
+/// row, created on first use. `Err` when the vault is unavailable.
+pub async fn mesh_device_mlkem_key(rt: &Runtime) -> anyhow::Result<zeroize::Zeroizing<[u8; 64]>> {
+    let vault = handle(rt)
+        .await
+        .ok_or_else(|| anyhow::anyhow!("secrets vault unavailable"))?;
+    vault.mesh_device_mlkem_key().await
+}
+
+/// [`Vault::mesh_device_mlkem_key_if_set`] for the runtime: the row when it exists, never minted.
+/// `Err` when the vault is unavailable.
+pub async fn mesh_device_mlkem_key_existing(
+    rt: &Runtime,
+) -> anyhow::Result<Option<zeroize::Zeroizing<[u8; 64]>>> {
+    let vault = handle(rt)
+        .await
+        .ok_or_else(|| anyhow::anyhow!("secrets vault unavailable"))?;
+    vault.mesh_device_mlkem_key_if_set()
+}
+
 /// OAuth grants are vault rows `oauth/<ns>` (67 §5.4): the JSON is the
 /// value, written under the [`Vault::set_if_version`] precondition.
 #[async_trait::async_trait]

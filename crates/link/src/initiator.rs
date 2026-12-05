@@ -6,8 +6,11 @@
 
 use snow::{Builder, HandshakeState, TransportState};
 
-use crate::conn::{MAX_MSG, PairHello};
-use crate::identity::{Identity, PROTOCOL, b64, params};
+use crate::conn::{MAX_MSG, PairHello, V2_KIND_PAIR, V2_KIND_SESSION};
+use crate::identity::{
+    Identity, MLKEM768_CT_LEN, MLKEM768_PK_LEN, PROTOCOL, b64, derive_pair_psk, derive_session_psk,
+    encapsulate_mlkem, params,
+};
 
 /// `"theuth-link-1" ‖ base64url(harness_pub)` — the prologue a harness with this
 /// static expects ([`Identity::prologue`] from the other side).
@@ -17,6 +20,12 @@ pub fn prologue_for(harness_pub: &[u8; 32]) -> Vec<u8> {
     p.extend_from_slice(PROTOCOL.as_bytes());
     p.extend_from_slice(id.as_bytes());
     p
+}
+
+/// 88-byte `theuth-link-2` prologue (241 §4.1):
+/// `"theuth-link-2" ‖ base64url(harness_pub) ‖ SHA-256(mlkem_pub)`.
+pub fn prologue_v2_for(harness_pub: &[u8; 32], mlkem_pub: &[u8; MLKEM768_PK_LEN]) -> [u8; 88] {
+    crate::identity::prologue_v2_for(harness_pub, mlkem_pub)
 }
 
 fn builder<'a>(
@@ -38,7 +47,7 @@ fn msg1(mut hs: HandshakeState, payload: &[u8]) -> anyhow::Result<(HandshakeStat
     Ok((hs, msg))
 }
 
-/// IKpsk2 initiator: msg1 carrying `hello` (JSON). Returns the handshake state
+/// Link-1 IKpsk2 initiator: msg1 carrying `hello` (JSON). Returns the handshake state
 /// and msg1 bytes.
 pub fn pair(
     identity: &Identity,
@@ -53,7 +62,31 @@ pub fn pair(
     msg1(hs, &serde_json::to_vec(hello)?)
 }
 
-/// IK initiator: msg1 payload `[mode]` (mode 0 → empty payload for byte-compat
+/// Link-2 post-quantum hybrid IKpsk2 pairing initiator (241 §3.3 A, §4.1).
+/// Encapsulates to `mlkem_pub`, derives `handshake_psk = HKDF("theuth-link-2", pairing_psk ‖ ss, "pair")`,
+/// and embeds `0x02 ‖ ct[1088] ‖ JSON(hello)` in msg1.
+pub fn pair_v2(
+    identity: &Identity,
+    harness_pub: &[u8; 32],
+    mlkem_pub: &[u8; MLKEM768_PK_LEN],
+    pairing_psk: &[u8; 32],
+    hello: &PairHello,
+) -> anyhow::Result<(HandshakeState, Vec<u8>)> {
+    let (ct, mlkem_ss) = encapsulate_mlkem(mlkem_pub)?;
+    let handshake_psk = derive_pair_psk(pairing_psk, &mlkem_ss);
+    let prologue = prologue_v2_for(harness_pub, mlkem_pub);
+    let hs = builder("IKpsk2", identity, harness_pub, &prologue)?
+        .psk(2, &handshake_psk)?
+        .build_initiator()?;
+    let hello_json = serde_json::to_vec(hello)?;
+    let mut payload = Vec::with_capacity(1 + MLKEM768_CT_LEN + hello_json.len());
+    payload.push(V2_KIND_PAIR);
+    payload.extend_from_slice(&ct);
+    payload.extend_from_slice(&hello_json);
+    msg1(hs, &payload)
+}
+
+/// Link-1 IK initiator: msg1 payload `[mode]` (mode 0 → empty payload for byte-compat
 /// with 31 devices).
 pub fn session(
     identity: &Identity,
@@ -64,6 +97,30 @@ pub fn session(
     let hs = builder("IK", identity, harness_pub, &prologue)?.build_initiator()?;
     let payload: &[u8] = if mode == 0 { &[] } else { &[mode] };
     msg1(hs, payload)
+}
+
+/// Link-2 post-quantum hybrid IKpsk2 session initiator (241 §3.3 B, §4.1).
+/// Encapsulates fresh `(ct, ss)` to `mlkem_pub`, derives `handshake_psk = HKDF("theuth-link-2", ss, "session")`,
+/// and embeds `0x01 ‖ ct[1088] ‖ ([] if mode == 0 else [mode])` in msg1.
+pub fn session_v2(
+    identity: &Identity,
+    harness_pub: &[u8; 32],
+    mlkem_pub: &[u8; MLKEM768_PK_LEN],
+    mode: u8,
+) -> anyhow::Result<(HandshakeState, Vec<u8>)> {
+    let (ct, mlkem_ss) = encapsulate_mlkem(mlkem_pub)?;
+    let handshake_psk = derive_session_psk(&mlkem_ss);
+    let prologue = prologue_v2_for(harness_pub, mlkem_pub);
+    let hs = builder("IKpsk2", identity, harness_pub, &prologue)?
+        .psk(2, &handshake_psk)?
+        .build_initiator()?;
+    let mut payload = Vec::with_capacity(1 + MLKEM768_CT_LEN + usize::from(mode != 0));
+    payload.push(V2_KIND_SESSION);
+    payload.extend_from_slice(&ct);
+    if mode != 0 {
+        payload.push(mode);
+    }
+    msg1(hs, &payload)
 }
 
 /// Read msg2; returns transport state and the decrypted msg2 payload
@@ -141,6 +198,7 @@ mod tests {
             name: "Studio Mac".into(),
             platform: "theuth".into(),
             pending: None,
+            mlkem_pub: None,
         };
         let (hs, msg1) = pair(&d, &h.public, &psk, &hello).unwrap();
         let Some(Handshake::Pair {

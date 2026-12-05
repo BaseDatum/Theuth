@@ -1,6 +1,6 @@
-//! The pending pairing and its string (31 §4.4).
+//! The pending pairing and its string (31 §4.4, 241 §4.1).
 
-use crate::identity::{b64, now_ms, unb64};
+use crate::identity::{Identity, MLKEM768_PK_LEN, b64, decode_mlkem_pub, now_ms, unb64};
 
 /// Pairing TTL.
 pub const TTL_MS: u64 = 300_000;
@@ -10,18 +10,33 @@ pub const TTL_MS: u64 = 300_000;
 pub struct Pending {
     /// The PSK.
     pub secret: [u8; 32],
-    /// The §4.4 string.
+    /// The §4.4 (v1) or 241 §4.1 (v2) pairing string.
     pub key: String,
     /// Unix ms.
     pub expires_at_ms: u64,
 }
 
 impl Pending {
-    /// Fresh secret, 5 min TTL.
+    /// Fresh secret, 5 min TTL (link-1 pairing string).
     pub fn new(relay: &str, harness_pub: &[u8; 32], name: &str) -> Self {
         let secret: [u8; 32] = rand::random();
         Self {
             key: build(relay, harness_pub, &secret, name, None),
+            secret,
+            expires_at_ms: now_ms() + TTL_MS,
+        }
+    }
+
+    /// Fresh secret, 5 min TTL: emits a `#2.` pairing string when `identity` carries an
+    /// ML-KEM-768 key, else `#1.`.
+    pub fn new_for(relay: &str, identity: &Identity, name: &str) -> Self {
+        let secret: [u8; 32] = rand::random();
+        let key = match identity.mlkem_public() {
+            Some(mlkem_pub) => build_v2(relay, &identity.public, &secret, name, None, mlkem_pub),
+            None => build(relay, &identity.public, &secret, name, None),
+        };
+        Self {
+            key,
             secret,
             expires_at_ms: now_ms() + TTL_MS,
         }
@@ -41,6 +56,15 @@ impl Pending {
     }
 }
 
+fn relay_scheme_host(relay: &str) -> (&'static str, &str) {
+    let (scheme, host) = match relay.split_once("://") {
+        Some((s, rest)) => (s, rest.trim_end_matches('/')),
+        None => ("wss", relay.trim_end_matches('/')),
+    };
+    let scheme = if scheme == "wss" { "https" } else { "http" };
+    (scheme, host)
+}
+
 /// `https://<host>[:port]/link#1.<b64url(pub‖secret)>.<b64url(name)>[.<b64url(pending_id)>]`;
 /// scheme from `relay` (`wss`→`https`, else `http`). The 4th part (69
 /// decision 4) names the replicated `pending` row a mesh pairing uses; the
@@ -52,11 +76,7 @@ pub fn build(
     name: &str,
     pending: Option<&str>,
 ) -> String {
-    let (scheme, host) = match relay.split_once("://") {
-        Some((s, rest)) => (s, rest.trim_end_matches('/')),
-        None => ("wss", relay.trim_end_matches('/')),
-    };
-    let scheme = if scheme == "wss" { "https" } else { "http" };
+    let (scheme, host) = relay_scheme_host(relay);
     let mut both = [0u8; 64];
     both[..32].copy_from_slice(harness_pub);
     both[32..].copy_from_slice(secret);
@@ -72,9 +92,40 @@ pub fn build(
     s
 }
 
-/// Parsed pairing string.
+/// Build a `theuth-link-2` pairing string (241 §4.1):
+/// - Engine (4 parts): `https://<host>/link#2.<b64url(pub‖secret)>.<b64url(name)>.<b64url(mlkem_pub)>`
+/// - Mesh   (5 parts): `https://<host>/link#2.<b64url(pub‖secret)>.<b64url(name)>.<b64url(pending_id)>.<b64url(mlkem_pub)>`
+pub fn build_v2(
+    relay: &str,
+    harness_pub: &[u8; 32],
+    secret: &[u8; 32],
+    name: &str,
+    pending: Option<&str>,
+    mlkem_pub: &[u8; MLKEM768_PK_LEN],
+) -> String {
+    let (scheme, host) = relay_scheme_host(relay);
+    let mut both = [0u8; 64];
+    both[..32].copy_from_slice(harness_pub);
+    both[32..].copy_from_slice(secret);
+    let mut s = format!(
+        "{scheme}://{host}/link#2.{}.{}",
+        b64(&both),
+        b64(name.as_bytes())
+    );
+    if let Some(p) = pending {
+        s.push('.');
+        s.push_str(&b64(p.as_bytes()));
+    }
+    s.push('.');
+    s.push_str(&b64(mlkem_pub));
+    s
+}
+
+/// Parsed pairing string (v1 or v2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Parsed {
+    /// Pairing string version (`1` or `2`).
+    pub version: u8,
     /// `host[:port]`.
     pub relay_host: String,
     /// `https` (wss) vs `http` (ws).
@@ -85,12 +136,14 @@ pub struct Parsed {
     pub secret: [u8; 32],
     /// Harness display name.
     pub name: String,
-    /// The `pending` row id (4th part); `None` on a 3-part string.
+    /// The `pending` row id; `None` on engine pairings (3-part v1 or 4-part v2).
     pub pending: Option<String>,
+    /// Harness ML-KEM-768 encapsulation key (`Some` on v2, `None` on v1).
+    pub mlkem_pub: Option<[u8; MLKEM768_PK_LEN]>,
 }
 
-/// Inverse of [`build`]; also accepts the bare `1.<…>.<…>[.<…>]` (then
-/// `relay_host` is empty and `secure` true). 3 or 4 parts; anything else is `None`.
+/// Inverse of [`build`] and [`build_v2`]; also accepts bare `1.<…>` or `2.<…>` (then
+/// `relay_host` is empty and `secure` true).
 pub fn parse(s: &str) -> Option<Parsed> {
     let s = s.trim();
     let (relay_host, secure, frag) = match s.split_once('#') {
@@ -102,32 +155,64 @@ pub fn parse(s: &str) -> Option<Parsed> {
         None => (String::new(), true, s),
     };
     let mut parts = frag.split('.');
-    if parts.next()? != "1" {
-        return None;
-    }
+    let version = match parts.next()? {
+        "1" => 1u8,
+        "2" => 2u8,
+        _ => return None,
+    };
     let both = unb64(parts.next()?)?;
     if both.len() != 64 {
         return None;
     }
     let name = String::from_utf8(unb64(parts.next()?)?).ok()?;
-    let pending = match parts.next() {
-        Some(p) => Some(String::from_utf8(unb64(p)?).ok()?),
-        None => None,
+    let (pending, mlkem_pub) = match version {
+        1 => {
+            let pending = match parts.next() {
+                Some(p) => Some(String::from_utf8(unb64(p)?).ok()?),
+                None => None,
+            };
+            if parts.next().is_some() {
+                return None;
+            }
+            (pending, None)
+        }
+        2 => {
+            let third = parts.next()?;
+            match parts.next() {
+                None => {
+                    // 4 parts: engine v2 pairing (`third` = mlkem_pub).
+                    let pk = decode_mlkem_pub(third)?;
+                    (None, Some(pk))
+                }
+                Some(fourth) => {
+                    if parts.next().is_some() {
+                        return None;
+                    }
+                    // 5 parts: mesh v2 pairing (`third` = non-empty pending_id, `fourth` = mlkem_pub).
+                    let pending = String::from_utf8(unb64(third)?).ok()?;
+                    if pending.is_empty() {
+                        return None;
+                    }
+                    let pk = decode_mlkem_pub(fourth)?;
+                    (Some(pending), Some(pk))
+                }
+            }
+        }
+        _ => return None,
     };
-    if parts.next().is_some() {
-        return None;
-    }
     let mut harness_pub = [0u8; 32];
     let mut secret = [0u8; 32];
     harness_pub.copy_from_slice(&both[..32]);
     secret.copy_from_slice(&both[32..]);
     Some(Parsed {
+        version,
         relay_host,
         secure,
         harness_pub,
         secret,
         name,
         pending,
+        mlkem_pub,
     })
 }
 

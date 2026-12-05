@@ -107,18 +107,35 @@ impl Message<secrets::SecretsEvent> for LinkActor {
         if !matches!(m, secrets::SecretsEvent::Changed) {
             return;
         }
-        let cached = self.ctx.lock().mesh_identity.as_ref().map(|i| i.private);
+        let cached = self
+            .ctx
+            .lock()
+            .mesh_identity
+            .as_ref()
+            .map(|i| (i.private, i.mlkem_seed().copied()));
         let me = ctx.actor_ref().clone();
         match cached {
             None => self.sync_mesh(me).await,
-            // 183 D11: another engine reset `mesh/device_key`; serve the new identity.
-            Some(private) => {
+            // 183 D11 + 241 §3.5: watch both `mesh/device_key` and `mesh/device_mlkem_key`.
+            Some((private, cached_mlkem)) => {
                 if let Ok(Some(k)) = secrets::mesh_device_key_existing(&self.ctx.rt).await
                     && *k != private
                 {
                     tracing::info!("mesh device key reset: the mesh uplink restarts under it");
                     self.revoke_all_devices().await;
                     self.drop_mesh_identity(me).await;
+                    return;
+                }
+                if let Ok(vault_mlkem) =
+                    secrets::mesh_device_mlkem_key_existing(&self.ctx.rt).await
+                {
+                    let vault_seed = vault_mlkem.as_deref().copied();
+                    if vault_seed != cached_mlkem {
+                        tracing::info!(
+                            "mesh ML-KEM device key updated: the mesh uplink restarts under it"
+                        );
+                        self.drop_mesh_identity(me).await;
+                    }
                 }
             }
         }
@@ -211,7 +228,19 @@ impl LinkActor {
             )
         };
         match (want, self.mesh.take()) {
-            (true, Some(up)) => self.mesh = Some(up),
+            (true, Some(up)) => match identity {
+                Some(id) if id.mlkem.is_some() != up.has_mlkem() => {
+                    tracing::info!(
+                        id = %id.id,
+                        %relay,
+                        "mesh uplink restarting with updated ML-KEM identity"
+                    );
+                    up.stop();
+                    let token = self.ctx.rt.shutdown.child_token();
+                    self.mesh = Some(MeshUplink::start(self.ctx.clone(), id, relay, token));
+                }
+                _ => self.mesh = Some(up),
+            },
             (true, None) => match identity {
                 Some(id) => {
                     tracing::info!(id = %id.id, %relay, "mesh uplink starting: this engine is the hub");
@@ -264,9 +293,9 @@ async fn refresh(ctx: Arc<Ctx>, store: Store) {
         if let Err(e) = store.apply(&Op::Purge { now_ms: now_ms() }).await {
             tracing::debug!("link.sqlite: purge: {e:#}");
         }
-        match store.devices().await {
+        match store.devices_with_mlkem().await {
             Ok(rows) => {
-                if reload_devices(&ctx, rows) {
+                if reload_devices_with_mlkem(&ctx, rows) {
                     ctx.rt.publish(LinkEvent::DevicesChanged).await;
                 }
             }
@@ -285,6 +314,7 @@ async fn refresh(ctx: Arc<Ctx>, store: Store) {
 /// rename or a delete from another engine, a purge); `false` when nothing changed. The table may
 /// also *lag* the mirror by a queued local write — that direction is left alone. A device revoked
 /// or deleted elsewhere loses its conns here (`CLOSE 0`, as a local revoke).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn reload_devices(ctx: &Ctx, rows: Vec<Row>) -> bool {
     let mut st = ctx.lock();
     if !st.devices.stale(&rows) {
@@ -296,6 +326,29 @@ pub(crate) fn reload_devices(ctx: &Ctx, rows: Vec<Row>) -> bool {
         .map(|r| r.key)
         .collect();
     cut.extend(st.devices.reload(rows));
+    if !cut.is_empty() {
+        for c in st
+            .all_conns()
+            .filter(|c| c.device.is_some_and(|k| cut.contains(&k)))
+        {
+            c.cancel.cancel();
+        }
+    }
+    true
+}
+
+/// [`reload_devices`] preserving optional `mlkem_pub` values from `link.sqlite`.
+pub(crate) fn reload_devices_with_mlkem(ctx: &Ctx, rows: Vec<(Row, Option<String>)>) -> bool {
+    let mut st = ctx.lock();
+    if !st.devices.stale_with_mlkem(&rows) {
+        return false;
+    }
+    let mut cut: Vec<[u8; 32]> = rows
+        .iter()
+        .filter(|(r, _)| !r.active() && st.devices.by_key(&r.key).is_some())
+        .map(|(r, _)| r.key)
+        .collect();
+    cut.extend(st.devices.reload_with_mlkem(rows));
     if !cut.is_empty() {
         for c in st
             .all_conns()

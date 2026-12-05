@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures::{SinkExt, StreamExt};
+use futures::{SinkExt, Stream, StreamExt};
 use snow::Builder;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -14,7 +14,10 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_util::sync::CancellationToken;
 
 use crate::conn;
-use crate::identity::{PROTOCOL, params};
+use crate::identity::{
+    Identity, MLKEM768_CT_LEN, MLKEM768_PK_LEN, PROTOCOL, PROTOCOL_V2, SUBPROTOCOLS,
+    derive_uplink_psk, params,
+};
 use crate::state::{ConnHandle, Ctx, UplinkHandle};
 use crate::types::LinkEvent;
 
@@ -147,6 +150,127 @@ async fn set_connected(ctx: &Ctx, connected: bool, handle: Option<UplinkHandle>)
     }
 }
 
+/// `Sec-WebSocket-Protocol` offer string for an uplink with `identity` (241 §4.1).
+pub(crate) fn offered_subprotocol(identity: &Identity) -> &'static str {
+    if identity.mlkem.is_some() {
+        SUBPROTOCOLS
+    } else {
+        PROTOCOL
+    }
+}
+
+/// Inspect the relay's `Sec-WebSocket-Protocol` response header: `true` for `theuth-link-2`,
+/// `false` for `theuth-link-1` (or absent in legacy/mock relays).
+pub(crate) fn selected_v2(
+    resp: &tokio_tungstenite::tungstenite::handshake::client::Response,
+) -> anyhow::Result<bool> {
+    match resp
+        .headers()
+        .get("Sec-WebSocket-Protocol")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+    {
+        Some(PROTOCOL_V2) => Ok(true),
+        Some(PROTOCOL) | None => Ok(false),
+        Some(other) => anyhow::bail!("unexpected relay subprotocol: {other}"),
+    }
+}
+
+/// Perform the uplink HELLO handshake: `NKpsk2` (v2) when `use_v2` is true, else link-1 `NK`.
+/// Returns the relay's capability mask.
+pub(crate) async fn hello_handshake<S>(
+    identity: &Identity,
+    use_v2: bool,
+    relay_url: &str,
+    out: &mpsc::Sender<Message>,
+    stream: &mut S,
+    cancel: &CancellationToken,
+) -> anyhow::Result<u8>
+where
+    S: Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    if use_v2 {
+        let mlkem = identity
+            .mlkem
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("relay selected {PROTOCOL_V2} without ML-KEM key"))?;
+        // 241 §3.3 C, §4.1: Engine -> Relay pre-HELLO `0x02 ‖ resp_mlkem_pub[1184]` (conn = 0).
+        let mut pre_hello = Vec::with_capacity(1 + MLKEM768_PK_LEN);
+        pre_hello.push(0x02);
+        pre_hello.extend_from_slice(&mlkem.public);
+        if out.send(frame(OP_HELLO, 0, &pre_hello)).await.is_err() {
+            anyhow::bail!("writer gone");
+        }
+        let msg1 = recv_hello(stream, cancel).await?;
+        let prologue = identity
+            .prologue_v2()
+            .ok_or_else(|| anyhow::anyhow!("missing v2 prologue"))?;
+        let mut hs = Builder::new(params("NKpsk2")?)
+            .local_private_key(&identity.private)?
+            .prologue(&prologue)?
+            .psk(2, &[0u8; 32])?
+            .build_responder()?;
+        let mut buf = vec![0u8; conn::MAX_MSG];
+        let payload_len = hs.read_message(&msg1, &mut buf)?;
+        if payload_len < MLKEM768_CT_LEN {
+            anyhow::bail!("link-2 HELLO payload too short ({payload_len} bytes)");
+        }
+        let ct: [u8; MLKEM768_CT_LEN] = buf[..MLKEM768_CT_LEN].try_into()?;
+        let relay_caps = if payload_len > MLKEM768_CT_LEN {
+            buf[MLKEM768_CT_LEN]
+        } else {
+            0
+        };
+        if payload_len == MLKEM768_CT_LEN {
+            tracing::debug!(relay = %relay_url, "link uplink (v2): relay sent no caps byte (caps=0)");
+        }
+        let mlkem_ss = mlkem.decapsulate(&ct);
+        let psk = derive_uplink_psk(&mlkem_ss);
+        hs.set_psk(2, psk.as_slice())?;
+        let n = hs.write_message(&[CAP_PUSH_GONE], &mut buf)?;
+        if out.send(frame(OP_HELLO, 0, &buf[..n])).await.is_err() {
+            anyhow::bail!("writer gone");
+        }
+        return Ok(relay_caps);
+    }
+
+    // Link-1: NK msg1 from the relay, msg2 from us.
+    let msg1 = recv_hello(stream, cancel).await?;
+    let prologue = identity.prologue();
+    let mut hs = Builder::new(params("NK")?)
+        .local_private_key(&identity.private)?
+        .prologue(&prologue)?
+        .build_responder()?;
+    let mut buf = vec![0u8; conn::MAX_MSG];
+    let payload_len = hs.read_message(&msg1, &mut buf)?;
+    let relay_caps = if payload_len > 0 { buf[0] } else { 0 };
+    if payload_len == 0 {
+        tracing::debug!(relay = %relay_url, "link uplink: relay sent empty HELLO payload (caps=0)");
+    }
+    let n = hs.write_message(&[CAP_PUSH_GONE], &mut buf)?;
+    if out.send(frame(OP_HELLO, 0, &buf[..n])).await.is_err() {
+        anyhow::bail!("writer gone");
+    }
+    Ok(relay_caps)
+}
+
+async fn recv_hello<S>(stream: &mut S, cancel: &CancellationToken) -> anyhow::Result<Bytes>
+where
+    S: Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    let hello = tokio::select! {
+        _ = cancel.cancelled() => None,
+        m = tokio::time::timeout(DIAL_TIMEOUT, stream.next()) => m.ok().flatten().and_then(Result::ok),
+    };
+    let Some(Message::Binary(b)) = hello else {
+        anyhow::bail!("no HELLO");
+    };
+    let Some((OP_HELLO, 0, msg1)) = parse(&b) else {
+        anyhow::bail!("expected HELLO, got {:?}", b.first());
+    };
+    Ok(msg1)
+}
+
 async fn run_once(ctx: &Arc<Ctx>, cancel: &CancellationToken) -> anyhow::Result<()> {
     let (relay_url, url, identity) = {
         let st = ctx.lock();
@@ -166,11 +290,12 @@ async fn run_once(ctx: &Arc<Ctx>, cancel: &CancellationToken) -> anyhow::Result<
     };
     let mut req = url.as_str().into_client_request()?;
     req.headers_mut()
-        .insert("Sec-WebSocket-Protocol", PROTOCOL.parse()?);
-    let (ws, _) = tokio::select! {
+        .insert("Sec-WebSocket-Protocol", offered_subprotocol(&identity).parse()?);
+    let (ws, resp) = tokio::select! {
         _ = cancel.cancelled() => return Ok(()),
         r = tokio::time::timeout(DIAL_TIMEOUT, tokio_tungstenite::connect_async(req)) => r??,
     };
+    let use_v2 = selected_v2(&resp)?;
     let (mut sink, mut stream) = ws.split();
     let (out, mut out_rx) = mpsc::channel::<Message>(OUT_QUEUE);
     let writer = tokio::spawn(async move {
@@ -182,34 +307,13 @@ async fn run_once(ctx: &Arc<Ctx>, cancel: &CancellationToken) -> anyhow::Result<
         let _ = sink.close().await;
     });
 
-    // HELLO: NK msg1 from the relay, msg2 from us.
-    let hello = tokio::select! {
-        _ = cancel.cancelled() => None,
-        m = tokio::time::timeout(DIAL_TIMEOUT, stream.next()) => m.ok().flatten().and_then(Result::ok),
+    let relay_caps = match hello_handshake(&identity, use_v2, &relay_url, &out, &mut stream, cancel).await {
+        Ok(caps) => caps,
+        Err(e) => {
+            writer.abort();
+            return Err(e);
+        }
     };
-    let Some(Message::Binary(b)) = hello else {
-        writer.abort();
-        anyhow::bail!("no HELLO");
-    };
-    let Some((OP_HELLO, 0, msg1)) = parse(&b) else {
-        writer.abort();
-        anyhow::bail!("expected HELLO, got {:?}", b.first());
-    };
-    let prologue = identity.prologue();
-    let mut hs = Builder::new(params("NK")?)
-        .local_private_key(&identity.private)?
-        .prologue(&prologue)?
-        .build_responder()?;
-    let mut buf = vec![0u8; conn::MAX_MSG];
-    let payload_len = hs.read_message(&msg1, &mut buf)?;
-    let relay_caps = if payload_len > 0 { buf[0] } else { 0 };
-    if payload_len == 0 {
-        tracing::debug!(relay = %relay_url, "link uplink: relay sent empty HELLO payload (caps=0)");
-    }
-    let n = hs.write_message(&[CAP_PUSH_GONE], &mut buf)?;
-    if out.send(frame(OP_HELLO, 0, &buf[..n])).await.is_err() {
-        anyhow::bail!("writer gone");
-    }
     let handle = UplinkHandle {
         out: out.clone(),
         caps: relay_caps,
