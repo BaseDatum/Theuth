@@ -183,7 +183,7 @@ ts-desktop-from-fixtures:
 
 # Generate the production contract without starting plugins, ports or stores.
 wire-schema:
-    cargo test -p theuth --bin t --quiet export_bindings
+    bash scripts/wire-schema.sh
 
 # Deliberate acceptance after reviewing the classifier; no implicit CI update.
 wire-schema-accept: wire-schema
