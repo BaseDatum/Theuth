@@ -6,7 +6,8 @@ import type { TaskState } from "@/rpc/bindings/method.roster.output"
 import { STATES } from './helpers'
 
 /** Board filters live in the URL so a board survives reload and can be linked. `project: ''` = all projects. */
-export type BoardSearch = { project?: string; agent?: string; engine?: string; machine?: string; state?: TaskState; cancelled?: boolean }
+export type BoardView = 'board' | 'list'
+export type BoardSearch = { project?: string; agent?: string; engine?: string; machine?: string; state?: TaskState; cancelled?: boolean; view?: BoardView }
 
 /** The one set of rules behind the route's `validateSearch` and `recallBoard`: known keys, no empty agent/node, a real state. */
 export function parseBoardSearch(s: Record<string, unknown>): BoardSearch {
@@ -17,8 +18,17 @@ export function parseBoardSearch(s: Record<string, unknown>): BoardSearch {
     ...(typeof s.machine === 'string' && s.machine !== '' && { machine: s.machine }),
     ...(typeof s.state === 'string' && (STATES as readonly string[]).includes(s.state) && { state: s.state as TaskState }),
     ...(s.cancelled === true && { cancelled: true }),
+    ...((s.view === 'board' || s.view === 'list') && { view: s.view }),
   }
 }
+
+/**
+ * Board or list: the URL's choice, else the remembered one, else the list on a phone (the board's 64 rem of columns is
+ * no use there) and the board everywhere else. Only an explicit toggle is remembered, so a phone first visit stays
+ * "unsaved" and a later desktop visit with no choice still opens the board.
+ */
+export const resolveView = (search: BoardSearch, recalled: BoardSearch, isPhone: boolean): BoardView =>
+  search.view ?? recalled.view ?? (isPhone ? 'list' : 'board')
 
 export const BOARD_KEY = 'theuth_tasks_board'
 

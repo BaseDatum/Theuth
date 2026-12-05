@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { BOARD_KEY, type BoardStore, boardEntryRedirect, parseBoardSearch, recallBoard, rememberBoard, rememberOpenedTask, takeOpenedTask } from './boardMemory'
+import { BOARD_KEY, type BoardStore, boardEntryRedirect, parseBoardSearch, recallBoard, rememberBoard, rememberOpenedTask, resolveView, takeOpenedTask } from './boardMemory'
 
 const store = (): BoardStore & { map: Map<string, string> } => {
   const map = new Map<string, string>()
@@ -80,4 +80,41 @@ test('takeOpenedTask returns the last opened task once', () => {
   rememberOpenedTask('b')
   expect(takeOpenedTask()).toBe('b')
   expect(takeOpenedTask()).toBeNull()
+})
+
+test('parseBoardSearch keeps view=list/board and drops any other value', () => {
+  expect(parseBoardSearch({ view: 'list' })).toEqual({ view: 'list' })
+  expect(parseBoardSearch({ view: 'board', project: 'launch' })).toEqual({ view: 'board', project: 'launch' })
+  expect(parseBoardSearch({ view: 'grid' })).toEqual({})
+  expect(parseBoardSearch({ view: '' })).toEqual({})
+  expect(parseBoardSearch({ view: true })).toEqual({})
+  expect(parseBoardSearch({ view: ['list'] })).toEqual({})
+})
+
+test('the view survives a reload: rememberBoard then recallBoard, per Space', () => {
+  const s = store()
+  rememberBoard({ project: 'launch', view: 'list' }, s)
+  expect(recallBoard(s)).toEqual({ project: 'launch', view: 'list' })
+  rememberBoard({ view: 'board' }, s, 'work')
+  expect(recallBoard(s, 'work')).toEqual({ view: 'board' })
+  // The other Space keeps its own choice.
+  expect(recallBoard(s)).toEqual({ project: 'launch', view: 'list' })
+  expect(recallBoard(s, 'other')).toEqual({})
+  s.map.set(BOARD_KEY, '{"view":"kanban"}')
+  expect(recallBoard(s)).toEqual({})
+})
+
+test('a bare entry restores a remembered view even with no other filter', () => {
+  expect(boardEntryRedirect('enter', {}, { view: 'list' })).toEqual({ view: 'list' })
+})
+
+test('resolveView: an explicit URL or saved choice wins, otherwise a phone gets the list', () => {
+  expect(resolveView({}, {}, true)).toBe('list')
+  expect(resolveView({}, {}, false)).toBe('board')
+  expect(resolveView({}, { view: 'board' }, true)).toBe('board')
+  expect(resolveView({}, { view: 'list' }, false)).toBe('list')
+  expect(resolveView({ view: 'list' }, {}, false)).toBe('list')
+  expect(resolveView({ view: 'board' }, { view: 'list' }, true)).toBe('board')
+  // Filters alone are not a view choice.
+  expect(resolveView({ project: 'launch' }, { project: 'sre' }, true)).toBe('list')
 })
