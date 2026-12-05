@@ -896,13 +896,12 @@ fn check_host_automation(
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
+        && (agent.contains('@') || !is_local_acp_harness(data_dir, agent))
     {
-        if agent.contains('@') || !is_local_acp_harness(data_dir, agent) {
-            return Err(deny_msg(
-                overlay,
-                &format!("spawn_subagent on remote node `{agent}` is denied in guarded sessions"),
-            ));
-        }
+        return Err(deny_msg(
+            overlay,
+            &format!("spawn_subagent on remote node `{agent}` is denied in guarded sessions"),
+        ));
     }
 
     Ok(())
@@ -1270,7 +1269,7 @@ pub fn filter_output_with_data_dir(
                 .and_then(|m| m.get_mut("files"))
                 .and_then(Value::as_array_mut)
             {
-                files.retain(|v| v.as_str().is_some_and(&is_allowed));
+                files.retain(|v| v.as_str().is_some_and(is_allowed));
             }
         }
         _ => {}

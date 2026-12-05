@@ -1029,14 +1029,13 @@ impl Harness {
                         .then(|| (opt.id.clone(), v.value))
                     })
                 })
+                && current_value(&options, &opt_id).as_deref() != Some(val.as_str())
             {
-                if current_value(&options, &opt_id).as_deref() != Some(val.as_str()) {
-                    match set_option(&link.cx, &session, &options, &opt_id, &val).await {
-                        Ok(o) => options = o,
-                        Err(e) => tracing::warn!(
-                            "acp codex inner-sandbox disable (`{opt_id}={val}`) not applied: {e}"
-                        ),
-                    }
+                match set_option(&link.cx, &session, &options, &opt_id, &val).await {
+                    Ok(o) => options = o,
+                    Err(e) => tracing::warn!(
+                        "acp codex inner-sandbox disable (`{opt_id}={val}`) not applied: {e}"
+                    ),
                 }
             }
         }
