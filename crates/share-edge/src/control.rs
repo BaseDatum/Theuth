@@ -472,10 +472,9 @@ async fn hello(Extension(c): Extension<Ctx>, body: Bytes) -> ApiResult {
     let mesh_invited = invited || known.as_ref().is_some_and(|m| m.invited != 0);
     let mesh_pq_bytes = d.mesh_pq.as_ref().map(pqsig::VerifyingKey::to_bytes);
     let mesh_pq_slice = mesh_pq_bytes.as_ref().map(|b| b.as_slice());
-    match &invite_hash {
+    let outcome = match &invite_hash {
         Some(hash) => {
-            if !e
-                .store
+            e.store
                 .attach_invited_with_pq(
                     &mesh,
                     mesh_pq_slice,
@@ -485,15 +484,23 @@ async fn hello(Extension(c): Extension<Ctx>, body: Bytes) -> ApiResult {
                     now,
                 )
                 .await?
-            {
-                // Spent or expired since the check above (a concurrent `hello` took the last use).
-                return Err(err(ErrorCode::InviteRequired));
-            }
         }
         None => {
             e.store
                 .attach_with_pq(&mesh, mesh_pq_slice, &engine, &c.tunnel.net, invited, now)
                 .await?
+        }
+    };
+    match outcome {
+        crate::store::AttachOutcome::Attached => {}
+        crate::store::AttachOutcome::InviteUnavailable => {
+            // Spent or expired since the check above (a concurrent `hello` took the last use).
+            return Err(err(ErrorCode::InviteRequired));
+        }
+        crate::store::AttachOutcome::BadPqPin => {
+            // Another concurrent `hello` pinned a different ML-DSA-65 key between `vet_mesh` and
+            // `attach_tx` (or this request omitted `mesh_pq` after the mesh pinned one).
+            return Err(err(ErrorCode::BadDelegation));
         }
     }
     // An edge without terms needs no acceptance.

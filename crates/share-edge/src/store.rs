@@ -195,6 +195,18 @@ fn ms(v: u64) -> i64 {
     i64::try_from(v).unwrap_or(i64::MAX)
 }
 
+/// Outcome of [`Store::attach_with_pq`] / [`Store::attach_invited_with_pq`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachOutcome {
+    /// Mesh and engine attached (and invite consumed, if one was supplied).
+    Attached,
+    /// Supplied invite was unknown, expired, or had no uses left; nothing written.
+    InviteUnavailable,
+    /// `meshes.mesh_pq` already pins a different ML-DSA-65 key (or the request omitted
+    /// `mesh_pq` for a PQ-pinned mesh); nothing written and no invite consumed (241 §3.2).
+    BadPqPin,
+}
+
 impl Store {
     /// Open (creating) `path` with `journal` and run the migrations. [`DbJournal::Delete`] (NFS) also locks the
     /// file exclusively and keeps one connection: an exclusive lock held by one pooled connection would leave
@@ -242,10 +254,18 @@ impl Store {
         invited: bool,
         now_ms: u64,
     ) -> anyhow::Result<()> {
-        self.attach_with_pq(mesh, None, engine, net, invited, now_ms).await
+        match self
+            .attach_with_pq(mesh, None, engine, net, invited, now_ms)
+            .await?
+        {
+            AttachOutcome::Attached => Ok(()),
+            AttachOutcome::BadPqPin => anyhow::bail!("mesh {mesh} already pins a PQ key"),
+            AttachOutcome::InviteUnavailable => anyhow::bail!("invite unavailable"),
+        }
     }
 
-    /// Like [`Self::attach`], also pinning `mesh_pq` (1,952 raw bytes) when first seen (design 241 §3.2).
+    /// Like [`Self::attach`], also pinning `mesh_pq` (1,952 raw bytes) when first seen and
+    /// atomically enforcing an existing `meshes.mesh_pq` pin inside `BEGIN IMMEDIATE` (design 241 §3.2).
     pub async fn attach_with_pq(
         &self,
         mesh: &str,
@@ -254,10 +274,9 @@ impl Store {
         net: &str,
         invited: bool,
         now_ms: u64,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<AttachOutcome> {
         self.attach_tx(mesh, mesh_pq, engine, net, invited, None, now_ms)
             .await
-            .map(|_| ())
     }
 
     /// [`Store::attach`] of a mesh admitted with an invite: one use of `invite` is consumed in the same
@@ -271,11 +290,15 @@ impl Store {
         invite: &[u8],
         now_ms: u64,
     ) -> anyhow::Result<bool> {
-        self.attach_invited_with_pq(mesh, None, engine, net, invite, now_ms)
-            .await
+        Ok(matches!(
+            self.attach_invited_with_pq(mesh, None, engine, net, invite, now_ms)
+                .await?,
+            AttachOutcome::Attached
+        ))
     }
 
-    /// Like [`Self::attach_invited`], also pinning `mesh_pq` when first seen (design 241 §3.2).
+    /// Like [`Self::attach_invited`], also pinning `mesh_pq` when first seen and atomically
+    /// rejecting a conflicting/missing `mesh_pq` before consuming any invite (design 241 §3.2).
     pub async fn attach_invited_with_pq(
         &self,
         mesh: &str,
@@ -284,7 +307,7 @@ impl Store {
         net: &str,
         invite: &[u8],
         now_ms: u64,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<AttachOutcome> {
         self.attach_tx(mesh, mesh_pq, engine, net, true, Some(invite), now_ms)
             .await
     }
@@ -299,9 +322,21 @@ impl Store {
         invited: bool,
         invite: Option<&[u8]>,
         now_ms: u64,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<AttachOutcome> {
         let now = ms(now_ms);
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        // 241 §3.2 TOCTOU closure: check any existing `meshes.mesh_pq` pin under the write
+        // lock BEFORE consuming an invite or writing `meshes`/`mesh_engines`.
+        let stored_pq: Option<Option<Vec<u8>>> =
+            sqlx::query_scalar("SELECT mesh_pq FROM meshes WHERE mesh = ?")
+                .bind(mesh)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if let Some(Some(pinned)) = stored_pq
+            && mesh_pq != Some(pinned.as_slice())
+        {
+            return Ok(AttachOutcome::BadPqPin);
+        }
         if let Some(hash) = invite {
             let r = sqlx::query(
                 "UPDATE invites SET uses_left = uses_left - 1 WHERE hash = ? AND uses_left > 0 AND expires_ms > ?",
@@ -311,7 +346,7 @@ impl Store {
             .execute(&mut *tx)
             .await?;
             if r.rows_affected() != 1 {
-                return Ok(false);
+                return Ok(AttachOutcome::InviteUnavailable);
             }
         }
         sqlx::query(
@@ -347,7 +382,7 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(true)
+        Ok(AttachOutcome::Attached)
     }
 
     /// A live tunnel of `mesh` counts as an attach: stamp its held names (renewal scan).

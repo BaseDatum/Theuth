@@ -867,3 +867,143 @@ async fn pq_hybrid_pinning_anti_downgrade_and_rekey() {
     let (status, body) = e3.send("POST", paths::HELLO, &hello_v2(&e3, &m2, &pq2)).await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
 }
+
+/// 241 review should-fix 5: `attach_tx` enforces `meshes.mesh_pq` atomically inside
+/// `BEGIN IMMEDIATE` before consuming any invite, closing the TOCTOU window between
+/// `vet_mesh` and `attach_tx` under concurrent `POST /v1/hello` requests.
+#[tokio::test(flavor = "multi_thread")]
+async fn attach_tx_enforces_mesh_pq_atomically_before_spending_invite() {
+    use share_edge::store::AttachOutcome;
+
+    let rig = Rig::new().await;
+    let store = &rig.run.edge.store;
+    let [m1, k1, k2, k3] = keys();
+    let mesh = m1.public().to_string();
+    let pq1 = pqsig::SigningKey::generate().verifying_key().to_bytes();
+    let pq2 = pqsig::SigningKey::generate().verifying_key().to_bytes();
+    let now = now_ms();
+
+    // Create a 1-use invite.
+    let invite_hash = [0x77u8; 32];
+    store
+        .mint_invite(&invite_hash, 1, now + 60_000, Some("toctou-test"), now)
+        .await
+        .unwrap();
+    assert!(store.invite_live(&invite_hash, now).await.unwrap());
+
+    // First attach pins `pq1`.
+    assert_eq!(
+        store
+            .attach_with_pq(&mesh, Some(&pq1), &k1.public().to_string(), "192.0.2.1", false, now)
+            .await
+            .unwrap(),
+        AttachOutcome::Attached
+    );
+
+    // Racing v1 attach (mesh_pq = None) with an invite -> BadPqPin, invite NOT spent, engine NOT recorded.
+    assert_eq!(
+        store
+            .attach_invited_with_pq(
+                &mesh,
+                None,
+                &k2.public().to_string(),
+                "192.0.2.2",
+                &invite_hash,
+                now
+            )
+            .await
+            .unwrap(),
+        AttachOutcome::BadPqPin
+    );
+    assert!(
+        store.invite_live(&invite_hash, now).await.unwrap(),
+        "BadPqPin must not consume the invite"
+    );
+    assert!(
+        !store.engine_known(&mesh, &k2.public().to_string()).await.unwrap(),
+        "BadPqPin must not record the engine"
+    );
+
+    // Racing v2 attach with a different key (`pq2`) and an invite -> BadPqPin, invite NOT spent.
+    assert_eq!(
+        store
+            .attach_invited_with_pq(
+                &mesh,
+                Some(&pq2),
+                &k3.public().to_string(),
+                "192.0.2.3",
+                &invite_hash,
+                now
+            )
+            .await
+            .unwrap(),
+        AttachOutcome::BadPqPin
+    );
+    assert!(
+        store.invite_live(&invite_hash, now).await.unwrap(),
+        "BadPqPin with swapped PQ key must not consume the invite"
+    );
+    assert_eq!(
+        store.mesh(&mesh).await.unwrap().unwrap().mesh_pq.as_deref(),
+        Some(pq1.as_slice()),
+        "stored mesh_pq must remain immutable"
+    );
+
+    // Matching `pq1` succeeds and spends the invite.
+    assert_eq!(
+        store
+            .attach_invited_with_pq(
+                &mesh,
+                Some(&pq1),
+                &k2.public().to_string(),
+                "192.0.2.2",
+                &invite_hash,
+                now
+            )
+            .await
+            .unwrap(),
+        AttachOutcome::Attached
+    );
+    assert!(!store.invite_live(&invite_hash, now).await.unwrap());
+    assert!(store.engine_known(&mesh, &k2.public().to_string()).await.unwrap());
+
+    // Concurrent HTTP `/v1/hello` race for a fresh mesh with two different PQ keys:
+    // exactly one pins and succeeds (200), the other fails with 403 bad_delegation.
+    let [race_m, rk1, rk2, _] = keys();
+    let rpq1 = pqsig::SigningKey::generate();
+    let rpq2 = pqsig::SigningKey::generate();
+    let e1 = rig.dial(&rk1).await;
+    let e2 = rig.dial(&rk2).await;
+    let make_hello = |eng: &Eng, pq: &pqsig::SigningKey| {
+        let d = Delegation::new_v2(
+            D,
+            rig.edge_id(),
+            race_m.public(),
+            pq.verifying_key(),
+            eng.key.public(),
+            now_ms(),
+            now_ms(),
+        );
+        Hello {
+            v: 1,
+            delegation: d.sign_v2(&race_m, pq).unwrap(),
+            invite: None,
+            client: client_agent("2.25.5"),
+            terms_rev: None,
+        }
+    };
+    let h1 = make_hello(&e1, &rpq1);
+    let h2 = make_hello(&e2, &rpq2);
+    let ((s1, b1), (s2, b2)) = tokio::join!(
+        e1.send("POST", paths::HELLO, &h1),
+        e2.send("POST", paths::HELLO, &h2),
+    );
+    let mut results = [(s1, b1), (s2, b2)];
+    results.sort_by_key(|(s, _)| *s);
+    assert_eq!(results[0].0, 200, "one concurrent hello must win");
+    assert_eq!(
+        (results[1].0, err(&results[1].1).code),
+        (403, ErrorCode::BadDelegation),
+        "conflicting concurrent hello must get 403 bad_delegation"
+    );
+}
