@@ -1779,6 +1779,73 @@ pub async fn declare_wire(rt: &runtime::Runtime) -> anyhow::Result<()> {
     rt.register_wire_event::<TaskChanged>().await
 }
 
+/// Tables of `tasks.sqlite` replicated across the mesh.
+pub const REPLICATED_TABLES: &[&str] = &["tasks", "wakes", "answered", "packets"];
+
+/// Replicated merge policy for `tasks.state`:
+///
+/// - Terminal states (`done`, `cancelled`) win over concurrent non-terminal
+///   writes (`backlog`, `todo`, `doing`, `review`, `blocked`) even when the
+///   non-terminal write carries a newer HLC.
+/// - Reopening is an explicit user action that observes the terminal row and
+///   atomically records that prior row HLC in `tasks.reopened_after`. A
+///   non-terminal write beats a terminal write at `terminal_hlc` if and only
+///   if `reopened_after >= terminal_hlc` and the non-terminal write's own HLC
+///   is strictly greater than `terminal_hlc`.
+/// - Writes in the same class (both non-terminal, or both terminal such as
+///   `done` vs `cancelled`) fall back to standard HLC last-writer-wins.
+struct StateMergePolicy;
+
+fn is_terminal_state(val: &replica::ColumnValue) -> bool {
+    matches!(val.as_str(), Some("done" | "cancelled"))
+}
+
+impl replica::ColumnMerge for StateMergePolicy {
+    fn context_columns(&self) -> &'static [&'static str] {
+        &["reopened_after"]
+    }
+
+    fn wins(&self, ctx: &replica::ColumnMergeContext<'_>) -> bool {
+        let local_term = is_terminal_state(ctx.local_value);
+        let incoming_term = is_terminal_state(ctx.incoming_value);
+        if local_term == incoming_term {
+            return ctx.incoming_hlc > ctx.local_hlc;
+        }
+        let reopened_after = ctx
+            .context
+            .get("reopened_after")
+            .and_then(replica::ColumnValue::as_str)
+            .and_then(replica::Hlc::parse);
+        if incoming_term {
+            let local_reopened = reopened_after
+                .as_ref()
+                .is_some_and(|ra| ra >= ctx.incoming_hlc && ctx.local_hlc > ctx.incoming_hlc);
+            !local_reopened
+        } else {
+            reopened_after
+                .as_ref()
+                .is_some_and(|ra| ra >= ctx.local_hlc && ctx.incoming_hlc > ctx.local_hlc)
+        }
+    }
+}
+
+/// Custom [`replica::ColumnMerge`] policy for `tasks.state` (terminal states win
+/// over concurrent non-terminal writes; explicit reopens still propagate).
+pub fn state_merge_policy() -> Arc<dyn replica::ColumnMerge> {
+    Arc::new(StateMergePolicy)
+}
+
+/// Attach `store` to a [`replica::Engine`] with the tasks merge policies
+/// installed. Used by multi-node tests; [`TasksPlugin`] registers the same
+/// policy on the process-wide replica actor before calling [`replica::attach`].
+pub async fn attach_replica(
+    engine: &Arc<replica::Engine>,
+    store: &store::Store,
+) -> anyhow::Result<replica::ReplicaHandle> {
+    engine.set_column_merge("tasks", "state", state_merge_policy());
+    engine.attach(store.pool(), REPLICATED_TABLES).await
+}
+
 /// The plugin: reads `tasks`, opens the store, spawns [`Tasks`] as
 /// [`TASKS_ACTOR`], starts the dispatch and sweep ticks, registers
 /// [`ScheduleTasks`] with the schedule actor and the seven tools with the
@@ -1809,7 +1876,10 @@ impl runtime::Plugin for TasksPlugin {
             }
         };
         let actor_store = store.clone();
-        match replica::attach(store.pool(), &["tasks", "wakes", "answered", "packets"]).await {
+        if let Err(e) = replica::set_column_merge("tasks", "state", state_merge_policy()).await {
+            tracing::debug!("tasks: state merge policy not registered ({e})");
+        }
+        match replica::attach(store.pool(), REPLICATED_TABLES).await {
             Ok(handle) => {
                 tracing::info!("tasks: tasks, wakes, answered and packets replicate");
                 // 182 M1: homes of open tasks reach a peer that attached the
