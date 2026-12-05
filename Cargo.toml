@@ -449,6 +449,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # harness → relay WebSocket; axum/axum-server/tower-http = the `theuth-relay` server
 # (crates/relay); dashmap = its id → uplink table.
 snow = "0.10"
+# 241: post-quantum hybrid Noise (`theuth-link-2`): FIPS 203 ML-KEM-768 shared secret into PSK slot.
+ml-kem = { version = "0.3.4", features = ["getrandom", "zeroize"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 axum = { version = "0.8", features = ["ws"] }
 axum-server = { version = "0.8", features = ["tls-rustls"] }

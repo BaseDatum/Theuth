@@ -29,7 +29,10 @@ use tokio_tungstenite::tungstenite::http::header::SEC_WEBSOCKET_PROTOCOL;
 use tokio_util::sync::CancellationToken;
 
 use crate::devices::{Row, device_id};
-use crate::identity::{Identity, now_ms, params};
+use crate::identity::{
+    Identity, MLKEM768_CT_LEN, MlKemIdentity, decode_mlkem_pub, derive_pair_psk,
+    derive_session_psk, now_ms, params, prologue_v2_for,
+};
 use crate::state::{ConnHandle, Ctx, State};
 use crate::types::LinkEvent;
 use rpc_core::RpcPeer;
@@ -39,6 +42,13 @@ use crate::uplink::{self, CLOSE_NORMAL, CLOSE_REFUSED};
 pub const MAX_MSG: usize = 65_535;
 /// Plaintext bytes per record after the flags byte (65 535 − 16 tag − 1 flags).
 pub const MAX_CHUNK: usize = 65_518;
+/// `theuth-link-2` `IKpsk2` msg1 payload kind byte for sessions (241 §4.1).
+pub const V2_KIND_SESSION: u8 = 0x01;
+/// `theuth-link-2` `IKpsk2` msg1 payload kind byte for pairings (241 §4.1).
+pub const V2_KIND_PAIR: u8 = 0x02;
+/// Minimum wire length of a `theuth-link-2` `IKpsk2` msg1:
+/// `32(e) + 48(enc s) + 16(tag) + 1(kind) + 1088(ct) = 1185` bytes (241 §4.1).
+pub const V2_MIN_MSG1_LEN: usize = 32 + 48 + 16 + 1 + MLKEM768_CT_LEN;
 /// Handshake (through the first transport record) deadline (31 §4.5).
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
 /// Subscription notification buffer per request (31 §6.2).
@@ -57,6 +67,9 @@ pub struct PairHello {
     /// pairings) → the single live pending row, if exactly one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending: Option<String>,
+    /// Optional device ML-KEM-768 encapsulation key (base64url, 241 §4.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mlkem_pub: Option<String>,
 }
 
 /// IKpsk2 msg2 payload.
@@ -65,11 +78,13 @@ struct PairAccept<'a> {
     name: &'a str,
 }
 
-/// IK msg2 payload.
+/// IK / IKpsk2 session msg2 payload.
 #[derive(Serialize)]
 struct SessionHello<'a> {
     name: &'a str,
     version: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mlkem_pub: Option<String>,
 }
 
 /// Both halves of a mode-1 conn as the ACP agent sees them (32 §4.3). One
@@ -126,10 +141,10 @@ fn static_of(hs: &snow::HandshakeState) -> Option<[u8; 32]> {
     hs.get_remote_static()?.try_into().ok()
 }
 
-/// Read `msg1` as IK; a known static → session (payload `[]` or `[mode]`; anything longer is
-/// refused), an unknown one → guest (59 §8.3); if IK does not read, re-read it as IKpsk2 →
-/// pairing, the PSK chosen by `psk` from the `PairHello.pending` hint (69 decision 4: psk2 is
-/// mixed in after msg1, so the hello is readable first); `psk` returning `None` → `None` (CLOSE 3).
+/// Read `msg1`: when `identity` carries ML-KEM and `msg1.len() >= V2_MIN_MSG1_LEN`, try
+/// `theuth-link-2` `IKpsk2` first (`0x01` session/guest, `0x02` pairing); otherwise fall back to
+/// link-1 `IK` (known static → session with opportunistic `SessionHello.mlkem_pub`; unknown static
+/// → guest on modes `0 | 2`) → link-1 `IKpsk2` pairing. `psk` returning `None` → `None` (CLOSE 3).
 pub fn respond(
     msg1: &[u8],
     identity: &Identity,
@@ -137,9 +152,92 @@ pub fn respond(
     known: impl Fn(&[u8; 32]) -> bool,
     psk: impl FnOnce(Option<&str>) -> Option<[u8; 32]>,
 ) -> Option<Handshake> {
-    let prologue = identity.prologue();
     let mut payload = vec![0u8; MAX_MSG];
     let mut msg2 = vec![0u8; MAX_MSG];
+
+    // 241 §3.3: try `theuth-link-2` IKpsk2 first when identity has ML-KEM and msg1 is long enough.
+    if let Some(mlkem) = identity.mlkem.as_ref()
+        && msg1.len() >= V2_MIN_MSG1_LEN
+    {
+        let prologue_v2 = prologue_v2_for(&identity.public, &mlkem.public);
+        if let Ok(mut hs) = Builder::new(params("IKpsk2").ok()?)
+            .local_private_key(&identity.private)
+            .ok()?
+            .prologue(&prologue_v2)
+            .ok()?
+            .psk(2, &[0u8; 32])
+            .ok()?
+            .build_responder()
+            && let Ok(n) = hs.read_message(msg1, &mut payload)
+        {
+            let key = static_of(&hs)?;
+            if n < 1 + MLKEM768_CT_LEN {
+                return None;
+            }
+            let kind = payload[0];
+            let ct: [u8; MLKEM768_CT_LEN] = payload[1..1 + MLKEM768_CT_LEN].try_into().ok()?;
+            let body = &payload[1 + MLKEM768_CT_LEN..n];
+            let mlkem_ss = mlkem.decapsulate(&ct);
+            return match kind {
+                V2_KIND_SESSION => {
+                    let mode = match body {
+                        [] => 0,
+                        [mode] => *mode,
+                        _ => return None,
+                    };
+                    if !known(&key) && !matches!(mode, 0 | 2) {
+                        return None;
+                    }
+                    let handshake_psk = derive_session_psk(&mlkem_ss);
+                    hs.set_psk(2, handshake_psk.as_slice()).ok()?;
+                    let hello = serde_json::to_vec(&SessionHello {
+                        name,
+                        version: platform::version::get(),
+                        mlkem_pub: None,
+                    })
+                    .ok()?;
+                    let n = hs.write_message(&hello, &mut msg2).ok()?;
+                    msg2.truncate(n);
+                    if known(&key) {
+                        Some(Handshake::Session {
+                            transport: hs.into_transport_mode().ok()?,
+                            key,
+                            msg2,
+                            mode,
+                        })
+                    } else {
+                        let handshake_hash: [u8; 32] =
+                            hs.get_handshake_hash().try_into().ok()?;
+                        Some(Handshake::Guest {
+                            transport: hs.into_transport_mode().ok()?,
+                            key,
+                            msg2,
+                            handshake_hash,
+                        })
+                    }
+                }
+                V2_KIND_PAIR => {
+                    let hello: PairHello = serde_json::from_slice(body).ok()?;
+                    let pairing_psk = psk(hello.pending.as_deref())?;
+                    let handshake_psk = derive_pair_psk(&pairing_psk, &mlkem_ss);
+                    hs.set_psk(2, handshake_psk.as_slice()).ok()?;
+                    let accept = serde_json::to_vec(&PairAccept { name }).ok()?;
+                    let n = hs.write_message(&accept, &mut msg2).ok()?;
+                    msg2.truncate(n);
+                    Some(Handshake::Pair {
+                        transport: hs.into_transport_mode().ok()?,
+                        key,
+                        hello,
+                        psk: pairing_psk,
+                        msg2,
+                    })
+                }
+                _ => None,
+            };
+        }
+    }
+
+    let prologue = identity.prologue();
 
     if let Ok(mut hs) = Builder::new(params("IK").ok()?)
         .local_private_key(&identity.private)
@@ -155,17 +253,21 @@ pub fn respond(
             [mode] => *mode,
             _ => return None,
         };
-        if !known(&key) && !matches!(mode, 0 | 2) {
+        let is_known = known(&key);
+        if !is_known && !matches!(mode, 0 | 2) {
             return None;
         }
         let hello = serde_json::to_vec(&SessionHello {
             name,
             version: platform::version::get(),
+            mlkem_pub: is_known
+                .then(|| identity.mlkem.as_ref().map(MlKemIdentity::public_b64))
+                .flatten(),
         })
         .ok()?;
         let n = hs.write_message(&hello, &mut msg2).ok()?;
         msg2.truncate(n);
-        if known(&key) {
+        if is_known {
             return Some(Handshake::Session {
                 transport: hs.into_transport_mode().ok()?,
                 key,
@@ -1832,6 +1934,10 @@ async fn commit_pairing(c: &Conn, key: &[u8; 32], hello: PairHello, psk: [u8; 32
             return false;
         }
         st.pairing = None;
+        let mlkem_pub = hello
+            .mlkem_pub
+            .as_deref()
+            .and_then(|s| decode_mlkem_pub(s).map(|_| s.to_owned()));
         let row = Row {
             id: device_id(key),
             key: *key,
@@ -1842,7 +1948,7 @@ async fn commit_pairing(c: &Conn, key: &[u8; 32], hello: PairHello, psk: [u8; 32
             revoked_ms: None,
             push: None,
         };
-        st.devices.insert(row.clone());
+        st.devices.insert_with_mlkem(row.clone(), mlkem_pub);
         row
     };
     // 224 §16.12: a one-time link claim's PSK is spent now.
@@ -1879,6 +1985,10 @@ async fn commit_mesh_pairing(c: &Conn, key: &[u8; 32], hello: PairHello) -> bool
         if st.devices.len() >= st.cfg.max_devices {
             return false;
         }
+        let mlkem_pub = hello
+            .mlkem_pub
+            .as_deref()
+            .and_then(|s| decode_mlkem_pub(s).map(|_| s.to_owned()));
         let row = Row {
             id: device_id(key),
             key: *key,
@@ -1889,7 +1999,7 @@ async fn commit_mesh_pairing(c: &Conn, key: &[u8; 32], hello: PairHello) -> bool
             revoked_ms: None,
             push: None,
         };
-        st.devices.insert(row.clone());
+        st.devices.insert_with_mlkem(row.clone(), mlkem_pub);
         row.id
     };
     tracing::info!(device = %id, "device paired to the mesh");

@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
+#[cfg(test)]
 use snow::Builder;
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
@@ -26,13 +27,17 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_util::sync::CancellationToken;
 
 use crate::conn;
-use crate::identity::{Identity, PROTOCOL, params};
+use crate::identity::Identity;
+#[cfg(test)]
+use crate::identity::{PROTOCOL, params};
 use crate::state::{ConnHandle, Ctx, UplinkHandle};
 use crate::types::LinkEvent;
 use crate::uplink::{
-    CAP_PUSH_GONE, CLOSE_HUB_MOVED, CLOSE_QUEUE_FULL, OP_CLOSE, OP_DATA, OP_HELLO, OP_OPEN,
-    OP_PUSH_GONE, frame, parse,
+    CLOSE_HUB_MOVED, CLOSE_QUEUE_FULL, OP_CLOSE, OP_DATA, OP_OPEN, OP_PUSH_GONE, frame,
+    hello_handshake, offered_subprotocol, parse, selected_v2,
 };
+#[cfg(test)]
+use crate::uplink::OP_HELLO;
 
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
@@ -51,6 +56,7 @@ const PONG_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct MeshUplink {
     cancel: CancellationToken,
     serve: watch::Sender<bool>,
+    has_mlkem: bool,
 }
 
 impl MeshUplink {
@@ -62,12 +68,19 @@ impl MeshUplink {
         relay: String,
         token: CancellationToken,
     ) -> Self {
+        let has_mlkem = identity.mlkem.is_some();
         let (serve, rx) = watch::channel(true);
         tokio::spawn(supervise(ctx, identity, relay, token.clone(), rx));
         Self {
             cancel: token,
             serve,
+            has_mlkem,
         }
+    }
+
+    /// Whether this uplink was started with an ML-KEM-768 identity.
+    pub(crate) fn has_mlkem(&self) -> bool {
+        self.has_mlkem
     }
 
     /// Lease lost or shutdown: stop serving and never redial. The supervisor
@@ -184,12 +197,15 @@ async fn run_once(
         identity.id
     );
     let mut req = url.as_str().into_client_request()?;
-    req.headers_mut()
-        .insert("Sec-WebSocket-Protocol", PROTOCOL.parse()?);
-    let (ws, _) = tokio::select! {
+    req.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        offered_subprotocol(identity).parse()?,
+    );
+    let (ws, resp) = tokio::select! {
         _ = cancel.cancelled() => return Ok(()),
         r = tokio::time::timeout(DIAL_TIMEOUT, tokio_tungstenite::connect_async(req)) => r??,
     };
+    let use_v2 = selected_v2(&resp)?;
     let (mut sink, mut stream) = ws.split();
     let (out, mut out_rx) = mpsc::channel::<Message>(OUT_QUEUE);
     let writer = tokio::spawn(async move {
@@ -201,35 +217,15 @@ async fn run_once(
         let _ = sink.close().await;
     });
 
-    // HELLO: NK msg1 from the relay, msg2 from us (the relay proves we hold the mesh static).
-    let hello = tokio::select! {
-        _ = cancel.cancelled() => None,
-        m = tokio::time::timeout(DIAL_TIMEOUT, stream.next()) => m.ok().flatten().and_then(Result::ok),
+    let relay_caps = match hello_handshake(identity, use_v2, relay, &out, &mut stream, cancel).await
+    {
+        Ok(caps) => caps,
+        Err(e) => {
+            writer.abort();
+            return Err(e);
+        }
     };
-    let Some(Message::Binary(b)) = hello else {
-        writer.abort();
-        anyhow::bail!("no HELLO");
-    };
-    let Some((OP_HELLO, 0, msg1)) = parse(&b) else {
-        writer.abort();
-        anyhow::bail!("expected HELLO, got {:?}", b.first());
-    };
-    let prologue = identity.prologue();
-    let mut hs = Builder::new(params("NK")?)
-        .local_private_key(&identity.private)?
-        .prologue(&prologue)?
-        .build_responder()?;
-    let mut buf = vec![0u8; conn::MAX_MSG];
-    let payload_len = hs.read_message(&msg1, &mut buf)?;
-    let relay_caps = if payload_len > 0 { buf[0] } else { 0 };
-    if payload_len == 0 {
-        tracing::debug!(%relay, "mesh uplink: relay sent empty HELLO payload (caps=0)");
-    }
-    let n = hs.write_message(&[CAP_PUSH_GONE], &mut buf)?;
-    if out.send(frame(OP_HELLO, 0, &buf[..n])).await.is_err() {
-        anyhow::bail!("writer gone");
-    }
-    tracing::info!(id = %identity.id, relay_caps, "mesh uplink registered: serving paired devices");
+    tracing::info!(id = %identity.id, relay_caps, v2 = use_v2, "mesh uplink registered: serving paired devices");
     let handle = UplinkHandle {
         out: out.clone(),
         caps: relay_caps,
@@ -564,6 +560,7 @@ mod tests {
         let up = MeshUplink {
             cancel: cancel.clone(),
             serve,
+            has_mlkem: false,
         };
         assert!(up.serving());
         up.stop();

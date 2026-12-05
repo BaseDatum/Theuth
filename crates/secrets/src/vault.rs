@@ -327,15 +327,20 @@ fn writable_name(name: &str) -> bool {
 
 /// A 32-byte key row's value (base64url, no padding); `name` labels the errors.
 fn decode_key32(name: &str, v: &str) -> anyhow::Result<Zeroizing<[u8; 32]>> {
+    decode_key::<32>(name, v)
+}
+
+/// An `N`-byte key row's value (base64url, no padding); `name` labels the errors.
+fn decode_key<const N: usize>(name: &str, v: &str) -> anyhow::Result<Zeroizing<[u8; N]>> {
     let bytes = Zeroizing::new(
         URL_SAFE_NO_PAD
             .decode(v)
             .with_context(|| format!("{name}: not base64url"))?,
     );
-    let key: [u8; 32] = bytes
+    let key: [u8; N] = bytes
         .as_slice()
         .try_into()
-        .with_context(|| format!("{name}: expected 32 bytes"))?;
+        .with_context(|| format!("{name}: expected {N} bytes"))?;
     Ok(Zeroizing::new(key))
 }
 
@@ -587,6 +592,9 @@ impl Vault {
     /// Vault name of the mesh's Noise static key (69 decision 1).
     pub const MESH_DEVICE_KEY: &'static str = "mesh/device_key";
 
+    /// Vault name of the mesh's independent ML-KEM-768 64-byte FIPS 203 seed (241 §3.5).
+    pub const MESH_DEVICE_MLKEM_KEY: &'static str = "mesh/device_mlkem_key";
+
     /// The `mesh/device_key` row when it exists — no minting (69 decision 1: a hub *loads* the
     /// mesh identity; only a pairing creates it, so two engines that ran alone before pairing do
     /// not each mint one and collide). `Ok(None)` = no row yet.
@@ -598,6 +606,18 @@ impl Vault {
 
     fn decode_mesh_key(v: &str) -> anyhow::Result<Zeroizing<[u8; 32]>> {
         decode_key32(Self::MESH_DEVICE_KEY, v)
+    }
+
+    /// The `mesh/device_mlkem_key` row when it exists — no minting (241 §3.5).
+    /// `Ok(None)` = no row yet.
+    pub fn mesh_device_mlkem_key_if_set(&self) -> anyhow::Result<Option<Zeroizing<[u8; 64]>>> {
+        self.get(Self::MESH_DEVICE_MLKEM_KEY, 0)
+            .map(|v| Self::decode_mesh_mlkem_key(&v))
+            .transpose()
+    }
+
+    fn decode_mesh_mlkem_key(v: &str) -> anyhow::Result<Zeroizing<[u8; 64]>> {
+        decode_key::<64>(Self::MESH_DEVICE_MLKEM_KEY, v)
     }
 
     /// 210 §5.7: vault name of the mesh share key, the Ed25519 secret (32 bytes, base64url, no
@@ -684,6 +704,33 @@ impl Vault {
                 decode(&v)
             }
             Err(e) => Err(anyhow::anyhow!("mesh/device_key: {e}")),
+        }
+    }
+
+    /// The mesh's independent ML-KEM-768 seed (241 §3.5), 64 bytes (`d ‖ z`):
+    /// the row `mesh/device_mlkem_key` (value = base64url, no padding, 86 chars),
+    /// created by the first caller with `set_if_version(expected = None)`. A race
+    /// loser (`Ok(None)`) re-reads and uses the winner's seed.
+    pub async fn mesh_device_mlkem_key(&self) -> anyhow::Result<Zeroizing<[u8; 64]>> {
+        if let Some(k) = self.mesh_device_mlkem_key_if_set()? {
+            return Ok(k);
+        }
+        let mut fresh = Zeroizing::new([0u8; 64]);
+        rand::fill(&mut *fresh);
+        let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(*fresh));
+        match self
+            .set_if_version(Self::MESH_DEVICE_MLKEM_KEY, &encoded, "link", None)
+            .await
+        {
+            Ok(Some(_)) => Ok(fresh),
+            Ok(None) => {
+                self.refresh().await?;
+                let v = self.get(Self::MESH_DEVICE_MLKEM_KEY, 0).ok_or_else(|| {
+                    anyhow::anyhow!("mesh/device_mlkem_key: lost the race but no row")
+                })?;
+                Self::decode_mesh_mlkem_key(&v)
+            }
+            Err(e) => Err(anyhow::anyhow!("mesh/device_mlkem_key: {e}")),
         }
     }
 
@@ -2913,6 +2960,28 @@ mod tests {
         assert!(v.open_with_mesh_key(b"pending#2", &sealed).is_none());
     }
 
+    /// 241 §3.5: two callers racing for the first `mesh/device_mlkem_key` end with the same
+    /// 64-byte seed; it is never listed and persists across reopen.
+    #[tokio::test]
+    async fn mesh_device_mlkem_key_is_created_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = open(dir.path()).await;
+        assert!(v.mesh_device_mlkem_key_if_set().unwrap().is_none());
+        assert!(v.info_of(Vault::MESH_DEVICE_MLKEM_KEY).is_none());
+        let (a, b) = tokio::join!(v.mesh_device_mlkem_key(), v.mesh_device_mlkem_key());
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_eq!(*a, *b, "race loser adopts the winner's seed");
+        assert_eq!(
+            *v.mesh_device_mlkem_key_if_set().unwrap().unwrap(),
+            *a
+        );
+        assert_eq!(v.info_of(Vault::MESH_DEVICE_MLKEM_KEY).unwrap().current, 1);
+        assert!(v.list().is_empty(), "never listed");
+        drop(v);
+        let v = open(dir.path()).await;
+        assert_eq!(*v.mesh_device_mlkem_key().await.unwrap(), *a);
+    }
+
     #[tokio::test]
     async fn second_instance_sees_writes_after_refresh() {
         let dir = tempfile::tempdir().unwrap();
@@ -3503,6 +3572,23 @@ mod tests {
         let after = v.mesh_device_key_if_set().unwrap().unwrap();
         assert_ne!(*before, *after);
         assert_eq!(v.get_versioned(Vault::MESH_DEVICE_KEY).unwrap().0, 2);
+    }
+
+    /// 241 §3.5: `rotate_device_key` rotates both `mesh/device_key` and `mesh/device_mlkem_key`
+    /// together when both exist.
+    #[tokio::test]
+    async fn rotate_device_key_rotates_mlkem_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = open(dir.path()).await;
+        let x_before = v.mesh_device_key().await.unwrap();
+        let m_before = v.mesh_device_mlkem_key().await.unwrap();
+        assert!(v.rotate_device_key().await.unwrap());
+        let x_after = v.mesh_device_key_if_set().unwrap().unwrap();
+        let m_after = v.mesh_device_mlkem_key_if_set().unwrap().unwrap();
+        assert_ne!(*x_before, *x_after);
+        assert_ne!(*m_before, *m_after);
+        assert_eq!(v.get_versioned(Vault::MESH_DEVICE_KEY).unwrap().0, 2);
+        assert_eq!(v.get_versioned(Vault::MESH_DEVICE_MLKEM_KEY).unwrap().0, 2);
     }
 
     /// 183 R1: an epoch of `u32::MAX` adopted by a pairing does not brick later rotations.

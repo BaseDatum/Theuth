@@ -7,7 +7,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use link::conn::{MAX_MSG, PairHello, Reassembler, split};
-use link::identity::{Identity, PROTOCOL, b64};
+use link::identity::{Identity, MLKEM768_PK_LEN, SUBPROTOCOLS, b64};
 use link::initiator;
 use link::pairing::Parsed;
 use link::uplink::{CLOSE_REFUSED, OP_CLOSE, OP_DATA, OP_PRESENCE, device_frame, parse_device};
@@ -32,6 +32,20 @@ const QUEUE: usize = 256;
 pub struct PairAccept {
     /// The node's display name.
     pub name: String,
+}
+
+/// `IK` / `IKpsk2` session msg2 payload (`SessionHello`, 241 §4.1).
+#[derive(Clone, Debug, Deserialize)]
+pub struct SessionHello {
+    /// The node's display name.
+    #[serde(default)]
+    pub name: String,
+    /// The node's version string.
+    #[serde(default)]
+    pub version: String,
+    /// Optional ML-KEM-768 encapsulation key advertised on link-1 for opportunistic upgrade.
+    #[serde(default)]
+    pub mlkem_pub: Option<String>,
 }
 
 /// Why a handshake did not produce a transport.
@@ -59,12 +73,12 @@ pub fn relay_url(parsed: &Parsed) -> String {
     format!("{scheme}://{}", parsed.relay_host)
 }
 
-/// Connect to `<relay>/h/<b64(harness_pub)>` with the `theuth-link-1` subprotocol.
+/// Connect to `<relay>/h/<b64(harness_pub)>` offering `theuth-link-2, theuth-link-1`.
 pub async fn open(relay: &str, harness_pub: &[u8; 32]) -> anyhow::Result<Socket> {
     let url = format!("{}/h/{}", relay.trim_end_matches('/'), b64(harness_pub));
     let mut req = url.as_str().into_client_request()?;
     req.headers_mut()
-        .insert("Sec-WebSocket-Protocol", PROTOCOL.parse()?);
+        .insert("Sec-WebSocket-Protocol", SUBPROTOCOLS.parse()?);
     let (ws, _) = tokio::time::timeout(DIAL_TIMEOUT, tokio_tungstenite::connect_async(req))
         .await
         .map_err(|_| anyhow::anyhow!("relay {relay}: connect timed out"))??;
@@ -109,19 +123,26 @@ pub async fn presence(sock: &mut Socket) -> Option<bool> {
     }
 }
 
-/// `IK` initiator with `mode` (32 §4.2); the socket must have seen `PRESENCE 1`.
+/// Session initiator with `mode` (32 §4.2, 241 §3.3 B); the socket must have seen `PRESENCE 1`.
+/// Uses `theuth-link-2` `IKpsk2` whenever `mlkem_pub` is `Some` (never silently downgrades to
+/// link-1), and link-1 `IK` only when `mlkem_pub` is `None`.
 /// Returns the transport and the `SessionHello` JSON.
 pub async fn handshake(
     sock: &mut Socket,
     identity: &Identity,
     harness_pub: &[u8; 32],
+    mlkem_pub: Option<&[u8; MLKEM768_PK_LEN]>,
     mode: u8,
 ) -> Result<(TransportState, Vec<u8>), HandshakeError> {
-    let (hs, msg1) = initiator::session(identity, harness_pub, mode)?;
+    let (hs, msg1) = match mlkem_pub {
+        Some(pk) => initiator::session_v2(identity, harness_pub, pk, mode)?,
+        None => initiator::session(identity, harness_pub, mode)?,
+    };
     complete(sock, hs, &msg1).await
 }
 
-/// `IKpsk2` initiator from a pairing string (32 §4.1). The node enrols us on
+/// Pairing initiator from a pairing string (32 §4.1, 241 §3.3 A): uses `theuth-link-2`
+/// `IKpsk2` when `parsed.mlkem_pub` is present, else link-1 `IKpsk2`. The node enrols us on
 /// the first transport record: the caller must send one right away.
 pub async fn pair(
     sock: &mut Socket,
@@ -129,7 +150,10 @@ pub async fn pair(
     parsed: &Parsed,
     hello: &PairHello,
 ) -> Result<(TransportState, PairAccept), HandshakeError> {
-    let (hs, msg1) = initiator::pair(identity, &parsed.harness_pub, &parsed.secret, hello)?;
+    let (hs, msg1) = match parsed.mlkem_pub.as_ref() {
+        Some(pk) => initiator::pair_v2(identity, &parsed.harness_pub, pk, &parsed.secret, hello)?,
+        None => initiator::pair(identity, &parsed.harness_pub, &parsed.secret, hello)?,
+    };
     let (transport, payload) = complete(sock, hs, &msg1).await?;
     let accept = serde_json::from_slice(&payload)
         .map_err(|e| HandshakeError::Other(anyhow::anyhow!("PairAccept: {e}")))?;
@@ -338,6 +362,53 @@ mod tests {
         }
         assert_eq!(out.len(), 1);
         assert_eq!(codec.decode(&out[0]).unwrap().unwrap(), reply);
+    }
+
+    #[test]
+    fn v2_codec_and_opportunistic_session_hello_upgrade() {
+        let kp_h = snow::Builder::new(params("IK").unwrap())
+            .generate_keypair()
+            .unwrap();
+        let mut seed = [0u8; link::identity::MLKEM768_SEED_LEN];
+        rand::fill(&mut seed);
+        let h = Identity::from_private_and_mlkem(kp_h.private.as_slice().try_into().unwrap(), seed);
+        let d = identity();
+
+        // 1. Link-1 session learns mlkem_pub from SessionHello.
+        let (hs, msg1) = initiator::session(&d, &h.public, 0).unwrap();
+        let Some(Handshake::Session { msg2, .. }) =
+            respond(&msg1, &h, "pq-node", |k| k == &d.public, |_| None)
+        else {
+            panic!("expected link-1 session");
+        };
+        let (_, hello_bytes) = initiator::finish(hs, &msg2).unwrap();
+        let hello: SessionHello = serde_json::from_slice(&hello_bytes).unwrap();
+        let learned = link::identity::decode_mlkem_pub(hello.mlkem_pub.as_deref().unwrap())
+            .expect("valid advertised mlkem_pub");
+        assert_eq!(&learned, h.mlkem_public().unwrap());
+
+        // 2. Subsequent session uses v2 IKpsk2 with the learned key.
+        let (hs2, msg1_v2) = initiator::session_v2(&d, &h.public, &learned, 1).unwrap();
+        let Some(Handshake::Session {
+            mut transport,
+            msg2: msg2_v2,
+            mode,
+            ..
+        }) = respond(&msg1_v2, &h, "pq-node", |k| k == &d.public, |_| None)
+        else {
+            panic!("expected v2 session");
+        };
+        assert_eq!(mode, 1);
+        let (dev2, hello2_bytes) = initiator::finish(hs2, &msg2_v2).unwrap();
+        let hello2: SessionHello = serde_json::from_slice(&hello2_bytes).unwrap();
+        assert!(hello2.mlkem_pub.is_none());
+
+        let mut codec = Codec::new(dev2);
+        let msg = br#"{"jsonrpc":"2.0","id":2,"method":"info"}"#;
+        let recs = codec.encode(msg).unwrap();
+        let mut buf = vec![0u8; MAX_MSG];
+        let n = transport.read_message(&recs[0], &mut buf).unwrap();
+        assert_eq!(&buf[1..n], msg);
     }
 
     #[test]

@@ -13565,6 +13565,7 @@ dependencies = [
  "jsonrpsee",
  "kameo",
  "mesh",
+ "ml-kem",
  "platform",
  "qrcode",
  "rand 0.10.3",
@@ -14769,6 +14770,7 @@ dependencies = [
  "rand_core 0.10.1",
  "sha3",
  "shake",
+ "zeroize",
 ]
 
 [[package]]

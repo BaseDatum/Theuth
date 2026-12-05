@@ -869,10 +869,12 @@ impl Vault {
         (names, grants)
     }
 
-    /// D11: a new `mesh/device_key` value (a new version of the row, sealed under the current
-    /// mesh key, so it replicates to the remaining machines only). `Ok(false)` = there was none.
+    /// D11 + 241 §3.5: a new `mesh/device_key` value (and `mesh/device_mlkem_key` when present),
+    /// each a new version of its row sealed under the current mesh key, so it replicates to the
+    /// remaining machines only. `Ok(false)` = there was none.
     pub async fn rotate_device_key(&self) -> anyhow::Result<bool> {
-        let Some((v, _)) = self.get_versioned(Self::MESH_DEVICE_KEY) else {
+        let dev_ver = self.get_versioned(Self::MESH_DEVICE_KEY).map(|(v, _)| v);
+        if dev_ver.is_none() {
             // 183 R4: a row this engine cannot open is not "none": the reset stays pending.
             let (rows,): (i64,) = sqlx::query_as("SELECT count(*) FROM vault WHERE name = ?")
                 .bind(Self::MESH_DEVICE_KEY)
@@ -882,14 +884,42 @@ impl Vault {
                 rows == 0,
                 "mesh/device_key: the row opens under no held key"
             );
+        }
+        let mlkem_ver = self
+            .get_versioned(Self::MESH_DEVICE_MLKEM_KEY)
+            .map(|(v, _)| v);
+        if mlkem_ver.is_none() {
+            let (rows,): (i64,) = sqlx::query_as("SELECT count(*) FROM vault WHERE name = ?")
+                .bind(Self::MESH_DEVICE_MLKEM_KEY)
+                .fetch_one(&self.pool)
+                .await?;
+            anyhow::ensure!(
+                rows == 0,
+                "mesh/device_mlkem_key: the row opens under no held key"
+            );
+        }
+        if dev_ver.is_none() && mlkem_ver.is_none() {
             return Ok(false);
-        };
-        let fresh: Zeroizing<[u8; 32]> = Zeroizing::new(rand::random());
-        let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(*fresh));
-        self.set_if_version(Self::MESH_DEVICE_KEY, &encoded, "reset", Some(v))
-            .await
-            .map_err(|e| anyhow::anyhow!("mesh/device_key: {e}"))?
-            .ok_or_else(|| anyhow::anyhow!("mesh/device_key: concurrent write; retry"))?;
+        }
+        if let Some(v) = dev_ver {
+            let fresh: Zeroizing<[u8; 32]> = Zeroizing::new(rand::random());
+            let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(*fresh));
+            self.set_if_version(Self::MESH_DEVICE_KEY, &encoded, "reset", Some(v))
+                .await
+                .map_err(|e| anyhow::anyhow!("mesh/device_key: {e}"))?
+                .ok_or_else(|| anyhow::anyhow!("mesh/device_key: concurrent write; retry"))?;
+        }
+        if let Some(v) = mlkem_ver {
+            let mut fresh = Zeroizing::new([0u8; 64]);
+            rand::fill(&mut *fresh);
+            let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(*fresh));
+            self.set_if_version(Self::MESH_DEVICE_MLKEM_KEY, &encoded, "reset", Some(v))
+                .await
+                .map_err(|e| anyhow::anyhow!("mesh/device_mlkem_key: {e}"))?
+                .ok_or_else(|| {
+                    anyhow::anyhow!("mesh/device_mlkem_key: concurrent write; retry")
+                })?;
+        }
         Ok(true)
     }
 
