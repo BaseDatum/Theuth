@@ -143,6 +143,11 @@ pub(crate) async fn build_state(engine: &Engine) -> anyhow::Result<ReconcileStat
         while engine.capture(&pool, &tbl).await?.is_some() {}
     }
 
+    // Prune orphaned `col_clock` entries whose PK is absent from the live
+    // attached table (and has no tombstone) before building the Negentropy set
+    // so missing rows are detected and repaired by the peer.
+    engine.prune_orphan_col_clocks_for_attached().await?;
+
     let attached_names: HashSet<String> = engine.tables.lock().keys().cloned().collect();
 
     let mut tx = engine.store.pool().begin().await?;

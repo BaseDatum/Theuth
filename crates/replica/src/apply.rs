@@ -40,12 +40,26 @@ const APPLY_CHUNK_ROWS: usize = 300;
 /// Maximum primary keys fetched per batched `WHERE pk IN (...)` query in
 /// [`Engine::snapshot_batch`].
 const SNAPSHOT_CHUNK_ROWS: usize = 200;
+/// Maximum distinct primary keys checked per bounded batch when pruning
+/// orphaned `col_clock` rows.
+const ORPHAN_CLOCK_BATCH: usize = 500;
+
+/// Result of applying a batch or repair chunk under `write_lock`.
+#[derive(Clone, Copy, Debug, Default)]
+struct ApplyOutcome {
+    applied: bool,
+    /// `true` when at least one partial-row `INSERT` failed (`updated == 0`
+    /// path in `apply_row`), signaling the caller to trigger a rate-limited
+    /// `theuth/records/2` resync after releasing `write_lock`.
+    skipped_insert: bool,
+}
 
 impl Engine {
     /// Apply `batch` unless it is ours or already applied. Returns whether it
     /// was applied now. Never fails on one bad row: a row that cannot be
     /// written (a partial update to a row this engine never received, hitting
-    /// a NOT NULL) is skipped with a warning.
+    /// a NOT NULL) is skipped with a warning and triggers a rate-limited
+    /// `theuth/records/2` resync.
     ///
     /// A batch carrying any change whose `hlc.wall_ms > now + MAX_SKEW` is
     /// parked in `skewed` without being applied, observed, or recorded in
@@ -54,20 +68,33 @@ impl Engine {
         if batch.origin == self.origin {
             return Ok(false);
         }
-        let _guard = self.write_lock.lock().await;
-        if let Err(e) = self
-            .retry_skewed_locked_except(Some((&batch.origin, batch.seq)))
-            .await
-        {
-            tracing::warn!("replica: retry skewed: {e:#}");
+        let (outcome, skewed_skipped) = {
+            let _guard = self.write_lock.lock().await;
+            let skewed_skipped = match self
+                .retry_skewed_locked_except(Some((&batch.origin, batch.seq)))
+                .await
+            {
+                Ok((_, skipped)) => skipped,
+                Err(e) => {
+                    tracing::warn!("replica: retry skewed: {e:#}");
+                    false
+                }
+            };
+            let outcome = self.apply_locked(batch).await?;
+            (outcome, skewed_skipped)
+        };
+        if outcome.skipped_insert {
+            self.resync_v2_peers(Some(&batch.origin));
+        } else if skewed_skipped {
+            self.resync_v2_peers(None);
         }
-        self.apply_locked(batch).await
+        Ok(outcome.applied)
     }
 
     /// Core apply body; caller holds `write_lock` and has verified `batch.origin != self.origin`.
-    async fn apply_locked(&self, batch: &ChangeBatch) -> anyhow::Result<bool> {
+    async fn apply_locked(&self, batch: &ChangeBatch) -> anyhow::Result<ApplyOutcome> {
         if self.store.has_batch(&batch.origin, batch.seq).await? {
-            return Ok(false);
+            return Ok(ApplyOutcome::default());
         }
         let now = self.now_ms();
         let max_allowed = now.saturating_add(self.max_skew_ms());
@@ -79,7 +106,7 @@ impl Engine {
             .unwrap_or(0);
         if max_wall > max_allowed {
             self.park_skewed(batch, max_wall, now).await?;
-            return Ok(false);
+            return Ok(ApplyOutcome::default());
         }
         // table → pk → changes, in batch order.
         let mut by_table: BTreeMap<&str, BTreeMap<&str, Vec<&Change>>> = BTreeMap::new();
@@ -109,6 +136,7 @@ impl Engine {
 
         let mut reannounce: Vec<(Attached, String, String)> = Vec::new();
         let mut parked: Vec<String> = Vec::new();
+        let mut skipped_insert = false;
         let mut book = self.store.pool().begin_with("BEGIN IMMEDIATE").await?;
         for (table, rows) in &by_table {
             let attached = self.tables.lock().get(*table).cloned();
@@ -139,7 +167,15 @@ impl Engine {
             // never landed. Its rows and shadow clocks roll back and its
             // changes are parked for retry; the other tables land.
             match self
-                .apply_table_saved(&mut book, &attached, &batch.origin, table, rows, None)
+                .apply_table_saved(
+                    &mut book,
+                    &attached,
+                    &batch.origin,
+                    table,
+                    rows,
+                    None,
+                    &mut skipped_insert,
+                )
                 .await?
             {
                 Ok(lost) => reannounce.extend(
@@ -182,7 +218,10 @@ impl Engine {
         // 180: a retry problem is the parked entry's, not this batch's — it
         // is committed; ending the stream here would end it after every batch.
         match self.retry_parked_locked(&touched).await {
-            Ok(again) => reannounce.extend(again),
+            Ok((again, retry_skipped)) => {
+                reannounce.extend(again);
+                skipped_insert |= retry_skipped;
+            }
             Err(e) => tracing::warn!("replica: retry parked {touched:?}: {e:#}"),
         }
 
@@ -198,7 +237,10 @@ impl Engine {
                 Err(e) => tracing::warn!("replica: re-announce {table} pk {pk}: {e:#}"),
             }
         }
-        Ok(true)
+        Ok(ApplyOutcome {
+            applied: true,
+            skipped_insert,
+        })
     }
 
     /// Park a batch whose HLC is beyond `now + MAX_SKEW` without recording it
@@ -287,21 +329,28 @@ impl Engine {
         if !self.has_skewed.load(Relaxed) {
             return Ok(0);
         }
-        let _guard = self.write_lock.lock().await;
-        self.retry_skewed_locked_except(None).await
+        let (applied, skipped_insert) = {
+            let _guard = self.write_lock.lock().await;
+            self.retry_skewed_locked_except(None).await?
+        };
+        if skipped_insert {
+            self.resync_v2_peers(None);
+        }
+        Ok(applied)
     }
 
     /// [`Self::retry_skewed`] with `write_lock` held by the caller.
     pub(crate) async fn retry_skewed_locked(&self) -> anyhow::Result<usize> {
-        self.retry_skewed_locked_except(None).await
+        let (applied, _) = self.retry_skewed_locked_except(None).await?;
+        Ok(applied)
     }
 
     async fn retry_skewed_locked_except(
         &self,
         skip: Option<(&crate::PeerId, u64)>,
-    ) -> anyhow::Result<usize> {
+    ) -> anyhow::Result<(usize, bool)> {
         if !self.has_skewed.load(Relaxed) {
-            return Ok(0);
+            return Ok((0, false));
         }
         let now = self.now_ms();
         let expired =
@@ -315,6 +364,7 @@ impl Engine {
         let max_allowed = now.saturating_add(self.max_skew_ms());
         let ready = store::ready_skewed(self.store.pool(), max_allowed).await?;
         let mut applied_count = 0;
+        let mut skipped_insert = false;
         for row in ready {
             if skip.is_some_and(|(o, s)| o.0 == row.origin && s as i64 == row.seq) {
                 continue;
@@ -349,9 +399,10 @@ impl Engine {
                         self.apply_locked(&batch).await
                     };
                     match res {
-                        Ok(applied) => {
+                        Ok(outcome) => {
                             store::delete_skewed(self.store.pool(), &row.origin, row.seq).await?;
-                            if applied {
+                            skipped_insert |= outcome.skipped_insert;
+                            if outcome.applied {
                                 tracing::info!(
                                     "replica: skewed batch {}#{} applied after clock caught up",
                                     row.origin,
@@ -374,7 +425,7 @@ impl Engine {
         if !store::has_any_skewed(self.store.pool()).await? {
             self.has_skewed.store(false, Relaxed);
         }
-        Ok(applied_count)
+        Ok((applied_count, skipped_insert))
     }
 
     /// Apply stashed unknown-column entries for `tables` whose column now
@@ -454,8 +505,17 @@ impl Engine {
                 rows.entry(c.pk.as_str()).or_default().push(c);
             }
             let origin = &changes[0].hlc.origin;
+            let mut stash_skipped_insert = false;
             match self
-                .apply_table_saved(tx, &attached, origin, table, &rows, None)
+                .apply_table_saved(
+                    tx,
+                    &attached,
+                    origin,
+                    table,
+                    &rows,
+                    None,
+                    &mut stash_skipped_insert,
+                )
                 .await?
             {
                 Ok(_) => {
@@ -488,6 +548,7 @@ impl Engine {
     /// [`apply_table`] under a savepoint of `book`: `Ok(Err(e))` = rolled
     /// back (rows and shadow clocks), nothing of the table written. Rows it
     /// had to skip are noted once per `(origin, table)`.
+    #[allow(clippy::too_many_arguments)]
     async fn apply_table_saved(
         &self,
         book: &mut sqlx::SqliteConnection,
@@ -496,12 +557,14 @@ impl Engine {
         table: &str,
         rows: &BTreeMap<&str, Vec<&Change>>,
         mut won: Option<&mut Vec<Change>>,
+        skipped_insert: &mut bool,
     ) -> anyhow::Result<Result<Vec<String>, anyhow::Error>> {
         sqlx::query("SAVEPOINT replica_table")
             .execute(&mut *book)
             .await?;
         let now = self.now_ms();
         let mut skipped = Vec::new();
+        let mut table_skipped_insert = false;
         let mut stashed = false;
         let won_start = won.as_ref().map_or(0, |w| w.len());
         match apply_table(
@@ -510,6 +573,7 @@ impl Engine {
             rows,
             book,
             &mut skipped,
+            &mut table_skipped_insert,
             now,
             &mut stashed,
             won.as_deref_mut(),
@@ -542,6 +606,9 @@ impl Engine {
                         table,
                         format_args!("{} row(s) of {table} skipped: {first}", skipped.len()),
                     );
+                }
+                if table_skipped_insert {
+                    *skipped_insert = true;
                 }
                 Ok(Ok(lost))
             }
@@ -628,12 +695,13 @@ impl Engine {
     /// `(origin, table)`, stopping at the first that still fails — one
     /// failing attempt per table and arrival, not one per parked entry.
     /// Applied entries are dropped, undecodable ones too (with a warning).
-    /// Returns the rows to re-announce. Caller holds `write_lock`.
+    /// Returns `(rows_to_reannounce, skipped_insert)`. Caller holds `write_lock`.
     pub(crate) async fn retry_parked_locked(
         &self,
         tables: &[&str],
-    ) -> anyhow::Result<Vec<(Attached, String, String)>> {
+    ) -> anyhow::Result<(Vec<(Attached, String, String)>, bool)> {
         let mut reannounce = Vec::new();
+        let mut skipped_insert = false;
         let mut book: Option<sqlx::Transaction<'_, sqlx::Sqlite>> = None;
         for &table in tables {
             let attached = self.tables.lock().get(table).cloned();
@@ -670,7 +738,15 @@ impl Engine {
                         }
                         let peer = crate::PeerId(origin.clone());
                         match self
-                            .apply_table_saved(tx, &attached, &peer, table, &rows, None)
+                            .apply_table_saved(
+                                tx,
+                                &attached,
+                                &peer,
+                                table,
+                                &rows,
+                                None,
+                                &mut skipped_insert,
+                            )
                             .await?
                         {
                             Ok(lost) => {
@@ -704,7 +780,7 @@ impl Engine {
         if let Some(book) = book {
             book.commit().await?;
         }
-        Ok(reannounce)
+        Ok((reannounce, skipped_insert))
     }
 
     /// The row as it stands, one change per column with the clock it holds;
@@ -875,6 +951,158 @@ impl Engine {
         Ok(Some(self.emit_locked(changes).await?))
     }
 
+    /// Delete orphaned `col_clock` rows for `tables`: any `(table, pk)` in
+    /// `col_clock` whose `pk` is absent from the live attached table, has no
+    /// row in `tombstone`, and has no pending entry in `_replica_log`.
+    /// Never inserts or modifies tombstones; runs in bounded batches of
+    /// [`ORPHAN_CLOCK_BATCH`] primary keys. Caller holds `write_lock`.
+    pub(crate) async fn prune_orphan_col_clocks_locked(
+        &self,
+        tables: &[&str],
+    ) -> anyhow::Result<u64> {
+        let mut pruned_total = 0u64;
+        for &table in tables {
+            let attached = self.tables.lock().get(table).cloned();
+            let Some(attached) = attached else { continue };
+            let pk_col = quote(&attached.info.pk);
+            let tbl = quote(table);
+            let mut cursor: Option<String> = None;
+
+            loop {
+                let pks: Vec<(String,)> = match &cursor {
+                    None => {
+                        sqlx::query_as(
+                            "SELECT DISTINCT c.pk FROM col_clock c \
+                             WHERE c.table_name = ?1 \
+                               AND NOT EXISTS ( \
+                                   SELECT 1 FROM tombstone t \
+                                   WHERE t.table_name = c.table_name AND t.pk = c.pk \
+                               ) \
+                             ORDER BY c.pk \
+                             LIMIT ?2",
+                        )
+                        .bind(table)
+                        .bind(ORPHAN_CLOCK_BATCH as i64)
+                        .fetch_all(self.store.pool())
+                        .await?
+                    }
+                    Some(after) => {
+                        sqlx::query_as(
+                            "SELECT DISTINCT c.pk FROM col_clock c \
+                             WHERE c.table_name = ?1 \
+                               AND c.pk > ?2 \
+                               AND NOT EXISTS ( \
+                                   SELECT 1 FROM tombstone t \
+                                   WHERE t.table_name = c.table_name AND t.pk = c.pk \
+                               ) \
+                             ORDER BY c.pk \
+                             LIMIT ?3",
+                        )
+                        .bind(table)
+                        .bind(after)
+                        .bind(ORPHAN_CLOCK_BATCH as i64)
+                        .fetch_all(self.store.pool())
+                        .await?
+                    }
+                };
+                if pks.is_empty() {
+                    break;
+                }
+                let batch_len = pks.len();
+                cursor = pks.last().map(|(pk,)| pk.clone());
+
+                let marks = vec!["?"; batch_len].join(", ");
+                let live_sql =
+                    format!("SELECT CAST({pk_col} AS TEXT) FROM {tbl} WHERE {pk_col} IN ({marks})");
+                let mut live_q = sqlx::query_as::<_, (String,)>(sqlx::AssertSqlSafe(live_sql));
+                for (pk,) in &pks {
+                    live_q = live_q.bind(pk);
+                }
+                let live: HashSet<String> = live_q
+                    .fetch_all(&attached.pool)
+                    .await?
+                    .into_iter()
+                    .map(|(pk,)| pk)
+                    .collect();
+
+                let mut orphans: Vec<&str> = pks
+                    .iter()
+                    .map(|(pk,)| pk.as_str())
+                    .filter(|pk| !live.contains(*pk))
+                    .collect();
+
+                if !orphans.is_empty() {
+                    // Skip PKs with pending local writes/deletes in `_replica_log`
+                    // so an uncaptured local delete still becomes a tombstone on
+                    // capture rather than having its clock silently dropped here.
+                    let orphan_marks = vec!["?"; orphans.len()].join(", ");
+                    let pending_sql = format!(
+                        "SELECT DISTINCT pk FROM _replica_log WHERE tbl = ? AND pk IN ({orphan_marks})"
+                    );
+                    let mut pending_q =
+                        sqlx::query_as::<_, (String,)>(sqlx::AssertSqlSafe(pending_sql))
+                            .bind(table);
+                    for pk in &orphans {
+                        pending_q = pending_q.bind(*pk);
+                    }
+                    let pending: HashSet<String> = pending_q
+                        .fetch_all(&attached.pool)
+                        .await?
+                        .into_iter()
+                        .map(|(pk,)| pk)
+                        .collect();
+                    if !pending.is_empty() {
+                        orphans.retain(|pk| !pending.contains(*pk));
+                    }
+                }
+
+                if !orphans.is_empty() {
+                    let del_marks = vec!["?"; orphans.len()].join(", ");
+                    let del_sql = format!(
+                        "DELETE FROM col_clock \
+                         WHERE table_name = ? \
+                           AND pk IN ({del_marks}) \
+                           AND NOT EXISTS ( \
+                               SELECT 1 FROM tombstone t \
+                               WHERE t.table_name = col_clock.table_name AND t.pk = col_clock.pk \
+                           )"
+                    );
+                    let mut tx = self.store.pool().begin_with("BEGIN IMMEDIATE").await?;
+                    let mut del_q = sqlx::query(sqlx::AssertSqlSafe(del_sql)).bind(table);
+                    for pk in &orphans {
+                        del_q = del_q.bind(*pk);
+                    }
+                    let deleted = del_q.execute(&mut *tx).await?.rows_affected();
+                    tx.commit().await?;
+                    pruned_total += deleted;
+                    if deleted > 0 {
+                        tracing::info!(
+                            "replica: pruned {deleted} orphaned col_clock row(s) for {table} ({} missing pk(s))",
+                            orphans.len()
+                        );
+                    }
+                }
+
+                if batch_len < ORPHAN_CLOCK_BATCH {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        }
+        Ok(pruned_total)
+    }
+
+    /// Prune orphaned `col_clock` rows across every currently attached table.
+    pub(crate) async fn prune_orphan_col_clocks_for_attached(&self) -> anyhow::Result<u64> {
+        let _guard = self.write_lock.lock().await;
+        let attached_names: Vec<String> = self.tables.lock().keys().cloned().collect();
+        if attached_names.is_empty() {
+            return Ok(0);
+        }
+        let refs: Vec<&str> = attached_names.iter().map(String::as_str).collect();
+        self.prune_orphan_col_clocks_locked(&refs).await
+    }
+
     /// Idempotently backfill missing `col_clock` rows with [`Hlc::stand_in`]
     /// for every existing live row in `tables` (skipping tombstoned keys) so
     /// rows that predate `attach` on plugins not calling `announce_unstamped`
@@ -941,6 +1169,7 @@ async fn apply_table(
     rows: &BTreeMap<&str, Vec<&Change>>,
     book: &mut sqlx::SqliteConnection,
     skipped: &mut Vec<String>,
+    skipped_insert: &mut bool,
     now: u64,
     stashed: &mut bool,
     mut won: Option<&mut Vec<Change>>,
@@ -963,6 +1192,7 @@ async fn apply_table(
                 &mut tx,
                 book,
                 skipped,
+                skipped_insert,
                 now,
                 stashed,
                 won.as_deref_mut(),
@@ -1034,6 +1264,7 @@ async fn apply_row(
     tx: &mut sqlx::SqliteConnection,
     book: &mut sqlx::SqliteConnection,
     skipped: &mut Vec<String>,
+    skipped_insert: &mut bool,
     now: u64,
     stashed: &mut bool,
     won: Option<&mut Vec<Change>>,
@@ -1189,9 +1420,15 @@ async fn apply_row(
             q = winners[c].1.clone().bind(q);
         }
         if let Err(e) = q.bind(&row_hlc).execute(&mut *tx).await {
-            // A partial row for a pk this engine never received: the insert is still in flight
-            // from a third engine, or lies below a pruned outbox (the Hello gap snapshot covers
-            // that on the next connect). Skipped; the col clocks stay unset so it lands then.
+            // A partial row for a pk this engine lacks (e.g., a NOT NULL column
+            // was omitted because the row's insert is still in flight from
+            // another engine or fell below a pruned outbox). The column clocks
+            // stay unset so the row remains absent from our Negentropy set; we
+            // mark `skipped_insert` so the caller triggers a rate-limited
+            // `theuth/records/2` resync (which delivers the full row atomically
+            // via `reconcile_stream`). Note: on legacy `theuth/records/1`,
+            // committing this batch advances the peer's version vector, so the
+            // Hello gap snapshot will not recover it once past the outbox floor.
             if deleted
                 && let Some(t) = &tomb
                 && let Some(out) = won
@@ -1205,6 +1442,7 @@ async fn apply_row(
                     deleted: true,
                 });
             }
+            *skipped_insert = true;
             skipped.push(format!("pk {pk}: {e}"));
             return Ok(lost_delete);
         }
@@ -1286,23 +1524,34 @@ impl Engine {
         if changes.is_empty() {
             return Ok(());
         }
-        let _guard = self.write_lock.lock().await;
-        if let Err(e) = self.retry_skewed_locked_except(None).await {
-            tracing::warn!("replica: retry skewed: {e:#}");
+        let (outcome, skewed_skipped) = {
+            let _guard = self.write_lock.lock().await;
+            let skewed_skipped = match self.retry_skewed_locked_except(None).await {
+                Ok((_, skipped)) => skipped,
+                Err(e) => {
+                    tracing::warn!("replica: retry skewed: {e:#}");
+                    false
+                }
+            };
+            let outcome = self.apply_repair_locked(changes, source).await?;
+            (outcome, skewed_skipped)
+        };
+        if outcome.skipped_insert {
+            self.resync_v2_peers(source);
+        } else if skewed_skipped {
+            self.resync_v2_peers(None);
         }
-        self.apply_repair_locked(changes, source).await?;
         Ok(())
     }
 
-    /// Core `apply_repair` body; caller holds `write_lock`. Returns `true` when
-    /// at least one in-bounds change was processed.
+    /// Core `apply_repair` body; caller holds `write_lock`.
     async fn apply_repair_locked(
         &self,
         changes: &[Change],
         source: Option<&crate::PeerId>,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<ApplyOutcome> {
         if changes.is_empty() {
-            return Ok(false);
+            return Ok(ApplyOutcome::default());
         }
         let now = self.now_ms();
         let max_allowed = now.saturating_add(self.max_skew_ms());
@@ -1331,7 +1580,7 @@ impl Engine {
             self.park_skewed(&synthetic, max_wall, now).await?;
         }
         if in_bounds.is_empty() {
-            return Ok(false);
+            return Ok(ApplyOutcome::default());
         }
 
         let mut by_table: BTreeMap<&str, BTreeMap<&str, Vec<&Change>>> = BTreeMap::new();
@@ -1363,6 +1612,7 @@ impl Engine {
         let mut won: Vec<Change> = Vec::new();
         let mut reannounce: Vec<(Attached, String, String)> = Vec::new();
         let mut parked: Vec<String> = Vec::new();
+        let mut skipped_insert = false;
         let mut book = self.store.pool().begin_with("BEGIN IMMEDIATE").await?;
         for (table, rows) in &by_table {
             let attached = self.tables.lock().get(*table).cloned();
@@ -1394,6 +1644,7 @@ impl Engine {
                     table,
                     rows,
                     Some(&mut won),
+                    &mut skipped_insert,
                 )
                 .await?
             {
@@ -1454,7 +1705,10 @@ impl Engine {
 
         let touched: Vec<&str> = touched_owned.iter().map(String::as_str).collect();
         match self.retry_parked_locked(&touched).await {
-            Ok(again) => reannounce.extend(again),
+            Ok((again, retry_skipped)) => {
+                reannounce.extend(again);
+                skipped_insert |= retry_skipped;
+            }
             Err(e) => tracing::warn!("replica: retry parked {touched:?}: {e:#}"),
         }
 
@@ -1470,6 +1724,9 @@ impl Engine {
                 Err(e) => tracing::warn!("replica: re-announce {table} pk {pk}: {e:#}"),
             }
         }
-        Ok(true)
+        Ok(ApplyOutcome {
+            applied: true,
+            skipped_insert,
+        })
     }
 }

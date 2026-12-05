@@ -646,14 +646,23 @@ async fn outbox_pruned_by_age_and_small_cap_on_records2_keeps_clocks() {
     let a = make_node(TASKS_SCHEMA, &["tasks"]).await;
     let b = make_node(TASKS_SCHEMA, &["tasks"]).await;
 
-    // Emit 3 old batches (48 h ago) and 1 fresh batch (now).
+    // Emit 3 old batches (48 h ago) and 1 fresh batch (now), with matching live
+    // rows in `tasks` so `col_clock` entries are not orphaned.
     let old_ms = now_ms().saturating_sub(48 * 3600 * 1000);
     for i in 0..3 {
+        let pk = format!("old-{i}");
+        let title = format!("old {i}");
+        sqlx::query("INSERT INTO tasks (id, title) VALUES (?, ?)")
+            .bind(&pk)
+            .bind(&title)
+            .execute(&a.pool)
+            .await
+            .unwrap();
         let c = crate::Change {
             table: "tasks".into(),
-            pk: format!("old-{i}"),
+            pk,
             column: Some("title".into()),
-            value: crate::value::Val::Text(format!("old {i}")).encode(),
+            value: crate::value::Val::Text(title).encode(),
             hlc: crate::Hlc {
                 wall_ms: old_ms + i,
                 counter: 0,
@@ -676,6 +685,14 @@ async fn outbox_pruned_by_age_and_small_cap_on_records2_keeps_clocks() {
         deleted: true,
     };
     a.engine.emit_locked(vec![del]).await.unwrap();
+    sqlx::query("INSERT INTO tasks (id, title) VALUES ('fresh-1', 'fresh')")
+        .execute(&a.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM _replica_log")
+        .execute(&a.pool)
+        .await
+        .unwrap();
     let fresh = crate::Change {
         table: "tasks".into(),
         pk: "fresh-1".into(),
@@ -1284,4 +1301,480 @@ async fn attach_backfills_missing_col_clocks_for_pre_existing_rows_idempotently(
 
     ta.abort();
     tb.abort();
+}
+
+const VAULT_SCHEMA: &str = "\
+CREATE TABLE vault (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    ciphertext BLOB NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    updated_ms INTEGER NOT NULL,
+    hlc TEXT,
+    UNIQUE(name, version)
+);
+CREATE TABLE vault_current (
+    name TEXT PRIMARY KEY,
+    version INTEGER NOT NULL,
+    hlc TEXT
+);";
+
+async fn open_vault_pool(path: &std::path::Path) -> SqlitePool {
+    let opts = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .busy_timeout(Duration::from_secs(5));
+    let pool = SqlitePoolOptions::new()
+        .max_connections(4)
+        .connect_with(opts)
+        .await
+        .unwrap();
+    sqlx::raw_sql(VAULT_SCHEMA).execute(&pool).await.unwrap();
+    pool
+}
+
+async fn make_vault_node() -> Node {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(&dir.path().join("replica.sqlite"))
+        .await
+        .unwrap();
+    let pool = open_vault_pool(&dir.path().join("secrets.sqlite")).await;
+    let handle = engine
+        .attach(&pool, &["vault", "vault_current"])
+        .await
+        .unwrap();
+    Node {
+        engine,
+        pool,
+        handle,
+        _dir: dir,
+    }
+}
+
+async fn write_vault_version(pool: &SqlitePool, name: &str, version: i64, updated_ms: i64) {
+    let id = format!("{name}#{version}");
+    let ct = format!("cipher-{name}-v{version}").into_bytes();
+    sqlx::query(
+        "INSERT INTO vault (id, name, version, ciphertext, note, source, updated_ms) \
+         VALUES (?, ?, ?, ?, '', 'oauth', ?)",
+    )
+    .bind(&id)
+    .bind(name)
+    .bind(version)
+    .bind(&ct)
+    .bind(updated_ms)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO vault_current (name, version) VALUES (?, ?) \
+         ON CONFLICT(name) DO UPDATE SET version = excluded.version",
+    )
+    .bind(name)
+    .bind(version)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Late-joining peer on `theuth/records/2` receives both all `vault` version
+/// rows AND the `vault_current` pointer row even after the hub's outbox has
+/// been pruned down to its single newest batch.
+#[tokio::test]
+async fn late_joiner_backfills_vault_current_past_pruned_outbox() {
+    let hub = make_vault_node().await;
+    let peer = make_vault_node().await;
+
+    for v in 1..=10 {
+        write_vault_version(&hub.pool, "oauth/anthropic", v, 1_700_000_000_000 + v).await;
+        hub.handle.flush().await.unwrap();
+    }
+    // Add an unrelated secret write afterwards so the newest outbox batch is
+    // not even the `oauth/anthropic` write.
+    write_vault_version(&hub.pool, "other/key", 1, 1_700_000_000_100).await;
+    hub.handle.flush().await.unwrap();
+
+    // Prune hub's outbox aggressively down to 1 row (only MAX(seq) remains).
+    let pruned = hub
+        .engine
+        .prune_outbox_with_limits(now_ms(), 1_000, 1, 32 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(
+        pruned >= 10,
+        "expected >=10 pruned outbox rows, got {pruned}"
+    );
+    let oldest = hub
+        .engine
+        .store
+        .oldest_seq(hub.engine.origin())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(oldest > 1, "outbox must be pruned past seq 1, got {oldest}");
+
+    let (th, tp) = spawn_v2_pair(&hub.engine, &peer.engine, 1 << 20);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let cur: Option<i64> = sqlx::query_scalar(
+                "SELECT version FROM vault_current WHERE name = 'oauth/anthropic'",
+            )
+            .fetch_optional(&peer.pool)
+            .await
+            .unwrap();
+            let versions: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM vault WHERE name = 'oauth/anthropic'")
+                    .fetch_one(&peer.pool)
+                    .await
+                    .unwrap();
+            if cur == Some(10) && versions == 10 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("late-joining peer did not backfill vault_current + vault rows past pruned outbox");
+
+    let other_cur: Option<i64> =
+        sqlx::query_scalar("SELECT version FROM vault_current WHERE name = 'other/key'")
+            .fetch_optional(&peer.pool)
+            .await
+            .unwrap();
+    assert_eq!(other_cur, Some(1));
+
+    th.abort();
+    tp.abort();
+}
+
+/// Orphaned `col_clock` rows (PK absent from the live attached table and with
+/// no tombstone) are pruned both on `attach` and before `reconcile::build_state`
+/// without ever inserting or altering tombstones, so `theuth/records/2`
+/// reconciliation detects the missing `vault_current` row and repairs it.
+#[tokio::test]
+async fn orphaned_col_clock_pruned_and_missing_row_repaired() {
+    let hub = make_vault_node().await;
+
+    let peer_dir = tempfile::tempdir().unwrap();
+    let peer_replica = peer_dir.path().join("replica.sqlite");
+    let peer_data = peer_dir.path().join("secrets.sqlite");
+    let peer_pool = open_vault_pool(&peer_data).await;
+    let peer_engine = Engine::open(&peer_replica).await.unwrap();
+    let peer_handle = peer_engine
+        .attach(&peer_pool, &["vault", "vault_current"])
+        .await
+        .unwrap();
+
+    // Hub writes oauth/anthropic v1..v3 and also creates + deletes a secret
+    // so a legitimate tombstone exists alongside live rows.
+    for v in 1..=3 {
+        write_vault_version(&hub.pool, "oauth/anthropic", v, 1_700_000_000_000 + v).await;
+        let b = hub.handle.flush().await.unwrap().unwrap();
+        peer_engine.apply(&b).await.unwrap();
+    }
+    write_vault_version(&hub.pool, "deleted/secret", 1, 1_700_000_000_010).await;
+    let b_ins = hub.handle.flush().await.unwrap().unwrap();
+    peer_engine.apply(&b_ins).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    sqlx::query("DELETE FROM vault_current WHERE name = 'deleted/secret'")
+        .execute(&hub.pool)
+        .await
+        .unwrap();
+    let b_del = hub.handle.flush().await.unwrap().unwrap();
+    peer_engine.apply(&b_del).await.unwrap();
+
+    // Capture the exact col_clock HLC for vault_current('oauth/anthropic') on hub.
+    let hub_hlc: String = sqlx::query_scalar(
+        "SELECT hlc FROM col_clock WHERE table_name = 'vault_current' AND pk = 'oauth/anthropic' AND column_name = 'version'",
+    )
+    .fetch_one(hub.engine.store.pool())
+    .await
+    .unwrap();
+
+    // Case 1: orphan pruned on `attach` (including > ORPHAN_CLOCK_BATCH rows to
+    // exercise bounded-batch keyset pagination).
+    // Delete `vault_current('oauth/anthropic')` directly on peer and clear
+    // `_replica_log` so `col_clock` still holds `hub_hlc` with no live row and
+    // no tombstone, and insert 550 extra orphaned `col_clock` entries.
+    sqlx::query("DELETE FROM vault_current WHERE name = 'oauth/anthropic'")
+        .execute(&peer_pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM _replica_log")
+        .execute(&peer_pool)
+        .await
+        .unwrap();
+    {
+        let mut btx = peer_engine.store.pool().begin().await.unwrap();
+        for i in 0..550 {
+            sqlx::query(
+                "INSERT INTO col_clock (table_name, pk, column_name, hlc) \
+                 VALUES ('vault_current', ?, 'version', ?)",
+            )
+            .bind(format!("orphan/{i:04}"))
+            .bind(&hub_hlc)
+            .execute(&mut *btx)
+            .await
+            .unwrap();
+        }
+        btx.commit().await.unwrap();
+    }
+    drop(peer_handle);
+    drop(peer_engine);
+
+    let peer_engine2 = Engine::open(&peer_replica).await.unwrap();
+    let _peer_handle2 = peer_engine2
+        .attach(&peer_pool, &["vault", "vault_current"])
+        .await
+        .unwrap();
+
+    let remaining_orphans: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM col_clock WHERE table_name = 'vault_current' AND (pk = 'oauth/anthropic' OR pk LIKE 'orphan/%')",
+    )
+    .fetch_one(peer_engine2.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        remaining_orphans, 0,
+        "attach must prune all orphaned col_clock rows across bounded batches"
+    );
+    let mut conn = peer_engine2.store.pool().acquire().await.unwrap();
+    assert!(
+        crate::store::tombstone(&mut conn, "vault_current", "oauth/anthropic")
+            .await
+            .unwrap()
+            .is_none(),
+        "orphan prune must never insert a tombstone"
+    );
+    assert!(
+        crate::store::tombstone(&mut conn, "vault_current", "deleted/secret")
+            .await
+            .unwrap()
+            .is_some(),
+        "legitimate tombstones must remain untouched"
+    );
+    drop(conn);
+
+    // Case 2: mid-process drift — re-inject the matching orphaned col_clock
+    // (while the row is still missing from `vault_current`) and connect over
+    // `records/2`. `build_state` must prune the orphan before Negentropy runs
+    // so hub detects the missing row and restores `vault_current('oauth/anthropic')`.
+    sqlx::query(
+        "INSERT INTO col_clock (table_name, pk, column_name, hlc) \
+         VALUES ('vault_current', 'oauth/anthropic', 'version', ?)",
+    )
+    .bind(&hub_hlc)
+    .execute(peer_engine2.store.pool())
+    .await
+    .unwrap();
+
+    let (th, tp) = spawn_v2_pair(&hub.engine, &peer_engine2, 1 << 20);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let cur: Option<i64> = sqlx::query_scalar(
+                "SELECT version FROM vault_current WHERE name = 'oauth/anthropic'",
+            )
+            .fetch_optional(&peer_pool)
+            .await
+            .unwrap();
+            if cur == Some(3) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("records/2 reconcile did not repair vault_current after build_state orphan prune");
+
+    // Legitimate deleted secret must still be absent and tombstoned.
+    let deleted_cur: Option<i64> =
+        sqlx::query_scalar("SELECT version FROM vault_current WHERE name = 'deleted/secret'")
+            .fetch_optional(&peer_pool)
+            .await
+            .unwrap();
+    assert!(deleted_cur.is_none());
+
+    th.abort();
+    tp.abort();
+}
+
+/// When a live `TAG_BATCH` delivers a partial update for a PK the receiving
+/// engine lacks (hitting a NOT NULL constraint on `INSERT`), `apply_row` marks
+/// the skip and triggers a rate-limited `theuth/records/2` resync so `dial()`
+/// reconnects, runs `reconcile_stream`, and delivers the complete row atomically.
+#[tokio::test]
+async fn partial_row_skip_triggers_resync_and_converges() {
+    let switch = AlpnSwitch::new(Records2RejectMode::RejectOpen);
+    let a = make_node(TASKS_SCHEMA, &["tasks"]).await;
+    let b = make_node(TASKS_SCHEMA, &["tasks"]).await;
+
+    let ta = AlpnTransport::new("A", "B", &[ALPN_RECORDS2, ALPN_RECORDS], &switch);
+    let tb = AlpnTransport::new("B", "A", &[ALPN_RECORDS2, ALPN_RECORDS], &switch);
+    a.engine.register_transport(ta);
+    b.engine.register_transport(tb);
+
+    // Wait for the initial records/2 stream to establish and finish reconciling.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !a.engine.has_connected_v2_peers() || !b.engine.has_connected_v2_peers() {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("initial records/2 stream did not connect");
+
+    // Seed a row directly on A (table + col_clock, clearing `_replica_log`)
+    // without shipping its INSERT batch to B — modeling a row whose insert fell
+    // below a pruned outbox or was never received by B.
+    let seed_hlc = a.engine.stamp(now_ms()).to_text();
+    sqlx::query(
+        "INSERT INTO tasks (id, title, state, hlc) VALUES ('t-miss', 'required title', 'open', ?)",
+    )
+    .bind(&seed_hlc)
+    .execute(&a.pool)
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM _replica_log")
+        .execute(&a.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO col_clock (table_name, pk, column_name, hlc) VALUES \
+         ('tasks', 't-miss', 'title', ?1), ('tasks', 't-miss', 'state', ?1)",
+    )
+    .bind(&seed_hlc)
+    .execute(a.engine.store.pool())
+    .await
+    .unwrap();
+    assert!(task_rows(&b.pool).await.is_empty());
+
+    // Now perform a live partial UPDATE on A (only `state` changes; NOT NULL
+    // `title` is omitted from the batch). B will hit the NOT NULL insert skip,
+    // trigger a rate-limited records/2 resync, reconnect, and receive the whole row.
+    sqlx::query("UPDATE tasks SET state = 'done' WHERE id = 't-miss'")
+        .execute(&a.pool)
+        .await
+        .unwrap();
+    a.handle.flush().await.unwrap();
+
+    let want = vec![(
+        "t-miss".to_owned(),
+        "required title".to_owned(),
+        Some("done".to_owned()),
+    )];
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if task_rows(&b.pool).await == want {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("partial-row NOT NULL skip did not trigger records/2 resync and converge");
+
+    let sb = b.engine.stats().await.unwrap();
+    assert!(
+        sb.reconciled_received >= 2,
+        "expected full row delivered via records/2 reconcile after resync, got {sb:?}"
+    );
+
+    // Verify per-peer 30 s rate limit on `resync_v2_peers`: wait for the stream
+    // to be active again, confirm an immediate resync is suppressed, and confirm
+    // advancing the clock past 30 s allows the next resync.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !b.engine.has_connected_v2_peers() {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("v2 stream did not re-establish after resync");
+    assert_eq!(
+        b.engine.resync_v2_peers(Some(a.engine.origin())),
+        0,
+        "second resync within 30 s must be rate-limited"
+    );
+    b.engine.advance_now(Duration::from_secs(31));
+    assert_eq!(
+        b.engine.resync_v2_peers(Some(a.engine.origin())),
+        1,
+        "resync after 30 s rate-limit window must succeed"
+    );
+}
+
+/// Late receiver `attach` after `parked` entries expired/evicted while `records/2`
+/// peers are already connected over a transport triggers `resync_v2_peers`,
+/// causing `dial()` to reconnect and pull missing `vault` + `vault_current` rows.
+#[tokio::test]
+async fn late_receiver_attach_after_parked_expiry_resyncs_over_transport() {
+    let switch = AlpnSwitch::new(Records2RejectMode::RejectOpen);
+    let hub = make_vault_node().await;
+
+    write_vault_version(&hub.pool, "oauth/anthropic", 1, 1_700_000_000_001).await;
+    hub.handle.flush().await.unwrap();
+
+    // Peer starts with `vault` and `vault_current` NOT attached yet (e.g. sealed vault).
+    let peer_dir = tempfile::tempdir().unwrap();
+    let peer_engine = Engine::open(&peer_dir.path().join("replica.sqlite"))
+        .await
+        .unwrap();
+    let peer_pool = open_vault_pool(&peer_dir.path().join("secrets.sqlite")).await;
+
+    let th = AlpnTransport::new("HUB", "PEER", &[ALPN_RECORDS2, ALPN_RECORDS], &switch);
+    let tp = AlpnTransport::new("PEER", "HUB", &[ALPN_RECORDS2, ALPN_RECORDS], &switch);
+    hub.engine.register_transport(th);
+    peer_engine.register_transport(tp);
+
+    // Wait for initial reconcile to connect and park hub's vault_current repair on peer.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let parked: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM parked WHERE tbl = 'vault_current'")
+                    .fetch_one(peer_engine.store.pool())
+                    .await
+                    .unwrap();
+            if peer_engine.has_connected_v2_peers() && parked >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("initial reconcile did not park vault_current on unattached peer");
+
+    // Simulate parked TTL expiry / eviction before the vault unseals and attaches.
+    sqlx::query("DELETE FROM parked")
+        .execute(peer_engine.store.pool())
+        .await
+        .unwrap();
+
+    // Late attach while connected over transport: must trigger v2 resync and pull rows.
+    let _peer_handle = peer_engine
+        .attach(&peer_pool, &["vault", "vault_current"])
+        .await
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let cur: Option<i64> = sqlx::query_scalar(
+                "SELECT version FROM vault_current WHERE name = 'oauth/anthropic'",
+            )
+            .fetch_optional(&peer_pool)
+            .await
+            .unwrap();
+            let v_count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM vault WHERE name = 'oauth/anthropic'")
+                    .fetch_one(&peer_pool)
+                    .await
+                    .unwrap();
+            if cur == Some(1) && v_count == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("late receiver attach after parked expiry did not resync and pull vault_current");
 }
