@@ -61,6 +61,7 @@ fn v2_pairing_handshake_round_trip() {
             platform: "ios".into(),
             pending: pending.clone(),
             mlkem_pub: Some(dev_mlkem_b64.clone()),
+            mldsa_pub: None,
         };
         let (init_hs, msg1) = initiator::pair_v2(
             &device,
@@ -80,6 +81,7 @@ fn v2_pairing_handshake_round_trip() {
             psk: got_psk,
             msg2,
             v2,
+            ..
         }) = respond(
             &msg1,
             &harness,
@@ -142,6 +144,7 @@ fn v2_session_handshake_modes_0_and_3() {
             msg2,
             mode: got_mode,
             v2,
+            ..
         }) = respond(
             &msg1,
             &harness,
@@ -245,6 +248,7 @@ fn v2_tampered_ct_fails_handshake() {
         platform: "ios".into(),
         pending: None,
         mlkem_pub: None,
+        mldsa_pub: None,
     })
     .unwrap();
     let mut payload1 = Vec::with_capacity(1 + MLKEM768_CT_LEN + hello_json.len());
@@ -326,6 +330,7 @@ fn v1_initiator_against_mlkem_responder_receives_mlkem_pub() {
         msg2,
         mode,
         v2,
+        ..
     }) = respond(
         &msg1,
         &harness,
@@ -362,6 +367,7 @@ fn v1_initiator_against_mlkem_responder_receives_mlkem_pub() {
         platform: "ios".into(),
         pending: None,
         mlkem_pub: None,
+        mldsa_pub: None,
     };
     let (phs, pmsg1) = initiator::pair(&device, &harness.public, &psk, &pair_hello).unwrap();
     let Some(Handshake::Pair { msg2, v2, .. }) = respond(
@@ -399,6 +405,8 @@ fn responder_refuses_link1_for_v2_confirmed_device_but_allows_unconfirmed_with_m
         push: None,
         mlkem_pub: Some(device.mlkem.as_ref().unwrap().public_b64()),
         v2_confirmed_ms: None,
+        mldsa_pub: None,
+        v3_confirmed_ms: None,
     });
 
     // 1. Unconfirmed device with mlkem_pub stored still gets link-1 + SessionHello.mlkem_pub.
@@ -632,6 +640,8 @@ async fn devices_store_persists_mlkem_pub_and_v2_confirmed() {
         push: None,
         mlkem_pub: Some(pk_b64.clone()),
         v2_confirmed_ms: None,
+        mldsa_pub: None,
+        v3_confirmed_ms: None,
     };
     store.apply(&Op::PutDevice(row.clone())).await.unwrap();
     let devices = Devices::open(store.clone()).await;
@@ -1041,6 +1051,7 @@ fn generate_vectors() -> Link2Vectors {
         platform: device_platform.clone(),
         pending: Some(pending_id.clone()),
         mlkem_pub: None,
+        mldsa_pub: None,
     };
     let pair_hello_json = serde_json::to_string(&pair_hello).unwrap();
     let pair_accept_json = format!(r#"{{"name":"{harness_name}"}}"#);

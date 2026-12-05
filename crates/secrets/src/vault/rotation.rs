@@ -868,16 +868,16 @@ impl Vault {
         (names, grants)
     }
 
-    /// D11 + 241 §3.5: a new `mesh/device_key` value (and `mesh/device_mlkem_key` when present),
-    /// each a new version of its row sealed under the current mesh key in one atomic transaction,
-    /// so both rotate together or neither does, with a single cache refresh and change event.
-    /// `Ok(false)` = neither key existed.
+    /// D11 + 241 §3.5 + 241 link-3 §3: a new `mesh/device_key` value (and `mesh/device_mlkem_key`
+    /// and `mesh/device_mldsa_key` when present), each a new version of its row sealed under the
+    /// current mesh key in one atomic transaction, so all present keys rotate together or none
+    /// does, with a single cache refresh and change event. `Ok(false)` = none existed.
     pub async fn rotate_device_key(&self) -> anyhow::Result<bool> {
         self.rotate_device_key_tx(false).await
     }
 
     async fn rotate_device_key_tx(&self, clear_reset_pending: bool) -> anyhow::Result<bool> {
-        let (dev_ver, dev_note, mlkem_ver, mlkem_note) = {
+        let (dev_ver, dev_note, mlkem_ver, mlkem_note, mldsa_ver, mldsa_note) = {
             let g = self.read();
             let read = |name: &str| {
                 g.entries
@@ -886,67 +886,61 @@ impl Vault {
             };
             let dev = read(Self::MESH_DEVICE_KEY);
             let mlkem = read(Self::MESH_DEVICE_MLKEM_KEY);
+            let mldsa = read(Self::MESH_DEVICE_MLDSA_KEY);
             (
                 dev.as_ref().map(|(v, _)| *v),
                 dev.map(|(_, n)| n).unwrap_or_default(),
                 mlkem.as_ref().map(|(v, _)| *v),
                 mlkem.map(|(_, n)| n).unwrap_or_default(),
+                mldsa.as_ref().map(|(v, _)| *v),
+                mldsa.map(|(_, n)| n).unwrap_or_default(),
             )
         };
 
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        if dev_ver.is_none() {
-            // 183 R4: a row this engine cannot open is not "none": the reset stays pending.
-            let (rows,): (i64,) = sqlx::query_as("SELECT count(*) FROM vault WHERE name = ?")
-                .bind(Self::MESH_DEVICE_KEY)
-                .fetch_one(&mut *tx)
-                .await?;
-            anyhow::ensure!(
-                rows == 0,
-                "mesh/device_key: the row opens under no held key"
-            );
-        }
-        if mlkem_ver.is_none() {
-            let (rows,): (i64,) = sqlx::query_as("SELECT count(*) FROM vault WHERE name = ?")
-                .bind(Self::MESH_DEVICE_MLKEM_KEY)
-                .fetch_one(&mut *tx)
-                .await?;
-            anyhow::ensure!(
-                rows == 0,
-                "mesh/device_mlkem_key: the row opens under no held key"
-            );
+        for (name, ver) in [
+            (Self::MESH_DEVICE_KEY, dev_ver),
+            (Self::MESH_DEVICE_MLKEM_KEY, mlkem_ver),
+            (Self::MESH_DEVICE_MLDSA_KEY, mldsa_ver),
+        ] {
+            if ver.is_none() {
+                // 183 R4: a row this engine cannot open is not "none": the reset stays pending.
+                let (rows,): (i64,) = sqlx::query_as("SELECT count(*) FROM vault WHERE name = ?")
+                    .bind(name)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                anyhow::ensure!(rows == 0, "{name}: the row opens under no held key");
+            }
         }
 
-        let wrote = dev_ver.is_some() || mlkem_ver.is_some();
+        let wrote = dev_ver.is_some() || mlkem_ver.is_some() || mldsa_ver.is_some();
         if wrote {
-            // Verify both expected versions inside the transaction before writing either row.
+            // Verify every expected version inside the transaction before writing any row.
             let check_ver = |cur: Option<i64>, expected: u32, name: &str| -> anyhow::Result<()> {
                 if cur != Some(i64::from(expected)) {
                     anyhow::bail!("{name}: concurrent write; retry");
                 }
                 Ok(())
             };
-            if let Some(v) = dev_ver {
-                let cur: Option<i64> =
-                    sqlx::query_scalar("SELECT version FROM vault_current WHERE name = ?")
-                        .bind(Self::MESH_DEVICE_KEY)
-                        .fetch_optional(&mut *tx)
-                        .await?;
-                check_ver(cur, v, Self::MESH_DEVICE_KEY)?;
-            }
-            if let Some(v) = mlkem_ver {
-                let cur: Option<i64> =
-                    sqlx::query_scalar("SELECT version FROM vault_current WHERE name = ?")
-                        .bind(Self::MESH_DEVICE_MLKEM_KEY)
-                        .fetch_optional(&mut *tx)
-                        .await?;
-                check_ver(cur, v, Self::MESH_DEVICE_MLKEM_KEY)?;
+            for (name, ver) in [
+                (Self::MESH_DEVICE_KEY, dev_ver),
+                (Self::MESH_DEVICE_MLKEM_KEY, mlkem_ver),
+                (Self::MESH_DEVICE_MLDSA_KEY, mldsa_ver),
+            ] {
+                if let Some(v) = ver {
+                    let cur: Option<i64> =
+                        sqlx::query_scalar("SELECT version FROM vault_current WHERE name = ?")
+                            .bind(name)
+                            .fetch_optional(&mut *tx)
+                            .await?;
+                    check_ver(cur, v, name)?;
+                }
             }
 
             let now = now_ms();
             let (key, key_id) = self.current();
 
-            let mut plans: Vec<(&str, u32, String, Zeroizing<String>)> = Vec::with_capacity(2);
+            let mut plans: Vec<(&str, u32, String, Zeroizing<String>)> = Vec::with_capacity(3);
             if let Some(v) = dev_ver {
                 let mut fresh = Zeroizing::new([0u8; 32]);
                 rand::fill(&mut *fresh);
@@ -958,6 +952,12 @@ impl Vault {
                 rand::fill(&mut *fresh);
                 let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(fresh.as_slice()));
                 plans.push((Self::MESH_DEVICE_MLKEM_KEY, v, mlkem_note, encoded));
+            }
+            if let Some(v) = mldsa_ver {
+                let mut fresh = Zeroizing::new([0u8; 32]);
+                rand::fill(&mut *fresh);
+                let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(fresh.as_slice()));
+                plans.push((Self::MESH_DEVICE_MLDSA_KEY, v, mldsa_note, encoded));
             }
 
             for (name, prev_ver, note, encoded) in plans {

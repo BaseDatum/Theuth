@@ -27,13 +27,24 @@ impl Pending {
         }
     }
 
-    /// Fresh secret, 5 min TTL: emits a `#2.` pairing string when `identity` carries an
-    /// ML-KEM-768 key, else `#1.`.
+    /// Fresh secret, 5 min TTL: emits `#3.` when `identity` carries both ML-KEM-768 and ML-DSA-65,
+    /// `#2.` when it carries ML-KEM-768 only, else `#1.`.
     pub fn new_for(relay: &str, identity: &Identity, name: &str) -> Self {
         let secret: [u8; 32] = rand::random();
-        let key = match identity.mlkem_public() {
-            Some(mlkem_pub) => build_v2(relay, &identity.public, &secret, name, None, mlkem_pub),
-            None => build(relay, &identity.public, &secret, name, None),
+        let key = match (identity.mlkem_public(), identity.mldsa_hash()) {
+            (Some(mlkem_pub), Some(mldsa_hash)) => build_v3(
+                relay,
+                &identity.public,
+                &secret,
+                name,
+                None,
+                mlkem_pub,
+                &mldsa_hash,
+            ),
+            (Some(mlkem_pub), None) => {
+                build_v2(relay, &identity.public, &secret, name, None, mlkem_pub)
+            }
+            _ => build(relay, &identity.public, &secret, name, None),
         };
         Self {
             key,
@@ -121,10 +132,42 @@ pub fn build_v2(
     s
 }
 
-/// Parsed pairing string (v1 or v2).
+/// Build a `theuth-link-3` pairing string (241 link-3 §3):
+/// - Engine (5 parts): `https://<host>/link#3.<b64url(pub‖secret)>.<b64url(name)>.<b64url(mlkem_pub)>.<b64url(sha256(mldsa_pub))>`
+/// - Mesh   (6 parts): `https://<host>/link#3.<b64url(pub‖secret)>.<b64url(name)>.<b64url(pending_id)>.<b64url(mlkem_pub)>.<b64url(sha256(mldsa_pub))>`
+pub fn build_v3(
+    relay: &str,
+    harness_pub: &[u8; 32],
+    secret: &[u8; 32],
+    name: &str,
+    pending: Option<&str>,
+    mlkem_pub: &[u8; MLKEM768_PK_LEN],
+    mldsa_hash: &[u8; 32],
+) -> String {
+    let (scheme, host) = relay_scheme_host(relay);
+    let mut both = [0u8; 64];
+    both[..32].copy_from_slice(harness_pub);
+    both[32..].copy_from_slice(secret);
+    let mut s = format!(
+        "{scheme}://{host}/link#3.{}.{}",
+        b64(&both),
+        b64(name.as_bytes())
+    );
+    if let Some(p) = pending {
+        s.push('.');
+        s.push_str(&b64(p.as_bytes()));
+    }
+    s.push('.');
+    s.push_str(&b64(mlkem_pub));
+    s.push('.');
+    s.push_str(&b64(mldsa_hash));
+    s
+}
+
+/// Parsed pairing string (v1, v2, or v3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Parsed {
-    /// Pairing string version (`1` or `2`).
+    /// Pairing string version (`1`, `2`, or `3`).
     pub version: u8,
     /// `host[:port]`.
     pub relay_host: String,
@@ -136,14 +179,16 @@ pub struct Parsed {
     pub secret: [u8; 32],
     /// Harness display name.
     pub name: String,
-    /// The `pending` row id; `None` on engine pairings (3-part v1 or 4-part v2).
+    /// The `pending` row id; `None` on engine pairings (3-part v1, 4-part v2, or 5-part v3).
     pub pending: Option<String>,
-    /// Harness ML-KEM-768 encapsulation key (`Some` on v2, `None` on v1).
+    /// Harness ML-KEM-768 encapsulation key (`Some` on v2/v3, `None` on v1).
     pub mlkem_pub: Option<[u8; MLKEM768_PK_LEN]>,
+    /// `SHA-256(harness_mldsa_pub)` (`Some` on v3, `None` on v1/v2).
+    pub mldsa_hash: Option<[u8; 32]>,
 }
 
-/// Inverse of [`build`] and [`build_v2`]; also accepts bare `1.<…>` or `2.<…>` (then
-/// `relay_host` is empty and `secure` true).
+/// Inverse of [`build`], [`build_v2`], and [`build_v3`]; also accepts bare `1.<…>`, `2.<…>`,
+/// or `3.<…>` (then `relay_host` is empty and `secure` true).
 pub fn parse(s: &str) -> Option<Parsed> {
     let s = s.trim();
     let (relay_host, secure, frag) = match s.split_once('#') {
@@ -158,6 +203,7 @@ pub fn parse(s: &str) -> Option<Parsed> {
     let version = match parts.next()? {
         "1" => 1u8,
         "2" => 2u8,
+        "3" => 3u8,
         _ => return None,
     };
     let both = unb64(parts.next()?)?;
@@ -165,7 +211,7 @@ pub fn parse(s: &str) -> Option<Parsed> {
         return None;
     }
     let name = String::from_utf8(unb64(parts.next()?)?).ok()?;
-    let (pending, mlkem_pub) = match version {
+    let (pending, mlkem_pub, mldsa_hash) = match version {
         1 => {
             let pending = match parts.next() {
                 Some(p) => Some(String::from_utf8(unb64(p)?).ok()?),
@@ -174,7 +220,7 @@ pub fn parse(s: &str) -> Option<Parsed> {
             if parts.next().is_some() {
                 return None;
             }
-            (pending, None)
+            (pending, None, None)
         }
         2 => {
             let third = parts.next()?;
@@ -182,7 +228,7 @@ pub fn parse(s: &str) -> Option<Parsed> {
                 None => {
                     // 4 parts: engine v2 pairing (`third` = mlkem_pub).
                     let pk = decode_mlkem_pub(third)?;
-                    (None, Some(pk))
+                    (None, Some(pk), None)
                 }
                 Some(fourth) => {
                     if parts.next().is_some() {
@@ -194,7 +240,32 @@ pub fn parse(s: &str) -> Option<Parsed> {
                         return None;
                     }
                     let pk = decode_mlkem_pub(fourth)?;
-                    (Some(pending), Some(pk))
+                    (Some(pending), Some(pk), None)
+                }
+            }
+        }
+        3 => {
+            let third = parts.next()?;
+            let fourth = parts.next()?;
+            match parts.next() {
+                None => {
+                    // 5 parts: engine v3 pairing (`third` = mlkem_pub, `fourth` = sha256(mldsa_pub)).
+                    let pk = decode_mlkem_pub(third)?;
+                    let hash: [u8; 32] = unb64(fourth)?.try_into().ok()?;
+                    (None, Some(pk), Some(hash))
+                }
+                Some(fifth) => {
+                    if parts.next().is_some() {
+                        return None;
+                    }
+                    // 6 parts: mesh v3 pairing (`third` = non-empty pending_id, `fourth` = mlkem_pub, `fifth` = sha256(mldsa_pub)).
+                    let pending = String::from_utf8(unb64(third)?).ok()?;
+                    if pending.is_empty() {
+                        return None;
+                    }
+                    let pk = decode_mlkem_pub(fourth)?;
+                    let hash: [u8; 32] = unb64(fifth)?.try_into().ok()?;
+                    (Some(pending), Some(pk), Some(hash))
                 }
             }
         }
@@ -213,6 +284,7 @@ pub fn parse(s: &str) -> Option<Parsed> {
         name,
         pending,
         mlkem_pub,
+        mldsa_hash,
     })
 }
 

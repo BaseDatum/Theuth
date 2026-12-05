@@ -415,6 +415,7 @@ export function CreateTaskForm({
   const allTasks = useTasks()
   const invalidate = useInvalidateTasks()
   const titleRef = useRef<HTMLInputElement>(null)
+  const formRoot = useRef<HTMLDivElement>(null)
   const resolvedDefaultProject =
     propProject ??
     resolveDefaultProject(activeLens, {
@@ -539,7 +540,7 @@ export function CreateTaskForm({
   const accentBg = accent ? accentColor(accent) : null
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden" onKeyDown={onFormKeyDown}>
+    <div ref={formRoot} className="flex min-h-0 flex-1 flex-col overflow-hidden" onKeyDown={onFormKeyDown}>
       {accentBg && <div className="h-1 w-full shrink-0" style={{ background: accentBg }} aria-hidden />}
 
       {/* Header */}
@@ -653,6 +654,7 @@ export function CreateTaskForm({
               onChange={setAttachments}
               disabled={create.isPending}
               onBusyChange={setUploading}
+              pasteRoot={formRoot}
             />
           </div>
 
