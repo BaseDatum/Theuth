@@ -584,11 +584,24 @@ if [[ -n "$ADD" ]]; then
 else
   MANIFEST="$(jq -n --arg v "$VERSION" '{version: $v, platforms: {}}')"
 fi
+PUBKEY_PQ_FILE="crates/update/pubkey_pq.txt"
+PUBKEY_PQ_ACTIVE=0
+if [[ -f "$PUBKEY_PQ_FILE" ]] && grep -Eq '^[[:space:]]*[^#[:space:]]' "$PUBKEY_PQ_FILE"; then
+  PUBKEY_PQ_ACTIVE=1
+  if [[ -z "${PQSIG_RELEASE_SEED:-}" ]]; then
+    echo "error: $PUBKEY_PQ_FILE is configured but PQSIG_RELEASE_SEED is not set" >&2
+    exit 1
+  fi
+fi
 platform() { # key file
   local sig_pq=""
   if [[ -n "${PQSIG_RELEASE_SEED:-}" ]]; then
     sig_pq="$(cargo run --locked --quiet -p pqsig --example release_sign -- "$VERSION" "$DIST/$2")"
     [[ -n "$sig_pq" ]] || { echo "error: PQ signature not produced for $2" >&2; exit 1; }
+    if [[ "$PUBKEY_PQ_ACTIVE" == "1" ]]; then
+      cargo run --locked --quiet -p pqsig --example release_verify -- "$PUBKEY_PQ_FILE" "$VERSION" "$DIST/$2" "$sig_pq" \
+        || { echo "error: $2: signature_pq does not verify against $PUBKEY_PQ_FILE" >&2; exit 1; }
+    fi
     echo "    $1: signature_pq (${#sig_pq} chars)"
     MANIFEST="$(jq --arg k "$1" --arg u "$PUB_VER/$2" --arg s "$(cat "$DIST/$2.sig")" --arg spq "$sig_pq" \
       '.platforms[$k] = {url: $u, signature: $s, signature_pq: $spq}' <<<"$MANIFEST")"
