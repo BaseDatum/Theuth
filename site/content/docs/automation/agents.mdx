@@ -52,13 +52,19 @@ Set the defaults in Settings › Models › Defaults (**Subagents**, **theuth ag
 
 ### Context of a desk
 
-Desks run with fractal context by default (`agent.endless.default_desk: true`, the **Desks use fractal context** switch in Settings › Agent › Context): old turns become summary lines the desk can zoom back into, and a word-for-word tail of recent turns is kept. Per agent you can override that:
+A desk keeps its context in one of three **memory modes**, the same ones a chat can use (see [Sessions](/docs/workspace/sessions)): **epochs** (the classic carried transcript, folded into summary heads), **fractal** (old turns become summary lines the desk can zoom back into, with a word-for-word tail of recent turns; stored as `endless`), and **log** (the raw event log, indexed for search and trimmed with append-only markers). When neither the agent file nor your settings pick one, desks start in **log** mode. Defaults, from most to least specific:
 
-- `memory: epochs` turns fractal context off for this agent's desk; `memory: fractal` (or `endless`) turns it on.
-- `view_bytes`, `tail_mode` and the `tail_*` marks size the summary view and the verbatim tail; `profile` picks the compactor profile.
+1. `memory:` in the agent file: `epochs`, `fractal` (or `endless`) or `log`.
+2. `agent.memory_default.desk` in `config.yaml` (also the **Agents** default in Settings › Agent › Context).
+3. The legacy boolean `agent.endless.default_desk` (the **Desks use fractal context** switch): `true` means fractal, and it is `false` by default.
+
+Per agent you can also set:
+
+- `view_bytes`, `tail_mode` and the `tail_*` marks size the fractal summary view and the verbatim tail; `profile` picks the compactor profile.
 - `memory_model` and `memory_effort` pick the model that writes the summaries for its desk; a chat's own pick wins.
+- `streams` (1 to 8, default 1) is the number of parallel streams a desk may fork from itself; it applies in log mode only. Sibling streams share the desk's log and are told about each other.
 
-A desk already running in the other mode switches at its next idle moment. The Hire wizard and the **Runtime & Access** tab expose **Context summary model**, **Context tail** and **Compactor profile**; each defaults to Settings › Agent › Context.
+A desk already running in another mode switches at its next idle moment. The Hire wizard and the **Runtime & Access** tab expose **Context summary model**, **Context tail** and **Compactor profile**; each defaults to Settings › Agent › Context.
 
 ### Isolated memory
 
@@ -201,7 +207,7 @@ You are Research Assistant, reporting to theuth.
 | `proposed_by` | none | `agent:<name>`; set only by `agent_propose`, cleared by approval |
 | `runs_in` | `any` | `vm` or `vm:<name>` pins its work sessions to a [sandbox](/docs/automation/sandboxes) |
 | `isolated_memory` | `false` | Its own knowledge store (see [Isolated memory](#isolated-memory)) |
-| `memory` | `agent.endless.default_desk` | `fractal` (or `endless`) \| `epochs`: whether its desk uses fractal context |
+| `memory` | `agent.memory_default.desk`, else `log` | `epochs` \| `fractal` (or `endless`) \| `log`: the memory mode of its desk (see [Context of a desk](#context-of-a-desk)) |
 | `view_bytes` | `agent.endless.view_bytes` (128000) | Summary view size, 16000 to 256000 |
 | `tail_mode` | `agent.endless.tail_mode` | `fixed` \| `scaled`: how the verbatim tail is sized |
 | `tail_low_bytes`, `tail_high_bytes` | Settings › Agent › Context | Fixed tail: kept after a trim (8000 to 256000) and trim point (16000 to 512000, above the low mark); whole bytes |
@@ -209,6 +215,7 @@ You are Research Assistant, reporting to theuth.
 | `profile` | `agent.endless.profile` | Compactor profile `auto` \| `standard` \| `small` |
 | `memory_model` | `agent.endless.model` | Model that writes its desk's summaries |
 | `memory_effort` | none (thinking off) | Effort of `memory_model`; cleared with it |
+| `streams` | `1` | Parallel streams a desk may fork, 1 to 8; log mode only |
 
 Any other key makes the file invalid. An empty body is the error `empty charter`. Files whose stem starts with `.` or that are not `.md` are ignored.
 
@@ -298,7 +305,7 @@ Lifecycle: **draft card** → (Hire) **active** ⇄ **paused** → (Remove) **de
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| Activity chip `invalid file` | Front-matter parse error, unknown key, bad `tools` / `budget` / `runs_in` / `memory` / `view_bytes` / `tail_*` / `profile`, or empty charter | Read the error on the card; fix the file or re-hire with **Replace** |
+| Activity chip `invalid file` | Front-matter parse error, unknown key, bad `tools` / `budget` / `runs_in` / `memory` / `view_bytes` / `tail_*` / `profile` / `streams`, or empty charter | Read the error on the card; fix the file or re-hire with **Replace** |
 | Agent paused on its own | Hit 100 % of its monthly budget | Read the *Budget override* task; flip to **Active** (or **Un-pause** in the Inbox) to override for the month, or raise the cap on the Overview's Budget card |
 | A task shows `on <machine>` and its agent here never picks it up | The task's home is another machine; only that machine's desk works it | Open the task's **⋯ › Move to ▸** to move it here: see [Tasks › Machines](/docs/automation/tasks#machines) |
 | `agent is a proposal awaiting approval` | Trying to open a desk for an unapproved hire | Approve or decline it in the Hiring strip or the Inbox |
