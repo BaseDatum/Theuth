@@ -153,12 +153,15 @@ export function useNotebookBack(kind: ItemKind, item: string, nb: string | undef
 /** One icon action in the frame's bar. */
 export function Action({
   label,
+  tip,
   icon: Icon,
   onClick,
   pressed,
   disabled,
 }: {
   label: string
+  /** The tooltip when it says more than the accessible name (a shortcut). */
+  tip?: string
   icon: ComponentType<{ className?: string }>
   onClick: () => void
   pressed?: boolean
@@ -178,13 +181,13 @@ export function Action({
           <Icon className={cn('size-[18px]', (pressed === false || disabled) && 'text-fg-tertiary')} />
         </Button>
       </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
+      <TooltipContent>{tip ?? label}</TooltipContent>
     </Tooltip>
   )
 }
 
 /** The live document in BlockNote (59 §7.1: knowledge is created from its file on first open). `dense`: the tighter paper of the meeting pane. */
-export function Live({ provider, status, error, onAsk, dense }: LiveDocument & { onAsk?: (block: string) => void; dense?: boolean }) {
+export function Live({ provider, status, error, onAsk, dense, wide }: LiveDocument & { onAsk?: (block: string) => void; dense?: boolean; wide?: boolean }) {
   if (error) {
     return <p className="m-auto max-w-full px-6 text-center text-sm text-danger wrap-anywhere">{error.message}</p>
   }
@@ -197,7 +200,7 @@ export function Live({ provider, status, error, onAsk, dense }: LiveDocument & {
       </div>
     )
   }
-  return <BlockEditor provider={provider} status={status} onAsk={onAsk} dense={dense} />
+  return <BlockEditor provider={provider} status={status} onAsk={onAsk} dense={dense} wide={wide} />
 }
 
 /**
@@ -210,6 +213,7 @@ export function DocumentPage({
   live,
   fallback,
   onAsk,
+  wide,
   columnRef,
   above,
   rail,
@@ -223,6 +227,8 @@ export function DocumentPage({
   live: LiveDocument
   fallback?: ReactNode
   onAsk?: (block: string) => void
+  /** A note's wide sheet (`data-paper="wide"`); the device preference, owned by the page. */
+  wide?: boolean
   /** The editor column, for `useSearchFocus` (49 §7). */
   columnRef?: Ref<HTMLDivElement>
   above?: ReactNode
@@ -259,7 +265,7 @@ export function DocumentPage({
         <div ref={columnRef} tabIndex={-1} data-doc={docId ?? live.provider?.id} className="relative flex min-w-0 flex-1 flex-col outline-none">
           {live.provider && <ServerBanner provider={live.provider} />}
           {above}
-          {fallback ?? <Live {...live} onAsk={onAsk} />}
+          {fallback ?? <Live {...live} onAsk={onAsk} wide={wide} />}
           {mobile && rail && (
             <section className="max-h-[40%] shrink-0 overflow-y-auto border-t border-border-subtle">{rail}</section>
           )}

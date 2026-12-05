@@ -226,6 +226,7 @@ export function Editor({
   className,
   onAsk,
   dense,
+  wide,
   guest,
 }: {
   provider: EngineProvider
@@ -233,6 +234,8 @@ export function Editor({
   className?: string
   onAsk?: (block: string) => void
   dense?: boolean
+  /** A note's wide sheet (`data-paper="wide"`: up to 1600 px, prose held to a measure); `dense` wins. */
+  wide?: boolean
   /** 171 §13: a share-link member's api — note cells show the replicated latest run and never run. */
   guest?: Api
 }) {
@@ -393,7 +396,7 @@ export function Editor({
       className={cn('relative flex min-h-0 flex-1 flex-col', className)}
       style={{ '--theuth-agent-color': agentColor } as CSSProperties}
       data-toolbar={toolbar || undefined}
-      data-paper={dense ? 'dense' : 'page'}
+      data-paper={dense ? 'dense' : wide ? 'wide' : 'page'}
       onKeyDownCapture={(e) => {
         if (isPlainPasteKey(e)) plainPasteRef.current.mark()
       }}

@@ -945,6 +945,32 @@ html .theuth-paper {
     border-radius: 0.5rem;
   }
 }
+/* Wide (the note header's toggle, per device; `Editor` sets `data-paper="wide"`): from `md` up the sheet takes the pane,
+   up to 1600 px, with the same padding as the page and no A4 float (the sheet is as tall as its content, like dense).
+   Prose would be unreadable at 1500 px, so each top-level block is held to a 900 px measure, centred, unless its own
+   content is a table, a code block (which is also a Mermaid / json-render diagram and a note cell) or an image:
+   those keep the full sheet. The rule sits on the top-level `.bn-block-outer`, not on the content, so a list's nested
+   items stay indented from the measure's edge. The code block is a React node view, so its content sits one wrapper (`.react-renderer`) deeper than the table's.
+   Under `md` the mode is inert: the page sheet is already edge to edge. */
+@media (min-width: 768px) {
+  html [data-paper="wide"] .bn-editor,
+  html [data-paper="wide"] .theuth-paper,
+  html .theuth-paper[data-paper="wide"] {
+    max-width: min(1600px, 100%);
+  }
+  html [data-paper="wide"] .bn-editor::before,
+  html [data-paper="wide"] .theuth-paper::before,
+  html .theuth-paper[data-paper="wide"]::before {
+    content: none;
+  }
+  html [data-paper="wide"] .bn-editor > .bn-block-group > .bn-block-outer:not(:has(
+    > .bn-block > .bn-block-content:is([data-content-type="table"], [data-content-type="image"]),
+    > .bn-block > .react-renderer > .bn-block-content[data-content-type="codeBlock"]
+  )) {
+    max-width: 900px;
+    margin-inline: auto;
+  }
+}
 /* The frontmatter header (59 §24.y, FrontmatterBlock): the pre-59 concept title; `.bn-default-styles h1` would flatten it. */
 html .bn-editor [data-frontmatter] h1 {
   font-size: 24px;
