@@ -373,6 +373,7 @@ async fn a_divergence_is_a_conflict_only_once_our_chain_reaches_it() {
             &BTreeSet::new(),
             &BTreeMap::new(),
         )],
+        ..rosters::Carried::default()
     };
     assert!(c3.ctx.ingest(&carried, &n1.eid()).await);
     assert_eq!(state(&c3).await.1.unwrap().head().hash, rogue.hash());
@@ -675,6 +676,7 @@ async fn a_rogue_member_is_the_limit_and_the_remedy_is_a_fresh_pairing() {
             &BTreeSet::new(),
             &BTreeMap::new(),
         )],
+        ..rosters::Carried::default()
     };
     assert!(c.ctx.ingest(&carried, &n1.eid()).await);
     assert!(admits(&c, &n1.eid()) && admits(&c, &z1), "the stated limit");
@@ -767,6 +769,7 @@ async fn an_existing_contact_bases_on_its_pins_copy_only() {
             &BTreeSet::new(),
             &BTreeMap::new(),
         )],
+        ..rosters::Carried::default()
     };
     assert!(
         !c.ctx.ingest(&only_n2, &n1.eid()).await,
@@ -1072,4 +1075,129 @@ async fn not_owner_moves_the_call_to_the_next_member() {
         (1, 1),
         "each member once"
     );
+}
+
+/// 241 §3.3 end-to-end: `Ctx::ingest` verifies a hybrid Ed25519 + ML-DSA-65 roster copy via
+/// `pq_bindings`, sticky-pins the signer's ML-DSA-65 key to disk (`contact_pq_keys.json`),
+/// rejects Ed25519-only downgrades and PQ key swaps from that pinned signer, and accepts a
+/// subsequent hybrid copy verified directly against the pin.
+#[tokio::test]
+async fn pq_roster_ingest_pins_key_and_rejects_downgrade_and_swap() {
+    let lan = Lan::default();
+    let n1 = engine("n1", &lan, true, cfg(600)).await;
+    let c = engine("c", &lan, true, cfg(600)).await;
+    paired(&n1, &c).await;
+    until_true!("c based n1's roster", version(&c).await == Some(1));
+    let (_, local1) = state(&c).await;
+    let chain = local1.unwrap().chain;
+
+    let pq_sk = pqsig::SigningKey::from_seed(&[0x5a; pqsig::SEED_LEN]);
+    let pq_vk = pq_sk.verifying_key();
+    let n1_pk_bytes: [u8; 32] = *n1
+        .eid()
+        .parse::<iroh::EndpointId>()
+        .unwrap()
+        .as_bytes();
+    let binding = pqsig::IdentityBinding::create(
+        &n1_pk_bytes,
+        |m| n1.net.sign(m).try_into().expect("64-byte ed25519 sig"),
+        &pq_sk,
+    );
+
+    // v2: hybrid PQ copy with pq_bindings -> accepted and pins n1's ML-DSA-65 key.
+    let m2 = vec![n1.eid(), fake_eid()];
+    let v2 = rosters::sign_with_pq(
+        &chain,
+        2,
+        &m2,
+        &n1.eid(),
+        &|m| n1.net.sign(m),
+        &|m| pq_sk.sign(m).to_bytes().to_vec(),
+    );
+    let mut carried_v2 = rosters::Carried {
+        chains: vec![rosters::carried(
+            &chain,
+            std::slice::from_ref(&v2),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+        )],
+        ..rosters::Carried::default()
+    };
+    rosters::attach_pq_bindings(&mut carried_v2, &BTreeMap::from([(n1.eid(), binding)]));
+    assert!(c.ctx.ingest(&carried_v2, &n1.eid()).await);
+    assert_eq!(version(&c).await, Some(2));
+    assert_eq!(c.ctx.pq_pin(&n1.eid()), Some(pq_vk.clone()));
+    let reloaded = records::PqPins::load(&c.ctx.rt.data_dir.join(records::PQ_KEYS_FILE));
+    assert_eq!(reloaded.get(&n1.eid()), Some(pq_vk));
+
+    // v3 downgrade (Ed25519-only) from pinned n1 -> rejected.
+    let m3_down = vec![n1.eid(), fake_eid()];
+    let v3_down = rosters::sign(&chain, 3, &m3_down, &n1.eid(), &|m| n1.net.sign(m));
+    let carried_down = rosters::Carried {
+        chains: vec![rosters::carried(
+            &chain,
+            std::slice::from_ref(&v3_down),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+        )],
+        ..rosters::Carried::default()
+    };
+    assert!(
+        !c.ctx.ingest(&carried_down, &n1.eid()).await,
+        "pinned signer must reject Ed25519-only downgrade"
+    );
+    assert_eq!(version(&c).await, Some(2));
+
+    // v3 key swap (different ML-DSA-65 key + valid binding) -> rejected.
+    let pq_sk_swap = pqsig::SigningKey::from_seed(&[0x99; pqsig::SEED_LEN]);
+    let swap_binding = pqsig::IdentityBinding::create(
+        &n1_pk_bytes,
+        |m| n1.net.sign(m).try_into().expect("64-byte ed25519 sig"),
+        &pq_sk_swap,
+    );
+    let v3_swap = rosters::sign_with_pq(
+        &chain,
+        3,
+        &m3_down,
+        &n1.eid(),
+        &|m| n1.net.sign(m),
+        &|m| pq_sk_swap.sign(m).to_bytes().to_vec(),
+    );
+    let mut carried_swap = rosters::Carried {
+        chains: vec![rosters::carried(
+            &chain,
+            std::slice::from_ref(&v3_swap),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+        )],
+        ..rosters::Carried::default()
+    };
+    rosters::attach_pq_bindings(&mut carried_swap, &BTreeMap::from([(n1.eid(), swap_binding)]));
+    assert!(
+        !c.ctx.ingest(&carried_swap, &n1.eid()).await,
+        "pinned signer must reject PQ key swap"
+    );
+    assert_eq!(version(&c).await, Some(2));
+
+    // v3 valid hybrid copy signed by pinned key (no pq_bindings needed) -> accepted.
+    let m3_ok = vec![n1.eid(), fake_eid()];
+    let v3_ok = rosters::sign_with_pq(
+        &chain,
+        3,
+        &m3_ok,
+        &n1.eid(),
+        &|m| n1.net.sign(m),
+        &|m| pq_sk.sign(m).to_bytes().to_vec(),
+    );
+    let carried_ok = rosters::Carried {
+        chains: vec![rosters::carried(
+            &chain,
+            std::slice::from_ref(&v3_ok),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+        )],
+        ..rosters::Carried::default()
+    };
+    assert!(c.ctx.ingest(&carried_ok, &n1.eid()).await);
+    assert_eq!(version(&c).await, Some(3));
 }

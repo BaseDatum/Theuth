@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 /// The roster signature's domain prefix (D1): it separates it from the card JWS the same
 /// key signs.
 pub const DOMAIN: &str = "theuth/a2a/roster/v1\n";
+/// 241 §3.3: the post-quantum roster signature's domain prefix (ML-DSA-65).
+pub const ROSTER_DOMAIN_PQ: &str = "theuth/a2a/roster/pq/v2\n";
 /// The card extension carrying our chains (and the body of a `NOTICE_PATH` push).
 pub const EXT_MEMBERS: &str = "https://theuth.io/a2a/ext/members/v1";
 /// The contact-only proof-path route.
@@ -24,6 +26,9 @@ pub const MEMBERS_MAX: usize = 256;
 pub const CARRIED: usize = 8;
 /// Signed copies kept and carried per content of a version.
 pub const SIGS_MAX: usize = 16;
+/// 241 §3.3: most ML-DSA-65 signatures carried per content of a version on the wire
+/// (top-ranked signers keep `sig_pq`; remaining co-signers keep Ed25519 for quorum/hops).
+pub const PQ_SIGS_CARRIED_MAX: usize = 4;
 /// Accepted history a contact machine keeps per record (and publishes as `[version, hash]`).
 pub const HISTORY_MAX: usize = 64;
 /// Hops in one proof-path answer.
@@ -74,8 +79,15 @@ pub struct Copy {
     pub members: Vec<String>,
     /// The signer's endpoint id (one of `members`).
     pub signer: String,
-    /// base64url (no padding) of the 64-byte signature.
+    /// base64url (no padding) of the 64-byte Ed25519 signature over [`DOMAIN`].
     pub sig: String,
+    /// 241 §3.3: optional post-quantum signature algorithm (`"ML-DSA-65"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alg_pq: Option<String>,
+    /// 241 §3.3: optional base64url (no padding) of the 3,309-byte ML-DSA-65 signature over
+    /// [`ROSTER_DOMAIN_PQ`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sig_pq: Option<String>,
 }
 
 fn content_json(chain: &str, version: u64, members: &[String]) -> serde_json::Value {
@@ -88,16 +100,30 @@ pub fn content_hash(chain: &str, version: u64, members: &[String]) -> String {
     platform::sha256::hex(jcs.as_bytes())
 }
 
-fn signing_input(chain: &str, version: u64, members: &[String], signer: &str) -> Vec<u8> {
+fn signing_input_with_domain(
+    domain: &str,
+    chain: &str,
+    version: u64,
+    members: &[String],
+    signer: &str,
+) -> Vec<u8> {
     let v = serde_json::json!({
         "chain": chain, "version": version, "members": members, "signer": signer,
     });
-    let mut out = DOMAIN.as_bytes().to_vec();
+    let mut out = domain.as_bytes().to_vec();
     out.extend_from_slice(super::jcs(&v).as_bytes());
     out
 }
 
-/// Sign `members` (sorted here) at `version` of `chain` as `signer`.
+fn signing_input(chain: &str, version: u64, members: &[String], signer: &str) -> Vec<u8> {
+    signing_input_with_domain(DOMAIN, chain, version, members, signer)
+}
+
+fn signing_input_pq(chain: &str, version: u64, members: &[String], signer: &str) -> Vec<u8> {
+    signing_input_with_domain(ROSTER_DOMAIN_PQ, chain, version, members, signer)
+}
+
+/// Sign `members` (sorted here) at `version` of `chain` as `signer` (Ed25519-only).
 pub fn sign(
     chain: &str,
     version: u64,
@@ -115,7 +141,42 @@ pub fn sign(
         members,
         signer: signer.to_owned(),
         sig: data_encoding::BASE64URL_NOPAD.encode(&sig),
+        alg_pq: None,
+        sig_pq: None,
     }
+}
+
+/// 241 §3.3: sign `members` (sorted here) at `version` of `chain` as `signer` with both
+/// Ed25519 ([`DOMAIN`]) and ML-DSA-65 ([`ROSTER_DOMAIN_PQ`]).
+pub fn sign_with_pq(
+    chain: &str,
+    version: u64,
+    members: &[String],
+    signer: &str,
+    sign_ed: &dyn Fn(&[u8]) -> Vec<u8>,
+    sign_pq: &dyn Fn(&[u8]) -> Vec<u8>,
+) -> Copy {
+    let mut copy = sign(chain, version, members, signer, sign_ed);
+    let sig_pq = sign_pq(&signing_input_pq(chain, version, &copy.members, signer));
+    copy.alg_pq = Some(super::JWS_ALG_PQ.to_owned());
+    copy.sig_pq = Some(data_encoding::BASE64URL_NOPAD.encode(&sig_pq));
+    copy
+}
+
+/// Verify an [`pqsig::IdentityBinding`] against an endpoint id string `eid`.
+pub fn verify_identity_binding(
+    eid: &str,
+    binding: &pqsig::IdentityBinding,
+) -> Result<pqsig::VerifyingKey, String> {
+    let key: iroh::EndpointId = eid
+        .parse()
+        .map_err(|_| format!("{eid:?} is not an endpoint id"))?;
+    let expected: [u8; 32] = *key.as_bytes();
+    binding
+        .verify(&expected, |msg, sig| {
+            key.verify(msg, &iroh::Signature::from_bytes(sig)).is_ok()
+        })
+        .map_err(|e| format!("invalid PQ identity binding for {eid}: {e}"))
 }
 
 impl Copy {
@@ -125,8 +186,8 @@ impl Copy {
     }
 
     /// The copy verifies: a chain, a version from 1 to [`VERSION_MAX`], 1 to [`MEMBERS_MAX`]
-    /// sorted unique endpoint ids, the signer among them, and a valid signature under
-    /// [`DOMAIN`].
+    /// sorted unique endpoint ids, the signer among them, a valid Ed25519 signature under
+    /// [`DOMAIN`], and structurally valid optional PQ signature fields.
     pub fn verify(&self) -> Result<(), String> {
         if self.chain.is_empty()
             || self.chain.len() > 64
@@ -167,7 +228,79 @@ impl Copy {
             &signing_input(&self.chain, self.version, &self.members, &self.signer),
             &iroh::Signature::from_bytes(&bytes),
         )
-        .map_err(|_| "the signature does not verify".to_owned())
+        .map_err(|_| "the signature does not verify".to_owned())?;
+        match (self.alg_pq.as_deref(), self.sig_pq.as_deref()) {
+            (None, None) => Ok(()),
+            (Some(alg), Some(sig_b64)) => {
+                if alg != super::JWS_ALG_PQ {
+                    return Err(format!(
+                        "unsupported PQ roster signature algorithm {}",
+                        super::clip(alg)
+                    ));
+                }
+                pqsig::Signature::from_b64url(sig_b64)
+                    .map_err(|_| "the PQ roster signature is invalid".to_owned())?;
+                Ok(())
+            }
+            (Some(_), None) | (None, Some(_)) => {
+                Err("malformed PQ roster signature fields".into())
+            }
+        }
+    }
+
+    /// 241 §3.3: hybrid AND verification of this roster copy.
+    ///
+    /// Always verifies Ed25519 under [`DOMAIN`]. If `pinned_pq` is `Some(pin)` or this copy
+    /// carries `sig_pq`, resolves the ML-DSA-65 public key (`pinned_pq` wins; otherwise
+    /// verifies `binding` against `self.signer`), rejects downgrade or key swap, and verifies
+    /// `sig_pq` over [`ROSTER_DOMAIN_PQ`].
+    ///
+    /// Returns `Ok(Some(vk))` when ML-DSA-65 verified, or `Ok(None)` for an accepted legacy
+    /// Ed25519-only copy from an unpinned signer.
+    pub fn verify_with_pq(
+        &self,
+        pinned_pq: Option<&pqsig::VerifyingKey>,
+        binding: Option<&pqsig::IdentityBinding>,
+    ) -> Result<Option<pqsig::VerifyingKey>, String> {
+        self.verify()?;
+        match pinned_pq {
+            Some(pin) => {
+                let sig_b64 = self.sig_pq.as_deref().ok_or(
+                    "roster copy is missing its required ML-DSA-65 signature (pinned signer)",
+                )?;
+                if let Some(b) = binding {
+                    let bound_pk = verify_identity_binding(&self.signer, b)?;
+                    if &bound_pk != pin {
+                        return Err(
+                            "roster PQ identity binding does not match the pinned key".into(),
+                        );
+                    }
+                }
+                let sig = pqsig::Signature::from_b64url(sig_b64)
+                    .map_err(|_| "the PQ roster signature is invalid".to_owned())?;
+                let input =
+                    signing_input_pq(&self.chain, self.version, &self.members, &self.signer);
+                pin.verify(&input, &sig)
+                    .map_err(|_| "the PQ roster signature does not verify".to_owned())?;
+                Ok(Some(pin.clone()))
+            }
+            None => match self.sig_pq.as_deref() {
+                Some(sig_b64) => {
+                    let b = binding.ok_or(
+                        "roster copy carries ML-DSA-65 signature without a pinned key or binding",
+                    )?;
+                    let pk = verify_identity_binding(&self.signer, b)?;
+                    let sig = pqsig::Signature::from_b64url(sig_b64)
+                        .map_err(|_| "the PQ roster signature is invalid".to_owned())?;
+                    let input =
+                        signing_input_pq(&self.chain, self.version, &self.members, &self.signer);
+                    pk.verify(&input, &sig)
+                        .map_err(|_| "the PQ roster signature does not verify".to_owned())?;
+                    Ok(Some(pk))
+                }
+                None => Ok(None),
+            },
+        }
     }
 }
 
@@ -180,8 +313,14 @@ impl Copy {
 pub struct Sig {
     /// The signer.
     pub signer: String,
-    /// Its signature.
+    /// Its Ed25519 signature.
     pub sig: String,
+    /// 241 §3.3: optional post-quantum signature algorithm (`"ML-DSA-65"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alg_pq: Option<String>,
+    /// 241 §3.3: optional base64url (no padding) of the 3,309-byte ML-DSA-65 signature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sig_pq: Option<String>,
 }
 
 /// One content of a version with its signatures.
@@ -191,7 +330,7 @@ pub struct Version {
     pub version: u64,
     /// The members, sorted.
     pub members: Vec<String>,
-    /// At most [`SIGS_MAX`] signatures.
+    /// At most [`SIGS_MAX`] signatures (at most [`PQ_SIGS_CARRIED_MAX`] with `sig_pq`).
     pub sigs: Vec<Sig>,
 }
 
@@ -204,11 +343,15 @@ pub struct Chain {
     pub versions: Vec<Version>,
 }
 
-/// The extension's `params` and a push body: `{chains: [...]}`.
+/// The extension's `params` and a push body: `{chains: [...], pq_bindings?: {...}}`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Carried {
     /// Each chain carried.
     pub chains: Vec<Chain>,
+    /// 241 §3.3: optional signer `eid -> IdentityBinding` map so contacts can verify `sig_pq`
+    /// from newly added remote mesh members whose Agent Card has not been fetched yet.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pq_bindings: BTreeMap<String, pqsig::IdentityBinding>,
 }
 
 /// A proof-path answer: hops from the pin's first signed version, oldest first; `next`
@@ -221,6 +364,9 @@ pub struct PathAnswer {
     pub versions: Vec<Version>,
     /// Where the next answer starts, when there is one.
     pub next: Option<u64>,
+    /// 241 §3.3: optional signer `eid -> IdentityBinding` map for carried `sig_pq` entries.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pq_bindings: BTreeMap<String, pqsig::IdentityBinding>,
 }
 
 impl Chain {
@@ -237,6 +383,8 @@ impl Chain {
                     members: v.members.clone(),
                     signer: s.signer.clone(),
                     sig: s.sig.clone(),
+                    alg_pq: s.alg_pq.clone(),
+                    sig_pq: s.sig_pq.clone(),
                 })
             })
             .collect()
@@ -254,34 +402,86 @@ impl Carried {
     }
 }
 
-/// The copies that verify, each once.
+/// The copies that verify (Ed25519 + structural PQ check), each once.
 pub fn verified(copies: impl IntoIterator<Item = Copy>) -> Vec<Copy> {
     let mut seen = BTreeSet::new();
     copies
         .into_iter()
-        .filter(|c| seen.insert((c.chain.clone(), c.version, c.signer.clone(), c.sig.clone())))
         .filter(|c| c.verify().is_ok())
+        .filter(|c| seen.insert((c.chain.clone(), c.version, c.signer.clone(), c.sig.clone())))
         .collect()
 }
 
-/// Group `copies` of one version into carried entries, one per content (highest hash
-/// first), signatures in the order given, at most [`SIGS_MAX`] each.
-fn entries(copies: &[&Copy]) -> Vec<Version> {
-    let mut by: BTreeMap<String, Version> = BTreeMap::new();
+/// 241 §3.3: the copies that verify under hybrid AND against `pinned` PQ keys and
+/// `bindings`, each once, together with any newly verified `(signer -> VerifyingKey)` keys
+/// learned from `bindings`.
+pub fn verified_with_pq(
+    copies: impl IntoIterator<Item = Copy>,
+    pinned: &BTreeMap<String, pqsig::VerifyingKey>,
+    bindings: &BTreeMap<String, pqsig::IdentityBinding>,
+) -> (Vec<Copy>, BTreeMap<String, pqsig::VerifyingKey>) {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let mut learned: BTreeMap<String, pqsig::VerifyingKey> = BTreeMap::new();
     for c in copies {
-        let e = by.entry(c.hash()).or_insert_with(|| Version {
-            version: c.version,
-            members: c.members.clone(),
-            sigs: Vec::new(),
+        let pin = pinned.get(&c.signer).or_else(|| learned.get(&c.signer));
+        let binding = bindings.get(&c.signer);
+        match c.verify_with_pq(pin, binding) {
+            Ok(maybe_pk) => {
+                if seen.insert((c.chain.clone(), c.version, c.signer.clone(), c.sig.clone())) {
+                    if let Some(pk) = maybe_pk
+                        && !pinned.contains_key(&c.signer)
+                    {
+                        learned.insert(c.signer.clone(), pk);
+                    }
+                    out.push(c);
+                }
+            }
+            Err(e) => {
+                tracing::debug!(
+                    chain = %c.chain,
+                    version = c.version,
+                    signer = %c.signer,
+                    "241: roster copy rejected: {e}"
+                );
+            }
+        }
+    }
+    (out, learned)
+}
+
+/// Group `copies` of one version into carried entries, one per content (highest hash
+/// first), signatures in the order given, at most [`SIGS_MAX`] each (and at most
+/// [`PQ_SIGS_CARRIED_MAX`] carrying ML-DSA-65 signatures per content).
+fn entries(copies: &[&Copy]) -> Vec<Version> {
+    let mut by: BTreeMap<String, (Version, usize)> = BTreeMap::new();
+    for c in copies {
+        let (e, pq_count) = by.entry(c.hash()).or_insert_with(|| {
+            (
+                Version {
+                    version: c.version,
+                    members: c.members.clone(),
+                    sigs: Vec::new(),
+                },
+                0,
+            )
         });
         if e.sigs.len() < SIGS_MAX {
+            let (alg_pq, sig_pq) = if c.sig_pq.is_some() && *pq_count < PQ_SIGS_CARRIED_MAX {
+                *pq_count += 1;
+                (c.alg_pq.clone(), c.sig_pq.clone())
+            } else {
+                (None, None)
+            };
             e.sigs.push(Sig {
                 signer: c.signer.clone(),
                 sig: c.sig.clone(),
+                alg_pq,
+                sig_pq,
             });
         }
     }
-    by.into_values().rev().collect()
+    by.into_values().rev().map(|(v, _)| v).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -494,13 +694,51 @@ pub fn carried(
     }
 }
 
+/// 241 §3.3: populate `c.pq_bindings` from `bindings` for every signer carrying `sig_pq`
+/// in `c.chains`, dropping any bindings no longer referenced.
+pub fn attach_pq_bindings(
+    c: &mut Carried,
+    bindings: &BTreeMap<String, pqsig::IdentityBinding>,
+) {
+    let needed: BTreeSet<&str> = c
+        .chains
+        .iter()
+        .flat_map(|ch| ch.versions.iter())
+        .flat_map(|v| v.sigs.iter())
+        .filter(|s| s.sig_pq.is_some())
+        .map(|s| s.signer.as_str())
+        .collect();
+    c.pq_bindings = needed
+        .into_iter()
+        .filter_map(|eid| bindings.get(eid).map(|b| (eid.to_owned(), b.clone())))
+        .collect();
+}
+
+/// Remove entries from `c.pq_bindings` whose signer no longer carries a `sig_pq` in `c`.
+fn prune_unused_bindings(c: &mut Carried) {
+    if c.pq_bindings.is_empty() {
+        return;
+    }
+    let needed: BTreeSet<String> = c
+        .chains
+        .iter()
+        .flat_map(|ch| ch.versions.iter())
+        .flat_map(|v| v.sigs.iter())
+        .filter(|s| s.sig_pq.is_some())
+        .map(|s| s.signer.clone())
+        .collect();
+    c.pq_bindings.retain(|eid, _| needed.contains(eid));
+}
+
 /// Cut `c` to at most `max` bytes of JSON (a card stays within its cap, a push within
 /// [`NOTICE_BYTES_MAX`]), in the carried order reversed: the oldest version entries go first
 /// (from the chain carrying the most; each keeps its latest), then the last-ranked
 /// signatures ([`sig_rank`]; each content keeps its first), then whole chains from the end.
-/// A contact that needs what was cut asks a proof path (D1).
+/// Unused `pq_bindings` are pruned after each step so PQ bindings never bloat trimmed
+/// payloads. A contact that needs what was cut asks a proof path (D1).
 /// ponytail: re-serializes per cut, O(entries²); only payloads over the cap pay it.
 pub fn trim(c: &mut Carried, max: usize) {
+    prune_unused_bindings(c);
     let size = |c: &Carried| serde_json::to_vec(c).map_or(usize::MAX, |b| b.len());
     while size(c) > max {
         if let Some(ch) = c
@@ -510,6 +748,7 @@ pub fn trim(c: &mut Carried, max: usize) {
             .max_by_key(|ch| ch.versions.len())
         {
             ch.versions.remove(0);
+            prune_unused_bindings(c);
         } else if let Some(v) = c
             .chains
             .iter_mut()
@@ -518,7 +757,10 @@ pub fn trim(c: &mut Carried, max: usize) {
             .max_by_key(|v| v.sigs.len())
         {
             v.sigs.pop();
-        } else if c.chains.pop().is_none() {
+            prune_unused_bindings(c);
+        } else if c.chains.pop().is_some() {
+            prune_unused_bindings(c);
+        } else {
             return;
         }
     }
@@ -528,6 +770,17 @@ pub fn trim(c: &mut Carried, max: usize) {
 /// [`PATH_HOPS_MAX`] hops or [`PATH_BYTES_MAX`] bytes (always at least one hop past `from`
 /// when there is one, so a continuation makes progress).
 pub fn path_answer(chain: &str, hops: &[Hop], from: u64) -> PathAnswer {
+    path_answer_with_bindings(chain, hops, from, &BTreeMap::new())
+}
+
+/// 241 §3.3: [`path_answer`] including signer `pq_bindings` for carried `sig_pq` entries,
+/// accounting for their serialized byte size within [`PATH_BYTES_MAX`].
+pub fn path_answer_with_bindings(
+    chain: &str,
+    hops: &[Hop],
+    from: u64,
+    bindings: &BTreeMap<String, pqsig::IdentityBinding>,
+) -> PathAnswer {
     let rest: Vec<&Hop> = hops.iter().filter(|h| h.version >= from).collect();
     let mut out = PathAnswer {
         chain: chain.to_owned(),
@@ -538,16 +791,41 @@ pub fn path_answer(chain: &str, hops: &[Hop], from: u64) -> PathAnswer {
     for h in &rest {
         let refs: Vec<&Copy> = h.copies.iter().collect();
         let e = entries(&refs);
-        let size: usize = e
+        let entry_bytes: usize = e
             .iter()
             .map(|v| serde_json::to_vec(v).map_or(0, |b| b.len() + 1))
             .sum();
+        let mut new_bindings: Vec<(&String, &pqsig::IdentityBinding)> = Vec::new();
+        let mut bind_bytes = 0usize;
+        for v in &e {
+            for s in &v.sigs {
+                if s.sig_pq.is_some()
+                    && !out.pq_bindings.contains_key(&s.signer)
+                    && !new_bindings.iter().any(|(k, _)| *k == &s.signer)
+                    && let Some(b) = bindings.get(&s.signer)
+                {
+                    bind_bytes += s.signer.len()
+                        + 6
+                        + serde_json::to_vec(b).map_or(0, |raw| raw.len());
+                    new_bindings.push((&s.signer, b));
+                }
+            }
+        }
+        let extra = if out.pq_bindings.is_empty() && !new_bindings.is_empty() {
+            20
+        } else {
+            0
+        };
+        let size = entry_bytes + bind_bytes + extra;
         let progress = taken < 2 && h.version > from;
         if taken >= PATH_HOPS_MAX || (bytes + size > PATH_BYTES_MAX && !progress) {
             break;
         }
         bytes += size;
         taken += 1;
+        for (eid, b) in new_bindings {
+            out.pq_bindings.insert(eid.clone(), b.clone());
+        }
         out.versions.extend(e);
     }
     if taken < rest.len() && taken > 0 {
@@ -908,6 +1186,8 @@ mod tests {
                 members: m.clone(),
                 signer: n1.eid(),
                 sig: data_encoding::BASE64URL_NOPAD.encode(&raw.to_bytes()),
+                alg_pq: None,
+                sig_pq: None,
             },
         );
         // 257 members.
@@ -1119,7 +1399,10 @@ mod tests {
                 &BTreeMap::new(),
             ));
         }
-        let full = Carried { chains };
+        let full = Carried {
+            chains,
+            ..Carried::default()
+        };
         let size = |c: &Carried| serde_json::to_vec(c).unwrap().len();
         assert!(size(&full) > crate::contacts::CARD_BYTES_MAX);
         let mut c = full.clone();

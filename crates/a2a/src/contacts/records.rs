@@ -1338,6 +1338,155 @@ pub fn import(file: &PeersFile, staged: &Staged, r: &Records) -> Import {
     out
 }
 
+// ---------------------------------------------------------------------------
+// 241 §3.3: contact ML-DSA-65 key pinning (`contact_pq_keys`)
+// ---------------------------------------------------------------------------
+
+/// 241 §3.3: rollback-safe local SQLite DDL for `contact_pq_keys` in `sessions.sqlite`.
+///
+/// Because `crates/agent/src/store/` owns `sessions.sqlite` (and `crates/a2a` has no direct
+/// `sqlx` dependency), this crate persists pins rollback-safely in [`PQ_KEYS_FILE`] while
+/// exposing this exact DDL and [`PqPins`] state machine for optional `sessions.sqlite`
+/// wiring during integration.
+pub const CONTACT_PQ_KEYS_DDL: &str = "CREATE TABLE IF NOT EXISTS contact_pq_keys (\
+    eid TEXT PRIMARY KEY, \
+    mldsa_pk BLOB NOT NULL, \
+    pinned_ms INTEGER NOT NULL\
+)";
+
+/// Rollback-safe local pin file under `<data_dir>` storing verified contact ML-DSA-65 keys.
+pub const PQ_KEYS_FILE: &str = "a2a/contact_pq_keys.json";
+
+/// One pinned contact ML-DSA-65 public key entry.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PqPinEntry {
+    /// Unpadded base64url encoding of the 1,952-byte ML-DSA-65 verifying key.
+    pub mldsa_pk: String,
+    /// When the key was first pinned (ms since epoch).
+    pub pinned_ms: u64,
+}
+
+/// Sticky per-endpoint ML-DSA-65 public key pins for contacts (241 §3.3).
+///
+/// Once an endpoint id is pinned to a verifying key, Ed25519-only downgrades and silent PQ
+/// key swaps from that endpoint id are rejected.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PqPins {
+    /// Endpoint id → pinned ML-DSA-65 public key entry.
+    #[serde(default)]
+    entries: BTreeMap<String, PqPinEntry>,
+}
+
+impl PqPins {
+    /// Load pins from `path`. A missing file returns an empty store; corrupt files are logged
+    /// and treated as empty so startup never blocks.
+    pub fn load(path: &std::path::Path) -> Self {
+        let raw = match std::fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(e) => {
+                tracing::warn!(path = %path.display(), "241: read contact_pq_keys failed: {e}");
+                return Self::default();
+            }
+        };
+        serde_json::from_str(&raw).unwrap_or_else(|e| {
+            tracing::warn!(path = %path.display(), "241: parse contact_pq_keys failed: {e}");
+            Self::default()
+        })
+    }
+
+    /// Persist pins atomically to `path` (`0600` on Unix: sibling temp file, `sync_all`,
+    /// rename).
+    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let body = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        let tmp = path.with_extension(format!(
+            "json.{}.{}.tmp",
+            std::process::id(),
+            Uuid::now_v7()
+        ));
+        {
+            use std::io::Write as _;
+            let mut o = std::fs::OpenOptions::new();
+            o.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+            let mut f = o.open(&tmp)?;
+            f.write_all(&body)?;
+            f.sync_all()?;
+        }
+        std::fs::rename(&tmp, path).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+    }
+
+    /// Look up the pinned ML-DSA-65 verifying key for `eid`, if any.
+    pub fn get(&self, eid: &str) -> Option<pqsig::VerifyingKey> {
+        let entry = self.entries.get(eid)?;
+        match pqsig::VerifyingKey::from_b64url(&entry.mldsa_pk) {
+            Ok(vk) => Some(vk),
+            Err(e) => {
+                tracing::warn!(%eid, "241: corrupt pinned ML-DSA-65 key: {e}");
+                None
+            }
+        }
+    }
+
+    /// Pin `pk` for `eid` at `now_ms`.
+    ///
+    /// - If `eid` is not yet pinned, records `pk` and returns `Ok(true)`.
+    /// - If `eid` is already pinned to the exact same `pk`, returns `Ok(false)` (no-op).
+    /// - If `eid` is already pinned to a different key, refuses the swap with `Err`.
+    pub fn pin(
+        &mut self,
+        eid: &str,
+        pk: &pqsig::VerifyingKey,
+        now_ms: u64,
+    ) -> Result<bool, String> {
+        let encoded = pk.to_b64url();
+        if let Some(existing) = self.entries.get(eid) {
+            if existing.mldsa_pk == encoded {
+                return Ok(false);
+            }
+            return Err(format!(
+                "contact {eid} presented a different ML-DSA-65 key than its pinned key"
+            ));
+        }
+        self.entries.insert(
+            eid.to_owned(),
+            PqPinEntry {
+                mldsa_pk: encoded,
+                pinned_ms: now_ms,
+            },
+        );
+        Ok(true)
+    }
+
+    /// Every valid pinned `(eid -> VerifyingKey)` pair.
+    pub fn all(&self) -> BTreeMap<String, pqsig::VerifyingKey> {
+        self.entries
+            .iter()
+            .filter_map(|(eid, entry)| {
+                pqsig::VerifyingKey::from_b64url(&entry.mldsa_pk)
+                    .ok()
+                    .map(|vk| (eid.clone(), vk))
+            })
+            .collect()
+    }
+
+    /// Number of pinned entries.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether no PQ keys are pinned.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
