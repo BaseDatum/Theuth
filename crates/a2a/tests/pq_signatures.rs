@@ -547,6 +547,7 @@ fn roster_copy_hybrid_verify_and_old_deserializer_compat() {
     assert_eq!(old_carried.chains.len(), 1);
     assert_eq!(old_carried.chains[0].chain, "chain-1");
     assert_eq!(old_carried.chains[0].versions[0].version, 1);
+    assert_eq!(old_carried.chains[0].versions[0].members.len(), 2);
     assert_eq!(old_carried.chains[0].versions[0].sigs[0].signer, n1.eid());
     assert_eq!(old_carried.chains[0].versions[0].sigs[0].sig, copy.sig);
 
