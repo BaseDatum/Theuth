@@ -336,11 +336,11 @@ mod tests {
     }
 
     /// `projects` is a record-replica table, not a session-log one: 0079 left the session wire
-    /// schema where 219's 0078 put it; `0080_session_mesh_id` (80), `0091_desk_streams` (91), and
-    /// `0092_session_environments` (92) bumped it since.
+    /// schema where 219's 0078 put it; `0080_session_mesh_id` (80), `0091_desk_streams` (91),
+    /// `0092_session_environments` (92), and `0095_remote_parent` (95) bumped it since.
     #[tokio::test]
     async fn record_table_no_wire_bump() {
-        assert_eq!(crate::store::SESSIONS_WIRE_SCHEMA, 92);
+        assert_eq!(crate::store::SESSIONS_WIRE_SCHEMA, 95);
         assert!(
             !super::super::capture::ATTACHED
                 .iter()

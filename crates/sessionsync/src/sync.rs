@@ -4273,4 +4273,53 @@ mod tests {
         let _ = run_hello.await;
         store.close().await;
     }
+
+    /// 0095: `sessions.remote_parent_session` and `sessions.remote_parent_engine`
+    /// replicate over the session log from B to A, while a local root arrives
+    /// with both fields `None`.
+    #[tokio::test]
+    async fn remote_parent_replicates_to_peer() {
+        let switch = Arc::new(Switch::default());
+        let a = node("A", &switch).await;
+        let b = node("B", &switch).await;
+        link(&switch, &a, &b, true);
+
+        let remote_root = SessionId::new();
+        b.store
+            .create_session(remote_root, "m", None, None, None)
+            .await
+            .unwrap();
+        b.store
+            .set_remote_parent(remote_root, "parent-sid", Some("A"))
+            .await
+            .unwrap();
+
+        let local_root = SessionId::new();
+        b.store
+            .create_session(local_root, "m", None, None, None)
+            .await
+            .unwrap();
+
+        until("A receives B's remote_parent columns", || async {
+            let Ok(Some(r)) = a.store.session(remote_root).await else {
+                return false;
+            };
+            let Ok(Some(_)) = a.store.session(local_root).await else {
+                return false;
+            };
+            r.remote_parent.as_deref() == Some("parent-sid")
+                && r.remote_parent_engine.as_deref() == Some("A")
+        })
+        .await;
+
+        let replicated = a.store.session(remote_root).await.unwrap().unwrap();
+        assert_eq!(replicated.remote_parent.as_deref(), Some("parent-sid"));
+        assert_eq!(replicated.remote_parent_engine.as_deref(), Some("A"));
+        assert_eq!(replicated.owner, "B");
+        assert!(!replicated.here);
+
+        let replicated_local = a.store.session(local_root).await.unwrap().unwrap();
+        assert_eq!(replicated_local.remote_parent, None);
+        assert_eq!(replicated_local.remote_parent_engine, None);
+    }
 }
