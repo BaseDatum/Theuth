@@ -186,7 +186,7 @@ For a reminder that only needs to say something and not do anything, `remind_me_
 | `agent:` | none | roster agent name; each fire becomes a task for that agent instead of a turn. |
 | `project:` | inferred from `cwd` | task label when `agent:` is set. |
 | `engine:` | the creating machine | mesh id of the one machine that fires it. `schedule`, an accepted routine draft, **New routine** and an autoresearch study write it; an edit (or `schedule` replacing the file) keeps it; the form's **Machine** field changes it. See [Mesh](#mesh). |
-| `environments:` | none | list of environment names (see [Tools and permissions](/docs/reference/tools-permissions)) activated on the run's session at fire start. Before an unattended fire theuth checks them; the run aborts if one is archived, ask-all, has an expired login or is unverified. |
+| `environments:` | none | list of environment names (see [Environments](/docs/reference/environments)) activated on the run's session at fire start. Before an unattended fire theuth checks them; the run aborts if one is archived, ask-all, has an expired login or is unverified. |
 | `enabled:` | `true` | `false`: listed, never fires (`schedule_status` and the tool reply say `disabled`). The `schedule` tool writes watchers with `enabled: false` unless asked otherwise. |
 | `when:` … | none | watcher keys (`when`, `fire`, `for`, `cooldown`, `mode`, `memory`, `expires`, `timeout`, `created`). Documented in [Watchers](/docs/automation/watchers); `fire`, `for` and `timeout` without `when:` fail with `<key>: needs when:`; `cooldown`, `mode` and `memory` are also allowed with `on:`. |
 

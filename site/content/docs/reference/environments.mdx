@@ -1,0 +1,391 @@
+---
+title: Environments
+description: Named, toggleable access bundles for sessions — vars, secret refs, generated config files, path and host rules, MCP bindings, sign-in flows, fence and approval policy — their YAML format, draft-to-approved lifecycle, activation, per-project defaults, the env_* tools and the Vault › Environments UI.
+---
+
+An **environment** is a named bundle of scoped access that you switch on or off
+for a chat: some environment variables, references to vault secrets, generated
+config files (a `kubeconfig`, an AWS `config`), filesystem and network rules,
+MCP servers, sign-in commands, and a policy that decides how strictly tool
+calls are approved and how tightly the chat is confined. A chat with nothing
+switched on runs in **Machine** (everything on this computer, exactly as
+without the feature); switching an environment on **narrows** what the chat can
+touch to what that environment lists.
+
+Each environment is one YAML file, `<data_dir>/environments/<name>.yaml`
+(`~/.theuth/environments/` by default). Agents can **draft** environments, but
+only you can approve one or switch one on. Environments belong to **one
+machine**: they are not replicated over the [mesh](/docs/reference/sync),
+because the `machine` root they narrow is that computer. A project default that
+names an environment missing here is skipped (and logged), not an error.
+
+A bare session is unchanged: no confinement and no extra approvals until you
+activate an environment.
+
+## Lifecycle at a glance
+
+1. **Draft.** A person (Vault › Environments) or an agent (`env_put`) writes
+   the YAML. Anything written through `env_put` or the owner API is saved with
+   `status: draft`, whatever the file said.
+2. **Test.** `env_test` materializes the environment into a temporary directory
+   and runs probe commands plus `deny_paths` / `deny_hosts` checks; the report
+   is stored on the file as `checks`.
+3. **Approve.** Only a human can approve: the **Approve** button on the draft
+   card in chat (`env_draft`) or in Vault › Environments. Approval pins a
+   snapshot of that revision.
+4. **Activate.** You toggle the environment on for a chat (or a project default
+   or a routine does), or an agent asks with `env_request`, which raises a
+   human-only card.
+5. **Use.** Calls that touch the environment's resources get its credentials,
+   rules and confinement.
+
+## File format
+
+```yaml
+name: acme-staging          # = file name; 1–48 chars, ^[a-z0-9][a-z0-9-]{0,47}$
+title: Acme staging         # 1–80 chars
+parent: machine             # default; or another environment's name
+color: blue                 # neutral | blue | green | orange | red | purple
+status: draft               # draft | approved | archived (env_put always writes draft)
+created_by: human           # "human" or "agent:<session id>"
+primitives:
+  - { kind: var, key: AWS_SDK_LOAD_CONFIG, value: "1" }
+  - { kind: secret, key: DATADOG_API_KEY, ref: "{{secret:bw/ops/dd-stg#api_key}}" }
+  - kind: file
+    filename: kubeconfig
+    env: KUBECONFIG
+    content: |
+      apiVersion: v1
+      kind: Config
+      # …
+  - { kind: path, glob: "~/work/acme-infra/**", access: readwrite }
+  - { kind: host, rule: "*.amazonaws.com:443" }
+  - { kind: host, rule: "!sts.gov-east-1.amazonaws.com" }
+  - { kind: mcp, server: kubernetes, env: { KUBECONFIG: "{{env_file:kubeconfig}}" } }
+policy:
+  rules: ask_writes         # normal | ask_writes | ask_all | read_only
+  fence: standard           # open | standard | strict
+  auto_off: 30m
+revision: 3                 # maintained by theuth
+approved_revision: 2        # maintained by theuth
+```
+
+Top-level fields: `name`, `title`, `parent`, `color`, `status`, `created_by`,
+`primitives` (0–256, ordered), `policy`, `checks` (the last `env_test` report,
+written by theuth), `revision` and `approved_revision` (maintained by theuth).
+`guard` and `hidden_paths` also appear in what `env_get` and the UI return, but
+they are computed on read and never stored.
+
+### Primitives
+
+| `kind` | Fields | What it does |
+|---|---|---|
+| `var` | `key`, `value` | A plain environment variable. `value` may contain `{{env_file:<filename>}}`, the path of a generated `file`. |
+| `secret` | `key`, `ref` | An environment variable whose value is expanded from a [secret](/docs/reference/secrets) reference: `{{secret:NAME}}`, `{{secret:aws/CONN/NAME}}` or `{{secret:bw/CONN/ITEM#field}}`. Only the placeholder is stored. |
+| `file` | `filename`, `content`, `env?`, `mode?` | A generated file, written at activation to `<runtime>/env/<session>/<filename>` (default mode `0600`; `filename` is a plain non-hidden basename). `content` may contain secret placeholders. If `env` is given, that variable is set to the file's path. Kubeconfig and AWS config/credentials files are parsed so the effective contexts and profiles can be checked against the parent. |
+| `path` | `glob`, `access` | A filesystem grant, `read` or `readwrite`. `~` expands; `*` is one path segment, `**` is any subtree; relative globs are rejected. Kernel-enforced when the chat is sandboxed, advisory otherwise. |
+| `host` | `rule` | A network rule, `[!]<host-pattern>[:port]`. See [Host rules](#host-rules). Enforced by the session proxy when sandboxed. |
+| `mcp` | `server`, `env?` | Unhides the named [MCP server](/docs/reference/mcp) for the session. The optional `env` map is merged over the server's environment and may use secret placeholders and `{{env_file:…}}`. |
+| `login` | `name`, `command`, `check?`, `device_code?`, `interactive?`, `grants?` | A sign-in flow only a human runs. See [Sign-in flows](#sign-in-flows). |
+| `socket` | `path` | A Unix-socket connect grant (`$SSH_AUTH_SOCK`, `/var/run/docker.sock`). |
+| `keychain` | none | Access to the OS keychain / secret service. High risk; prefer a vault secret. |
+
+Variable names must match `[A-Za-z_][A-Za-z0-9_]*`. `env_put` validates names,
+host rules, path globs and placeholder syntax, and warns when a value looks
+like a raw secret.
+
+### Policy
+
+| Key | Default | Meaning |
+|---|---|---|
+| `rules` | `normal` | Approval policy while the environment is in use: `normal` (no extra rules), `ask_writes` (human approval for mutating and destructive tools), `ask_all` (approval for every tool except loop-local ones), `read_only` (mutating and destructive tools denied). |
+| `fence` | `open` | Containment dial. See [Fence](#fence-and-sandboxing). |
+| `auto_off` | none | A duration (`15m`, `2h`) after which the environment switches itself off for the chat. Must be greater than zero. |
+| `presets` | `["toolchain-caches"]` | Built-in sandbox grants for guarded chats. `toolchain-caches` lets compilers and package managers reach their caches; `[]` removes it. |
+| `allow_listen` | `[]` | Loopback TCP ports a guarded process may bind (`[3000, 8080]`). |
+| `upstream_proxy` | none | An `http://host:port` the session proxy chains through. |
+| `allow_host_automation` | `false` | Whether `computer_*`, `applescript` and similar host-automation tools work while the chat is guarded. |
+| `discoverable` | `true` | When `false`, `env_search_access` returns only items already in the session. |
+| `inherit_to_subagents` | `false` | Legacy. Child sessions are now clamped to a subset of their parent's environments regardless. |
+| `guard` | derived | `off` or `sandboxed`, computed from the environment and kept only for compatibility; it is not what you set. `vm` is reserved and rejected. |
+
+## Placeholders and secrets
+
+YAML holds placeholders, never values. At activation theuth expands them in
+memory into a `0600` file under `<runtime>/env/<session>/` (the per-user runtime
+directory, `theuth/env/`, or the temp directory when none exists) and registers
+each value with the output scrubber, so a value that echoes back in a tool
+result is masked. An environment can use vault secrets and
+[external secrets](/docs/reference/secrets#external-secret-backends) the same
+way a tool argument can. An agent testing a **draft** with `env_test` never
+gets secret references expanded.
+
+## Parent and Machine
+
+Every environment has a `parent` (default `machine`). **Machine** is an
+implicit, always-approved root named `machine`; the name is reserved and it
+cannot be created, edited, archived or deleted. A child may only **narrow** its
+parent: every secret, AWS profile, kube context, MCP server, socket, keychain,
+login, path grant and host rule it keeps must already exist in the parent's
+effective set, `rules` and `fence` may only get stricter, and
+`allow_host_automation` may not be turned on if the parent has it off.
+`env_put` and approval reject a widening with an error that names the offending
+item; cycles and missing or archived parents are rejected too. A child whose
+parent is not `machine` requires that parent to have an approved snapshot.
+
+### Machine inventory
+
+`<data_dir>/environments/machine.<engine>.inventory.yaml` records what exists
+on this computer — metadata only (`engine`, `scanned_at_ms`, and `items` such as
+AWS profile names, kube contexts, key paths, MCP servers), never values. It
+powers parent diffs, the pickers in the editor, `env_search_access` and the
+default credential-hiding list. Save one with the `env_inventory_put` tool
+(ask an agent to rescan this machine); the Machine page in Vault › Environments
+shows what was found, or says the inventory has not been scanned yet.
+
+## Fence and sandboxing
+
+`policy.fence` is the one containment dial. The UI labels it **Network**:
+
+| `fence` | UI label | Files | Network |
+|---|---|---|---|
+| `open` | normal | Normal, except the credential locations below and the theuth data directory, which are hidden from the chat | Unrestricted |
+| `standard` | public only (no LAN) | Same as `open` | Public internet through the session proxy; private, LAN and tailnet addresses denied unless listed; cloud metadata always denied |
+| `strict` | listed hosts only | Allow-list only: listed `path` grants, the session working directory and repo, config files, and presets | Allow-list only: listed `host` rules |
+
+An environment's chat is **sandboxed** when its fence is `standard` or
+`strict`, or when it hides credential locations; otherwise rules are advisory.
+The Machine root is never sandboxed. Sandboxing wraps every `shell`, PTY,
+environment-bound stdio MCP server and ACP harness spawn in `t guard-exec`
+(macOS Seatbelt, Linux user and mount namespaces with a Landlock fallback; the
+`nono` crate for `strict`) plus a per-session loopback proxy that carries
+HTTP, CONNECT and SOCKS5 traffic with its own DNS resolution, so every
+resolved IP is checked against the rules. `HISTFILE` is set to `/dev/null`.
+
+What this means in practice:
+
+- **Credential locations hidden.** Unless an environment grants one back with
+  a `path` or `login.grants` entry, the chat cannot read the usual credential
+  files: AWS (`~/.aws/credentials`, `config`, `sso/cache`, `cli/cache`), gcloud,
+  Azure, `~/.kube/config`, SSH private keys (`~/.ssh/id_*`; `config` and
+  `known_hosts` stay usable), Docker and Podman auth, `gh` and `glab`
+  tokens, `~/.git-credentials`, `~/.netrc`, npm, PyPI, pip, uv, cargo, helm,
+  Terraform, OpenTofu, Pulumi, Postgres and MySQL password files, Vault
+  tokens, 1Password, Cloudflare, Vercel, Fly, doctl, hcloud, ArgoCD, rclone,
+  `s3cmd`, `mc`, `~/.boto` — plus `~/.theuth` itself. The list the chat is
+  actually denied (`hidden_paths`) is shown on the environment's page.
+- **`shell` state across calls.** A guarded `shell` runs each call through
+  `guard-exec`: the working directory and exported variables persist; functions,
+  aliases, unexported locals and background jobs do not.
+- **Nested sandboxes.** macOS refuses a sandbox inside a sandbox (exit 71), so
+  coding harnesses started inside a sandboxed chat must run with their own
+  sandbox off (Claude Code `sandbox.enabled: false`, Codex
+  `--sandbox danger-full-access`); managed ACP harnesses get this
+  automatically.
+- **Windows.** The sandbox is Unix-only: `fence: standard` and `strict` fail
+  closed with an error rather than downgrade; `open` works.
+- **Guarded chats cannot change environments.** `env_put`, `env_test` and
+  `env_inventory_put` are refused from a guarded session; the agent uses
+  `env_request_access` (below) or asks you.
+
+### Host rules
+
+`[!]<pattern>[:port]` where the pattern is an exact host or IP, a CIDR range, a
+leading wildcard (`*.example.com`, one or more labels), a mid-label wildcard
+(`a.*.example.com`, each `*` exactly one label) or a bare `*` (any public
+host). A leading `!` is a deny, and any deny beats an allow. Without a port,
+any port matches. Loopback, RFC 1918, link-local (including cloud metadata
+`169.254.169.254`), `0.0.0.0/8`, unique-local and `localhost` / `*.localhost`
+targets are never matched by `*` or a wildcard; only an explicit CIDR or exact
+host or IP rule opens one. Legacy numeric IPv4 spellings (`2852039166`,
+`0x7f.1`) and IPv4-mapped IPv6 are normalized so they cannot slip past.
+
+## Approval and lifecycle details
+
+- **Revisions.** Every write bumps `revision`. Approval sets `status: approved`
+  and `approved_revision` to the current revision and writes the pinned snapshot
+  `environments/approved/<name>.<revision>.yaml`.
+- **Editing an approved environment** makes the file a draft again, but chats
+  that use it keep running the **approved snapshot** until the new revision is
+  approved. A new activation also uses the snapshot; a draft that was never
+  approved cannot be activated.
+- **Who approves.** Approval is a direct human press (the desktop or app UI).
+  If the owner API is called over an internal or forwarded connection instead,
+  theuth raises a human-only `env.approve` card.
+- **Archive.** An archived environment cannot be activated, approved or used as
+  a default; chats carrying it are **paused**. Unarchiving restores `approved`
+  only if the file is still at its approved revision, otherwise `draft`.
+- **Delete** removes the file and detaches it from every chat using it.
+- **`env_test`.** An agent may test a draft (run sandboxed, secrets not
+  expanded) or an approved environment that is **active in its session**; a
+  person can test anything from the UI. Each command probe has a 30 second
+  limit. The report has one row per probe (`command`, `deny_path` or
+  `deny_host`) with `ok` and a detail line, and `passed` overall.
+
+## Activating an environment
+
+**In the app.** The composer's **Environments** control opens a sheet listing
+approved environments (plus any pinned *available* ones) with a toggle each;
+active ones show as chips. Turning one on needs your press; an agent cannot do
+it silently. Turning one **off** can widen access back to Machine, so it also
+needs a human press (or a confirmation card), and can be deferred until running
+jobs finish (`after_jobs`). The **Extend** action resets an `auto_off` timer
+(up to 8 hours).
+
+**From an agent.** `env_request` asks for activation of approved environments
+on the current session. It is human-only: your press on the card activates, and
+drafts are rejected with a message to use `env_draft` first.
+
+**Per call.** Credentials and approval rules of an environment apply only to
+calls that use it. For `shell`, `start` and `show_pty` pass `env`: a name, a
+list of names, or (legacy) a map of one-off variables:
+
+```json
+{ "command": "kubectl get pods", "env": ["acme-staging"] }
+```
+
+Omit `env` for commands that need nothing: they run without the environment's
+variables, secrets, files, sockets and approval rules, and a PTY started
+without it never gets them. Naming an inactive environment is an error that
+lists the active ones. MCP calls to a listed server, file tools aimed at an
+explicit `path` grant, network tools matching a positive `host` rule and
+`env_*` tools acting on the environment are attributed automatically. When a
+call touches several environments the strictest `rules` wins
+(`read_only` > `ask_all` > `ask_writes` > `normal`); an unattributed call
+follows only the session's normal approval settings.
+
+**Several at once.** Kubeconfigs merge into one file (contexts, clusters and
+users union; a name clash is an error), AWS config and credentials merge by
+profile section (clash is an error), plain `var` / `secret` key clashes fail
+activation, `path` and `host` rules union (any `!` deny wins), `mcp` servers
+union, and the strictest `fence` applies to the whole chat.
+
+**Subagents** get at most the environments of their parent (narrow only).
+
+### Per-project and routine defaults
+
+- **Projects.** In a project's detail page, **Default environments** sets each
+  approved environment to *off*, *available* (a one-tap chip in the new-chat
+  sheet) or *on* (activated in every new chat in the project). See
+  [Projects](/docs/workspace/projects). Workspaces can carry the same defaults.
+  A new chat resolves them as: your explicit toggles, else the union of project
+  and workspace defaults (*on* beats *available*), else Machine. Archived
+  environments are dropped, and defaults naming an environment not defined on
+  this machine are skipped.
+- **Routines.** The `environments:` front-matter key of a
+  [schedule](/docs/automation/schedules) lists names activated on the run's
+  session at fire start. Before an unattended fire theuth checks them; the run
+  aborts if one is archived, `ask_all`, has an expired sign-in or is unverified.
+
+## Sign-in flows
+
+Interactive sign-ins (`aws sso login`, `gcloud auth login`, `az login`,
+`tsh login`, `argocd login --sso`, `op signin`) cannot run inside a sandbox and
+are never run by an agent. Model them as a `login` primitive:
+
+```yaml
+- kind: login
+  name: corp-sso                                      # unique in the environment, same slug rule as name
+  command: "aws sso login --sso-session corp"         # runs outside the sandbox, on your press only
+  check: "aws sts get-caller-identity --profile prod" # exit 0 = signed in; 15 s timeout
+  device_code: false                                  # true: show the device URL and code on the card
+  interactive: true                                   # default: a visible terminal for MFA and passphrases
+  grants:                                             # extra cache access for sandboxed chats
+    - { glob: "~/.aws/cli/cache/**", access: readwrite }
+```
+
+An agent that finds a session expired calls `env_login`, which only posts a
+sign-in card; you press it and theuth runs `command`. Active environments with
+a `check` are re-checked every ten minutes and the chip shows when a sign-in
+has expired (the owner API can also run the checks on demand). For AWS SSO
+sessions theuth works out the exact cache file for the session so other
+organisations' tokens stay hidden.
+
+## Asking for more access
+
+When a guarded call fails for lack of access, the agent does not widen the
+environment itself. It calls `env_search_access` (metadata only: vault and
+external secret names, the Machine inventory, MCP servers, other approved
+environments) and then `env_request_access` with a one-line reason. The request
+appears as a card in chat and in the Attention inbox with three human-only
+choices:
+
+- **Add to `<env>`** — writes a new approved revision on the environment and
+  every ancestor that must widen (parent first), re-materializes live sessions.
+- **This session only** — an ephemeral grant, gone when the chat ends or the
+  environment is toggled off.
+- **Deny** — optionally with a note the agent sees in `env_list`.
+
+Identical pending requests are deduplicated. `env_search_access` takes `query`
+and `kinds` (`vault_secret`, `external_secret`, `aws_profile`, `kube_context`,
+`ssh_key`, `gcloud_config`, `azure`, `docker_auth`, `git_host`, `env_secret`,
+`mcp_server`, `host`, `path`, `environment`).
+
+## Tools
+
+All are `env_*` tools registered by the environments plugin. See
+[Tools and permissions](/docs/reference/tools-permissions) for how risk classes
+interact with `tools.policy`.
+
+| Tool | Risk | Arguments | Notes |
+|---|---|---|---|
+| `env_list` | read_only | none | Names, titles, status, rules, guard, check state and which are active here; also this session's recent access requests. |
+| `env_get` | read_only | `name` | Full definition (placeholders intact, never values) and the last checks. |
+| `env_put` | mutating | `env` | Writes `<name>.yaml` as a draft. Refused from a guarded session and for the name `machine`. |
+| `env_test` | mutating | `name`, `commands?`, `deny_paths?`, `deny_hosts?` | Probes as above; stores the report on the file. |
+| `env_draft` | read_only | `names`, `summary?` | Shows the draft card (primitive summary, check badges, Approve). |
+| `env_request` | mutating, **human-only** | `names`, `reason` | Asks you to activate approved environments on this session. |
+| `env_login` | mutating, **human-only** | `env`, `login`, `reason?` | Posts a sign-in card; never runs the command. |
+| `env_inventory_put` | mutating | `inventory` | Saves the Machine inventory. Refused from a guarded session. |
+| `env_search_access` | read_only | `query?`, `kinds?` | Metadata search, described above. |
+| `env_request_access` | mutating | `env?`, `items`, `reason`, `scope?` | `items` is a list of `{kind, name}`; `scope` is `env` (default) or `session`; `env` may be omitted when exactly one is active. |
+
+Human-only tools always need your own answer; see
+[Tools and permissions](/docs/reference/tools-permissions). The bundled
+[`environments` skill](/docs/reference/skills) teaches an agent the workflow:
+discover with metadata only, compose the smallest environment, `env_test` both
+reachability and the boundaries (`deny_paths`, `deny_hosts`), then `env_draft`
+and wait for your approval; it also carries a catalogue of where common CLIs
+keep credentials.
+
+## Vault › Environments
+
+- **Vault › Environments** (`/vault/environments`) lists every environment with
+  its status, rules, fence, sandbox state and a **Machine** row. From here you
+  create, edit, test, approve, archive and delete.
+- An environment's page (`/settings/environments/<name>`) has tabs
+  **Composition** (the editor for primitives and policy), **Effective access**
+  (what the chat can reach, with a probe for hosts and paths), **Checks**,
+  **History** and **Used by** (the chats using it).
+- **New from parent** creates a child that starts as a narrowing of an
+  existing environment.
+- **Settings › Security › Environments** is a machine-scoped summary that points
+  you to Vault › Environments; it is not copied between machines.
+- The Attention inbox carries pending access requests.
+
+## Data directory
+
+| Path | Contents |
+|---|---|
+| `environments/<name>.yaml` | The definition (the latest revision, draft or approved) |
+| `environments/approved/<name>.<revision>.yaml` | The pinned approved snapshots (an older `.approved/` directory is still read) |
+| `environments/machine.<engine>.inventory.yaml` | The Machine inventory |
+| `environments/access-requests/` | Access requests and their outcomes |
+| `environments/.allow-patterns/` | Per-session command-prefix allow patterns (one hour at most) |
+| `<runtime>/env/<session>/` | Materialized files and secrets for a live chat, `0600`; swept at startup |
+
+## Configuration
+
+There is no `environments:` section in `config.yaml`: behaviour lives in each
+environment's `policy`. The plugin starts after `guard`, `tools` and `secrets`,
+and before `agent`. Because the files are plain YAML in the data directory,
+editing one by hand is possible, but a hand edit is validated like any other
+write and returns to `draft`; use the UI or `env_put` instead.
+
+## Related
+
+- [Secrets](/docs/reference/secrets) — the placeholders environments carry
+- [MCP](/docs/reference/mcp) — servers an environment unhides
+- [Tools and permissions](/docs/reference/tools-permissions) — risk classes and human-only tools
+- [Security](/docs/reference/security) — the overall trust model
+- [Projects](/docs/workspace/projects) and [Schedules](/docs/automation/schedules) — default and unattended activation

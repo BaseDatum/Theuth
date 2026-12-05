@@ -9,6 +9,7 @@
     "skills",
     "plugins",
     "secrets",
+    "environments",
     "security",
     "sync",
     "cli",
