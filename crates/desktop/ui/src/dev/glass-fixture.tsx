@@ -1,5 +1,7 @@
 // Dev visual check for 198-faithful CSS Liquid Glass: `bun run dev` then open `/src/dev/glass-fixture.html`.
 // Toggle glass on/off, dark/light theme, collapsed sidebar rail, and simulated macOS desktop wallpaper vs opaque fallback.
+// Composer fade checks: `?long=1&scroll=bottom&popups=off` puts the last message at the dock; `&drawer=on` adds the drawer's dash row
+// (grabber pill + dashes) at the dock's top; `&live=1` wraps the transcript in the extra flex row LiveSession has beside its stream rail.
 import '@/styles.css'
 import { StrictMode, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -23,6 +25,8 @@ function GlassFixture() {
   const [collapsed, setCollapsed] = useState(false)
   const [showSlash, setShowSlash] = useState(() => params.get('popups') !== 'off')
   const scrollerRef = useRef<HTMLDivElement>(null)
+  const drawer = params.get('drawer') === 'on'
+  const live = params.get('live') === '1'
 
   useLayoutEffect(() => {
     const root = document.documentElement
@@ -233,6 +237,7 @@ function GlassFixture() {
               </div>
             </header>
 
+            <div className={live ? 'flex min-h-0 min-w-0 flex-1' : 'contents'}>
             <div className="relative min-h-0 flex-1">
               <div ref={scrollerRef} className="h-full overflow-x-hidden overflow-y-auto px-6">
                 <div className="mx-auto flex w-full max-w-[740px] flex-col gap-5 py-6">
@@ -279,6 +284,11 @@ function GlassFixture() {
                   </div>
                   {params.get('long') === '1' && (
                     <div className="space-y-3 text-sm leading-6 text-foreground">
+                      {Array.from({ length: 6 }, (_, i) => (
+                        <p key={i}>
+                          Earlier line {i + 1}: the transcript keeps going above so the scroller overflows and the last message rests at the composer dock, the way a long chat does.
+                        </p>
+                      ))}
                       <p>
                         Messages scrolling past the bottom of the transcript dissolve smoothly into the composer dock backdrop instead of clipping along a hard horizontal line.
                       </p>
@@ -293,10 +303,32 @@ function GlassFixture() {
                 </div>
               </div>
             </div>
+            </div>
 
             {/* Quiet floating composer (16px radius, 1px hairline border) + slash popover */}
             <div data-composer-dock="" className="relative flex w-full shrink-0 flex-col">
-              <div className="mx-auto w-full max-w-[740px] shrink-0 px-6 pb-5 pt-2">
+              {drawer && (
+                // BackgroundArea's dash row verbatim (classes included): 24px tall, the 5px pill centred in the grabber button.
+                <div data-dash-row="" className="mx-auto grid min-h-6 w-full max-w-[768px] shrink-0 select-none grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end px-4 text-xs text-fg-tertiary">
+                  <div className="pointer-events-none -mr-3 flex min-w-0 items-end justify-end gap-1.5">
+                    <div className="tray-dash-side tray-dash-left pointer-events-none relative z-10 flex min-w-0 items-end justify-end gap-[7px] py-1">
+                      <span className="h-4 w-6 rounded-full bg-fg-tertiary/50" />
+                      <span className="h-4 w-6 rounded-full bg-fg-tertiary/50" />
+                    </div>
+                  </div>
+                  <button type="button" aria-label="Show background activity" className="group relative flex h-6 w-20 shrink-0 cursor-pointer touch-manipulation select-none items-center justify-center rounded-md outline-none after:absolute after:-inset-y-2.5 after:-inset-x-1">
+                    <span className="tray-grabber-pill h-[5px] w-12 rounded-full bg-fg-tertiary/40 group-hover:bg-fg-secondary group-active:bg-fg-secondary" />
+                  </button>
+                  <div className="tray-dash-side tray-dash-right pointer-events-none relative z-10 -ml-3 flex min-w-0 items-end gap-3">
+                    <div className="flex min-w-0 flex-wrap-reverse items-end justify-start gap-x-[7px] py-1">
+                      <span className="h-4 w-6 rounded-full bg-fg-tertiary/50" />
+                      <span className="h-4 w-6 rounded-full bg-fg-tertiary/50" />
+                    </div>
+                  </div>
+                </div>
+              )}
+              {/* The real composer wrapper: `mx-auto w-full max-w-[768px] px-4 pb-2`, no top padding, so its top edge is the dock's. */}
+              <div className="mx-auto w-full max-w-[740px] shrink-0 px-6 pb-5">
                 <div
                   data-composer=""
                   className="relative rounded-2xl border border-border-subtle bg-elevated px-4 pt-3 pb-2.5 shadow-sm"
