@@ -478,10 +478,18 @@ s3_cp() { # src dest — content type from the destination key; DRY_RUN prints
 
 if [[ "$RESUME" == "1" ]]; then
   echo "==> resume: sign skipped; only what $S3_VER/ is missing is uploaded"
+  # A CI re-run lands on a fresh runner: dist/ has none of the first attempt's .sig files or SHA256SUMS
+  # (v2.39.4 attempt 2 died here). Take what that attempt already published; only a signature that is in
+  # neither place stops the resume.
+  fetch_published() {
+    [[ -s "$DIST/$1" ]] && return 0
+    "${AWS[@]}" s3 cp "$S3_VER/$1" "$DIST/$1" --only-show-errors >/dev/null 2>&1 && [[ -s "$DIST/$1" ]] \
+      && echo "    fetched $1 from $S3_VER/"
+  }
   for f in ${SIGNED[@]+"${SIGNED[@]}"}; do
-    [[ -s "$DIST/$f.sig" ]] || { echo "error: $DIST/$f.sig missing — cannot resume" >&2; exit 1; }
+    fetch_published "$f.sig" || { echo "error: $f.sig is neither in $DIST/ nor in $S3_VER/ — cannot resume" >&2; exit 1; }
   done
-  [[ -s "$DIST/SHA256SUMS" ]] || { echo "error: $DIST/SHA256SUMS missing — cannot resume" >&2; exit 1; }
+  fetch_published SHA256SUMS || { echo "error: SHA256SUMS is neither in $DIST/ nor in $S3_VER/ — cannot resume" >&2; exit 1; }
   # The object set a finished release holds. Published objects are never rewritten (the prefix stays
   # immutable); a missing one — the .dmg the timeout killed, its SHA256SUMS, every .sig after it — goes up.
   RESUME_SET=(${SIGNED[@]+"${SIGNED[@]}"} "$DMG" ${LINUX_DESKTOP[@]+"${LINUX_DESKTOP[@]}"} ${LEGAL[@]+"${LEGAL[@]}"} SHA256SUMS)
