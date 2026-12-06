@@ -937,7 +937,7 @@ pub struct TaskEventsArgs {
     /// Filter by event kind(s) (`comment`, `note`, `state`, `owner`, `wake`, `checkout`, …).
     #[serde(default)]
     pub kinds: Option<StringOrList>,
-    /// Maximum rows to return (default 500, max 2000). Ordered by `at_ms` ascending.
+    /// Maximum rows to return (default 500, max 2000). Ordered by `hlc` ascending.
     #[serde(default)]
     pub limit: Option<u32>,
 }
@@ -959,7 +959,7 @@ impl Tool for TaskEventsTool {
          `task_id`, `at_ms`, `actor`, `kind` (`comment` | `note` | `state` | `owner` | `wake` | \
          `checkout` | …), `text` (full comment/note text from `task_thread_entries` when present, else \
          the event diff), and `truncated` (`true` when only a legacy 80-char snippet exists). Filter \
-         with optional `since_ms` (inclusive) and `kinds`; ordered by `at_ms` ascending, default limit 500."
+         with optional `since_ms` (inclusive) and `kinds`; ordered by `hlc` ascending, default limit 500."
             .into()
     }
 

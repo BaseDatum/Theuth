@@ -345,9 +345,10 @@ async fn tail_rows(pool: &SqlitePool) -> anyhow::Result<Vec<Tailed>> {
     let last = match last {
         Some((n,)) => n,
         None => {
-            let (head,): (i64,) = sqlx::query_as("SELECT COALESCE(MAX(id), 0) FROM task_events")
-                .fetch_one(pool)
-                .await?;
+            let (head,): (i64,) =
+                sqlx::query_as("SELECT COALESCE(MAX(seq), 0) FROM task_events_seq")
+                    .fetch_one(pool)
+                    .await?;
             sqlx::query("INSERT INTO activity_cursor (id, last_event) VALUES (1, ?)")
                 .bind(head)
                 .execute(pool)
@@ -368,8 +369,11 @@ async fn tail_rows(pool: &SqlitePool) -> anyhow::Result<Vec<Tailed>> {
         Option<String>,
     );
     let rows: Vec<R> = sqlx::query_as(
-        "SELECT e.id, e.task, e.at_ms, e.actor, e.session, e.field, e.before, e.after, t.title, t.parent \
-         FROM task_events e LEFT JOIN tasks t ON t.id = e.task WHERE e.id > ? ORDER BY e.id LIMIT ?",
+        "SELECT s.seq, e.task, e.at_ms, e.actor, e.session, e.field, e.before, e.after, t.title, t.parent \
+         FROM task_events_seq s \
+         JOIN task_events e ON e.id = s.event_id \
+         LEFT JOIN tasks t ON t.id = e.task \
+         WHERE s.seq > ? ORDER BY s.seq LIMIT ?",
     )
     .bind(last)
     .bind(TAIL_BATCH)

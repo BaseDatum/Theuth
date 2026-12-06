@@ -212,6 +212,14 @@ impl Store {
         self
     }
 
+    fn hlc_origin(&self) -> String {
+        if let Some(clk) = &self.local_clock {
+            clk.origin.clone()
+        } else {
+            HLC_ORIGIN.get().map_or("local", String::as_str).to_owned()
+        }
+    }
+
     fn stamp_hlc(&self, now_ms: u64, observed: Option<&replica::Hlc>) -> String {
         let tick = |g: &mut (u64, u32)| {
             if let Some(seen) = observed
@@ -414,12 +422,24 @@ impl Store {
         Ok(rows.into_iter().map(Task::from).collect())
     }
 
-    /// Append one event.
+    /// Append one event, stamping a uuidv7 `id`, `origin`, and causal `hlc`.
     pub async fn add_event(&self, task: &TaskId, e: &TaskEvent) -> anyhow::Result<()> {
+        let mut conn = self.pool.acquire().await?;
+        let prev_hlc_text: Option<String> =
+            sqlx::query_scalar("SELECT MAX(hlc) FROM task_events WHERE task = ?")
+                .bind(&task.0)
+                .fetch_optional(&mut *conn)
+                .await?
+                .flatten();
+        let prev_hlc = prev_hlc_text.as_deref().and_then(replica::Hlc::parse);
+        let next_hlc = self.stamp_hlc(e.at_ms, prev_hlc.as_ref());
+        let origin = self.hlc_origin();
+        let id = uuid::Uuid::now_v7().to_string();
         sqlx::query(
-            "INSERT INTO task_events (task, at_ms, actor, session, field, before, after) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO task_events (id, task, at_ms, actor, session, field, before, after, origin, hlc) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
+        .bind(&id)
         .bind(&task.0)
         .bind(e.at_ms as i64)
         .bind(&e.actor)
@@ -427,12 +447,14 @@ impl Store {
         .bind(&e.field)
         .bind(&e.before)
         .bind(&e.after)
-        .execute(&self.pool)
+        .bind(&origin)
+        .bind(&next_hlc)
+        .execute(&mut *conn)
         .await?;
         Ok(())
     }
 
-    /// Events of `task`, oldest first.
+    /// Events of `task`, ordered by `hlc` ascending (then `id`).
     pub async fn events(&self, task: &TaskId) -> anyhow::Result<Vec<TaskEvent>> {
         type R = (
             i64,
@@ -444,7 +466,7 @@ impl Store {
         );
         let rows: Vec<R> = sqlx::query_as(
             "SELECT at_ms, actor, session, field, before, after FROM task_events \
-             WHERE task = ? ORDER BY id",
+             WHERE task = ? ORDER BY hlc ASC, id ASC",
         )
         .bind(&task.0)
         .fetch_all(&self.pool)
@@ -757,13 +779,21 @@ impl Store {
             .collect())
     }
 
-    /// 182 D7: ids of tasks with a local `created` event (task_events never
-    /// replicates: the task was created on this engine) at or after `since_ms`.
-    pub async fn created_here(&self, since_ms: u64) -> anyhow::Result<HashSet<String>> {
+    /// 182 D7: ids of tasks with a local `created` event at or after `since_ms`
+    /// (`origin IS NULL` for pre-0014 rows, `'local'` before `SetEngine`, or
+    /// matching `engine`; excludes peer-replicated rows).
+    pub async fn created_here(
+        &self,
+        since_ms: u64,
+        engine: &str,
+    ) -> anyhow::Result<HashSet<String>> {
         let rows: Vec<(String,)> = sqlx::query_as(
-            "SELECT DISTINCT task FROM task_events WHERE field = 'created' AND at_ms >= ?",
+            "SELECT DISTINCT task FROM task_events \
+             WHERE field = 'created' AND at_ms >= ?1 \
+               AND (origin IS NULL OR origin = 'local' OR origin = ?2)",
         )
         .bind(since_ms as i64)
+        .bind(engine)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(|(t,)| t).collect())
@@ -920,7 +950,7 @@ impl Store {
     }
 
     /// Raw `task_events` rows across `tasks`, optionally bounded by `since_ms` (inclusive) and
-    /// `kinds` (`task_events.field`), ordered by `at_ms ASC, id ASC`.
+    /// `kinds` (`task_events.field`), ordered by `hlc ASC, id ASC`.
     pub async fn events_for_tasks(
         &self,
         tasks: &[TaskId],
@@ -939,7 +969,7 @@ impl Store {
              WHERE task IN (SELECT value FROM json_each(?1)) \
                AND (?2 IS NULL OR at_ms >= ?2) \
                AND (?3 IS NULL OR field IN (SELECT value FROM json_each(?3))) \
-             ORDER BY at_ms ASC, id ASC",
+             ORDER BY hlc ASC, id ASC",
         )
         .bind(ids_json)
         .bind(since_ms.map(|v| v as i64))
@@ -1076,5 +1106,206 @@ mod tests {
             },
             "old row pruned"
         );
+    }
+
+    /// Migration 0014 preserves pre-existing `task_events` rows with valid
+    /// uuidv7 ids and sortable HLCs, preserves `activity_cursor.last_event`,
+    /// distinguishes local vs peer `created_here`, and ensures the local
+    /// `activity` tail sees peer-arrived events once (even with an older HLC).
+    #[tokio::test]
+    async fn migration_0014_preserves_rows_and_activity_tail_sees_peer_events_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.sqlite");
+
+        // Create a pre-0014 database by applying migrations 1..=13 directly.
+        let opts = super::SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true);
+        let raw_pool = super::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS _sqlx_migrations (
+                version BIGINT PRIMARY KEY,
+                description TEXT NOT NULL,
+                installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                success BOOLEAN NOT NULL,
+                checksum BLOB NOT NULL,
+                execution_time BIGINT NOT NULL
+            )",
+        )
+        .execute(&raw_pool)
+        .await
+        .unwrap();
+        let migrator = sqlx::migrate!("./migrations");
+        for m in migrator.iter().filter(|m| m.version < 14) {
+            sqlx::raw_sql(m.sql.clone())
+                .execute(&raw_pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+                 VALUES (?, ?, 1, ?, 0)",
+            )
+            .bind(m.version)
+            .bind(&*m.description)
+            .bind(&*m.checksum)
+            .execute(&raw_pool)
+            .await
+            .unwrap();
+        }
+
+        // Seed 3 pre-existing rows (two sharing at_ms = 1_700_000_000_000) and
+        // an activity cursor that already processed rows 1 and 2 (leaving row 3 untailed).
+        let legacy_task = super::TaskId::new();
+        sqlx::query(
+            "INSERT INTO task_events (id, task, at_ms, actor, session, field, before, after) VALUES
+                (1, ?1, 1700000000000, 'user', NULL, 'created', NULL, 'owner user'),
+                (2, ?1, 1700000000000, 'agent:ops', 's1', 'state', 'todo', 'doing'),
+                (3, ?1, 1700000005000, 'agent:ops', 's1', 'comment', NULL, 'untailled before 0014')",
+        )
+        .bind(&legacy_task.0)
+        .execute(&raw_pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO activity_cursor (id, last_event) VALUES (1, 2)")
+            .execute(&raw_pool)
+            .await
+            .unwrap();
+        raw_pool.close().await;
+
+        // Opening Store runs migration 0014.
+        let store = super::Store::open(&path)
+            .await
+            .unwrap()
+            .with_hlc_origin("engine-a");
+
+        // All 3 pre-existing rows are preserved in exact original order.
+        let events = store.events(&legacy_task).await.unwrap();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0].field, "created");
+        assert_eq!(events[0].actor, "user");
+        assert_eq!(events[1].field, "state");
+        assert_eq!(events[1].actor, "agent:ops");
+        assert_eq!(events[1].before.as_deref(), Some("todo"));
+        assert_eq!(events[1].after.as_deref(), Some("doing"));
+        assert_eq!(events[2].field, "comment");
+        assert_eq!(events[2].after.as_deref(), Some("untailled before 0014"));
+
+        // Every migrated row has a valid RFC 9562 uuidv7 id, valid ascending HLC, and origin NULL.
+        let raw_rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT id, origin, hlc FROM task_events WHERE task = ? ORDER BY hlc ASC, id ASC",
+        )
+        .bind(&legacy_task.0)
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(raw_rows.len(), 3);
+        for (id, origin, hlc) in &raw_rows {
+            let parsed_uuid = uuid::Uuid::parse_str(id).expect("valid uuid");
+            assert_eq!(parsed_uuid.get_version_num(), 7, "uuidv7: {id}");
+            assert_eq!(origin.as_deref(), None, "pre-0014 origin should be NULL");
+            let hlc_str = hlc.as_deref().expect("migrated hlc");
+            assert!(
+                replica::Hlc::parse(hlc_str).is_some(),
+                "valid hlc: {hlc_str}"
+            );
+        }
+        assert!(raw_rows[0].2 < raw_rows[1].2);
+        assert!(raw_rows[1].2 < raw_rows[2].2);
+
+        // Activity cursor preserved: first tail_once sees only row 3, then nothing.
+        let tailed = crate::activity::tail_once(store.pool()).await.unwrap();
+        assert_eq!(tailed.len(), 1);
+        assert_eq!(tailed[0].kind, crate::activity::ActivityKind::TaskCommented);
+        assert_eq!(tailed[0].actor, "agent:ops");
+        assert!(
+            crate::activity::tail_once(store.pool())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // Simulate a peer-replicated event arriving with an OLDER timestamp & HLC
+        // (e.g. after a partition heals) — replica inserts directly into `task_events`.
+        let peer_event_id = uuid::Uuid::now_v7().to_string();
+        let older_peer_hlc = replica::Hlc {
+            wall_ms: 1_699_999_999_000,
+            counter: 0,
+            origin: replica::PeerId("engine-b".into()),
+        }
+        .to_text();
+        sqlx::query(
+            "INSERT INTO task_events (id, task, at_ms, actor, session, field, before, after, origin, hlc)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&peer_event_id)
+        .bind(&legacy_task.0)
+        .bind(1_699_999_999_000_i64)
+        .bind("agent:peer")
+        .bind(Option::<String>::None)
+        .bind("comment")
+        .bind(Option::<String>::None)
+        .bind(Some("arrived from peer"))
+        .bind(Some("engine-b"))
+        .bind(&older_peer_hlc)
+        .execute(store.pool())
+        .await
+        .unwrap();
+
+        // HLC ordering puts the older peer event first in `store.events`, with original actor.
+        let ordered = store.events(&legacy_task).await.unwrap();
+        assert_eq!(ordered.len(), 4);
+        assert_eq!(ordered[0].actor, "agent:peer");
+        assert_eq!(ordered[0].after.as_deref(), Some("arrived from peer"));
+
+        // Local activity tail still sees the late-arriving peer event exactly once.
+        let peer_tail = crate::activity::tail_once(store.pool()).await.unwrap();
+        assert_eq!(peer_tail.len(), 1);
+        assert_eq!(
+            peer_tail[0].kind,
+            crate::activity::ActivityKind::TaskCommented
+        );
+        assert_eq!(peer_tail[0].actor, "agent:peer");
+        assert!(
+            crate::activity::tail_once(store.pool())
+                .await
+                .unwrap()
+                .is_empty(),
+            "peer event must not be tailed more than once"
+        );
+
+        // `created_here` includes pre-0014 local tasks (origin NULL) and excludes peer-created ones.
+        let peer_task = super::TaskId::new();
+        let peer_created_id = uuid::Uuid::now_v7().to_string();
+        let peer_created_hlc = replica::Hlc {
+            wall_ms: 1_700_000_010_000,
+            counter: 0,
+            origin: replica::PeerId("engine-b".into()),
+        }
+        .to_text();
+        sqlx::query(
+            "INSERT INTO task_events (id, task, at_ms, actor, session, field, before, after, origin, hlc)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&peer_created_id)
+        .bind(&peer_task.0)
+        .bind(1_700_000_010_000_i64)
+        .bind("agent:peer")
+        .bind(Option::<String>::None)
+        .bind("created")
+        .bind(Option::<String>::None)
+        .bind(Some("owner user"))
+        .bind(Some("engine-b"))
+        .bind(&peer_created_hlc)
+        .execute(store.pool())
+        .await
+        .unwrap();
+
+        let created = store.created_here(0, "engine-a").await.unwrap();
+        assert!(created.contains(&legacy_task.0));
+        assert!(!created.contains(&peer_task.0));
     }
 }
