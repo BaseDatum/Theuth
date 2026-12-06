@@ -68,3 +68,13 @@ test('a pop-out that failed (handed back) leaves the tile ending its shell on cl
   closeTile(id)
   expect(shellClose).toHaveBeenCalledTimes(1)
 })
+
+test('an ordinary New terminal outlives its tile: closing the tile ends nothing and the terminal stays listed to reopen', () => {
+  useUserTerminals.getState().add(term)
+  openStandalonePayload({ kind: 'view', path, title: term.name })
+  expect(usePanes.getState().leaves).toContain(tileLeaf(id))
+  closeTile(id)
+  expect(usePanes.getState().leaves).not.toContain(tileLeaf(id))
+  expect(shellClose).not.toHaveBeenCalled()
+  expect(useUserTerminals.getState().terminals).toEqual([term])
+})
