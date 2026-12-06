@@ -97,7 +97,7 @@ pub trait DeskRouter: Send + Sync {
         let _ = session;
         None
     }
-    /// Every agent name, for `@`-less mentions in comments (67 §7.3).
+    /// Every agent name, for explicit `@name` mentions in comments (67 §7.3; only `@name` wakes an agent).
     fn agents(&self) -> Vec<String> {
         Vec::new()
     }

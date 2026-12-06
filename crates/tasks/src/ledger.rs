@@ -332,6 +332,40 @@ fn agent_name(o: &Owner) -> Option<&str> {
     }
 }
 
+/// Extract roster agent names explicitly mentioned with `@name` in `text`.
+///
+/// Only `@name` wakes an agent: `@` must not be preceded by an alphanumeric
+/// character (so `user@frontend.example` and `é@frontend` do not match), and
+/// the name is the maximal immediately following run of `[A-Za-z0-9_-]`,
+/// matched ASCII case-insensitively against `agents`. All slicing stays on
+/// UTF-8 char boundaries.
+fn mentioned_agents(text: &str, agents: &[String]) -> Vec<String> {
+    if agents.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut prev: Option<char> = None;
+    for (idx, ch) in text.char_indices() {
+        if ch == '@' && !prev.is_some_and(char::is_alphanumeric) {
+            let after = &text[idx + ch.len_utf8()..];
+            let end = after
+                .char_indices()
+                .find(|&(_, c)| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+                .map_or(after.len(), |(i, _)| i);
+            let candidate = &after[..end];
+            if !candidate.is_empty()
+                && let Some(agent) = agents.iter().find(|a| a.eq_ignore_ascii_case(candidate))
+                && seen.insert(agent.as_str())
+            {
+                out.push(agent.clone());
+            }
+        }
+        prev = Some(ch);
+    }
+    out
+}
+
 fn stamp(ms: u64) -> String {
     chrono::DateTime::from_timestamp_millis(ms as i64)
         .map(|t| {
@@ -2337,8 +2371,9 @@ impl Ledger {
 
     /// `task_comment` / `task_note`: a block in the thread. A comment wakes
     /// the owner (and the reviewer under review) unless they wrote it, plus
-    /// every agent named in it; a human comment clears the back-off. A
-    /// progress note bumps `checkout.progress_at` and wakes nobody.
+    /// every agent explicitly mentioned as `@name` (only `@name` wakes an
+    /// agent); a human comment clears the back-off. A progress note bumps
+    /// `checkout.progress_at` and wakes nobody.
     pub async fn comment(
         &self,
         id: &TaskId,
@@ -2426,15 +2461,11 @@ impl Ledger {
         {
             self.wake(&t, r, WakeReason::Comment, actor).await;
         }
-        // `@`-less mentions: a word that is an agent's name.
+        // Explicit `@name` mentions: only `@name` wakes an agent.
         if let Some(router) = &self.router {
             let me = actor.strip_prefix("agent:").unwrap_or("");
-            let words: HashSet<String> = text
-                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-                .map(str::to_ascii_lowercase)
-                .collect();
-            for a in router.agents() {
-                if a != me && words.contains(&a) && woken.insert(a.clone()) {
+            for a in mentioned_agents(text, &router.agents()) {
+                if !a.eq_ignore_ascii_case(me) && woken.insert(a.clone()) {
                     self.wake(&t, &Owner::Agent(a), WakeReason::Mention, actor)
                         .await;
                 }
@@ -5661,11 +5692,11 @@ pub(crate) mod tests {
     async fn comment_wakes_owner_reviewer_and_mentions() {
         let mut r = rig().await;
         let t = r.task("agent:ops").await;
-        // the owner's own comment wakes nobody; a mention of lead does
+        // the owner's own comment wakes nobody; an explicit @lead mention does
         r.ledger
             .comment(
                 &t.id,
-                "asking lead about this",
+                "asking @lead about this",
                 false,
                 "agent:ops",
                 Some("s-ops"),
@@ -9724,6 +9755,73 @@ pub(crate) mod tests {
         assert!(
             !wakes_after.contains(&("ops".into(), WakeReason::Mention)),
             "actor self-mention must not wake actor: {wakes_after:?}"
+        );
+    }
+
+    #[test]
+    fn mentioned_agents_utf8_and_edge_cases() {
+        let agents: Vec<String> = vec!["frontend".into(), "ops".into(), "qa_lead".into()];
+        let empty: Vec<String> = Vec::new();
+        let with_hyphen: Vec<String> = vec!["frontend".into(), "frontend-x".into()];
+
+        // Bare words never match.
+        assert_eq!(mentioned_agents("frontend", &agents), empty);
+        assert_eq!(
+            mentioned_agents(
+                "frontend `anthropic/claude-sonnet-5-5`, backends look good",
+                &agents
+            ),
+            empty
+        );
+
+        // Standard explicit `@name` forms and ASCII case-insensitivity.
+        assert_eq!(
+            mentioned_agents("@frontend please look", &agents),
+            vec!["frontend"]
+        );
+        assert_eq!(mentioned_agents("@Frontend", &agents), vec!["frontend"]);
+        assert_eq!(mentioned_agents("(@frontend)", &agents), vec!["frontend"]);
+        assert_eq!(mentioned_agents("@frontend,", &agents), vec!["frontend"]);
+        assert_eq!(mentioned_agents("@@frontend", &agents), vec!["frontend"]);
+        assert_eq!(mentioned_agents("@qa_lead!", &agents), vec!["qa_lead"]);
+        assert_eq!(
+            mentioned_agents("[@frontend](agent:frontend)", &agents),
+            vec!["frontend"]
+        );
+        assert_eq!(mentioned_agents("<@frontend>", &agents), vec!["frontend"]);
+
+        // Trailing `@` and empty inputs do not match or panic.
+        assert_eq!(mentioned_agents("", &agents), empty);
+        assert_eq!(mentioned_agents("@", &agents), empty);
+        assert_eq!(mentioned_agents("trailing @", &agents), empty);
+        assert_eq!(mentioned_agents("@frontend", &empty), empty);
+
+        // Emails and alphanumeric-preceded `@` do not match.
+        assert_eq!(mentioned_agents("email a@frontend.dev", &agents), empty);
+        assert_eq!(mentioned_agents("user@frontend.example", &agents), empty);
+        assert_eq!(mentioned_agents("1@frontend", &agents), empty);
+
+        // Extended `[A-Za-z0-9_-]` tokens must match the whole token, not a prefix.
+        assert_eq!(mentioned_agents("@frontend-x", &agents), empty);
+        assert_eq!(mentioned_agents("@frontend_x", &agents), empty);
+        assert_eq!(
+            mentioned_agents("@frontend-x", &with_hyphen),
+            vec!["frontend-x"]
+        );
+
+        // UTF-8 multi-byte sweep around and directly before/after `@name`.
+        assert_eq!(mentioned_agents("é@frontend", &agents), empty);
+        assert_eq!(mentioned_agents("→@frontend ü", &agents), vec!["frontend"]);
+        assert_eq!(mentioned_agents("@frontendé", &agents), vec!["frontend"]);
+        assert_eq!(mentioned_agents("🔥@frontend", &agents), vec!["frontend"]);
+        assert_eq!(mentioned_agents("@frontend🔥", &agents), vec!["frontend"]);
+        assert_eq!(
+            mentioned_agents("🎉 @frontend 🎉", &agents),
+            vec!["frontend"]
+        );
+        assert_eq!(
+            mentioned_agents("héllo →@Frontend, 👋 @ops & @frontend!", &agents),
+            vec!["frontend", "ops"]
         );
     }
 }
