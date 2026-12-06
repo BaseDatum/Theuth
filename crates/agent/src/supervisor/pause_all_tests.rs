@@ -490,10 +490,7 @@ fn pause_all_survives_restart_and_skips_suspended_turn_resume() {
             parent_finished, 1,
             "spared child result must be delivered exactly once after resume"
         );
-        let open_after = store2
-            .open_turns(crate::store::Scope::Here)
-            .await
-            .unwrap();
+        let open_after = store2.open_turns(crate::store::Scope::Here).await.unwrap();
         assert!(
             open_after.is_empty(),
             "skipped open turns must be closed on resume so a later restart won't replay them; still open: {open_after:?}"
@@ -510,7 +507,10 @@ fn pause_all_survives_restart_and_skips_suspended_turn_resume() {
                 .joined_texts()
                 .is_some_and(|t| t.contains("spared child result body"))
         });
-        assert!(got_spared, "parent transcript must contain spared child result");
+        assert!(
+            got_spared,
+            "parent transcript must contain spared child result"
+        );
     });
 }
 
@@ -1048,23 +1048,21 @@ fn pause_all_holds_inject_as_for_native_and_acp_roots_until_resume() {
         {}
 
         // Deliver job_result wake-ups into both the native root and the stub-ACP root.
-        let mk_result = |session: SessionId, id: &str| {
-            super::Notice::TerminalResult {
+        let mk_result = |session: SessionId, id: &str| super::Notice::TerminalResult {
+            session,
+            event: tools::JobEvent::Finished {
                 session,
-                event: tools::JobEvent::Finished {
-                    session,
-                    id: tools::JobId(id.into()),
-                    command: "echo done".into(),
-                    exit: tools::JobExit::Exited(0),
-                    secs: 1,
-                    output: format!("job output for {id}"),
-                    inline: false,
-                    pty: false,
-                    kind: tools::JobKind::Shell,
-                    files: Vec::new(),
-                    structured: None,
-                },
-            }
+                id: tools::JobId(id.into()),
+                command: "echo done".into(),
+                exit: tools::JobExit::Exited(0),
+                secs: 1,
+                output: format!("job output for {id}"),
+                inline: false,
+                pty: false,
+                kind: tools::JobKind::Shell,
+                files: Vec::new(),
+                structured: None,
+            },
         };
         agents
             .tell(mk_result(native_root, "j-native"))
@@ -1178,9 +1176,9 @@ fn pause_all_holds_route_parked_until_resume() {
         let agents_ref = agents.clone();
         agents
             .ask(With(move |a: &mut Agents| {
-                let ticket = a
-                    .ledger
-                    .admit(root, crate::continuation::InputOrigin::Automatic, None);
+                let ticket =
+                    a.ledger
+                        .admit(root, crate::continuation::InputOrigin::Automatic, None);
                 a.talk.insert(
                     root,
                     super::Talk {
@@ -1416,7 +1414,10 @@ fn pause_all_queued_owner_input_survives_restart_native_and_acp() {
             }
         }
         assert_eq!(native_started, 1, "expected 1 TurnStarted for native chat");
-        assert_eq!(native_finished, 1, "expected 1 TurnFinished for native chat");
+        assert_eq!(
+            native_finished, 1,
+            "expected 1 TurnFinished for native chat"
+        );
         assert_eq!(acp_finished, 1, "expected 1 TurnFinished for ACP chat");
         assert_eq!(
             count_acp_prompts(&acp_log),
@@ -1444,7 +1445,10 @@ fn pause_all_queued_owner_input_survives_restart_native_and_acp() {
             .iter()
             .filter(|(_, m)| m.role == genai::chat::ChatRole::Assistant)
             .count();
-        assert_eq!(assistant_count, 1, "expected 1 assistant reply on native chat");
+        assert_eq!(
+            assistant_count, 1,
+            "expected 1 assistant reply on native chat"
+        );
     });
 }
 
@@ -1565,7 +1569,9 @@ fn pause_all_held_peer_and_routed_wake_survive_restart() {
                 Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == peer_receiver => {
                     peer_finished += 1;
                 }
-                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == routed_receiver => {
+                Ok(Some(AgentEvent::TurnFinished { session, .. }))
+                    if session == routed_receiver =>
+                {
                     routed_finished += 1;
                 }
                 Ok(Some(_)) => {}
@@ -1589,7 +1595,10 @@ fn pause_all_held_peer_and_routed_wake_survive_restart() {
                 .joined_texts()
                 .is_some_and(|t| t.contains("held peer message across restart"))
         });
-        assert!(has_peer_text, "peer receiver transcript must contain held peer text");
+        assert!(
+            has_peer_text,
+            "peer receiver transcript must contain held peer text"
+        );
 
         let routed_msgs = store2.messages(routed_receiver).await.unwrap();
         let has_routed_text = routed_msgs.iter().any(|(_, m)| {
@@ -1597,7 +1606,10 @@ fn pause_all_held_peer_and_routed_wake_survive_restart() {
                 .joined_texts()
                 .is_some_and(|t| t.contains("held routed wake across restart"))
         });
-        assert!(has_routed_text, "routed receiver transcript must contain held job output");
+        assert!(
+            has_routed_text,
+            "routed receiver transcript must contain held job output"
+        );
     });
 }
 
@@ -1735,10 +1747,9 @@ fn pause_all_local_stop_does_not_wait_on_stalled_mesh() {
 
         // Spawn and register a real production Mesh actor on an isolated mesh.sqlite.
         let mesh_db = data_dir.join("mesh.sqlite");
-        let mesh_store =
-            mesh::store::Store::open(&mesh_db, mesh::EngineId("eng-b7".into()))
-                .await
-                .unwrap();
+        let mesh_store = mesh::store::Store::open(&mesh_db, mesh::EngineId("eng-b7".into()))
+            .await
+            .unwrap();
         let test_mesh =
             mesh::start_pause_all_test_mesh(rt.clone(), mesh_store.clone(), None, "eng-b7")
                 .await
@@ -1764,10 +1775,7 @@ fn pause_all_local_stop_does_not_wait_on_stalled_mesh() {
                 root: data_dir.clone(),
                 activity: None,
                 pty_shell: Some(std::path::PathBuf::from("/bin/sh")),
-                program: Some((
-                    std::path::PathBuf::from("/bin/sh"),
-                    vec!["-c".into(), cmd],
-                )),
+                program: Some((std::path::PathBuf::from("/bin/sh"), vec!["-c".into(), cmd])),
                 cell: None,
             })
             .await
@@ -1843,7 +1851,9 @@ fn pause_all_local_stop_does_not_wait_on_stalled_mesh() {
                     })
                     .await;
                 test_mesh.shutdown().await;
-                panic!("PauseAllSet(true) waited on stalled mesh replication instead of engaging locally at once");
+                panic!(
+                    "PauseAllSet(true) waited on stalled mesh replication instead of engaging locally at once"
+                );
             }
         };
         assert!(st.paused);
@@ -1864,7 +1874,10 @@ fn pause_all_local_stop_does_not_wait_on_stalled_mesh() {
                 break;
             }
         }
-        assert!(cancelled, "running turn must be cancelled even while mesh is stalled");
+        assert!(
+            cancelled,
+            "running turn must be cancelled even while mesh is stalled"
+        );
 
         // Verify the agent job was SIGSTOPped ('T') while mesh is STILL stalled.
         let stop_deadline = tokio::time::Instant::now() + Duration::from_secs(2);

@@ -233,9 +233,7 @@ impl Agents {
                 .await;
         }
 
-        if replicate
-            && let Ok(Some(m)) = ActorRef::<mesh::Mesh>::lookup(mesh::MESH_ACTOR)
-        {
+        if replicate && let Ok(Some(m)) = ActorRef::<mesh::Mesh>::lookup(mesh::MESH_ACTOR) {
             let state_rep = state.clone();
             tokio::spawn(async move {
                 if let Err(e) = m.ask(mesh::SetPauseAll(state_rep)).await {
@@ -622,9 +620,8 @@ impl Agents {
             }
             return;
         }
-        let mut all = Vec::with_capacity(
-            self.pause_all_held_persisted.len() + self.pause_all_held.len(),
-        );
+        let mut all =
+            Vec::with_capacity(self.pause_all_held_persisted.len() + self.pause_all_held.len());
         all.extend(self.pause_all_held_persisted.iter().cloned());
         all.extend(
             self.pause_all_held

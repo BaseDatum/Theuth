@@ -802,8 +802,14 @@ async fn pause_all_gates_limits_poller_and_probe() {
 
     let wake_or = Arc::new(Notify::new());
     let wake_probe = Arc::new(Notify::new());
-    hub.inner.sources.lock().push((Source::OpenRouter, wake_or.clone()));
-    hub.inner.sources.lock().push((Source::Probe, wake_probe.clone()));
+    hub.inner
+        .sources
+        .lock()
+        .push((Source::OpenRouter, wake_or.clone()));
+    hub.inner
+        .sources
+        .lock()
+        .push((Source::Probe, wake_probe.clone()));
 
     let t_or = tokio::spawn({
         let (hub, ctx, shutdown) = (hub.clone(), ctx.clone(), shutdown.clone());
@@ -824,7 +830,10 @@ async fn pause_all_gates_limits_poller_and_probe() {
         paused_reqs.len(),
         0,
         "limits pollers must make ZERO network requests while pause_all is ON, got: {:?}",
-        paused_reqs.iter().map(|r| (&r.method, r.url.path())).collect::<Vec<_>>()
+        paused_reqs
+            .iter()
+            .map(|r| (&r.method, r.url.path()))
+            .collect::<Vec<_>>()
     );
 
     // Resume: both OpenRouter usage GET and Anthropic probe POST must run.
@@ -840,7 +849,9 @@ async fn pause_all_gates_limits_poller_and_probe() {
         assert!(
             tokio::time::Instant::now() < deadline,
             "expected both OpenRouter GET and Probe POST after resume, saw: {:?}",
-            reqs.iter().map(|r| (&r.method, r.url.path())).collect::<Vec<_>>()
+            reqs.iter()
+                .map(|r| (&r.method, r.url.path()))
+                .collect::<Vec<_>>()
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
