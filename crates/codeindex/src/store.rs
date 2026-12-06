@@ -31,8 +31,9 @@ pub(crate) fn is_open(path: &Path) -> bool {
 /// Bump on any DDL change; a mismatch deletes the file (60 §4).
 /// 2: `imports.id`, `refs.qualifier` (step 2). 3: receiver-call confidence
 /// and stoplist change stored `refs` rows (step 3). 4: `symbols.moniker`
-/// and the `symbols_tri` trigram table (CI-SEARCH).
-pub const SCHEMA_VERSION: &str = "4";
+/// and the `symbols_tri` trigram table (CI-SEARCH). 5: `files.content_hash`
+/// for racy-mtime and single-file freshness checks.
+pub const SCHEMA_VERSION: &str = "5";
 
 /// Rows per multi-row `INSERT` (≤ 12 binds each; SQLite allows 32 766).
 const ROWS_PER_INSERT: usize = 500;
@@ -41,16 +42,17 @@ const ROWS_PER_INSERT: usize = 500;
 const DDL: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS files (
-  id        INTEGER PRIMARY KEY,
-  path      TEXT NOT NULL UNIQUE,
-  mtime_ns  INTEGER NOT NULL,
-  size      INTEGER NOT NULL,
-  language  TEXT NOT NULL,
-  package   TEXT,
-  lines     INTEGER NOT NULL,
+  id           INTEGER PRIMARY KEY,
+  path         TEXT NOT NULL UNIQUE,
+  mtime_ns     INTEGER NOT NULL,
+  size         INTEGER NOT NULL,
+  content_hash TEXT NOT NULL DEFAULT '',
+  language     TEXT NOT NULL,
+  package      TEXT,
+  lines        INTEGER NOT NULL,
   parse_errors INTEGER NOT NULL DEFAULT 0,
-  is_test   INTEGER NOT NULL DEFAULT 0,
-  rank      REAL NOT NULL DEFAULT 0.0
+  is_test      INTEGER NOT NULL DEFAULT 0,
+  rank         REAL NOT NULL DEFAULT 0.0
 )",
     "CREATE TABLE IF NOT EXISTS symbols (
   id        INTEGER PRIMARY KEY,
@@ -229,6 +231,41 @@ pub async fn known_files(pool: &SqlitePool) -> anyhow::Result<HashMap<String, (i
         .collect())
 }
 
+/// Stored metadata of an indexed file for change detection.
+#[derive(Clone, Debug)]
+pub struct KnownFile {
+    /// `files.id`.
+    pub id: i64,
+    /// `files.mtime_ns`.
+    pub mtime_ns: i64,
+    /// `files.size`.
+    pub size: i64,
+    /// SHA-256 hex of the indexed file bytes (`""` for unparsed `other` files).
+    pub content_hash: String,
+}
+
+/// `files` metadata for change detection: path → [`KnownFile`].
+pub async fn known_file_states(pool: &SqlitePool) -> anyhow::Result<HashMap<String, KnownFile>> {
+    let rows: Vec<(i64, String, i64, i64, String)> =
+        sqlx::query_as("SELECT id, path, mtime_ns, size, content_hash FROM files")
+            .fetch_all(pool)
+            .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, path, mtime_ns, size, content_hash)| {
+            (
+                path,
+                KnownFile {
+                    id,
+                    mtime_ns,
+                    size,
+                    content_hash,
+                },
+            )
+        })
+        .collect())
+}
+
 /// Row counts for `Stats` and the envelope.
 #[derive(Clone, Copy, Debug, Default, FromRow)]
 pub struct Counts {
@@ -275,6 +312,8 @@ pub struct FileWrite<'a> {
     pub mtime_ns: i64,
     /// Sync key.
     pub size: i64,
+    /// SHA-256 hex of the parsed bytes (`""` for unparsed `other` files).
+    pub content_hash: &'a str,
     /// `files.language`.
     pub language: &'a str,
     /// `files.is_test` path heuristic.
@@ -329,11 +368,12 @@ pub async fn apply(
     for w in writes {
         let (lines, parse_errors) = w.parsed.map_or((0, false), |p| (p.lines, p.has_errors));
         let file_id = sqlx::query(
-            "INSERT INTO files (path, mtime_ns, size, language, package, lines, parse_errors, is_test) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO files (path, mtime_ns, size, content_hash, language, package, lines, parse_errors, is_test) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(w.path)
         .bind(w.mtime_ns)
         .bind(w.size)
+        .bind(w.content_hash)
         .bind(w.language)
         .bind(&w.package)
         .bind(lines)
@@ -559,6 +599,12 @@ pub struct FileInfo {
     pub id: i64,
     /// Root-relative path.
     pub path: String,
+    /// `files.mtime_ns`.
+    pub mtime_ns: i64,
+    /// `files.size`.
+    pub size: i64,
+    /// SHA-256 hex of the indexed file bytes (`""` for unparsed `other` files).
+    pub content_hash: String,
     /// `files.language`.
     pub language: String,
     /// Line count.
@@ -569,12 +615,12 @@ pub struct FileInfo {
 
 /// The `files` row for `path`, if indexed.
 pub async fn file(pool: &SqlitePool, path: &str) -> anyhow::Result<Option<FileInfo>> {
-    Ok(
-        sqlx::query_as("SELECT id, path, language, lines, parse_errors FROM files WHERE path = ?")
-            .bind(path)
-            .fetch_optional(pool)
-            .await?,
+    Ok(sqlx::query_as(
+        "SELECT id, path, mtime_ns, size, content_hash, language, lines, parse_errors FROM files WHERE path = ?",
     )
+    .bind(path)
+    .fetch_optional(pool)
+    .await?)
 }
 
 /// One symbol of a file, for the outline tree.

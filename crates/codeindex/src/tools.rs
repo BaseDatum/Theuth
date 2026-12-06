@@ -382,6 +382,79 @@ impl Tool for CodeOutlineTool {
     }
 }
 
+/// Result of checking `rel` on disk against its stored `files` row.
+enum OutlineDisk {
+    /// Stored row matches the current file bytes on disk.
+    Fresh,
+    /// Stored row is stale and no background reconcile is active: re-index `rel`
+    /// via `touch` so the store stays in sync too.
+    NeedsTouch,
+    /// Index reconcile is stale (background/suspect), so parse `rel` directly
+    /// from disk without blocking on the writer lock.
+    ParsedFresh {
+        language: Language,
+        parsed: crate::parse::ParsedFile<'static>,
+    },
+    /// Index reconcile is stale and `rel` is an unparsed (`other`) file.
+    UnparsedFresh { language: Language },
+    /// File is ignored, over `max_file_bytes`, binary/non-UTF-8, or missing.
+    NotIndexable,
+}
+
+fn check_outline_disk(
+    root: &std::path::Path,
+    rel: &str,
+    max_file_bytes: u64,
+    languages: &[String],
+    stored: Option<&store::FileInfo>,
+    index_stale: bool,
+) -> OutlineDisk {
+    let entry = match stored {
+        Some(_) => walk::entry(root, rel, max_file_bytes),
+        None if index_stale => walk::walk_one(root, rel, max_file_bytes),
+        None => None,
+    };
+    let Some(entry) = entry else {
+        return OutlineDisk::NotIndexable;
+    };
+    let parse_cfg = if entry.language != Language::Other
+        && languages.iter().any(|l| l == entry.language.config_name())
+    {
+        entry.language.tags()
+    } else {
+        None
+    };
+    let Some(cfg) = parse_cfg else {
+        return match stored {
+            Some(f) if f.mtime_ns == entry.mtime_ns && f.size == entry.size => OutlineDisk::Fresh,
+            _ if index_stale => OutlineDisk::UnparsedFresh {
+                language: entry.language,
+            },
+            _ => OutlineDisk::NeedsTouch,
+        };
+    };
+    let Ok(bytes) = std::fs::read(root.join(rel)) else {
+        return OutlineDisk::NotIndexable;
+    };
+    if let Some(f) = stored
+        && !f.content_hash.is_empty()
+        && f.content_hash == platform::sha256::hex(&bytes)
+    {
+        return OutlineDisk::Fresh;
+    }
+    if !index_stale {
+        return OutlineDisk::NeedsTouch;
+    }
+    let mut parsers = Parsers::default();
+    match parse(&mut parsers, cfg, entry.language, &bytes) {
+        Some(parsed) => OutlineDisk::ParsedFresh {
+            language: entry.language,
+            parsed,
+        },
+        None => OutlineDisk::NotIndexable,
+    }
+}
+
 impl CodeOutlineTool {
     async fn run(
         &self,
@@ -393,18 +466,126 @@ impl CodeOutlineTool {
             Ok(p) => root::rel_str(&p),
             Err(e) => return Ok(ToolOutput::err(format!("{e:#}"))),
         };
-        let Some(file) = store::file(&ri.pool, &rel).await? else {
+        let not_indexed = || {
             let hint = if r.stale {
                 format!("; {} files still indexing, call again", r.pending)
             } else {
                 String::new()
             };
-            return Ok(ToolOutput::err(format!(
+            ToolOutput::err(format!(
                 "{rel} is not indexed (ignored, over max_file_bytes, or binary{hint})"
-            )));
+            ))
         };
-        let rows = store::outline(&ri.pool, file.id).await?;
-        let imports = store::file_imports(&ri.pool, file.id).await?;
+        let stored = store::file(&ri.pool, &rel).await?;
+        let disk = {
+            let root = ri.root.clone();
+            let rel = rel.clone();
+            let max_file_bytes = self.0.cfg.max_file_bytes;
+            let languages = self.0.cfg.languages.clone();
+            let stored_clone = stored.clone();
+            let index_stale = r.stale;
+            tokio::task::spawn_blocking(move || {
+                check_outline_disk(
+                    &root,
+                    &rel,
+                    max_file_bytes,
+                    &languages,
+                    stored_clone.as_ref(),
+                    index_stale,
+                )
+            })
+            .await?
+        };
+        let (file, rows, imports) = match disk {
+            OutlineDisk::Fresh => {
+                let Some(file) = stored else {
+                    return Ok(not_indexed());
+                };
+                let rows = store::outline(&ri.pool, file.id).await?;
+                let imports = store::file_imports(&ri.pool, file.id).await?;
+                (file, rows, imports)
+            }
+            OutlineDisk::NeedsTouch => {
+                self.0.touch(&ri, std::slice::from_ref(&rel)).await?;
+                let Some(file) = store::file(&ri.pool, &rel).await? else {
+                    return Ok(not_indexed());
+                };
+                let rows = store::outline(&ri.pool, file.id).await?;
+                let imports = store::file_imports(&ri.pool, file.id).await?;
+                (file, rows, imports)
+            }
+            OutlineDisk::ParsedFresh { language, parsed } => {
+                let lang_str = language.as_str();
+                let monikers = crate::parse::monikers(lang_str, &rel, &parsed.symbols);
+                let rows: Vec<OutlineRow> = parsed
+                    .symbols
+                    .iter()
+                    .zip(monikers)
+                    .enumerate()
+                    .map(|(i, (s, moniker))| OutlineRow {
+                        id: i as i64 + 1,
+                        parent_id: s.parent.map(|p| p as i64 + 1),
+                        name: s.name.clone(),
+                        kind: s.kind.to_owned(),
+                        line_start: s.line_start,
+                        line_end: s.line_end,
+                        signature: s.signature.clone(),
+                        exported: s.exported,
+                        moniker,
+                    })
+                    .collect();
+                let prev_imports: HashMap<String, (Option<String>, String)> = match stored {
+                    Some(ref f) => store::file_imports(&ri.pool, f.id)
+                        .await?
+                        .into_iter()
+                        .map(|i| (i.specifier, (i.target, i.provenance)))
+                        .collect(),
+                    None => HashMap::new(),
+                };
+                let imports: Vec<store::OutlineImport> = parsed
+                    .imports
+                    .into_iter()
+                    .map(|i| {
+                        let (target, provenance) = prev_imports
+                            .get(&i.specifier)
+                            .cloned()
+                            .unwrap_or_else(|| (None, "unresolved".to_owned()));
+                        store::OutlineImport {
+                            specifier: i.specifier,
+                            target,
+                            names: i.names.as_ref().and_then(|n| serde_json::to_string(n).ok()),
+                            line: i.line,
+                            provenance,
+                        }
+                    })
+                    .collect();
+                let file = store::FileInfo {
+                    id: 0,
+                    path: rel.clone(),
+                    mtime_ns: 0,
+                    size: 0,
+                    content_hash: String::new(),
+                    language: lang_str.to_owned(),
+                    lines: parsed.lines,
+                    parse_errors: parsed.has_errors,
+                };
+                (file, rows, imports)
+            }
+            OutlineDisk::UnparsedFresh { language } => {
+                let file = store::FileInfo {
+                    id: 0,
+                    path: rel.clone(),
+                    mtime_ns: 0,
+                    size: 0,
+                    content_hash: String::new(),
+                    language: language.as_str().to_owned(),
+                    lines: 0,
+                    parse_errors: false,
+                };
+                (file, Vec::new(), Vec::new())
+            }
+            OutlineDisk::NotIndexable => return Ok(not_indexed()),
+        };
         // Depth-first source order: children follow their parent.
         let mut depth = std::collections::HashMap::with_capacity(rows.len());
         let lines: Vec<String> = rows
