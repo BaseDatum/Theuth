@@ -9,6 +9,7 @@ import { Streamdown } from 'streamdown'
 import { draftSkill, sendRaw } from '@/components/chat/slash'
 import { Page } from '@/components/library/Page'
 import { LOCAL, groupSkills, isEditable, repoDir, splitHarnessCommands } from '@/components/library/grouping'
+import { keepLibraryOrigin } from '@/components/library/origin'
 import { errorText, toastSync, useAction } from '@/components/settings/shared'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -160,7 +161,7 @@ export function SkillsPage({ name, session }: { name: string | null; session: st
                     <Link
                       to="/skills/$name"
                       params={{ name: s.name }}
-                      search={session ? { session } : {}}
+                      search={(prev) => ({ ...keepLibraryOrigin(prev), ...(session ? { session } : {}) })}
                       className={cn('flex flex-col gap-0.5 rounded-[10px] px-2.5 py-2 text-sm hover:bg-layer-2', name === s.name && 'bg-layer-2')}
                     >
                       <span className="flex items-center gap-2">
@@ -317,7 +318,7 @@ function NewSkillDialog({ open, onClose, session }: { open: boolean; onClose: ()
     onSuccess: (s) => {
       setForm(EMPTY_SKILL)
       onClose()
-      void navigate({ to: '/skills/$name', params: { name: s.name }, search: session ? { session } : {} })
+      void navigate({ to: '/skills/$name', params: { name: s.name }, search: (prev) => ({ ...keepLibraryOrigin(prev), ...(session ? { session } : {}) }) })
     },
   })
   const ready = form.name.trim() && form.body.trim()

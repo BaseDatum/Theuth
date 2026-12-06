@@ -3,8 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Mutex;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -14,7 +13,8 @@ use sqlx::sqlite::{
 
 use crate::packet::Packet;
 use crate::types::{
-    Checkout, Owner, Priority, Task, TaskEvent, TaskFilter, TaskId, TaskState, Wake, WakeReason,
+    Checkout, Owner, Priority, Task, TaskEvent, TaskFilter, TaskId, TaskState, Wake, WakeComment,
+    WakeReason,
 };
 
 /// Origin stamped into every `hlc`: the mesh engine id once known, else `local`.
@@ -53,10 +53,18 @@ pub struct WriteCharge {
     pub used: u32,
 }
 
+struct LocalClock {
+    origin: String,
+    state: Mutex<(u64, u32)>,
+}
+
 /// Handle to `<data_dir>/tasks.sqlite`. Cheap to clone.
 #[derive(Clone)]
 pub struct Store {
     pool: SqlitePool,
+    /// Optional per-store HLC origin and clock state (used in multi-node tests
+    /// so in-process stores stamp distinct origins with independent clocks).
+    local_clock: Option<Arc<LocalClock>>,
 }
 
 /// One `tasks` row as sqlite hands it back.
@@ -188,7 +196,57 @@ impl Store {
         {
             tracing::warn!("tasks: auto_vacuum migration failed: {e:#}; continuing");
         }
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            local_clock: None,
+        })
+    }
+
+    /// Return a handle to the same pool that stamps `hlc` with an independent
+    /// per-store clock and `origin` instead of the process-wide static.
+    pub fn with_hlc_origin(mut self, origin: impl Into<String>) -> Self {
+        self.local_clock = Some(Arc::new(LocalClock {
+            origin: origin.into(),
+            state: Mutex::new((0, 0)),
+        }));
+        self
+    }
+
+    fn stamp_hlc(&self, now_ms: u64, observed: Option<&replica::Hlc>) -> String {
+        let tick = |g: &mut (u64, u32)| {
+            if let Some(seen) = observed
+                && (seen.wall_ms, seen.counter) > *g
+            {
+                *g = (seen.wall_ms, seen.counter);
+            }
+            if now_ms > g.0 {
+                *g = (now_ms, 0);
+            } else {
+                g.1 += 1;
+            }
+            *g
+        };
+        if let Some(clk) = &self.local_clock {
+            let mut g = clk.state.lock().unwrap_or_else(|e| e.into_inner());
+            let (wall_ms, counter) = tick(&mut g);
+            replica::Hlc {
+                wall_ms,
+                counter,
+                origin: replica::PeerId(clk.origin.clone()),
+            }
+            .to_text()
+        } else {
+            let mut g = HLC.lock().unwrap_or_else(|e| e.into_inner());
+            let (wall_ms, counter) = tick(&mut g);
+            replica::Hlc {
+                wall_ms,
+                counter,
+                origin: replica::PeerId(
+                    HLC_ORIGIN.get().map_or("local", String::as_str).to_owned(),
+                ),
+            }
+            .to_text()
+        }
     }
 
     /// The underlying pool (`replica::attach` takes it).
@@ -201,6 +259,17 @@ impl Store {
     /// so an unrelated write never re-announces a `home` or `checkout` this
     /// engine merely holds (possibly stale) under a fresh clock.
     pub async fn put(&self, t: &Task) -> anyhow::Result<()> {
+        self.put_inner(t, false).await
+    }
+
+    /// Like [`Self::put`], recording the row's previously observed `hlc` in
+    /// `reopened_after` atomically with the new `state` so the `tasks.state`
+    /// merge policy recognizes an explicit reopen out of `done`/`cancelled`.
+    pub async fn put_reopen(&self, t: &Task) -> anyhow::Result<()> {
+        self.put_inner(t, true).await
+    }
+
+    async fn put_inner(&self, t: &Task, reopen: bool) -> anyhow::Result<()> {
         static SET: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
             COLS.split(',')
                 .map(str::trim)
@@ -210,42 +279,66 @@ impl Store {
                 .collect::<Vec<_>>()
                 .join(", ")
         });
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO tasks ({COLS}, hlc) VALUES \
-             (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28) \
-             ON CONFLICT(id) DO UPDATE SET {}",
-            *SET
-        )))
-        .bind(&t.id.0)
-        .bind(&t.title)
-        .bind(&t.brief)
-        .bind(t.owner.to_string())
-        .bind(t.state.as_str())
-        .bind(t.reviewer.as_ref().map(ToString::to_string))
-        .bind(serde_json::to_string(&t.blockers)?)
-        .bind(t.parent.as_ref().map(|p| p.0.as_str()))
-        .bind(&t.project)
-        .bind(&t.where_)
-        .bind(&t.harness)
-        .bind(serde_json::to_string(&t.external)?)
-        .bind(&t.thread)
-        .bind(t.checkout.as_ref().map(serde_json::to_string).transpose()?)
-        .bind(t.schedule.as_ref().map(|s| s.0.as_str()))
-        .bind(t.schedule.as_ref().map(|s| s.1 as i64))
-        .bind(&t.created_by)
-        .bind(t.created_ms as i64)
-        .bind(t.updated_ms as i64)
-        .bind(t.no_progress_count as i64)
-        .bind(t.next_wake_after_ms.map(|v| v as i64))
-        .bind(&t.done_when)
-        .bind(serde_json::to_string(&t.attachments)?)
-        .bind(t.priority.as_str())
-        .bind(&t.home)
-        .bind(serde_json::to_string(&t.resolved_blockers)?)
-        .bind(&t.accent)
-        .bind(hlc(t.updated_ms))
-        .execute(&self.pool)
-        .await?;
+        let mut conn = self.pool.acquire().await?;
+        let prev_hlc_text: Option<String> =
+            sqlx::query_scalar("SELECT hlc FROM tasks WHERE id = ?")
+                .bind(&t.id.0)
+                .fetch_optional(&mut *conn)
+                .await?
+                .flatten();
+        let prev_hlc = prev_hlc_text.as_deref().and_then(replica::Hlc::parse);
+        let next_hlc = self.stamp_hlc(t.updated_ms, prev_hlc.as_ref());
+        let sql = if reopen {
+            format!(
+                "INSERT INTO tasks ({COLS}, hlc) VALUES \
+                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28) \
+                 ON CONFLICT(id) DO UPDATE SET {}, \
+                 reopened_after = CASE \
+                     WHEN ?29 IS NOT NULL AND (tasks.reopened_after IS NULL OR ?29 > tasks.reopened_after) \
+                     THEN ?29 ELSE tasks.reopened_after END",
+                *SET
+            )
+        } else {
+            format!(
+                "INSERT INTO tasks ({COLS}, hlc) VALUES \
+                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28) \
+                 ON CONFLICT(id) DO UPDATE SET {}",
+                *SET
+            )
+        };
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(&t.id.0)
+            .bind(&t.title)
+            .bind(&t.brief)
+            .bind(t.owner.to_string())
+            .bind(t.state.as_str())
+            .bind(t.reviewer.as_ref().map(ToString::to_string))
+            .bind(serde_json::to_string(&t.blockers)?)
+            .bind(t.parent.as_ref().map(|p| p.0.as_str()))
+            .bind(&t.project)
+            .bind(&t.where_)
+            .bind(&t.harness)
+            .bind(serde_json::to_string(&t.external)?)
+            .bind(&t.thread)
+            .bind(t.checkout.as_ref().map(serde_json::to_string).transpose()?)
+            .bind(t.schedule.as_ref().map(|s| s.0.as_str()))
+            .bind(t.schedule.as_ref().map(|s| s.1 as i64))
+            .bind(&t.created_by)
+            .bind(t.created_ms as i64)
+            .bind(t.updated_ms as i64)
+            .bind(t.no_progress_count as i64)
+            .bind(t.next_wake_after_ms.map(|v| v as i64))
+            .bind(&t.done_when)
+            .bind(serde_json::to_string(&t.attachments)?)
+            .bind(t.priority.as_str())
+            .bind(&t.home)
+            .bind(serde_json::to_string(&t.resolved_blockers)?)
+            .bind(&t.accent)
+            .bind(&next_hlc);
+        if reopen {
+            q = q.bind(prev_hlc_text.as_deref());
+        }
+        q.execute(&mut *conn).await?;
         Ok(())
     }
 
@@ -695,6 +788,246 @@ impl Store {
             .await?;
         Ok(())
     }
+
+    /// Record one thread entry locally (`kind`: `comment` | `note` | `say` | `event`).
+    pub async fn add_thread_entry(
+        &self,
+        task: &TaskId,
+        at_ms: u64,
+        actor: &str,
+        kind: &str,
+        text: &str,
+        rendered: &str,
+    ) -> anyhow::Result<i64> {
+        let res = sqlx::query(
+            "INSERT INTO task_thread_entries (task, at_ms, actor, kind, text, rendered) \
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&task.0)
+        .bind(at_ms as i64)
+        .bind(actor)
+        .bind(kind)
+        .bind(text)
+        .bind(rendered)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.last_insert_rowid())
+    }
+
+    /// Whether `task` has any recorded rows in `task_thread_entries`.
+    pub async fn has_thread_entries(&self, task: &TaskId) -> anyhow::Result<bool> {
+        let row: Option<(i64,)> =
+            sqlx::query_as("SELECT 1 FROM task_thread_entries WHERE task = ? LIMIT 1")
+                .bind(&task.0)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.is_some())
+    }
+
+    /// Rendered thread entries of `task` at or after `since_ms`, oldest first.
+    pub async fn thread_entries_since(
+        &self,
+        task: &TaskId,
+        since_ms: u64,
+    ) -> anyhow::Result<Vec<String>> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT rendered FROM task_thread_entries \
+             WHERE task = ? AND at_ms >= ? ORDER BY id",
+        )
+        .bind(&task.0)
+        .bind(since_ms as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|(r,)| r).collect())
+    }
+
+    /// Latest `task_thread_entries.id` for `task` (`0` when none).
+    pub async fn latest_thread_entry_id(&self, task: &TaskId) -> anyhow::Result<i64> {
+        let (id,): (i64,) =
+            sqlx::query_as("SELECT COALESCE(MAX(id), 0) FROM task_thread_entries WHERE task = ?")
+                .bind(&task.0)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(id)
+    }
+
+    /// Comments (`kind = 'comment'`) on `task` strictly after `after_id`, excluding `exclude_actor`,
+    /// oldest first, returning `(entry_id, WakeComment)`.
+    pub async fn comments_since(
+        &self,
+        task: &TaskId,
+        after_id: i64,
+        exclude_actor: &str,
+    ) -> anyhow::Result<Vec<(i64, WakeComment)>> {
+        let rows: Vec<(i64, String, i64, String)> = sqlx::query_as(
+            "SELECT id, actor, at_ms, text FROM task_thread_entries \
+             WHERE task = ? AND kind = 'comment' AND id > ? AND actor != ? ORDER BY id",
+        )
+        .bind(&task.0)
+        .bind(after_id)
+        .bind(exclude_actor)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, actor, at_ms, text)| {
+                (
+                    id,
+                    WakeComment {
+                        actor,
+                        at_ms: at_ms as u64,
+                        text,
+                    },
+                )
+            })
+            .collect())
+    }
+
+    /// Last delivered `task_thread_entries.id` for `(agent, task)` (`0` when never woken).
+    pub async fn wake_cursor(&self, agent: &str, task: &TaskId) -> anyhow::Result<i64> {
+        let row: Option<(i64,)> = sqlx::query_as(
+            "SELECT last_entry_id FROM task_wake_cursors WHERE agent = ? AND task = ?",
+        )
+        .bind(agent)
+        .bind(&task.0)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map_or(0, |(id,)| id))
+    }
+
+    /// Advance `(agent, task)`'s wake delivery cursor monotonically.
+    pub async fn advance_wake_cursor(
+        &self,
+        agent: &str,
+        task: &TaskId,
+        last_entry_id: i64,
+        now_ms: u64,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO task_wake_cursors (agent, task, last_entry_id, last_wake_ms) \
+             VALUES (?, ?, ?, ?) \
+             ON CONFLICT(agent, task) DO UPDATE SET \
+               last_entry_id = MAX(last_entry_id, excluded.last_entry_id), \
+               last_wake_ms = MAX(last_wake_ms, excluded.last_wake_ms)",
+        )
+        .bind(agent)
+        .bind(&task.0)
+        .bind(last_entry_id)
+        .bind(now_ms as i64)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Raw `task_events` rows across `tasks`, optionally bounded by `since_ms` (inclusive) and
+    /// `kinds` (`task_events.field`), ordered by `at_ms ASC, id ASC`.
+    pub async fn events_for_tasks(
+        &self,
+        tasks: &[TaskId],
+        since_ms: Option<u64>,
+        kinds: Option<&[String]>,
+    ) -> anyhow::Result<Vec<StoredTaskEvent>> {
+        if tasks.is_empty() || kinds.is_some_and(|k| k.is_empty()) {
+            return Ok(Vec::new());
+        }
+        let ids_json =
+            serde_json::to_string(&tasks.iter().map(|t| t.0.as_str()).collect::<Vec<_>>())?;
+        let kinds_json = kinds.map(serde_json::to_string).transpose()?;
+        type R = (String, i64, String, String, Option<String>, Option<String>);
+        let rows: Vec<R> = sqlx::query_as(
+            "SELECT task, at_ms, actor, field, before, after FROM task_events \
+             WHERE task IN (SELECT value FROM json_each(?1)) \
+               AND (?2 IS NULL OR at_ms >= ?2) \
+               AND (?3 IS NULL OR field IN (SELECT value FROM json_each(?3))) \
+             ORDER BY at_ms ASC, id ASC",
+        )
+        .bind(ids_json)
+        .bind(since_ms.map(|v| v as i64))
+        .bind(kinds_json)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(task, at_ms, actor, field, before, after)| StoredTaskEvent {
+                    task: TaskId(task),
+                    at_ms: at_ms as u64,
+                    actor,
+                    field,
+                    before,
+                    after,
+                },
+            )
+            .collect())
+    }
+
+    /// Raw `task_thread_entries` rows (`comment` and `note`) across `tasks`, optionally bounded
+    /// by `since_ms` (inclusive), ordered by `at_ms ASC, id ASC`.
+    pub async fn comment_thread_entries_for_tasks(
+        &self,
+        tasks: &[TaskId],
+        since_ms: Option<u64>,
+    ) -> anyhow::Result<Vec<StoredThreadEntry>> {
+        if tasks.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids_json =
+            serde_json::to_string(&tasks.iter().map(|t| t.0.as_str()).collect::<Vec<_>>())?;
+        type R = (String, i64, String, String, String);
+        let rows: Vec<R> = sqlx::query_as(
+            "SELECT task, at_ms, actor, kind, text FROM task_thread_entries \
+             WHERE task IN (SELECT value FROM json_each(?1)) \
+               AND kind IN ('comment', 'note') \
+               AND (?2 IS NULL OR at_ms >= ?2) \
+             ORDER BY at_ms ASC, id ASC",
+        )
+        .bind(ids_json)
+        .bind(since_ms.map(|v| v as i64))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(task, at_ms, actor, kind, text)| StoredThreadEntry {
+                task: TaskId(task),
+                at_ms: at_ms as u64,
+                actor,
+                kind,
+                text,
+            })
+            .collect())
+    }
+}
+
+/// One `task_events` row with its owning task id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredTaskEvent {
+    /// Full task id.
+    pub task: TaskId,
+    /// ms since epoch.
+    pub at_ms: u64,
+    /// Actor (`user`, `agent:<name>`, `system`).
+    pub actor: String,
+    /// Event field (`comment`, `note`, `state`, `owner`, `wake`, `checkout`, …).
+    pub field: String,
+    /// Previous value, if any.
+    pub before: Option<String>,
+    /// New value (or 80-char snippet for comments/notes), if any.
+    pub after: Option<String>,
+}
+
+/// One `task_thread_entries` row carrying full comment/note text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredThreadEntry {
+    /// Full task id.
+    pub task: TaskId,
+    /// ms since epoch.
+    pub at_ms: u64,
+    /// Actor (`user`, `agent:<name>`, `system`).
+    pub actor: String,
+    /// `comment` or `note`.
+    pub kind: String,
+    /// Full unclipped raw markdown text.
+    pub text: String,
 }
 
 #[cfg(test)]

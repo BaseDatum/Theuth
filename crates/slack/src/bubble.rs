@@ -637,6 +637,7 @@ fn is_deliverable(name: &str, args: &serde_json::Value) -> bool {
         name,
         "show"
             | "show_web"
+            | "show_time"
             | "show_pty"
             | "show_note"
             | "show_file"
@@ -5236,6 +5237,7 @@ pub(crate) mod tests {
         assert_eq!(d, "path: a.rs\ncontent: <200 chars>\nn: 3");
         assert_eq!(describe("x", &serde_json::Value::Null), "");
         assert!(is_deliverable("show", &serde_json::Value::Null));
+        assert!(is_deliverable("show_time", &serde_json::Value::Null));
         assert!(is_deliverable("routine_draft", &serde_json::Value::Null));
         assert!(is_deliverable(
             "doc_create",

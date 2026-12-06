@@ -1,7 +1,7 @@
 import { Capability, useQuerySupport } from '@/rpc/capabilities'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { MoreHorizontal } from 'lucide-react'
+import { MoreHorizontal, Terminal } from 'lucide-react'
 import { Fragment, useEffect, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { Button } from '@/components/ui/button'
@@ -62,6 +62,9 @@ import { useToolsSheet } from './tools-sheet'
 import { type Ctx, openSurface, run, type Surface, surfaceOf } from './slash'
 import { JobsSheet } from './JobsSheet'
 import { shareRequirements } from './requirements'
+import { nodeTerminalRequirements } from '@/components/cloud/requirements'
+import { openInCli, useCanOpenInCli } from '@/components/sidebar/OpenInCli'
+import { useConnection } from '@/store/connection'
 import { type ApprovalLevel, type ApprovalsChoice, type ApprovalsReading, approvalsChoice, setApprovalsLevel } from './approvals-level'
 
 /** One row of the ⋯ menu's settings block (183 §12.2, mock panel 3), in order; `move` is 181's Move to ▸. */
@@ -262,6 +265,8 @@ export function SessionMenu({ session }: { session: string }) {
   // 181 D1: the paired engines and this session's live jobs, read while the menu is open.
   const [open, setOpen] = useState(false)
   const mesh = useMesh()
+  const cli = useCanOpenInCli()
+  const client = useConnection((s) => s.client)
   const agents = useAgents()
   const jobs = useQuery({ queryKey: queryKeys.jobs(session), queryFn: () => api.list_jobs(session), enabled: canQuery3_2 && (open && here && !!session) })
   // 181 D1 / 183 §12.2: a session owned elsewhere moves from its owner (forwarded), so its own engine is no target.
@@ -322,6 +327,9 @@ export function SessionMenu({ session }: { session: string }) {
     if (!session) return useDrafts.getState().setSettings({ approvals: v === 'default' ? null : v === 'on' })
     set(() => setApprovalsLevel(api, session, v as ApprovalLevel, approvals.data?.global))
   }
+
+  /** `t --resume <session>` (or plain `t`) in a terminal tile on this machine. */
+  const inCli = (id?: string) => void openInCli({ api, client, navigate, machine: mesh.data?.self_name, sessionId: id })
 
   const focused = usePanes((s) => s.focused === session)
   /** Desktop: beside the chat as a tile; the sheet stays for phones and chats outside the pane tree. */
@@ -514,6 +522,21 @@ export function SessionMenu({ session }: { session: string }) {
             Task graph
           </DropdownMenuItem>
           </> : caps.can('sessionMemory') ? <DropdownMenuItem onSelect={() => openSurface('memory')}>Memory…</DropdownMenuItem> : null}
+          {/* Desktop with this computer's own engine in use: the CLI beside the app. A chat another machine owns has no local TUI to resume. */}
+          {cli && (
+            <Capability required={nodeTerminalRequirements} hide>
+              {session && here && (
+                <DropdownMenuItem onSelect={() => inCli(session)}>
+                  <Terminal className="size-4" aria-hidden="true" />
+                  Open in CLI
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem onSelect={() => inCli()}>
+                <Terminal className="size-4" aria-hidden="true" />
+                New CLI session
+              </DropdownMenuItem>
+            </Capability>
+          )}
           <DropdownMenuItem onSelect={() => useMessagingSheet.getState().show(session)}>Messaging…</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => useToolsSheet.getState().show(session)}>Tools…</DropdownMenuItem>
           {/* 183 §12.10, lifted 2026-11-17: wherever the connected engine offers the share methods, phone and iPad included. */}

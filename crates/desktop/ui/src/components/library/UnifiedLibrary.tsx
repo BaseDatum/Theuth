@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from '@tanstack/react-router'
+import { useNavigate, useRouterState } from '@tanstack/react-router'
 import {
   observeElementRect as defaultObserveElementRect,
   useVirtualizer,
@@ -76,6 +76,8 @@ import {
   clearTypeTokens,
   defaultLibraryRegistry,
   type FilterToken,
+  filterFromSearch,
+  filterToSearch,
   formatRelativeUpdated,
   getSubTypesForTypes,
   INITIAL_FILTER_STATE,
@@ -90,6 +92,7 @@ import {
   UPDATED_PRESETS,
 } from './libraryFilter'
 import { LibraryOmnibox } from './LibraryOmnibox'
+import { rememberLibraryReturn, validateLibrarySearch } from './origin'
 import { type LibraryRow, rowKey } from './librarySources'
 import { ScrollableChipRow } from './ScrollableChipRow'
 import { useLibraryItems } from './useLibraryItems'
@@ -354,7 +357,15 @@ export function UnifiedLibrary() {
   const insideTile = useInsideTile()
   const mac = isMacDesktop()
 
-  const [filter, setFilter] = useState<LibraryFilterState>(INITIAL_FILTER_STATE)
+  // Back from an opened item lands on `/library?q=&sort=`: start from that filter (none = defaults).
+  const search = useRouterState({ select: (s) => s.location.search })
+  const [filter, setFilter] = useState<LibraryFilterState>(() =>
+    filterFromSearch(validateLibrarySearch(search as Record<string, unknown>)),
+  )
+  // The full page (not a tile) remembers its filter for the Back band of whatever it opens.
+  useEffect(() => {
+    if (!insideTile) rememberLibraryReturn(filterToSearch(filter))
+  }, [filter, insideTile])
   const deferredFilter = useDeferredValue(filter)
   const [now, setNow] = useState(() => Date.now())
   const [attaching, setAttaching] = useState<AttachRef | null>(null)
@@ -390,7 +401,7 @@ export function UnifiedLibrary() {
     capabilities,
     isLoading,
     loadingNotices,
-  } = useLibraryItems({ activeTypes, activeSubs })
+  } = useLibraryItems({ activeTypes, activeSubs, origin: !insideTile })
 
   // Only pass ticking `now` into `applyLibraryFilter` when an `updated:` filter is active.
   const filterNow = deferredUpdated ? now : 0
@@ -399,9 +410,16 @@ export function UnifiedLibrary() {
     [allItems, deferredFilter, filterNow],
   )
 
+  // Only sub-types with matching rows (or already selected, so they stay togglable off). `counts.bySub` ignores the sub filter itself,
+  // so picking one chip keeps its siblings.
   const activeSubTypes = useMemo(
-    () => (activeTypes.size > 0 ? getSubTypesForTypes(activeTypes, defaultLibraryRegistry()) : []),
-    [activeTypes],
+    () =>
+      activeTypes.size > 0
+        ? getSubTypesForTypes(activeTypes, defaultLibraryRegistry()).filter(
+            (st) => (counts.bySub[st.value] ?? 0) > 0 || activeSubs.has(st.value),
+          )
+        : [],
+    [activeTypes, activeSubs, counts.bySub],
   )
 
   const rowVirtualizer = useVirtualizer({

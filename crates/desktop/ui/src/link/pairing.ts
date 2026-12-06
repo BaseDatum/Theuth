@@ -1,11 +1,20 @@
-// Pairing string parsing (31 §4.4) and the pairing handshake (§4.3): IKpsk2
-// with the one-time secret, then one transport record so the engine enrols us.
+// Pairing string parsing (31 §4.4, 241 §3) and the pairing handshake: IKpsk2
+// (v1 / v2 / v3 hybrid ML-KEM-768 + ML-DSA-65), then EngineAuth/DeviceAuth on v3
+// and one transport record so the engine enrols us.
 
 import { container } from '@/lib/platform'
 import { CLOSE_REASON, Reassembler, decodeFrame, encodeData, splitRecords } from './frames'
 import { type Engine, useEngines } from './engines'
 import { type Identity, b64url, getIdentity, isValidMlkemPub, unb64url } from './keys'
-import { type Session, handshakeIKpsk2, handshakeV2Pair, prologue } from './noise'
+import {
+  type Session,
+  buildDeviceAuth,
+  handshakeIKpsk2,
+  handshakeV2Pair,
+  handshakeV3Pair,
+  prologue,
+  verifyEngineAuth,
+} from './noise'
 
 /** Everything the string carries plus the derived relay socket location. */
 export type PairingKey = {
@@ -18,14 +27,17 @@ export type PairingKey = {
   name: string
   /** The `pending` row id of a mesh pairing (69 decision 4): sent in `PairHello`. */
   pending?: string
-  /** Responder's ML-KEM-768 encapsulation key (1,184 bytes) from a `#2.` pairing string (241 §4.1). */
+  /** Responder's ML-KEM-768 encapsulation key (1,184 bytes) from a `#2.` or `#3.` pairing string (241 §3). */
   mlkemPub?: Uint8Array<ArrayBuffer>
+  /** SHA-256 of responder's ML-DSA-65 verifying key (32 bytes) from a `#3.` pairing string (241 §3). */
+  mldsaHash?: Uint8Array<ArrayBuffer>
 }
 
-/** WebSocket subprotocols offered to the relay, newest first (241 §4.1). */
+/** WebSocket subprotocols offered to the relay, newest first (241 §3). */
 export const SUBPROTOCOL = 'theuth-link-1'
 export const SUBPROTOCOL_V2 = 'theuth-link-2'
-export const SUBPROTOCOLS = [SUBPROTOCOL_V2, SUBPROTOCOL] as const
+export const SUBPROTOCOL_V3 = 'theuth-link-3'
+export const SUBPROTOCOLS = [SUBPROTOCOL_V3, SUBPROTOCOL_V2, SUBPROTOCOL] as const
 
 /** Test/script seams: a WebSocket constructor and a device identity (the script has no IndexedDB); `onClose` sees every relay `CLOSE` reason (the guest page keys its copy on `3`). */
 export type LinkOptions = {
@@ -38,9 +50,11 @@ export type LinkOptions = {
 export const wsUrl = (h: Pick<Engine, 'relayHost' | 'secure' | 'id'>): string => `${h.secure ? 'wss' : 'ws'}://${h.relayHost}/h/${h.id}`
 
 /**
- * Parse a v1 (`#1.<keys>.<name>[.<pending>]`, 3 or 4 parts) or v2
- * (`#2.<keys>.<name>[.<pending>].<mlkem_pub>`, 4 or 5 parts) pairing string
- * (or the bare fragment without URL, using the page's own origin); anything else is `null`.
+ * Parse a v1 (`#1.<keys>.<name>[.<pending>]`, 3 or 4 parts), v2
+ * (`#2.<keys>.<name>[.<pending>].<mlkem_pub>`, 4 or 5 parts), or v3
+ * (`#3.<keys>.<name>[.<pending>].<mlkem_pub>.<sha256(mldsa_pub)>`, 5 or 6 parts)
+ * pairing string (or the bare fragment without URL, using the page's own origin);
+ * anything else is `null`.
  */
 export function parsePairingKey(s: string): PairingKey | null {
   let relayHost: string | undefined
@@ -64,15 +78,19 @@ export function parsePairingKey(s: string): PairingKey | null {
   if (!relayHost) return null
   const parts = frag.split('.')
   const ver = parts[0]
-  if (ver !== '1' && ver !== '2') return null
+  if (ver !== '1' && ver !== '2' && ver !== '3') return null
   if (ver === '1' && parts.length !== 3 && parts.length !== 4) return null
   if (ver === '2' && parts.length !== 4 && parts.length !== 5) return null
+  if (ver === '3' && parts.length !== 5 && parts.length !== 6) return null
   const keys = unb64url(parts[1] as string)
   const name = unb64url(parts[2] as string)
   if (!keys || keys.length !== 64 || !name) return null
   const enginePub = keys.slice(0, 32)
   const k: PairingKey = { relayHost, secure, enginePub, engineId: b64url(enginePub), secret: keys.slice(32), name: new TextDecoder().decode(name) }
-  const hasPending = (ver === '1' && parts.length === 4) || (ver === '2' && parts.length === 5)
+  const hasPending =
+    (ver === '1' && parts.length === 4) ||
+    (ver === '2' && parts.length === 5) ||
+    (ver === '3' && parts.length === 6)
   if (hasPending) {
     const pending = unb64url(parts[3] as string)
     if (!pending || pending.length === 0) return null
@@ -82,6 +100,13 @@ export function parsePairingKey(s: string): PairingKey | null {
     const mlkemPub = unb64url(parts[parts.length - 1] as string)
     if (!mlkemPub || !isValidMlkemPub(mlkemPub)) return null
     k.mlkemPub = mlkemPub
+  } else if (ver === '3') {
+    const mlkemPub = unb64url(parts[parts.length - 2] as string)
+    if (!mlkemPub || !isValidMlkemPub(mlkemPub)) return null
+    const mldsaHash = unb64url(parts[parts.length - 1] as string)
+    if (!mldsaHash || mldsaHash.length !== 32) return null
+    k.mlkemPub = mlkemPub
+    k.mldsaHash = mldsaHash
   }
   return k
 }
@@ -144,11 +169,13 @@ const REPLY_WAIT_MS = 15_000
 const FIRST_REQUEST = '{"jsonrpc":"2.0","id":1,"method":"info","params":[]}'
 
 /**
- * Pair with the engine in `key`: wait for it to be online, run v2 hybrid `IKpsk2`
- * (when `#2.` carries `mlkemPub`, else link-1 `IKpsk2`) with `{ name, platform, pending?, mlkem_pub }`,
- * read `PairAccept`, send one `info` request (the record that enrols us) and await its reply.
+ * Pair with the engine in `key`: wait for it to be online, run v3 hybrid `IKpsk2`
+ * + ML-DSA-65 auth (when `#3.` carries `mldsaHash`), v2 hybrid `IKpsk2` (when `#2.`
+ * carries `mlkemPub`), or link-1 `IKpsk2` with `{ name, platform, pending?, mlkem_pub, mldsa_pub }`,
+ * read `PairAccept` (and on v3 verify `EngineAuth` before sending `DeviceAuth`),
+ * send one `info` request (the record that enrols us) and await its reply.
  * Adds the engine to the store and returns it. Mesh keys pair this device's per-mesh identity (69 §4).
- * Throws `Error('expired or used key' | 'node offline' | 'relay unreachable')`.
+ * Throws `Error('expired or used key' | 'node offline' | 'relay unreachable' | ...)`.
  */
 export async function pair(key: string, deviceName: string, opts: LinkOptions = {}): Promise<Engine> {
   const k = parsePairingKey(key)
@@ -171,25 +198,36 @@ export async function pair(key: string, deviceName: string, opts: LinkOptions = 
         platform: container(),
         ...(k.pending !== undefined ? { pending: k.pending } : {}),
         mlkem_pub: b64url(identity.mlkemPub),
+        mldsa_pub: b64url(identity.mldsaPub),
       }),
     )
-    const hs = k.mlkemPub
-      ? await handshakeV2Pair({
+    const isV3 = k.mldsaHash !== undefined
+    const hs = isV3
+      ? await handshakeV3Pair({
           s: identity,
           rs: k.enginePub,
-          rsMlkem: k.mlkemPub,
+          rsMlkem: k.mlkemPub!,
+          rsMldsaHash: k.mldsaHash!,
           pairingPsk: k.secret,
           hello,
         })
-      : await handshakeIKpsk2(
-          {
+      : k.mlkemPub
+        ? await handshakeV2Pair({
             s: identity,
             rs: k.enginePub,
-            prologue: prologue(k.engineId),
-            payload: hello,
-          },
-          k.secret,
-        )
+            rsMlkem: k.mlkemPub,
+            pairingPsk: k.secret,
+            hello,
+          })
+        : await handshakeIKpsk2(
+            {
+              s: identity,
+              rs: k.enginePub,
+              prologue: prologue(k.engineId),
+              payload: hello,
+            },
+            k.secret,
+          )
     ws.send(encodeData(hs.message))
     const msg2 = await nextData(frames, 'expired or used key')
     let session: Session
@@ -199,10 +237,25 @@ export async function pair(key: string, deviceName: string, opts: LinkOptions = 
       throw new Error('expired or used key')
     }
     const accept = JSON.parse(new TextDecoder().decode(session.payload)) as { name?: string }
-    // First transport record proves we hold the secret; the engine enrols us on decrypt.
+    const empty = new Uint8Array()
+    let engineMldsaPub: Uint8Array<ArrayBuffer> | undefined
+    if (isV3) {
+      // Responder Transport Record #0 (nonce 0): EngineAuth (PK_PRESENT=1).
+      // Must verify hash + ML-DSA-65 signature over final h BEFORE sending anything.
+      const authCt = await nextData(frames, 'expired or used key')
+      const authPt = await session.recv.decrypt(empty, authCt)
+      engineMldsaPub = await verifyEngineAuth(authPt, session.handshakeHash, {
+        mode: 'pair',
+        expectedMldsaHash: k.mldsaHash!,
+      })
+      // Initiator Transport Record #0 (nonce 0): DeviceAuth (flags=0x00, pk already in PairHello).
+      const deviceAuthPt = buildDeviceAuth(session.handshakeHash, identity.mldsaSecret)
+      ws.send(encodeData(await session.send.encrypt(empty, deviceAuthPt)))
+    }
+    // First application record (nonce 0 on v1/v2, pipelined nonce 1 on v3): confirms RPC end to end.
     const [record] = splitRecords(new TextEncoder().encode(FIRST_REQUEST))
-    ws.send(encodeData(await session.send.encrypt(new Uint8Array(), record as Uint8Array<ArrayBuffer>)))
-    const reply = new Reassembler().push(await session.recv.decrypt(new Uint8Array(), await nextData(frames, 'node offline')))
+    ws.send(encodeData(await session.send.encrypt(empty, record as Uint8Array<ArrayBuffer>)))
+    const reply = new Reassembler().push(await session.recv.decrypt(empty, await nextData(frames, 'node offline')))
     const parsed = JSON.parse(new TextDecoder().decode(reply ?? new Uint8Array())) as { error?: { message: string } }
     if (parsed.error) throw new Error(parsed.error.message)
     const now = Date.now()
@@ -219,6 +272,7 @@ export async function pair(key: string, deviceName: string, opts: LinkOptions = 
     }
     if (h.kind === 'mesh') h.meshName = k.name
     if (k.mlkemPub) h.mlkemPub = b64url(k.mlkemPub)
+    if (engineMldsaPub) h.mldsaPub = b64url(engineMldsaPub)
     add(h)
     return h
   } finally {

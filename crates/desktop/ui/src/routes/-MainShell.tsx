@@ -13,6 +13,7 @@ import { MeetingBar } from '@/components/meeting/MeetingBar'
 import { settings } from '@/components/chat/slash'
 import { PublicShareHost } from '@/components/public-share/PublicShareHost'
 import { UnsealHost } from '@/components/vault/UnsealHost'
+import { LibraryOriginBand } from '@/components/nav/SectionBand'
 import { AppSidebar } from '@/components/sidebar/AppSidebar'
 import { WorkspaceHost } from '@/components/sidebar/WorkspaceSwitcher'
 import { SearchDialog } from '@/components/sidebar/SearchDialog'
@@ -86,6 +87,7 @@ export function MainShell() {
           {/* 160 R2: the routed page and the resident costs page share one column; the costs page lies over it. */}
           <ResidentCtx value>
             <div className="relative flex min-h-0 flex-1 flex-col">
+              <LibraryOriginBand />
               <Outlet />
               {costsVisited && <Capability required={costsRequirements} hide><CostsResident /></Capability>}
               <PeekHost />

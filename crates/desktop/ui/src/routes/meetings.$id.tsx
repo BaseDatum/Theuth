@@ -1,3 +1,4 @@
+import { libraryOriginSearch, type LibraryOriginSearch } from '@/components/library/origin'
 import { withCapability } from '@/rpc/capabilities'
 import { panelRequirements as requirements } from '@/components/meeting/requirements'
 import { createFileRoute } from '@tanstack/react-router'
@@ -8,7 +9,9 @@ import { POPOUT } from '@/lib/popout'
 import { useScope } from '@/store/engine-scope'
 
 /** 53 §4.3: the control center while recording; the manifest after. Popped with `?pane=note`: the meeting's note alone. */
-export const Route = createFileRoute('/meetings/$id')({ component: withCapability(Page, requirements) })
+export const Route = createFileRoute('/meetings/$id')({
+  validateSearch: (s: Record<string, unknown>): LibraryOriginSearch => libraryOriginSearch(s),
+  component: withCapability(Page, requirements) })
 
 function Page() {
   const { id } = Route.useParams()

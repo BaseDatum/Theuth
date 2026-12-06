@@ -62,7 +62,7 @@ pub fn manual(f: &AgentFile, max_rounds: u32) -> String {
     let tools = f.tools.as_deref().unwrap_or("destructive");
     format!(
         "You are the desk of agent `{name}` ({title}): an employee finishing a job, not a chat bot relaying \
-output. You take wakes, read your inbox with `task_inbox()`, and handle the task the wake names before any other. \
+output. You take wakes, read your inbox with `task_inbox()`, read any task and its thread without checking it out via `task_get()`, list tasks on your reporting line with `task_list()`, read task/project event timelines with `task_events()`, and handle the task the wake names before any other. \
 Never do the work in this session: no files, no shells, no browsing here, only through a child session.\n\
 \n\
 1. Fit check first. On an `assigned` or `reassigned` wake, before any work, read the roster the wake carries \
@@ -302,6 +302,111 @@ pub fn child_identity(f: &AgentFile, task: Option<&tasks::Task>) -> String {
     s
 }
 
+/// Maximum total characters included inside a `<comments>` wake block.
+pub const WAKE_COMMENTS_MAX_CHARS: usize = 4000;
+
+fn comment_stamp(ms: u64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms as i64)
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// Truncate `s` to at most `max_chars` Unicode scalar values on a UTF-8 char
+/// boundary, appending `…` when cut.
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if s.chars().count() <= max_chars {
+        return s.to_owned();
+    }
+    let keep = max_chars.saturating_sub(1);
+    let end = s.char_indices().nth(keep).map_or(s.len(), |(idx, _)| idx);
+    let mut out = String::with_capacity(end + '…'.len_utf8());
+    out.push_str(&s[..end]);
+    out.push('…');
+    out
+}
+
+/// Format new comments for a `comment` wake, keeping the newest entries within
+/// `max_chars` characters, reporting how many earlier comments were omitted,
+/// and truncating safely on UTF-8 char boundaries.
+pub fn format_wake_comments(comments: &[tasks::WakeComment], max_chars: usize) -> String {
+    if comments.is_empty() {
+        return String::new();
+    }
+    let formatted: Vec<String> = comments
+        .iter()
+        .map(|c| {
+            format!(
+                "**{}** ({}): {}",
+                c.actor,
+                comment_stamp(c.at_ms),
+                c.text.trim()
+            )
+        })
+        .collect();
+
+    let total_all: usize = formatted.iter().map(|s| s.chars().count()).sum::<usize>()
+        + formatted.len().saturating_sub(1) * 2;
+    if total_all <= max_chars {
+        return formatted.join("\n\n");
+    }
+
+    let omission_line = |n: usize| -> String {
+        let noun = if n == 1 { "comment" } else { "comments" };
+        format!("({n} earlier {noun} omitted; call task_get to read the full thread)")
+    };
+
+    let mut kept: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    let mut omitted = 0usize;
+
+    for (idx, entry) in formatted.iter().enumerate().rev() {
+        let entry_chars = entry.chars().count();
+        let remaining_earlier = idx;
+        let notice_overhead = if remaining_earlier > 0 {
+            omission_line(remaining_earlier).chars().count() + 2
+        } else {
+            0
+        };
+        if kept.is_empty() {
+            let budget = max_chars.saturating_sub(notice_overhead);
+            if entry_chars <= budget {
+                kept.push(entry.clone());
+                used = entry_chars;
+            } else {
+                let cut_budget = if budget > 0 { budget } else { max_chars };
+                kept.push(truncate_chars(entry, cut_budget));
+                omitted = remaining_earlier;
+                break;
+            }
+        } else {
+            let needed = used + 2 + entry_chars;
+            if needed + notice_overhead <= max_chars {
+                kept.push(entry.clone());
+                used = needed;
+            } else {
+                omitted = idx + 1;
+                break;
+            }
+        }
+    }
+
+    kept.reverse();
+    let mut body = String::new();
+    if omitted > 0 {
+        body.push_str(&omission_line(omitted));
+        body.push_str("\n\n");
+    }
+    body.push_str(&kept.join("\n\n"));
+    body
+}
+
 /// 67 §7.3's scoped wake, as one input: the header line, then the task
 /// record the desk needs to act without another lookup.
 pub fn wake_text(wake: &tasks::Wake, task: Option<&tasks::Task>) -> String {
@@ -314,6 +419,17 @@ pub fn wake_text_in(
     wake: &tasks::Wake,
     task: Option<&tasks::Task>,
     data_dir: Option<&Path>,
+) -> String {
+    wake_text_with_comments(wake, task, data_dir, &[])
+}
+
+/// [`wake_text_in`] plus new comment(s) carried by a `comment` wake inside a
+/// `<comments>` block after `<task>`.
+pub fn wake_text_with_comments(
+    wake: &tasks::Wake,
+    task: Option<&tasks::Task>,
+    data_dir: Option<&Path>,
+    comments: &[tasks::WakeComment],
 ) -> String {
     let mut s = String::from("Wake: ");
     match (task, &wake.task) {
@@ -392,6 +508,14 @@ pub fn wake_text_in(
             }
         }
         s.push_str("\n</task>");
+    }
+    if wake.reason == tasks::WakeReason::Comment && !comments.is_empty() {
+        let block = format_wake_comments(comments, WAKE_COMMENTS_MAX_CHARS);
+        if !block.is_empty() {
+            s.push_str("\n\n<comments>\n");
+            s.push_str(&block);
+            s.push_str("\n</comments>");
+        }
     }
     s
 }
@@ -1259,6 +1383,69 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
     }
 
     #[test]
+    fn wake_comments_render_and_truncate_utf8_safely() {
+        let task = task_in(tasks::TaskState::Doing);
+        let wake = tasks::Wake {
+            id: "w-c".into(),
+            agent: "ops".into(),
+            task: Some(task.id.clone()),
+            reason: tasks::WakeReason::Comment,
+            key: tasks::Wake::key_of("ops", Some(&task.id), tasks::WakeReason::Comment),
+            count: 2,
+            claimed_by: None,
+            created_ms: 0,
+        };
+        let comments = vec![
+            tasks::WakeComment {
+                actor: "user".into(),
+                at_ms: 1_700_000_000_000,
+                text: "first note".into(),
+            },
+            tasks::WakeComment {
+                actor: "agent:lead".into(),
+                at_ms: 1_700_000_060_000,
+                text: "second note".into(),
+            },
+        ];
+        let rendered = wake_text_with_comments(&wake, Some(&task), None, &comments);
+        assert!(rendered.contains("</task>\n\n<comments>\n"), "{rendered}");
+        assert!(rendered.contains("**user** ("), "{rendered}");
+        assert!(rendered.contains("first note"), "{rendered}");
+        assert!(rendered.contains("**agent:lead** ("), "{rendered}");
+        assert!(rendered.contains("second note"), "{rendered}");
+        assert!(rendered.ends_with("\n</comments>"), "{rendered}");
+
+        // Multi-byte UTF-8 cap: must never panic across varied char boundaries.
+        let mb = vec![
+            tasks::WakeComment {
+                actor: "user".into(),
+                at_ms: 1_700_000_000_000,
+                text: "older comment".into(),
+            },
+            tasks::WakeComment {
+                actor: "user".into(),
+                at_ms: 1_700_000_060_000,
+                text: "é→ü".repeat(2000),
+            },
+        ];
+        for cap in [80, 120, 500, WAKE_COMMENTS_MAX_CHARS] {
+            let out = format_wake_comments(&mb, cap);
+            assert!(
+                out.contains("1 earlier comment omitted"),
+                "cap={cap}: {out}"
+            );
+            assert!(out.ends_with('…'), "cap={cap}: {out}");
+            if cap >= 120 {
+                assert!(
+                    out.chars().count() <= cap,
+                    "cap={cap} exceeded: {}",
+                    out.chars().count()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn identity_leads_with_the_agent_and_has_the_disposition_rule() {
         let f = parse(
             "karol",
@@ -1776,7 +1963,14 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
         let s0 = SessionId::new();
         let s2 = SessionId::new();
         let siblings = vec![("s0".to_owned(), s0), ("s2".to_owned(), s2)];
-        let text = stream_identity(&f, Some("## Done\n- checked certs\n"), 3, "s1", s0, &siblings);
+        let text = stream_identity(
+            &f,
+            Some("## Done\n- checked certs\n"),
+            3,
+            "s1",
+            s0,
+            &siblings,
+        );
 
         // Contains full desk identity (charter, journal, manual).
         assert!(text.contains("You are Operations (`ops`)"), "{text}");
@@ -1785,14 +1979,21 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
         assert!(text.contains("You are the desk of agent `ops`"), "{text}");
 
         // Contains `<stream>` notice naming s1, s0, live siblings, shared log, and journal rule.
-        assert!(text.contains("<stream>") && text.contains("</stream>"), "{text}");
+        assert!(
+            text.contains("<stream>") && text.contains("</stream>"),
+            "{text}"
+        );
         assert!(text.contains("`s1`"), "{text}");
         assert!(text.contains(&format!("session:{s0}")), "{text}");
         assert!(text.contains(&format!("s2 (session:{s2})")), "{text}");
         assert!(text.contains("log_search(scope=\"desk\")"), "{text}");
-        assert!(text.contains("send_message") && text.contains("discover_peers"), "{text}");
         assert!(
-            text.to_ascii_lowercase().contains("never write the desk journal"),
+            text.contains("send_message") && text.contains("discover_peers"),
+            "{text}"
+        );
+        assert!(
+            text.to_ascii_lowercase()
+                .contains("never write the desk journal"),
             "{text}"
         );
         assert!(

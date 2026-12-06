@@ -13344,6 +13344,14 @@
               "null"
             ]
           },
+          "rowid": {
+            "description": "SQLite `rowid` of this record, paired with `created_at` to form a [`Cursor`].",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "session": {
             "allOf": [
               {
@@ -13795,6 +13803,14 @@
             "description": "Resolved project label (design 233 §10): live root session's project, else\n`source_doc`'s project, else `notebook`'s project, else `project_snapshot`.",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "rowid": {
+            "description": "SQLite `rowid` of this record, paired with `created_at` to form a [`Cursor`].",
+            "format": "int64",
+            "type": [
+              "integer",
               "null"
             ]
           },
@@ -50658,6 +50674,17 @@
               }
             ],
             "description": "Default context mode for new meetings."
+          },
+          "subagent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.input.MemoryMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Default context mode for native subagents. Absent when unset (effective\ndefault is `epochs`); omitting or passing `null` to `memory_defaults_set`\nleaves the stored value unchanged."
           }
         },
         "required": [
@@ -58436,6 +58463,17 @@
               }
             ],
             "description": "Default context mode for new meetings."
+          },
+          "subagent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.MemoryMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Default context mode for native subagents. Absent when unset (effective\ndefault is `epochs`); omitting or passing `null` to `memory_defaults_set`\nleaves the stored value unchanged."
           }
         },
         "required": [
@@ -62323,6 +62361,20 @@
           "project": {
             "default": null,
             "description": "Effective project label (51 §3): stored on the root, shown on every\nrow of its tree.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remote_parent": {
+            "description": "Parent session id on the calling engine when this root was opened over\na node connection by a parent on another engine; `None` for local\nsessions and proxies.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remote_parent_engine": {
+            "description": "Calling engine's device id as this engine knows it when `remote_parent`\nis set; `None` if unknown or for local sessions and proxies.",
             "type": [
               "string",
               "null"
@@ -71734,6 +71786,17 @@
               }
             ],
             "description": "Default context mode for new meetings."
+          },
+          "subagent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.MemoryMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Default context mode for native subagents. Absent when unset (effective\ndefault is `epochs`); omitting or passing `null` to `memory_defaults_set`\nleaves the stored value unchanged."
           }
         },
         "required": [
@@ -75508,6 +75571,20 @@
               "null"
             ]
           },
+          "remote_parent": {
+            "description": "Parent session id on the calling engine when this root was opened over\na node connection by a parent on another engine; `None` for local\nsessions and proxies.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remote_parent_engine": {
+            "description": "Calling engine's device id as this engine knows it when `remote_parent`\nis set; `None` if unknown or for local sessions and proxies.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "retention": {
             "allOf": [
               {
@@ -78582,6 +78659,14 @@
               "null"
             ]
           },
+          "rowid": {
+            "description": "SQLite `rowid` of this record, paired with `created_at` to form a [`Cursor`].",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "session": {
             "allOf": [
               {
@@ -79260,6 +79345,14 @@
               "null"
             ]
           },
+          "rowid": {
+            "description": "SQLite `rowid` of this record, paired with `created_at` to form a [`Cursor`].",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "session": {
             "allOf": [
               {
@@ -79733,6 +79826,26 @@
         "required": [
           "level",
           "text"
+        ],
+        "type": "object"
+      },
+      "method.artifact.input.Cursor": {
+        "description": "Keyset pagination cursor for [`List`] / `list_artifacts`: identifies a row in the\ntotal order `ORDER BY created_at DESC, rowid DESC`.",
+        "properties": {
+          "created_at": {
+            "description": "Unix seconds (`artifacts.created_at`).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "rowid": {
+            "description": "SQLite row id (`artifacts.rowid`).",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "created_at",
+          "rowid"
         ],
         "type": "object"
       },
@@ -80598,6 +80711,14 @@
             "description": "Resolved project label (design 233 §10): live root session's project, else\n`source_doc`'s project, else `notebook`'s project, else `project_snapshot`.",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "rowid": {
+            "description": "SQLite `rowid` of this record, paired with `created_at` to form a [`Cursor`].",
+            "format": "int64",
+            "type": [
+              "integer",
               "null"
             ]
           },
@@ -81718,6 +81839,14 @@
             "description": "Resolved project label (design 233 §10): live root session's project, else\n`source_doc`'s project, else `notebook`'s project, else `project_snapshot`.",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "rowid": {
+            "description": "SQLite `rowid` of this record, paired with `created_at` to form a [`Cursor`].",
+            "format": "int64",
+            "type": [
+              "integer",
               "null"
             ]
           },
@@ -146910,6 +147039,14 @@
               "null"
             ]
           },
+          "rowid": {
+            "description": "SQLite `rowid` of this record, paired with `created_at` to form a [`Cursor`].",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "session": {
             "allOf": [
               {
@@ -150131,6 +150268,14 @@
             "description": "Resolved project label (design 233 §10): live root session's project, else\n`source_doc`'s project, else `notebook`'s project, else `project_snapshot`.",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "rowid": {
+            "description": "SQLite `rowid` of this record, paired with `created_at` to form a [`Cursor`].",
+            "format": "int64",
+            "type": [
+              "integer",
               "null"
             ]
           },
@@ -187271,6 +187416,49 @@
             "type": [
               "boolean",
               "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "after",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.input.Cursor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "before",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.input.Cursor"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "x-theuth-aliases": []

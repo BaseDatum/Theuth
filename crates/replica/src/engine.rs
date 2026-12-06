@@ -23,7 +23,7 @@ use sqlx::{Row as _, SqlitePool};
 use tokio::sync::broadcast;
 
 use crate::store::{self, Store};
-use crate::types::{Change, ChangeBatch, Hlc, PeerId};
+use crate::types::{Change, ChangeBatch, ColumnMerge, Hlc, PeerId};
 use crate::value::Val;
 
 /// Capture poll interval; a write is on the feed within this bound.
@@ -299,6 +299,8 @@ pub struct Engine {
     /// Last `now_ms` a `theuth/records/2` resync was triggered per remote peer
     /// (rate-limited to [`RESYNC_MIN_INTERVAL`]).
     pub(crate) resync_last_ms: Mutex<HashMap<PeerId, u64>>,
+    /// Per-`(table, column)` custom merge policies overriding default LWW.
+    pub(crate) column_merges: Mutex<HashMap<(String, String), Arc<dyn ColumnMerge>>>,
 }
 
 impl Engine {
@@ -359,6 +361,7 @@ impl Engine {
             has_skewed: AtomicBool::new(true),
             repair_park_seq: AtomicU64::new(repair_park_seq),
             resync_last_ms: Mutex::new(HashMap::new()),
+            column_merges: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -423,6 +426,31 @@ impl Engine {
     /// The transport the mesh registered; `None` before it did.
     pub fn transport(&self) -> Option<Arc<dyn crate::Transport>> {
         self.transport.lock().clone()
+    }
+
+    /// Register a custom [`ColumnMerge`] policy for `(table, column)`.
+    ///
+    /// Call before [`Self::attach`] so any parked changes replayed on attach
+    /// observe the policy.
+    pub fn set_column_merge(
+        &self,
+        table: impl Into<String>,
+        column: impl Into<String>,
+        policy: Arc<dyn ColumnMerge>,
+    ) {
+        self.column_merges
+            .lock()
+            .insert((table.into(), column.into()), policy);
+    }
+
+    /// Snapshot of custom column merge policies registered for `table`.
+    pub(crate) fn column_merges_for(&self, table: &str) -> HashMap<String, Arc<dyn ColumnMerge>> {
+        self.column_merges
+            .lock()
+            .iter()
+            .filter(|((t, _), _)| t == table)
+            .map(|((_, c), p)| (c.clone(), p.clone()))
+            .collect()
     }
 
     /// Mark `tables` of `pool` as replicated: verify shape, install the

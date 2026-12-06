@@ -854,7 +854,7 @@ pub(crate) mod tests {
             .unwrap_err();
         assert!(err.to_string().contains(SELF_REFUSED), "{err}");
         let err = mock_hub
-            .focus_window(&wid, false, crate::CallerKind::Local)
+            .focus_window(&wid, false, None, crate::CallerKind::Local)
             .await
             .unwrap_err();
         assert!(err.to_string().contains(SELF_REFUSED), "{err}");

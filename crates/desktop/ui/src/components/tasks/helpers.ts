@@ -2,7 +2,7 @@ import type { AgentSummary } from "@/rpc/bindings/method.roster.output"
 import type { MeshStatus } from "@/rpc/bindings/method.nodes.output"
 import type { Owner } from "@/rpc/bindings/method.roster.output"
 import type { Task } from "@/rpc/bindings/method.roster.output"
-import type { TaskState } from "@/rpc/bindings/method.roster.output"
+import type { Priority, TaskState } from "@/rpc/bindings/method.roster.output"
 
 /** Board columns in order — Backlog first (69 TASKS); `cancelled` sits behind a toggle (67 §12). */
 export const COLUMNS: readonly TaskState[] = ['backlog', 'todo', 'doing', 'review', 'blocked', 'done']
@@ -81,6 +81,15 @@ export const needsPerson = (t: Task): boolean =>
 export const awaitsMyReview = (t: Task): boolean =>
   t.state === 'review' && (t.reviewer ? t.reviewer.type === 'user' : t.owner.type === 'user')
 
+/**
+ * What the queue bar counts among tasks as needing the user (115): a decision/person blocker, or a review the user owns.
+ * The "Needs you" filter and `useQueue` read these same two predicates.
+ */
+export const needsYou = (t: Task): boolean => needsPerson(t) || awaitsMyReview(t)
+
+/** Priorities, most urgent first (the engine's `Priority`; a task with none is `medium`). */
+export const PRIORITIES: readonly Priority[] = ['urgent', 'high', 'medium', 'low']
+
 /** `n decision(s)`; the queue bar's breakdown pluralises each kind on its own. */
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
@@ -118,6 +127,10 @@ export function columns(tasks: readonly Task[], withCancelled: boolean): { state
   const states = withCancelled ? STATES : COLUMNS
   return states.map((state) => ({ state, tasks: tasks.filter((t) => t.state === state) }))
 }
+
+/** The list view's order: the board's column order (`cancelled` last, only when asked), most recently updated first within a state. */
+export const listOrder = (tasks: readonly Task[], withCancelled: boolean): Task[] =>
+  columns(tasks, withCancelled).flatMap(({ tasks: col }) => col.toSorted((a, b) => b.updated_ms - a.updated_ms))
 
 /** Actions the detail page offers per state (67 §7.2 transitions the user may take, 69 backlog ↔ todo). */
 export function actionsFor(t: Task): { start: boolean; toBacklog: boolean; sendBack: boolean; markDone: boolean; cancel: boolean; canMarkDone: boolean; unblock: boolean } {

@@ -1621,6 +1621,7 @@
             archived: false,
             parent: None,
             root: None,
+            project: None,
         }
     }
 
@@ -7156,6 +7157,7 @@
                 name: "note.md".into(), title: "note.md".into(), kind: artifact::Kind::Markdown,
                 mime: "text/markdown".into(), bytes: 4, version: 1, path: path.clone(),
                 source: None, preview: None, pages: None, origin: None, media: None, created_at: 0,
+                rowid: None, project: None,
             },
         }));
         assert!(model.component_open_latest_entry());
@@ -7169,6 +7171,8 @@
     #[test]
     fn unclaimed_tool_toggle_keeps_generic_output_and_skips_unfinished_calls() {
         let mut model = Model::new(String::new(), false);
+        // Unfolded: a folded pair would toggle as one run (`fold::tests`).
+        model.tool_runs_unfolded = true;
         model.entries = vec![
             Entry::Tool {
                 call_id: "finished".into(), name: "shell".into(), args: Vec::new(),
@@ -7256,6 +7260,8 @@
             origin: None,
             media: None,
             created_at: 0,
+            rowid: None,
+            project: None,
         };
         // Another session's artifact is not ours.
         m.apply(wire_event("artifact.shown", artifact::ArtifactShown {
@@ -7363,6 +7369,8 @@
             origin: None,
             media: None,
             created_at: 0,
+            rowid: None,
+            project: None,
         };
         // The app's `ArtifactShown` joins the `app` card by call_id like `show`.
         m.apply(wire_event("artifact.shown", artifact::ArtifactShown {
@@ -7935,6 +7943,8 @@
             stream_of: None,
             stream_fork_seq: None,
             environments: Vec::new(),
+            remote_parent: None,
+            remote_parent_engine: None,
         }
     }
 

@@ -330,6 +330,11 @@ desktop-bundle: package-macos
 desktop-check:
     cd crates/desktop/ui && bun run check && bun run test && bun run build
 
+# Builds the UI and imports every built chunk alone in a fresh headless Chrome page (release gate, needs Chrome).
+# Run it before handing a UI-heavy merge to a release build: vendor-chunk cycles only crash in release bundles.
+ui-chunk-sweep:
+    cd crates/desktop/ui && bun scripts/chunk-sweep.ts --build
+
 # Regenerates crates/desktop/gen/apple — overwrites the committed Xcode project.
 # Caps live in gen/apple/desktop_iOS/*. Do not run this for a normal build.
 ios-init:

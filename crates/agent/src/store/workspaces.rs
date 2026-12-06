@@ -1039,7 +1039,7 @@ mod tests {
 
     #[tokio::test]
     async fn workspace_tables_do_not_bump_session_wire_schema() {
-        assert_eq!(crate::store::SESSIONS_WIRE_SCHEMA, 92);
+        assert_eq!(crate::store::SESSIONS_WIRE_SCHEMA, 95);
         for t in WORKSPACE_TABLES {
             assert!(
                 !super::super::capture::ATTACHED.iter().any(|(a, _)| *a == t),

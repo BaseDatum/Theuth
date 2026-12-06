@@ -74,6 +74,39 @@ pub fn placeholder_re() -> &'static Regex {
     &RE
 }
 
+/// Whether byte offset `start` in `s` is immediately preceded by an ASCII `\`.
+/// Since `b'\\'` (`0x5C`) cannot appear inside a multi-byte UTF-8 sequence,
+/// `start - 1` is always a valid char boundary whenever this returns `true`.
+pub(crate) fn is_escaped(s: &str, start: usize) -> bool {
+    start > 0 && s.as_bytes()[start - 1] == b'\\'
+}
+
+/// Strip the single escape backslash before every `\{{secret:...}}` placeholder
+/// in `args` without resolving any secret or requiring an unsealed vault.
+pub(crate) fn unescape_placeholders(args: &mut serde_json::Value) {
+    let _ = strings(args, &mut |s| {
+        if !s.contains(r"\{{secret:") {
+            return Ok(());
+        }
+        let mut out = String::new();
+        let mut last = 0;
+        let mut changed = false;
+        for m in placeholder_re().find_iter(s) {
+            if is_escaped(s, m.start()) {
+                out.push_str(&s[last..m.start() - 1]);
+                out.push_str(m.as_str());
+                last = m.end();
+                changed = true;
+            }
+        }
+        if changed {
+            out.push_str(&s[last..]);
+            *s = out;
+        }
+        Ok(())
+    });
+}
+
 /// Header of the pre-67 single-file vault, still read once for migration.
 const MAGIC: &[u8] = b"theuth-secrets-1\n";
 /// The pre-67 file; renamed to `secrets.vault.migrated` once its rows are in.
@@ -594,6 +627,9 @@ impl Vault {
     /// Vault name of the mesh's independent ML-KEM-768 64-byte FIPS 203 seed (241 §3.5).
     pub const MESH_DEVICE_MLKEM_KEY: &'static str = "mesh/device_mlkem_key";
 
+    /// Vault name of the mesh's independent ML-DSA-65 32-byte FIPS 204 seed (241 link-3 §3).
+    pub const MESH_DEVICE_MLDSA_KEY: &'static str = "mesh/device_mldsa_key";
+
     /// The `mesh/device_key` row when it exists — no minting (69 decision 1: a hub *loads* the
     /// mesh identity; only a pairing creates it, so two engines that ran alone before pairing do
     /// not each mint one and collide). `Ok(None)` = no row yet.
@@ -617,6 +653,18 @@ impl Vault {
 
     fn decode_mesh_mlkem_key(v: &str) -> anyhow::Result<Zeroizing<[u8; 64]>> {
         decode_key::<64>(Self::MESH_DEVICE_MLKEM_KEY, v)
+    }
+
+    /// The `mesh/device_mldsa_key` row when it exists — no minting (241 link-3 §3).
+    /// `Ok(None)` = no row yet.
+    pub fn mesh_device_mldsa_key_if_set(&self) -> anyhow::Result<Option<Zeroizing<[u8; 32]>>> {
+        self.get(Self::MESH_DEVICE_MLDSA_KEY, 0)
+            .map(|v| Self::decode_mesh_mldsa_key(&v))
+            .transpose()
+    }
+
+    fn decode_mesh_mldsa_key(v: &str) -> anyhow::Result<Zeroizing<[u8; 32]>> {
+        decode_key32(Self::MESH_DEVICE_MLDSA_KEY, v)
     }
 
     /// 210 §5.7: vault name of the mesh share key, the Ed25519 secret (32 bytes, base64url, no
@@ -783,6 +831,33 @@ impl Vault {
                 Self::decode_mesh_mlkem_key(&v)
             }
             Err(e) => Err(anyhow::anyhow!("mesh/device_mlkem_key: {e}")),
+        }
+    }
+
+    /// The mesh's independent ML-DSA-65 seed (241 link-3 §3), 32 bytes:
+    /// the row `mesh/device_mldsa_key` (value = base64url, no padding, 43 chars),
+    /// created by the first caller with `set_if_version(expected = None)`. A race
+    /// loser (`Ok(None)`) re-reads and uses the winner's seed.
+    pub async fn mesh_device_mldsa_key(&self) -> anyhow::Result<Zeroizing<[u8; 32]>> {
+        if let Some(k) = self.mesh_device_mldsa_key_if_set()? {
+            return Ok(k);
+        }
+        let mut fresh = Zeroizing::new([0u8; 32]);
+        rand::fill(&mut *fresh);
+        let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(fresh.as_slice()));
+        match self
+            .set_if_version(Self::MESH_DEVICE_MLDSA_KEY, &encoded, "link", None)
+            .await
+        {
+            Ok(Some(_)) => Ok(fresh),
+            Ok(None) => {
+                self.refresh().await?;
+                let v = self.get(Self::MESH_DEVICE_MLDSA_KEY, 0).ok_or_else(|| {
+                    anyhow::anyhow!("mesh/device_mldsa_key: lost the race but no row")
+                })?;
+                Self::decode_mesh_mldsa_key(&v)
+            }
+            Err(e) => Err(anyhow::anyhow!("mesh/device_mldsa_key: {e}")),
         }
     }
 
@@ -1175,11 +1250,15 @@ impl Vault {
         Ok(Some(versions))
     }
 
-    /// Replace every `{{secret:NAME}}` / `{{secret:NAME:-N}}` in every string
-    /// leaf of `args` (keys untouched); returns the count. Err on the first
-    /// unknown name or version — `args` may then be partially expanded, so
-    /// the caller must not dispatch it. An external reference is an error here
-    /// ([`Vault::expand_with`] takes the fetched values).
+    /// Replace every unescaped `{{secret:NAME}}` / `{{secret:NAME:-N}}` in every
+    /// string leaf of `args` (keys untouched); returns the count of expanded
+    /// placeholders. A single backslash immediately before a placeholder
+    /// (`\{{secret:NAME}}`) escapes it: the backslash is stripped and the
+    /// literal placeholder text is kept without resolution (double-backslash
+    /// escaping is not supported). Err on the first unknown name or version —
+    /// `args` may then be partially expanded, so the caller must not dispatch
+    /// it. An external reference is an error here ([`Vault::expand_with`] takes
+    /// the fetched values).
     pub fn expand(&self, args: &mut serde_json::Value) -> Result<usize, String> {
         self.expand_with(args, &Fetched::default())
     }
@@ -1200,39 +1279,43 @@ impl Vault {
             if !s.contains("{{secret:") {
                 return Ok(());
             }
-            if let Some(msg) = &sealed {
-                return Err(msg.clone());
-            }
-            let mut err = None;
-            let out = placeholder_re().replace_all(s, |c: &regex::Captures| -> String {
+            let mut out = String::new();
+            let mut last = 0;
+            let mut changed = false;
+            for c in placeholder_re().captures_iter(s) {
+                let m = c.get(0).expect("group 0 always exists");
+                if is_escaped(s, m.start()) {
+                    out.push_str(&s[last..m.start() - 1]);
+                    out.push_str(m.as_str());
+                    last = m.end();
+                    changed = true;
+                    continue;
+                }
+                if let Some(msg) = &sealed {
+                    return Err(msg.clone());
+                }
                 let found = match c.get(4) {
                     Some(name) => {
                         let back = c.get(5).map_or(0, |m| m.as_str().parse().unwrap_or(0));
                         lookup(&g.entries, name.as_str(), back, now)
                     }
-                    None => fetched.get(&c[0]).ok_or_else(|| {
+                    None => fetched.get(m.as_str()).ok_or_else(|| {
                         format!(
                             "{} was not resolved: external secrets expand only in a tool call",
-                            &c[0]
+                            m.as_str()
                         )
                     }),
                 };
-                match found {
-                    Ok(value) => {
-                        n += 1;
-                        value.to_owned()
-                    }
-                    Err(e) => {
-                        err.get_or_insert(e);
-                        String::new()
-                    }
-                }
-            });
-            if let Some(e) = err {
-                return Err(e);
+                let value = found?;
+                out.push_str(&s[last..m.start()]);
+                out.push_str(value);
+                last = m.end();
+                n += 1;
+                changed = true;
             }
-            if let Cow::Owned(o) = out {
-                *s = o;
+            if changed {
+                out.push_str(&s[last..]);
+                *s = out;
             }
             Ok(())
         })?;
@@ -2546,6 +2629,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn expand_backslash_escape_unknown_and_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = open(dir.path()).await;
+        v.set("tok", "super-secret-token-value", None, "user")
+            .await
+            .unwrap();
+
+        // Escaped unknown placeholder passes through literally (backslash removed, no error).
+        let mut unknown_esc = serde_json::json!({
+            "doc": r"quote \{{secret:MISSING}} literally"
+        });
+        assert_eq!(v.expand(&mut unknown_esc).unwrap(), 0);
+        assert_eq!(unknown_esc["doc"], "quote {{secret:MISSING}} literally");
+
+        // Escaped known placeholder passes through literally and never leaks the value.
+        let mut known_esc = serde_json::json!({
+            "cur": r"example: \{{secret:tok}}",
+            "prev": r"older: \{{secret:tok:-1}}",
+            "ext": r"ext: \{{secret:aws/prod/db#pw}}"
+        });
+        assert_eq!(v.expand(&mut known_esc).unwrap(), 0);
+        assert_eq!(known_esc["cur"], "example: {{secret:tok}}");
+        assert_eq!(known_esc["prev"], "older: {{secret:tok:-1}}");
+        assert_eq!(known_esc["ext"], "ext: {{secret:aws/prod/db#pw}}");
+        assert!(!known_esc.to_string().contains("super-secret-token-value"));
+
+        // Mixed escaped + unescaped and adjacent placeholders in one string.
+        let mut mixed = serde_json::json!({
+            "a": r"doc \{{secret:tok}} live {{secret:tok}} end",
+            "b": r"{{secret:tok}}\{{secret:MISSING}}\{{secret:tok}}"
+        });
+        assert_eq!(v.expand(&mut mixed).unwrap(), 2);
+        assert_eq!(
+            mixed["a"],
+            "doc {{secret:tok}} live super-secret-token-value end"
+        );
+        assert_eq!(
+            mixed["b"],
+            "super-secret-token-value{{secret:MISSING}}{{secret:tok}}"
+        );
+
+        // Unescaped behaviour and output scrubbing are unchanged.
+        let mut unescaped_err = serde_json::json!({"a": "{{secret:MISSING}}"});
+        assert_eq!(
+            v.expand(&mut unescaped_err).unwrap_err(),
+            "unknown secret MISSING; secret_list shows the names"
+        );
+        assert_eq!(
+            v.redact("leaked super-secret-token-value here"),
+            "leaked {{secret:tok}} here"
+        );
+    }
+
+    #[tokio::test]
+    async fn expand_utf8_boundaries_and_edge_cases() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = open(dir.path()).await;
+        v.set("X", "val-of-x-1234", None, "user").await.unwrap();
+
+        let mut args = serde_json::json!({
+            "mb_unescaped": "é{{secret:X}}→",
+            "mb_escaped_known": r"é\{{secret:X}}→",
+            "mb_escaped_unknown": r"é\{{secret:NOPE}}→",
+            "emoji_escaped": r"🦀\{{secret:X}}🎉",
+            "start_escaped": r"\{{secret:NOPE}}",
+            "end_escaped": r"é\{{secret:NOPE}}",
+            "end_unescaped": "é{{secret:X}}",
+            "lone_backslash_end": r"abc\",
+            "mb_backslash_end": r"é\",
+            "only_backslash": r"\",
+            "backslash_non_placeholder": r"é\{{notsecret}}"
+        });
+        assert_eq!(v.expand(&mut args).unwrap(), 2);
+        assert_eq!(args["mb_unescaped"], "éval-of-x-1234→");
+        assert_eq!(args["mb_escaped_known"], "é{{secret:X}}→");
+        assert_eq!(args["mb_escaped_unknown"], "é{{secret:NOPE}}→");
+        assert_eq!(args["emoji_escaped"], "🦀{{secret:X}}🎉");
+        assert_eq!(args["start_escaped"], "{{secret:NOPE}}");
+        assert_eq!(args["end_escaped"], "é{{secret:NOPE}}");
+        assert_eq!(args["end_unescaped"], "éval-of-x-1234");
+        assert_eq!(args["lone_backslash_end"], r"abc\");
+        assert_eq!(args["mb_backslash_end"], r"é\");
+        assert_eq!(args["only_backslash"], r"\");
+        assert_eq!(args["backslash_non_placeholder"], r"é\{{notsecret}}");
+    }
+
+    #[tokio::test]
     async fn redact_all_versions_and_base64() {
         let dir = tempfile::tempdir().unwrap();
         let v = open(dir.path()).await;
@@ -3051,6 +3221,28 @@ mod tests {
         drop(v);
         let v = open(dir.path()).await;
         assert_eq!(*v.mesh_device_mlkem_key().await.unwrap(), *a);
+    }
+
+    /// 241 link-3 §3: two callers racing for the first `mesh/device_mldsa_key` end with the same
+    /// 32-byte seed; it is never listed and persists across reopen.
+    #[tokio::test]
+    async fn mesh_device_mldsa_key_is_created_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = open(dir.path()).await;
+        assert!(v.mesh_device_mldsa_key_if_set().unwrap().is_none());
+        assert!(v.info_of(Vault::MESH_DEVICE_MLDSA_KEY).is_none());
+        let (a, b) = tokio::join!(v.mesh_device_mldsa_key(), v.mesh_device_mldsa_key());
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_eq!(*a, *b, "race loser adopts the winner's seed");
+        assert_eq!(
+            *v.mesh_device_mldsa_key_if_set().unwrap().unwrap(),
+            *a
+        );
+        assert_eq!(v.info_of(Vault::MESH_DEVICE_MLDSA_KEY).unwrap().current, 1);
+        assert!(v.list().is_empty(), "never listed");
+        drop(v);
+        let v = open(dir.path()).await;
+        assert_eq!(*v.mesh_device_mldsa_key().await.unwrap(), *a);
     }
 
     #[tokio::test]
@@ -3667,6 +3859,77 @@ mod tests {
         assert_ne!(*m_before, *m_after);
         assert_eq!(v.get_versioned(Vault::MESH_DEVICE_KEY).unwrap().0, 2);
         assert_eq!(v.get_versioned(Vault::MESH_DEVICE_MLKEM_KEY).unwrap().0, 2);
+    }
+
+    /// 241 link-3 §3: `rotate_device_key` rotates `mesh/device_key`, `mesh/device_mlkem_key`,
+    /// and `mesh/device_mldsa_key` together in one atomic transaction with one change event,
+    /// and a version mismatch on `mesh/device_mldsa_key` rolls back all three.
+    #[tokio::test]
+    async fn rotate_device_key_rotates_all_three_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = open(dir.path()).await;
+        let x_before = v.mesh_device_key().await.unwrap();
+        let k_before = v.mesh_device_mlkem_key().await.unwrap();
+        let d_before = v.mesh_device_mldsa_key().await.unwrap();
+        let changes = v.watch_changes();
+        let before_gen = *changes.borrow();
+        assert!(v.rotate_device_key().await.unwrap());
+        assert_eq!(
+            *changes.borrow(),
+            before_gen + 1,
+            "all three keys must rotate in one transaction with a single refresh / change signal"
+        );
+        let x_after = v.mesh_device_key_if_set().unwrap().unwrap();
+        let k_after = v.mesh_device_mlkem_key_if_set().unwrap().unwrap();
+        let d_after = v.mesh_device_mldsa_key_if_set().unwrap().unwrap();
+        assert_ne!(*x_before, *x_after);
+        assert_ne!(*k_before, *k_after);
+        assert_ne!(*d_before, *d_after);
+        assert_eq!(v.get_versioned(Vault::MESH_DEVICE_KEY).unwrap().0, 2);
+        assert_eq!(v.get_versioned(Vault::MESH_DEVICE_MLKEM_KEY).unwrap().0, 2);
+        assert_eq!(v.get_versioned(Vault::MESH_DEVICE_MLDSA_KEY).unwrap().0, 2);
+
+        // Concurrent write on `mesh/device_mldsa_key` (v2 -> v3) rolls back the entire tx.
+        let (mesh_key, key_id) = v.current();
+        let alt = Zeroizing::new([0x33u8; 32]);
+        let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(alt.as_slice()));
+        let id = store::id(Vault::MESH_DEVICE_MLDSA_KEY, 3);
+        sqlx::query(
+            "INSERT INTO vault (id, name, version, ciphertext, note, source, updated_ms, key_id, expires_ms) \
+             VALUES (?, ?, 3, ?, '', 'peer', ?, ?, NULL)",
+        )
+        .bind(&id)
+        .bind(Vault::MESH_DEVICE_MLDSA_KEY)
+        .bind(seal(&mesh_key, id.as_bytes(), encoded.as_bytes()))
+        .bind(now_ms() as i64)
+        .bind(&key_id)
+        .execute(v.pool())
+        .await
+        .unwrap();
+        sqlx::query("UPDATE vault_current SET version = 3 WHERE name = ?")
+            .bind(Vault::MESH_DEVICE_MLDSA_KEY)
+            .execute(v.pool())
+            .await
+            .unwrap();
+
+        let gen_before_fail = *changes.borrow();
+        let err = v.rotate_device_key().await.unwrap_err();
+        assert!(format!("{err:#}").contains("concurrent write"), "{err:#}");
+        assert_eq!(*changes.borrow(), gen_before_fail);
+        let (dev_ver,): (i64,) =
+            sqlx::query_as("SELECT version FROM vault_current WHERE name = ?")
+                .bind(Vault::MESH_DEVICE_KEY)
+                .fetch_one(v.pool())
+                .await
+                .unwrap();
+        let (kem_ver,): (i64,) =
+            sqlx::query_as("SELECT version FROM vault_current WHERE name = ?")
+                .bind(Vault::MESH_DEVICE_MLKEM_KEY)
+                .fetch_one(v.pool())
+                .await
+                .unwrap();
+        assert_eq!(dev_ver, 2, "mesh/device_key rolled back");
+        assert_eq!(kem_ver, 2, "mesh/device_mlkem_key rolled back");
     }
 
     /// 241 review fix 1: a version mismatch on `mesh/device_mlkem_key` rolls back the entire

@@ -13,6 +13,8 @@ const NOW = new Date(2026, 11, 3, 15, 0, 0).getTime()
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   terminalActiveCalls: [] as boolean[],
+  extraItems: [] as LibraryRow[],
+  search: {} as Record<string, unknown>,
 }))
 
 const MOCK_ITEMS: LibraryRow[] = [
@@ -81,8 +83,8 @@ vi.mock('@tanstack/react-router', async (original) => ({
   Link: ({ to, children, ...rest }: { to: string; children?: ReactNode; [k: string]: unknown }) =>
     h('a', { href: to, ...rest }, children),
   useNavigate: () => mocks.navigate,
-  useRouterState: ({ select }: { select: (s: { location: { pathname: string } }) => unknown }) =>
-    select({ location: { pathname: '/library' } }),
+  useRouterState: ({ select }: { select: (s: { location: { pathname: string; search: object } }) => unknown }) =>
+    select({ location: { pathname: '/library', search: mocks.search } }),
 }))
 
 vi.mock('@/components/library/useLibraryItems', () => ({
@@ -93,6 +95,7 @@ vi.mock('@/components/library/useLibraryItems', () => ({
       items: terminalSelected
         ? [
             ...MOCK_ITEMS,
+            ...mocks.extraItems,
             {
               key: 'terminal:session:local:1',
               id: 'local:1',
@@ -115,7 +118,7 @@ vi.mock('@/components/library/useLibraryItems', () => ({
               open: () => {},
             },
           ]
-        : MOCK_ITEMS,
+        : [...MOCK_ITEMS, ...mocks.extraItems],
       availableTypes: [...libraryTypes()],
       projects: ['infra', 'theuth'],
       capabilities: {
@@ -214,6 +217,8 @@ function setInputValue(input: HTMLInputElement, value: string) {
 beforeEach(() => {
   mocks.navigate.mockReset()
   mocks.terminalActiveCalls = []
+  mocks.extraItems = []
+  mocks.search = {}
 })
 
 afterEach(async () => {
@@ -221,6 +226,17 @@ afterEach(async () => {
 })
 
 describe('UnifiedLibrary', () => {
+  test('/library?type=artifact mounts with the Artifacts chip selected, together with q and sort', async () => {
+    mocks.search = { type: 'artifact', q: 'latency', sort: 'name' }
+    const host = await mountLibrary()
+
+    expect(host.querySelector('[data-type-chip="artifact"]')?.getAttribute('aria-pressed')).toBe('true')
+    expect(host.querySelector('[data-type-chip="note"]')?.getAttribute('aria-pressed')).toBe('false')
+    expect(host.querySelector('[data-type-chip="all"]')?.getAttribute('aria-pressed')).toBe('false')
+    const rows = [...host.querySelectorAll('[data-library-row]')].map((el) => el.getAttribute('data-library-row'))
+    expect(rows).toEqual(['artifact:call-1'])
+  })
+
   test('renders unified list newest-first with live counts and omits secrets and the retired header vault link', async () => {
     const host = await mountLibrary()
 
@@ -396,5 +412,37 @@ describe('UnifiedLibrary', () => {
     const allChip = host.querySelector<HTMLButtonElement>('[data-type-chip="all"]')!
     await act(async () => allChip.click())
     expect(host.querySelectorAll('[data-library-token]')).toHaveLength(0)
+  })
+
+  test('Artifacts chip shows a sub-type chip with a count per kind present (none for absent kinds); clicking PDF keeps only PDFs', async () => {
+    const art = (id: string, sub: string): LibraryRow => ({
+      key: `artifact:${id}`,
+      id,
+      type: 'artifact',
+      sub,
+      title: `Artifact ${id}`,
+      updatedAt: NOW - 5 * 60_000,
+      open: () => {},
+    })
+    mocks.extraItems = [art('img1', 'image'), art('img2', 'image'), art('md1', 'markdown')]
+    const host = await mountLibrary()
+    expect(host.querySelector('[data-library-sub-chips]')).toBeNull()
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-type-chip="artifact"]')!.click())
+
+    const chips = [...host.querySelectorAll('[data-sub-chip]')].map((el) => [el.getAttribute('data-sub-chip'), el.textContent])
+    expect(chips).toEqual([
+      ['markdown', 'Markdown1'],
+      ['image', 'Image2'],
+      ['pdf', 'PDF1'],
+    ])
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-sub-chip="pdf"]')!.click())
+    expect(host.querySelector('[data-library-token="sub:pdf"]')).not.toBeNull()
+    expect([...host.querySelectorAll('[data-library-row]')].map((r) => r.getAttribute('data-library-row'))).toEqual([
+      'artifact:call-1',
+    ])
+    // Sibling chips stay visible so the user can switch kind.
+    expect(host.querySelectorAll('[data-sub-chip]')).toHaveLength(3)
   })
 })

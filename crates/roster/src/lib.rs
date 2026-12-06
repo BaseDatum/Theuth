@@ -222,6 +222,8 @@ pub struct DeliverWake {
     pub wake: tasks::Wake,
     /// Its task, when the tasks plugin has it.
     pub task: Option<tasks::Task>,
+    /// For `WakeReason::Comment`: new comments since the desk's last wake on this task.
+    pub comments: Vec<tasks::WakeComment>,
 }
 
 /// `ask` → `Result<Vec<Routable>, String>`: the agents a chat message can
@@ -2705,9 +2707,7 @@ impl Roster {
 
         if outcome.is_none()
             && let Some(t) = tasks::actor()
-            && let Ok(Some(pkt)) = t
-                .ask(tasks::GetPacket(format!("review:{}", task.id)))
-                .await
+            && let Ok(Some(pkt)) = t.ask(tasks::GetPacket(format!("review:{}", task.id))).await
         {
             let trimmed = pkt.summary.trim();
             if !trimmed.is_empty() {
@@ -2723,8 +2723,7 @@ impl Roster {
                     .rev()
                     .find(|e| {
                         e.field == "comment"
-                            && (e.session.as_deref() == Some(sid_str.as_str())
-                                || e.actor == actor)
+                            && (e.session.as_deref() == Some(sid_str.as_str()) || e.actor == actor)
                             && e.after.as_deref().is_some_and(|a| !a.trim().is_empty())
                     })
                     .and_then(|e| e.after.clone())
@@ -2788,8 +2787,8 @@ impl Roster {
         let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) else {
             return;
         };
-        let cost_usd = (Self::session_cost_usd(&agents, session).await - stream.start_cost_usd)
-            .max(0.0);
+        let cost_usd =
+            (Self::session_cost_usd(&agents, session).await - stream.start_cost_usd).max(0.0);
         let _ = agents
             .ask(agent::ArchiveSession {
                 session,
@@ -3338,7 +3337,11 @@ impl Message<Tick> for Roster {
             self.close_stream(&name, sid, &summary).await;
         }
         for (name, sid) in stale_streams {
-            if let Some(st) = self.desks.get_mut(&name).and_then(|d| d.streams.get_mut(&sid)) {
+            if let Some(st) = self
+                .desks
+                .get_mut(&name)
+                .and_then(|d| d.streams.get_mut(&sid))
+            {
                 st.working = false;
             }
             tracing::info!(agent = %name, stream = %sid, "238: stream serves a wake with nothing alive; judged as a turn end");
@@ -3523,7 +3526,12 @@ impl Message<DeliverWake> for Roster {
         // The charter, journal and manual lead the desk's system prompt
         // (`Identities`, 70 DESK-PROTOCOL); the input is the wake, plus the
         // fit-check roster on an assignment (70 (e)).
-        let mut text = desk::wake_text_in(&m.wake, m.task.as_ref(), Some(&self.rt.data_dir));
+        let mut text = desk::wake_text_with_comments(
+            &m.wake,
+            m.task.as_ref(),
+            Some(&self.rt.data_dir),
+            &m.comments,
+        );
         if matches!(
             m.wake.reason,
             tasks::WakeReason::Assigned | tasks::WakeReason::Reassigned
@@ -4964,12 +4972,23 @@ impl tasks::DeskRouter for Desks {
         wake: &tasks::Wake,
         task: Option<&tasks::Task>,
     ) -> anyhow::Result<Option<String>> {
+        self.deliver_with_comments(agent, wake, task, &[]).await
+    }
+
+    async fn deliver_with_comments(
+        &self,
+        agent: &str,
+        wake: &tasks::Wake,
+        task: Option<&tasks::Task>,
+        comments: &[tasks::WakeComment],
+    ) -> anyhow::Result<Option<String>> {
         let roster = actor().ok_or_else(|| anyhow::anyhow!("roster is not running"))?;
         roster
             .ask(DeliverWake {
                 agent: agent.to_owned(),
                 wake: wake.clone(),
                 task: task.cloned(),
+                comments: comments.to_vec(),
             })
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))
@@ -5231,7 +5250,9 @@ fn classify_note_clause(name: &str, args: &serde_json::Value) -> Option<desk::No
                 Some(desk::NoteClause::Broadcast(format!("decision: {short}")))
             } else {
                 let sec = section.unwrap_or(op);
-                Some(desk::NoteClause::Broadcast(format!("ledger {sec}: {short}")))
+                Some(desk::NoteClause::Broadcast(format!(
+                    "ledger {sec}: {short}"
+                )))
             }
         }
         "ask_user" => {
@@ -5358,11 +5379,7 @@ fn normalize_path(raw: &str) -> PathBuf {
 
 /// 238 Round-3 fix B: format a stream close summary as
 /// `<task title> → <final state>` plus a one-line outcome when available.
-fn format_stream_close_summary(
-    title_or_id: &str,
-    state: &str,
-    outcome: Option<&str>,
-) -> String {
+fn format_stream_close_summary(title_or_id: &str, state: &str, outcome: Option<&str>) -> String {
     let single = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let title = cap_chars(&single(title_or_id), 100);
     let base = format!("{title} → {state}");
@@ -6734,6 +6751,7 @@ mod tests {
                     agent: "theuth".into(),
                     wake: wake.clone(),
                     task: Some(t),
+                    comments: vec![],
                 })
             };
             let e = ask(Some("other")).await.unwrap_err().to_string();
@@ -7392,6 +7410,7 @@ mod tests {
                     agent: "ops".into(),
                     wake,
                     task: Some(task),
+                    comments: vec![],
                 })
                 .await
                 .unwrap();
@@ -7458,6 +7477,7 @@ mod tests {
                     agent: "ops".into(),
                     wake: plain_serving().wake,
                     task: None,
+                    comments: vec![],
                 })
                 .await
                 .unwrap_err()
@@ -8117,11 +8137,7 @@ mod tests {
         assert_eq!(r_log.desk_mode(&pinned), agent::MemoryMode::Epochs);
 
         // When `agent.log.index` is false, the default `Log` desk degrades to `Epochs`.
-        let r_index_off = roster_on(
-            rt_yaml("agent:\n  log:\n    index: false\n"),
-            &data,
-        )
-        .await;
+        let r_index_off = roster_on(rt_yaml("agent:\n  log:\n    index: false\n"), &data).await;
         assert_eq!(r_index_off.desk_mode(&plain), agent::MemoryMode::Epochs);
 
         // Live `MemoryDefaultsChanged`, `EndlessConfigChanged`, and `LogConfigChanged`
@@ -8183,6 +8199,7 @@ mod tests {
                 chat: agent::MemoryMode::Epochs,
                 desk: agent::MemoryMode::Epochs,
                 meeting: agent::MemoryMode::Epochs,
+                subagent: None,
             }))
             .await
             .unwrap();
@@ -8250,6 +8267,7 @@ mod tests {
                     agent: "ops".into(),
                     wake: make_wake("w1", "ops", "T-1"),
                     task: None,
+                    comments: vec![],
                 })
                 .await
                 .unwrap();
@@ -8261,6 +8279,7 @@ mod tests {
                     agent: "ops".into(),
                     wake: make_wake("w2", "ops", "T-2"),
                     task: None,
+                    comments: vec![],
                 })
                 .await
                 .unwrap()
@@ -8282,6 +8301,7 @@ mod tests {
                     agent: "ops".into(),
                     wake: make_wake("w3", "ops", "T-3"),
                     task: None,
+                    comments: vec![],
                 })
                 .await
                 .unwrap_err()
@@ -8294,6 +8314,7 @@ mod tests {
                     agent: "legacy".into(),
                     wake: make_wake("lw1", "legacy", "LT-1"),
                     task: None,
+                    comments: vec![],
                 })
                 .await
                 .unwrap();
@@ -8303,11 +8324,15 @@ mod tests {
                     agent: "legacy".into(),
                     wake: make_wake("lw2", "legacy", "LT-2"),
                     task: None,
+                    comments: vec![],
                 })
                 .await
                 .unwrap_err()
                 .to_string();
-            assert!(leg2.contains("held:"), "S7: epochs desk must not fork: {leg2}");
+            assert!(
+                leg2.contains("held:"),
+                "S7: epochs desk must not fork: {leg2}"
+            );
             assert!(shared.live_streams_of(s0_legacy).is_empty());
 
             actor.kill();
@@ -8381,6 +8406,7 @@ mod tests {
                     agent: "ops".into(),
                     wake,
                     task: Some(task),
+                    comments: vec![],
                 })
                 .await
                 .unwrap();
@@ -8718,10 +8744,7 @@ mod tests {
                         .get("ops")
                         .is_some_and(|d| d.streams.contains_key(&runtime::SessionId::default()));
                     let _ = has_s1;
-                    let empty_streams = self
-                        .desks
-                        .get("ops")
-                        .is_some_and(|d| d.streams.is_empty());
+                    let empty_streams = self.desks.get("ops").is_some_and(|d| d.streams.is_empty());
                     (
                         empty_streams,
                         self.test_notes.clone(),
@@ -8768,12 +8791,11 @@ mod tests {
             ))
             .await
             .unwrap();
-            let archived: i64 =
-                sqlx::query_scalar("SELECT archived FROM sessions WHERE id = ?")
-                    .bind(s1.to_string())
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap();
+            let archived: i64 = sqlx::query_scalar("SELECT archived FROM sessions WHERE id = ?")
+                .bind(s1.to_string())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
             pool.close().await;
             assert_eq!(archived, 1, "s1 session row must be archived on stream end");
 
@@ -8982,10 +9004,14 @@ mod tests {
             );
             let done_note = notes
                 .iter()
-                .find_map(|(t, txt)| (*t == s0 && txt.starts_with("<stream s1 done>")).then_some(txt))
+                .find_map(|(t, txt)| {
+                    (*t == s0 && txt.starts_with("<stream s1 done>")).then_some(txt)
+                })
                 .expect("done note must be delivered to s0");
             assert!(
-                done_note.starts_with("<stream s1 done> fix deploy → review: wrote beta.txt and queried s0,"),
+                done_note.starts_with(
+                    "<stream s1 done> fix deploy → review: wrote beta.txt and queried s0,"
+                ),
                 "unexpected done note: {done_note}"
             );
 
@@ -9339,6 +9365,7 @@ mod tests {
                     agent: "ops".into(),
                     wake,
                     task: Some(t2.clone()),
+                    comments: vec![],
                 })
                 .await
                 .unwrap()
@@ -9694,14 +9721,20 @@ mod tests {
             // is fenced and s0 can immediately check out T2 with zero conflict.
             let mut fenced = false;
             for _ in 0..40 {
-                let task_now = tasks_actor.ask(tasks::GetTask(t2.id.clone())).await.unwrap();
+                let task_now = tasks_actor
+                    .ask(tasks::GetTask(t2.id.clone()))
+                    .await
+                    .unwrap();
                 if task_now.checkout.as_ref().is_some_and(|c| c.orphaned) {
                     fenced = true;
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
-            assert!(fenced, "orphan stream's Doing checkout must be fenced on boot");
+            assert!(
+                fenced,
+                "orphan stream's Doing checkout must be fenced on boot"
+            );
 
             let taken = tasks_actor
                 .ask(tasks::CheckoutTask {
@@ -9715,6 +9748,245 @@ mod tests {
 
             tasks_actor.kill();
             agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    #[test]
+    fn comment_wake_carries_new_comments_and_truncates_utf8_safely() {
+        with_engine_lock(async {
+            use runtime::Plugin as _;
+            let data = tmp("comment-wake-text");
+            std::fs::write(data.join(file::DIR).join("ops.md"), "Ops.\n").unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+            let sink = Sink::spawn(Sink { tx });
+            rt.subscribe::<Sink, agent::AgentEvent>(&sink).await;
+
+            Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
+            let tasks_actor = tasks::actor().expect("tasks up");
+            let r = roster_on(rt.clone(), &data).await;
+            let s0 = r.desks["ops"].session;
+            let shared = r.shared.clone();
+            let roster_actor = Roster::spawn(r);
+            roster_actor.register(ROSTER_ACTOR).unwrap();
+            tasks_actor
+                .ask(tasks::RegisterDeskRouter(Arc::new(Desks(shared))))
+                .await
+                .unwrap();
+
+            let next_wake_text =
+                async |rx: &mut tokio::sync::mpsc::UnboundedReceiver<agent::AgentEvent>| {
+                    tokio::time::timeout(Duration::from_secs(5), async {
+                        while let Some(ev) = rx.recv().await {
+                            if let agent::AgentEvent::TurnStarted { session, text, .. } = ev
+                                && session == s0
+                                && text.starts_with("Wake:")
+                            {
+                                return text;
+                            }
+                        }
+                        panic!("event channel closed before Wake TurnStarted");
+                    })
+                    .await
+                    .expect("timed out waiting for Wake TurnStarted on desk")
+                };
+
+            let finish_active_wake = async |tasks_actor: &ActorRef<tasks::Tasks>,
+                                            roster_actor: &ActorRef<Roster>,
+                                            task_id: &tasks::TaskId,
+                                            reply: bool| {
+                if reply {
+                    tasks_actor
+                        .ask(tasks::CommentTask {
+                            id: task_id.clone(),
+                            text: "acknowledged".into(),
+                            progress: false,
+                            actor: "agent:ops".into(),
+                            session: Some(s0.to_string()),
+                        })
+                        .await
+                        .unwrap();
+                } else {
+                    tasks_actor
+                        .ask(tasks::NoteDisposition {
+                            id: task_id.clone(),
+                            text: "continuing:child".into(),
+                            actor: "agent:ops".into(),
+                            session: Some(s0.to_string()),
+                        })
+                        .await
+                        .unwrap();
+                }
+                roster_actor
+                    .tell(agent::AgentEvent::TurnFinished {
+                        session: s0,
+                        turn: runtime::TurnId::new(),
+                        stop_reason: "end_turn".into(),
+                        usage: agent::Usage::default(),
+                        context: 0,
+                    })
+                    .await
+                    .unwrap();
+                // Wait for Roster's TurnFinished handler to finish the wake on Tasks.
+                for _ in 0..50 {
+                    if tasks_actor
+                        .ask(tasks::ClaimedWake(s0.to_string()))
+                        .await
+                        .unwrap()
+                        .is_none()
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            };
+
+            // 1. Create task in todo and drain the initial `assigned` wake.
+            let task = ops_task(&tasks_actor).await;
+            tasks_actor
+                .tell(tasks::Unpaused("ops".into()))
+                .await
+                .unwrap();
+            let assigned_text = next_wake_text(&mut events).await;
+            assert!(
+                assigned_text.contains("Reason: assigned."),
+                "{assigned_text}"
+            );
+            tasks_actor
+                .ask(tasks::CheckoutTask {
+                    id: task.id.clone(),
+                    session: s0.to_string(),
+                    actor: "agent:ops".into(),
+                })
+                .await
+                .unwrap();
+            finish_active_wake(&tasks_actor, &roster_actor, &task.id, false).await;
+
+            // 2. Single comment from another actor produces a comment wake carrying the text.
+            tasks_actor
+                .ask(tasks::CommentTask {
+                    id: task.id.clone(),
+                    text: "Please check staging cert expiry.".into(),
+                    progress: false,
+                    actor: "user".into(),
+                    session: None,
+                })
+                .await
+                .unwrap();
+            tasks_actor
+                .tell(tasks::Unpaused("ops".into()))
+                .await
+                .unwrap();
+            let one_text = next_wake_text(&mut events).await;
+            assert!(one_text.contains("Reason: comment."), "{one_text}");
+            assert!(
+                one_text.contains("Please check staging cert expiry."),
+                "comment wake must include the comment text: {one_text}"
+            );
+            assert!(
+                one_text.contains("user"),
+                "comment wake must include author: {one_text}"
+            );
+            finish_active_wake(&tasks_actor, &roster_actor, &task.id, true).await;
+
+            // 3. Two comments before dispatch → both included, and prior already-woken comment is not repeated.
+            tasks_actor
+                .ask(tasks::CommentTask {
+                    id: task.id.clone(),
+                    text: "Second note: keep replicas at 3.".into(),
+                    progress: false,
+                    actor: "user".into(),
+                    session: None,
+                })
+                .await
+                .unwrap();
+            tasks_actor
+                .ask(tasks::CommentTask {
+                    id: task.id.clone(),
+                    text: "Third note: ping lead when done.".into(),
+                    progress: false,
+                    actor: "agent:lead".into(),
+                    session: None,
+                })
+                .await
+                .unwrap();
+            tasks_actor
+                .tell(tasks::Unpaused("ops".into()))
+                .await
+                .unwrap();
+            let two_text = next_wake_text(&mut events).await;
+            assert!(two_text.contains("Reason: comment."), "{two_text}");
+            assert!(
+                two_text.contains("Second note: keep replicas at 3."),
+                "{two_text}"
+            );
+            assert!(
+                two_text.contains("Third note: ping lead when done."),
+                "{two_text}"
+            );
+            assert!(
+                !two_text.contains("Please check staging cert expiry."),
+                "older already-delivered comment should not repeat: {two_text}"
+            );
+            finish_active_wake(&tasks_actor, &roster_actor, &task.id, true).await;
+
+            // 4. Multi-byte UTF-8 cap/truncation: earlier comment omitted, newest truncated safely on char boundary.
+            tasks_actor
+                .ask(tasks::CommentTask {
+                    id: task.id.clone(),
+                    text: "Earlier short comment that must be omitted.".into(),
+                    progress: false,
+                    actor: "user".into(),
+                    session: None,
+                })
+                .await
+                .unwrap();
+            let big = "é→ü".repeat(2000);
+            tasks_actor
+                .ask(tasks::CommentTask {
+                    id: task.id.clone(),
+                    text: big,
+                    progress: false,
+                    actor: "user".into(),
+                    session: None,
+                })
+                .await
+                .unwrap();
+            tasks_actor
+                .tell(tasks::Unpaused("ops".into()))
+                .await
+                .unwrap();
+            let cap_text = next_wake_text(&mut events).await;
+            assert!(cap_text.contains("<comments>"), "{cap_text}");
+            assert!(
+                cap_text.contains("omitted"),
+                "must report omitted count: {cap_text}"
+            );
+            assert!(
+                !cap_text.contains("Earlier short comment that must be omitted."),
+                "older comment should be omitted under cap: {cap_text}"
+            );
+            assert!(
+                cap_text.contains("é→ü"),
+                "newest multi-byte comment must appear: {cap_text}"
+            );
+            let start = cap_text.find("<comments>").unwrap();
+            let end = cap_text.find("</comments>").unwrap();
+            let body = &cap_text[start + "<comments>".len()..end];
+            assert!(
+                body.chars().count() <= 4200,
+                "comments block must be capped: {} chars",
+                body.chars().count()
+            );
+
+            roster_actor.kill();
+            tasks_actor.kill();
+            agents.kill();
+            unregister(&[ROSTER_ACTOR, tasks::TASKS_ACTOR, agent::AGENT_ACTOR]);
             let _ = std::fs::remove_dir_all(&data);
         });
     }

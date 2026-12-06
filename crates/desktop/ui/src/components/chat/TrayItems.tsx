@@ -1,23 +1,20 @@
 // The session's panels, moved out of the header to the bar above the composer (thumb reach): terminals, browsers,
 // whiteboards, artifacts, the sandbox desktop and the CodeMap. `useTray` gathers what the header used to (same queries,
-// same capability gates) with each panel's opener; `BackgroundDashes` draws one dash per item and `TrayTiles` the opened
-// tray's grid.
+// same capability gates) with each panel's opener; `BackgroundDashes` draws one dash per item (one for all the artifacts)
+// and `TrayTiles` the opened tray's grid (the artifacts have their own card, `ArtifactsCard`).
 
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { type ReactNode, useMemo, useState } from 'react'
+import { type ReactNode, useMemo } from 'react'
 import { requirements as artifactRequirements } from '@/components/artifacts/requirements'
 import { CodeMapButton, useCodemapAvailable } from '@/components/codemap/CodeMapHost'
 import { requirements as codemapRequirements } from '@/components/codemap/requirements'
 import { useSandboxes } from '@/components/settings/sandbox-queries'
 import { useTileHost } from '@/components/tiles/host'
-import { openBrowserTile, openTerminalsTile, openVmTile, showArtifact } from '@/components/tiles/open'
+import { openBrowserTile, openTerminalsTile, openVmTile } from '@/components/tiles/open'
 import { requirements as vmRequirements } from '@/components/vm/requirements'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { backgroundColors } from '@/lib/background-colors'
-import { useKeyboardInset } from '@/lib/mobile'
 import { canPopout, openPopout, popoutOpen } from '@/lib/popout'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { nativeWebViews } from '@/lib/web-view-native'
@@ -26,13 +23,12 @@ import type { Artifact } from '@/rpc/bindings/method.artifact.output'
 import { supports } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
 import { useBrowserBusy, useSessionField, useSessions } from '@/store/sessions'
-import { metaLine } from './ArtifactCard'
 import { type BrowserTarget, BrowserButton, hostOf, openTarget, targetLabel, useBrowserTargets } from './BrowserTargets'
 import { browserRequirements, terminalRequirements } from './requirements'
 import { CategoryMark } from './CategoryMark'
 import { TerminalLink } from './SubagentStrip'
 import { usePayloadDrag } from './Panes'
-import { artifactDrag, browserDrag, codemapDrag, type TrayDrag, terminalsDrag, vmDrag } from './tray-drag'
+import { browserDrag, codemapDrag, type TrayDrag, terminalsDrag, vmDrag } from './tray-drag'
 import { TerminalButton, useHasTerminals, useTerminals } from './TerminalViewer'
 import { useSessionEnvironments } from '@/components/environments/api'
 import type { ActiveEnvSummary } from '@/components/environments/types'
@@ -109,100 +105,6 @@ export function useTray(session: string): Tray {
 /** The tray has something besides the background work `BackgroundArea` counts itself. */
 export const trayHasItems = (t: Tray): boolean => t.terminals || !!t.browsers.length || !!t.artifacts.length || !!t.vm || t.codemap
 
-function ArtifactsSheet({
-  open,
-  onOpenChange,
-  session,
-  artifacts,
-  trigger,
-}: {
-  open: boolean
-  onOpenChange(open: boolean): void
-  session: string
-  artifacts: Artifact[]
-  trigger: ReactNode
-}) {
-  const inset = useKeyboardInset()
-  return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetTrigger asChild>{trigger}</SheetTrigger>
-      <SheetContent
-        side="bottom"
-        showCloseButton={false}
-        style={inset > 0 ? { bottom: inset } : undefined}
-        onOpenAutoFocus={(e) => e.preventDefault()}
-        className="flex max-h-[min(75dvh,calc(var(--visible-band,100dvh)-2rem))] flex-col gap-0 rounded-t-2xl px-0 pt-0 pb-[calc(0.75rem+var(--safe-bottom))]"
-      >
-        <div className="mx-auto mt-2 mb-1 h-1 w-10 shrink-0 rounded-full bg-border" aria-hidden="true" />
-        <SheetTitle className="px-4 py-2 text-sm font-semibold">Artifacts ({artifacts.length})</SheetTitle>
-        <SheetDescription className="sr-only">Choose an artifact to open</SheetDescription>
-        <ul className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2" aria-label="Artifacts">
-          {artifacts.map((a) => (
-            <li key={a.call_id}>
-              <button
-                type="button"
-                className="flex min-h-11 w-full flex-col items-start justify-center rounded-lg px-3 py-2 text-left text-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-                onClick={() => {
-                  onOpenChange(false)
-                  showArtifact(session, a.call_id)
-                }}
-              >
-                <span className="w-full truncate font-medium">{a.title}</span>
-                <span className="w-full truncate text-xs text-fg-tertiary">
-                  {metaLine(a)}
-                  {a.version > 1 ? ` · v${a.version}` : ''}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </SheetContent>
-    </Sheet>
-  )
-}
-
-/** The artifacts, newest first: one opens on a click, several list first (the header's `▣ N` dropdown). */
-export function ArtifactsButton({ session, artifacts, className, children }: { session: string; artifacts: Artifact[]; className?: string; children: ReactNode }) {
-  const mobile = useIsMobile()
-  const [menu, setMenu] = useState(false)
-  const only = artifacts.length === 1 ? artifacts[0] : undefined
-  const drag = only ? artifactDrag(session, only.call_id, only.title) : null
-  const dragProps = usePayloadDrag(drag?.payload ?? null, drag?.title ?? '')
-  if (only) {
-    return (
-      <button type="button" className={className} title={`Open ${only.title}`} onClick={() => showArtifact(session, only.call_id)} {...dragProps}>
-        {children}
-      </button>
-    )
-  }
-  const trigger = (
-    <button type="button" className={className} title={`Artifacts (${artifacts.length})`}>
-      {children}
-    </button>
-  )
-  if (mobile) {
-    return <ArtifactsSheet open={menu} onOpenChange={setMenu} session={session} artifacts={artifacts} trigger={trigger} />
-  }
-  return (
-    <DropdownMenu open={menu} onOpenChange={setMenu}>
-      <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
-      <DropdownMenuContent side="top" align="start" collisionPadding={8} className="w-72 max-w-[calc(100vw-1rem)]">
-        <div className="max-h-[min(20rem,calc(var(--visible-band,100dvh)-10rem))] overflow-y-auto">
-          {artifacts.map((a) => (
-            <DropdownMenuItem key={a.call_id} className="flex-col items-start gap-0 pointer-coarse:min-h-11" onSelect={() => showArtifact(session, a.call_id)}>
-              <span className="w-full truncate">{a.title}</span>
-              <span className="w-full truncate text-xs text-fg-tertiary">
-                {metaLine(a)}
-                {a.version > 1 ? ` · v${a.version}` : ''}
-              </span>
-            </DropdownMenuItem>
-          ))}
-        </div>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
-}
-
 /** A tile: one full-width row like a card header — its dash, name, one line of detail and the count at the end. */
 const TILE =
   'tray-float flex min-h-9 w-full min-w-0 shrink-0 items-center gap-2 rounded-xl border px-3 py-1.5 text-left outline-none hover:bg-layer-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-expanded:bg-layer-2 pointer-coarse:min-h-11'
@@ -249,8 +151,8 @@ function TerminalsTile({ session, running }: { session: string; running: string[
 
 /**
  * The opened tray's grid, below the to-dos: one tile per kind with something in it. A tile with one item opens it; one
- * with several opens the list the header used to show (terminals: the viewer). Subagents, jobs, kernels and reminders
- * have no tile: their card below is their one row in the panel, so no category is listed twice.
+ * with several opens the list the header used to show (terminals: the viewer). Subagents, jobs, kernels, reminders and
+ * artifacts have no tile: their card below is their one row in the panel, so no category is listed twice.
  */
 export function TrayTiles({ tray }: { tray: Tray }) {
   const { session } = tray
@@ -265,13 +167,6 @@ export function TrayTiles({ tray }: { tray: Tray }) {
       <BrowserButton key="browser" targets={tray.browsers} busy={tray.browserBusy} onOpen={tray.openBrowser} className={TILE} drag={tray.browsers.length === 1 ? browserDrag(session, tray.browsers[0]!) : undefined}>
         <TileBody color={backgroundColors.browser.bg} name="Browser" detail={tray.browsers.map((t) => (t.kind === 'web' ? hostOf(t.url) || t.title : targetLabel(t))).join(' · ')} count={tray.browsers.length} />
       </BrowserButton>,
-    )
-  }
-  if (tray.artifacts.length) {
-    tiles.push(
-      <ArtifactsButton key="artifacts" session={session} artifacts={tray.artifacts} className={TILE}>
-        <TileBody color={backgroundColors.artifacts.bg} name="Artifacts" detail={tray.artifacts.map((a) => a.title).join(' · ')} count={tray.artifacts.length} />
-      </ArtifactsButton>,
     )
   }
   if (tray.vm) {

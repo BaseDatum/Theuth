@@ -98,8 +98,9 @@ imports persist across calls and across sessions. Tools are async functions name
 work on it in Python; run several at once with `await asyncio.gather(a(), b())`. The value of the last \
 expression is returned; stdout is returned too, capped - print only what you need to decide the next \
 step, never a whole file or result. `tools(query)` lists tools, `help(name)` shows one tool's full \
-parameters and description, `bindings()` lists your persisted globals. `/cwd` is the working \
-directory (read-only); write files with `write_file()`.";
+parameters and description, `bindings()` lists your persisted globals, and `unbind(*names)` removes \
+persisted globals you no longer need (returning those removed; unknown names are ignored) to free \
+runtime memory. `/cwd` is the working directory (read-only); write files with `write_file()`.";
 
 pub(crate) const RUNTIME_BLOCK: &str = "## Runtime
 `python` runs a sandboxed Python 3.14 subset (Monty): no third-party packages, no
@@ -130,8 +131,10 @@ Print only what you need to decide the next step, never a whole file or a whole 
 the full value stays in the variable and survives compaction and restart. Use Python for
 loops, conditions and parsing; use `shell()` to run programs, not to write shell programs.
 Discover a tool's full parameters with `help(name)` - the index below is names and
-signatures only. `bindings()` lists every persisted global with its type and length; a
-cell result only footers the names that cell bound or changed. The tools defined directly
+signatures only. `bindings()` lists every persisted global with its type and length, and
+`unbind(*names)` removes persisted globals you no longer need (returning the names removed;
+unknown names are ignored) to free heap memory; a cell result only footers the names that cell
+bound or changed. The tools defined directly
 for you are awaitable here too, by the same name, except `python`, `advise` and `consult`.
 
 Runtime functions (NOT direct tools — call each as `r = await name(...)` inside `python`; all `async`):
@@ -266,6 +269,8 @@ pub async fn open_default_pool(max_workers: usize) -> Option<Arc<MontyPool>> {
 
 const STUBS_BEGIN: &str = "# --- theuth-stubs-begin ---\n";
 const STUBS_END: &str = "# --- theuth-stubs-end ---\n";
+const REDECLARE_BEGIN: &str = "# --- theuth-redeclare-begin ---\n";
+const REDECLARE_END: &str = "# --- theuth-redeclare-end ---\n";
 
 /// Render sentinel-delimited `.pyi` stubs for `specs` plus optional `extra_stubs`
 /// so [`rebase_dump_stubs`] can atomically replace the entire managed block on warm restore.
@@ -675,6 +680,7 @@ pub fn stubs(specs: &[ToolSpec]) -> String {
     out.push_str("def tools(query: str | None = None) -> list[str]: ...\n");
     out.push_str("def help(name: str) -> str: ...\n");
     out.push_str("def bindings() -> list[str]: ...\n");
+    out.push_str("def unbind(*names: str) -> list[str]: ...\n");
     // monty implements `open()` but its trimmed typeshed omits it.
     out.push_str("def open(file: str, mode: str = 'r', encoding: str | None = None) -> Any: ...\n");
     out
@@ -913,7 +919,9 @@ pub fn candidates(code: &str) -> BTreeSet<String> {
             }
         }
     }
-    out.retain(|n| !n.starts_with('_') && n != "tools" && n != "help");
+    out.retain(|n| {
+        !n.starts_with('_') && n != "tools" && n != "help" && n != "bindings" && n != "unbind"
+    });
     out
 }
 
@@ -969,44 +977,452 @@ fn diag_errors(diag: &str) -> Vec<(&str, &str, usize)> {
         .collect()
 }
 
-/// Names a line rebinds that the heap holds: the identifiers in its target
-/// region (`x = …`, `x: T = …`, `x += …`, `a, b = …`, `for x in …`,
-/// `with … as x:`) that are in `names`.
-fn rebound_names(line: &str, names: &BTreeMap<String, Slot>) -> Vec<String> {
-    let t = line.trim_start();
-    let region = if let Some(rest) = t.strip_prefix("for ") {
-        rest.split(" in ").next().unwrap_or("")
-    } else if t.starts_with("with ") {
-        t.rsplit(" as ").next().unwrap_or("")
-    } else {
-        t.split('=').next().unwrap_or("")
+/// Python keywords that can appear in binding regions (`for`, `with`, `if`, etc.)
+/// and must never be treated as bound variable names.
+const PY_KEYWORDS: &[&str] = &[
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "case", "class",
+    "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if",
+    "import", "in", "is", "lambda", "match", "nonlocal", "not", "or", "pass", "raise", "return",
+    "try", "while", "with", "yield",
+];
+
+fn is_bindable_ident(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('_')
+        && name != "tools"
+        && name != "help"
+        && name != "bindings"
+        && name != "unbind"
+        && !PY_KEYWORDS.contains(&name)
+}
+
+/// Strip `# ...` comments outside string literals, UTF-8 safely.
+fn strip_py_comment(line: &str) -> &str {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+        } else if ch == '\'' || ch == '"' {
+            quote = Some(ch);
+        } else if ch == '#' {
+            return &line[..idx];
+        }
+    }
+    line
+}
+
+/// Split a single physical line on top-level `;` (outside quotes and brackets), UTF-8 safely.
+fn split_py_stmts(line: &str) -> Vec<&str> {
+    let code = strip_py_comment(line);
+    let mut out = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut depth: usize = 0;
+    let mut start = 0;
+    for (idx, ch) in code.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ';' if depth == 0 => {
+                out.push(&code[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&code[start..]);
+    out
+}
+
+/// Extract bare target identifiers from a Python binding target expression
+/// (`x`, `a, b`, `(a, *b)`, `x: int`), ignoring attributes (`a.b`), subscripts
+/// (`a[i]`), calls (`f(x)`), and type annotations (`: Type`).
+fn extract_target_idents(region: &str, out: &mut Vec<String>) {
+    // Strip a trailing type annotation `x: T` (at bracket depth 0) so type names
+    // in `T` are not mistaken for target variables.
+    let target = {
+        let mut depth: usize = 0;
+        let mut quote: Option<char> = None;
+        let mut escaped = false;
+        let mut cut = region.len();
+        for (idx, ch) in region.char_indices() {
+            if let Some(q) = quote {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == q {
+                    quote = None;
+                }
+                continue;
+            }
+            match ch {
+                '\'' | '"' => quote = Some(ch),
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                ':' if depth == 0 => {
+                    cut = idx;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        &region[..cut]
     };
-    IDENT_RE
-        .find_iter(region)
-        .filter(|m| names.contains_key(m.as_str()))
-        .map(|m| m.as_str().to_owned())
-        .collect()
+
+    // Walk top-level identifiers outside `[...]` subscripts; skip `.attr`, `obj.attr`,
+    // and `obj[idx]`.
+    let bytes = target.as_bytes();
+    let mut bracket_depth: usize = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = target[i..].chars().next().unwrap();
+        let ch_len = ch.len_utf8();
+        if ch == '[' {
+            bracket_depth += 1;
+            i += ch_len;
+            continue;
+        }
+        if ch == ']' {
+            bracket_depth = bracket_depth.saturating_sub(1);
+            i += ch_len;
+            continue;
+        }
+        if bracket_depth > 0 {
+            i += ch_len;
+            continue;
+        }
+        if ch.is_ascii_alphabetic() || ch == '_' {
+            let start = i;
+            i += ch_len;
+            while i < bytes.len() {
+                let c = target[i..].chars().next().unwrap();
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    i += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let ident = &target[start..i];
+            let prev = target[..start].trim_end().chars().next_back();
+            let next = target[i..].trim_start().chars().next();
+            if prev != Some('.')
+                && !matches!(next, Some('.' | '[' | '('))
+                && is_bindable_ident(ident)
+            {
+                out.push(ident.to_owned());
+            }
+        } else {
+            i += ch_len;
+        }
+    }
+}
+
+/// Extract all target identifiers bound by a single Python statement (without
+/// entering `def`/`class` bodies).
+fn stmt_bound_idents(stmt: &str, out: &mut Vec<String>) {
+    let mut s = stmt.trim();
+    if s.is_empty() {
+        return;
+    }
+    // Strip leading single-line suite headers like `if cond: x = 1` or `else: x = 1`.
+    loop {
+        if let Some(rest) = s
+            .strip_prefix("async for ")
+            .or_else(|| s.strip_prefix("for "))
+        {
+            if let Some((lhs, after_in)) = rest.split_once(" in ") {
+                extract_target_idents(lhs, out);
+                // If there is an inline body after `:`, inspect it too.
+                if let Some((_, body)) = after_in.split_once(':') {
+                    let body = body.trim();
+                    if !body.is_empty() {
+                        s = body;
+                        continue;
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(rest) = s
+            .strip_prefix("async with ")
+            .or_else(|| s.strip_prefix("with "))
+        {
+            let (header, body) = rest.split_once(':').unwrap_or((rest, ""));
+            for item in header.split(',') {
+                if let Some((_, alias)) = item.rsplit_once(" as ") {
+                    extract_target_idents(alias, out);
+                }
+            }
+            let body = body.trim();
+            if !body.is_empty() {
+                s = body;
+                continue;
+            }
+            return;
+        }
+        if let Some(rest) = s.strip_prefix("except")
+            && rest
+                .chars()
+                .next()
+                .is_none_or(|c| c.is_whitespace() || c == ':' || c == '*')
+        {
+            let (header, body) = rest.split_once(':').unwrap_or((rest, ""));
+            if let Some((_, alias)) = header.rsplit_once(" as ") {
+                extract_target_idents(alias, out);
+            }
+            let body = body.trim();
+            if !body.is_empty() {
+                s = body;
+                continue;
+            }
+            return;
+        }
+        if let Some(rest) = s
+            .strip_prefix("async def ")
+            .or_else(|| s.strip_prefix("def "))
+            .or_else(|| s.strip_prefix("class "))
+        {
+            if let Some(m) = IDENT_RE.find(rest)
+                && is_bindable_ident(m.as_str())
+            {
+                out.push(m.as_str().to_owned());
+            }
+            return;
+        }
+        if s.starts_with("import ") || s.starts_with("from ") {
+            out.extend(candidates(s));
+            return;
+        }
+        if s.starts_with("if ")
+            || s.starts_with("elif ")
+            || s.starts_with("while ")
+            || s.starts_with("else:")
+            || s.starts_with("try:")
+            || s.starts_with("finally:")
+        {
+            if let Some((_, body)) = s.split_once(':') {
+                let body = body.trim();
+                if !body.is_empty() {
+                    s = body;
+                    continue;
+                }
+            }
+            return;
+        }
+        break;
+    }
+
+    // Collect walrus targets `(x := ...)`.
+    let mut rest_walrus = s;
+    while let Some(pos) = rest_walrus.find(":=") {
+        let before = rest_walrus[..pos].trim_end();
+        if let Some(m) = IDENT_RE.find_iter(before).last()
+            && m.end() == before.len()
+            && is_bindable_ident(m.as_str())
+        {
+            out.push(m.as_str().to_owned());
+        }
+        rest_walrus = &rest_walrus[pos + 2..];
+    }
+
+    // Find all top-level assignment `=` / augmented-assignment positions (not `==`, `!=`, `<=`, `>=`, `:=`).
+    let bytes = s.as_bytes();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut depth: usize = 0;
+    let mut eq_positions = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = s[i..].chars().next().unwrap();
+        let ch_len = ch.len_utf8();
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            i += ch_len;
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '=' if depth == 0 => {
+                let prev = i.checked_sub(1).map(|p| bytes[p]);
+                let next = bytes.get(i + 1).copied();
+                if next == Some(b'=') {
+                    // `==`: skip both
+                    i += 2;
+                    continue;
+                }
+                if matches!(prev, Some(b'!' | b'<' | b'>' | b':')) {
+                    i += ch_len;
+                    continue;
+                }
+                // Augmented assignment (`+=`, `-=`, etc.) or plain `=`.
+                let cut = if matches!(
+                    prev,
+                    Some(b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'@')
+                ) {
+                    // Handle `//=`, `**=`, `<<=`, `>>=`.
+                    let p2 = i.checked_sub(2).map(|p| bytes[p]);
+                    if matches!(p2, Some(b'/' | b'*' | b'<' | b'>')) && p2 == prev {
+                        i - 2
+                    } else {
+                        i - 1
+                    }
+                } else {
+                    i
+                };
+                eq_positions.push((cut, i + 1));
+            }
+            _ => {}
+        }
+        i += ch_len;
+    }
+
+    let mut seg_start = 0;
+    for (cut, after_eq) in eq_positions {
+        extract_target_idents(&s[seg_start..cut], out);
+        seg_start = after_eq;
+    }
+}
+
+/// All module-scope names bound by `code` (including `for`/`with`/`except`
+/// targets, tuple/chained assignments, and indented top-level blocks such as
+/// `if`/`try`, while skipping `def`/`class` bodies). Unlike [`candidates`],
+/// this is used solely for type-check rebinding tracking, never the `bindings:` footer.
+fn extract_bound_names(code: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut skip_indent: Option<usize> = None;
+    for line in code.lines() {
+        let stripped = strip_py_comment(line);
+        let trimmed = stripped.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+        if let Some(block_indent) = skip_indent {
+            if indent > block_indent {
+                continue;
+            }
+            skip_indent = None;
+        }
+        for stmt in split_py_stmts(line) {
+            let st = stmt.trim();
+            let starts_block =
+                st.starts_with("def ") || st.starts_with("async def ") || st.starts_with("class ");
+            let mut found = Vec::new();
+            stmt_bound_idents(st, &mut found);
+            out.extend(found);
+            if starts_block && st.trim_end().ends_with(':') {
+                skip_indent = Some(indent);
+            }
+        }
+    }
+    out
+}
+
+/// Extract user-bound names from a `.monty` dump's `committed_stubs` (everything
+/// outside our sentinel-delimited tool stub block).
+fn committed_user_names(bytes: &[u8]) -> BTreeSet<String> {
+    let Ok(dump) = monty::Dump::load(bytes) else {
+        return BTreeSet::new();
+    };
+    let Some(typing) = dump.type_check else {
+        return BTreeSet::new();
+    };
+    let committed = &typing.committed_stubs;
+    let user_src = if let Some(end_idx) = committed.find(STUBS_END) {
+        &committed[end_idx + STUBS_END.len()..]
+    } else {
+        committed.as_str()
+    };
+    let mut clean = user_src.to_owned();
+    strip_redeclare_blocks(&mut clean);
+    extract_bound_names(&clean)
+}
+
+/// Remove every sentinel-delimited `_Any` redeclaration block from `committed_stubs`
+/// so a rebinding cell does not permanently widen the rebound name to `Any` in
+/// subsequent cells. Returns `true` if any block was removed.
+fn strip_redeclare_blocks(committed: &mut String) -> bool {
+    let mut changed = false;
+    while let Some(start) = committed.find(REDECLARE_BEGIN) {
+        let after_begin = start + REDECLARE_BEGIN.len();
+        let Some(end_rel) = committed[after_begin..].find(REDECLARE_END) else {
+            break;
+        };
+        let end_after = after_begin + end_rel + REDECLARE_END.len();
+        committed.replace_range(start..end_after, "");
+        changed = true;
+    }
+    changed
+}
+
+/// Names a line rebinds that are in `known`: the identifiers in its target
+/// regions (`x = …`, `x: T = …`, `x += …`, `a, b = …`, `a = b = …`,
+/// `for x in …`, `with … as x:`, `except … as e:`, `(x := …)`).
+fn rebound_names_in(line: &str, known: &BTreeSet<String>) -> Vec<String> {
+    let mut found = Vec::new();
+    for stmt in split_py_stmts(line) {
+        stmt_bound_idents(stmt, &mut found);
+    }
+    found.retain(|n| known.contains(n));
+    found
 }
 
 /// The persisted names to redeclare (08 §4.6): the targets of every
-/// `invalid-assignment` diagnostic that rebinds a name the heap holds — the
-/// checker declared it with the type it had. Other diagnostics in the same
-/// cell do not veto the retry: the old type usually drags follow-on errors
-/// behind it (`m + 1` after `for m in [1, 2]` reports `unsupported-operator`
-/// on `Match[str] | None`), and a retry that still fails returns the
-/// original diagnostic. `None` when no diagnostic is such a rebinding.
-fn redeclare_targets(
+/// `invalid-assignment` diagnostic that rebinds a name known to the session —
+/// the checker declared it with the type it had in `repl_type_stubs.pyi`. Other
+/// diagnostics in the same cell do not veto the retry: the old type usually
+/// drags follow-on errors behind it (`m + 1` after `for m in [1, 2]` reports
+/// `unsupported-operator` on `Match[str] | None`), and a retry that still fails
+/// returns the original diagnostic. `None` when no diagnostic is such a rebinding.
+fn redeclare_targets_known(
     errors: &[(&str, &str, usize)],
     src: &str,
-    names: &BTreeMap<String, Slot>,
+    known: &BTreeSet<String>,
 ) -> Option<BTreeSet<String>> {
     let out: BTreeSet<String> = errors
         .iter()
         .filter(|(code, _, _)| *code == "invalid-assignment")
         .filter_map(|(_, _, line)| src.lines().nth(line.checked_sub(1)?))
-        .flat_map(|l| rebound_names(l, names))
+        .flat_map(|l| rebound_names_in(l, known))
         .collect();
     (!out.is_empty()).then_some(out)
+}
+
+#[cfg(test)]
+fn redeclare_targets(
+    errors: &[(&str, &str, usize)],
+    src: &str,
+    names: &BTreeMap<String, Slot>,
+) -> Option<BTreeSet<String>> {
+    let known: BTreeSet<String> = names.keys().cloned().collect();
+    redeclare_targets_known(errors, src, &known)
 }
 
 static UNRESOLVED_RE: LazyLock<Regex> =
@@ -1195,6 +1611,67 @@ fn probe_code(names: &BTreeSet<String>) -> String {
     code
 }
 
+/// Bounded recursive byte-size estimate per tracked global, run only when the
+/// once-per-turn soft-cap warning fires. Sampling bounds both memory and time
+/// even on huge strings, deep containers, or cyclic graphs.
+fn size_probe_code<'a>(names: impl IntoIterator<Item = &'a String>) -> String {
+    let mut code = String::from(
+        "def _th_sz(v, d, b):\n\
+         \x20   if b[0] <= 0 or d <= 0:\n\
+         \x20       return 0\n\
+         \x20   b[0] -= 1\n\
+         \x20   if isinstance(v, bytes):\n\
+         \x20       return len(v)\n\
+         \x20   if isinstance(v, str):\n\
+         \x20       n = len(v)\n\
+         \x20       if n <= 1024:\n\
+         \x20           return len(v.encode('utf-8'))\n\
+         \x20       s = v[:1024]\n\
+         \x20       return n * len(s.encode('utf-8')) // len(s)\n\
+         \x20   if isinstance(v, (list, tuple, set)):\n\
+         \x20       n = len(v)\n\
+         \x20       t = 64 + 8 * n\n\
+         \x20       if n == 0:\n\
+         \x20           return t\n\
+         \x20       k = 0\n\
+         \x20       acc = 0\n\
+         \x20       for x in v:\n\
+         \x20           acc += _th_sz(x, d - 1, b)\n\
+         \x20           k += 1\n\
+         \x20           if k >= 256 or b[0] <= 0:\n\
+         \x20               break\n\
+         \x20       if k > 0 and n > k:\n\
+         \x20           acc = acc * n // k\n\
+         \x20       return t + acc\n\
+         \x20   if isinstance(v, dict):\n\
+         \x20       n = len(v)\n\
+         \x20       t = 64 + 32 * n\n\
+         \x20       if n == 0:\n\
+         \x20           return t\n\
+         \x20       k = 0\n\
+         \x20       acc = 0\n\
+         \x20       for mk, mv in v.items():\n\
+         \x20           acc += _th_sz(mk, d - 1, b) + _th_sz(mv, d - 1, b)\n\
+         \x20           k += 1\n\
+         \x20           if k >= 256 or b[0] <= 0:\n\
+         \x20               break\n\
+         \x20       if k > 0 and n > k:\n\
+         \x20           acc = acc * n // k\n\
+         \x20       return t + acc\n\
+         \x20   if isinstance(v, (int, float, bool)) or v is None:\n\
+         \x20       return 24\n\
+         \x20   return 64\n\
+         __sz = []\n",
+    );
+    for n in names {
+        code.push_str(&format!(
+            "try: __sz.append(({n:?}, _th_sz({n}, 8, [2000])))\nexcept NameError: pass\n"
+        ));
+    }
+    code.push_str("__sz");
+    code
+}
+
 // ---------------------------------------------------------------------------
 // Output capping (08 §3.3)
 // ---------------------------------------------------------------------------
@@ -1298,6 +1775,40 @@ struct Snapshot {
     bytes: Vec<u8>,
     names: BTreeMap<String, Slot>,
     imports: BTreeMap<String, String>,
+    committed_names: BTreeSet<String>,
+}
+
+/// Strip sentinel-delimited `_Any` redeclaration blocks from a `.monty` dump's
+/// `committed_stubs` so subsequent cells type-check against each rebound global's
+/// latest assignment rather than `Any`.
+fn scrub_dump_redeclares(bytes: &mut Vec<u8>) {
+    let scrub = || -> anyhow::Result<Option<Vec<u8>>> {
+        let mut dump = monty::Dump::load(bytes)?;
+        let Some(typing) = &mut dump.type_check else {
+            return Ok(None);
+        };
+        if !strip_redeclare_blocks(&mut typing.committed_stubs) {
+            return Ok(None);
+        }
+        let state = match &dump.state {
+            monty::Session::Idle(state) => monty::SessionRef::Idle(state),
+            monty::Session::Suspended(state) => monty::SessionRef::Suspended(state),
+            monty::Session::Running(state) => monty::SessionRef::Running(state),
+        };
+        Ok(Some(monty::dump(
+            &dump.script_name,
+            dump.type_check.as_ref(),
+            &dump.module_stubs,
+            state,
+        )?))
+    };
+    match scrub() {
+        Ok(Some(cleaned)) => *bytes = cleaned,
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(%error, "runtime: could not scrub redeclaration blocks from dump")
+        }
+    }
 }
 
 /// Monty's Load adopts the dump's typing state, not the checkout's fresh
@@ -1311,21 +1822,23 @@ pub fn rebase_dump_stubs(bytes: &mut Vec<u8>, previous: Option<&str>, fresh: &st
             return Ok(None);
         };
         let committed = &mut typing.committed_stubs;
+        let stripped = strip_redeclare_blocks(committed);
+        let mut stubs_changed = false;
         if let Some(start) = committed.find(STUBS_BEGIN)
             && let Some(end_rel) = committed[start + STUBS_BEGIN.len()..].find(STUBS_END)
         {
             let end_after = start + STUBS_BEGIN.len() + end_rel + STUBS_END.len();
-            if &committed[start..end_after] == fresh {
-                return Ok(None);
+            if &committed[start..end_after] != fresh {
+                committed.replace_range(start..end_after, fresh);
+                stubs_changed = true;
             }
-            committed.replace_range(start..end_after, fresh);
         } else if let Some(previous) = previous.filter(|old| committed.starts_with(*old)) {
-            if previous == fresh {
-                return Ok(None);
+            if previous != fresh {
+                committed.replace_range(..previous.len(), fresh);
+                stubs_changed = true;
             }
-            committed.replace_range(..previous.len(), fresh);
         } else if previous.is_none() && committed.starts_with(fresh) {
-            return Ok(None);
+            // already up to date
         } else {
             let missing: Vec<_> = {
                 let declared: BTreeSet<_> = committed.lines().filter_map(stub_name).collect();
@@ -1335,14 +1848,17 @@ pub fn rebase_dump_stubs(bytes: &mut Vec<u8>, previous: Option<&str>, fresh: &st
                     .filter(|line| stub_name(line).is_some_and(|name| !declared.contains(name)))
                     .collect()
             };
-            if missing.is_empty() {
-                return Ok(None);
-            }
-            committed.push('\n');
-            for declaration in missing {
-                committed.push_str(declaration);
+            if !missing.is_empty() {
                 committed.push('\n');
+                for declaration in missing {
+                    committed.push_str(declaration);
+                    committed.push('\n');
+                }
+                stubs_changed = true;
             }
+        }
+        if !stubs_changed && !stripped {
+            return Ok(None);
         }
         let state = match &dump.state {
             monty::Session::Idle(state) => monty::SessionRef::Idle(state),
@@ -1399,9 +1915,16 @@ pub struct Repl {
     last_dump: Option<Snapshot>,
     names: BTreeMap<String, Slot>,
     candidates: BTreeSet<String>,
+    /// All module-scope names bound in committed cells (including `for`/`with`/
+    /// tuple/indented bindings omitted from the `bindings:` footer), used so
+    /// rebinding a persisted global to a new type is never refused by `ty`.
+    committed_names: BTreeSet<String>,
     /// Bound name → the `import`/`from` line of a run cell that bound it;
     /// prepended to a later cell that uses the name so the checker knows it.
     imports: BTreeMap<String, String>,
+    /// Names removed via `unbind()` during the current cell; cleared from the
+    /// worker's heap and type stubs once `drive` returns.
+    pending_unbind: Vec<String>,
     out_seq: u32,
     /// `<runtime>` line prepended to the next cell result.
     lost: Option<String>,
@@ -1481,6 +2004,7 @@ impl Repl {
         }
         // D6: metadata first — never read an oversize dump into memory.
         let size = std::fs::metadata(&dump_path).map(|m| m.len()).unwrap_or(0);
+        let mut committed_names: BTreeSet<String> = names.keys().cloned().collect();
         let last_dump = if size > DUMP_HARD_BYTES {
             let stale = dump_path.with_extension("stale");
             let _ = std::fs::rename(&dump_path, &stale);
@@ -1496,16 +2020,19 @@ impl Repl {
             note(&mut lost, line);
             names.clear();
             imports.clear();
+            committed_names.clear();
             None
         } else {
             std::fs::read(&dump_path).ok().map(|mut bytes| {
                 if let Some(fresh) = cfg.type_check_stubs.as_deref() {
                     rebase_dump_stubs(&mut bytes, None, fresh);
                 }
+                committed_names.extend(committed_user_names(&bytes));
                 Snapshot {
                     bytes,
                     names: names.clone(),
                     imports: imports.clone(),
+                    committed_names: committed_names.clone(),
                 }
             })
         };
@@ -1525,7 +2052,9 @@ impl Repl {
             lost_path,
             names,
             candidates,
+            committed_names,
             imports,
+            pending_unbind: Vec::new(),
             out_seq: 0,
             lost,
             dead_cause: None,
@@ -1584,7 +2113,9 @@ impl Repl {
                 self.last_dump = None;
                 self.names.clear();
                 self.candidates.clear();
+                self.committed_names.clear();
                 self.imports.clear();
+                self.pending_unbind.clear();
                 drop(c);
                 c = self.checkout_warning().await?;
             }
@@ -1597,8 +2128,12 @@ impl Repl {
     /// D5: the inventory back to what `last_dump` was taken with (empty
     /// without one); the names the rollback dropped, for the model.
     fn roll_back(&mut self) -> Vec<String> {
-        let (names, imports) = match &self.last_dump {
-            Some(s) => (s.names.clone(), s.imports.clone()),
+        let (names, imports, committed_names) = match &self.last_dump {
+            Some(s) => (
+                s.names.clone(),
+                s.imports.clone(),
+                s.committed_names.clone(),
+            ),
             None => Default::default(),
         };
         let dropped = self
@@ -1610,6 +2145,8 @@ impl Repl {
         self.candidates = names.keys().cloned().collect();
         self.names = names;
         self.imports = imports;
+        self.committed_names = committed_names;
+        self.pending_unbind.clear();
         dropped
     }
 
@@ -1705,18 +2242,23 @@ impl Repl {
                 .drive(&src, Vec::new(), false, call_id, &mut files, &mut on_print)
                 .await;
         }
+        let mut used_redeclare = false;
         if let Err(PoolError::Typing(diag)) = &outcome {
             let errors = diag_errors(diag);
-            if let Some(targets) = redeclare_targets(&errors, &src, &self.names) {
-                // The checker declared each name with the type it had; an
-                // `Any` redeclaration lets the cell rebind it. `del` is not
-                // an option: monty does not parse it and ty keeps the
-                // declaration anyway. `_Any` stays out of the inventory and
-                // of later cells' checks (`_`-prefixed).
-                let mut retry = String::from("from typing import Any as _Any\n");
+            let mut known: BTreeSet<String> = self.committed_names.clone();
+            known.extend(self.names.keys().cloned());
+            if let Some(targets) = redeclare_targets_known(&errors, &src, &known) {
+                // The checker declared each persisted name with the type it had
+                // in `repl_type_stubs.pyi`; a sentinel-wrapped `Any` redeclaration
+                // lets the cell rebind it, and `dump(true)` strips the sentinel
+                // block and recycles the checkout so subsequent cells type-check
+                // against the latest assignment rather than `Any`.
+                let mut retry = String::from(REDECLARE_BEGIN);
+                retry.push_str("from typing import Any as _Any\n");
                 for n in &targets {
                     retry.push_str(&format!("{n}: _Any\n"));
                 }
+                retry.push_str(REDECLARE_END);
                 retry.push_str(&src);
                 let outcome2 = self
                     .drive(
@@ -1729,7 +2271,8 @@ impl Repl {
                     )
                     .await;
                 if !matches!(outcome2, Err(PoolError::Typing(_))) {
-                    offset += 1 + targets.len();
+                    offset += 3 + targets.len();
+                    used_redeclare = outcome2.is_ok();
                     outcome = outcome2;
                 }
             } else if all_unresolved_held(&errors, &self.names) {
@@ -1750,6 +2293,7 @@ impl Repl {
                 self.imports.remove(n);
             }
             self.imports.extend(import_lines(code));
+            self.committed_names.extend(extract_bound_names(code));
         }
         let (mut body, is_error) = match outcome {
             Ok(v) => (render_value(&stdout, &v), false),
@@ -1834,6 +2378,32 @@ impl Repl {
             cell_names.insert(name.clone());
             inputs.push((name, MontyObject::string(stdout)));
         }
+        let unbound = std::mem::take(&mut self.pending_unbind);
+        let mut to_clear = Vec::new();
+        for name in unbound {
+            if cell_names.contains(&name) {
+                self.candidates.insert(name);
+            } else {
+                inputs.push((name.clone(), MontyObject::none()));
+                to_clear.push(name);
+            }
+        }
+        if !to_clear.is_empty() {
+            // Relax the worker's committed type stubs for unbound names so a later
+            // cell can re-bind them with any type. `_Any` stays out of the
+            // inventory (`_`-prefixed) and bare annotations are runtime no-ops.
+            let mut relax = String::from("from typing import Any as _Any\n");
+            for name in &to_clear {
+                relax.push_str(&format!("{name}: _Any\n"));
+            }
+            let mut quiet = on_print_sync(|_, _| {});
+            if let Err(e) = self
+                .drive(&relax, Vec::new(), false, "", &mut Vec::new(), &mut quiet)
+                .await
+            {
+                tracing::warn!("runtime: relaxing unbound types: {e}");
+            }
+        }
         if !self.candidates.is_empty() || !inputs.is_empty() {
             self.probe(inputs).await;
             self.imports.retain(|n, _| self.names.contains_key(n));
@@ -1855,13 +2425,14 @@ impl Repl {
         // line belongs to the next cell ("after the previous cell"), and at
         // turn end to the sidecar.
         let mut out = self.finish_output(body, is_error, files);
-        if let Some(size) = self.dump().await
+        if let Some(size) = self.dump(used_redeclare).await
             && size > self.soft_bytes
             && !self.size_warned
         {
             self.size_warned = true;
+            let largest = self.largest_bindings(3).await;
             out.content.push('\n');
-            out.content.push_str(&size_footer(size));
+            out.content.push_str(&size_footer(size, &largest));
         }
         out
     }
@@ -1923,14 +2494,66 @@ impl Repl {
         }
     }
 
+    /// Approximate byte size of up to `limit` largest tracked globals, sorted
+    /// largest-first (ties broken by name). Only called when the once-per-turn
+    /// soft-cap warning fires; falls back to tracked `Slot::len` if probing fails.
+    async fn largest_bindings(&mut self, limit: usize) -> Vec<(String, u64)> {
+        if self.names.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        if self.checkout.is_none() && self.ensure_checkout().await.is_err() {
+            let mut rows: Vec<(String, u64)> = self
+                .names
+                .iter()
+                .map(|(n, s)| (n.clone(), s.len.unwrap_or(0) as u64))
+                .collect();
+            rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            rows.truncate(limit);
+            return rows;
+        }
+        let code = size_probe_code(self.names.keys());
+        let mut quiet = on_print_sync(|_, _| {});
+        let mut rows: Vec<(String, u64)> = match self
+            .drive(&code, Vec::new(), true, "", &mut Vec::new(), &mut quiet)
+            .await
+        {
+            Ok(v) if v.type_name() == "list" => v
+                .as_ref()
+                .items()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|row| {
+                    let t = row.items()?;
+                    let [name, bytes] = t.as_slice() else {
+                        return None;
+                    };
+                    Some((
+                        name.as_str()?.to_owned(),
+                        bytes.as_int().and_then(|n| u64::try_from(n).ok())?,
+                    ))
+                })
+                .collect(),
+            _ => self
+                .names
+                .iter()
+                .map(|(n, s)| (n.clone(), s.len.unwrap_or(0) as u64))
+                .collect(),
+        };
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        rows.truncate(limit);
+        rows
+    }
+
     /// Dump the heap and the inventory together (atomic renames) — or
     /// neither (131 D3): a failed dump means the worker is dead or untrusted
     /// (a MemoryError kills it), so the checkout is dropped, the inventory
     /// rolls back to the last good dump's and the model hears what is gone.
-    /// `Some(size)` of the dump on success.
-    async fn dump(&mut self) -> Option<u64> {
+    /// When `scrub_redeclares` is true, strips temporary `_Any` redeclaration
+    /// blocks from `committed_stubs` and recycles the checkout so the next cell
+    /// restores the scrubbed typing state. `Some(size)` of the dump on success.
+    async fn dump(&mut self, scrub_redeclares: bool) -> Option<u64> {
         let c = self.checkout.as_mut()?.get_mut();
-        let bytes = match c.dump().await {
+        let mut bytes = match c.dump().await {
             Ok(bytes) => bytes,
             Err(e) => {
                 tracing::warn!(session = %self.cx.session, "runtime dump failed: {e}");
@@ -1951,6 +2574,9 @@ impl Repl {
                 return None;
             }
         };
+        if scrub_redeclares {
+            scrub_dump_redeclares(&mut bytes);
+        }
         let rows: Vec<Entry> = self
             .names
             .iter()
@@ -1976,7 +2602,14 @@ impl Repl {
             bytes,
             names: self.names.clone(),
             imports: self.imports.clone(),
+            committed_names: self.committed_names.clone(),
         });
+        if scrub_redeclares
+            && let Some(c) = self.checkout.take()
+            && let Err(e) = c.into_inner().finish().await
+        {
+            tracing::debug!("runtime checkout finish after redeclare scrub: {e}");
+        }
         Some(size)
     }
 
@@ -1984,7 +2617,7 @@ impl Repl {
     /// line with no cell left to carry it goes to the `.lost` sidecar for
     /// the next turn's first cell (131 D3).
     pub async fn close(mut self) {
-        self.dump().await;
+        self.dump(false).await;
         if let Some(line) = self.lost.take()
             && let Err(e) = write_atomic(&self.lost_path, line.as_bytes())
         {
@@ -2016,6 +2649,9 @@ impl Repl {
             spill,
             unawaited,
             names,
+            candidates,
+            imports,
+            pending_unbind,
             todo: todos,
             status: status_set,
             status_cx,
@@ -2059,7 +2695,7 @@ impl Repl {
                     TurnEvent::Complete(v) => return Ok(v),
                     TurnEvent::NameLookup { name, .. } => {
                         let answer = match name.as_str() {
-                            "tools" | "help" | "bindings" => {
+                            "tools" | "help" | "bindings" | "unbind" => {
                                 NameLookupResult::Value(MontyObject::function(name, None))
                             }
                             _ => match find_tool(cx, &name).await {
@@ -2096,6 +2732,50 @@ impl Repl {
                                     .into_iter()
                                     .map(MontyObject::string),
                             )),
+                            // Drop named persisted globals so their heap values are freed;
+                            // unknown names are ignored and removed names are returned.
+                            "unbind" => {
+                                if args.kwargs().next().is_some() {
+                                    ResumeValue::Error(MontyException::new(
+                                        ExcType::TypeError,
+                                        Some(
+                                            "unbind(*names: str) takes positional string variable names only"
+                                                .into(),
+                                        ),
+                                    ))
+                                } else {
+                                    let mut requested = Vec::new();
+                                    let mut bad = false;
+                                    for arg in args.args() {
+                                        if let Some(s) = arg.as_str() {
+                                            requested.push(s.to_owned());
+                                        } else {
+                                            bad = true;
+                                            break;
+                                        }
+                                    }
+                                    if bad {
+                                        ResumeValue::Error(MontyException::new(
+                                            ExcType::TypeError,
+                                            Some(
+                                                "unbind(*names: str) takes string variable names"
+                                                    .into(),
+                                            ),
+                                        ))
+                                    } else {
+                                        let mut removed = Vec::new();
+                                        for name in requested {
+                                            if names.remove(&name).is_some() {
+                                                candidates.remove(&name);
+                                                imports.remove(&name);
+                                                pending_unbind.push(name.clone());
+                                                removed.push(MontyObject::string(name));
+                                            }
+                                        }
+                                        ResumeValue::Return(MontyObject::list(removed))
+                                    }
+                                }
+                            }
                             "help" => match first_arg(&args, "name").and_then(|q| q.as_str()) {
                                 Some(name) => match find_tool(cx, name).await {
                                     Some(spec) => {
@@ -2560,12 +3240,42 @@ fn mb(bytes: u64) -> u64 {
     bytes.div_ceil(1 << 20)
 }
 
+/// Human-readable byte size for per-binding heap summaries (rounded up at KB/MB).
+fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1 << 20 {
+        format!("{} MB", bytes.div_ceil(1 << 20))
+    } else if bytes >= 1 << 10 {
+        format!("{} KB", bytes.div_ceil(1 << 10))
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 /// 131 D6: the once-per-turn warning under a dump above [`DUMP_SOFT_BYTES`].
-fn size_footer(size: u64) -> String {
+fn size_footer(size: u64, largest: &[(String, u64)]) -> String {
+    if largest.is_empty() {
+        return format!(
+            "runtime heap is {} MB saved (above {} MB it is set aside at the next turn) — free large bindings with unbind(\"name\") or write them to a file first",
+            mb(size),
+            mb(DUMP_HARD_BYTES),
+        );
+    }
+    let top: Vec<String> = largest
+        .iter()
+        .take(3)
+        .map(|(n, b)| format!("{n} {}", format_bytes(*b)))
+        .collect();
+    let call_args: Vec<String> = largest
+        .iter()
+        .take(2)
+        .map(|(n, _)| format!("{n:?}"))
+        .collect();
     format!(
-        "runtime heap is {} MB saved (above {} MB it is set aside at the next turn): del the large bindings you no longer need, or write them to a file first",
+        "runtime heap is {} MB saved (above {} MB it is set aside at the next turn); largest: {} — free them with unbind({}) or write them to a file first",
         mb(size),
-        mb(DUMP_HARD_BYTES)
+        mb(DUMP_HARD_BYTES),
+        top.join(", "),
+        call_args.join(", "),
     )
 }
 
@@ -2913,6 +3623,49 @@ mod tests {
             redeclare_targets(&diag_errors(fresh), "z: str = 1", &names),
             None
         );
+    }
+
+    #[test]
+    fn bound_names_and_redeclare_scrub_cover_loops_utf8_and_blocks() {
+        let code = "\
+for o in (10070, 12055): pass
+async for a, b in pairs:
+    pass
+if True:
+    T = \"café→ü; # not a comment\"
+    c = d = 1
+with ctx() as w:
+    pass
+try:
+    x = 1; y = 2
+except Exception as err:
+    pass
+def fn():
+    local_only = 99
+class Cls:
+    class_local = 100
+obj.attr = 1
+arr[0] = 2
+";
+        let got: Vec<String> = extract_bound_names(code).into_iter().collect();
+        assert_eq!(
+            got,
+            [
+                "Cls", "T", "a", "b", "c", "d", "err", "fn", "o", "w", "x", "y"
+            ]
+        );
+
+        let mut stubs = format!(
+            "{STUBS_BEGIN}def tools() -> list[str]: ...\n{STUBS_END}\n\
+             T = \"café→ü\"\n\
+             {REDECLARE_BEGIN}from typing import Any as _Any\nT: _Any\n{REDECLARE_END}T = \"/Users/sky/café→ü\"\n"
+        );
+        assert!(strip_redeclare_blocks(&mut stubs));
+        assert!(!stubs.contains(REDECLARE_BEGIN));
+        assert!(!stubs.contains("T: _Any"));
+        assert!(stubs.contains("T = \"café→ü\"\n"));
+        assert!(stubs.contains("T = \"/Users/sky/café→ü\"\n"));
+        assert!(!strip_redeclare_blocks(&mut stubs));
     }
 
     #[test]
@@ -3972,6 +4725,174 @@ mod tests {
         });
     }
 
+    /// Regression (a): `for` loop target across cells, then rebinding to str and dict.
+    #[test]
+    fn persisted_for_target_can_be_rebound_across_cells() {
+        crate::with_test_registry(async {
+            let Some(pool) = monty_pool().await else {
+                return;
+            };
+            let scratch = tempdir();
+            let dir = scratch.path().to_path_buf();
+            let cx = run_cx(&dir).await;
+            let mut repl = Repl::open(&pool, cx.session, &dir, cx.clone()).await;
+
+            let out = repl.run("a1", "for o in (1, 2):\n    pass").await;
+            assert!(!out.is_error, "a1: {}", out.content);
+            let out = repl.run("a2", "for o in [4525, 4810]:\n    pass\no").await;
+            assert!(
+                !out.is_error && out.content.starts_with("→ 4810"),
+                "a2: {}",
+                out.content
+            );
+            let out = repl.run("a3", "o = 'x'\no").await;
+            assert!(
+                !out.is_error && out.content.starts_with("→ 'x'"),
+                "a3: {}",
+                out.content
+            );
+            let out = repl.run("a4", "o = {}\no").await;
+            assert!(
+                !out.is_error && out.content.starts_with("→ {}"),
+                "a4: {}",
+                out.content
+            );
+            repl.close().await;
+            pool.close().await;
+        });
+    }
+
+    /// Regression (b): string-literal globals (including ALL-CAPS and multi-byte UTF-8)
+    /// can be reassigned across cells without pinning to their first `Literal[...]` type.
+    #[test]
+    fn persisted_string_literal_global_can_be_reassigned_with_utf8() {
+        crate::with_test_registry(async {
+            let Some(pool) = monty_pool().await else {
+                return;
+            };
+            let scratch = tempdir();
+            let dir = scratch.path().to_path_buf();
+            let cx = run_cx(&dir).await;
+            let mut repl = Repl::open(&pool, cx.session, &dir, cx.clone()).await;
+
+            let out = repl.run("b1", "T = \"a\"").await;
+            assert!(!out.is_error, "b1: {}", out.content);
+            let out = repl.run("b2", "T = \"b\"\nT").await;
+            assert!(
+                !out.is_error && out.content.starts_with("→ 'b'"),
+                "b2: {}",
+                out.content
+            );
+            let out = repl.run("b3", "U = \"café→ü\"").await;
+            assert!(!out.is_error, "b3: {}", out.content);
+            let out = repl.run("b4", "U = \"/Users/sky/café→ü\"\nU").await;
+            assert!(
+                !out.is_error && out.content.starts_with("→ '/Users/sky/café→ü'"),
+                "b4: {}",
+                out.content
+            );
+            // Reassigned string global remains typed as `str` (not `Any`):
+            let out = repl.run("b4_typed", "U + 1").await;
+            assert!(
+                out.is_error && out.content.starts_with("type check failed"),
+                "b4_typed expected type check error, got: {}",
+                out.content
+            );
+            // Also verify rebinding from str to int stays typed as int.
+            let out = repl.run("b5", "T = 42\nT + 1").await;
+            assert!(
+                !out.is_error && out.content.starts_with("→ 43"),
+                "b5: {}",
+                out.content
+            );
+            repl.close().await;
+            pool.close().await;
+        });
+    }
+
+    /// Regression (c): reads of persisted globals stay typed (`n = 5` rejects `n.upper()`,
+    /// allows `n + 1`).
+    #[test]
+    fn persisted_global_reads_stay_typed() {
+        crate::with_test_registry(async {
+            let Some(pool) = monty_pool().await else {
+                return;
+            };
+            let scratch = tempdir();
+            let dir = scratch.path().to_path_buf();
+            let cx = run_cx(&dir).await;
+            let mut repl = Repl::open(&pool, cx.session, &dir, cx.clone()).await;
+
+            let out = repl.run("c1", "n = 5").await;
+            assert!(!out.is_error, "c1: {}", out.content);
+            let out = repl.run("c2", "n.upper()").await;
+            assert!(
+                out.is_error && out.content.starts_with("type check failed"),
+                "c2 expected type check error, got: {}",
+                out.content
+            );
+            let out = repl.run("c3", "n + 1").await;
+            assert_eq!(out.content, "→ 6", "c3: {}", out.content);
+            // After rebinding `n = 'hi'`, reads should still stay typed as `str`:
+            let out = repl.run("c4", "n = 'hi'").await;
+            assert!(!out.is_error, "c4: {}", out.content);
+            let out = repl.run("c5", "n.upper()").await;
+            assert_eq!(out.content, "→ 'HI'", "c5: {}", out.content);
+            let out = repl.run("c6", "n + 1").await;
+            assert!(
+                out.is_error && out.content.starts_with("type check failed"),
+                "c6 expected type check error after rebind to str, got: {}",
+                out.content
+            );
+            repl.close().await;
+            pool.close().await;
+        });
+    }
+
+    /// Regression (d): rebinding and typed reads survive `.monty` dump/warm-restore.
+    #[test]
+    fn persisted_global_rebind_and_typing_survive_warm_restore() {
+        crate::with_test_registry(async {
+            let Some(pool) = monty_pool().await else {
+                return;
+            };
+            let scratch = tempdir();
+            let dir = scratch.path().to_path_buf();
+            let cx = run_cx(&dir).await;
+            let mut repl = Repl::open(&pool, cx.session, &dir, cx.clone()).await;
+
+            let out = repl
+                .run("d0", "for p in (10, 20):\n    pass\nS = \"café→ü\"\nn = 5")
+                .await;
+            assert!(!out.is_error, "d0: {}", out.content);
+            repl.close().await;
+
+            let mut repl = Repl::open(&pool, cx.session, &dir, cx.clone()).await;
+            let out = repl.run("d1", "p = 'rebound'\np").await;
+            assert!(
+                !out.is_error && out.content.starts_with("→ 'rebound'"),
+                "d1 after restore: {}",
+                out.content
+            );
+            let out = repl.run("d2", "S = \"updated→✓\"\nS").await;
+            assert!(
+                !out.is_error && out.content.starts_with("→ 'updated→✓'"),
+                "d2 after restore: {}",
+                out.content
+            );
+            let out = repl.run("d3", "n.upper()").await;
+            assert!(
+                out.is_error && out.content.starts_with("type check failed"),
+                "d3 after restore expected type check error, got: {}",
+                out.content
+            );
+            let out = repl.run("d4", "n + 1").await;
+            assert_eq!(out.content, "→ 6", "d4 after restore: {}", out.content);
+            repl.close().await;
+            pool.close().await;
+        });
+    }
+
     /// `time.sleep`/`asyncio.sleep` reach the host as `system_sleep` and are
     /// waited out (beta.2 raised `RuntimeError: 'system.sleep' is not
     /// supported` while `drive` answered `NotHandled`); skipped without `monty`.
@@ -4151,14 +5072,150 @@ mod tests {
             assert!(
                 footer.starts_with("runtime heap is ")
                     && footer.contains(&format!(
-                        " MB saved (above {} MB it is set aside at the next turn): del the large bindings you no longer need, or write them to a file first",
+                        " MB saved (above {} MB it is set aside at the next turn); largest: a ",
                         DUMP_HARD_BYTES >> 20
-                    )),
+                    ))
+                    && footer
+                        .contains(" — free them with unbind(\"a\") or write them to a file first")
+                    && !footer.contains("del the large bindings"),
                 "{}",
                 out.content
             );
             let out = repl.run("c2", "b = 2").await;
             assert!(!out.content.contains("runtime heap is"), "{}", out.content);
+            repl.close().await;
+            pool.close().await;
+        });
+    }
+
+    #[test]
+    fn unbind_removes_global_frees_dump_and_allows_rebind_with_new_type() {
+        crate::with_test_registry(async {
+            let Some(pool) = monty_pool().await else {
+                return;
+            };
+            let scratch = tempdir();
+            let dir = scratch.path().to_path_buf();
+            let cx = run_cx(&dir).await;
+            let session = cx.session;
+            let dump_path = dir.join("runtime").join(format!("{session}.monty"));
+            let names_path = dir.join("runtime").join(format!("{session}.names.json"));
+            let mut repl = Repl::open(&pool, session, &dir, cx.clone()).await;
+
+            let out = repl.run("c1", "big = 'x' * 100000\nsmall = 1").await;
+            assert!(!out.is_error, "{}", out.content);
+            let dump_before = std::fs::metadata(&dump_path).unwrap().len();
+            assert!(
+                dump_before >= 100_000,
+                "dump before unbind was {dump_before} bytes"
+            );
+
+            let out = repl.run("c2", "unbind('big', 'missing')").await;
+            assert!(!out.is_error, "{}", out.content);
+            assert_eq!(out.content, "→ ['big']", "{}", out.content);
+
+            let dump_after = std::fs::metadata(&dump_path).unwrap().len();
+            assert!(
+                dump_after + 50_000 < dump_before,
+                "expected dump to shrink after unbind: before={dump_before}, after={dump_after}"
+            );
+            let saved_names = std::fs::read_to_string(&names_path).unwrap();
+            assert!(!saved_names.contains("\"big\""), "{saved_names}");
+
+            let out = repl.run("c3", "bindings()").await;
+            assert_eq!(out.content, "→ ['small (int)']", "{}", out.content);
+            assert_eq!(repl.render_inventory().as_deref(), Some("small (int)"));
+
+            // Re-binding the removed name with a different type must type-check and run.
+            let out = repl.run("c4", "big = 5\nbig + small").await;
+            assert!(!out.is_error, "{}", out.content);
+            assert!(
+                out.content.starts_with("→ 6"),
+                "expected rebind to succeed with 6: {}",
+                out.content
+            );
+
+            // Unbinding again and reopening from disk keeps it gone.
+            let out = repl.run("c5", "unbind('big')").await;
+            assert!(!out.is_error, "{}", out.content);
+            assert_eq!(out.content, "→ ['big']", "{}", out.content);
+            repl.close().await;
+
+            let mut repl = Repl::open(&pool, session, &dir, cx.clone()).await;
+            let out = repl.run("c6", "bindings()").await;
+            assert_eq!(out.content, "→ ['small (int)']", "{}", out.content);
+            repl.close().await;
+            pool.close().await;
+        });
+    }
+
+    #[test]
+    fn heap_footer_names_largest_bindings_and_advises_unbind() {
+        crate::with_test_registry(async {
+            let Some(pool) = monty_pool().await else {
+                return;
+            };
+            let scratch = tempdir();
+            let dir = scratch.path().to_path_buf();
+            let cx = run_cx(&dir).await;
+            let mut repl =
+                Repl::open_with(&pool, cx.session, &dir, cx.clone(), MAX_MEMORY, 1).await;
+
+            let out = repl
+                .run(
+                    "c1",
+                    "md = 'a' * 20000\nkb = 'b' * 8000\nrows = ['c' * 200 for _ in range(10)]\ntiny = 1",
+                )
+                .await;
+            assert!(!out.is_error, "{}", out.content);
+            let footer = out.content.lines().last().unwrap();
+            assert!(footer.starts_with("runtime heap is "), "{footer}");
+            assert!(!footer.contains("del the large bindings"), "{footer}");
+            assert!(!footer.contains(" del "), "{footer}");
+            assert!(footer.contains("largest: "), "{footer}");
+            let pos_md = footer.find("md ").expect("md named in footer");
+            let pos_kb = footer.find("kb ").expect("kb named in footer");
+            let pos_rows = footer.find("rows ").expect("rows named in footer");
+            assert!(pos_md < pos_kb && pos_kb < pos_rows, "{footer}");
+            assert!(footer.contains("unbind(\"md\", \"kb\")"), "{footer}");
+
+            // The suggested call works verbatim when copied.
+            let out = repl.run("c2", "unbind(\"md\", \"kb\")").await;
+            assert!(!out.is_error, "{}", out.content);
+            assert_eq!(out.content, "→ ['md', 'kb']", "{}", out.content);
+            repl.close().await;
+            pool.close().await;
+        });
+    }
+
+    #[test]
+    fn heap_footer_handles_multibyte_utf8_names_and_values() {
+        crate::with_test_registry(async {
+            let Some(pool) = monty_pool().await else {
+                return;
+            };
+            let scratch = tempdir();
+            let dir = scratch.path().to_path_buf();
+            let cx = run_cx(&dir).await;
+            let mut repl =
+                Repl::open_with(&pool, cx.session, &dir, cx.clone(), MAX_MEMORY, 1).await;
+
+            let out = repl
+                .run(
+                    "c1",
+                    "café = 'é→ü' * 2000\nnaïve_rows = ['é→ü' * 50] * 10\nz = 1",
+                )
+                .await;
+            assert!(!out.is_error, "{}", out.content);
+            let footer = out.content.lines().last().unwrap();
+            assert!(footer.starts_with("runtime heap is "), "{footer}");
+            assert!(footer.contains("café "), "{footer}");
+            assert!(footer.contains("unbind("), "{footer}");
+            assert!(!footer.contains("del the large bindings"), "{footer}");
+
+            let out = repl.run("c2", "unbind('café')").await;
+            assert!(!out.is_error, "{}", out.content);
+            assert_eq!(out.content, "→ ['café']", "{}", out.content);
             repl.close().await;
             pool.close().await;
         });

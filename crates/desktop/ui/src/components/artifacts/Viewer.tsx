@@ -8,7 +8,7 @@ import { notify as toast } from '@/lib/notify'
 import { Streamdown } from 'streamdown'
 import { AppView } from '@/components/apps/AppView'
 import { ArchiveView } from '@/components/artifacts/ArchiveView'
-import { sessionLabel } from '@/components/artifacts/List'
+import { sessionLabel } from '@/components/artifacts/sessionLabel'
 import { MermaidView } from '@/components/artifacts/MermaidView'
 import { Model3DView } from '@/components/model3d/Model3DView'
 import { classifyArtifactRoute } from '@/components/model3d/rpc'
@@ -25,6 +25,7 @@ import { Img, useDocumentUrl, useFileUrl } from '@/components/chat/Attachments'
 import { HtmlPage } from '@/components/chat/HtmlPage'
 import { CitationsProvider, References } from '@/components/chat/Citations'
 import { fenced, markdownComponents, plugins, rehypePlugins, shikiTheme } from '@/components/chat/MessageAssistant'
+import { useOriginBandShown } from '@/components/nav/SectionBand'
 import { SectionRow } from '@/components/nav/SectionRow'
 import { SearchReturn } from '@/components/sidebar/SearchReturn'
 import { SearchTrigger } from '@/components/sidebar/SearchTrigger'
@@ -37,7 +38,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useSearchFocus } from '@/hooks/use-search-focus'
 import { parseCsv } from '@/lib/csv'
-import { extOf, fmtBytes, isLocal, readBytes } from '@/lib/files'
+import { extOf, fmtBytes, isLocal, readBytes, saveLabel } from '@/lib/files'
 import { touch } from '@/lib/platform'
 import { isIosDevice } from '@/lib/ios-zoom-guard'
 import { isMacDesktop } from '@/lib/hotkeys'
@@ -45,6 +46,7 @@ import { PopoutLoadingPhase } from '@/components/launch/PopoutLoadingScreen'
 import { POPOUT, isSoloPopout, openPopout } from '@/lib/popout'
 import { privateOwner } from '@/lib/private'
 import { queryKeys, useApi } from '@/lib/rpc'
+import { keepLibraryOrigin, libraryBackTarget, useLibraryOrigin } from '@/components/library/origin'
 import { isSearchDestination, useSearchOrigin } from '@/lib/search'
 import { cn } from '@/lib/utils'
 import { useEngines } from '@/link/engines'
@@ -607,7 +609,7 @@ function Body({ a, fill, popped }: { a: Artifact; fill: boolean; popped: boolean
         <span className="text-sm">{a.mime}</span>
         <Button variant="outline" onClick={() => saveAs(api, a, isLocal(active)).catch(fail)}>
           <Download />
-          {isLocal(active) ? 'Save as…' : 'Download'}
+          {isLocal(active) ? 'Save as…' : saveLabel()}
         </Button>
       </div>
     )
@@ -669,20 +671,22 @@ export function Viewer() {
   const navigate = useNavigate()
   const mobile = useIsMobile()
   const origin = useSearchOrigin()
+  const fromLibrary = useLibraryOrigin()
   const [railOpen, setRailOpen] = useState(!popped)
   useEffect(() => {
     if (popped && record.data) document.title = record.data.title
   }, [popped, record.data])
 
-  // Under `md` the viewer is the only pane; `Esc` is the back chevron.
+  // Under `md` the viewer is the only pane; `Esc` is the back chevron (to the Library when opened from it).
   useEffect(() => {
     if (!mobile) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') void navigate({ to: '/artifacts' })
+      if (e.key !== 'Escape') return
+      void navigate(libraryBackTarget(fromLibrary))
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [mobile, navigate])
+  }, [mobile, navigate, fromLibrary])
 
   // Hooks run before the status branches, so this memo sees `data` unnarrowed; the render below reads `record.data` after them.
   const hit = record.data
@@ -743,7 +747,7 @@ export function Viewer() {
               onOpenChange={(open) => {
                 if (open) setVersionsRequested(true)
               }}
-              onValueChange={(id) => void navigate({ to: '/artifacts/$callId', params: { callId: id } })}
+              onValueChange={(id) => void navigate({ to: '/artifacts/$callId', params: { callId: id }, search: (prev) => keepLibraryOrigin(prev) })}
             >
               <SelectTrigger size="sm" className="h-8 shrink-0 text-xs" aria-label="Version">
                 <SelectValue />
@@ -799,10 +803,15 @@ export function Viewer() {
 }
 
 /**
- * The bar over the pane body. In the shell (97b) it is the 44 px `SectionRow` under the Explorer's band, lined up with
- * the rail's filter row; a popped window keeps the 52 px drag bar (back chevron and search trigger under `md`, 49 §5.1).
+ * The bar over the pane body. In the shell (97b) it is the 44 px `SectionRow`; a popped window keeps the 52 px drag bar
+ * (back chevron and search trigger under `md`, 49 §5.1). Back is the Library: its saved filter when this page was opened
+ * from it, else its Artifacts chip. Where the shell already draws the Library band (opened from the Library, main window)
+ * the row has no second back control.
  */
 function Frame({ title, actions, children }: { title?: ReactNode; actions?: ReactNode; children: ReactNode }) {
+  const back = libraryBackTarget(useLibraryOrigin())
+  const bandShown = useOriginBandShown()
+  const backLabel = 'Back to Library'
   return (
     <article className="flex min-h-0 min-w-0 flex-1 flex-col">
       {isSoloPopout() ? (
@@ -810,8 +819,8 @@ function Frame({ title, actions, children }: { title?: ReactNode; actions?: Reac
           data-tauri-drag-region={isMacDesktop() || undefined}
           className="flex h-[52px] shrink-0 items-center gap-1 border-b border-border-subtle px-3"
         >
-          <Button asChild variant="ghost" size="icon-sm" className="md:hidden" aria-label="Back to artifacts">
-            <Link to="/artifacts">
+          <Button asChild variant="ghost" size="icon-sm" className="md:hidden" aria-label={backLabel}>
+            <Link to={back.to} search={back.search}>
               <ChevronLeft />
             </Link>
           </Button>
@@ -820,7 +829,7 @@ function Frame({ title, actions, children }: { title?: ReactNode; actions?: Reac
           <SearchTrigger className="md:hidden" />
         </header>
       ) : (
-        <SectionRow back={{ to: '/artifacts', label: 'Back to artifacts', className: 'md:hidden' }}>
+        <SectionRow back={bandShown ? undefined : { to: back.to, label: backLabel, search: back.search }}>
           {title ?? <span className="flex-1" />}
           {actions}
         </SectionRow>

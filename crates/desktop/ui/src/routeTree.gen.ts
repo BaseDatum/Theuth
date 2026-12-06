@@ -11,7 +11,6 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AgentGraphRouteImport } from './routes/agent-graph'
-import { Route as ArtifactsRouteImport } from './routes/artifacts'
 import { Route as AttentionRouteImport } from './routes/attention'
 import { Route as AutoresearchRouteImport } from './routes/autoresearch'
 import { Route as CostsRouteImport } from './routes/costs'
@@ -33,6 +32,7 @@ import { Route as WhiteboardsRouteImport } from './routes/whiteboards'
 import { Route as WorkspaceRouteImport } from './routes/workspace'
 import { Route as AgentsIndexRouteImport } from './routes/agents.index'
 import { Route as AgentsNewRouteImport } from './routes/agents.new'
+import { Route as ArtifactsIndexRouteImport } from './routes/artifacts.index'
 import { Route as ArtifactsCallIdRouteImport } from './routes/artifacts.$callId'
 import { Route as AskSessionRouteImport } from './routes/ask_.$session'
 import { Route as AttentionIndexRouteImport } from './routes/attention.index'
@@ -89,11 +89,6 @@ const IndexRoute = IndexRouteImport.update({
 const AgentGraphRoute = AgentGraphRouteImport.update({
   id: '/agent-graph',
   path: '/agent-graph',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ArtifactsRoute = ArtifactsRouteImport.update({
-  id: '/artifacts',
-  path: '/artifacts',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AttentionRoute = AttentionRouteImport.update({
@@ -201,10 +196,15 @@ const AgentsNewRoute = AgentsNewRouteImport.update({
   path: '/agents/new',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ArtifactsIndexRoute = ArtifactsIndexRouteImport.update({
+  id: '/artifacts/',
+  path: '/artifacts/',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ArtifactsCallIdRoute = ArtifactsCallIdRouteImport.update({
-  id: '/$callId',
-  path: '/$callId',
-  getParentRoute: () => ArtifactsRoute,
+  id: '/artifacts/$callId',
+  path: '/artifacts/$callId',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const AskSessionRoute = AskSessionRouteImport.update({
   id: '/ask_/$session',
@@ -441,7 +441,6 @@ const VaultEnvironmentsNameRoute = VaultEnvironmentsNameRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/agent-graph': typeof AgentGraphRoute
-  '/artifacts': typeof ArtifactsRouteWithChildren
   '/attention': typeof AttentionRouteWithChildren
   '/autoresearch': typeof AutoresearchRouteWithChildren
   '/costs': typeof CostsRoute
@@ -492,6 +491,7 @@ export interface FileRoutesByFullPath {
   '/web/$id': typeof WebIdRoute
   '/whiteboards/$id': typeof WhiteboardsIdRoute
   '/agents/': typeof AgentsIndexRoute
+  '/artifacts/': typeof ArtifactsIndexRoute
   '/attention/': typeof AttentionIndexRoute
   '/meetings/': typeof MeetingsIndexRoute
   '/projects/': typeof ProjectsIndexRoute
@@ -514,7 +514,6 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/agent-graph': typeof AgentGraphRoute
-  '/artifacts': typeof ArtifactsRouteWithChildren
   '/autoresearch': typeof AutoresearchRouteWithChildren
   '/costs': typeof CostsRoute
   '/decks': typeof DecksRoute
@@ -564,6 +563,7 @@ export interface FileRoutesByTo {
   '/web/$id': typeof WebIdRoute
   '/whiteboards/$id': typeof WhiteboardsIdRoute
   '/agents': typeof AgentsIndexRoute
+  '/artifacts': typeof ArtifactsIndexRoute
   '/attention': typeof AttentionIndexRoute
   '/meetings': typeof MeetingsIndexRoute
   '/projects': typeof ProjectsIndexRoute
@@ -587,7 +587,6 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/agent-graph': typeof AgentGraphRoute
-  '/artifacts': typeof ArtifactsRouteWithChildren
   '/attention': typeof AttentionRouteWithChildren
   '/autoresearch': typeof AutoresearchRouteWithChildren
   '/costs': typeof CostsRoute
@@ -638,6 +637,7 @@ export interface FileRoutesById {
   '/web/$id': typeof WebIdRoute
   '/whiteboards_/$id': typeof WhiteboardsIdRoute
   '/agents/': typeof AgentsIndexRoute
+  '/artifacts/': typeof ArtifactsIndexRoute
   '/attention/': typeof AttentionIndexRoute
   '/meetings/': typeof MeetingsIndexRoute
   '/projects/': typeof ProjectsIndexRoute
@@ -662,7 +662,6 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/agent-graph'
-    | '/artifacts'
     | '/attention'
     | '/autoresearch'
     | '/costs'
@@ -713,6 +712,7 @@ export interface FileRouteTypes {
     | '/web/$id'
     | '/whiteboards/$id'
     | '/agents/'
+    | '/artifacts/'
     | '/attention/'
     | '/meetings/'
     | '/projects/'
@@ -735,7 +735,6 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/agent-graph'
-    | '/artifacts'
     | '/autoresearch'
     | '/costs'
     | '/decks'
@@ -785,6 +784,7 @@ export interface FileRouteTypes {
     | '/web/$id'
     | '/whiteboards/$id'
     | '/agents'
+    | '/artifacts'
     | '/attention'
     | '/meetings'
     | '/projects'
@@ -807,7 +807,6 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/agent-graph'
-    | '/artifacts'
     | '/attention'
     | '/autoresearch'
     | '/costs'
@@ -858,6 +857,7 @@ export interface FileRouteTypes {
     | '/web/$id'
     | '/whiteboards_/$id'
     | '/agents/'
+    | '/artifacts/'
     | '/attention/'
     | '/meetings/'
     | '/projects/'
@@ -881,7 +881,6 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AgentGraphRoute: typeof AgentGraphRoute
-  ArtifactsRoute: typeof ArtifactsRouteWithChildren
   AttentionRoute: typeof AttentionRouteWithChildren
   AutoresearchRoute: typeof AutoresearchRouteWithChildren
   CostsRoute: typeof CostsRoute
@@ -902,6 +901,7 @@ export interface RootRouteChildren {
   WhiteboardsRoute: typeof WhiteboardsRoute
   WorkspaceRoute: typeof WorkspaceRoute
   AgentsNewRoute: typeof AgentsNewRoute
+  ArtifactsCallIdRoute: typeof ArtifactsCallIdRoute
   AskSessionRoute: typeof AskSessionRoute
   CSessionRoute: typeof CSessionRoute
   CloudNewRoute: typeof CloudNewRoute
@@ -927,6 +927,7 @@ export interface RootRouteChildren {
   WebIdRoute: typeof WebIdRoute
   WhiteboardsIdRoute: typeof WhiteboardsIdRoute
   AgentsIndexRoute: typeof AgentsIndexRoute
+  ArtifactsIndexRoute: typeof ArtifactsIndexRoute
   MeetingsIndexRoute: typeof MeetingsIndexRoute
   ProjectsIndexRoute: typeof ProjectsIndexRoute
   RoutinesIndexRoute: typeof RoutinesIndexRoute
@@ -960,13 +961,6 @@ declare module '@tanstack/react-router' {
       path: '/agent-graph'
       fullPath: '/agent-graph'
       preLoaderRoute: typeof AgentGraphRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/artifacts': {
-      id: '/artifacts'
-      path: '/artifacts'
-      fullPath: '/artifacts'
-      preLoaderRoute: typeof ArtifactsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/attention': {
@@ -1116,12 +1110,19 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AgentsNewRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/artifacts/': {
+      id: '/artifacts/'
+      path: '/artifacts'
+      fullPath: '/artifacts/'
+      preLoaderRoute: typeof ArtifactsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/artifacts/$callId': {
       id: '/artifacts/$callId'
-      path: '/$callId'
+      path: '/artifacts/$callId'
       fullPath: '/artifacts/$callId'
       preLoaderRoute: typeof ArtifactsCallIdRouteImport
-      parentRoute: typeof ArtifactsRoute
+      parentRoute: typeof rootRouteImport
     }
     '/ask_/$session': {
       id: '/ask_/$session'
@@ -1448,18 +1449,6 @@ declare module '@tanstack/react-router' {
   }
 }
 
-interface ArtifactsRouteChildren {
-  ArtifactsCallIdRoute: typeof ArtifactsCallIdRoute
-}
-
-const ArtifactsRouteChildren: ArtifactsRouteChildren = {
-  ArtifactsCallIdRoute: ArtifactsCallIdRoute,
-}
-
-const ArtifactsRouteWithChildren = ArtifactsRoute._addFileChildren(
-  ArtifactsRouteChildren,
-)
-
 interface AttentionRouteChildren {
   AttentionIdRoute: typeof AttentionIdRoute
   AttentionIndexRoute: typeof AttentionIndexRoute
@@ -1503,7 +1492,6 @@ const KnowledgeRouteWithChildren = KnowledgeRoute._addFileChildren(
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AgentGraphRoute: AgentGraphRoute,
-  ArtifactsRoute: ArtifactsRouteWithChildren,
   AttentionRoute: AttentionRouteWithChildren,
   AutoresearchRoute: AutoresearchRouteWithChildren,
   CostsRoute: CostsRoute,
@@ -1524,6 +1512,7 @@ const rootRouteChildren: RootRouteChildren = {
   WhiteboardsRoute: WhiteboardsRoute,
   WorkspaceRoute: WorkspaceRoute,
   AgentsNewRoute: AgentsNewRoute,
+  ArtifactsCallIdRoute: ArtifactsCallIdRoute,
   AskSessionRoute: AskSessionRoute,
   CSessionRoute: CSessionRoute,
   CloudNewRoute: CloudNewRoute,
@@ -1549,6 +1538,7 @@ const rootRouteChildren: RootRouteChildren = {
   WebIdRoute: WebIdRoute,
   WhiteboardsIdRoute: WhiteboardsIdRoute,
   AgentsIndexRoute: AgentsIndexRoute,
+  ArtifactsIndexRoute: ArtifactsIndexRoute,
   MeetingsIndexRoute: MeetingsIndexRoute,
   ProjectsIndexRoute: ProjectsIndexRoute,
   RoutinesIndexRoute: RoutinesIndexRoute,

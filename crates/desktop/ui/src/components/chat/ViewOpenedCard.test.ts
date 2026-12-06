@@ -70,3 +70,8 @@ test('show_deck receipt, args fallback, and DELIVERABLE_TOOLS parity with show_v
     reused: false,
   })
 })
+
+test('show_time is a deliverable: its card is never folded into a tool run', () => {
+  expect(isDeliverable(tool({ name: 'show_time', args: { times: ['1764958141'] } }))).toBe(true)
+  expect(isDeliverable(tool({ name: 'show_time', pending: true }))).toBe(true)
+})

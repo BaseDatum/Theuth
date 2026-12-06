@@ -11,6 +11,8 @@ const nb = (id: string, title: string): Notebook => ({ doc: { id, title } } as u
 let members: Notebook[] | undefined = [nb('nb1', 'DR failover'), nb('nb2', 'Vendor review')]
 
 vi.mock('@tanstack/react-router', () => ({
+  useRouterState: ({ select }: { select: (s: { location: { pathname: string; search: object } }) => unknown }) =>
+    select({ location: { pathname: '/', search: {} } }),
   Link: ({ children, to, params, search, ...rest }: { children?: ReactNode; to: string; params?: Record<string, string>; search?: Record<string, unknown> }) =>
     createElement('a', { ...rest, href: to, 'data-params': JSON.stringify(params ?? {}), 'data-search': JSON.stringify(search ?? {}) }, children),
 }))

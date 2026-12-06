@@ -18,6 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use ::search::{FuzzyMatcher, MatchRange, SearchPage, SearchScope, SearchText, snippet};
 use kameo::message::{Context, Message};
@@ -75,8 +76,8 @@ impl Message<SearchSessionPageScoped> for crate::Agents {
 /// publishes, so concurrent pages find it busy and spawn nothing. A build
 /// publishes under the generation it read, so a change during a build makes
 /// the next query rebuild rather than trust it. Matching runs on a blocking
-/// thread, one query at a time; a second concurrent query is refused, not
-/// queued.
+/// thread, one query at a time; concurrent queries wait their turn up to
+/// [`MATCH_QUEUE_TIMEOUT`] before failing.
 pub struct Cache {
     generation: AtomicU64,
     follow_global: bool,
@@ -216,7 +217,8 @@ impl Cache {
     }
 
     /// [`Index::search_scoped`] on a blocking thread, holding the single matching
-    /// permit until it returns; refused when another query holds it.
+    /// permit until it returns; concurrent callers wait their turn up to
+    /// [`MATCH_QUEUE_TIMEOUT`] before failing.
     async fn matched(
         &self,
         index: Arc<Index>,
@@ -224,11 +226,15 @@ impl Cache {
         limit: u32,
         scope: SearchScope,
     ) -> anyhow::Result<Vec<SearchHit>> {
-        let permit = self
-            .matching
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| anyhow::anyhow!("another session search is running; retry shortly"))?;
+        let permit =
+            tokio::time::timeout(MATCH_QUEUE_TIMEOUT, self.matching.clone().acquire_owned())
+                .await
+                .map_err(|_| {
+                    anyhow::anyhow!(
+                        "timed out waiting for another session search to finish; retry shortly"
+                    )
+                })?
+                .map_err(|_| anyhow::anyhow!("session search semaphore closed"))?;
         Ok(tokio::task::spawn_blocking(move || {
             let hits = index.search_scoped(&query, limit, &scope);
             drop(permit);
@@ -237,6 +243,10 @@ impl Cache {
         .await?)
     }
 }
+
+/// Maximum time a concurrent session search waits for the matching permit
+/// before failing.
+const MATCH_QUEUE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Characters of context around the matched span.
 const SNIPPET_CHARS: usize = 160;
@@ -905,5 +915,81 @@ mod tests {
         assert_eq!(scoped.len(), 1);
         assert_eq!(scoped[0].session, sid(16));
         assert_eq!(scoped[0].project.as_deref(), Some("Project B"));
+    }
+
+    /// Concurrent session searches wait their turn on the single matching permit
+    /// instead of failing with "another session search is running".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_session_searches_queue_instead_of_failing() {
+        use ::search::PageState;
+
+        let scratch = crate::test_dir("search-concurrent");
+        let dir = scratch.path().to_path_buf();
+        let store = Store::open(&dir.join("sessions.sqlite"), None)
+            .await
+            .unwrap();
+
+        let queries = ["alpha", "beta", "gamma", "delta"];
+        let mut expected = Vec::with_capacity(queries.len());
+        for q in queries {
+            let id = SessionId::new();
+            store
+                .create_session(id, "m", None, None, None)
+                .await
+                .unwrap();
+            store
+                .set_title(id, &format!("{q} deploy runbook"))
+                .await
+                .unwrap();
+            expected.push((q, id));
+        }
+
+        let cache = Arc::new(Cache::default());
+        // Warm the index so all concurrent queries enter `matched()`.
+        let mut warmed = false;
+        for _ in 0..200 {
+            let p = cache.page(&store, "alpha".to_owned(), None).await.unwrap();
+            if p.state == PageState::Ready {
+                warmed = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(warmed, "search index build never published");
+
+        // Hold the single matching permit while firing 4 concurrent searches so
+        // every caller genuinely contends for the semaphore.
+        let held = cache.matching.clone().acquire_owned().await.unwrap();
+        let releaser = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            drop(held);
+        });
+
+        let pages = futures::future::join_all(
+            expected
+                .iter()
+                .map(|(q, _)| cache.page(&store, (*q).to_owned(), None)),
+        )
+        .await;
+        releaser.await.unwrap();
+
+        for ((q, id), res) in expected.iter().zip(pages) {
+            let page = res.unwrap_or_else(|e| panic!("query `{q}` returned Err: {e}"));
+            assert_eq!(
+                page.state,
+                PageState::Ready,
+                "query `{q}` failed instead of queueing (notices: {:?})",
+                page.notices
+            );
+            assert!(
+                page.notices.is_empty(),
+                "query `{q}` had notices: {:?}",
+                page.notices
+            );
+            assert_eq!(page.hits.len(), 1, "query `{q}` expected 1 hit");
+            assert_eq!(page.hits[0].session, *id);
+        }
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

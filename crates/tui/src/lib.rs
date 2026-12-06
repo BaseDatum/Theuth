@@ -23,12 +23,29 @@ use tools::Decision;
 pub mod attach;
 mod clip;
 pub mod components;
+mod deliverable;
 pub mod model;
 pub mod pathac;
 pub mod topics;
 mod ui;
 
 use model::{Command, Model, UiEvent};
+
+/// The `tui:` section of config.yaml.
+#[derive(serde::Deserialize)]
+#[serde(default)]
+struct TuiConfig {
+    /// Consecutive finished tool calls fold into one line (Ctrl+O opens a run).
+    /// The desktop's "Collapse tool calls by default" lives in browser
+    /// storage, not config, so the terminal has its own key.
+    fold_tools: bool,
+}
+
+impl Default for TuiConfig {
+    fn default() -> Self {
+        Self { fold_tools: true }
+    }
+}
 
 /// The plugin.
 pub struct TuiPlugin {
@@ -117,6 +134,9 @@ impl runtime::Plugin for TuiPlugin {
         let approvals = rt
             .section::<tools::ToolsConfig>("tools")
             .map_or(true, |c| c.approvals);
+        let fold_tools = rt
+            .section::<TuiConfig>("tui")
+            .map_or(true, |c| c.fold_tools);
         let catalog = Arc::new(models::Catalog::load(&rt.data_dir));
         let shutdown = rt.shutdown.clone();
         let data_dir = rt.data_dir.clone();
@@ -134,6 +154,7 @@ impl runtime::Plugin for TuiPlugin {
                     catalog,
                     resume,
                     data_dir,
+                    fold_tools,
                 };
                 // Own task so a panic in the render loop lands here (JoinError)
                 // instead of skipping `shutdown.cancel()` and leaving a live

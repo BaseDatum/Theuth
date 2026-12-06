@@ -1,9 +1,10 @@
+import { libraryOriginSearch, type LibraryOriginSearch } from '@/components/library/origin'
 import { withCapability } from '@/rpc/capabilities'
 import { panelRequirements as requirements } from '@/components/knowledge/requirements'
 import { createFileRoute } from '@tanstack/react-router'
 import { Document } from '@/components/knowledge/Document'
 
-export type DocumentSearch = { draft?: string; history?: boolean; change?: string; snapshot?: string }
+export type DocumentSearch = { draft?: string; history?: boolean; change?: string; snapshot?: string } & LibraryOriginSearch
 
 /** Full object ids only: the history reader never guesses from an abbreviation. */
 const FULL_COMMIT = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/
@@ -16,8 +17,8 @@ const FULL_COMMIT = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/
  */
 export const Route = createFileRoute('/knowledge/$')({
   validateSearch: (s: Record<string, unknown>): DocumentSearch => {
-    if (typeof s.draft === 'string') return { draft: s.draft }
-    const out: DocumentSearch = {}
+    if (typeof s.draft === 'string') return { draft: s.draft, ...libraryOriginSearch(s) }
+    const out: DocumentSearch = libraryOriginSearch(s)
     if (s.history === true) out.history = true
     if (typeof s.change === 'string' && FULL_COMMIT.test(s.change)) {
       out.change = s.change

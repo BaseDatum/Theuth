@@ -1,3 +1,4 @@
+import { keepLibraryOrigin } from '@/components/library/origin'
 import { useQuerySupport } from '@/rpc/capabilities'
 // 144 §9 (wave 2, U2): `/ask/$session` — one ask-across-notebooks run drawn from its `NotebookAsk` events (the plan
 // as steps, the branches as collapsible rows with their hit chips and streaming partial answers, the end), over the
@@ -73,7 +74,7 @@ function Ask({ session }: { session: string }) {
   const answered = useSessions((s) => (s.sessions[session]?.entries ?? []).some((e) => e.kind === 'assistant'))
   const retry = useMutation({
     mutationFn: () => api.notebook_ask(summary?.scope ?? [], summary?.question ?? '', null),
-    onSuccess: (r) => void navigate({ to: '/ask/$session', params: { session: r.session } }),
+    onSuccess: (r) => void navigate({ to: '/ask/$session', params: { session: r.session }, search: (prev) => keepLibraryOrigin(prev) }),
     onError: (e) => toast.error(e.message),
   })
   const title = summary?.question ?? 'Ask across notebooks'

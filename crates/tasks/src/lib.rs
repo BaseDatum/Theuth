@@ -54,8 +54,8 @@ use serde::{Deserialize, Serialize};
 pub use config::TasksConfig;
 pub use types::{
     ACCENTS, Checkout, Disposition, DoneBecause, Owner, Priority, Task, TaskChangeKind,
-    TaskChanged, TaskCreate, TaskEvent, TaskFilter, TaskId, TaskPatch, TaskState, Wake, WakeReason,
-    parse_accent,
+    TaskChanged, TaskCreate, TaskEvent, TaskFilter, TaskId, TaskPatch, TaskState, Wake,
+    WakeComment, WakeReason, parse_accent,
 };
 
 /// Registry name of the [`Tasks`] actor.
@@ -97,7 +97,7 @@ pub trait DeskRouter: Send + Sync {
         let _ = session;
         None
     }
-    /// Every agent name, for `@`-less mentions in comments (67 §7.3).
+    /// Every agent name, for explicit `@name` mentions in comments (67 §7.3; only `@name` wakes an agent).
     fn agents(&self) -> Vec<String> {
         Vec::new()
     }
@@ -159,6 +159,17 @@ pub trait DeskRouter: Send + Sync {
     ) -> anyhow::Result<Option<String>> {
         self.deliver(agent, wake, task).await.map(|()| None)
     }
+    /// Deliver `wake` with any new comments carried by a `comment` wake.
+    async fn deliver_with_comments(
+        &self,
+        agent: &str,
+        wake: &Wake,
+        task: Option<&Task>,
+        comments: &[WakeComment],
+    ) -> anyhow::Result<Option<String>> {
+        let _ = comments;
+        self.deliver_routed(agent, wake, task).await
+    }
 }
 
 /// `ask` → `()`: the roster hands over its router once it is up. Replaces any earlier one.
@@ -171,6 +182,16 @@ pub struct ListTasks(pub TaskFilter);
 /// `ask` → `Result<Task, String>` with `blocks` filled. `Err("no such task")`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GetTask(pub TaskId);
+
+/// `ask` → `Result<Option<String>, String>`: read a task's thread markdown,
+/// optionally limiting to entries at or after `since_ms`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReadTaskThread {
+    /// Which task.
+    pub id: TaskId,
+    /// Optional lower bound (ms since epoch, inclusive).
+    pub since_ms: Option<u64>,
+}
 
 /// `ask` → `Result<Vec<ledger::Waiting>, String>`: 132 D5 — decisions and
 /// reviews addressed to the user on tasks in the actor's reporting line
@@ -292,6 +313,24 @@ pub struct WriteBudget {
 /// `ask` → `Result<Vec<TaskEvent>, String>`: the field-level log, oldest first.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskEvents(pub TaskId);
+
+/// `ask` → `Result<ledger::TaskListPage, String>`: visibility-filtered `task_list` query.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QueryTaskList {
+    /// Query filters and limit.
+    pub query: ledger::TaskListQuery,
+    /// Calling actor (`user`, `agent:<name>`, `system`).
+    pub actor: String,
+}
+
+/// `ask` → `Result<ledger::TaskEventsPage, String>`: visibility-filtered `task_events` query.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QueryTaskEvents {
+    /// Query scope, filters and limit.
+    pub query: ledger::TaskEventsQuery,
+    /// Calling actor (`user`, `agent:<name>`, `system`).
+    pub actor: String,
+}
 
 /// `ask` → `Result<Task, String>`: `task_checkout` (67 §7.2, §7.5).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -771,7 +810,7 @@ impl Tasks {
             let router = router.clone();
             tokio::spawn(async move {
                 let (ok, session) = match router
-                    .deliver_routed(&d.wake.agent, &d.wake, d.task.as_ref())
+                    .deliver_with_comments(&d.wake.agent, &d.wake, d.task.as_ref(), &d.comments)
                     .await
                 {
                     Ok(session) => {
@@ -899,6 +938,18 @@ impl Message<GetTask> for Tasks {
 
     async fn handle(&mut self, m: GetTask, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         self.ledger.get(&m.0).await
+    }
+}
+
+impl Message<ReadTaskThread> for Tasks {
+    type Reply = Result<Option<String>, String>;
+
+    async fn handle(
+        &mut self,
+        m: ReadTaskThread,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.ledger.read_thread(&m.id, m.since_ms).await
     }
 }
 
@@ -1043,6 +1094,30 @@ impl Message<TaskEvents> for Tasks {
 
     async fn handle(&mut self, m: TaskEvents, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         self.ledger.events(&m.0).await
+    }
+}
+
+impl Message<QueryTaskList> for Tasks {
+    type Reply = Result<ledger::TaskListPage, String>;
+
+    async fn handle(
+        &mut self,
+        m: QueryTaskList,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.ledger.list_visible(&m.query, &m.actor).await
+    }
+}
+
+impl Message<QueryTaskEvents> for Tasks {
+    type Reply = Result<ledger::TaskEventsPage, String>;
+
+    async fn handle(
+        &mut self,
+        m: QueryTaskEvents,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.ledger.events_visible(&m.query, &m.actor).await
     }
 }
 
@@ -1779,6 +1854,73 @@ pub async fn declare_wire(rt: &runtime::Runtime) -> anyhow::Result<()> {
     rt.register_wire_event::<TaskChanged>().await
 }
 
+/// Tables of `tasks.sqlite` replicated across the mesh.
+pub const REPLICATED_TABLES: &[&str] = &["tasks", "wakes", "answered", "packets"];
+
+/// Replicated merge policy for `tasks.state`:
+///
+/// - Terminal states (`done`, `cancelled`) win over concurrent non-terminal
+///   writes (`backlog`, `todo`, `doing`, `review`, `blocked`) even when the
+///   non-terminal write carries a newer HLC.
+/// - Reopening is an explicit user action that observes the terminal row and
+///   atomically records that prior row HLC in `tasks.reopened_after`. A
+///   non-terminal write beats a terminal write at `terminal_hlc` if and only
+///   if `reopened_after >= terminal_hlc` and the non-terminal write's own HLC
+///   is strictly greater than `terminal_hlc`.
+/// - Writes in the same class (both non-terminal, or both terminal such as
+///   `done` vs `cancelled`) fall back to standard HLC last-writer-wins.
+struct StateMergePolicy;
+
+fn is_terminal_state(val: &replica::ColumnValue) -> bool {
+    matches!(val.as_str(), Some("done" | "cancelled"))
+}
+
+impl replica::ColumnMerge for StateMergePolicy {
+    fn context_columns(&self) -> &'static [&'static str] {
+        &["reopened_after"]
+    }
+
+    fn wins(&self, ctx: &replica::ColumnMergeContext<'_>) -> bool {
+        let local_term = is_terminal_state(ctx.local_value);
+        let incoming_term = is_terminal_state(ctx.incoming_value);
+        if local_term == incoming_term {
+            return ctx.incoming_hlc > ctx.local_hlc;
+        }
+        let reopened_after = ctx
+            .context
+            .get("reopened_after")
+            .and_then(replica::ColumnValue::as_str)
+            .and_then(replica::Hlc::parse);
+        if incoming_term {
+            let local_reopened = reopened_after
+                .as_ref()
+                .is_some_and(|ra| ra >= ctx.incoming_hlc && ctx.local_hlc > ctx.incoming_hlc);
+            !local_reopened
+        } else {
+            reopened_after
+                .as_ref()
+                .is_some_and(|ra| ra >= ctx.local_hlc && ctx.incoming_hlc > ctx.local_hlc)
+        }
+    }
+}
+
+/// Custom [`replica::ColumnMerge`] policy for `tasks.state` (terminal states win
+/// over concurrent non-terminal writes; explicit reopens still propagate).
+pub fn state_merge_policy() -> Arc<dyn replica::ColumnMerge> {
+    Arc::new(StateMergePolicy)
+}
+
+/// Attach `store` to a [`replica::Engine`] with the tasks merge policies
+/// installed. Used by multi-node tests; [`TasksPlugin`] registers the same
+/// policy on the process-wide replica actor before calling [`replica::attach`].
+pub async fn attach_replica(
+    engine: &Arc<replica::Engine>,
+    store: &store::Store,
+) -> anyhow::Result<replica::ReplicaHandle> {
+    engine.set_column_merge("tasks", "state", state_merge_policy());
+    engine.attach(store.pool(), REPLICATED_TABLES).await
+}
+
 /// The plugin: reads `tasks`, opens the store, spawns [`Tasks`] as
 /// [`TASKS_ACTOR`], starts the dispatch and sweep ticks, registers
 /// [`ScheduleTasks`] with the schedule actor and the seven tools with the
@@ -1809,7 +1951,10 @@ impl runtime::Plugin for TasksPlugin {
             }
         };
         let actor_store = store.clone();
-        match replica::attach(store.pool(), &["tasks", "wakes", "answered", "packets"]).await {
+        if let Err(e) = replica::set_column_merge("tasks", "state", state_merge_policy()).await {
+            tracing::debug!("tasks: state merge policy not registered ({e})");
+        }
+        match replica::attach(store.pool(), REPLICATED_TABLES).await {
             Ok(handle) => {
                 tracing::info!("tasks: tasks, wakes, answered and packets replicate");
                 // 182 M1: homes of open tasks reach a peer that attached the
@@ -1981,11 +2126,15 @@ mod tests {
         );
     }
 
+    /// Serializes `tasks` tests that register global actors (`ASK_ACTOR`, `TASKS_ACTOR`, etc.).
+    pub(crate) static GLOBAL_ACTOR_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     /// 106 F-4: answering a decision through `decide` dismisses its ask card;
     /// a stale card answered afterwards (or any `Err` reply to a `tell`) is
     /// logged and leaves the actor alive.
     #[tokio::test]
     async fn stale_card_and_fallible_tell_leave_the_actor_alive() {
+        let _lock = GLOBAL_ACTOR_LOCK.lock().await;
         let mut r = ledger::tests::rig().await;
         let t = r.task("agent:lead").await; // lead reports to the user
         ledger::tests::board(&r.thread, "b1", &packet::DECISION_SECTIONS);
@@ -2085,6 +2234,11 @@ mod tests {
             .await
             .unwrap();
         assert!(actor.ask(GetTask(t.id)).await.is_ok(), "actor stopped");
+        ask.kill();
+        kameo::registry::ACTOR_REGISTRY
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(::tools::ASK_ACTOR);
     }
 
     /// 207: `LeaveDecision` answers a live `escalate` with [`LEFT_ANSWER`] (`live: true`),
@@ -2211,7 +2365,7 @@ mod tests {
     }
 
     /// A stale `doing` checkout with a probe that asks back into the actor.
-    async fn asking_rig() -> (ActorRef<Tasks>, Arc<AskingProbe>, TaskId) {
+    async fn asking_rig() -> (ActorRef<Tasks>, Arc<AskingProbe>, TaskId, tempfile::TempDir) {
         let mut r = ledger::tests::rig().await;
         let t = r.task("agent:ops").await;
         r.ledger
@@ -2230,7 +2384,7 @@ mod tests {
             escalations: Default::default(),
         });
         probe.tasks.set(actor.clone()).ok().unwrap();
-        (actor, probe, t.id)
+        (actor, probe, t.id, r._dir)
     }
 
     async fn orphaned(actor: &ActorRef<Tasks>, id: &TaskId) -> bool {
@@ -2249,7 +2403,7 @@ mod tests {
     /// the probe runs off it, the inbound ask answers and the sweep applies.
     #[tokio::test]
     async fn sweep_probe_may_ask_tasks_back() {
-        let (actor, probe, id) = asking_rig().await;
+        let (actor, probe, id, _dir) = asking_rig().await;
         probe.gate.notify_one();
         actor.tell(Sweep).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), probe.asked.notified())
@@ -2269,7 +2423,7 @@ mod tests {
     /// probe is still out (its ask into tasks pending behind the gate).
     #[tokio::test]
     async fn episode_closing_answers_while_probe_is_out() {
-        let (actor, probe, id) = asking_rig().await;
+        let (actor, probe, id, _dir) = asking_rig().await;
         actor.tell(Sweep).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), probe.asked.notified())
             .await

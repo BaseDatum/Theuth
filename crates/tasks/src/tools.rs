@@ -1,6 +1,6 @@
 //! The task tools (67 §7, §8, §11), registered by `TasksPlugin::start` once
-//! the tool registry is up: `task_create`, `task_inbox`, `task_checkout`,
-//! `task_update`, `task_move`, `task_note`, `task_place`, `escalate`, `decide`.
+//! the tool registry is up: `task_create`, `task_inbox`, `task_list`, `task_get`, `task_events`,
+//! `task_checkout`, `task_update`, `task_move`, `task_note`, `task_place`, `escalate`, `decide`.
 //! Each is one message to the [`Tasks`] actor; the caller's identity comes from
 //! the roster through [`CallerOf`].
 
@@ -17,17 +17,17 @@ use tools::{RegisterTool, Risk, Tool, ToolCx, ToolOutput, ToolRegistry};
 
 use crate::packet::{self, Check, Item, PacketOption, Pointer, Recommendation};
 use crate::place;
-use crate::thread::Thread;
+#[cfg(test)]
+use crate::types::parse_accent;
 use crate::types::{
     Disposition, DoneBecause, Owner, Priority, Task, TaskCreate, TaskFilter, TaskId, TaskPatch,
     TaskState,
 };
-#[cfg(test)]
-use crate::types::parse_accent;
 use crate::{
     AnswerDecision, AwaitDecision, CheckBoard, CheckoutTask, CommentTask, CreateTask,
     EffectiveReviewer, Escalate, GetTask, ListTasks, MoveTask, NoteDisposition, PlaceTask,
-    ReassignTask, ReviewPacket, TaskChildren, Tasks, UpdateTask, WriteBudgetOf, escalate,
+    QueryTaskEvents, QueryTaskList, ReadTaskThread, ReassignTask, ReviewPacket, TaskChildren,
+    Tasks, UpdateTask, WriteBudgetOf, escalate,
 };
 
 /// `ask` → `String`: the actor text of `session`'s caller — `agent:<name>`
@@ -59,14 +59,19 @@ waits on) in the same `task_create()` call; the board's task graph shows those e
 checkable lines from the brief. A task created in `backlog` \
 runs nothing until it is started. When the user asks to start, pull back, drop, approve or send back a task, \
 use `task_move()` (it refuses illegal moves and lists what is allowed from the task's state); a move to `done` \
-says why (`done_because`: criteria met, intent met, or follow-ups filed). Your own work on a \
+says why (`done_because`: criteria met, intent met, or follow-ups filed). Reading a task and its thread without \
+checking it out is `task_get()`. Listing tasks across your reporting line (with filters) is `task_list()`; \
+reading full event/comment timelines for a task or project is `task_events()`. Your own work on a \
 task is `task_checkout()`; finishing it is `task_update()` with a disposition; handing it to the agent whose \
 capabilities fit it better is `task_reassign()`.";
 
-/// Register the twelve tools on `reg`.
+/// Register the fifteen tools on `reg`.
 pub async fn register(reg: &ActorRef<ToolRegistry>) {
     let _ = reg.ask(RegisterTool(Arc::new(TaskCreateTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(TaskInboxTool))).await;
+    let _ = reg.ask(RegisterTool(Arc::new(TaskListTool))).await;
+    let _ = reg.ask(RegisterTool(Arc::new(TaskGetTool))).await;
+    let _ = reg.ask(RegisterTool(Arc::new(TaskEventsTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(TaskWaitingOnUserTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(TaskCheckoutTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(TaskUpdateTool))).await;
@@ -241,6 +246,7 @@ pub struct TaskCreateTool;
 impl Tool for TaskCreateTool {
     const NAME: &'static str = "task_create";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = TaskCreateArgs;
 
     fn description(&self) -> String {
@@ -341,6 +347,7 @@ pub struct TaskInboxTool;
 impl Tool for TaskInboxTool {
     const NAME: &'static str = "task_inbox";
     const RISK: Risk = Risk::ReadOnly;
+    const CONSUMES_SECRETS: bool = false;
     type Args = TaskInboxArgs;
 
     fn description(&self) -> String {
@@ -471,6 +478,7 @@ fn age(now_ms: u64, then_ms: u64) -> String {
 impl Tool for TaskWaitingOnUserTool {
     const NAME: &'static str = "task_waiting_on_user";
     const RISK: Risk = Risk::ReadOnly;
+    const CONSUMES_SECRETS: bool = false;
     type Args = TaskWaitingOnUserArgs;
 
     fn description(&self) -> String {
@@ -516,6 +524,530 @@ impl Tool for TaskWaitingOnUserTool {
     }
 }
 
+/// Render a task record (JSON, hierarchy, attachments, thread) for `task_get` and `task_checkout`.
+async fn render_task(
+    actor: &ActorRef<Tasks>,
+    t: &Task,
+    root: &std::path::Path,
+    since_ms: Option<u64>,
+) -> anyhow::Result<String> {
+    let mut text = serde_json::to_string_pretty(t)?;
+    let hierarchy = hierarchy_of(actor, t).await;
+    if !hierarchy.is_empty() {
+        text.push_str(&format!("\n\n--- hierarchy ---\n{hierarchy}"));
+    }
+    if !t.attachments.is_empty() {
+        text.push_str("\n\n--- attachments ---\n");
+        for r in &t.attachments {
+            text.push_str(&agent::attach::marker(r));
+            text.push('\n');
+            if r.kind == agent::attach::Kind::File && r.id.starts_with("attachments/") {
+                text.push_str(&format!("  path: {}\n", root.join(&r.id).display()));
+            }
+        }
+    }
+    if let Ok(Some(md)) = flat(
+        actor
+            .ask(ReadTaskThread {
+                id: t.id.clone(),
+                since_ms,
+            })
+            .await,
+    ) {
+        text.push_str("\n\n--- thread ---\n");
+        text.push_str(&md);
+    }
+    Ok(text)
+}
+
+/// Arguments for [`TaskGetTool`].
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct TaskGetArgs {
+    /// Task id.
+    pub id: TaskId,
+    /// Optional timestamp (ms since epoch): include only thread entries at or after this time.
+    #[serde(default)]
+    pub since_ms: Option<u64>,
+}
+
+/// `task_get`: read a task record and its thread without changing state.
+pub struct TaskGetTool;
+
+#[async_trait::async_trait]
+impl Tool for TaskGetTool {
+    const NAME: &'static str = "task_get";
+    const RISK: Risk = Risk::ReadOnly;
+    const CONSUMES_SECRETS: bool = false;
+    type Args = TaskGetArgs;
+
+    fn description(&self) -> String {
+        "Read a task and its thread without checking it out or changing state (read-only). Returns the same \
+         full record as `task_checkout`: task JSON (brief, blockers, blocks, placement, checkout), hierarchy \
+         (parent, children, accent), attachments, and `--- thread ---`. Pass optional `since_ms` (ms since \
+         epoch) to include only thread entries at or after that time."
+            .into()
+    }
+
+    async fn call(&self, a: TaskGetArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let actor = actor()?;
+        let t = match flat(actor.ask(GetTask(a.id)).await) {
+            Ok(t) => t,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        Ok(ToolOutput::ok(
+            render_task(&actor, &t, &cx.resources.root, a.since_ms).await?,
+        ))
+    }
+}
+
+/// Default and maximum row limits for `task_list`.
+const TASK_LIST_DEFAULT_LIMIT: u32 = 200;
+const TASK_LIST_MAX_LIMIT: u32 = 1000;
+/// Default and maximum row limits for `task_events`.
+const TASK_EVENTS_DEFAULT_LIMIT: u32 = 500;
+const TASK_EVENTS_MAX_LIMIT: u32 = 2000;
+
+/// Default columns returned per task row by `task_list`.
+const TASK_LIST_DEFAULT_FIELDS: &[&str] = &[
+    "id",
+    "title",
+    "brief",
+    "state",
+    "owner",
+    "reviewer",
+    "project",
+    "parent",
+    "blockers",
+    "priority",
+    "created_ms",
+    "updated_ms",
+    "done_when",
+];
+
+/// Optional extra columns accepted by `task_list(fields=...)`.
+const TASK_LIST_EXTRA_FIELDS: &[&str] = &["where", "harness", "accent", "created_by"];
+
+/// Single task state or list of task states for `task_list(state=...)`.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum StateFilterArg {
+    /// One task state (`"todo"`, `"doing"`, `"blocked"`, …).
+    One(TaskState),
+    /// Multiple task states (`["todo", "doing", "blocked"]`).
+    Many(Vec<TaskState>),
+}
+
+impl StateFilterArg {
+    fn into_vec(self) -> Vec<TaskState> {
+        match self {
+            Self::One(s) => vec![s],
+            Self::Many(v) => v,
+        }
+    }
+}
+
+/// Single string or list of strings (used by `task_events(kinds=...)`).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum StringOrList {
+    /// One string.
+    One(String),
+    /// Multiple strings.
+    Many(Vec<String>),
+}
+
+impl StringOrList {
+    fn into_vec(self) -> Vec<String> {
+        match self {
+            Self::One(s) => vec![s],
+            Self::Many(v) => v,
+        }
+    }
+}
+
+/// Parse `agent:<name>`, `user`, `system`, or a bare agent name.
+fn parse_flexible_owner(s: Option<&str>) -> Result<Option<Owner>, String> {
+    let Some(raw) = s else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    match trimmed {
+        "user" => Ok(Some(Owner::User)),
+        "system" => Ok(Some(Owner::System)),
+        _ => match trimmed.strip_prefix("agent:") {
+            Some(name) if !name.is_empty() => Ok(Some(Owner::Agent(name.to_owned()))),
+            Some(_) => Err(format!(
+                "expected agent:<name>, user, or bare agent name, got {raw:?}"
+            )),
+            None => Ok(Some(Owner::Agent(trimmed.to_owned()))),
+        },
+    }
+}
+
+fn task_list_field_value(t: &Task, field: &str) -> Result<serde_json::Value, String> {
+    let v = match field {
+        "id" => serde_json::Value::String(t.id.0.clone()),
+        "title" => serde_json::Value::String(t.title.clone()),
+        "brief" => serde_json::Value::String(t.brief.clone()),
+        "state" => serde_json::Value::String(t.state.as_str().to_owned()),
+        "owner" => serde_json::Value::String(t.owner.to_string()),
+        "reviewer" => match &t.reviewer {
+            Some(r) => serde_json::Value::String(r.to_string()),
+            None => serde_json::Value::Null,
+        },
+        "project" => match &t.project {
+            Some(p) => serde_json::Value::String(p.clone()),
+            None => serde_json::Value::Null,
+        },
+        "parent" => match &t.parent {
+            Some(p) => serde_json::Value::String(p.0.clone()),
+            None => serde_json::Value::Null,
+        },
+        "blockers" => serde_json::Value::Array(
+            t.blockers
+                .iter()
+                .cloned()
+                .map(serde_json::Value::String)
+                .collect(),
+        ),
+        "priority" => serde_json::Value::String(t.priority.as_str().to_owned()),
+        "created_ms" => serde_json::Value::from(t.created_ms),
+        "updated_ms" => serde_json::Value::from(t.updated_ms),
+        "done_when" => match &t.done_when {
+            Some(d) => serde_json::Value::String(d.clone()),
+            None => serde_json::Value::Null,
+        },
+        "where" => match &t.where_ {
+            Some(w) => serde_json::Value::String(w.clone()),
+            None => serde_json::Value::Null,
+        },
+        "harness" => match &t.harness {
+            Some(h) => serde_json::Value::String(h.clone()),
+            None => serde_json::Value::Null,
+        },
+        "accent" => match &t.accent {
+            Some(a) => serde_json::Value::String(a.clone()),
+            None => serde_json::Value::Null,
+        },
+        "created_by" => serde_json::Value::String(t.created_by.clone()),
+        other => {
+            let valid: Vec<&str> = TASK_LIST_DEFAULT_FIELDS
+                .iter()
+                .chain(TASK_LIST_EXTRA_FIELDS.iter())
+                .copied()
+                .collect();
+            return Err(format!(
+                "unknown field `{other}`; valid fields: {}",
+                valid.join(", ")
+            ));
+        }
+    };
+    Ok(v)
+}
+
+fn resolve_task_list_fields(fields: Option<Vec<String>>) -> Result<Vec<String>, String> {
+    let Some(requested) = fields else {
+        return Ok(TASK_LIST_DEFAULT_FIELDS
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect());
+    };
+    let mut out = vec!["id".to_owned()];
+    for f in requested {
+        let f = f.trim().to_owned();
+        if f.is_empty() {
+            continue;
+        }
+        if !TASK_LIST_DEFAULT_FIELDS.contains(&f.as_str())
+            && !TASK_LIST_EXTRA_FIELDS.contains(&f.as_str())
+        {
+            let valid: Vec<&str> = TASK_LIST_DEFAULT_FIELDS
+                .iter()
+                .chain(TASK_LIST_EXTRA_FIELDS.iter())
+                .copied()
+                .collect();
+            return Err(format!(
+                "unknown field `{f}`; valid fields: {}",
+                valid.join(", ")
+            ));
+        }
+        if !out.contains(&f) {
+            out.push(f);
+        }
+    }
+    Ok(out)
+}
+
+/// Arguments for [`TaskListTool`].
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct TaskListArgs {
+    /// Only tasks in this project (exact match).
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Filter by one state (`"doing"`) or a list of states (`["todo", "doing", "blocked"]`).
+    #[serde(default)]
+    pub state: Option<StateFilterArg>,
+    /// Filter by owner (`agent:<name>`, `user`, or bare agent name).
+    #[serde(default)]
+    pub owner: Option<String>,
+    /// Filter by parent task id (full id; returns direct children of that task).
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// Filter by reviewer (`agent:<name>`, `user`, or bare agent name).
+    #[serde(default)]
+    pub reviewer: Option<String>,
+    /// Maximum rows to return (default 200, max 1000). Ordered by `updated_ms` descending.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// Optional subset of columns to include per row (`id` is always included).
+    #[serde(default)]
+    pub fields: Option<Vec<String>>,
+}
+
+/// `task_list`: structured, read-only query over tasks visible on the caller's reporting line.
+pub struct TaskListTool;
+
+#[async_trait::async_trait]
+impl Tool for TaskListTool {
+    const NAME: &'static str = "task_list";
+    const RISK: Risk = Risk::ReadOnly;
+    const RETURNS: &'static str = "dict";
+    const CONSUMES_SECRETS: bool = false;
+    type Args = TaskListArgs;
+
+    fn description(&self) -> String {
+        "List tasks across your reporting line (read-only) with structured JSON output and compact text. \
+         The user and `agent:theuth` see all tasks; other agents see tasks owned by or reviewed by \
+         themselves or any agent reporting (transitively) to them. Filter by `project`, `state` (string \
+         or list of strings), `owner` / `reviewer` (`agent:<name>`, `user`, or bare agent name), or \
+         `parent` (full task id). Ordered by `updated_ms` descending; default limit 200 (max 1000), \
+         reporting `truncated` and `total`. Each row includes full `id`, `title`, `brief`, `state`, \
+         `owner`, `reviewer`, `project`, `parent`, `blockers` (full ids), `priority`, `created_ms`, \
+         `updated_ms`, and `done_when`; pass `fields` to restrict columns (`id` is always kept)."
+            .into()
+    }
+
+    async fn call(&self, a: TaskListArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let actor = actor()?;
+        let me = caller(&actor, &cx).await;
+        let owner = match parse_flexible_owner(a.owner.as_deref()) {
+            Ok(o) => o,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        let reviewer = match parse_flexible_owner(a.reviewer.as_deref()) {
+            Ok(r) => r,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        let fields = match resolve_task_list_fields(a.fields) {
+            Ok(f) => f,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        let project = a
+            .project
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty());
+        let parent = a
+            .parent
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty())
+            .map(TaskId);
+        let limit = a
+            .limit
+            .unwrap_or(TASK_LIST_DEFAULT_LIMIT)
+            .clamp(1, TASK_LIST_MAX_LIMIT) as usize;
+        let query = crate::ledger::TaskListQuery {
+            project,
+            state: a.state.map(StateFilterArg::into_vec),
+            owner,
+            reviewer,
+            parent,
+            limit,
+        };
+        let page = match flat(actor.ask(QueryTaskList { query, actor: me }).await) {
+            Ok(p) => p,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        let mut rows = Vec::with_capacity(page.tasks.len());
+        let mut lines = Vec::with_capacity(page.tasks.len() + 1);
+        if page.truncated {
+            lines.push(format!(
+                "[truncated: showing {} of {} tasks; raise limit or narrow filters]",
+                page.tasks.len(),
+                page.total
+            ));
+        }
+        for t in &page.tasks {
+            let mut map = serde_json::Map::with_capacity(fields.len());
+            for col in &fields {
+                let val = match task_list_field_value(t, col) {
+                    Ok(v) => v,
+                    Err(e) => return Ok(ToolOutput::err(e)),
+                };
+                map.insert(col.clone(), val);
+            }
+            rows.push(serde_json::Value::Object(map));
+            let mut line = format!(
+                "- {} [{}] {} · owner {}",
+                t.id,
+                t.state.as_str(),
+                t.title,
+                t.owner
+            );
+            if let Some(p) = &t.project {
+                line.push_str(&format!(" · project {p}"));
+            }
+            if !t.blockers.is_empty() {
+                line.push_str(&format!(" · blocked on {}", t.blockers.join(", ")));
+            }
+            lines.push(line);
+        }
+        let text = if page.tasks.is_empty() {
+            "no matching tasks".to_owned()
+        } else {
+            lines.join("\n")
+        };
+        let structured = serde_json::json!({
+            "tasks": rows,
+            "count": page.tasks.len(),
+            "total": page.total,
+            "truncated": page.truncated,
+        });
+        Ok(ToolOutput {
+            structured: Some(structured),
+            ..ToolOutput::ok(text)
+        })
+    }
+}
+
+/// Arguments for [`TaskEventsTool`].
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct TaskEventsArgs {
+    /// Full task id (mutually exclusive with `project`).
+    #[serde(default)]
+    pub task: Option<String>,
+    /// Project label (mutually exclusive with `task`).
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Optional lower bound timestamp (ms since epoch, inclusive).
+    #[serde(default)]
+    pub since_ms: Option<u64>,
+    /// Filter by event kind(s) (`comment`, `note`, `state`, `owner`, `wake`, `checkout`, …).
+    #[serde(default)]
+    pub kinds: Option<StringOrList>,
+    /// Maximum rows to return (default 500, max 2000). Ordered by `at_ms` ascending.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// `task_events`: structured, read-only event and full-comment timeline for a task or project.
+pub struct TaskEventsTool;
+
+#[async_trait::async_trait]
+impl Tool for TaskEventsTool {
+    const NAME: &'static str = "task_events";
+    const RISK: Risk = Risk::ReadOnly;
+    const RETURNS: &'static str = "dict";
+    const CONSUMES_SECRETS: bool = false;
+    type Args = TaskEventsArgs;
+
+    fn description(&self) -> String {
+        "Read the structured event timeline for one task or an entire project (read-only; pass exactly \
+         one of `task` or `project`). Enforces the caller's reporting-line visibility. Rows carry full \
+         `task_id`, `at_ms`, `actor`, `kind` (`comment` | `note` | `state` | `owner` | `wake` | \
+         `checkout` | …), `text` (full comment/note text from `task_thread_entries` when present, else \
+         the event diff), and `truncated` (`true` when only a legacy 80-char snippet exists). Filter \
+         with optional `since_ms` (inclusive) and `kinds`; ordered by `at_ms` ascending, default limit 500."
+            .into()
+    }
+
+    async fn call(&self, a: TaskEventsArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let actor = actor()?;
+        let me = caller(&actor, &cx).await;
+        let task = a
+            .task
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty())
+            .map(TaskId);
+        let project = a
+            .project
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty());
+        match (&task, &project) {
+            (Some(_), Some(_)) => {
+                return Ok(ToolOutput::err(
+                    "pass exactly one of `task` or `project`, not both",
+                ));
+            }
+            (None, None) => {
+                return Ok(ToolOutput::err("pass exactly one of `task` or `project`"));
+            }
+            _ => {}
+        }
+        let kinds = a.kinds.map(|k| {
+            k.into_vec()
+                .into_iter()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        });
+        let limit = a
+            .limit
+            .unwrap_or(TASK_EVENTS_DEFAULT_LIMIT)
+            .clamp(1, TASK_EVENTS_MAX_LIMIT) as usize;
+        let query = crate::ledger::TaskEventsQuery {
+            task,
+            project,
+            since_ms: a.since_ms,
+            kinds,
+            limit,
+        };
+        let page = match flat(actor.ask(QueryTaskEvents { query, actor: me }).await) {
+            Ok(p) => p,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        let mut lines = Vec::with_capacity(page.events.len() + 1);
+        if page.truncated {
+            lines.push(format!(
+                "[truncated: showing {} of {} events; pass since_ms or raise limit]",
+                page.events.len(),
+                page.total
+            ));
+        }
+        for ev in &page.events {
+            let ts = chrono::DateTime::from_timestamp_millis(ev.at_ms as i64)
+                .map(|d| {
+                    d.with_timezone(&chrono::Local)
+                        .format("%Y-%m-%d %H:%M:%S")
+                        .to_string()
+                })
+                .unwrap_or_else(|| ev.at_ms.to_string());
+            let suffix = if ev.truncated { " [truncated]" } else { "" };
+            lines.push(format!(
+                "- {ts} {} [{}] {}: {}{suffix}",
+                ev.task_id, ev.kind, ev.actor, ev.text
+            ));
+        }
+        let text = if page.events.is_empty() {
+            "no matching events".to_owned()
+        } else {
+            lines.join("\n")
+        };
+        let structured = serde_json::json!({
+            "events": page.events,
+            "count": page.events.len(),
+            "total": page.total,
+            "truncated": page.truncated,
+        });
+        Ok(ToolOutput {
+            structured: Some(structured),
+            ..ToolOutput::ok(text)
+        })
+    }
+}
+
 /// Arguments for [`TaskCheckoutTool`].
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct TaskCheckoutArgs {
@@ -530,15 +1062,18 @@ pub struct TaskCheckoutTool;
 impl Tool for TaskCheckoutTool {
     const NAME: &'static str = "task_checkout";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = TaskCheckoutArgs;
 
     fn description(&self) -> String {
         "Check a task out: moves it `todo`/`blocked` → `doing` with this session as its checkout (session, \
-         engine, epoch), so no other session can move it until you dispose of it. Refused if another live \
-         session holds it or you are not the owner. Returns the full record: brief, attachments as \
-         `[attached <kind> <id> \"<title>\"]` lines (read them with the tool for their kind), thread (comments, \
-         answers, the last progress note), placement (`where`, `harness`) — open the work session exactly \
-         as the placement says."
+         engine, epoch), so no other session can move it until you dispose of it. Idempotent when this same \
+         session already holds the checkout on this engine (returns the current record and thread without \
+         bumping epoch or changing state); refused if another live session holds it or you are not the owner. \
+         For a read-only view without checking out, use `task_get`. Returns the full record: brief, \
+         attachments as `[attached <kind> <id> \"<title>\"]` lines (read them with the tool for their kind), \
+         thread (comments, answers, the last progress note), placement (`where`, `harness`) — open the work \
+         session exactly as the placement says."
             .into()
     }
 
@@ -557,31 +1092,9 @@ impl Tool for TaskCheckoutTool {
             Ok(t) => t,
             Err(e) => return Ok(ToolOutput::err(e)),
         };
-        let mut text = serde_json::to_string_pretty(&t)?;
-        let hierarchy = hierarchy_of(&actor, &t).await;
-        if !hierarchy.is_empty() {
-            text.push_str(&format!("\n\n--- hierarchy ---\n{hierarchy}"));
-        }
-        if !t.attachments.is_empty() {
-            text.push_str("\n\n--- attachments ---\n");
-            for r in &t.attachments {
-                text.push_str(&agent::attach::marker(r));
-                text.push('\n');
-                if r.kind == agent::attach::Kind::File && r.id.starts_with("attachments/") {
-                    text.push_str(&format!(
-                        "  path: {}\n",
-                        cx.resources.root.join(&r.id).display()
-                    ));
-                }
-            }
-        }
-        if let Some(doc) = &t.thread
-            && let Some(md) = crate::thread::DocThread.read(doc).await
-        {
-            text.push_str("\n\n--- thread ---\n");
-            text.push_str(&md);
-        }
-        Ok(ToolOutput::ok(text))
+        Ok(ToolOutput::ok(
+            render_task(&actor, &t, &cx.resources.root, None).await?,
+        ))
     }
 }
 
@@ -677,6 +1190,7 @@ pub struct TaskUpdateTool;
 impl Tool for TaskUpdateTool {
     const NAME: &'static str = "task_update";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = TaskUpdateArgs;
 
     fn description(&self) -> String {
@@ -883,6 +1397,7 @@ pub struct TaskMoveTool;
 impl Tool for TaskMoveTool {
     const NAME: &'static str = "task_move";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = TaskMoveArgs;
 
     fn description(&self) -> String {
@@ -1060,6 +1575,7 @@ pub struct TaskReassignTool;
 impl Tool for TaskReassignTool {
     const NAME: &'static str = "task_reassign";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = TaskReassignArgs;
 
     fn description(&self) -> String {
@@ -1115,6 +1631,7 @@ pub struct TaskMoveHomeTool;
 impl Tool for TaskMoveHomeTool {
     const NAME: &'static str = "task_move_home";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = TaskMoveHomeArgs;
 
     fn description(&self) -> String {
@@ -1183,11 +1700,13 @@ pub struct TaskNoteTool;
 impl Tool for TaskNoteTool {
     const NAME: &'static str = "task_note";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = TaskNoteArgs;
 
     fn description(&self) -> String {
         "Write to a task's thread. A comment wakes the owner (and the reviewer when the task is in review) \
-         with reason `comment`; a question to the user reaches them through their channels. With \
+         with reason `comment`, plus any agent explicitly mentioned with `@name` (only `@name` wakes an \
+         agent); a question to the user reaches them through their channels. With \
          `progress: true` it is a progress note: a few lines on what is done and what is next, written at \
          natural boundaries (after a batch of tool results, every few minutes, and before you dispose of \
          the task) so that if this engine is lost the task can be resumed elsewhere from your note. \
@@ -1406,6 +1925,7 @@ pub struct TaskPlaceTool;
 impl Tool for TaskPlaceTool {
     const NAME: &'static str = "task_place";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = TaskPlaceArgs;
 
     fn description(&self) -> String {
@@ -1590,6 +2110,7 @@ pub struct EscalateTool;
 impl Tool for EscalateTool {
     const NAME: &'static str = "escalate";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = EscalateArgs;
 
     fn description(&self) -> String {
@@ -1689,6 +2210,7 @@ pub struct DecideTool;
 impl Tool for DecideTool {
     const NAME: &'static str = "decide";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = DecideArgs;
 
     fn description(&self) -> String {
@@ -2166,5 +2688,982 @@ mod review_gate_tests {
             (a.items[1].recommended, a.items[1].options.len()),
             (None, 0)
         );
+    }
+
+    #[tokio::test]
+    async fn task_get_reads_without_mutating_and_filters_since_ms() {
+        let _lock = crate::tests::GLOBAL_ACTOR_LOCK.lock().await;
+        struct UnregisterGuard;
+        impl Drop for UnregisterGuard {
+            fn drop(&mut self) {
+                let mut reg = kameo::registry::ACTOR_REGISTRY
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                reg.remove(crate::TASKS_ACTOR);
+                reg.remove(::tools::REGISTRY_ACTOR);
+                reg.remove(::tools::APPROVAL_ACTOR);
+                reg.remove(::tools::ASK_ACTOR);
+                reg.remove(::tools::JOBS_ACTOR);
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let mut r = rig().await;
+        let parent = r.task("agent:lead").await;
+        let blocker = r.task("agent:lead").await;
+        let child = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "inspect me".into(),
+                    brief: "brief body".into(),
+                    owner: Owner::Agent("ops".into()),
+                    reviewer: None,
+                    parent: Some(parent.id.clone()),
+                    project: Some("ops".into()),
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: Some("verified".into()),
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![blocker.id.0.clone()],
+                    accent: None,
+                },
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        r.tick(1_000);
+        let t1_ms = (r.ledger.clock)();
+        r.ledger
+            .comment(
+                &child.id,
+                "first comment before cutoff",
+                false,
+                "user",
+                None,
+            )
+            .await
+            .unwrap();
+        r.tick(5_000);
+        let t2_ms = (r.ledger.clock)();
+        r.ledger
+            .comment(
+                &child.id,
+                "second comment after cutoff",
+                false,
+                "user",
+                None,
+            )
+            .await
+            .unwrap();
+        let before = r.ledger.get(&child.id).await.unwrap();
+
+        let _guard = UnregisterGuard;
+        let tasks_actor = Tasks::spawn(Tasks {
+            ledger: r.ledger,
+            escalations: Default::default(),
+        });
+        tasks_actor.register(crate::TASKS_ACTOR).unwrap();
+        let reg = ::tools::registry::start(&rt).await.unwrap();
+        crate::tools::register(&reg).await;
+
+        let specs = reg.ask(::tools::ListTools(None)).await.unwrap();
+        let spec = specs
+            .iter()
+            .find(|s| s.name == "task_get")
+            .expect("task_get must be registered in ToolRegistry");
+        assert_eq!(spec.risk, Risk::ReadOnly);
+
+        let session = runtime::SessionId::new();
+        let full = reg
+            .ask(::tools::Invoke(::tools::ToolCall {
+                id: "c1".into(),
+                name: "task_get".into(),
+                args: serde_json::json!({ "id": child.id }),
+                session,
+                quiet: true,
+            }))
+            .await
+            .unwrap();
+        assert!(!full.is_error, "task_get failed: {}", full.content);
+        assert!(full.content.contains("inspect me"), "{}", full.content);
+        assert!(
+            full.content.contains("--- hierarchy ---"),
+            "{}",
+            full.content
+        );
+        assert!(full.content.contains(&parent.id.0), "{}", full.content);
+        assert!(full.content.contains(&blocker.id.0), "{}", full.content);
+        assert!(full.content.contains("--- thread ---"), "{}", full.content);
+        assert!(
+            full.content.contains("first comment before cutoff"),
+            "{}",
+            full.content
+        );
+        assert!(
+            full.content.contains("second comment after cutoff"),
+            "{}",
+            full.content
+        );
+
+        let after = flat(tasks_actor.ask(GetTask(child.id.clone())).await).unwrap();
+        assert_eq!(after.state, before.state);
+        assert_eq!(after.updated_ms, before.updated_ms);
+        assert_eq!(after.checkout, None);
+
+        let filtered = reg
+            .ask(::tools::Invoke(::tools::ToolCall {
+                id: "c2".into(),
+                name: "task_get".into(),
+                args: serde_json::json!({ "id": child.id, "since_ms": t2_ms }),
+                session,
+                quiet: true,
+            }))
+            .await
+            .unwrap();
+        assert!(
+            !filtered.is_error,
+            "task_get(since_ms) failed: {}",
+            filtered.content
+        );
+        assert!(
+            !filtered.content.contains("first comment before cutoff"),
+            "older comment (at {t1_ms}) must be excluded by since_ms={t2_ms}: {}",
+            filtered.content
+        );
+        assert!(
+            filtered.content.contains("second comment after cutoff"),
+            "newer comment (at {t2_ms}) must be included: {}",
+            filtered.content
+        );
+
+        tasks_actor.kill();
+        reg.kill();
+    }
+}
+
+#[cfg(test)]
+mod task_list_events_tests {
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    use kameo::actor::Spawn;
+
+    use super::*;
+    use crate::ledger::tests::{MemRouter, rig};
+    use crate::types::TaskEvent;
+
+    struct UnregisterGuard;
+    impl Drop for UnregisterGuard {
+        fn drop(&mut self) {
+            let mut reg = kameo::registry::ACTOR_REGISTRY
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            reg.remove(crate::TASKS_ACTOR);
+            reg.remove(::tools::REGISTRY_ACTOR);
+            reg.remove(::tools::APPROVAL_ACTOR);
+            reg.remove(::tools::ASK_ACTOR);
+            reg.remove(::tools::JOBS_ACTOR);
+        }
+    }
+
+    async fn invoke(
+        reg: &ActorRef<::tools::ToolRegistry>,
+        id: &str,
+        name: &str,
+        args: serde_json::Value,
+        session: runtime::SessionId,
+    ) -> ::tools::ToolOutput {
+        reg.ask(::tools::Invoke(::tools::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            args,
+            session,
+            quiet: true,
+        }))
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn task_list_filters_by_project_state_owner_parent() {
+        let _lock = crate::tests::GLOBAL_ACTOR_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let r = rig().await;
+
+        let epic = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "Alpha Epic".into(),
+                    brief: "parent brief".into(),
+                    owner: Owner::Agent("lead".into()),
+                    reviewer: Some(Owner::User),
+                    parent: None,
+                    project: Some("alpha".into()),
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: Some("epic done".into()),
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                },
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        r.tick(1_000);
+
+        let blocker = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "Alpha Blocker".into(),
+                    brief: "blocks child".into(),
+                    owner: Owner::Agent("lead".into()),
+                    reviewer: Some(Owner::User),
+                    parent: None,
+                    project: Some("alpha".into()),
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                },
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        r.tick(1_000);
+
+        let tricky_brief = "line1\u{0001}\tcol2\nline2 café→ü 🚀 \"quoted\" \\slash";
+        let child = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "Alpha Child".into(),
+                    brief: tricky_brief.into(),
+                    owner: Owner::Agent("ops".into()),
+                    reviewer: Some(Owner::Agent("lead".into())),
+                    parent: Some(epic.id.clone()),
+                    project: Some("alpha".into()),
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: Some("all checks pass".into()),
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![blocker.id.0.clone()],
+                    accent: None,
+                },
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        // Open blocker starts `child` in `blocked`.
+        assert_eq!(child.state, TaskState::Blocked);
+        r.tick(1_000);
+
+        let alpha_backlog = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Backlog,
+                    title: "Alpha Backlog".into(),
+                    brief: "not started".into(),
+                    owner: Owner::Agent("ops".into()),
+                    reviewer: Some(Owner::Agent("lead".into())),
+                    parent: None,
+                    project: Some("alpha".into()),
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                },
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        r.tick(1_000);
+
+        let beta_task = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "Beta Task".into(),
+                    brief: "other project".into(),
+                    owner: Owner::User,
+                    reviewer: Some(Owner::User),
+                    parent: None,
+                    project: Some("beta".into()),
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                },
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+
+        let _guard = UnregisterGuard;
+        let tasks_actor = Tasks::spawn(Tasks {
+            ledger: r.ledger,
+            escalations: Default::default(),
+        });
+        tasks_actor.register(crate::TASKS_ACTOR).unwrap();
+        let reg = ::tools::registry::start(&rt).await.unwrap();
+        crate::tools::register(&reg).await;
+
+        let specs = reg.ask(::tools::ListTools(None)).await.unwrap();
+        let spec = specs
+            .iter()
+            .find(|s| s.name == "task_list")
+            .expect("task_list must be registered in ToolRegistry");
+        assert_eq!(spec.risk, Risk::ReadOnly);
+
+        let user_session = runtime::SessionId::new();
+
+        // Filter by project + state list: must return child, blocker, epic (updated desc), not backlog or beta.
+        let out = invoke(
+            &reg,
+            "tl1",
+            "task_list",
+            serde_json::json!({
+                "project": "alpha",
+                "state": ["todo", "blocked"]
+            }),
+            user_session,
+        )
+        .await;
+        assert!(!out.is_error, "task_list failed: {}", out.content);
+        let structured = out
+            .structured
+            .expect("task_list must return structured JSON");
+        let serialized = serde_json::to_string(&structured).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        let rows = parsed["tasks"].as_array().expect("tasks array");
+        let ids: Vec<&str> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                child.id.0.as_str(),
+                blocker.id.0.as_str(),
+                epic.id.0.as_str()
+            ],
+            "ordered by updated_ms desc and filtered by project+state list; got {ids:?}"
+        );
+        assert!(!ids.contains(&alpha_backlog.id.0.as_str()));
+        assert!(!ids.contains(&beta_task.id.0.as_str()));
+
+        let child_row = &rows[0];
+        assert_eq!(child_row["id"], child.id.0);
+        assert_eq!(child_row["title"], "Alpha Child");
+        assert_eq!(child_row["state"], "blocked");
+        assert_eq!(child_row["owner"], "agent:ops");
+        assert_eq!(child_row["reviewer"], "agent:lead");
+        assert_eq!(child_row["project"], "alpha");
+        assert_eq!(child_row["parent"], epic.id.0);
+        assert_eq!(child_row["blockers"], serde_json::json!([blocker.id.0]));
+        assert_eq!(child_row["priority"], "medium");
+        assert_eq!(child_row["done_when"], "all checks pass");
+        assert!(child_row["created_ms"].is_u64());
+        assert!(child_row["updated_ms"].is_u64());
+        assert_eq!(
+            child_row["brief"].as_str(),
+            Some(tricky_brief),
+            "brief with control chars and multi-byte text must round-trip cleanly"
+        );
+
+        // Filter by bare owner name and state as single string.
+        let out_owner = invoke(
+            &reg,
+            "tl2",
+            "task_list",
+            serde_json::json!({ "owner": "ops", "state": "backlog" }),
+            user_session,
+        )
+        .await;
+        assert!(!out_owner.is_error, "{}", out_owner.content);
+        let owner_rows = out_owner.structured.unwrap()["tasks"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(owner_rows.len(), 1);
+        assert_eq!(owner_rows[0]["id"], alpha_backlog.id.0);
+
+        // Filter by parent full id + reviewer bare name.
+        let out_parent = invoke(
+            &reg,
+            "tl3",
+            "task_list",
+            serde_json::json!({ "parent": epic.id.0, "reviewer": "lead" }),
+            user_session,
+        )
+        .await;
+        assert!(!out_parent.is_error, "{}", out_parent.content);
+        let parent_rows = out_parent.structured.unwrap()["tasks"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(parent_rows.len(), 1);
+        assert_eq!(parent_rows[0]["id"], child.id.0);
+
+        // `fields` restricts columns, always keeping `id`.
+        let out_fields = invoke(
+            &reg,
+            "tl4",
+            "task_list",
+            serde_json::json!({ "parent": epic.id.0, "fields": ["title", "state"] }),
+            user_session,
+        )
+        .await;
+        assert!(!out_fields.is_error, "{}", out_fields.content);
+        let obj = out_fields.structured.unwrap()["tasks"][0]
+            .as_object()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            obj.get("id").and_then(|v| v.as_str()),
+            Some(child.id.0.as_str())
+        );
+        assert_eq!(
+            obj.get("title").and_then(|v| v.as_str()),
+            Some("Alpha Child")
+        );
+        assert_eq!(obj.get("state").and_then(|v| v.as_str()), Some("blocked"));
+        assert!(!obj.contains_key("brief"));
+        assert!(!obj.contains_key("done_when"));
+
+        // `limit` truncates and reports `truncated: true`.
+        let out_lim = invoke(
+            &reg,
+            "tl5",
+            "task_list",
+            serde_json::json!({ "limit": 2 }),
+            user_session,
+        )
+        .await;
+        assert!(!out_lim.is_error, "{}", out_lim.content);
+        let lim_s = out_lim.structured.unwrap();
+        assert_eq!(lim_s["tasks"].as_array().unwrap().len(), 2);
+        assert_eq!(lim_s["truncated"], true);
+        assert!(out_lim.content.contains("truncated"), "{}", out_lim.content);
+
+        tasks_actor.kill();
+        reg.kill();
+    }
+
+    #[tokio::test]
+    async fn task_events_returns_full_comment_text() {
+        let _lock = crate::tests::GLOBAL_ACTOR_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let r = rig().await;
+
+        let t_a1 = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "Alpha One".into(),
+                    brief: "b1".into(),
+                    owner: Owner::Agent("ops".into()),
+                    reviewer: None,
+                    parent: None,
+                    project: Some("alpha".into()),
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                },
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        let t_a2 = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "Alpha Two".into(),
+                    brief: "b2".into(),
+                    owner: Owner::Agent("lead".into()),
+                    reviewer: None,
+                    parent: None,
+                    project: Some("alpha".into()),
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                },
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        let t_b1 = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "Beta One".into(),
+                    brief: "b3".into(),
+                    owner: Owner::Agent("ops".into()),
+                    reviewer: None,
+                    parent: None,
+                    project: Some("beta".into()),
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                },
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+
+        r.tick(1_000);
+        r.ledger
+            .comment(&t_a1.id, "early comment before cutoff", false, "user", None)
+            .await
+            .unwrap();
+
+        r.tick(5_000);
+        let cutoff_ms = (r.ledger.clock)();
+        let long_comment = format!(
+            "Header café→ü 🚀\n{}\nTail end marker",
+            "αβγδεζηθικ ".repeat(30)
+        );
+        assert!(
+            long_comment.chars().count() >= 300,
+            "test comment must be >= 300 chars"
+        );
+        r.ledger
+            .comment(&t_a1.id, &long_comment, false, "user", None)
+            .await
+            .unwrap();
+
+        r.tick(1_000);
+        let long_note = format!("Progress note {}", "1234567890".repeat(15));
+        r.ledger
+            .comment(&t_a1.id, &long_note, true, "agent:ops", None)
+            .await
+            .unwrap();
+
+        r.tick(1_000);
+        r.ledger
+            .comment(&t_a2.id, "second task alpha comment", false, "user", None)
+            .await
+            .unwrap();
+
+        r.tick(1_000);
+        // Simulate a legacy pre-0012 comment event with only an 80-char snippet in task_events.
+        let legacy_at = (r.ledger.clock)();
+        r.ledger
+            .store
+            .add_event(
+                &t_a2.id,
+                &TaskEvent {
+                    at_ms: legacy_at,
+                    actor: "user".into(),
+                    session: None,
+                    field: "comment".into(),
+                    before: None,
+                    after: Some("legacy 80-char snippet without thread entry".into()),
+                },
+            )
+            .await
+            .unwrap();
+
+        r.tick(1_000);
+        r.ledger
+            .comment(&t_b1.id, "beta project comment", false, "user", None)
+            .await
+            .unwrap();
+
+        let _guard = UnregisterGuard;
+        let tasks_actor = Tasks::spawn(Tasks {
+            ledger: r.ledger,
+            escalations: Default::default(),
+        });
+        tasks_actor.register(crate::TASKS_ACTOR).unwrap();
+        let reg = ::tools::registry::start(&rt).await.unwrap();
+        crate::tools::register(&reg).await;
+
+        let specs = reg.ask(::tools::ListTools(None)).await.unwrap();
+        let spec = specs
+            .iter()
+            .find(|s| s.name == "task_events")
+            .expect("task_events must be registered in ToolRegistry");
+        assert_eq!(spec.risk, Risk::ReadOnly);
+
+        let user_session = runtime::SessionId::new();
+
+        // Single task with since_ms: early comment excluded, full 300+ char multi-byte comment returned whole.
+        let out_task = invoke(
+            &reg,
+            "te1",
+            "task_events",
+            serde_json::json!({
+                "task": t_a1.id.0,
+                "since_ms": cutoff_ms
+            }),
+            user_session,
+        )
+        .await;
+        assert!(
+            !out_task.is_error,
+            "task_events failed: {}",
+            out_task.content
+        );
+        let s = out_task
+            .structured
+            .expect("task_events must return structured JSON");
+        let events = s["events"].as_array().expect("events array");
+        assert!(
+            events
+                .iter()
+                .all(|e| e["text"].as_str() != Some("early comment before cutoff")),
+            "early comment must be filtered out by since_ms"
+        );
+        let comment_ev = events
+            .iter()
+            .find(|e| e["kind"] == "comment")
+            .expect("full comment event must be present");
+        assert_eq!(comment_ev["task_id"], t_a1.id.0);
+        assert_eq!(comment_ev["actor"], "user");
+        assert_eq!(
+            comment_ev["text"].as_str(),
+            Some(long_comment.as_str()),
+            "300-char multi-byte comment must come back whole, not truncated to 80 chars"
+        );
+        assert_eq!(comment_ev["truncated"], false);
+
+        let note_ev = events
+            .iter()
+            .find(|e| e["kind"] == "note")
+            .expect("full note event must be present");
+        assert_eq!(note_ev["text"].as_str(), Some(long_note.as_str()));
+        assert_eq!(note_ev["truncated"], false);
+
+        // Project scope collects events from both alpha tasks (not beta), ordered by at_ms asc,
+        // and flags legacy comment without thread entry as truncated: true.
+        let out_proj = invoke(
+            &reg,
+            "te2",
+            "task_events",
+            serde_json::json!({
+                "project": "alpha",
+                "since_ms": cutoff_ms,
+                "kinds": ["comment"]
+            }),
+            user_session,
+        )
+        .await;
+        assert!(!out_proj.is_error, "{}", out_proj.content);
+        let proj_events = out_proj.structured.unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let proj_task_ids: HashSet<&str> = proj_events
+            .iter()
+            .map(|e| e["task_id"].as_str().unwrap())
+            .collect();
+        assert!(proj_task_ids.contains(t_a1.id.0.as_str()));
+        assert!(proj_task_ids.contains(t_a2.id.0.as_str()));
+        assert!(!proj_task_ids.contains(t_b1.id.0.as_str()));
+        // Verify ascending at_ms order.
+        let times: Vec<u64> = proj_events
+            .iter()
+            .map(|e| e["at_ms"].as_u64().unwrap())
+            .collect();
+        assert!(
+            times.windows(2).all(|w| w[0] <= w[1]),
+            "must be ordered by at_ms asc: {times:?}"
+        );
+        let legacy_ev = proj_events
+            .iter()
+            .find(|e| e["text"] == "legacy 80-char snippet without thread entry")
+            .expect("legacy comment event must be present");
+        assert_eq!(legacy_ev["truncated"], true);
+
+        // Exactly one of task/project required.
+        let err_neither = invoke(
+            &reg,
+            "te3",
+            "task_events",
+            serde_json::json!({}),
+            user_session,
+        )
+        .await;
+        assert!(err_neither.is_error);
+        let err_both = invoke(
+            &reg,
+            "te4",
+            "task_events",
+            serde_json::json!({ "task": t_a1.id.0, "project": "alpha" }),
+            user_session,
+        )
+        .await;
+        assert!(err_both.is_error);
+
+        tasks_actor.kill();
+        reg.kill();
+    }
+
+    #[tokio::test]
+    async fn task_list_respects_reporting_line() {
+        let _lock = crate::tests::GLOBAL_ACTOR_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let mut r = rig().await;
+
+        let sess_user = runtime::SessionId::new();
+        let sess_theuth = runtime::SessionId::new();
+        let sess_eng_mgr = runtime::SessionId::new();
+        let sess_alice = runtime::SessionId::new();
+        let sess_bob = runtime::SessionId::new();
+        let sess_charlie = runtime::SessionId::new();
+
+        // Hierarchy: bob -> alice -> eng_mgr -> user; charlie -> sales_mgr -> user.
+        let mut router = MemRouter::default();
+        router.managers.insert("bob".into(), "alice".into());
+        router.managers.insert("alice".into(), "eng_mgr".into());
+        router.managers.insert("charlie".into(), "sales_mgr".into());
+        router
+            .sessions
+            .insert(sess_theuth.to_string(), "theuth".into());
+        router
+            .sessions
+            .insert(sess_eng_mgr.to_string(), "eng_mgr".into());
+        router
+            .sessions
+            .insert(sess_alice.to_string(), "alice".into());
+        router.sessions.insert(sess_bob.to_string(), "bob".into());
+        router
+            .sessions
+            .insert(sess_charlie.to_string(), "charlie".into());
+        r.ledger.router = Some(Arc::new(router));
+
+        let mk = |title: &str, owner: Owner, reviewer: Option<Owner>| TaskCreate {
+            state: TaskState::Todo,
+            title: title.into(),
+            brief: "b".into(),
+            owner,
+            reviewer,
+            parent: None,
+            project: Some("org".into()),
+            where_: None,
+            harness: None,
+            external: vec![],
+            done_when: None,
+            attachments: vec![],
+            priority: None,
+            blockers: vec![],
+            accent: None,
+        };
+
+        let t_bob = r
+            .ledger
+            .create(
+                mk("Bob task", Owner::Agent("bob".into()), None),
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        let t_alice = r
+            .ledger
+            .create(
+                mk("Alice task", Owner::Agent("alice".into()), None),
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        let t_charlie = r
+            .ledger
+            .create(
+                mk("Charlie task", Owner::Agent("charlie".into()), None),
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        let t_reviewed_by_bob = r
+            .ledger
+            .create(
+                mk(
+                    "Charlie task reviewed by Bob",
+                    Owner::Agent("charlie".into()),
+                    Some(Owner::Agent("bob".into())),
+                ),
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        let t_user = r
+            .ledger
+            .create(
+                mk("User task", Owner::User, Some(Owner::User)),
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+
+        let _guard = UnregisterGuard;
+        let tasks_actor = Tasks::spawn(Tasks {
+            ledger: r.ledger,
+            escalations: Default::default(),
+        });
+        tasks_actor.register(crate::TASKS_ACTOR).unwrap();
+        let reg = ::tools::registry::start(&rt).await.unwrap();
+        crate::tools::register(&reg).await;
+
+        let list_ids = async |call_id: &str, session: runtime::SessionId| -> HashSet<String> {
+            let out = invoke(&reg, call_id, "task_list", serde_json::json!({}), session).await;
+            assert!(
+                !out.is_error,
+                "task_list failed for {call_id}: {}",
+                out.content
+            );
+            out.structured.unwrap()["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+
+        let all: HashSet<String> = [
+            t_bob.id.0.clone(),
+            t_alice.id.0.clone(),
+            t_charlie.id.0.clone(),
+            t_reviewed_by_bob.id.0.clone(),
+            t_user.id.0.clone(),
+        ]
+        .into_iter()
+        .collect();
+
+        assert_eq!(list_ids("v_user", sess_user).await, all, "user sees all");
+        assert_eq!(
+            list_ids("v_theuth", sess_theuth).await,
+            all,
+            "theuth sees all"
+        );
+
+        // eng_mgr sees direct report (alice), transitive report (bob), and task reviewed by bob; not charlie or user.
+        let eng_expected: HashSet<String> = [
+            t_bob.id.0.clone(),
+            t_alice.id.0.clone(),
+            t_reviewed_by_bob.id.0.clone(),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(list_ids("v_eng_mgr", sess_eng_mgr).await, eng_expected);
+        assert_eq!(list_ids("v_alice", sess_alice).await, eng_expected);
+
+        // bob sees own task and task it reviews, not alice/charlie/user.
+        let bob_expected: HashSet<String> = [t_bob.id.0.clone(), t_reviewed_by_bob.id.0.clone()]
+            .into_iter()
+            .collect();
+        assert_eq!(list_ids("v_bob", sess_bob).await, bob_expected);
+
+        // charlie is outside eng line: sees only its own tasks, never bob/alice/user.
+        let charlie_expected: HashSet<String> =
+            [t_charlie.id.0.clone(), t_reviewed_by_bob.id.0.clone()]
+                .into_iter()
+                .collect();
+        assert_eq!(list_ids("v_charlie", sess_charlie).await, charlie_expected);
+
+        // task_events also enforces reporting line.
+        let ev_denied = invoke(
+            &reg,
+            "ev_charlie",
+            "task_events",
+            serde_json::json!({ "task": t_bob.id.0 }),
+            sess_charlie,
+        )
+        .await;
+        assert!(
+            ev_denied.is_error,
+            "charlie must not read bob's task events"
+        );
+
+        let ev_mgr = invoke(
+            &reg,
+            "ev_mgr",
+            "task_events",
+            serde_json::json!({ "task": t_bob.id.0 }),
+            sess_eng_mgr,
+        )
+        .await;
+        assert!(
+            !ev_mgr.is_error,
+            "eng_mgr must read transitive report bob's task events: {}",
+            ev_mgr.content
+        );
+
+        tasks_actor.kill();
+        reg.kill();
     }
 }

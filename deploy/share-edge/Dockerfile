@@ -37,9 +37,10 @@ RUN case "$TARGETARCH" in \
 COPY crates/share-edge ./crates/share-edge
 COPY crates/share-proto ./crates/share-proto
 COPY crates/platform ./crates/platform
+COPY crates/pqsig ./crates/pqsig
 # Trim the workspace, drop the patches, re-resolve and pin libsqlite3-sys (see the header).
 RUN --mount=type=cache,id=theuth-share-edge-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    sed -i 's|members = \["crates/\*"\]|members = ["crates/share-edge", "crates/share-proto", "crates/platform"]|' Cargo.toml \
+    sed -i 's|members = \["crates/\*"\]|members = ["crates/share-edge", "crates/share-proto", "crates/platform", "crates/pqsig"]|' Cargo.toml \
  && sed -i '/^\[patch\.crates-io\]/,$d' Cargo.toml \
  && cargo metadata --format-version 1 >/dev/null \
  && cargo update -p libsqlite3-sys --precise 0.36.0

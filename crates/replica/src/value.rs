@@ -7,14 +7,32 @@ use sqlx::query::Query;
 use sqlx::sqlite::{Sqlite, SqliteArguments};
 use sqlx::{Row as _, sqlite::SqliteRow};
 
+/// A SQLite storage-class value carried by replication.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Val {
+pub enum ColumnValue {
+    /// SQL `NULL`.
     Null,
+    /// SQLite `INTEGER`.
     Int(i64),
+    /// SQLite `REAL`.
     Real(f64),
+    /// SQLite `TEXT`.
     Text(String),
+    /// SQLite `BLOB`.
     Blob(Vec<u8>),
 }
+
+impl ColumnValue {
+    /// Borrow the text payload when this value is [`ColumnValue::Text`].
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Text(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) type Val = ColumnValue;
 
 impl Val {
     /// Read the `value` column of a `_replica_log` row by its `typeof()` tag.

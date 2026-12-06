@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="UTF-8" />
+<!-- The Artifacts fixture at phone width: a headless Chrome window cannot be narrower than ~500 px, an iframe can. Query passes through (?mock=1&light). -->
+<title>Artifacts fixture, 360 px</title>
+<body style="margin:0;background:#888">
+  <iframe id="f" width="360" height="760" style="border:0;display:block;margin:8px auto"></iframe>
+  <script>
+    document.getElementById('f').src = '/src/dev/artifacts-fixture.html' + location.search
+  </script>
+</body>

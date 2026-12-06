@@ -14,7 +14,8 @@ use crate::store::Store;
 use crate::thread::Thread;
 use crate::types::{
     Checkout, DoneBecause, Owner, Priority, Task, TaskChangeKind, TaskChanged, TaskCreate,
-    TaskEvent, TaskFilter, TaskId, TaskPatch, TaskState, Wake, WakeReason, parse_accent,
+    TaskEvent, TaskFilter, TaskId, TaskPatch, TaskState, Wake, WakeComment, WakeReason,
+    parse_accent,
 };
 use serde::{Deserialize, Serialize};
 
@@ -190,6 +191,8 @@ pub struct Delivery {
     pub wake: Wake,
     /// Its task.
     pub task: Option<Task>,
+    /// For `WakeReason::Comment`: new comments since the desk's last wake on this task.
+    pub comments: Vec<WakeComment>,
 }
 
 /// 238 D8: tracking for a delivered wake, keyed by `wake.id` so closing one
@@ -200,6 +203,8 @@ struct DeliveredWake {
     task: TaskId,
     session: Option<String>,
     updated_ms: u64,
+    /// Highest `task_thread_entries.id` covered by this wake delivery.
+    thread_cursor: i64,
 }
 
 /// The rules over the store.
@@ -327,6 +332,40 @@ fn agent_name(o: &Owner) -> Option<&str> {
     }
 }
 
+/// Extract roster agent names explicitly mentioned with `@name` in `text`.
+///
+/// Only `@name` wakes an agent: `@` must not be preceded by an alphanumeric
+/// character (so `user@frontend.example` and `é@frontend` do not match), and
+/// the name is the maximal immediately following run of `[A-Za-z0-9_-]`,
+/// matched ASCII case-insensitively against `agents`. All slicing stays on
+/// UTF-8 char boundaries.
+fn mentioned_agents(text: &str, agents: &[String]) -> Vec<String> {
+    if agents.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut prev: Option<char> = None;
+    for (idx, ch) in text.char_indices() {
+        if ch == '@' && !prev.is_some_and(char::is_alphanumeric) {
+            let after = &text[idx + ch.len_utf8()..];
+            let end = after
+                .char_indices()
+                .find(|&(_, c)| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+                .map_or(after.len(), |(i, _)| i);
+            let candidate = &after[..end];
+            if !candidate.is_empty()
+                && let Some(agent) = agents.iter().find(|a| a.eq_ignore_ascii_case(candidate))
+                && seen.insert(agent.as_str())
+            {
+                out.push(agent.clone());
+            }
+        }
+        prev = Some(ch);
+    }
+    out
+}
+
 fn stamp(ms: u64) -> String {
     chrono::DateTime::from_timestamp_millis(ms as i64)
         .map(|t| {
@@ -335,6 +374,52 @@ fn stamp(ms: u64) -> String {
                 .to_string()
         })
         .unwrap_or_default()
+}
+
+/// Parse a `YYYY-MM-DD HH:MM` local stamp in a legacy thread entry header into
+/// the end of that minute (ms since epoch) so minute-granular entries are never
+/// falsely dropped when `since_ms` falls within the same minute.
+fn parse_entry_minute_end_ms(line: &str) -> Option<u64> {
+    use chrono::TimeZone as _;
+    let raw = if let Some(rest) = line.strip_prefix("- ") {
+        rest.get(..16)?
+    } else if line.starts_with("**") {
+        let open = line.find(" (")?;
+        line.get(open + 2..open + 18)?
+    } else {
+        return None;
+    };
+    let naive = chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M").ok()?;
+    let dt = chrono::Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .or_else(|| chrono::Local.from_local_datetime(&naive).latest())?;
+    let start_ms = u64::try_from(dt.timestamp_millis()).ok()?;
+    Some(start_ms.saturating_add(59_999))
+}
+
+/// Fallback `since_ms` filter over markdown blocks when a task has no local
+/// `task_thread_entries` rows (legacy or remotely replicated threads).
+fn filter_markdown_thread_since(md: &str, since_ms: u64) -> String {
+    let mut kept: Vec<String> = Vec::new();
+    let mut cur: Vec<&str> = Vec::new();
+    let mut cur_keep = false;
+    for line in md.lines() {
+        if let Some(end_ms) = parse_entry_minute_end_ms(line) {
+            if !cur.is_empty() && cur_keep {
+                kept.push(cur.join("\n").trim_end().to_owned());
+            }
+            cur.clear();
+            cur_keep = end_ms >= since_ms;
+            cur.push(line);
+        } else if !cur.is_empty() {
+            cur.push(line);
+        }
+    }
+    if !cur.is_empty() && cur_keep {
+        kept.push(cur.join("\n").trim_end().to_owned());
+    }
+    kept.join("\n\n")
 }
 
 fn checkout_text(c: &Checkout) -> String {
@@ -584,16 +669,42 @@ impl Ledger {
         if let Err(err) = self.store.add_event(&t.id, e).await {
             tracing::error!(task = %t.id, "event not recorded: {err:#}");
         }
+        if let Err(err) = self
+            .store
+            .add_thread_entry(&t.id, e.at_ms, &e.actor, "event", line, line)
+            .await
+        {
+            tracing::error!(task = %t.id, "thread entry not recorded: {err:#}");
+        }
         if let Some(doc) = &t.thread {
             self.thread.append(doc, line).await;
         }
     }
 
     async fn say(&self, t: &Task, actor: &str, text: &str) {
+        self.say_at_kind(t, actor, "say", self.now(), text, text)
+            .await;
+    }
+
+    async fn say_at_kind(
+        &self,
+        t: &Task,
+        actor: &str,
+        kind: &str,
+        at_ms: u64,
+        raw_text: &str,
+        body: &str,
+    ) {
+        let rendered = format!("**{actor}** ({}): {body}", stamp(at_ms));
+        if let Err(err) = self
+            .store
+            .add_thread_entry(&t.id, at_ms, actor, kind, raw_text, &rendered)
+            .await
+        {
+            tracing::error!(task = %t.id, "thread entry not recorded: {err:#}");
+        }
         if let Some(doc) = &t.thread {
-            self.thread
-                .append(doc, &format!("**{actor}** ({}): {text}", stamp(self.now())))
-                .await;
+            self.thread.append(doc, &rendered).await;
         }
     }
 
@@ -671,7 +782,22 @@ impl Ledger {
     /// with it (STALE-WAKE-DESKS: every state transition routes through here,
     /// so a `review` wake dies with `review → done`, whoever moved it).
     async fn save(&self, t: &Task) -> R<()> {
-        self.store.put(t).await.map_err(db)?;
+        self.save_inner(t, false).await
+    }
+
+    /// Like [`Self::save`], marking an explicit reopen out of a terminal state
+    /// (`done` / `cancelled`) so replicated merges allow the non-terminal state
+    /// to supersede the terminal write it observed.
+    async fn save_reopen(&self, t: &Task) -> R<()> {
+        self.save_inner(t, true).await
+    }
+
+    async fn save_inner(&self, t: &Task, reopen: bool) -> R<()> {
+        if reopen {
+            self.store.put_reopen(t).await.map_err(db)?;
+        } else {
+            self.store.put(t).await.map_err(db)?;
+        }
         match self.store.drop_stale_wakes(&t.id, t.state).await {
             Ok(0) => {}
             Ok(n) => {
@@ -754,7 +880,11 @@ impl Ledger {
     /// 238 D8: canonical session key for cross-task `write_budget` — maps a
     /// desk stream back to its desk session so all streams share the desk cap.
     fn budget_key<'a>(&self, session: &'a str) -> std::borrow::Cow<'a, str> {
-        match self.router.as_ref().and_then(|r| r.desk_of_session(session)) {
+        match self
+            .router
+            .as_ref()
+            .and_then(|r| r.desk_of_session(session))
+        {
             Some(desk) => std::borrow::Cow::Owned(desk),
             None => std::borrow::Cow::Borrowed(session),
         }
@@ -863,6 +993,53 @@ impl Ledger {
     /// Events, oldest first.
     pub async fn events(&self, id: &TaskId) -> R<Vec<TaskEvent>> {
         self.store.events(id).await.map_err(db)
+    }
+
+    /// Read a task's thread markdown, optionally limiting to entries at or after `since_ms`.
+    pub async fn read_thread(&self, id: &TaskId, since_ms: Option<u64>) -> R<Option<String>> {
+        let t = self.load(id).await?;
+        let Some(since) = since_ms else {
+            if let Some(doc) = &t.thread
+                && let Some(md) = self.thread.read(doc).await
+            {
+                return Ok(Some(md));
+            }
+            if self.store.has_thread_entries(&t.id).await.map_err(db)? {
+                let entries = self
+                    .store
+                    .thread_entries_since(&t.id, 0)
+                    .await
+                    .map_err(db)?;
+                if !entries.is_empty() {
+                    return Ok(Some(entries.join("\n\n")));
+                }
+            }
+            return Ok(None);
+        };
+        if self.store.has_thread_entries(&t.id).await.map_err(db)? {
+            let entries = self
+                .store
+                .thread_entries_since(&t.id, since)
+                .await
+                .map_err(db)?;
+            return Ok(Some(if entries.is_empty() {
+                "(no entries since requested timestamp)".to_owned()
+            } else {
+                entries.join("\n\n")
+            }));
+        }
+        let Some(doc) = &t.thread else {
+            return Ok(None);
+        };
+        let Some(md) = self.thread.read(doc).await else {
+            return Ok(None);
+        };
+        let filtered = filter_markdown_thread_since(&md, since);
+        Ok(Some(if filtered.is_empty() {
+            "(no entries since requested timestamp)".to_owned()
+        } else {
+            filtered
+        }))
     }
 
     /// Create (67 §7.1): reviewer defaults to the owner's manager (the user
@@ -1665,7 +1842,13 @@ impl Ledger {
             t.next_wake_after_ms = None;
         }
         t.updated_ms = self.now();
-        self.save(&t).await?;
+        let reopened = matches!(before.state, TaskState::Done | TaskState::Cancelled)
+            && !matches!(t.state, TaskState::Done | TaskState::Cancelled);
+        if reopened {
+            self.save_reopen(&t).await?;
+        } else {
+            self.save(&t).await?;
+        }
         for (field, b, a) in changes {
             self.event(&t, actor, session, field, b, a).await;
         }
@@ -2131,7 +2314,10 @@ impl Ledger {
     }
 
     /// `task_checkout`: `todo`/`blocked`/unheld `doing` → `doing` under
-    /// `session` on this engine, `epoch + 1`. A held checkout is `conflict`.
+    /// `session` on this engine, `epoch + 1`. Re-checking out from the same
+    /// session on the same engine while `doing` is idempotent (no epoch bump,
+    /// no state change, no new thread entry). A checkout held by another
+    /// session is `conflict`.
     /// 182 D3: only the engine that works the task checks it out; a legacy
     /// row checked out by the lease holder is homed here from then on.
     pub async fn checkout(&self, id: &TaskId, session: &str, actor: &str) -> R<Task> {
@@ -2149,6 +2335,9 @@ impl Ledger {
         match (t.state, &t.checkout) {
             // 182 M2c: a checkout of an engine the task moved away from never holds.
             (TaskState::Doing, Some(c)) if !fenced(&t, c) => {
+                if c.session == session && c.engine == self.engine {
+                    return self.with_blocks(t).await;
+                }
                 return Err(format!(
                     "conflict: checked out by {} on {} (epoch {})",
                     c.session, c.engine, c.epoch
@@ -2203,8 +2392,9 @@ impl Ledger {
 
     /// `task_comment` / `task_note`: a block in the thread. A comment wakes
     /// the owner (and the reviewer under review) unless they wrote it, plus
-    /// every agent named in it; a human comment clears the back-off. A
-    /// progress note bumps `checkout.progress_at` and wakes nobody.
+    /// every agent explicitly mentioned as `@name` (only `@name` wakes an
+    /// agent); a human comment clears the back-off. A progress note bumps
+    /// `checkout.progress_at` and wakes nobody.
     pub async fn comment(
         &self,
         id: &TaskId,
@@ -2221,8 +2411,15 @@ impl Ledger {
         let now = self.now();
         let mut dirty = false;
         if progress {
-            self.say(&t, actor, &format!("_progress note_\n\n{text}"))
-                .await;
+            self.say_at_kind(
+                &t,
+                actor,
+                "note",
+                now,
+                text,
+                &format!("_progress note_\n\n{text}"),
+            )
+            .await;
             if let Some(c) = &mut t.checkout
                 && session.is_some_and(|s| s == c.session)
             {
@@ -2230,7 +2427,8 @@ impl Ledger {
                 dirty = true;
             }
         } else {
-            self.say(&t, actor, text).await;
+            self.say_at_kind(&t, actor, "comment", now, text, text)
+                .await;
             if is_user(actor) && (t.no_progress_count > 0 || t.next_wake_after_ms.is_some()) {
                 t.no_progress_count = 0;
                 t.next_wake_after_ms = None;
@@ -2284,15 +2482,11 @@ impl Ledger {
         {
             self.wake(&t, r, WakeReason::Comment, actor).await;
         }
-        // `@`-less mentions: a word that is an agent's name.
+        // Explicit `@name` mentions: only `@name` wakes an agent.
         if let Some(router) = &self.router {
             let me = actor.strip_prefix("agent:").unwrap_or("");
-            let words: HashSet<String> = text
-                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-                .map(str::to_ascii_lowercase)
-                .collect();
-            for a in router.agents() {
-                if a != me && words.contains(&a) && woken.insert(a.clone()) {
+            for a in mentioned_agents(text, &router.agents()) {
+                if !a.eq_ignore_ascii_case(me) && woken.insert(a.clone()) {
                     self.wake(&t, &Owner::Agent(a), WakeReason::Mention, actor)
                         .await;
                 }
@@ -2334,7 +2528,8 @@ impl Ledger {
     /// and a `mention` wake for the owner.
     pub async fn mention(&self, id: &TaskId, text: &str, actor: &str) -> R<()> {
         let t = self.load(id).await?;
-        self.say(&t, actor, text).await;
+        self.say_at_kind(&t, actor, "comment", self.now(), text, text)
+            .await;
         self.wake(&t, &t.owner, WakeReason::Mention, actor).await;
         self.changed(&t, TaskChangeKind::Commented);
         Ok(())
@@ -2948,6 +3143,7 @@ impl Ledger {
                     delivery: Delivery {
                         wake: w.clone(),
                         task: task.clone(),
+                        comments: Vec::new(),
                     },
                 });
         }
@@ -2995,6 +3191,25 @@ impl Ledger {
                     .map_err(db)?;
                 d.wake.claimed_by = Some(claim.clone());
                 if let Some(t) = &d.task {
+                    let latest_id = self.store.latest_thread_entry_id(&t.id).await.map_err(db)?;
+                    let thread_cursor = if d.wake.reason == WakeReason::Comment {
+                        let cursor = self
+                            .store
+                            .wake_cursor(&d.wake.agent, &t.id)
+                            .await
+                            .map_err(db)?;
+                        let self_actor = format!("agent:{}", d.wake.agent);
+                        let rows = self
+                            .store
+                            .comments_since(&t.id, cursor, &self_actor)
+                            .await
+                            .map_err(db)?;
+                        let end = rows.last().map_or(latest_id, |(id, _)| *id);
+                        d.comments = rows.into_iter().map(|(_, c)| c).collect();
+                        end
+                    } else {
+                        latest_id
+                    };
                     self.delivered.insert(
                         d.wake.id.clone(),
                         DeliveredWake {
@@ -3002,6 +3217,7 @@ impl Ledger {
                             task: t.id.clone(),
                             session: (claim != DISPATCHING).then_some(claim),
                             updated_ms: t.updated_ms,
+                            thread_cursor,
                         },
                     );
                 }
@@ -3066,6 +3282,18 @@ impl Ledger {
             }
             if let Some(entry) = self.delivered.get_mut(&wake.id) {
                 entry.session = Some(s);
+            }
+        }
+        if let Some(entry) = self.delivered.get(&wake.id) {
+            let agent = entry.agent.clone();
+            let task = entry.task.clone();
+            let cursor = entry.thread_cursor;
+            if let Err(e) = self
+                .store
+                .advance_wake_cursor(&agent, &task, cursor, self.now())
+                .await
+            {
+                tracing::error!(agent = %agent, task = %task, "wake cursor not saved: {e:#}");
             }
         }
         Ok(())
@@ -3553,6 +3781,266 @@ impl Ledger {
     }
 }
 
+/// Query parameters for `task_list` (visibility-filtered board query).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TaskListQuery {
+    /// Exact project label filter.
+    pub project: Option<String>,
+    /// Allowed task states.
+    pub state: Option<Vec<TaskState>>,
+    /// Exact owner filter.
+    pub owner: Option<Owner>,
+    /// Exact reviewer filter.
+    pub reviewer: Option<Owner>,
+    /// Exact parent task id filter.
+    pub parent: Option<TaskId>,
+    /// Maximum number of rows to return.
+    pub limit: usize,
+}
+
+/// Result of `task_list`.
+#[derive(Clone, Debug, Serialize, Deserialize, kameo::Reply)]
+pub struct TaskListPage {
+    /// Matching visible tasks, ordered by `updated_ms` descending.
+    pub tasks: Vec<Task>,
+    /// Total matching visible tasks before applying `limit`.
+    pub total: usize,
+    /// `true` when `total > tasks.len()`.
+    pub truncated: bool,
+}
+
+/// Query parameters for `task_events` (visibility-filtered event timeline).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TaskEventsQuery {
+    /// Single task id (mutually exclusive with `project`).
+    pub task: Option<TaskId>,
+    /// Project label (mutually exclusive with `task`).
+    pub project: Option<String>,
+    /// Inclusive lower bound timestamp (ms since epoch).
+    pub since_ms: Option<u64>,
+    /// Allowed event kinds (`task_events.field`).
+    pub kinds: Option<Vec<String>>,
+    /// Maximum number of rows to return.
+    pub limit: usize,
+}
+
+/// One resolved event row returned by `task_events`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskEventRow {
+    /// Full task id.
+    pub task_id: String,
+    /// Event timestamp (ms since epoch).
+    pub at_ms: u64,
+    /// Actor (`user`, `agent:<name>`, `system`).
+    pub actor: String,
+    /// Event kind (`comment`, `note`, `state`, `owner`, `wake`, `checkout`, …).
+    pub kind: String,
+    /// Full comment/note text when present in `task_thread_entries`, else `before`/`after`.
+    pub text: String,
+    /// `true` when a comment/note fell back to the 80-char `task_events.after` snippet.
+    pub truncated: bool,
+}
+
+/// Result of `task_events`.
+#[derive(Clone, Debug, Serialize, Deserialize, kameo::Reply)]
+pub struct TaskEventsPage {
+    /// Matching events, ordered by `at_ms` ascending.
+    pub events: Vec<TaskEventRow>,
+    /// Total matching events before applying `limit`.
+    pub total: usize,
+    /// `true` when `total > events.len()`.
+    pub truncated: bool,
+}
+
+fn snippet_80(text: &str) -> String {
+    text.lines().next().unwrap_or("").chars().take(80).collect()
+}
+
+fn format_event_diff(before: Option<&str>, after: Option<&str>) -> String {
+    match (before, after) {
+        (Some(b), Some(a)) => format!("{b} → {a}"),
+        (None, Some(a)) => a.to_owned(),
+        (Some(b), None) => format!("{b} → ∅"),
+        (None, None) => String::new(),
+    }
+}
+
+impl Ledger {
+    /// Whether `actor` may read `t`: the user, `system`, and `agent:theuth` see everything;
+    /// any other agent sees tasks owned by or reviewed by itself or by any agent that reports
+    /// (transitively) to it via `DeskRouter::manager_of`.
+    pub fn can_see(&self, actor: &str, t: &Task) -> bool {
+        if is_user(actor)
+            || actor == "system"
+            || actor.strip_prefix("agent:") == Some(UNCAPPED_AGENT)
+        {
+            return true;
+        }
+        let Some(agent) = actor.strip_prefix("agent:") else {
+            return false;
+        };
+        self.in_line(agent, &t.owner) || t.reviewer.as_ref().is_some_and(|r| self.in_line(agent, r))
+    }
+
+    /// Visibility-filtered `task_list` query ordered by `updated_ms` descending.
+    pub async fn list_visible(&self, query: &TaskListQuery, actor: &str) -> R<TaskListPage> {
+        let filter = TaskFilter {
+            owner: query.owner.as_ref().map(ToString::to_string),
+            state: query.state.clone(),
+            engine: None,
+            project: query.project.clone(),
+            here: false,
+        };
+        let mut tasks = self.store.list(&filter).await.map_err(db)?;
+        tasks.retain(|t| {
+            if !self.can_see(actor, t) {
+                return false;
+            }
+            if let Some(p) = &query.parent
+                && t.parent.as_ref() != Some(p)
+            {
+                return false;
+            }
+            if let Some(rev) = &query.reviewer {
+                let matches_rev = match &t.reviewer {
+                    Some(r) => r == rev,
+                    None => &self.effective_reviewer(t, None) == rev,
+                };
+                if !matches_rev {
+                    return false;
+                }
+            }
+            true
+        });
+        tasks.sort_by(|a, b| {
+            b.updated_ms
+                .cmp(&a.updated_ms)
+                .then_with(|| b.id.0.cmp(&a.id.0))
+        });
+        let total = tasks.len();
+        let truncated = total > query.limit;
+        tasks.truncate(query.limit);
+        Ok(TaskListPage {
+            tasks,
+            total,
+            truncated,
+        })
+    }
+
+    /// Visibility-filtered `task_events` timeline ordered by `at_ms` ascending, enriching
+    /// `comment` and `note` rows with full text from `task_thread_entries` when present.
+    pub async fn events_visible(&self, query: &TaskEventsQuery, actor: &str) -> R<TaskEventsPage> {
+        let task_ids = match (&query.task, &query.project) {
+            (Some(id), None) => {
+                let t = self.load(id).await?;
+                if !self.can_see(actor, &t) {
+                    return Err(format!(
+                        "task {} is outside your reporting line",
+                        short(&t.id)
+                    ));
+                }
+                vec![t.id]
+            }
+            (None, Some(project)) => {
+                let filter = TaskFilter {
+                    project: Some(project.clone()),
+                    ..Default::default()
+                };
+                self.store
+                    .list(&filter)
+                    .await
+                    .map_err(db)?
+                    .into_iter()
+                    .filter(|t| self.can_see(actor, t))
+                    .map(|t| t.id)
+                    .collect()
+            }
+            (Some(_), Some(_)) => {
+                return Err("pass exactly one of `task` or `project`, not both".to_owned());
+            }
+            (None, None) => {
+                return Err("pass exactly one of `task` or `project`".to_owned());
+            }
+        };
+        if task_ids.is_empty() {
+            return Ok(TaskEventsPage {
+                events: Vec::new(),
+                total: 0,
+                truncated: false,
+            });
+        }
+        let raw_events = self
+            .store
+            .events_for_tasks(&task_ids, query.since_ms, query.kinds.as_deref())
+            .await
+            .map_err(db)?;
+        let need_entries = raw_events
+            .iter()
+            .any(|e| e.field == "comment" || e.field == "note");
+        let mut entry_map: HashMap<(String, u64, String, String), Vec<String>> = HashMap::new();
+        if need_entries {
+            let entries = self
+                .store
+                .comment_thread_entries_for_tasks(&task_ids, query.since_ms)
+                .await
+                .map_err(db)?;
+            for entry in entries {
+                entry_map
+                    .entry((entry.task.0, entry.at_ms, entry.actor, entry.kind))
+                    .or_default()
+                    .push(entry.text);
+            }
+        }
+        let mut rows = Vec::with_capacity(raw_events.len());
+        for ev in raw_events {
+            let (text, truncated) = if ev.field == "comment" || ev.field == "note" {
+                let key = (
+                    ev.task.0.clone(),
+                    ev.at_ms,
+                    ev.actor.clone(),
+                    ev.field.clone(),
+                );
+                if let Some(bucket) = entry_map.get_mut(&key)
+                    && !bucket.is_empty()
+                {
+                    let idx = ev
+                        .after
+                        .as_deref()
+                        .and_then(|after| bucket.iter().position(|t| snippet_80(t) == after))
+                        .unwrap_or(0);
+                    (bucket.remove(idx), false)
+                } else {
+                    (
+                        format_event_diff(ev.before.as_deref(), ev.after.as_deref()),
+                        true,
+                    )
+                }
+            } else {
+                (
+                    format_event_diff(ev.before.as_deref(), ev.after.as_deref()),
+                    false,
+                )
+            };
+            rows.push(TaskEventRow {
+                task_id: ev.task.0,
+                at_ms: ev.at_ms,
+                actor: ev.actor,
+                kind: ev.field,
+                text,
+                truncated,
+            });
+        }
+        let total = rows.len();
+        let truncated = total > query.limit;
+        rows.truncate(query.limit);
+        Ok(TaskEventsPage {
+            events: rows,
+            total,
+            truncated,
+        })
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::collections::HashMap;
@@ -3741,7 +4229,7 @@ pub(crate) mod tests {
         pub router: Arc<MemRouter>,
         pub taker: Arc<MemTaker>,
         pub probe: Arc<MemProbe>,
-        _dir: tempfile::TempDir,
+        pub _dir: tempfile::TempDir,
     }
 
     pub async fn rig() -> Rig {
@@ -3986,7 +4474,11 @@ pub(crate) mod tests {
                 .await
                 .is_err()
         );
-        assert!(r.set_state(&id, TaskState::Done, "agent:ops").await.is_err());
+        assert!(
+            r.set_state(&id, TaskState::Done, "agent:ops")
+                .await
+                .is_err()
+        );
         // blocked needs a blocker
         assert!(
             r.set_state(&id, TaskState::Blocked, "agent:ops")
@@ -5481,11 +5973,11 @@ pub(crate) mod tests {
     async fn comment_wakes_owner_reviewer_and_mentions() {
         let mut r = rig().await;
         let t = r.task("agent:ops").await;
-        // the owner's own comment wakes nobody; a mention of lead does
+        // the owner's own comment wakes nobody; an explicit @lead mention does
         r.ledger
             .comment(
                 &t.id,
-                "asking lead about this",
+                "asking @lead about this",
                 false,
                 "agent:ops",
                 Some("s-ops"),
@@ -8891,19 +9383,18 @@ pub(crate) mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("unknown accent"), "{err}");
-        let all = r
-            .ledger
-            .store
-            .list(&TaskFilter::default())
-            .await
-            .unwrap();
+        let all = r.ledger.store.list(&TaskFilter::default()).await.unwrap();
         assert_eq!(all.len(), 2, "refused create must not persist a task");
     }
 
     #[tokio::test]
     async fn dispatch_cap_two_delivers_two_distinct_tasks() {
         let mut r = rig().await;
-        r.router.desks.lock().unwrap().insert("ops".into(), "d-ops".into());
+        r.router
+            .desks
+            .lock()
+            .unwrap()
+            .insert("ops".into(), "d-ops".into());
         r.router.streams.lock().unwrap().insert("ops".into(), 2);
         let t1 = r.task("agent:ops").await;
         r.tick(10);
@@ -8913,10 +9404,8 @@ pub(crate) mod tests {
 
         let batch = r.ledger.dispatch().await.unwrap();
         assert_eq!(batch.len(), 2, "streams_cap == 2 dispatches two wakes");
-        let dispatched_ids: Vec<TaskId> = batch
-            .iter()
-            .filter_map(|d| d.wake.task.clone())
-            .collect();
+        let dispatched_ids: Vec<TaskId> =
+            batch.iter().filter_map(|d| d.wake.task.clone()).collect();
         assert_eq!(dispatched_ids, vec![t1.id.clone(), t2.id.clone()]);
         assert_eq!(batch[0].wake.claimed_by.as_deref(), Some("d-ops"));
         assert_eq!(
@@ -8952,7 +9441,11 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn dispatch_cap_one_unchanged() {
         let mut r = rig().await;
-        r.router.desks.lock().unwrap().insert("ops".into(), "d-ops".into());
+        r.router
+            .desks
+            .lock()
+            .unwrap()
+            .insert("ops".into(), "d-ops".into());
         assert_eq!(r.router.streams_cap("ops"), 1);
         let t1 = r.task("agent:ops").await;
         r.tick(10);
@@ -9359,5 +9852,259 @@ pub(crate) mod tests {
         );
 
         tools::project_gate::set_archived_projects(Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn same_session_recheckout_is_idempotent() {
+        let mut r = rig().await;
+        let t = r.task("agent:ops").await;
+        let first = r
+            .ledger
+            .checkout(&t.id, "s-ops", "agent:ops")
+            .await
+            .unwrap();
+        assert_eq!(first.state, TaskState::Doing);
+        assert_eq!(first.checkout.as_ref().unwrap().epoch, 1);
+        let doc = first.thread.clone().unwrap();
+        let checkout_lines_before = r.thread.0.lock().unwrap()[&doc]
+            .iter()
+            .filter(|b| b.contains("checkout:"))
+            .count();
+        let events_before = r.ledger.events(&t.id).await.unwrap().len();
+
+        r.tick(10_000);
+        let second = r
+            .ledger
+            .checkout(&t.id, "s-ops", "agent:ops")
+            .await
+            .expect("same-session re-checkout must succeed without conflict");
+        assert_eq!(second.state, TaskState::Doing);
+        assert_eq!(second.checkout.as_ref().unwrap().epoch, 1);
+        assert_eq!(second.updated_ms, first.updated_ms);
+        let checkout_lines_after = r.thread.0.lock().unwrap()[&doc]
+            .iter()
+            .filter(|b| b.contains("checkout:"))
+            .count();
+        assert_eq!(
+            checkout_lines_after, checkout_lines_before,
+            "same-session re-checkout must not append a second checkout thread line"
+        );
+        assert_eq!(
+            r.ledger.events(&t.id).await.unwrap().len(),
+            events_before,
+            "same-session re-checkout must not record a new event"
+        );
+
+        let err = r
+            .ledger
+            .checkout(&t.id, "s-other", "agent:ops")
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("conflict: checked out by s-ops on mac (epoch 1)"),
+            "{err}"
+        );
+    }
+
+    async fn rig_with_frontend() -> Rig {
+        let mut r = rig().await;
+        let mut router = MemRouter::default();
+        router.managers.insert("ops".into(), "lead".into());
+        router.managers.insert("frontend".into(), "lead".into());
+        router.sessions.insert("s-ops".into(), "ops".into());
+        router.sessions.insert("s-lead".into(), "lead".into());
+        router
+            .sessions
+            .insert("s-frontend".into(), "frontend".into());
+        router.sessions.insert("s-desk-ops".into(), "ops".into());
+        let router = Arc::new(router);
+        r.ledger.router = Some(router.clone());
+        r.router = router;
+        r
+    }
+
+    #[tokio::test]
+    async fn comment_with_bare_agent_name_does_not_wake_it() {
+        let mut r = rig_with_frontend().await;
+        let t = r.task("agent:ops").await;
+        r.ledger
+            .comment(
+                &t.id,
+                "frontend `anthropic/claude-sonnet-5-5`, backends look fine",
+                false,
+                "agent:ops",
+                Some("s-ops"),
+            )
+            .await
+            .unwrap();
+        let wakes: Vec<_> = r
+            .ledger
+            .wakes()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| (w.agent, w.reason))
+            .collect();
+        assert!(
+            !wakes
+                .iter()
+                .any(|(a, reason)| a == "frontend" && *reason == WakeReason::Mention),
+            "bare word 'frontend' must not create a Mention wake: {wakes:?}"
+        );
+        let doc = t.thread.clone().unwrap();
+        let blocks = r.thread.0.lock().unwrap().get(&doc).cloned().unwrap();
+        assert!(
+            !blocks.iter().any(|b| b.contains("woke frontend")),
+            "bare word 'frontend' must not record a wake line: {blocks:?}"
+        );
+
+        // User comment with bare agent name still wakes the owner (Comment), never frontend (Mention).
+        r.ledger
+            .comment(&t.id, "plain note about frontend", false, "user", None)
+            .await
+            .unwrap();
+        let wakes: Vec<_> = r
+            .ledger
+            .wakes()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| (w.agent, w.reason))
+            .collect();
+        assert!(wakes.contains(&("ops".into(), WakeReason::Comment)));
+        assert!(
+            !wakes
+                .iter()
+                .any(|(a, reason)| a == "frontend" && *reason == WakeReason::Mention),
+            "user comment with bare 'frontend' must not wake frontend: {wakes:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn comment_with_at_mention_wakes_agent() {
+        let mut r = rig_with_frontend().await;
+        let t = r.task("agent:ops").await;
+
+        // Email-like `@` preceded by alphanumeric, Unicode alphanumeric before `@`,
+        // and non-matching prefix `@frontend_x` must not wake frontend.
+        r.ledger
+            .comment(
+                &t.id,
+                "email user@frontend.example, é@frontend, and @frontend_x",
+                false,
+                "agent:ops",
+                Some("s-ops"),
+            )
+            .await
+            .unwrap();
+        let wakes_before: Vec<_> = r
+            .ledger
+            .wakes()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| (w.agent, w.reason))
+            .collect();
+        assert!(
+            !wakes_before
+                .iter()
+                .any(|(a, reason)| a == "frontend" && *reason == WakeReason::Mention),
+            "non-mention @ forms must not wake frontend: {wakes_before:?}"
+        );
+
+        // Explicit `@frontend` wakes frontend with WakeReason::Mention; self-mention `@ops` does not wake ops.
+        r.ledger
+            .comment(
+                &t.id,
+                "@frontend please look (cc @ops)",
+                false,
+                "agent:ops",
+                Some("s-ops"),
+            )
+            .await
+            .unwrap();
+        let wakes_after: Vec<_> = r
+            .ledger
+            .wakes()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| (w.agent, w.reason))
+            .collect();
+        assert!(
+            wakes_after.contains(&("frontend".into(), WakeReason::Mention)),
+            "explicit @frontend must wake frontend with Mention: {wakes_after:?}"
+        );
+        assert!(
+            !wakes_after.contains(&("ops".into(), WakeReason::Mention)),
+            "actor self-mention must not wake actor: {wakes_after:?}"
+        );
+    }
+
+    #[test]
+    fn mentioned_agents_utf8_and_edge_cases() {
+        let agents: Vec<String> = vec!["frontend".into(), "ops".into(), "qa_lead".into()];
+        let empty: Vec<String> = Vec::new();
+        let with_hyphen: Vec<String> = vec!["frontend".into(), "frontend-x".into()];
+
+        // Bare words never match.
+        assert_eq!(mentioned_agents("frontend", &agents), empty);
+        assert_eq!(
+            mentioned_agents(
+                "frontend `anthropic/claude-sonnet-5-5`, backends look good",
+                &agents
+            ),
+            empty
+        );
+
+        // Standard explicit `@name` forms and ASCII case-insensitivity.
+        assert_eq!(
+            mentioned_agents("@frontend please look", &agents),
+            vec!["frontend"]
+        );
+        assert_eq!(mentioned_agents("@Frontend", &agents), vec!["frontend"]);
+        assert_eq!(mentioned_agents("(@frontend)", &agents), vec!["frontend"]);
+        assert_eq!(mentioned_agents("@frontend,", &agents), vec!["frontend"]);
+        assert_eq!(mentioned_agents("@@frontend", &agents), vec!["frontend"]);
+        assert_eq!(mentioned_agents("@qa_lead!", &agents), vec!["qa_lead"]);
+        assert_eq!(
+            mentioned_agents("[@frontend](agent:frontend)", &agents),
+            vec!["frontend"]
+        );
+        assert_eq!(mentioned_agents("<@frontend>", &agents), vec!["frontend"]);
+
+        // Trailing `@` and empty inputs do not match or panic.
+        assert_eq!(mentioned_agents("", &agents), empty);
+        assert_eq!(mentioned_agents("@", &agents), empty);
+        assert_eq!(mentioned_agents("trailing @", &agents), empty);
+        assert_eq!(mentioned_agents("@frontend", &empty), empty);
+
+        // Emails and alphanumeric-preceded `@` do not match.
+        assert_eq!(mentioned_agents("email a@frontend.dev", &agents), empty);
+        assert_eq!(mentioned_agents("user@frontend.example", &agents), empty);
+        assert_eq!(mentioned_agents("1@frontend", &agents), empty);
+
+        // Extended `[A-Za-z0-9_-]` tokens must match the whole token, not a prefix.
+        assert_eq!(mentioned_agents("@frontend-x", &agents), empty);
+        assert_eq!(mentioned_agents("@frontend_x", &agents), empty);
+        assert_eq!(
+            mentioned_agents("@frontend-x", &with_hyphen),
+            vec!["frontend-x"]
+        );
+
+        // UTF-8 multi-byte sweep around and directly before/after `@name`.
+        assert_eq!(mentioned_agents("é@frontend", &agents), empty);
+        assert_eq!(mentioned_agents("→@frontend ü", &agents), vec!["frontend"]);
+        assert_eq!(mentioned_agents("@frontendé", &agents), vec!["frontend"]);
+        assert_eq!(mentioned_agents("🔥@frontend", &agents), vec!["frontend"]);
+        assert_eq!(mentioned_agents("@frontend🔥", &agents), vec!["frontend"]);
+        assert_eq!(
+            mentioned_agents("🎉 @frontend 🎉", &agents),
+            vec!["frontend"]
+        );
+        assert_eq!(
+            mentioned_agents("héllo →@Frontend, 👋 @ops & @frontend!", &agents),
+            vec!["frontend", "ops"]
+        );
     }
 }

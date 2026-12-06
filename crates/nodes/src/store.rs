@@ -36,9 +36,13 @@ pub struct Row {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub revoke_pending: Vec<String>,
     /// Node's pinned ML-KEM-768 encapsulation key (base64url, 1579 chars, 241 §3.5);
-    /// `None` until paired via v2 or learned opportunistically from a link-1 `SessionHello`.
+    /// `None` until paired via v2/v3 or learned opportunistically from a link-1 `SessionHello`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mlkem_pub: Option<String>,
+    /// Node's pinned ML-DSA-65 verifying key (base64url, 2603 chars, 241 link-3 §3);
+    /// `None` until paired via v3 or learned opportunistically from a link-2/link-1 `SessionHello`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mldsa_pub: Option<String>,
     /// The node refused our `IK` (32 §6.3). Not persisted: the next start retries.
     #[serde(skip)]
     pub revoked: bool,
@@ -54,6 +58,37 @@ impl Row {
                 .map(Some)
                 .ok_or_else(|| anyhow::anyhow!("stored mlkem_pub for node {} is invalid", self.id)),
         }
+    }
+
+    /// Decode and FIPS 204-validate the stored `mldsa_pub` if present.
+    /// Returns `Err` when a stored value is malformed so callers never silently downgrade.
+    pub fn mldsa_pub_bytes(&self) -> anyhow::Result<Option<[u8; link::identity::MLDSA65_PK_LEN]>> {
+        match &self.mldsa_pub {
+            None => Ok(None),
+            Some(s) => link::identity::decode_mldsa_pub(s)
+                .map(Some)
+                .ok_or_else(|| anyhow::anyhow!("stored mldsa_pub for node {} is invalid", self.id)),
+        }
+    }
+
+    /// Decode both pinned PQ keys, failing closed if `mldsa_pub` is set without `mlkem_pub`
+    /// or if either stored key is malformed (241 link-3 §2.3 C.3).
+    #[allow(clippy::type_complexity)]
+    pub fn pq_keys(
+        &self,
+    ) -> anyhow::Result<(
+        Option<[u8; link::identity::MLKEM768_PK_LEN]>,
+        Option<[u8; link::identity::MLDSA65_PK_LEN]>,
+    )> {
+        let mlkem = self.mlkem_pub_bytes()?;
+        let mldsa = self.mldsa_pub_bytes()?;
+        if mldsa.is_some() && mlkem.is_none() {
+            anyhow::bail!(
+                "stored mldsa_pub without mlkem_pub for node {}; refusing downgrade",
+                self.id
+            );
+        }
+        Ok((mlkem, mldsa))
     }
 
     /// UI shape with the live bits supplied by the caller.
@@ -175,6 +210,7 @@ mod tests {
             last_seen_ms: 0,
             revoke_pending: vec!["abcdefgh".into()],
             mlkem_pub: None,
+            mldsa_pub: None,
             revoked: true,
         })
         .unwrap();
@@ -182,28 +218,47 @@ mod tests {
         assert!(text.contains(&format!("pub: {}", b64(&key))), "{text}");
         assert!(!text.contains("revoked"), "{text}");
         assert!(!text.contains("mlkem_pub"), "{text}");
+        assert!(!text.contains("mldsa_pub"), "{text}");
         let again = Store::load(&dir);
         let r = again.by_id(&b64(&key)).unwrap();
         assert_eq!(
-            (r.key, r.name.as_str(), r.revoked, r.mlkem_pub.as_deref()),
-            (key, "build-box", false, None)
+            (
+                r.key,
+                r.name.as_str(),
+                r.revoked,
+                r.mlkem_pub.as_deref(),
+                r.mldsa_pub.as_deref()
+            ),
+            (key, "build-box", false, None, None)
         );
         assert_eq!(r.revoke_pending, ["abcdefgh"]);
 
-        // Persist optional mlkem_pub and verify round-trip.
+        // Persist optional mlkem_pub and mldsa_pub and verify round-trip.
         let mut again = again;
         let pk_b64 = link::identity::MlKemIdentity::generate().public_b64();
+        let dsa_b64 = link::identity::MlDsaIdentity::generate().public_b64();
         again.by_id_mut(&b64(&key)).unwrap().mlkem_pub = Some(pk_b64.clone());
+        again.by_id_mut(&b64(&key)).unwrap().mldsa_pub = Some(dsa_b64.clone());
         again.save().unwrap();
         let reloaded = Store::load(&dir);
         let r = reloaded.by_id(&b64(&key)).unwrap();
         assert_eq!(r.mlkem_pub.as_deref(), Some(pk_b64.as_str()));
-        assert!(r.mlkem_pub_bytes().unwrap().is_some());
+        assert_eq!(r.mldsa_pub.as_deref(), Some(dsa_b64.as_str()));
+        let (kem_b, dsa_b) = r.pq_keys().unwrap();
+        assert!(kem_b.is_some() && dsa_b.is_some());
 
-        // Corrupt stored mlkem_pub must fail rather than silently downgrading to None.
+        // Corrupt stored mlkem_pub / mldsa_pub or mldsa without mlkem must fail closed.
         let mut corrupt = r.clone();
         corrupt.mlkem_pub = Some("not-a-valid-mlkem-key".into());
         assert!(corrupt.mlkem_pub_bytes().is_err());
+
+        let mut corrupt_dsa = r.clone();
+        corrupt_dsa.mldsa_pub = Some("not-a-valid-mldsa-key".into());
+        assert!(corrupt_dsa.mldsa_pub_bytes().is_err());
+
+        let mut missing_kem = r.clone();
+        missing_kem.mlkem_pub = None;
+        assert!(missing_kem.pq_keys().is_err());
 
         let mut again = reloaded;
         assert!(again.remove(&b64(&key)).unwrap().is_some());
