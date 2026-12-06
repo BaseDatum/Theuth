@@ -1,7 +1,7 @@
 // Subagent chat menu visual check, dev only: `bunx vite` then open `/src/dev/session-menu-child-fixture.html` (dark; `?light` for light).
 // The real `Panes` workspace holding the subagent chat `qachild` (parent `qa`) whose header carries the real `SessionMenu`
 // (⋯, top right), on the macOS desktop shell with this machine's engine; no engine behind it (calls are recorded in
-// `window.__calls`). `?open` opens the menu once the page has laid out; `?parent` shows the parent chat `qa` instead.
+// `window.__calls`). `?parent` shows the parent chat `qa` instead; `?both` seats the parent beside it holding the focus. The ⋯ is pressed by the driver (CDP), not by the page.
 import '@/styles.css'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
