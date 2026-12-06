@@ -243,6 +243,51 @@ pub(crate) fn test_dir(tag: &str) -> TestDir {
         .unwrap()
 }
 
+/// Shared secret value for in-process `agent` unit tests (see [`install_test_vault`]).
+#[cfg(test)]
+pub(crate) const TEST_SECRET: &str = "sk-live-deadbeef42";
+
+/// Shared placeholder for [`TEST_SECRET`] (see [`install_test_vault`]).
+#[cfg(test)]
+pub(crate) const TEST_SECRET_PLACEHOLDER: &str = "{{secret:TOKEN}}";
+
+/// Install the shared in-process test vault (`TEST_SECRET` ↔ `TEST_SECRET_PLACEHOLDER`).
+///
+/// `tools::secrets::install` writes to a process-global `OnceLock` (first install
+/// wins), so every `agent` unit test that needs secret redaction shares this one
+/// implementation — including recursive JSON value redaction.
+#[cfg(test)]
+pub(crate) fn install_test_vault() {
+    struct TestVault;
+
+    impl tools::secrets::Secrets for TestVault {
+        fn expand(&self, _: &mut serde_json::Value) -> Result<usize, String> {
+            Ok(0)
+        }
+        fn redact<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+            if text.contains(TEST_SECRET) {
+                std::borrow::Cow::Owned(text.replace(TEST_SECRET, TEST_SECRET_PLACEHOLDER))
+            } else {
+                std::borrow::Cow::Borrowed(text)
+            }
+        }
+        fn redact_value(&self, v: &mut serde_json::Value) {
+            match v {
+                serde_json::Value::String(s) => {
+                    if let std::borrow::Cow::Owned(clean) = self.redact(s) {
+                        *s = clean;
+                    }
+                }
+                serde_json::Value::Array(a) => a.iter_mut().for_each(|v| self.redact_value(v)),
+                serde_json::Value::Object(o) => o.values_mut().for_each(|v| self.redact_value(v)),
+                _ => {}
+            }
+        }
+    }
+
+    tools::secrets::install(Arc::new(TestVault));
+}
+
 pub mod cost;
 pub mod costs;
 pub mod lifecycle;
