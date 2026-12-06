@@ -151,11 +151,18 @@ test('plain stage: shows spinner + Checking… and inline phases through Up to d
   expect(busyBtn.querySelector('svg')?.getAttribute('class')).toContain('animate-spin')
   expect(row.querySelector('[role="status"]')?.textContent).toContain('Checking for updates…')
 
-  // Backend emits downloading phase
+  // Backend emits downloading phase (without total, then with progress)
   await act(async () => {
-    useUpdate.setState({ checkState: { phase: 'downloading', version: '2.34.0' } })
+    useUpdate.setState({ checkState: { phase: 'downloading', version: '2.34.0', done: 0 } })
   })
-  expect(row.querySelector('[role="status"]')?.textContent).toContain('Downloading v2.34.0…')
+  expect(row.querySelector('[role="status"]')?.textContent).toBe('Downloading v2.34.0…')
+
+  await act(async () => {
+    useUpdate.setState({
+      checkState: { phase: 'downloading', version: '2.34.0', done: 240_000_000, total: 572_000_000 },
+    })
+  })
+  expect(row.querySelector('[role="status"]')?.textContent).toBe('Downloading v2.34.0… 42% (240 / 572 MB)')
 
   // Resolves up to date
   await act(async () => {
@@ -237,9 +244,11 @@ test('ready stage: re-check finding a newer version updates staged version even 
 
   // Rust emits downloading -> update-ready -> idle before check_update resolves.
   await act(async () => {
-    useUpdate.setState({ checkState: { phase: 'downloading', version: '2.35.0' } })
+    useUpdate.setState({
+      checkState: { phase: 'downloading', version: '2.35.0', done: 120_000_000, total: 500_000_000 },
+    })
   })
-  expect(row.querySelector('[role="status"]')?.textContent).toContain('Downloading v2.35.0…')
+  expect(row.querySelector('[role="status"]')?.textContent).toBe('Downloading v2.35.0… 24% (120 / 500 MB)')
 
   await act(async () => {
     useUpdate.setState({ pending: '2.35.0', checkState: { phase: 'idle' } })
@@ -307,9 +316,19 @@ test('startUpdateListener wires update-check-state and update-ready Tauri events
     expect(row.querySelector('[role="status"]')?.textContent).toContain('Checking for updates…')
 
     await act(async () => {
-      emitEvent('update-check-state', { phase: 'downloading', version: '2.35.0' })
+      emitEvent('update-check-state', { phase: 'downloading', version: '2.35.0', done: 0 })
     })
-    expect(row.querySelector('[role="status"]')?.textContent).toContain('Downloading v2.35.0…')
+    expect(row.querySelector('[role="status"]')?.textContent).toBe('Downloading v2.35.0…')
+
+    await act(async () => {
+      emitEvent('update-check-state', {
+        phase: 'downloading',
+        version: '2.35.0',
+        done: 240_000_000,
+        total: 572_000_000,
+      })
+    })
+    expect(row.querySelector('[role="status"]')?.textContent).toBe('Downloading v2.35.0… 42% (240 / 572 MB)')
 
     await act(async () => {
       emitEvent('update-ready', { version: '2.35.0' })
@@ -321,4 +340,23 @@ test('startUpdateListener wires update-check-state and update-ready Tauri events
   } finally {
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
   }
+})
+
+test('downloading progress renders percentage and MB when total is known and plain text when unknown', async () => {
+  await mountApp()
+  const row = appRow()
+
+  await act(async () => {
+    useUpdate.setState({
+      checkState: { phase: 'downloading', version: '2.40.1', done: 240_000_000, total: 572_000_000 },
+    })
+  })
+  expect(row.querySelector('[role="status"]')?.textContent).toBe('Downloading v2.40.1… 42% (240 / 572 MB)')
+
+  await act(async () => {
+    useUpdate.setState({
+      checkState: { phase: 'downloading', version: '2.40.1', done: 12_000_000, total: null },
+    })
+  })
+  expect(row.querySelector('[role="status"]')?.textContent).toBe('Downloading v2.40.1…')
 })

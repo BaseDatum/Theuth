@@ -52,6 +52,16 @@ function formatVersion(version: string): string {
   return `v${version.replace(/^v/i, '')}`
 }
 
+function formatDownloadStatus(version: string, done: number, total?: number | null): string {
+  const base = `Downloading ${formatVersion(version)}…`
+  if (total == null || total <= 0) return base
+  const clamped = Math.min(Math.max(done, 0), total)
+  const pct = Math.min(100, Math.round((clamped / total) * 100))
+  const doneMb = Math.round(clamped / 1e6)
+  const totalMb = Math.round(total / 1e6)
+  return `${base} ${pct}% (${doneMb} / ${totalMb} MB)`
+}
+
 /** 188 A2: Settings › General › App — the desktop app, the node it talks to and the link to it. */
 export function App() {
   const canQuery1 = useQuerySupport(["update_status"])
@@ -182,7 +192,7 @@ export function App() {
       <LoaderCircle className="size-3 shrink-0 animate-spin" />
       <span>
         {checkState.phase === 'downloading'
-          ? `Downloading ${formatVersion(checkState.version)}…`
+          ? formatDownloadStatus(checkState.version, checkState.done, checkState.total)
           : 'Checking for updates…'}
       </span>
     </div>

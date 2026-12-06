@@ -30,6 +30,7 @@ pqsig = { workspace = true }
 
 # Desktop only: the local daemon launcher (pty) and the menubar integrations.
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+tracing-appender = { workspace = true }
 tauri-plugin-notification = { workspace = true }
 tauri-plugin-global-shortcut = { workspace = true }
 tauri-plugin-autostart = { workspace = true }
