@@ -235,6 +235,12 @@ pub fn stream_notice(
     )
 }
 
+/// 238 D11: `<stream sN done> …` summary note delivered to stream 0 when a parallel
+/// stream closes.
+pub fn stream_done_notice(label: &str, summary: &str, turns: u32, cost_usd: f64) -> String {
+    format!("<stream {label} done> {summary}, {turns} turns, ${cost_usd:.2}")
+}
+
 /// 238 D9: helper combining the desk identity with [`stream_notice`]. Live streams
 /// use [`identity`] for the system prompt and prepend [`stream_notice`] to their
 /// first input so the cached prefix matches stream 0 byte-for-byte.
@@ -2039,5 +2045,46 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
         assert!(!manual(&root, 3).contains("## Next"));
         assert!(!identity(&root, None, 3).contains("## Next"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stream_notices_recognized_as_harness_openers() {
+        let s0 = SessionId::new();
+        let s2 = SessionId::new();
+        let notice = stream_notice(
+            "ops",
+            "s1",
+            s0,
+            &[("s0".to_owned(), s0), ("s2".to_owned(), s2)],
+        );
+        let first_input = format!(
+            "{notice}\n\nWake: task t-1 — Fix CI. Reason: assigned. Do not switch to another task until this wake is handled."
+        );
+        let done_note = stream_done_notice("s1", "checked CI", 2, 0.05);
+
+        assert!(
+            agent::is_harness_opener(&notice),
+            "bare stream_notice must be recognized as harness input: {notice}"
+        );
+        assert!(
+            agent::is_harness_opener(&first_input),
+            "stream_notice + wake first input must be recognized as harness input: {first_input}"
+        );
+        assert!(
+            agent::is_harness_opener(&done_note),
+            "stream_done_notice must be recognized as harness input: {done_note}"
+        );
+        assert!(
+            agent::is_harness_opener("<sibling s1> checked out t-1"),
+            "sibling note must be recognized as harness input"
+        );
+        assert!(
+            !agent::is_harness_opener("<streamer> hello"),
+            "unrelated tag prefix must not match <stream>"
+        );
+        assert!(
+            !agent::is_harness_opener("Check the deploy logs"),
+            "person-typed message must not be recognized as harness input"
+        );
     }
 }

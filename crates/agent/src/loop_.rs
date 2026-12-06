@@ -2030,19 +2030,22 @@ impl Session {
     }
 }
 
-/// 238 D4 / Round-3 fix A: whether `text` is a desk-stream passive note
-/// (`<sibling …>` or `<stream …>`), as opposed to a quiet `<cell_result …>`
-/// harness result (171 §9.3, which stays in `Session.quiet` for repeat-folding).
+/// 238 D4 / Round-3 fix A: whether `text` is a desk-stream notice or passive note
+/// (`<sibling …>`, `<stream …>`, or `<stream>\n…\n</stream>`), as opposed to a
+/// quiet `<cell_result …>` harness result (171 §9.3, which stays in `Session.quiet`
+/// for repeat-folding).
 fn is_stream_note(text: &str) -> bool {
     let t = text.trim_start();
-    t.starts_with("<sibling ") || t.starts_with("<stream ")
+    t.starts_with("<sibling ")
+        || t.strip_prefix("<stream")
+            .is_some_and(|rest| rest.starts_with('>') || rest.starts_with(char::is_whitespace))
 }
 
 /// Whether `text` is a harness/wake input rather than a person's typed chat message:
 /// any harness wrapper/note (`Wake: …`, `<reminder>`, `<job_result>`, `<schedule>`,
 /// `<message>`, `<nudge>`, `<journal>`, …) or a desk stream/sibling notice
-/// (`<stream …>`, `<sibling …>`).
-fn is_wake_or_harness_input(text: &str) -> bool {
+/// (`<stream>`, `<stream …>`, `<sibling …>`).
+pub(crate) fn is_wake_or_harness_input(text: &str) -> bool {
     let stripped = crate::clock::strip(text).trim();
     if stripped.is_empty() {
         return true;
