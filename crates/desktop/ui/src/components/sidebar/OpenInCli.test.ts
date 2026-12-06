@@ -142,3 +142,34 @@ describe('openInCli', () => {
     expect(usePanes.getState().leaves).toEqual(['chat'])
   })
 })
+
+describe('openInCli beside terminal tiles that already exist', () => {
+  beforeEach(() => {
+    untile()
+    localStorage.clear()
+    useUserTerminals.getState().clear()
+    desktop.on = true
+    useEngines.setState({ active: LOCAL })
+  })
+  afterEach(() => untile())
+
+  test('Open in CLI for chat B, after A opened in CLI and a New CLI session tab, still opens B’s tile and types `t --resume B`', async () => {
+    tiling(['A'])
+    const { api, client } = fakes()
+    const a = await openInCli({ api, client: client as never, sessionId: 'A' })
+    const fresh = await openInCli({ api, client: client as never })
+    expect(api.engine_shell).toHaveBeenCalledTimes(2)
+    expect(api.shell_input).toHaveBeenCalledTimes(2)
+
+    usePanes.getState().show('B')
+    const b = await openInCli({ api, client: client as never, sessionId: 'B' })
+
+    expect(b).not.toBeNull()
+    expect(new Set([a!.shell, fresh!.shell, b!.shell]).size).toBe(3)
+    expect(api.engine_shell).toHaveBeenCalledTimes(3)
+    expect(api.shell_input).toHaveBeenCalledTimes(3)
+    expect(api.shell_input).toHaveBeenLastCalledWith(b!.shell, 't --resume B\r', null, 'self-1')
+    expect(usePanes.getState().leaves).toContain(tileLeaf(tileId('view', '', terminalPath(b!))))
+    expect(usePanes.getState().selected).toBe(tileLeaf(tileId('view', '', terminalPath(b!))))
+  })
+})
