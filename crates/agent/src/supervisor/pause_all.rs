@@ -215,13 +215,8 @@ impl Agents {
             .map_err(|e| format!("pause_all persist: {e}"))?;
         self.pause_all_applied = state.clone();
 
-        if replicate
-            && let Ok(Some(m)) = ActorRef::<mesh::Mesh>::lookup(mesh::MESH_ACTOR)
-            && let Err(e) = m.ask(mesh::SetPauseAll(state.clone())).await
-        {
-            tracing::warn!("pause_all: mesh replicate failed (applied locally): {e}");
-        }
-
+        // Engage or release locally FIRST so the kill switch takes effect at once on
+        // this engine without waiting on mesh replication or network flushes.
         if should_engage {
             self.pause_all_engage().await;
             self.rt
@@ -236,6 +231,17 @@ impl Agents {
             self.rt
                 .publish(AgentEvent::pause_all_changed(state.clone()))
                 .await;
+        }
+
+        if replicate
+            && let Ok(Some(m)) = ActorRef::<mesh::Mesh>::lookup(mesh::MESH_ACTOR)
+        {
+            let state_rep = state.clone();
+            tokio::spawn(async move {
+                if let Err(e) = m.ask(mesh::SetPauseAll(state_rep)).await {
+                    tracing::warn!("pause_all: mesh replicate failed (applied locally): {e}");
+                }
+            });
         }
 
         Ok(state)

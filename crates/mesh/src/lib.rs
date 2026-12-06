@@ -1715,7 +1715,10 @@ impl Message<SetPauseAll> for Mesh {
             .await
             .map_err(|e| format!("{e:#}"))?;
         let _ = self.ctx.rt.pause_all_gate().set(state.clone());
-        self.ctx.flush_replica().await;
+        let ctx = self.ctx.clone();
+        tokio::spawn(async move {
+            ctx.flush_replica().await;
+        });
         self.ctx
             .emit(MeshEvent::Changed {
                 reason: "pause_all".into(),

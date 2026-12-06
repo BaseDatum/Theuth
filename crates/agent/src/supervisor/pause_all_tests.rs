@@ -1600,3 +1600,317 @@ fn pause_all_held_peer_and_routed_wake_survive_restart() {
         assert!(has_routed_text, "routed receiver transcript must contain held job output");
     });
 }
+
+/// B3 (Agents half): a replicated `pause_all` update arriving from the mesh
+/// (`PauseAllGate` updated + `MeshEvent::Changed { reason: "pause_all" }`)
+/// cancels a running turn on `Agents` and emits `AgentEvent::PauseAllChanged`.
+#[test]
+fn pause_all_replicated_mesh_event_cancels_running_turn_and_emits_changed() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_secs(30))
+                    .set_body_raw(SSE_OK, "text/event-stream"),
+            )
+            .mount(&server)
+            .await;
+
+        let (_scratch, mut a) = agents_with(true).await;
+        tools::registry::start(&a.rt).await.unwrap();
+        attach_mock_gateway(&mut a, &server);
+        let rt = a.rt.clone();
+        let mut rx = tap(&rt).await;
+        let (agents, root) = rooted(a).await;
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+        rt.subscribe::<Agents, mesh::MeshEvent>(&agents).await;
+
+        // Start a running turn that blocks inside the mock HTTP provider stream.
+        agents
+            .ask(SendInput {
+                session: Some(root),
+                text: "work interrupted by replicated pause".into(),
+                files: Vec::new(),
+                delivery: Delivery::default(),
+                id: None,
+                channel: None,
+            })
+            .await
+            .unwrap();
+        wait_for_requests(&server, 1, Duration::from_secs(5)).await;
+
+        // Simulate the production mesh replica watcher receiving a remote pause:
+        // update the runtime gate and publish `MeshEvent::Changed { reason: "pause_all" }`.
+        let replicated = PauseAll::active(1_700_000_009_000, "remote-peer");
+        rt.pause_all_gate().set(replicated.clone()).unwrap();
+        rt.publish(mesh::MeshEvent::Changed {
+            reason: "pause_all".into(),
+        })
+        .await;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut turn_cancelled = false;
+        let mut saw_pause_changed = false;
+        while tokio::time::Instant::now() < deadline && !(turn_cancelled && saw_pause_changed) {
+            if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(50), rx.recv()).await {
+                match ev {
+                    AgentEvent::TurnFinished {
+                        session,
+                        ref stop_reason,
+                        ..
+                    } if session == root && stop_reason == "cancelled" => {
+                        turn_cancelled = true;
+                    }
+                    AgentEvent::PauseAllChanged {
+                        paused: true,
+                        since_ms: Some(1_700_000_009_000),
+                        ref set_by,
+                    } if set_by.as_deref() == Some("remote-peer") => {
+                        saw_pause_changed = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            turn_cancelled,
+            "replicated pause_all must cancel the running turn on Agents"
+        );
+        assert!(
+            saw_pause_changed,
+            "replicated pause_all must emit AgentEvent::PauseAllChanged"
+        );
+
+        // Replicated resume must unpause and emit PauseAllChanged { paused: false }.
+        rt.pause_all_gate().set(PauseAll::inactive()).unwrap();
+        rt.publish(mesh::MeshEvent::Changed {
+            reason: "pause_all".into(),
+        })
+        .await;
+        let resume_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut saw_resume_changed = false;
+        while tokio::time::Instant::now() < resume_deadline && !saw_resume_changed {
+            if let Ok(Some(AgentEvent::PauseAllChanged { paused: false, .. })) =
+                tokio::time::timeout(Duration::from_millis(50), rx.recv()).await
+            {
+                saw_resume_changed = true;
+            }
+        }
+        assert!(
+            saw_resume_changed,
+            "replicated resume must emit AgentEvent::PauseAllChanged {{ paused: false }}"
+        );
+    });
+}
+
+/// B7: The local kill-switch stop must NEVER wait on mesh replication/flush:
+/// even when the Mesh actor's `SetPauseAll` is stalled (blocked on a locked mesh DB),
+/// `PauseAllSet { paused: true }` cancels the running turn and SIGSTOPs the agent
+/// background job immediately.
+#[cfg(unix)]
+#[test]
+fn pause_all_local_stop_does_not_wait_on_stalled_mesh() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_secs(30))
+                    .set_body_raw(SSE_OK, "text/event-stream"),
+            )
+            .mount(&server)
+            .await;
+
+        let (_scratch, mut a) = agents_with(true).await;
+        tools::registry::start(&a.rt).await.unwrap();
+        attach_mock_gateway(&mut a, &server);
+        let rt = a.rt.clone();
+        let data_dir = rt.data_dir.clone();
+        let mut rx = tap(&rt).await;
+        let (agents, root) = rooted(a).await;
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+
+        // Spawn and register a real production Mesh actor on an isolated mesh.sqlite.
+        let mesh_db = data_dir.join("mesh.sqlite");
+        let mesh_store =
+            mesh::store::Store::open(&mesh_db, mesh::EngineId("eng-b7".into()))
+                .await
+                .unwrap();
+        let test_mesh =
+            mesh::start_pause_all_test_mesh(rt.clone(), mesh_store.clone(), None, "eng-b7")
+                .await
+                .unwrap();
+        test_mesh.actor.register(mesh::MESH_ACTOR).unwrap();
+
+        // Start a real agent PTY job (`sleep 60`) via `Jobs` and capture its PID.
+        let jobs = kameo::actor::ActorRef::<tools::Jobs>::lookup(tools::JOBS_ACTOR)
+            .unwrap()
+            .expect("jobs actor registered");
+        let pid_file = data_dir.join("b7_sleep.pid");
+        let cmd = format!("echo $$ > {:?}; exec sleep 60", pid_file.display());
+        let pty_args: tools::pty::StartArgs =
+            serde_json::from_value(serde_json::json!({ "command": cmd })).unwrap();
+        let _ = jobs
+            .ask(tools::pty::StartPty {
+                session: root,
+                call_id: "c_b7_job".into(),
+                args: pty_args,
+                cwd: data_dir.clone(),
+                ready_timeout: Duration::from_secs(5),
+                idle_after: None,
+                root: data_dir.clone(),
+                activity: None,
+                pty_shell: Some(std::path::PathBuf::from("/bin/sh")),
+                program: Some((
+                    std::path::PathBuf::from("/bin/sh"),
+                    vec!["-c".into(), cmd],
+                )),
+                cell: None,
+            })
+            .await
+            .unwrap();
+        let job_id = jobs
+            .ask(tools::ListJobs(root))
+            .await
+            .unwrap()
+            .into_iter()
+            .next()
+            .expect("agent PTY job listed")
+            .id;
+        let pid_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let job_pid: u32 = loop {
+            if let Ok(raw) = std::fs::read_to_string(&pid_file)
+                && let Ok(p) = raw.trim().parse::<u32>()
+            {
+                break p;
+            }
+            assert!(
+                tokio::time::Instant::now() < pid_deadline,
+                "agent job did not write its pid file in time"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+
+        // Start a running turn blocking on the mock HTTP provider.
+        agents
+            .ask(SendInput {
+                session: Some(root),
+                text: "turn during stalled mesh".into(),
+                files: Vec::new(),
+                delivery: Delivery::default(),
+                id: None,
+                channel: None,
+            })
+            .await
+            .unwrap();
+        wait_for_requests(&server, 1, Duration::from_secs(5)).await;
+
+        // Stall Mesh's `SetPauseAll` by holding an EXCLUSIVE SQLite write lock on mesh.sqlite.
+        let lock_conn = rusqlite::Connection::open(&mesh_db).unwrap();
+        lock_conn.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+
+        // Engage pause_all: must complete promptly locally WITHOUT waiting on the stalled Mesh.
+        let pause_res = tokio::time::timeout(
+            Duration::from_secs(2),
+            agents.ask(PauseAllSet { paused: true }),
+        )
+        .await;
+        let st = match pause_res {
+            Ok(Ok(st)) => st,
+            Ok(Err(e)) => {
+                let _ = lock_conn.execute_batch("ROLLBACK;");
+                let _ = jobs
+                    .ask(tools::CancelJob {
+                        session: root,
+                        id: job_id,
+                        origin: tools::CancelOrigin::Ui,
+                    })
+                    .await;
+                test_mesh.shutdown().await;
+                panic!("PauseAllSet failed: {e}");
+            }
+            Err(_) => {
+                // Clean up before panicking so we leave no leaked sleep process.
+                let _ = lock_conn.execute_batch("ROLLBACK;");
+                let _ = jobs
+                    .ask(tools::CancelJob {
+                        session: root,
+                        id: job_id,
+                        origin: tools::CancelOrigin::Ui,
+                    })
+                    .await;
+                test_mesh.shutdown().await;
+                panic!("PauseAllSet(true) waited on stalled mesh replication instead of engaging locally at once");
+            }
+        };
+        assert!(st.paused);
+
+        // Verify the running turn was cancelled while mesh is STILL stalled.
+        let cancel_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut cancelled = false;
+        while tokio::time::Instant::now() < cancel_deadline {
+            if let Ok(Some(AgentEvent::TurnFinished {
+                session,
+                ref stop_reason,
+                ..
+            })) = tokio::time::timeout(Duration::from_millis(50), rx.recv()).await
+                && session == root
+                && stop_reason == "cancelled"
+            {
+                cancelled = true;
+                break;
+            }
+        }
+        assert!(cancelled, "running turn must be cancelled even while mesh is stalled");
+
+        // Verify the agent job was SIGSTOPped ('T') while mesh is STILL stalled.
+        let stop_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut stopped_ok = false;
+        while tokio::time::Instant::now() < stop_deadline {
+            let out = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &job_pid.to_string()])
+                .output()
+                .unwrap();
+            let stat = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            if stat.starts_with('T') {
+                stopped_ok = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            stopped_ok,
+            "agent background job (pid {job_pid}) must be SIGSTOPped even while mesh is stalled"
+        );
+
+        // Release the SQLite lock: background replication should land in mesh_meta["pause_all"].
+        lock_conn.execute_batch("ROLLBACK;").unwrap();
+        drop(lock_conn);
+        let rep_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < rep_deadline {
+            if mesh_store.pause_all_get().await.unwrap() == Some(st.clone()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            mesh_store.pause_all_get().await.unwrap(),
+            Some(st),
+            "background mesh replication should land once mesh unblocks"
+        );
+
+        // Resume and clean up the spawned sleep job + mesh actor.
+        let _ = agents.ask(PauseAllSet { paused: false }).await.unwrap();
+        let _ = jobs
+            .ask(tools::CancelJob {
+                session: root,
+                id: job_id,
+                origin: tools::CancelOrigin::Ui,
+            })
+            .await;
+        test_mesh.shutdown().await;
+    });
+}
