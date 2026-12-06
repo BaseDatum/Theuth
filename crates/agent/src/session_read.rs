@@ -476,6 +476,8 @@ mod tests {
             environments: Vec::new(),
             remote_parent: None,
             remote_parent_engine: None,
+            remote_session: None,
+            remote_engine: None,
         }
     }
 

@@ -3871,6 +3871,19 @@ pub struct SessionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub remote_parent_engine: Option<String>,
+    /// Remote root session id on the target mesh node when this row is a
+    /// proxy for a remote subagent (`sessions.acp_session` when
+    /// `remote_engine` is set); `None` for local sessions, local ACP
+    /// harnesses, and before the remote session is opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub remote_session: Option<String>,
+    /// Mesh engine id of the node running the remote root when this row is a
+    /// proxy for a remote subagent; `None` for local sessions and local ACP
+    /// harnesses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub remote_engine: Option<String>,
 }
 
 fn one() -> u32 {

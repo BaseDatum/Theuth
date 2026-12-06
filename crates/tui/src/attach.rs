@@ -117,6 +117,8 @@ mod tests {
             environments: Vec::new(),
             remote_parent: None,
             remote_parent_engine: None,
+            remote_session: None,
+            remote_engine: None,
         };
         let r = from_session(&s);
         assert_eq!(r.kind, Kind::Session);

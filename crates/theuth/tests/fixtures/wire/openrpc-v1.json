@@ -62366,6 +62366,13 @@
               "null"
             ]
           },
+          "remote_engine": {
+            "description": "Mesh engine id of the node running the remote root when this row is a\nproxy for a remote subagent; `None` for local sessions and local ACP\nharnesses.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "remote_parent": {
             "description": "Parent session id on the calling engine when this root was opened over\na node connection by a parent on another engine; `None` for local\nsessions and proxies.",
             "type": [
@@ -62375,6 +62382,13 @@
           },
           "remote_parent_engine": {
             "description": "Calling engine's device id as this engine knows it when `remote_parent`\nis set; `None` if unknown or for local sessions and proxies.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remote_session": {
+            "description": "Remote root session id on the target mesh node when this row is a\nproxy for a remote subagent (`sessions.acp_session` when\n`remote_engine` is set); `None` for local sessions, local ACP\nharnesses, and before the remote session is opened.",
             "type": [
               "string",
               "null"
@@ -75571,6 +75585,13 @@
               "null"
             ]
           },
+          "remote_engine": {
+            "description": "Mesh engine id of the node running the remote root when this row is a\nproxy for a remote subagent; `None` for local sessions and local ACP\nharnesses.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "remote_parent": {
             "description": "Parent session id on the calling engine when this root was opened over\na node connection by a parent on another engine; `None` for local\nsessions and proxies.",
             "type": [
@@ -75580,6 +75601,13 @@
           },
           "remote_parent_engine": {
             "description": "Calling engine's device id as this engine knows it when `remote_parent`\nis set; `None` if unknown or for local sessions and proxies.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remote_session": {
+            "description": "Remote root session id on the target mesh node when this row is a\nproxy for a remote subagent (`sessions.acp_session` when\n`remote_engine` is set); `None` for local sessions, local ACP\nharnesses, and before the remote session is opened.",
             "type": [
               "string",
               "null"
