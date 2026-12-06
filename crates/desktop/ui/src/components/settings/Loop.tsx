@@ -1,5 +1,6 @@
 import { AutoArchive } from '@/components/settings/AutoArchive'
 import { ConfigFlagRow } from '@/components/settings/ConfigFlagRow'
+import { PeerChainLimitRow } from '@/components/settings/PeerChainLimit'
 import { setterField, fromInfo } from '@/components/settings/copy/fields'
 import { Count, Row, Section, refreshInfo, useAction } from '@/components/settings/shared'
 import { useApi } from '@/lib/rpc'
@@ -86,6 +87,11 @@ export function Loop() {
           <Count value={info?.schedule_run_timeout_secs || undefined} min={30} action={setScheduleRunTimeout} />
         </Row>
       </Section>
+      <Capability required={{ methods: ['peer_chain_limit', 'set_peer_chain_limit'] }} hide>
+        <Section title="Agent-to-agent">
+          <PeerChainLimitRow />
+        </Section>
+      </Capability>
       <Capability required={{ methods: ['set_auto_archive'] }} hide>
         <Section title="Chats">
           <AutoArchive />

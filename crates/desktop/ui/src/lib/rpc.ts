@@ -240,6 +240,8 @@ export const queryKeys = {
   sessionMemory: (id: string) => ['session-memory', id] as const,
   /** 137 §11.1 `endless_settings_get()`: Settings → Memory and the New chat ∞ switch's initial state. */
   endlessSettings: ['endless-settings'] as const,
+  /** `peer_chain_limit()`: the live agent-to-agent hand-off limit (0 = none), Settings › Agent › Loop. */
+  peerChainLimit: ['peer-chain-limit'] as const,
   // 216 §12.2: Settings › Plugins — `plugin_list()` under `plugins`, `plugin_get(name)` and `plugin_logs(name)` under it,
   // so a `PluginState` / `PluginsChanged` refetches every plugin query at once.
   plugins: ['plugins'] as const,
