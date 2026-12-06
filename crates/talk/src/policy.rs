@@ -212,8 +212,6 @@ pub struct Sentence {
     remote_played: bool,
     /// Instant `SpeechStarted` arrived for this sentence (client-sink playback estimate).
     started_at: Option<Instant>,
-    /// Client sink: instant `PlayedSeq` confirmed this sentence's last packet played.
-    remote_played_at: Option<Instant>,
 }
 
 /// The turn ledger (76 §4.6): what was generated and what was heard.
@@ -275,8 +273,11 @@ impl Ledger {
         }
     }
 
-    /// Client sink: estimated instant sentence `idx` began playing —
-    /// `max(its SpeechStarted, the previous sentence's confirmed or estimated playback end)`.
+    /// Client sink: lower-bound instant sentence `idx` could have begun playing —
+    /// `max(its SpeechStarted, the previous sentence's estimated playback end)`.
+    /// Using the previous sentence's estimated end (`playback_start + packets × 80 ms`)
+    /// rather than a `PlayedSeq` arrival timestamp keeps this bound never later than
+    /// real playback even when completion reports arrive with batching or network lag.
     fn playback_start(&self, idx: usize) -> Option<Instant> {
         let mut prev_end: Option<Instant> = None;
         for (i, s) in self.sentences[..=idx].iter().enumerate() {
@@ -288,9 +289,7 @@ impl Ledger {
             if i == idx {
                 return start;
             }
-            if let Some(confirmed) = s.remote_played_at {
-                prev_end = Some(prev_end.map_or(confirmed, |pe| pe.max(confirmed)));
-            } else if let Some(st) = start {
+            if let Some(st) = start {
                 let packets = s.last_seq.map_or(0, |last| u64::from(last) + 1);
                 let est_end = st + Duration::from_millis(packets.saturating_mul(CLIENT_PACKET_MS));
                 prev_end = Some(prev_end.map_or(est_end, |pe| pe.max(est_end)));
@@ -356,7 +355,6 @@ impl Ledger {
                 && s.last_seq.is_some_and(|last| seq >= last)
             {
                 s.remote_played = true;
-                s.remote_played_at = Some(now);
                 self.last_completed_seq = Some(seq);
                 finished.push(s.text.clone());
             } else if !s.remote_played {
@@ -406,7 +404,6 @@ impl Ledger {
             });
             if s.status == Status::Played && can_finish {
                 s.remote_played = true;
-                s.remote_played_at = Some(now);
                 self.last_completed_seq = Some(seq);
                 finished.push(s.text.clone());
             } else {
@@ -758,9 +755,6 @@ impl Policy {
                                 };
                                 if already_played {
                                     s.remote_played = true;
-                                    if s.last_seq.is_some() {
-                                        s.remote_played_at = Some(now);
-                                    }
                                     newly_played = Some(s.text.clone());
                                 }
                             }
@@ -1393,7 +1387,6 @@ impl Policy {
             remote_played_seq: None,
             remote_played: false,
             started_at: None,
-            remote_played_at: None,
         });
         out.push(Action::Speak {
             index: self.ledger.sentences.len() - 1,
@@ -1766,7 +1759,6 @@ mod tests {
             remote_played_seq: None,
             remote_played: false,
             started_at: None,
-            remote_played_at: None,
         });
         p.ledger.sentences.push(Sentence {
             text: "Two tests were skipped on the way.".into(),
@@ -1777,7 +1769,6 @@ mod tests {
             remote_played_seq: None,
             remote_played: false,
             started_at: None,
-            remote_played_at: None,
         });
         use ResumeReason::*;
         assert_eq!(p.classify("Yeah."), Some(Backchannel));
@@ -1820,7 +1811,6 @@ mod tests {
                 remote_played_seq: None,
                 remote_played: false,
                 started_at: None,
-                remote_played_at: None,
             });
         }
         let at = |id: Option<SpeechId>| {
@@ -1854,7 +1844,6 @@ mod tests {
                 remote_played_seq: None,
                 remote_played: false,
                 started_at: None,
-                remote_played_at: None,
             });
         }
         p.step(
@@ -4259,6 +4248,284 @@ mod tests {
                 (1, 1),
                 "b_finished={b_finished}: only Alpha should count as heard"
             );
+        }
+    }
+
+    #[test]
+    fn early_punctuated_final_with_gate_open_rearms_eot_until_close() {
+        for sink in [Sink::Device, Sink::Client] {
+            let (mut p, t0) = policy(sink);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            // Punctuated early final at 2200 while the gate is still open arms EOT for 250 ms
+            // (2450). With no partial before 2600, EOT fires at 2450 and must re-arm rather than
+            // submitting "Stop." alone.
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "Stop.".into(),
+                    is_final: true,
+                },
+                ms(t0, 2200),
+            );
+            host.step(
+                Input::Text {
+                    utterance: 2,
+                    text: "go back".into(),
+                    is_final: false,
+                },
+                ms(t0, 2600),
+            );
+            host.step(
+                Input::Text {
+                    utterance: 2,
+                    text: "go back to the first one".into(),
+                    is_final: true,
+                },
+                ms(t0, 3000),
+            );
+            host.step(Input::Close, ms(t0, 3100));
+            assert!(
+                host.submits().is_empty(),
+                "{sink:?}: must not submit before Close, got: {:?}",
+                host.submits()
+            );
+            host.advance_to(ms(t0, 10_000));
+            let submits = host.submits();
+            assert_eq!(
+                submits.len(),
+                1,
+                "{sink:?}: expected one submit after Close, got: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].0,
+                ms(t0, 3800),
+                "{sink:?}: expected submit at 3800 (Close + 700 ms): {submits:?}"
+            );
+            assert_eq!(
+                submits[0].1, "[spoken, 2 s, interrupted] Stop. go back to the first one",
+                "{sink:?}: unexpected submit text"
+            );
+            assert!(submits[0].2, "{sink:?}: expected interrupted: true");
+        }
+    }
+
+    #[test]
+    fn client_sink_legacy_repeat_before_next_sentence_reports_does_not_overcredit() {
+        let (mut p, t0) = policy(Sink::Client);
+        let a_text = "Alpha one two three four five six seven eight nine.";
+        let b_text = "Bravo one two three four five six seven eight nine.";
+        let ids = speaking(&mut p, t0, &[a_text, b_text]);
+        let mut host = Host::new(p);
+        let mut events: Vec<(u64, Input)> = (0..10)
+            .map(|seq| {
+                (
+                    1300 + u64::from(seq) * 10,
+                    Input::Packet {
+                        speech: ids[0],
+                        seq,
+                    },
+                )
+            })
+            .collect();
+        events.push((
+            1400,
+            Input::SpeechFinished {
+                speech: ids[0],
+                done: true,
+            },
+        ));
+        events.push((1420, Input::SpeechStarted(ids[1])));
+        events.extend((0..10).map(|seq| {
+            (
+                1421 + u64::from(seq) * 10,
+                Input::Packet {
+                    speech: ids[1],
+                    seq,
+                },
+            )
+        }));
+        events.push((
+            1521,
+            Input::SpeechFinished {
+                speech: ids[1],
+                done: true,
+            },
+        ));
+        // Legacy completion for A at 2100, repeated seq 9 at 2150, then B's seq 0/1/2.
+        events.push((2000, Input::Onset));
+        events.push((
+            2100,
+            Input::PlayedSeq {
+                seq: 9,
+                speech: None,
+            },
+        ));
+        events.push((
+            2150,
+            Input::PlayedSeq {
+                seq: 9,
+                speech: None,
+            },
+        ));
+        events.push((
+            2180,
+            Input::PlayedSeq {
+                seq: 0,
+                speech: None,
+            },
+        ));
+        events.push((
+            2260,
+            Input::PlayedSeq {
+                seq: 1,
+                speech: None,
+            },
+        ));
+        events.push((
+            2300,
+            Input::Text {
+                utterance: 1,
+                text: "wait stop".into(),
+                is_final: false,
+            },
+        ));
+        events.push((
+            2340,
+            Input::PlayedSeq {
+                seq: 2,
+                speech: None,
+            },
+        ));
+        events.sort_by_key(|(at, _)| *at);
+        for (at, input) in events {
+            host.step(input, ms(t0, at));
+        }
+        // Cut at 2400 (300 ms into B): B must keep 3 packets' words, not be marked fully played.
+        host.advance_to(ms(t0, 2400));
+        assert!(
+            !host.policy.ledger.sentences[1].remote_played,
+            "repeated legacy seq must not cause B's seq 0 to mark B fully played"
+        );
+        let kept = host
+            .log
+            .iter()
+            .find_map(|(_, a)| match a {
+                Action::Trim { keep, .. } => Some(keep.as_str()),
+                _ => None,
+            })
+            .expect("expected Trim action on cut at 2400");
+        assert_eq!(
+            kept, "Alpha one two three four five six seven eight nine. Bravo one two",
+            "B must keep 3 packets (Bravo one two) at 2400"
+        );
+        let (heard, dropped) = host
+            .log
+            .iter()
+            .find_map(|(_, a)| match a {
+                Action::Interrupted { heard, dropped, .. } => Some((*heard, *dropped)),
+                _ => None,
+            })
+            .expect("expected Interrupted action on cut at 2400");
+        assert_eq!((heard, dropped), (2, 0));
+    }
+
+    #[test]
+    fn client_sink_report_lag_does_not_undercredit_next_sentence() {
+        for lag_ms in [0u64, 100, 150, 250] {
+            let (mut p, t0) = policy(Sink::Client);
+            let a_text = "Alpha one two three four five six seven eight nine.";
+            let b_text = "Bravo one two three four five six seven eight nine.";
+            let ids = speaking(&mut p, t0, &[a_text, b_text]);
+            let mut host = Host::new(p);
+            let mut events: Vec<(u64, Input)> = (0..10)
+                .map(|seq| {
+                    (
+                        1300 + u64::from(seq) * 10,
+                        Input::Packet {
+                            speech: ids[0],
+                            seq,
+                        },
+                    )
+                })
+                .collect();
+            events.push((
+                1400,
+                Input::SpeechFinished {
+                    speech: ids[0],
+                    done: true,
+                },
+            ));
+            events.push((1420, Input::SpeechStarted(ids[1])));
+            events.extend((0..10).map(|seq| {
+                (
+                    1421 + u64::from(seq) * 10,
+                    Input::Packet {
+                        speech: ids[1],
+                        seq,
+                    },
+                )
+            }));
+            events.push((
+                1521,
+                Input::SpeechFinished {
+                    speech: ids[1],
+                    done: true,
+                },
+            ));
+            // A finishes real playback at 2100 (1300 + 10 * 80 ms), but its completion report
+            // arrives `lag_ms` late. B's seq 3 report arrives on time at 2420 (2100 + 4 * 80 ms),
+            // and the cut lands 10 ms later at 2430 (Onset 2030 + 400 ms hold).
+            events.push((2030, Input::Onset));
+            events.push((
+                2100 + lag_ms,
+                Input::PlayedSeq {
+                    seq: 9,
+                    speech: Some(ids[0]),
+                },
+            ));
+            events.push((
+                2300,
+                Input::Text {
+                    utterance: 1,
+                    text: "wait stop".into(),
+                    is_final: false,
+                },
+            ));
+            events.push((
+                2420,
+                Input::PlayedSeq {
+                    seq: 3,
+                    speech: Some(ids[1]),
+                },
+            ));
+            events.sort_by_key(|(at, _)| *at);
+            for (at, input) in events {
+                host.step(input, ms(t0, at));
+            }
+            host.advance_to(ms(t0, 2430));
+            let kept = host
+                .log
+                .iter()
+                .find_map(|(_, a)| match a {
+                    Action::Trim { keep, .. } => Some(keep.as_str()),
+                    _ => None,
+                })
+                .expect("expected Trim action");
+            assert_eq!(
+                kept, "Alpha one two three four five six seven eight nine. Bravo one two three",
+                "lag_ms={lag_ms}: A's report lag must not clamp B's 4 genuinely played packets"
+            );
+            let (heard, dropped) = host
+                .log
+                .iter()
+                .find_map(|(_, a)| match a {
+                    Action::Interrupted { heard, dropped, .. } => Some((*heard, *dropped)),
+                    _ => None,
+                })
+                .expect("expected Interrupted action");
+            assert_eq!((heard, dropped), (2, 0), "lag_ms={lag_ms}");
         }
     }
 }
