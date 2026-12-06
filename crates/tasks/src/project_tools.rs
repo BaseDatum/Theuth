@@ -100,6 +100,7 @@ pub struct ProjectListTool;
 impl Tool for ProjectListTool {
     const NAME: &'static str = "project_list";
     const RISK: Risk = Risk::ReadOnly;
+    const CONSUMES_SECRETS: bool = false;
     type Args = ProjectListArgs;
 
     fn description(&self) -> String {
@@ -123,6 +124,7 @@ pub struct ProjectCreateTool;
 impl Tool for ProjectCreateTool {
     const NAME: &'static str = "project_create";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = ProjectCreate;
 
     fn description(&self) -> String {
@@ -148,6 +150,7 @@ pub struct ProjectUpdateTool;
 impl Tool for ProjectUpdateTool {
     const NAME: &'static str = "project_update";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = ProjectUpdate;
 
     fn description(&self) -> String {
@@ -177,6 +180,7 @@ pub struct ProjectDeleteTool;
 impl Tool for ProjectDeleteTool {
     const NAME: &'static str = "project_delete";
     const RISK: Risk = Risk::Destructive;
+    const CONSUMES_SECRETS: bool = false;
     type Args = ProjectDeleteArgs;
 
     fn description(&self) -> String {

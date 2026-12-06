@@ -362,11 +362,24 @@ pub fn oauth_grants() -> Option<Arc<dyn ::oauth::Grants>> {
     OAUTH_GRANTS.get().cloned()
 }
 
-/// Whether any string leaf of `args` contains a placeholder. A cheap scan
+/// Whether `s` contains an unescaped `{{secret:` prefix (`\{{secret:` is escaped).
+fn mentions_str(s: &str) -> bool {
+    let mut from = 0;
+    while let Some(i) = s[from..].find("{{secret:") {
+        let start = from + i;
+        if start == 0 || s.as_bytes()[start - 1] != b'\\' {
+            return true;
+        }
+        from = start + "{{secret:".len();
+    }
+    false
+}
+
+/// Whether any string leaf of `args` contains an unescaped placeholder. A cheap scan
 /// that needs no vault: the gate uses it to raise the action to `Ask`.
 pub fn mentions(args: &serde_json::Value) -> bool {
     match args {
-        serde_json::Value::String(s) => s.contains("{{secret:"),
+        serde_json::Value::String(s) => mentions_str(s),
         serde_json::Value::Array(a) => a.iter().any(mentions),
         serde_json::Value::Object(o) => o.values().any(mentions),
         _ => false,
@@ -508,7 +521,9 @@ mod tests {
     #[test]
     fn mentions_ignores_escaped_placeholders_and_handles_utf8() {
         assert!(!mentions(&serde_json::json!({"a": r"\{{secret:GITHUB}}"})));
-        assert!(!mentions(&serde_json::json!({"a": r"é\{{secret:GITHUB}}→"})));
+        assert!(!mentions(
+            &serde_json::json!({"a": r"é\{{secret:GITHUB}}→"})
+        ));
         assert!(mentions(&serde_json::json!({"a": "é{{secret:GITHUB}}→"})));
         assert!(mentions(&serde_json::json!({
             "a": r"\{{secret:A}} {{secret:B}}"

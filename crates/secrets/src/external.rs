@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::SecretsActor;
-use crate::vault::{Vault, placeholder_re};
+use crate::vault::{Vault, is_escaped, placeholder_re};
 
 /// The backend ids the placeholder grammar knows (221 §3.2). A reference naming any other backend
 /// that no registered connection serves fails with `unknown secret backend x`.
@@ -831,6 +831,12 @@ fn external_placeholders(args: &serde_json::Value) -> Vec<Found> {
         match v {
             serde_json::Value::String(s) if s.contains("{{secret:") => {
                 for c in placeholder_re().captures_iter(s) {
+                    let Some(m) = c.get(0) else {
+                        continue;
+                    };
+                    if is_escaped(s, m.start()) {
+                        continue;
+                    }
                     let (Some(backend), Some(rest)) = (c.get(1), c.get(2)) else {
                         continue;
                     };
@@ -1141,6 +1147,12 @@ impl ::tools::secrets::Secrets for Hook {
             match v {
                 serde_json::Value::String(s) if s.contains("{{secret:") => {
                     for c in placeholder_re().captures_iter(s) {
+                        let Some(m) = c.get(0) else {
+                            continue;
+                        };
+                        if is_escaped(s, m.start()) {
+                            continue;
+                        }
                         if let (Some(backend), Some(rest)) = (c.get(1), c.get(2)) {
                             let back = c.get(5).map_or(0, |m| m.as_str().parse().unwrap_or(0));
                             if let Ok(r) = parse_ref(

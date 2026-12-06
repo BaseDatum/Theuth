@@ -74,6 +74,39 @@ pub fn placeholder_re() -> &'static Regex {
     &RE
 }
 
+/// Whether byte offset `start` in `s` is immediately preceded by an ASCII `\`.
+/// Since `b'\\'` (`0x5C`) cannot appear inside a multi-byte UTF-8 sequence,
+/// `start - 1` is always a valid char boundary whenever this returns `true`.
+pub(crate) fn is_escaped(s: &str, start: usize) -> bool {
+    start > 0 && s.as_bytes()[start - 1] == b'\\'
+}
+
+/// Strip the single escape backslash before every `\{{secret:...}}` placeholder
+/// in `args` without resolving any secret or requiring an unsealed vault.
+pub(crate) fn unescape_placeholders(args: &mut serde_json::Value) {
+    let _ = strings(args, &mut |s| {
+        if !s.contains(r"\{{secret:") {
+            return Ok(());
+        }
+        let mut out = String::new();
+        let mut last = 0;
+        let mut changed = false;
+        for m in placeholder_re().find_iter(s) {
+            if is_escaped(s, m.start()) {
+                out.push_str(&s[last..m.start() - 1]);
+                out.push_str(m.as_str());
+                last = m.end();
+                changed = true;
+            }
+        }
+        if changed {
+            out.push_str(&s[last..]);
+            *s = out;
+        }
+        Ok(())
+    });
+}
+
 /// Header of the pre-67 single-file vault, still read once for migration.
 const MAGIC: &[u8] = b"theuth-secrets-1\n";
 /// The pre-67 file; renamed to `secrets.vault.migrated` once its rows are in.
@@ -1217,11 +1250,15 @@ impl Vault {
         Ok(Some(versions))
     }
 
-    /// Replace every `{{secret:NAME}}` / `{{secret:NAME:-N}}` in every string
-    /// leaf of `args` (keys untouched); returns the count. Err on the first
-    /// unknown name or version — `args` may then be partially expanded, so
-    /// the caller must not dispatch it. An external reference is an error here
-    /// ([`Vault::expand_with`] takes the fetched values).
+    /// Replace every unescaped `{{secret:NAME}}` / `{{secret:NAME:-N}}` in every
+    /// string leaf of `args` (keys untouched); returns the count of expanded
+    /// placeholders. A single backslash immediately before a placeholder
+    /// (`\{{secret:NAME}}`) escapes it: the backslash is stripped and the
+    /// literal placeholder text is kept without resolution (double-backslash
+    /// escaping is not supported). Err on the first unknown name or version —
+    /// `args` may then be partially expanded, so the caller must not dispatch
+    /// it. An external reference is an error here ([`Vault::expand_with`] takes
+    /// the fetched values).
     pub fn expand(&self, args: &mut serde_json::Value) -> Result<usize, String> {
         self.expand_with(args, &Fetched::default())
     }
@@ -1242,39 +1279,43 @@ impl Vault {
             if !s.contains("{{secret:") {
                 return Ok(());
             }
-            if let Some(msg) = &sealed {
-                return Err(msg.clone());
-            }
-            let mut err = None;
-            let out = placeholder_re().replace_all(s, |c: &regex::Captures| -> String {
+            let mut out = String::new();
+            let mut last = 0;
+            let mut changed = false;
+            for c in placeholder_re().captures_iter(s) {
+                let m = c.get(0).expect("group 0 always exists");
+                if is_escaped(s, m.start()) {
+                    out.push_str(&s[last..m.start() - 1]);
+                    out.push_str(m.as_str());
+                    last = m.end();
+                    changed = true;
+                    continue;
+                }
+                if let Some(msg) = &sealed {
+                    return Err(msg.clone());
+                }
                 let found = match c.get(4) {
                     Some(name) => {
                         let back = c.get(5).map_or(0, |m| m.as_str().parse().unwrap_or(0));
                         lookup(&g.entries, name.as_str(), back, now)
                     }
-                    None => fetched.get(&c[0]).ok_or_else(|| {
+                    None => fetched.get(m.as_str()).ok_or_else(|| {
                         format!(
                             "{} was not resolved: external secrets expand only in a tool call",
-                            &c[0]
+                            m.as_str()
                         )
                     }),
                 };
-                match found {
-                    Ok(value) => {
-                        n += 1;
-                        value.to_owned()
-                    }
-                    Err(e) => {
-                        err.get_or_insert(e);
-                        String::new()
-                    }
-                }
-            });
-            if let Some(e) = err {
-                return Err(e);
+                let value = found?;
+                out.push_str(&s[last..m.start()]);
+                out.push_str(value);
+                last = m.end();
+                n += 1;
+                changed = true;
             }
-            if let Cow::Owned(o) = out {
-                *s = o;
+            if changed {
+                out.push_str(&s[last..]);
+                *s = out;
             }
             Ok(())
         })?;

@@ -29,7 +29,11 @@ encrypted vault you can use but never read. `secret_list()` names them with thei
 inside any tool argument — a shell command, a header, a URL, file content, an MCP tool's field — and the harness \
 swaps in the value when the tool runs; you, the transcript and the user's approval card see only the placeholder, \
 and the value is scrubbed from tool output if it echoes back. `{{secret:NAME:-1}}` is the previous version (a token \
-you just rotated). In Python keep the placeholder in a plain string, not an f-string (`{{` becomes `{`). Need a \
+you just rotated). In Python keep the placeholder in a plain string, not an f-string (`{{` becomes `{`). \
+Task fields (`task_create`, `task_update`, `task_note`, `task_draft`, `task_move`, etc.) are stored verbatim and \
+never expand placeholders; anywhere else, prefix a placeholder with a single backslash (`\\{{secret:NAME}}`) to \
+strip the backslash and pass it through literally (for example in a subagent brief that documents the syntax). \
+Need a \
 secret that does not exist? `secret_request` asks the user to type it into a masked field — or several at once \
 (username, password, one-time code) on one card with `title` + `fields`; the user may give them an expiry, after \
 which they are deleted. `secret_capture()` runs a tool and stores its output (a fresh token from a login command, \

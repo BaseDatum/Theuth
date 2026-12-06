@@ -241,6 +241,7 @@ pub struct TaskCreateTool;
 impl Tool for TaskCreateTool {
     const NAME: &'static str = "task_create";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = TaskCreateArgs;
 
     fn description(&self) -> String {
@@ -341,6 +342,7 @@ pub struct TaskInboxTool;
 impl Tool for TaskInboxTool {
     const NAME: &'static str = "task_inbox";
     const RISK: Risk = Risk::ReadOnly;
+    const CONSUMES_SECRETS: bool = false;
     type Args = TaskInboxArgs;
 
     fn description(&self) -> String {
@@ -471,6 +473,7 @@ fn age(now_ms: u64, then_ms: u64) -> String {
 impl Tool for TaskWaitingOnUserTool {
     const NAME: &'static str = "task_waiting_on_user";
     const RISK: Risk = Risk::ReadOnly;
+    const CONSUMES_SECRETS: bool = false;
     type Args = TaskWaitingOnUserArgs;
 
     fn description(&self) -> String {
@@ -530,6 +533,7 @@ pub struct TaskCheckoutTool;
 impl Tool for TaskCheckoutTool {
     const NAME: &'static str = "task_checkout";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = TaskCheckoutArgs;
 
     fn description(&self) -> String {
@@ -677,6 +681,7 @@ pub struct TaskUpdateTool;
 impl Tool for TaskUpdateTool {
     const NAME: &'static str = "task_update";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = TaskUpdateArgs;
 
     fn description(&self) -> String {
@@ -883,6 +888,7 @@ pub struct TaskMoveTool;
 impl Tool for TaskMoveTool {
     const NAME: &'static str = "task_move";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = TaskMoveArgs;
 
     fn description(&self) -> String {
@@ -1060,6 +1066,7 @@ pub struct TaskReassignTool;
 impl Tool for TaskReassignTool {
     const NAME: &'static str = "task_reassign";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = TaskReassignArgs;
 
     fn description(&self) -> String {
@@ -1115,6 +1122,7 @@ pub struct TaskMoveHomeTool;
 impl Tool for TaskMoveHomeTool {
     const NAME: &'static str = "task_move_home";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = TaskMoveHomeArgs;
 
     fn description(&self) -> String {
@@ -1183,6 +1191,7 @@ pub struct TaskNoteTool;
 impl Tool for TaskNoteTool {
     const NAME: &'static str = "task_note";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = TaskNoteArgs;
 
     fn description(&self) -> String {
@@ -1406,6 +1415,7 @@ pub struct TaskPlaceTool;
 impl Tool for TaskPlaceTool {
     const NAME: &'static str = "task_place";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = TaskPlaceArgs;
 
     fn description(&self) -> String {
@@ -1590,6 +1600,7 @@ pub struct EscalateTool;
 impl Tool for EscalateTool {
     const NAME: &'static str = "escalate";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = EscalateArgs;
 
     fn description(&self) -> String {
@@ -1689,6 +1700,7 @@ pub struct DecideTool;
 impl Tool for DecideTool {
     const NAME: &'static str = "decide";
     const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
     type Args = DecideArgs;
 
     fn description(&self) -> String {

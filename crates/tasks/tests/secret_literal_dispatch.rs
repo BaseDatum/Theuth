@@ -41,22 +41,24 @@ impl Tool for EchoSecretTool {
 #[tokio::test]
 async fn task_tools_store_placeholders_verbatim_through_registry_dispatch() {
     // Every task-board / project-board tool opts out of secret expansion.
-    assert!(!TaskCreateTool::CONSUMES_SECRETS);
-    assert!(!TaskUpdateTool::CONSUMES_SECRETS);
-    assert!(!TaskNoteTool::CONSUMES_SECRETS);
-    assert!(!TaskMoveTool::CONSUMES_SECRETS);
-    assert!(!TaskReassignTool::CONSUMES_SECRETS);
-    assert!(!TaskPlaceTool::CONSUMES_SECRETS);
-    assert!(!EscalateTool::CONSUMES_SECRETS);
-    assert!(!DecideTool::CONSUMES_SECRETS);
-    assert!(!TaskInboxTool::CONSUMES_SECRETS);
-    assert!(!TaskWaitingOnUserTool::CONSUMES_SECRETS);
-    assert!(!TaskCheckoutTool::CONSUMES_SECRETS);
-    assert!(!TaskMoveHomeTool::CONSUMES_SECRETS);
-    assert!(!ProjectListTool::CONSUMES_SECRETS);
-    assert!(!ProjectCreateTool::CONSUMES_SECRETS);
-    assert!(!ProjectUpdateTool::CONSUMES_SECRETS);
-    assert!(!ProjectDeleteTool::CONSUMES_SECRETS);
+    const {
+        assert!(!TaskCreateTool::CONSUMES_SECRETS);
+        assert!(!TaskUpdateTool::CONSUMES_SECRETS);
+        assert!(!TaskNoteTool::CONSUMES_SECRETS);
+        assert!(!TaskMoveTool::CONSUMES_SECRETS);
+        assert!(!TaskReassignTool::CONSUMES_SECRETS);
+        assert!(!TaskPlaceTool::CONSUMES_SECRETS);
+        assert!(!EscalateTool::CONSUMES_SECRETS);
+        assert!(!DecideTool::CONSUMES_SECRETS);
+        assert!(!TaskInboxTool::CONSUMES_SECRETS);
+        assert!(!TaskWaitingOnUserTool::CONSUMES_SECRETS);
+        assert!(!TaskCheckoutTool::CONSUMES_SECRETS);
+        assert!(!TaskMoveHomeTool::CONSUMES_SECRETS);
+        assert!(!ProjectListTool::CONSUMES_SECRETS);
+        assert!(!ProjectCreateTool::CONSUMES_SECRETS);
+        assert!(!ProjectUpdateTool::CONSUMES_SECRETS);
+        assert!(!ProjectDeleteTool::CONSUMES_SECRETS);
+    }
 
     let dir = tempfile::tempdir().unwrap();
     let cfg = figment::Figment::new()
@@ -220,7 +222,11 @@ async fn task_tools_store_placeholders_verbatim_through_registry_dispatch() {
     assert!(!out.is_error, "escaped echo_secret failed: {}", out.content);
     assert_eq!(
         out.content,
-        concat!("saw_known=false|text=é{{", "secret:MISSING}} and {{", "secret:KNOWN}}→")
+        concat!(
+            "saw_known=false|text=é{{",
+            "secret:MISSING}} and {{",
+            "secret:KNOWN}}→"
+        )
     );
 
     let out = invoke(
