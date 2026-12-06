@@ -16,19 +16,75 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use tauri::AppHandle;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent, ShortcutState};
 use winstream::{Host, HostConfig, LocalHost, RestoreJournal, UdsServer};
 
 /// Maximum time [`shutdown`] waits for streams to stop and windows to restore during app exit.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Default global shortcut that releases HID ("Take control") back to background mode for every
+/// active window session from any application (`⌃⌥⎋` on macOS).
+pub const RELEASE_HID_SHORTCUT: &str = "Ctrl+Alt+Escape";
+
 struct ActiveDriver {
     server: Arc<UdsServer>,
+    app: AppHandle,
+    release_shortcut: Option<Shortcut>,
 }
 
 static DRIVER: OnceLock<Mutex<Option<ActiveDriver>>> = OnceLock::new();
 
 fn slot() -> &'static Mutex<Option<ActiveDriver>> {
     DRIVER.get_or_init(|| Mutex::new(None))
+}
+
+/// Register the global [`RELEASE_HID_SHORTCUT`] (`Ctrl+Alt+Escape`) so the user can drop
+/// Take Control (HID) back to background mode from any application.
+fn register_release_shortcut(app: &AppHandle, server: &Arc<UdsServer>) -> Option<Shortcut> {
+    let sc = match RELEASE_HID_SHORTCUT.parse::<Shortcut>() {
+        Ok(sc) => sc,
+        Err(e) => {
+            tracing::warn!(
+                shortcut = RELEASE_HID_SHORTCUT,
+                error = %e,
+                "invalid Take Control release shortcut"
+            );
+            return None;
+        }
+    };
+    let srv = Arc::clone(server);
+    match app
+        .global_shortcut()
+        .on_shortcut(sc, move |_, _, ev: ShortcutEvent| {
+            if ev.state() != ShortcutState::Pressed {
+                return;
+            }
+            let srv = Arc::clone(&srv);
+            tauri::async_runtime::spawn(async move {
+                let released = srv.release_hid_control().await;
+                tracing::info!(
+                    shortcut = RELEASE_HID_SHORTCUT,
+                    released,
+                    "released Take Control (HID) via global shortcut"
+                );
+            });
+        }) {
+        Ok(()) => {
+            tracing::info!(
+                shortcut = RELEASE_HID_SHORTCUT,
+                "registered global Take Control release shortcut"
+            );
+            Some(sc)
+        }
+        Err(e) => {
+            tracing::warn!(
+                shortcut = RELEASE_HID_SHORTCUT,
+                error = %e,
+                "failed to register global Take Control release shortcut"
+            );
+            None
+        }
+    }
 }
 
 /// Start the private UDS window driver host if appropriate for this OS/session.
@@ -60,9 +116,6 @@ pub fn start(app: &AppHandle) {
         }));
     }
 
-    #[cfg(not(target_os = "macos"))]
-    let _ = app;
-
     let data_dir = crate::launch::data_dir();
 
     let host = match LocalHost::new(HostConfig::new(data_dir.clone())) {
@@ -89,9 +142,13 @@ pub fn start(app: &AppHandle) {
                 pid = server.meta().pid,
                 "started desktop UDS window driver"
             );
+            let server = Arc::new(server);
+            let release_shortcut = register_release_shortcut(app, &server);
             let mut guard = slot().lock().unwrap_or_else(|e| e.into_inner());
             *guard = Some(ActiveDriver {
-                server: Arc::new(server),
+                server,
+                app: app.clone(),
+                release_shortcut,
             });
         }
         Err(e) => {
@@ -113,6 +170,12 @@ pub fn shutdown() {
     let Some(active) = taken else {
         return;
     };
+
+    if let Some(sc) = active.release_shortcut
+        && let Err(e) = active.app.global_shortcut().unregister(sc)
+    {
+        tracing::warn!(error = %e, "failed to unregister Take Control release shortcut");
+    }
 
     #[cfg(target_os = "macos")]
     winstream::macos::vdisplay::begin_shutdown();
@@ -202,6 +265,14 @@ mod tests {
             was_minimized: false,
             vdd_activated: false,
         }
+    }
+
+    #[test]
+    fn release_hid_shortcut_parses() {
+        assert!(
+            RELEASE_HID_SHORTCUT.parse::<Shortcut>().is_ok(),
+            "failed to parse release HID shortcut: {RELEASE_HID_SHORTCUT}"
+        );
     }
 
     #[test]
