@@ -27,8 +27,8 @@ use crate::search;
 use crate::tools::ShowArgs;
 use crate::{
     Artifact, ArtifactKindStorage, ArtifactShown, ArtifactStorageStats, ClaimInvocation, Commit,
-    CommitWithSidecars, CompleteInvocation, Kind, MAX_BYTES, MAX_MODEL_BYTES, MAX_PNG_BYTES,
-    MarkInvocationUnknown, svg,
+    CommitWithSidecars, CompleteInvocation, Cursor, Kind, MAX_BYTES, MAX_MODEL_BYTES,
+    MAX_PNG_BYTES, MarkInvocationUnknown, svg,
 };
 use crate::{inline, sniff};
 
@@ -316,8 +316,20 @@ async fn recover_abandoned(pool: &SqlitePool, owners: &Path) -> anyhow::Result<(
 const COLS: &str = "call_id, id, session, name, title, kind, mime, bytes, version, \
                     source, preview, pages, origin, created_at, media_meta, source_doc, notebook, project_snapshot";
 
+/// Optional keyset pagination window for [`State::list_page`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ListPage {
+    /// Maximum number of rows to return; `None` = all rows.
+    pub limit: Option<u32>,
+    /// Return only rows strictly newer than this `(created_at, rowid)` cursor.
+    pub after: Option<Cursor>,
+    /// Return only rows strictly older than this `(created_at, rowid)` cursor.
+    pub before: Option<Cursor>,
+}
+
 #[derive(sqlx::FromRow)]
 struct ArtifactDbRow {
+    rowid: i64,
     call_id: String,
     id: String,
     session: String,
@@ -687,6 +699,7 @@ fn row_to_record(dir: &Path, r: ArtifactDbRow) -> anyhow::Result<search::Artifac
         origin: r.origin.map(PathBuf::from),
         media,
         created_at: r.created_at,
+        rowid: Some(r.rowid),
         project: r.project_snapshot.clone(),
     };
     Ok(search::ArtifactRecord {
@@ -795,23 +808,50 @@ async fn hydrate_records(records: Vec<search::ArtifactRecord>) -> Vec<Artifact> 
         .collect()
 }
 
-/// `None` → every row; `Some(&[])` → none. Newest first.
+/// `None` → every row; `Some(&[])` → none. Newest first (`created_at DESC, rowid DESC`),
+/// optionally bounded by `page` (`before`, `after`, `limit`).
 async fn select_records(
     pool: &SqlitePool,
     dir: &Path,
     sessions: Option<&[SessionId]>,
+    page: ListPage,
 ) -> anyhow::Result<Vec<search::ArtifactRecord>> {
-    if sessions.is_some_and(<[_]>::is_empty) {
+    if sessions.is_some_and(<[_]>::is_empty) || page.limit == Some(0) {
         return Ok(Vec::new());
     }
-    // Only `COLS` (a const) and a `?` list sized to `sessions` are interpolated; ids are bound.
-    let where_ = sessions.map_or(String::new(), |s| {
-        format!("WHERE session IN ({})", vec!["?"; s.len()].join(","))
-    });
-    let sql = format!("SELECT {COLS} FROM artifacts {where_} ORDER BY created_at DESC, rowid DESC");
+    // Only `COLS` (a const), fixed SQL fragments, and a `?` list sized to `sessions` are
+    // interpolated; every value is bound.
+    let mut clauses = Vec::new();
+    if let Some(s) = sessions {
+        clauses.push(format!("session IN ({})", vec!["?"; s.len()].join(",")));
+    }
+    if page.before.is_some() {
+        clauses.push("(created_at, rowid) < (?, ?)".to_owned());
+    }
+    if page.after.is_some() {
+        clauses.push("(created_at, rowid) > (?, ?)".to_owned());
+    }
+    let where_ = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", clauses.join(" AND "))
+    };
+    let limit_clause = if page.limit.is_some() { " LIMIT ?" } else { "" };
+    let sql = format!(
+        "SELECT rowid, {COLS} FROM artifacts {where_} ORDER BY created_at DESC, rowid DESC{limit_clause}"
+    );
     let mut q = sqlx::query_as::<_, ArtifactDbRow>(sqlx::AssertSqlSafe(sql));
     for s in sessions.unwrap_or_default() {
         q = q.bind(s.to_string());
+    }
+    if let Some(before) = page.before {
+        q = q.bind(before.created_at).bind(before.rowid);
+    }
+    if let Some(after) = page.after {
+        q = q.bind(after.created_at).bind(after.rowid);
+    }
+    if let Some(limit) = page.limit {
+        q = q.bind(i64::from(limit));
     }
     q.fetch_all(pool)
         .await?
@@ -820,13 +860,15 @@ async fn select_records(
         .collect()
 }
 
-/// `None` → every row; `Some(&[])` → none. Newest first, with live resolved `project`.
+/// `None` → every row; `Some(&[])` → none. Newest first, with live resolved `project`
+/// hydrated only for the returned page.
 async fn select(
     pool: &SqlitePool,
     dir: &Path,
     sessions: Option<&[SessionId]>,
+    page: ListPage,
 ) -> anyhow::Result<Vec<Artifact>> {
-    let records = select_records(pool, dir, sessions).await?;
+    let records = select_records(pool, dir, sessions, page).await?;
     Ok(hydrate_records(records).await)
 }
 
@@ -2042,6 +2084,7 @@ impl State {
             origin,
             media: media_meta,
             created_at: chrono::Utc::now().timestamp(),
+            rowid: None,
             project: project_snapshot.clone(),
         };
         // The version is assigned inside the INSERT so two parallel `show`s of one
@@ -2049,10 +2092,10 @@ impl State {
         // the same count. Plain INSERT: a record is immutable, so a colliding
         // `call_id` (e.g. an app committed under it) is refused, never replaced.
         // Only `COLS` (a const) is interpolated; every value is bound.
-        let (version,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        let (version, rowid): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "INSERT INTO artifacts ({COLS}) VALUES (?,?,?,?,?,?,?,?,\
              (SELECT COUNT(*) + 1 FROM artifacts WHERE session = ? AND name = ?),\
-             ?,?,?,?,?,?,?,?,?) RETURNING version"
+             ?,?,?,?,?,?,?,?,?) RETURNING version, rowid"
         )))
         .bind(&artifact.call_id)
         .bind(&artifact.id)
@@ -2093,6 +2136,7 @@ impl State {
             }
         })?;
         artifact.version = u32::try_from(version).unwrap_or_default();
+        artifact.rowid = Some(rowid);
         self.search.invalidate();
         if bind
             && artifact.kind == Kind::Markdown
@@ -2196,6 +2240,7 @@ impl State {
             origin: None,
             media: None,
             created_at: chrono::Utc::now().timestamp(),
+            rowid: None,
             project: project_snapshot.clone(),
         };
         if let Some(recorded) = self.recorded(&artifact).await {
@@ -2217,13 +2262,13 @@ impl State {
         // One statement: SQLite holds the write lock across the version
         // subselect and the latest-row check, so the compare-and-swap cannot
         // interleave with another insert. Only `COLS` (a const) is interpolated.
-        let inserted = sqlx::query_as::<_, (i64,)>(sqlx::AssertSqlSafe(format!(
+        let inserted = sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO artifacts ({COLS}) SELECT ?,?,?,?,?,?,?,?,\
              (SELECT COUNT(*) + 1 FROM artifacts WHERE session = ? AND name = ?),\
              ?,NULL,NULL,NULL,?,NULL,?,?,? \
              WHERE ? IS NULL OR (SELECT call_id FROM artifacts WHERE session = ? AND name = ? \
              ORDER BY version DESC LIMIT 1) = ? \
-             RETURNING version"
+             RETURNING version, rowid"
         )))
         .bind(&artifact.call_id)
         .bind(&artifact.id)
@@ -2265,7 +2310,7 @@ impl State {
                 return Err(CommitError::Other(format!("{}: index: {e}", artifact.name)));
             }
         };
-        let Some((version,)) = inserted else {
+        let Some((version, rowid)) = inserted else {
             // Zero rows also when an identical retry raced past the pre-check
             // and won: its insert moved `latest` past `expected_base`, so this
             // statement's predicate is false without a unique violation. The
@@ -2287,6 +2332,7 @@ impl State {
             });
         };
         artifact.version = u32::try_from(version).unwrap_or_default();
+        artifact.rowid = Some(rowid);
         self.search.invalidate();
         if artifact.kind == Kind::Markdown {
             self.bind_document(&artifact, &m.bytes).await;
@@ -2388,6 +2434,7 @@ impl State {
             origin: None,
             media: None,
             created_at: chrono::Utc::now().timestamp(),
+            rowid: None,
             project: project_snapshot.clone(),
         };
         if let Some(recorded) = self.recorded(&artifact).await {
@@ -2412,10 +2459,10 @@ impl State {
             .map_err(|e| CommitError::Other(format!("{}: {e:#}", artifact.name)))?;
 
         let session = artifact.session.to_string();
-        let inserted = sqlx::query_as::<_, (i64,)>(sqlx::AssertSqlSafe(format!(
+        let inserted = sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO artifacts ({COLS}) VALUES (?,?,?,?,?,?,?,?,\
              (SELECT COUNT(*) + 1 FROM artifacts WHERE session = ? AND name = ?),\
-             ?,?,NULL,NULL,?,NULL,?,?,?) RETURNING version"
+             ?,?,NULL,NULL,?,NULL,?,?,?) RETURNING version, rowid"
         )))
         .bind(&artifact.call_id)
         .bind(&artifact.id)
@@ -2435,7 +2482,7 @@ impl State {
         .bind(&project_snapshot)
         .fetch_one(&self.pool)
         .await;
-        let (version,) = match inserted {
+        let (version, rowid) = match inserted {
             Ok(v) => v,
             Err(e)
                 if e.as_database_error()
@@ -2453,6 +2500,7 @@ impl State {
             }
         };
         artifact.version = u32::try_from(version).unwrap_or_default();
+        artifact.rowid = Some(rowid);
         self.search.invalidate();
         drop(_writing);
 
@@ -2489,7 +2537,7 @@ impl State {
     pub(crate) async fn record_raw(&self, call_id: &str) -> Result<search::ArtifactRecord, String> {
         // Only `COLS` (a const) is interpolated; the id is bound.
         let row: Option<ArtifactDbRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT {COLS} FROM artifacts WHERE call_id = ?"
+            "SELECT rowid, {COLS} FROM artifacts WHERE call_id = ?"
         )))
         .bind(call_id)
         .fetch_optional(&self.pool)
@@ -2505,7 +2553,7 @@ impl State {
             return Ok(a);
         }
         let row: Option<ArtifactDbRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT {COLS} FROM artifacts WHERE id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1"
+            "SELECT rowid, {COLS} FROM artifacts WHERE id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1"
         )))
         .bind(card)
         .fetch_optional(&self.pool)
@@ -2596,7 +2644,7 @@ impl State {
     ) -> Result<Option<search::ArtifactRecord>, String> {
         // Only `COLS` (a const) is interpolated; the keys are bound.
         let row: Option<ArtifactDbRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT {COLS} FROM artifacts WHERE session = ? AND name = ? ORDER BY version DESC LIMIT 1"
+            "SELECT rowid, {COLS} FROM artifacts WHERE session = ? AND name = ? ORDER BY version DESC LIMIT 1"
         )))
         .bind(session.to_string())
         .bind(name)
@@ -2669,12 +2717,13 @@ impl State {
             origin: None,
             media: None,
             created_at,
+            rowid: None,
             project: project_snapshot.clone(),
         };
-        let (version,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        let (version, rowid): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "INSERT INTO artifacts ({COLS}) VALUES (?,?,?,?,?,?,?,?,\
              (SELECT COUNT(*) + 1 FROM artifacts WHERE session = ? AND name = ?),\
-             NULL,NULL,NULL,NULL,?,NULL,?,?,?) RETURNING version"
+             NULL,NULL,NULL,NULL,?,NULL,?,?,?) RETURNING version, rowid"
         )))
         .bind(&artifact.call_id)
         .bind(&artifact.id)
@@ -2694,6 +2743,7 @@ impl State {
         .await
         .map_err(|e| format!("{name}: index: {e}"))?;
         artifact.version = u32::try_from(version).unwrap_or_default();
+        artifact.rowid = Some(rowid);
         self.search.invalidate();
         drop(_writing);
         tracing::info!(target: "artifact", kind = "markdown", bytes = artifact.bytes, version = artifact.version, ok = true, "edit");
@@ -2870,8 +2920,21 @@ impl State {
         session: Option<SessionId>,
         descendants: bool,
     ) -> anyhow::Result<Vec<Artifact>> {
+        self.list_page(session, descendants, ListPage::default())
+            .await
+    }
+
+    /// Keyset-paginated [`State::list`]: applies `page` (`before`, `after`,
+    /// `limit`) in SQL over `(created_at DESC, rowid DESC)` and hydrates
+    /// `project` only for the returned rows.
+    pub async fn list_page(
+        &self,
+        session: Option<SessionId>,
+        descendants: bool,
+        page: ListPage,
+    ) -> anyhow::Result<Vec<Artifact>> {
         let Some(session) = session else {
-            return select(&self.pool, &self.dir, None).await;
+            return select(&self.pool, &self.dir, None, page).await;
         };
         let mut sessions = vec![session];
         if descendants
@@ -2880,7 +2943,7 @@ impl State {
         {
             sessions.extend(tree.into_iter().map(|a| a.id));
         }
-        select(&self.pool, &self.dir, Some(&sessions)).await
+        select(&self.pool, &self.dir, Some(&sessions), page).await
     }
 
     /// The record `call_id` names, or `Err` when there is none or its owning
@@ -2910,7 +2973,7 @@ impl State {
             let pool = pool.clone();
             let dir = dir.clone();
             Box::pin(async move {
-                let rows = select_records(&pool, &dir, None)
+                let rows = select_records(&pool, &dir, None, ListPage::default())
                     .await
                     .map_err(|e| format!("artifacts unreadable: {e:#}"))?;
                 let alive = search::alive_sessions().await?;
@@ -5148,5 +5211,285 @@ mod tests {
         // Sweep must keep the copied provenance sidecar.
         assert_eq!(state.sweep().await.unwrap(), 0);
         assert!(stored_prov_path.is_file());
+    }
+
+    async fn seed_timed_artifacts(state: &State, session: SessionId, timestamps: &[i64]) {
+        for (i, &ts) in timestamps.iter().enumerate() {
+            let call_id = format!("call-page-{i}");
+            let shown = state
+                .show(
+                    session,
+                    call_id.clone(),
+                    ShowArgs {
+                        name: Some(format!("doc-{i}.txt")),
+                        content: Some(format!("body {i}")),
+                        ..ShowArgs::default()
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(shown.artifact.rowid.is_some());
+            sqlx::query("UPDATE artifacts SET created_at = ? WHERE call_id = ?")
+                .bind(ts)
+                .bind(&call_id)
+                .execute(&state.pool)
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn list_page_before_splits_same_created_at_tie_without_gaps_or_dupes() {
+        let (state, _dir) = open().await;
+        let session = SessionId::new();
+        // Seven rows including a 3-way tie at 2000 and a 2-way tie at 3000.
+        seed_timed_artifacts(&state, session, &[1000, 2000, 2000, 2000, 3000, 3000, 4000]).await;
+
+        let full = state.list(Some(session), false).await.unwrap();
+        assert_eq!(full.len(), 7);
+        // Omitted pagination parameters match the unbounded list identically.
+        let omitted = state
+            .list_page(Some(session), false, ListPage::default())
+            .await
+            .unwrap();
+        let full_keys: Vec<(String, i64, i64)> = full
+            .iter()
+            .map(|a| (a.call_id.clone(), a.created_at, a.rowid.expect("rowid")))
+            .collect();
+        let omitted_keys: Vec<(String, i64, i64)> = omitted
+            .iter()
+            .map(|a| (a.call_id.clone(), a.created_at, a.rowid.expect("rowid")))
+            .collect();
+        assert_eq!(omitted_keys, full_keys);
+        // Strictly descending by (created_at, rowid).
+        for pair in full_keys.windows(2) {
+            assert!((pair[0].1, pair[0].2) > (pair[1].1, pair[1].2));
+        }
+
+        // Page with limit = 2 so page boundaries split both the 3000 tie and the 2000 tie.
+        for limit in [2u32, 3u32] {
+            let mut collected = Vec::new();
+            let mut before = None;
+            let mut pages = 0;
+            loop {
+                let page = state
+                    .list_page(
+                        Some(session),
+                        false,
+                        ListPage {
+                            limit: Some(limit),
+                            after: None,
+                            before,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                if page.is_empty() {
+                    break;
+                }
+                assert!(page.len() <= limit as usize);
+                before = page.last().unwrap().cursor();
+                assert!(before.is_some());
+                collected.extend(
+                    page.into_iter()
+                        .map(|a| (a.call_id, a.created_at, a.rowid.expect("rowid"))),
+                );
+                pages += 1;
+                assert!(pages <= 10, "pagination did not terminate");
+            }
+            assert_eq!(collected, full_keys, "limit={limit}");
+        }
+
+        // Explicit limit = 0 returns empty without error.
+        let empty = state
+            .list_page(
+                Some(session),
+                false,
+                ListPage {
+                    limit: Some(0),
+                    after: None,
+                    before: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(empty.is_empty());
+    }
+
+    #[tokio::test]
+    async fn list_page_after_returns_only_newer_rows_in_order() {
+        let (state, _dir) = open().await;
+        let session = SessionId::new();
+        seed_timed_artifacts(&state, session, &[1000, 2000, 2000, 2000, 3000, 3000, 4000]).await;
+
+        let full = state.list(Some(session), false).await.unwrap();
+        let ids = |xs: &[Artifact]| -> Vec<String> { xs.iter().map(|a| a.call_id.clone()).collect() };
+
+        // Cursor in the middle of the 3-way tie at created_at = 2000 (index 4 in DESC order).
+        let mid_tie_cursor = full[4].cursor().expect("cursor");
+        assert_eq!(mid_tie_cursor.created_at, 2000);
+        let newer = state
+            .list_page(
+                Some(session),
+                false,
+                ListPage {
+                    limit: None,
+                    after: Some(mid_tie_cursor),
+                    before: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ids(&newer), ids(&full[..4]));
+
+        // Cursor at newest row returns empty.
+        let none_newer = state
+            .list_page(
+                Some(session),
+                false,
+                ListPage {
+                    limit: None,
+                    after: full[0].cursor(),
+                    before: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(none_newer.is_empty());
+
+        // Cursor at oldest row returns every other row, newest first.
+        let all_newer = state
+            .list_page(
+                Some(session),
+                false,
+                ListPage {
+                    limit: None,
+                    after: full.last().unwrap().cursor(),
+                    before: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ids(&all_newer), ids(&full[..full.len() - 1]));
+
+        // Combining after + before + limit returns the bounded slice in DESC order.
+        let windowed = state
+            .list_page(
+                Some(session),
+                false,
+                ListPage {
+                    limit: Some(2),
+                    after: full[5].cursor(),
+                    before: full[1].cursor(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ids(&windowed), ids(&full[2..4]));
+    }
+
+    #[tokio::test]
+    async fn list_message_and_artifact_serde_backcompat() {
+        // Legacy List payload without limit/after/before still deserializes cleanly.
+        let list: crate::List =
+            serde_json::from_str(r#"{"session":null,"descendants":false}"#).unwrap();
+        assert_eq!(list.session, None);
+        assert!(!list.descendants);
+        assert_eq!(list.limit, None);
+        assert_eq!(list.after, None);
+        assert_eq!(list.before, None);
+
+        // Artifact without rowid deserializes with rowid: None and omits it when serialized.
+        let (state, _dir) = open().await;
+        let session = SessionId::new();
+        let shown = state
+            .show(
+                session,
+                "call-serde-1".into(),
+                ShowArgs {
+                    name: Some("note.txt".into()),
+                    content: Some("hello".into()),
+                    ..ShowArgs::default()
+                },
+            )
+            .await
+            .unwrap();
+        let mut v = serde_json::to_value(&shown.artifact).unwrap();
+        assert!(v.get("rowid").and_then(|r| r.as_i64()).is_some());
+        v.as_object_mut().unwrap().remove("rowid");
+        let legacy: Artifact = serde_json::from_value(v).unwrap();
+        assert_eq!(legacy.rowid, None);
+        let reserialized = serde_json::to_value(&legacy).unwrap();
+        assert!(reserialized.get("rowid").is_none());
+    }
+
+    #[tokio::test]
+    async fn list_actor_message_pages_with_limit_before_after() {
+        use kameo::actor::Spawn as _;
+
+        let (state, _dir) = open().await;
+        let state = Arc::new(state);
+        let session = SessionId::new();
+        seed_timed_artifacts(&state, session, &[100, 200, 200, 300]).await;
+
+        let actor = crate::ArtifactActor::spawn(crate::ArtifactActor::new(Arc::new(
+            Stores::new(state.clone()),
+        )));
+
+        // Omitted pagination parameters return all 4 rows, newest first.
+        let all = actor
+            .ask(crate::List {
+                session: Some(session),
+                descendants: false,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 4);
+
+        // Page 1 (limit 2) splits the created_at = 200 tie.
+        let p1 = actor
+            .ask(crate::List {
+                session: Some(session),
+                descendants: false,
+                limit: Some(2),
+                after: None,
+                before: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(p1.len(), 2);
+        assert_eq!(p1[0].call_id, all[0].call_id);
+        assert_eq!(p1[1].call_id, all[1].call_id);
+
+        // Page 2 with before = last row of page 1 gets the remaining 2 rows.
+        let p2 = actor
+            .ask(crate::List {
+                session: Some(session),
+                descendants: false,
+                limit: Some(2),
+                after: None,
+                before: p1.last().unwrap().cursor(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(p2.len(), 2);
+        assert_eq!(p2[0].call_id, all[2].call_id);
+        assert_eq!(p2[1].call_id, all[3].call_id);
+
+        // `after` returns only rows newer than p2[0] (the older half of the 200 tie).
+        let newer = actor
+            .ask(crate::List {
+                session: Some(session),
+                descendants: false,
+                limit: None,
+                after: p2[0].cursor(),
+                before: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(newer.len(), 2);
+        assert_eq!(newer[0].call_id, all[0].call_id);
+        assert_eq!(newer[1].call_id, all[1].call_id);
     }
 }
