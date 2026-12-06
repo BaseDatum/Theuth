@@ -1171,11 +1171,15 @@ impl Shared {
             .filter(|r| !r.is_empty() && *r != AgentName::DEFAULT && *r != "user")
         {
             chain.push(next.to_owned());
-            if next == name || !visited.insert(next.to_owned()) {
+            if next == name {
                 return Err(format!(
                     "reports_to cycle: {} (cannot form a reporting cycle)",
                     chain.join(" → ")
                 ));
+            }
+            if !visited.insert(next.to_owned()) {
+                // Pre-existing loop elsewhere that does not contain `name`; stop walking and accept.
+                break;
             }
             cur = next.to_owned();
         }

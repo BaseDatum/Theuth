@@ -196,14 +196,14 @@ pub fn render(f: &AgentFile) -> String {
     if f.reports_to != AgentName::DEFAULT {
         s.push_str(&format!("reports_to: {}\n", f.reports_to.trim()));
     }
-    if let Some(m) = &f.model {
-        s.push_str(&format!("model: {}\n", m.trim()));
+    if let Some(m) = f.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        s.push_str(&format!("model: {m}\n"));
     }
-    if let Some(e) = &f.effort {
-        s.push_str(&format!("effort: {}\n", e.trim()));
+    if let Some(e) = f.effort.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+        s.push_str(&format!("effort: {e}\n"));
     }
-    if let Some(t) = &f.tools {
-        s.push_str(&format!("tools: {}\n", t.trim()));
+    if let Some(t) = f.tools.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        s.push_str(&format!("tools: {t}\n"));
     }
     if let Some(m) = &f.mcp {
         s.push_str(&format!("mcp: [{}]\n", m.join(", ")));
@@ -211,14 +211,24 @@ pub fn render(f: &AgentFile) -> String {
     if f.budget != Budget::None {
         s.push_str(&format!("budget: {}\n", f.budget));
     }
-    if let Some(c) = &f.capabilities {
-        s.push_str(&format!("capabilities: {}\n", yaml_str(c.trim())));
+    if let Some(c) = f
+        .capabilities
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+    {
+        s.push_str(&format!("capabilities: {}\n", yaml_str(c)));
     }
     if f.paused {
         s.push_str("paused: true\n");
     }
-    if let Some(p) = &f.proposed_by {
-        s.push_str(&format!("proposed_by: {}\n", p.trim()));
+    if let Some(p) = f
+        .proposed_by
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        s.push_str(&format!("proposed_by: {p}\n"));
     }
     if !f.runs_in.is_any() {
         s.push_str(&format!("runs_in: {}\n", f.runs_in));
@@ -250,11 +260,21 @@ pub fn render(f: &AgentFile) -> String {
     if let Some(p) = f.profile {
         s.push_str(&format!("profile: {p}\n"));
     }
-    if let Some(m) = &f.memory_model {
-        s.push_str(&format!("memory_model: {}\n", m.trim()));
+    if let Some(m) = f
+        .memory_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        s.push_str(&format!("memory_model: {m}\n"));
     }
-    if let Some(e) = &f.memory_effort {
-        s.push_str(&format!("memory_effort: {}\n", yaml_str(e.trim())));
+    if let Some(e) = f
+        .memory_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+    {
+        s.push_str(&format!("memory_effort: {}\n", yaml_str(e)));
     }
     if f.streams > 1 {
         s.push_str(&format!("streams: {}\n", f.streams));
@@ -1043,5 +1063,30 @@ mod tests {
         root_json.as_object_mut().unwrap().remove("suggestions");
         let root_de: AgentFile = serde_json::from_value(root_json).unwrap();
         assert!(root_de.suggestions);
+    }
+
+    #[test]
+    fn render_skips_empty_optional_string_fields() {
+        let mut f = parse("ops", "Ops.").unwrap();
+        f.model = Some(String::new());
+        f.effort = Some("   ".into());
+        f.tools = Some(String::new());
+        f.capabilities = Some(" \t ".into());
+        f.proposed_by = Some(String::new());
+        f.memory_model = Some(String::new());
+        f.memory_effort = Some(" ".into());
+        let rendered = render(&f);
+        assert_eq!(rendered, "Ops.\n");
+        for key in [
+            "model:",
+            "effort:",
+            "tools:",
+            "capabilities:",
+            "proposed_by:",
+            "memory_model:",
+            "memory_effort:",
+        ] {
+            assert!(!rendered.contains(key), "unexpected {key} in:\n{rendered}");
+        }
     }
 }

@@ -835,6 +835,13 @@ fn theuth_desk_cannot_edit_theuth_own_settings_but_owner_chat_can() {
         .unwrap();
         let seed = tool.call(seed_args, h.cx(owner_chat)).await.unwrap();
         assert!(!seed.is_error, "owner seed failed: {}", seed.content);
+        assert!(
+            seed.content.contains("config.yaml")
+                && seed.content.contains("roster.theuth")
+                && !seed.content.contains("agents/theuth.md"),
+            "theuth reply must name config.yaml roster.theuth: {}",
+            seed.content
+        );
         let before = h
             .actor
             .ask(GetAgent(AgentName::DEFAULT.into()))
@@ -932,6 +939,13 @@ fn theuth_desk_cannot_edit_theuth_own_settings_but_owner_chat_can() {
         assert!(
             !owner_out.is_error,
             "owner edit failed: {}",
+            owner_out.content
+        );
+        assert!(
+            owner_out.content.contains("config.yaml")
+                && owner_out.content.contains("roster.theuth")
+                && !owner_out.content.contains("agents/theuth.md"),
+            "theuth reply must name config.yaml roster.theuth: {}",
             owner_out.content
         );
         let after_owner = h
@@ -1366,6 +1380,87 @@ fn agent_put_clear_values_reset_fields_to_default_while_omitted_keeps() {
         assert_eq!(
             owner_after.tools, owner_before.tools,
             "omitted tools kept for owner chat too"
+        );
+    });
+}
+
+#[test]
+fn unrelated_existing_loop_does_not_block_moving_another_agent_under_it() {
+    with_engine_lock(async {
+        let h = Harness::start(
+            "unrelated-loop-reports-to",
+            &[
+                ("a", "---\ntitle: A\nreports_to: b\n---\nAgent A.\n"),
+                ("b", "---\ntitle: B\nreports_to: a\n---\nAgent B.\n"),
+                ("c", "---\ntitle: C\n---\nAgent C.\n"),
+            ],
+        )
+        .await;
+        let theuth_desk = runtime::SessionId::new();
+        h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
+        let tool = AgentPutTool(h.shared.clone());
+        let server = h.rpc_server();
+
+        // Moving `c` under `a` succeeds even though `a <-> b` already form a loop elsewhere.
+        let move_c = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("c", "C", Some("a"), "Agent C."),
+                    paused: None,
+                },
+                h.cx(theuth_desk),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !move_c.is_error,
+            "moving c under a must succeed despite unrelated a <-> b loop: {}",
+            move_c.content
+        );
+        assert_eq!(
+            h.actor.ask(GetAgent("c".into())).await.unwrap().reports_to,
+            "a"
+        );
+
+        // Moving `c` under `b` via RPC also succeeds (neither involves `c` in a cycle).
+        let mut c_file = server.agent_get("c".into()).await.unwrap();
+        c_file.reports_to = "b".into();
+        server.agent_put(c_file.clone()).await.unwrap();
+        assert_eq!(server.agent_get("c".into()).await.unwrap().reports_to, "b");
+
+        // Move `c` back under `a`, then verify moving `a` under `c` IS refused (forms a -> c -> a).
+        c_file.reports_to = "a".into();
+        server.agent_put(c_file).await.unwrap();
+        assert_eq!(server.agent_get("c".into()).await.unwrap().reports_to, "a");
+
+        let cycle_tool = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("a", "A", Some("c"), "Agent A."),
+                    paused: None,
+                },
+                h.cx(theuth_desk),
+            )
+            .await
+            .unwrap();
+        assert!(
+            cycle_tool.is_error,
+            "moving a under c must fail (a -> c -> a)"
+        );
+        assert!(
+            cycle_tool.content.contains("cycle") && cycle_tool.content.contains("a → c → a"),
+            "expected a → c → a cycle error: {}",
+            cycle_tool.content
+        );
+
+        // Moving `b` under `c` also creates a cycle (b -> c -> a -> b) and must fail via RPC.
+        let mut b_file = server.agent_get("b".into()).await.unwrap();
+        b_file.reports_to = "c".into();
+        let cycle_rpc = server.agent_put(b_file).await.unwrap_err();
+        assert!(
+            cycle_rpc.message().contains("cycle") && cycle_rpc.message().contains("b → c → a → b"),
+            "expected b → c → a → b cycle error: {}",
+            cycle_rpc.message()
         );
     });
 }

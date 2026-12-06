@@ -479,6 +479,9 @@ impl Tool for AgentPutTool {
                         Err(e) => return Ok(ToolOutput::err(e.to_string())),
                     }
                 }
+                if name.is_default() {
+                    return Ok(ToolOutput::ok("updated config.yaml roster.theuth"));
+                }
                 Ok(ToolOutput::ok(format!(
                     "{} agents/{name}.md ({})",
                     if existed { "replaced" } else { "hired" },
