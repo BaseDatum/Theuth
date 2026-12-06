@@ -10,6 +10,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { LOCAL, useEngines } from '@/link/engines'
 import { initTheme, setTheme } from '@/lib/theme'
+import { installTrace } from '@/lib/trace'
 import { routeTree } from '@/routeTree.gen'
 import type { Api } from '@/rpc/bindings/client'
 import type { SessionSummary } from '@/rpc/bindings/method.agent.output'
@@ -68,6 +69,7 @@ export type Boot = {
 /** Mount the real app at `/c/<chat>` with a fake engine; resolves with the router. */
 export function bootRealApp({ chat, path, rows }: Boot) {
   initTheme()
+  installTrace()
   setTheme(query.has('light') ? 'light' : 'dark')
   const events: string[] = []
   const shell: string[] = []

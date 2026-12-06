@@ -4,7 +4,7 @@ import { getVersion } from '@tauri-apps/api/app'
 import { listen } from '@tauri-apps/api/event'
 import { disable, enable, isEnabled } from '@tauri-apps/plugin-autostart'
 import { LoaderCircle, RefreshCw } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { notify } from '@/lib/notify'
 import { Row, Section, errorText, useAction } from '@/components/settings/shared'
 import { Button } from '@/components/ui/button'
@@ -29,6 +29,7 @@ import {
 } from '@/lib/updateChannel'
 import { cn } from '@/lib/utils'
 import { INITIAL, diagnostics } from '@/lib/link-status'
+import { setTrace, subscribeTrace, traceOn, traceText } from '@/lib/trace'
 import { LOCAL, useEngines } from '@/link/engines'
 import { useConnection } from '@/store/connection'
 import { useOnboardingHere } from '@/components/onboarding/OnboardingHost'
@@ -353,6 +354,7 @@ export function App() {
         </Section>
       )}
       <LinkDiagnostics />
+      <InteractionTrace />
     </>
   )
 }
@@ -373,6 +375,30 @@ function LinkDiagnostics() {
       }
     >
       <pre className="font-mono text-[13px] whitespace-pre-wrap break-all text-fg-secondary">{text}</pre>
+    </Section>
+  )
+}
+
+/**
+ * Settings › General › App › Interaction trace (`lib/trace.ts`, qa steps in its header): an opt-in recorder of pointer, key and
+ * focus events and of tab, menu and Open in CLI calls: ids, roles and booleans only, never text. The switch is
+ * localStorage `theuth.trace`; while it is on the records also reach the engine log (`ui-trace` lines) and Copy trace puts the last
+ * 500 on the clipboard for a bug report.
+ */
+function InteractionTrace() {
+  const on = useSyncExternalStore(subscribeTrace, traceOn)
+  return (
+    <Section
+      title="Diagnostics"
+      actions={
+        <Button variant="outline" size="sm" disabled={!on} onClick={() => navigator.clipboard.writeText(traceText()).then(() => notify.message('Copied'), () => notify.error('Copy failed'))}>
+          Copy trace
+        </Button>
+      }
+    >
+      <Row label="Interaction trace" description="Record clicks, key presses and focus moves (ids and roles only, no text) for a bug report. Also written to the engine log while on.">
+        <Switch checked={on} onCheckedChange={(v) => setTrace(v)} aria-label="Interaction trace" />
+      </Row>
     </Section>
   )
 }

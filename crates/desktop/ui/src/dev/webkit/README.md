@@ -27,7 +27,8 @@ Script commands: see the header of `wk.swift` (`open`, `clear`, `wait`, `eval`, 
 `move`/`click` take a JS expression that returns `[x, y]` in CSS pixels of the viewport.
 
 Fixtures: `tab-close-fixture.html` (`?blur` blurs the selected terminal's xterm, `?ends` opens the tiles the way Open in CLI does),
-`session-menu-child-fixture.html` (`?parent`, `?both`); `?light` for the light theme.
+`session-menu-child-fixture.html` (`?parent`, `?both`), `trace-settings-fixture.html` (`?on`); `?light` for the light theme. Add
+`?theuth.trace=1` to any of them to record the interaction trace (`lib/trace.ts`; `window.__theuthTrace`).
 
 Machine notes: the run makes its window key, which makes the harness app frontmost for the length of a run; `finish` re-activates the app
 that was in front. Another app taking focus mid-run (`window-blur`, `REKEY` in the output) is re-keyed before the next click and counted.
