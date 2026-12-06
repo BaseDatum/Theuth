@@ -112,6 +112,20 @@ test('activating a chat tab (click, keyboard) focuses it and moves the URL; clos
   expect(state().close('c')).toBe('a')
 })
 
+test('the first full press (down, up, click) on an inactive tab’s × in an unfocused panel closes that tab, not just activates it', async () => {
+  ws.dock('b', { into: panel('a') })
+  state().place('a', 'c', 'right')
+  expect(shape()).toBe('x(a|b*, c)')
+  expect(state().focused).toBe('c')
+  const close = tab('a').querySelector('[data-trellis-part="tab-close"]')!
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+    const init = { bubbles: true, cancelable: true, button: 0, pointerId: 1 }
+    close.dispatchEvent(new MouseEvent(type, init))
+    await Promise.resolve()
+  }
+  expect(shape()).toBe('x(b, c)')
+})
+
 test('a route to a chat behind another tab brings its tab to the front', () => {
   ws.dock('b', { into: panel('a') })
   expect(shape()).toBe('a|b*')

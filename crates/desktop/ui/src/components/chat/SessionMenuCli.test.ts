@@ -168,3 +168,25 @@ test('Open in CLI for chat s2 still opens its tile and types `t --resume s2` aft
   const term = useUserTerminals.getState().terminals.find((t) => t.shell === shell)!
   expect(usePanes.getState().leaves).toContain(tileLeaf(tileId('view', '', terminalPath(term))))
 })
+
+/** One mouse press as a browser dispatches it, each event in its own act (a re-render may run between them). */
+const press = async (el: Element) => {
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+    const init = { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse', pointerId: 1, isPrimary: true } as MouseEventInit
+    await act(async () => void el.dispatchEvent(new MouseEvent(type, init)))
+  }
+}
+
+test('a real mouse press opens the menu and the first full press (down, up, click) on Open in CLI runs it', async () => {
+  tiling(['s1'])
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  await act(async () => root.render(h(QueryClientProvider, { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) }, h(SessionMenu, { session: 's1' }))))
+  await press(host.querySelector('[aria-label="Session menu"]')!)
+  await vi.waitFor(() => expect(document.querySelector('[role="menuitem"]')).not.toBeNull())
+  await act(async () => void (await new Promise((r) => setTimeout(r, 50))))
+  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((m) => m.textContent === 'Open in CLI')!
+  await press(item)
+  await vi.waitFor(() => expect(shellInput).toHaveBeenCalledTimes(1))
+  await act(async () => root.unmount())
+})
