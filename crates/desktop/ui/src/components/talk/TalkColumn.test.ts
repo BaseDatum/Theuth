@@ -9,7 +9,7 @@ vi.mock('@/lib/speech', () => ({
   setTalk: () => undefined,
   stop: () => undefined,
   release: () => Promise.resolve(),
-  playedSeq: () => null,
+  playedPosition: () => null,
   unlock: () => 'ctx',
   speakerSource: () => ({ source: { subscribe: () => () => undefined }, dispose: () => undefined }),
 }))

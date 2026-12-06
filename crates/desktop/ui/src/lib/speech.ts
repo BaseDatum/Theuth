@@ -70,24 +70,46 @@ export function speakerSource(): VisualSource {
     },
   }
 }
-let dec: OpusDecoder<OpusDecoderSampleRate> | null = null
-/** Rate of the utterance's packets. */
-let rate = SAMPLE_RATE
-/** `ctx` time the next packet starts at. */
+/** `prime`'s decoder: warms the wasm before the utterance's id and rate are known; `begin` replaces it. */
+let warm: OpusDecoder<OpusDecoderSampleRate> | null = null
+/** `ctx` time the next packet starts at; carries over between utterances, so queued sentences join with no gap and no overlap. */
 let next = 0
-/** Utterance being played; packets for any other id are late and dropped. */
-let id: string | null = null
+
 /**
- * Sources scheduled and not yet ended. `cut` stops them: a source that is merely disconnected, or left
- * scheduled through `suspend`, plays on (iOS: from where it stopped) the next time the context resumes —
- * which is why `unlock` cuts whatever a non-running context still holds (117 D2).
+ * One utterance of the playback queue. Every packet is routed to its entry by the packet's own `SpeechId`, never
+ * to "the current decoder": a talk's `SpeechStarted` for sentence N+1 lands in the same dispatch batch as the last
+ * packets of sentence N, and must not discard them.
  */
-const active = new Set<AudioBufferSourceNode>()
+type Entry = {
+  speech: string
+  /** Rate of the utterance's packets. */
+  rate: number
+  /** Freed once the utterance is `finished` and every pushed packet has been decoded (`pending` is 0). */
+  dec: OpusDecoder<OpusDecoderSampleRate> | null
+  /** Packets pushed whose decode + schedule has not run yet (behind the decoder's `ready`, or behind an earlier entry's). */
+  pending: number
+  /** Packets decoder-ready but held until every earlier entry has scheduled its own: the order of the queue is the order of the audio. */
+  waiting: (() => void)[]
+  /** `SpeechFinished` seen (any reason): no packets are coming. */
+  finished: boolean
+  /**
+   * Sources scheduled and not yet ended. `cut` stops them: a source that is merely disconnected, or left
+   * scheduled through `suspend`, plays on (iOS: from where it stopped) the next time the context resumes —
+   * which is why `unlock` cuts whatever a non-running context still holds (117 D2).
+   */
+  sources: Set<AudioBufferSourceNode>
+  /** Highest `seq` of this utterance whose packet has finished playing; `-1` before the first. */
+  played: number
+  /** `cut` dropped the entry: its late decodes are ignored. */
+  dead: boolean
+}
 /**
- * Utterance whose every packet is published (`SpeechFinished { done }`); it ends when `active` drains, and the
- * `speak` hold goes `TAIL_MS` later (117 D1): `onended` is the end of rendering, not of what the speaker plays.
+ * Utterances in play order (the playback queue), oldest first. An entry leaves once it is finished and its last source ended (memory
+ * stays bounded by the sentences in flight); `cut` empties it.
  */
-let done: string | null = null
+const playing: Entry[] = []
+/** The (speech, seq) the last retired entry ended on: the position once nothing is left to play. */
+let lastPlayed: { speech: string; seq: number } | null = null
 /**
  * 117 D1: what `onended` does not account for — WebKit's render-ahead ring buffer and the device output latency
  * (`armTail` adds `outputLatency` on top). Suspending on the spot froze the last words in the output path, to come
@@ -129,7 +151,7 @@ export function unlock(use: Use): AudioContext {
   // `interrupted` is, even then: WebKit's resume stays pending until the interruption ends.
   const frozen = ctx !== null && ctx.state !== 'running' && !(resuming !== null && ctx.state === 'suspended')
   if (uses.size === 0 || frozen) {
-    if (frozen && use !== 'speak' && (id !== null || active.size > 0)) abandon()
+    if (frozen && use !== 'speak' && playing.length > 0) abandon()
     cut()
   }
   if (use === 'speak') clearTail()
@@ -168,17 +190,22 @@ export async function release(use: Use): Promise<void> {
   session()
 }
 
-/** Stop every scheduled source and forget the utterance's schedule; `drain` never fires for them. */
+/** Stop every scheduled source, free every decoder and forget the queue; no `drain` fires for them. */
 function cut(): void {
-  for (const src of active) {
-    src.onended = null
-    src.stop()
-    src.disconnect()
+  for (const e of playing) {
+    e.dead = true
+    for (const src of e.sources) {
+      src.onended = null
+      src.stop()
+      src.disconnect()
+    }
+    e.sources.clear()
+    e.dec?.free()
+    e.dec = null
   }
-  active.clear()
-  done = null
+  playing.length = 0
+  lastPlayed = null
   next = 0
-  sched.length = 0
   if (heardNow !== null) {
     heardNow = null
     onHeard?.(null, true)
@@ -186,18 +213,17 @@ function cut(): void {
 }
 
 /**
- * Utterances scheduled, oldest first, with the sources of each still to end: the head is what the speaker plays
- * NOW. A talk's sentences arrive seconds ahead of playback (synthesis outruns speech), so the agent subtitle
- * follows this, not the engine's `Saying` (TALK-UI-A A1); `onHeard` is the talk store's callback.
+ * The utterance the speaker plays NOW is the oldest with a source not ended. A talk's sentences arrive seconds
+ * ahead of playback (synthesis outruns speech), so the agent subtitle follows this, not the engine's `Saying`
+ * (TALK-UI-A A1); `onHeard` is the talk store's callback.
  */
-const sched: { speech: string; left: number }[] = []
 let heardNow: string | null = null
 /** `cut`: the `null` is a stop (`Flush`, a new read-aloud), not the tail running out. */
 let onHeard: ((speech: string | null, cut?: boolean) => void) | null = null
 
 /** Report a change of the utterance heard. An empty schedule with packets still to come (underrun) is not the end. */
 function heard(): void {
-  const head = sched[0]?.speech ?? null
+  const head = playing.find((e) => e.sources.size > 0)?.speech ?? null
   if (head === null && heardNow !== null && mine.has(heardNow)) return
   if (head === heardNow) return
   heardNow = head
@@ -207,7 +233,7 @@ function heard(): void {
 /** Unlock Web Audio on the click that starts speak (43 §2.3) and warm the decoder during the RPC round-trip. */
 export function prime(sampleRate = SAMPLE_RATE): void {
   unlock('speak')
-  if (!dec) dec = new OpusDecoder({ channels: 1, sampleRate: sampleRate as OpusDecoderSampleRate })
+  if (!warm) warm = new OpusDecoder({ channels: 1, sampleRate: sampleRate as OpusDecoderSampleRate })
 }
 
 /** Begin utterance `speech`: cut previous audio, keep the unlocked context, open a decoder. */
@@ -227,79 +253,116 @@ function startQueued(speech: string, sampleRate: number): void {
 }
 
 function begin(speech: string, sampleRate: number): void {
-  id = speech
-  rate = sampleRate
-  played = -1
-  dec?.free()
-  dec = new OpusDecoder({ channels: 1, sampleRate: sampleRate as OpusDecoderSampleRate })
-}
-
-/** Highest `seq` of the current utterance whose packet has finished playing; `-1` before the first. */
-let played = -1
-
-/** `talk_audio`'s `played_seq`: the heard prefix of the current utterance on this client (76 §4.6), `null` when none. */
-export const playedSeq = (): number | null => (played < 0 ? null : played)
-
-/** Decode one base64 Opus packet (`seq` within `speech`) and schedule it after the previous one; ignored for a retired id. */
-export function push(speech: string, b64: string, seq = -1): void {
-  const d = dec
-  if (!d || speech !== id) return
-  // `ready` is the wasm instantiation (ms; cached after the first utterance). `.then` on a settled
-  // promise keeps packet order, and lets the first packets of an utterance queue behind it.
-  void d.ready.then(() => {
-    if (dec !== d || !ctx || !out) return
-    const { channelData } = d.decodeFrame(decode(b64))
-    const pcm = channelData[0]
-    if (!pcm?.length) return
-    const buf = ctx.createBuffer(1, pcm.length, rate)
-    // The decoder copies out of wasm memory into a plain `Float32Array`; the lib types leave the buffer kind open.
-    buf.copyToChannel(pcm as Float32Array<ArrayBuffer>, 0)
-    const src = ctx.createBufferSource()
-    src.buffer = buf
-    src.connect(out)
-    const at = Math.max(ctx.currentTime + 0.02, next)
-    src.start(at)
-    next = at + buf.duration
-    active.add(src)
-    let tail = sched.at(-1)
-    if (tail?.speech !== speech) sched.push((tail = { speech, left: 0 }))
-    tail.left++
-    // Nothing scheduled before it: it plays from `at`.
-    if (sched.length === 1) heard()
-    src.onended = () => {
-      active.delete(src)
-      if (id === speech && seq > played) played = seq
-      const head = sched[0]
-      if (head?.speech === speech && --head.left === 0) {
-        sched.shift()
-        heard()
-      }
-      drain()
-    }
+  warm?.free()
+  warm = null
+  playing.push({
+    speech,
+    rate: sampleRate,
+    dec: new OpusDecoder({ channels: 1, sampleRate: sampleRate as OpusDecoderSampleRate }),
+    pending: 0,
+    waiting: [],
+    finished: false,
+    sources: new Set(),
+    played: -1,
+    dead: false,
   })
 }
 
-/** The last scheduled source of a fully published utterance has played: end it. */
-function drain(): void {
-  if (done === null || active.size > 0) return
-  const speech = done
-  done = null
-  end(speech)
+/**
+ * `talk_audio`'s `played_seq` + `played_speech` (76 §4.6): where this client's speaker is — the (utterance, seq)
+ * of the newest packet that finished playing, in the oldest utterance that still has audio to play (or the last
+ * one when all ended). `null` before anything played.
+ */
+export function playedPosition(): { speech: string; seq: number } | null {
+  let pos = lastPlayed
+  for (const e of playing) {
+    if (e.played >= 0) pos = { speech: e.speech, seq: e.played }
+    if (e.sources.size > 0 || e.pending > 0) return pos
+  }
+  return pos
+}
+
+/** Decode one base64 Opus packet (`seq` within `speech`) and schedule it after the previous one; ignored for an utterance not in the queue. */
+export function push(speech: string, b64: string, seq = -1): void {
+  const e = playing.find((x) => x.speech === speech)
+  const d = e?.dec
+  if (!e || !d) return
+  e.pending++
+  // `ready` is the wasm instantiation (ms; cached after the first utterance). `.then` on a settled
+  // promise keeps packet order, and lets the first packets of an utterance queue behind it.
+  void d.ready.then(() => {
+    if (e.dead) return
+    e.waiting.push(() => play(e, d, b64, seq))
+    pump()
+  })
+}
+
+/** Run the decoded-and-ready packets, oldest utterance first; a later utterance waits while an earlier one still has packets in decode. */
+function pump(): void {
+  for (const e of [...playing]) {
+    for (let job = e.waiting.shift(); job; job = e.waiting.shift()) {
+      e.pending--
+      try {
+        job()
+      } catch (err) {
+        console.warn('speech packet', err)
+      }
+    }
+    if (e.pending > 0) break
+  }
+  for (const e of [...playing]) retire(e)
+}
+
+function play(e: Entry, d: OpusDecoder<OpusDecoderSampleRate>, b64: string, seq: number): void {
+  if (!ctx || !out) return
+  const { channelData } = d.decodeFrame(decode(b64))
+  const pcm = channelData[0]
+  if (!pcm?.length) return
+  const buf = ctx.createBuffer(1, pcm.length, e.rate)
+  // The decoder copies out of wasm memory into a plain `Float32Array`; the lib types leave the buffer kind open.
+  buf.copyToChannel(pcm as Float32Array<ArrayBuffer>, 0)
+  const src = ctx.createBufferSource()
+  src.buffer = buf
+  src.connect(out)
+  const at = Math.max(ctx.currentTime + 0.02, next)
+  src.start(at)
+  next = at + buf.duration
+  e.sources.add(src)
+  heard()
+  src.onended = () => {
+    e.sources.delete(src)
+    if (seq > e.played) e.played = seq
+    heard()
+    retire(e)
+  }
+}
+
+/**
+ * A finished utterance whose every packet is decoded frees its decoder; once its last source also ended it leaves
+ * the queue and ends (117 D1). Not a timer off `currentTime`, which iOS lets drift from what has actually played.
+ */
+function retire(e: Entry): void {
+  if (!e.finished || e.pending > 0) return
+  e.dec?.free()
+  e.dec = null
+  if (e.sources.size > 0) return
+  const i = playing.indexOf(e)
+  if (i < 0) return
+  playing.splice(i, 1)
+  if (e.played >= 0) lastPlayed = { speech: e.speech, seq: e.played }
+  end(e.speech)
 }
 
 /**
  * 117 D1: the natural end of `speech`. The badge drops now (so a queued block proceeds at once); the `speak` hold
- * goes after the tail grace. No `cut`: `active` is empty and `heard` has reported the end; `next` carries over.
+ * goes after the tail grace once nothing else is queued. No `cut`: its sources have ended and `heard` has reported
+ * it; `next` carries over.
  */
 function end(speech: string): void {
   if (speaking?.id === speech) setSpeaking(null)
-  // `id === null`: finished (error) before its `SpeechStarted`; only `prime`'s hold is let go then.
-  if (id === speech || id === null) {
-    dec?.free()
-    dec = null
-    id = null
-    armTail()
-  }
+  // An empty queue: the last utterance is over, or `speech` finished (error) before its `SpeechStarted` and only
+  // `prime`'s hold is let go.
+  if (playing.length === 0) armTail()
 }
 
 /** Release `speak` once what is rendered has left the speaker; `unlock('speak')` within the grace keeps the hold. */
@@ -318,30 +381,38 @@ function clearTail(): void {
   tailTimer = 0
 }
 
-/** 117 D2: give up the utterance frozen in a non-running context: badge off, decoder freed, `speak` let go at once (no tail). */
+/** 117 D2: give up the utterances frozen in a non-running context: badge off, decoders freed, `speak` let go at once (no tail). */
 function abandon(): void {
   setSpeaking(null)
-  dec?.free()
-  dec = null
-  id = null
+  cut()
   clearTail()
   uses.delete('speak')
 }
 
-/** Utterance `speech` is over before its end (error, interrupted): drop the badge and, if it is the one playing (or none is), stop. */
+/** Utterance `speech` is over before its end (error, interrupted): drop the badge and, if it is the newest (or none is queued), stop. */
 function clear(speech: string): void {
   if (speaking?.id === speech) setSpeaking(null)
-  // `id === null`: finished (error) before its `SpeechStarted`; `stop` only drops `prime`'s hold then.
-  if (id === speech || id === null) stop()
+  const e = playing.find((x) => x.speech === speech)
+  // No entry: finished (error) before its `SpeechStarted`; `stop` only drops `prime`'s hold then (an older
+  // utterance still queued plays on).
+  if (!e) {
+    if (playing.length === 0) stop()
+    return
+  }
+  if (e === playing.at(-1)) stop()
+  else {
+    // An earlier sentence failed under a newer one: let its sources play out and drop it.
+    e.finished = true
+    retire(e)
+  }
 }
 
-/** Halt playback now, release the decoder and the session's `speak` hold at once — no tail grace (see `release`). */
+/** Halt playback now, release the decoders and the session's `speak` hold at once — no tail grace (see `release`). */
 export function stop(): void {
   cut()
   void release('speak')
-  dec?.free()
-  dec = null
-  id = null
+  warm?.free()
+  warm = null
 }
 
 /** The utterance the UI shows as speaking: its `SpeechId` and the assistant entry it reads. */
@@ -362,7 +433,7 @@ export function setSpeaking(s: Speaking): void {
   for (const r of waiting) r()
 }
 
-/** Resolves once nothing is speaking: `drain` clears `speaking` after the scheduled tail has played. */
+/** Resolves once nothing is speaking: `retire` clears `speaking` after the scheduled tail has played. */
 function idle(): Promise<void> {
   if (!speaking) return Promise.resolve()
   const { promise, resolve } = Promise.withResolvers<void>()
@@ -409,7 +480,7 @@ export async function speak(api: Api, session: string, entry: string, text: stri
     held = null
   } catch (e) {
     // `prime` took the `speak` hold on the tap; nothing will play, so give it back (unless another utterance is on).
-    if (id === null) stop()
+    if (playing.length === 0) stop()
     throw e
   } finally {
     inflight--
@@ -447,6 +518,8 @@ export function setVoiceMode(session: string, on: boolean): void {
  * its own assistant entry, so the newest assistant entry since the user's line is the block; speak it once.
  */
 function speakBlock(session: string): void {
+  // `Speak` (queue: false) flushes the talk: the talk's own sentences are this session's reading aloud.
+  if (session === talkSession) return
   if (!voiceMode.has(session)) return
   const entries = useSessions.getState().sessions[session]?.entries ?? []
   for (let i = entries.length - 1; i >= 0; i--) {
@@ -482,13 +555,14 @@ function onModel(state: ModelState): void {
 
 function onFinished(speech: string, reason: FinishReason): void {
   mine.delete(speech)
+  const e = playing.find((x) => x.speech === speech)
   if (reason.reason === 'done') {
-    // Every packet is published but the tail is still scheduled: wait for the queued pushes, then `drain` on the
-    // last `onended` — not a timer off `currentTime`, which iOS lets drift from what has actually played.
-    void (dec?.ready ?? Promise.resolve()).then(() => {
-      done = speech
-      drain()
-    })
+    // Every packet is published but the tail is still scheduled: the entry retires on its last `onended`, once
+    // its queued decodes have run. Not queued (finished before its `SpeechStarted`): nothing to wait for.
+    if (e) {
+      e.finished = true
+      retire(e)
+    } else end(speech)
     return
   }
   if (reason.reason === 'error') toast.error(reason.message)

@@ -24,8 +24,12 @@ vi.mock('@/store/sessions', () => ({
     handlers.set(type, cb)
     return () => handlers.delete(type)
   },
-  useSessions: { getState: () => ({ sessions: {} }) },
+  useSessions: { getState: () => ({ sessions: sessionsState }) },
 }))
+// Entries `speakBlock` reads, and the `speak` RPC it ends up in (through `useConnection`).
+const sessionsState = vi.hoisted(() => ({}) as Record<string, { entries: unknown[] }>)
+const speakRpc = vi.hoisted(() => vi.fn((_session: string, _text: string) => Promise.resolve('blk')))
+vi.mock('@/store/connection', () => ({ useConnection: { getState: () => ({ api: { speak: speakRpc } }) } }))
 const emit = (type: string, e: Record<string, unknown>) => handlers.get(type)?.({ type, ...e })
 
 // The session owner (speech.ts `unlock`/`release`) against a fake `AudioContext` and `navigator.audioSession`:
@@ -40,6 +44,7 @@ class FakeSource {
   connected = false
   stopped = false
   to: unknown = null
+  startedAt: number | null = null
   connect(node: unknown) {
     this.connected = true
     this.to = node
@@ -47,7 +52,9 @@ class FakeSource {
   disconnect() {
     this.connected = false
   }
-  start() {}
+  start(at: number) {
+    this.startedAt = at
+  }
   stop() {
     this.stopped = true
     calls.push('stop')
@@ -375,9 +382,9 @@ test("a client-sink talk claims its session's utterances and queues them gapless
   emit('SpeechAudio', { id: 'a', session: 'sess', seq: 1, opus: 'AA==' })
   await settle()
   expect(sources).toHaveLength(2)
-  expect(speech.playedSeq()).toBeNull()
+  expect(speech.playedPosition()).toBeNull()
   sources[0]!.onended?.()
-  expect(speech.playedSeq()).toBe(0)
+  expect(speech.playedPosition()).toEqual({ speech: 'a', seq: 0 })
   // The next sentence starts while the first's tail is still scheduled: nothing is cut.
   emit('SpeechFinished', { id: 'a', session: 'sess', reason: { reason: 'done' } })
   emit('SpeechStarted', { id: 'b', session: 'sess', sink: 'client', sample_rate: 24_000 })
@@ -385,9 +392,9 @@ test("a client-sink talk claims its session's utterances and queues them gapless
   await settle()
   expect(sources[1]!.stopped).toBe(false)
   expect(sources).toHaveLength(3)
-  // A late `onended` of the previous utterance does not count towards the current one.
+  // The previous utterance's last packet ends: the position is still its own, not reset by `b`'s start.
   sources[1]!.onended?.()
-  expect(speech.playedSeq()).toBeNull()
+  expect(speech.playedPosition()).toEqual({ speech: 'a', seq: 1 })
   // Another session's speech is not ours; nor is a device-sink utterance on our session.
   emit('SpeechStarted', { id: 'z', session: 'other', sink: 'client', sample_rate: 24_000 })
   emit('SpeechAudio', { id: 'z', session: 'other', seq: 0, opus: 'AA==' })
@@ -444,4 +451,76 @@ test('a talk reports the utterance heard now: from the first packet, at the join
   expect(heard).toEqual(['ha', 'hb', null, 'hc', 'cut'])
   speech.setTalk(null)
   await speech.release('talk')
+})
+
+test("a next SpeechStarted in the same dispatch batch keeps the previous sentence's packets", async () => {
+  // Ids no earlier test left claimed (`mine` is module state).
+  speech.unlock('talk')
+  speech.setTalk('sess')
+  // One drained batch: no await between the events, so no packet of `a` has been decoded when `b` starts.
+  emit('SpeechStarted', { id: 'ba', session: 'sess', sink: 'client', sample_rate: 24_000 })
+  emit('SpeechAudio', { id: 'ba', session: 'sess', seq: 0, opus: 'AA==' })
+  emit('SpeechAudio', { id: 'ba', session: 'sess', seq: 1, opus: 'AA==' })
+  emit('SpeechFinished', { id: 'ba', session: 'sess', reason: { reason: 'done' } })
+  emit('SpeechStarted', { id: 'bb', session: 'sess', sink: 'client', sample_rate: 24_000 })
+  emit('SpeechAudio', { id: 'bb', session: 'sess', seq: 0, opus: 'AA==' })
+  await settle()
+  expect(sources).toHaveLength(3)
+  expect(sources.every((s) => !s.stopped)).toBe(true)
+  // Back to back across the join: each starts where the previous one ends, no gap and no overlap.
+  for (let i = 1; i < sources.length; i++) {
+    const prev = sources[i - 1]!
+    expect(sources[i]!.startedAt).toBeCloseTo(prev.startedAt! + (prev.buffer as { duration: number }).duration, 9)
+  }
+  speech.setTalk(null)
+  await speech.release('talk')
+})
+
+test('the played position stays on the earlier utterance while it plays and moves to the next after its sources ended', async () => {
+  speech.unlock('talk')
+  speech.setTalk('sess')
+  emit('SpeechStarted', { id: 'pa', session: 'sess', sink: 'client', sample_rate: 24_000 })
+  emit('SpeechAudio', { id: 'pa', session: 'sess', seq: 0, opus: 'AA==' })
+  emit('SpeechAudio', { id: 'pa', session: 'sess', seq: 1, opus: 'AA==' })
+  emit('SpeechFinished', { id: 'pa', session: 'sess', reason: { reason: 'done' } })
+  emit('SpeechStarted', { id: 'pb', session: 'sess', sink: 'client', sample_rate: 24_000 })
+  emit('SpeechAudio', { id: 'pb', session: 'sess', seq: 0, opus: 'AA==' })
+  emit('SpeechAudio', { id: 'pb', session: 'sess', seq: 1, opus: 'AA==' })
+  await settle()
+  expect(sources).toHaveLength(4)
+  expect(speech.playedPosition()).toBeNull()
+  sources[0]!.onended?.()
+  expect(speech.playedPosition()).toEqual({ speech: 'pa', seq: 0 })
+  // `pb` is scheduled behind `pa`; while `pa` still has a source to end, the position is `pa`'s.
+  expect(speech.playedPosition()).toEqual({ speech: 'pa', seq: 0 })
+  sources[1]!.onended?.()
+  expect(speech.playedPosition()).toEqual({ speech: 'pa', seq: 1 })
+  sources[2]!.onended?.()
+  expect(speech.playedPosition()).toEqual({ speech: 'pb', seq: 0 })
+  sources[3]!.onended?.()
+  expect(speech.playedPosition()).toEqual({ speech: 'pb', seq: 1 })
+  speech.setTalk(null)
+  await speech.release('talk')
+})
+
+test('speakBlock does not speak for the session with a live talk, and still does for another', async () => {
+  const flush = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+  }
+  sessionsState.talking = { entries: [{ kind: 'user', id: 'u1' }, { kind: 'assistant', id: 'a1', text: 'hello' }] }
+  sessionsState.other = { entries: [{ kind: 'user', id: 'u2' }, { kind: 'assistant', id: 'a2', text: 'there' }] }
+  speech.setVoiceMode('talking', true)
+  speech.setVoiceMode('other', true)
+  speech.setTalk('talking')
+  speakRpc.mockClear()
+  emit('TurnFinished', { session: 'talking' })
+  emit('ToolCallPending', { session: 'talking' })
+  await flush()
+  expect(speakRpc).not.toHaveBeenCalled()
+  emit('TurnFinished', { session: 'other' })
+  await flush()
+  expect(speakRpc).toHaveBeenCalledTimes(1)
+  expect(speakRpc).toHaveBeenCalledWith('other', 'there')
+  speech.setVoiceMode('talking', false)
+  speech.setVoiceMode('other', false)
 })
