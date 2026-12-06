@@ -1,4 +1,4 @@
-//! Owner-wide synced UI settings (`ui_settings`, migration 0096).
+//! Owner-wide synced UI settings (`ui_settings`, migration 0097).
 //!
 //! Each setting occupies one row under a fixed key (e.g. [`TIMEZONES_KEY`] = `"ui.timezones"`),
 //! never keyed by anything an individual engine creates itself. The table rides the stage-1
