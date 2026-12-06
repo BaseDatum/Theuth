@@ -149193,6 +149193,13 @@
             "description": "Text around the match, `…`-trimmed on either side.",
             "type": "string"
           },
+          "spaces": {
+            "description": "Active Spaces whose project set contains `project` (Main is implied and omitted).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "title": {
             "description": "The session's display title (66 §8): its title, else its first user\nline cut to 60 chars, else `Untitled chat · <Mon d>`. Never empty.",
             "type": "string"
@@ -152380,6 +152387,13 @@
           "snippet": {
             "description": "Text around the match, `…`-trimmed on either side.",
             "type": "string"
+          },
+          "spaces": {
+            "description": "Active Spaces whose project set contains `project` (Main is implied and omitted).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "title": {
             "description": "The session's display title (66 §8): its title, else its first user\nline cut to 60 chars, else `Untitled chat · <Mon d>`. Never empty.",
