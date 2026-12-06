@@ -214,6 +214,26 @@ pub struct Input {
     /// when a running turn ends before draining it) instead of parking in
     /// memory-only `Session.quiet`.
     pub persist_when_idle: bool,
+    /// `pause_all`: the owner's user message(s) were already appended to the
+    /// transcript while paused; open one turn without writing a duplicate row.
+    pub already_persisted: bool,
+}
+
+/// `tell`: record an owner user message that was already persisted to the
+/// transcript while `pause_all` is ON into the live actor's in-memory history
+/// without starting a turn.
+pub(crate) struct RecordPausedUser {
+    pub(crate) seq: i64,
+    pub(crate) msg: ChatMessage,
+}
+
+/// `tell`: start one turn on resume for owner message(s) that were persisted
+/// to the transcript while `pause_all` was ON (`already_persisted = true`).
+pub(crate) struct StartPausedTurn {
+    pub(crate) id: Option<InputId>,
+    pub(crate) text: String,
+    pub(crate) channel: Option<crate::ChannelOrigin>,
+    pub(crate) ticket: Option<InputTicket>,
 }
 
 /// `tell` (137 R1-D1): the blocks the next opener of this session carries
@@ -1720,6 +1740,7 @@ impl Session {
             advisory: None,
             passive: true,
             persist_when_idle: true,
+            already_persisted: false,
         };
         self.shared
             .steer
@@ -2167,6 +2188,7 @@ impl Message<UserInput> for Session {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            already_persisted: false,
         };
         if self.inflight.is_none() {
             let me = ctx.actor_ref().clone();
@@ -2188,6 +2210,69 @@ impl Message<UserInput> for Session {
         if let Some(event) = event {
             self.shared.rt.publish(event).await;
         }
+    }
+}
+
+impl Message<RecordPausedUser> for Session {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        RecordPausedUser { seq, msg }: RecordPausedUser,
+        _: &mut Context<Self, Self::Reply>,
+    ) {
+        if let Some(state) = self.state.as_mut()
+            && !state.history.iter().any(|(s, _)| *s == seq)
+        {
+            state.history.push((seq, msg));
+            if let Some(ls) = state.log_state.as_ref() {
+                *self.shared.log_live.write() = LogLiveSnapshot::from_state(ls, &state.history);
+            }
+        }
+    }
+}
+
+impl Message<StartPausedTurn> for Session {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        StartPausedTurn {
+            id,
+            text,
+            channel,
+            ticket,
+        }: StartPausedTurn,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) {
+        if ticket.is_some() {
+            self.unpark_run(&text);
+        }
+        let input = Input {
+            text,
+            channel,
+            files: Vec::new(),
+            context: std::mem::take(&mut self.opener_context),
+            replay: None,
+            ticket,
+            scope: None,
+            peer: None,
+            defer: false,
+            advisory: None,
+            passive: false,
+            persist_when_idle: false,
+            already_persisted: true,
+        };
+        if self.inflight.is_none() {
+            let me = ctx.actor_ref().clone();
+            self.start_turn(vec![(id, input)], &me).await;
+            return;
+        }
+        self.shared
+            .steer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((id, input));
     }
 }
 
@@ -2223,6 +2308,7 @@ impl Message<QuietInput> for Session {
             advisory: None,
             passive: self.inflight.is_some(),
             persist_when_idle: false,
+            already_persisted: false,
         };
         if input.passive {
             self.shared
@@ -2376,6 +2462,7 @@ impl Message<PeerInput> for Session {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            already_persisted: false,
         };
         if self.inflight.is_none() {
             let me = ctx.actor_ref().clone();
@@ -2838,6 +2925,7 @@ impl Message<RestartTurn> for Session {
                 advisory: None,
                 passive: false,
                 persist_when_idle: false,
+                already_persisted: false,
             },
             None => {
                 let opener = store
@@ -2865,6 +2953,7 @@ impl Message<RestartTurn> for Session {
                     advisory: None,
                     passive: false,
                     persist_when_idle: false,
+                    already_persisted: false,
                 }
             }
         };
@@ -3017,6 +3106,7 @@ fn advisory_input(
         advisory: Some(advisory),
         passive,
         persist_when_idle: false,
+        already_persisted: false,
     }
 }
 
@@ -3032,6 +3122,12 @@ impl Message<crate::SideCall> for Session {
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
+        if self.shared.rt.is_paused_all() {
+            if let Some(tx) = tx {
+                tx.send(Err(runtime::PAUSED_ERROR.to_owned()));
+            }
+            return reply;
+        }
         let model = self.shared.role_model(&m.role);
         let side = self.shared.side(self.entered.flatten());
         tokio::spawn(async move {
@@ -3067,6 +3163,12 @@ impl Message<crate::approval_explain::ExplainSideCall> for Session {
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
+        if self.shared.rt.is_paused_all() {
+            if let Some(tx) = tx {
+                tx.send(Err(runtime::PAUSED_ERROR.to_owned()));
+            }
+            return reply;
+        }
         let model = self.shared.role_model(&crate::ModelRole::Approval);
         let side = self.shared.side(self.entered.flatten());
         tokio::spawn(async move {
@@ -7870,6 +7972,9 @@ impl Turn {
         let mut healed = false;
         let budget = self.shared.budget.read().clone();
         loop {
+            if self.shared.rt.is_paused_all() {
+                return Err(Abort::Model(runtime::PAUSED_ERROR.to_owned()));
+            }
             let reserved = Reserved::open(
                 &self.shared.store,
                 &self.shared.rt,
@@ -7981,7 +8086,9 @@ impl Turn {
                     continue;
                 }
             }
-            if !matches!(compact::classify(&e), compact::Failure::Transient) {
+            if runtime::is_paused_error(&e)
+                || !matches!(compact::classify(&e), compact::Failure::Transient)
+            {
                 return Err(Abort::Model(e));
             }
             if !text.is_empty() || calls {
@@ -8316,6 +8423,30 @@ impl Turn {
         } else {
             None
         };
+        if input.already_persisted {
+            if let Some(turn) = self.turn
+                && let Err(e) = self
+                    .shared
+                    .store
+                    .input_accepted(self.shared.id, turn, None, "user")
+                    .await
+            {
+                tracing::warn!(session = %self.shared.id, "pause_all input_accepted: {e:#}");
+            }
+            if let Some(seq) = self.state.history.last().map(|(s, _)| *s) {
+                self.first_seq.get_or_insert(seq);
+            }
+            if let (Some(ticket), Some(turn)) = (ticket, self.turn) {
+                self.control_epoch.get_or_insert(ticket.epoch);
+                continuation::notify(InputConsumed {
+                    session: self.shared.id,
+                    id: ticket.id,
+                    turn,
+                })
+                .await;
+            }
+            return true;
+        }
         let msg = match input.replay.take() {
             Some(m) => m,
             // 125 §5.4 / 238 Round-3 fix A: an advisory row or passive stream note
@@ -14800,6 +14931,7 @@ mod tests {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            already_persisted: false,
         }
     }
 
@@ -14817,6 +14949,7 @@ mod tests {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            already_persisted: false,
         }
     }
 
@@ -17526,6 +17659,7 @@ mod tests {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            already_persisted: false,
         })
         .await;
         assert_eq!(user_text_of(&msg.content), "please review");
@@ -17828,6 +17962,7 @@ mod tests {
                     advisory: None,
                     passive: true,
                     persist_when_idle: false,
+                    already_persisted: false,
                 },
             )
         };

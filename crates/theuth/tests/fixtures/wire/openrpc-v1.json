@@ -10119,6 +10119,76 @@
         "format": "uuid",
         "type": "string"
       },
+      "event.agent_2epause_2dall.output.PauseAllChanged": {
+        "description": "Event: engine-wide master kill switch (`pause_all`) changed, here or via mesh replication.\nDelivered to every `subscribe_events` connection regardless of its session filter.",
+        "properties": {
+          "paused": {
+            "description": "Whether the master kill switch is active.",
+            "type": "boolean"
+          },
+          "set_by": {
+            "description": "Display name of the engine where `pause_all` was flipped; `None` while not paused.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since_ms": {
+            "description": "Unix epoch milliseconds when `pause_all` was turned on; `None` while not paused.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "type": {
+            "const": "PauseAllChanged",
+            "type": "string"
+          }
+        },
+        "required": [
+          "paused",
+          "since_ms",
+          "set_by",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.agent_2epause_2dall.receiver.PauseAllChanged": {
+        "description": "Event: engine-wide master kill switch (`pause_all`) changed, here or via mesh replication.\nDelivered to every `subscribe_events` connection regardless of its session filter.",
+        "properties": {
+          "paused": {
+            "description": "Whether the master kill switch is active.",
+            "type": "boolean"
+          },
+          "set_by": {
+            "description": "Display name of the engine where `pause_all` was flipped; `None` while not paused.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since_ms": {
+            "description": "Unix epoch milliseconds when `pause_all` was turned on; `None` while not paused.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "type": {
+            "const": "PauseAllChanged",
+            "type": "string"
+          }
+        },
+        "required": [
+          "paused",
+          "type"
+        ],
+        "type": "object"
+      },
       "event.agent_2epeer_2ddelivered.output.ContactFile": {
         "description": "One file between contacts as a card shows it (`ContactFileChanged`,\n`PeerDelivered.files`, `contact_file`). Keys: `(holder, id)`.",
         "oneOf": [
@@ -59268,6 +59338,37 @@
         ],
         "type": "object"
       },
+      "method.agent.output.PauseAll": {
+        "description": "Wire and persisted state of the mesh-wide master kill switch (`pause_all`).\n\nWhile `paused` is `false`, `since_ms` and `set_by` are always `None`.",
+        "properties": {
+          "paused": {
+            "description": "Whether the master kill switch is active.",
+            "type": "boolean"
+          },
+          "set_by": {
+            "description": "Display name of the engine where `pause_all` was flipped; `None` while not paused.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since_ms": {
+            "description": "Unix epoch milliseconds when `pause_all` was turned on; `None` while not paused.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "paused",
+          "since_ms",
+          "set_by"
+        ],
+        "type": "object"
+      },
       "method.agent.output.PeerActivity": {
         "description": "Liveness detail for one directory row (62 §0.7): state, times and counts,\nnever content.",
         "properties": {
@@ -72604,6 +72705,35 @@
           "candidates",
           "truncated",
           "platform"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.PauseAll": {
+        "description": "Wire and persisted state of the mesh-wide master kill switch (`pause_all`).\n\nWhile `paused` is `false`, `since_ms` and `set_by` are always `None`.",
+        "properties": {
+          "paused": {
+            "description": "Whether the master kill switch is active.",
+            "type": "boolean"
+          },
+          "set_by": {
+            "description": "Display name of the engine where `pause_all` was flipped; `None` while not paused.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since_ms": {
+            "description": "Unix epoch milliseconds when `pause_all` was turned on; `None` while not paused.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "paused"
         ],
         "type": "object"
       },
@@ -191968,6 +192098,49 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "pause_all_get",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.PauseAll"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.PauseAll"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "pause_all_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "paused",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.PauseAll"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.PauseAll"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
       "name": "peer_chain_limit",
       "paramStructure": "by-position",
       "params": [],
@@ -205823,6 +205996,17 @@
           "$ref": "#/components/schemas/event.agent_2enotebook_2dask.output.NotebookAsk"
         },
         "topic": "agent.notebook-ask",
+        "version": 1
+      },
+      {
+        "exposure": "public",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.agent_2epause_2dall.receiver.PauseAllChanged"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.agent_2epause_2dall.output.PauseAllChanged"
+        },
+        "topic": "agent.pause-all",
         "version": 1
       },
       {

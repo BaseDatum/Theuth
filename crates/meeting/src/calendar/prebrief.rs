@@ -611,6 +611,9 @@ fn agents() -> Result<ActorRef<agent::Agents>, String> {
 /// The private turn (§9.4 as designed).
 async fn private_turn(cx: &Ctx, project: &str, prompt: String) -> Result<String, String> {
     let agents = agents()?;
+    if agents.ask(agent::PauseAllGet).await.is_ok_and(|p| p.paused) {
+        return Err(runtime::PAUSED_ERROR.to_owned());
+    }
     let closed = tools::CancellationToken::new();
     let open = agents
         .ask(agent::CreateSession {

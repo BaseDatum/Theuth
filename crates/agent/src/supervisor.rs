@@ -149,6 +149,9 @@ mod auto_archive;
 pub mod child_waits; // 139 W3
 mod drain;
 pub mod pause; // 179
+mod pause_all;
+#[cfg(test)]
+mod pause_all_tests;
 mod resume;
 pub mod transfer; // 139 W2
 mod view; // 176 E1
@@ -284,6 +287,12 @@ pub struct Agents {
     /// not been seen yet (`pause::cut_by_pause`); cleared by the child's next
     /// turn start, or by the un-pause when nothing re-prompts it.
     acp_cut: HashSet<SessionId>,
+    /// Last `pause_all` state applied on this supervisor (persisted via `rt.pause_all_gate()`).
+    pause_all_applied: runtime::PauseAll,
+    /// Owner chat messages recorded while `pause_all` is ON; resume starts one turn per session.
+    pause_all_queued: HashMap<SessionId, Vec<pause_all::PauseAllOwnerInput>>,
+    /// Automatic / peer inputs held while `pause_all` is ON; replayed (coalesced) on resume.
+    pause_all_held: Vec<(SessionId, Held)>,
     /// The communication policy (50 §2.1, §8), shared read-only with the
     /// tool registry; every mutation and admission happens in this mailbox.
     pub(crate) communication: SharedPolicy,
@@ -2097,6 +2106,30 @@ impl Agents {
     ) -> Result<(), String> {
         // 233 §6.2: refuse turn writes on a session whose (root) project is archived.
         self.check_session_project_active(sid).await?;
+        // Master kill switch (`pause_all`): owner messages are persisted to the
+        // transcript and queued without starting a turn; automatic wakes are held.
+        if self.rt.is_paused_all() {
+            let defer = matches!(delivery, Delivery::NextTurn);
+            if origin == InputOrigin::External {
+                return self
+                    .queue_owner_input_while_paused(sid, id, text, files, channel, defer)
+                    .await;
+            }
+            let ticket = self.ledger.admit(sid, origin, id);
+            self.pause_all_held.push((
+                sid,
+                Held::Routed {
+                    id,
+                    text,
+                    files,
+                    channel,
+                    ticket,
+                    scope: None,
+                    defer,
+                },
+            ));
+            return Ok(());
+        }
         // 179 D6: a person writing to a paused agent's session is told so
         // (no hold that a restart could lose, no silent wait).
         if origin == InputOrigin::External
@@ -3083,6 +3116,29 @@ impl Agents {
         let limit = self.peer_chain_limit();
         if self.ledger.chain_exhausted_for(sender, to, carried, limit) {
             return Err(crate::communication::chain_limit_error(limit));
+        }
+        // Master kill switch (`pause_all`): hold peer exchanges without waking an actor.
+        if self.rt.is_paused_all() {
+            let scope = record.request_scope;
+            let ticket = self.ledger.admit_chained(to, None, sender, carried);
+            if let Some(scope) = scope
+                && !self.network_input_queued(scope, ticket).await
+            {
+                self.ledger.release(to, ticket);
+                return Err("canceled: the request scope is closed".into());
+            }
+            self.pause_all_held.push((
+                to,
+                Held::Peer(Box::new(PeerInput {
+                    record,
+                    generation,
+                    ticket,
+                    request_scope: scope,
+                    isolated,
+                    reply_expected,
+                })),
+            ));
+            return Ok(());
         }
         // 179 D6: no actor for a paused agent's tree — the accepted exchange
         // waits for `ResumeTree`.
@@ -4305,6 +4361,15 @@ impl Message<ActivityRegistered> for Agents {
         #[cfg(target_os = "ios")]
         let (acp_open, native) = (Vec::new(), open.clone());
         let (_acp_open, native) = self.unpaused_turns(acp_open, native).await;
+        if self.rt.is_paused_all() {
+            tracing::info!(
+                native_open = native.len(),
+                acp_open = _acp_open.len(),
+                "pause_all: engine booted paused; skipping turn resume, ACP respawn, and spared result delivery"
+            );
+            self.mark_observed_lost().await;
+            return;
+        }
         self.resume_scan(&native).await;
         #[cfg(not(target_os = "ios"))]
         {
@@ -5359,12 +5424,14 @@ impl Message<ListQueued> for Agents {
     type Reply = Vec<QueuedInput>;
 
     async fn handle(&mut self, m: ListQueued, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        match self.live(m.session) {
+        let mut out = match self.live(m.session) {
             Some(LiveActor::Native(actor)) => actor.ask(QueuedInputs).await.unwrap_or_default(),
             #[cfg(not(target_os = "ios"))]
             Some(LiveActor::Acp(actor)) => actor.ask(QueuedInputs).await.unwrap_or_default(),
             None => Vec::new(),
-        }
+        };
+        out.extend(self.pause_all_queued_views(m.session));
+        out
     }
 }
 
@@ -7202,6 +7269,12 @@ impl Message<SideCall> for Agents {
 
     async fn handle(&mut self, m: SideCall, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
+        if self.rt.is_paused_all() {
+            if let Some(tx) = tx {
+                tx.send(Err(runtime::PAUSED_ERROR.to_owned()));
+            }
+            return reply;
+        }
         let actor = self.side_target(m.session);
         tokio::spawn(async move {
             let out = match actor {
@@ -7271,6 +7344,9 @@ impl Message<SideCallable> for Agents {
     type Reply = Result<(), String>;
 
     async fn handle(&mut self, m: SideCallable, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        if self.rt.is_paused_all() {
+            return Err(runtime::PAUSED_ERROR.to_owned());
+        }
         self.side_target(m.session).map(drop)
     }
 }
@@ -8906,8 +8982,16 @@ impl Message<mesh::MeshEvent> for Agents {
     /// 183 §6.1: a peer connected or went (pairing and unpairing end in one), or the lease
     /// moved (the first event after the mesh starts): re-read the paired set.
     async fn handle(&mut self, ev: mesh::MeshEvent, _: &mut Context<Self, Self::Reply>) {
-        if matches!(ev, mesh::MeshEvent::Peer(_) | mesh::MeshEvent::Lease(_)) {
-            self.mesh_default(mesh::paired_count()).await;
+        match ev {
+            mesh::MeshEvent::Peer(_) | mesh::MeshEvent::Lease(_) => {
+                self.mesh_default(mesh::paired_count()).await;
+            }
+            mesh::MeshEvent::Changed { ref reason }
+                if reason == "pause_all" || reason == "replica" =>
+            {
+                self.on_mesh_pause_all().await;
+            }
+            _ => {}
         }
     }
 }
@@ -15278,6 +15362,8 @@ pub(crate) struct Auth {
     aws_profile: Arc<parking_lot::RwLock<Option<String>>>,
     /// `agent.openrouter` (85 §0.6), applied by the backend to OpenRouter requests.
     pub(crate) openrouter: Arc<crate::OpenRouterConfig>,
+    /// Engine-wide master kill switch (`pause_all`) gate checked at the provider choke point.
+    pub(crate) pause_all: Option<runtime::PauseAllGate>,
 }
 
 impl Auth {
@@ -15291,6 +15377,7 @@ impl Auth {
             instances: Arc::default(),
             aws_profile: Arc::new(parking_lot::RwLock::new(None)),
             openrouter: Arc::default(),
+            pause_all: None,
         }
     }
 
@@ -15803,6 +15890,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         instances: Arc::new(RwLock::new(crate::providers::accounts(&rt.data_dir))),
         aws_profile: Arc::new(parking_lot::RwLock::new(cfg.aws_profile.clone())),
         openrouter: Arc::new(cfg.openrouter.clone()),
+        pause_all: Some(rt.pause_all_gate()),
     };
     auth.oauth.migrate_files().await;
     {
@@ -16153,6 +16241,9 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
                 .collect(),
             pausing: HashMap::new(),
             acp_cut: HashSet::new(),
+            pause_all_applied: rt.pause_all_state(),
+            pause_all_queued: HashMap::new(),
+            pause_all_held: Vec::new(),
             communication: communication.clone(),
             network: network::NetworkState::default(),
             waits: HashMap::new(),
@@ -17420,7 +17511,8 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         .await
         .unwrap();
     let client = Client::new().unwrap();
-    let auth = Auth::stub(&dir);
+    let mut auth = Auth::stub(&dir);
+    auth.pause_all = Some(rt.pause_all_gate());
     let catalog = Arc::new(Catalog::load(&dir));
     let endless = Endless::new(
         store.clone(),
@@ -17446,6 +17538,7 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         .into_iter()
         .map(|(id, session, engine)| (id, RemoteParent { session, engine }))
         .collect();
+    let pause_all_applied = rt.pause_all_state();
     Agents {
         rt,
         logins: oauth::Logins::default(),
@@ -17493,6 +17586,9 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
             .collect(),
         pausing: HashMap::new(),
         acp_cut: HashSet::new(),
+        pause_all_applied,
+        pause_all_queued: HashMap::new(),
+        pause_all_held: Vec::new(),
         communication: SharedPolicy::new(Policy::new(communication, "config")),
         network: network::NetworkState::default(),
         waits: HashMap::new(),
@@ -17856,6 +17952,7 @@ pub(crate) mod tests {
             instances: Arc::default(),
             aws_profile: Arc::new(parking_lot::RwLock::new(Some("work".into()))),
             openrouter: Arc::default(),
+            pause_all: None,
         };
         let client = client(auth.clone()).unwrap();
         let catalog = Catalog::load(Path::new("/unused"));
@@ -27359,7 +27456,7 @@ pub(crate) mod tests {
     // the bus would. Real time, no sleeps: every wait is on a channel.
 
     /// `ask`: run `f` on the actor's state — test-only inspection.
-    struct With<F>(F);
+    pub(super) struct With<F>(pub(super) F);
 
     impl<F, R> Message<With<F>> for Agents
     where
@@ -27385,7 +27482,7 @@ pub(crate) mod tests {
     }
 
     /// A bus tap on `rt`.
-    async fn tap(rt: &Runtime) -> tokio::sync::mpsc::UnboundedReceiver<AgentEvent> {
+    pub(super) async fn tap(rt: &Runtime) -> tokio::sync::mpsc::UnboundedReceiver<AgentEvent> {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let tap = Tap::spawn_with_mailbox(Tap(tx), runtime::subscriber_mailbox());
         rt.subscribe::<Tap, AgentEvent>(&tap).await;
@@ -27546,7 +27643,7 @@ pub(crate) mod tests {
     }
 
     /// A root session and the actor over `a`.
-    async fn rooted(mut a: Agents) -> (ActorRef<Agents>, SessionId) {
+    pub(super) async fn rooted(mut a: Agents) -> (ActorRef<Agents>, SessionId) {
         let (p, _) = a.session(None, None, None, (None, None)).await.unwrap();
         (Agents::spawn(a), p)
     }

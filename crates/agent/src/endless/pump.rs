@@ -1895,7 +1895,7 @@ fn schedule(state: &Arc<State>) {
     }
     // 201 P3: a paused drafting session still builds its deterministic
     // merges (no model call); a meeting tree starts nothing (137 G8).
-    let paused = live.paused_by.is_some();
+    let paused = live.paused_by.is_some() || state.rt.is_paused_all();
     if paused && !live.drafting() {
         return;
     }

@@ -638,6 +638,22 @@ pub struct KillSession {
     pub session: SessionId,
 }
 
+/// `ask` → `Vec<u32>`: engine-wide master kill switch (`pause_all`) for jobs
+/// and reminders.
+///
+/// - `paused: true`: sends `SIGSTOP` to every live agent-started job/PTY process
+///   group (NEVER owner terminals), records the exact stopped PGIDs, and holds
+///   every pending reminder timer without dropping its row. Returns the stopped
+///   PGIDs.
+/// - `paused: false`: sends `SIGCONT` to the exact recorded PGIDs and re-arms
+///   all held reminders (due ones fire once immediately). Returns the resumed
+///   PGIDs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PauseAllJobs {
+    /// Target state (`true` = pause, `false` = resume).
+    pub paused: bool,
+}
+
 /// Why a job is reported `lost` (139 §7.1): the banner / `lost_page` /
 /// `<job_result exit="lost">` wording keys on it (W3 renders it).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1497,6 +1513,9 @@ pub struct Jobs {
     /// 232: terminal history recorder configuration (`terminals.history`).
     #[cfg(not(target_os = "ios"))]
     pub(crate) history_config: crate::terminal_history::TerminalHistoryConfig,
+    /// Process groups (`pgid`) that `pause_all` sent `SIGSTOP` to and must `SIGCONT`
+    /// on resume. Only agent-started jobs/PTYs are ever added — never owner terminals.
+    pub(crate) paused_all_pgids: std::collections::BTreeSet<u32>,
 }
 
 impl Drop for Jobs {
@@ -1550,6 +1569,7 @@ impl Jobs {
             pty_thresholds: crate::PtyThresholds::from_config(&crate::ToolsConfig::default()),
             #[cfg(not(target_os = "ios"))]
             history_config: crate::terminal_history::TerminalHistoryConfig::default(),
+            paused_all_pgids: std::collections::BTreeSet::new(),
         }
     }
 
@@ -2604,6 +2624,92 @@ impl Message<KillEnvJobs> for Jobs {
     }
 }
 
+impl Message<PauseAllJobs> for Jobs {
+    type Reply = Vec<u32>;
+
+    async fn handle(
+        &mut self,
+        m: PauseAllJobs,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if m.paused {
+            self.pause_all_reminders();
+            #[cfg(unix)]
+            {
+                // SAFETY: `getpgrp` has no preconditions and returns this process's pgrp.
+                let my_pgid = unsafe { libc::getpgrp() };
+                let owners = lock(&self.ownership).owners.clone();
+                let mut candidates = std::collections::BTreeSet::new();
+                for sj in self.sessions.values() {
+                    for job in &sj.jobs {
+                        if job.exit.is_some() {
+                            continue;
+                        }
+                        // Belt-and-suspenders: never signal anything whose opener is Owner.
+                        if owners.get(&job.id.0) == Some(&crate::pty::TerminalOpener::Owner) {
+                            continue;
+                        }
+                        for tree in lock(&job.pgids).iter() {
+                            let pgid = tree.id();
+                            if pgid > 1 && pgid as libc::pid_t != my_pgid {
+                                candidates.insert(pgid);
+                            }
+                        }
+                        #[cfg(not(target_os = "ios"))]
+                        if let Some(pty) = &job.pty
+                            && let Some(fg) = crate::pty::foreground_pgrp(pty)
+                            && fg > 1
+                            && fg != my_pgid
+                        {
+                            candidates.insert(fg as u32);
+                        }
+                    }
+                }
+                let mut stopped = Vec::new();
+                for pgid in candidates {
+                    if self.paused_all_pgids.contains(&pgid) {
+                        continue;
+                    }
+                    // SAFETY: `pgid` is a positive process group id > 1, distinct from our
+                    // own process group, belonging to a live agent job we spawned.
+                    let rc = unsafe { libc::killpg(pgid as libc::pid_t, libc::SIGSTOP) };
+                    if rc == 0 {
+                        self.paused_all_pgids.insert(pgid);
+                        stopped.push(pgid);
+                    } else {
+                        let err = std::io::Error::last_os_error();
+                        if err.raw_os_error() != Some(libc::ESRCH) {
+                            tracing::warn!(pgid, "pause_all: SIGSTOP failed: {err}");
+                        }
+                    }
+                }
+                stopped
+            }
+            #[cfg(not(unix))]
+            {
+                Vec::new()
+            }
+        } else {
+            let resumed: Vec<u32> = std::mem::take(&mut self.paused_all_pgids)
+                .into_iter()
+                .collect();
+            #[cfg(unix)]
+            for &pgid in &resumed {
+                // SAFETY: `pgid` was recorded when this actor sent it `SIGSTOP`.
+                let rc = unsafe { libc::killpg(pgid as libc::pid_t, libc::SIGCONT) };
+                if rc != 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.raw_os_error() != Some(libc::ESRCH) {
+                        tracing::warn!(pgid, "pause_all: SIGCONT failed: {err}");
+                    }
+                }
+            }
+            self.resume_all_reminders(ctx.actor_ref().clone());
+            resumed
+        }
+    }
+}
+
 impl Message<CloseSessions> for Jobs {
     type Reply = DelegatedReply<CloseAck>;
 
@@ -2625,6 +2731,9 @@ impl Message<CloseSessions> for Jobs {
                     // As `CancelJob`: the task reports `Killed` and settles;
                     // the kill here only makes sure nothing survives a task
                     // that is never polled again.
+                    for tree in lock(&job.pgids).iter() {
+                        self.paused_all_pgids.remove(&tree.id());
+                    }
                     job.cancel.fire(CancelOrigin::Shutdown);
                     kill(&job.pgids);
                     tasks.push((job.id, job.task));
@@ -2774,6 +2883,9 @@ impl Jobs {
             }
             for job in &mut sj.jobs {
                 if job.exit.is_none() {
+                    for tree in lock(&job.pgids).iter() {
+                        self.paused_all_pgids.remove(&tree.id());
+                    }
                     kill(&job.pgids);
                     if only.is_some() {
                         // 139 §7.1: a transfer kill is a known outcome — the
@@ -5238,5 +5350,182 @@ pub(crate) mod tests {
         assert_eq!(m.kind, MarkKind::Start);
         assert_eq!(&on_disk[m.offset as usize..][..8], b"\x1b]133;C\x07");
         assert!(rx.try_recv().is_err());
+    }
+
+    #[cfg(all(unix, not(target_os = "ios")))]
+    fn ps_stat(pid: u32) -> String {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .expect("ps");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    /// Item 5: an agent-started shell job is SIGSTOPped while paused (state `T` via `ps -o stat= -p`)
+    /// and SIGCONTed (running again) after resume.
+    #[cfg(all(unix, not(target_os = "ios")))]
+    #[tokio::test]
+    async fn pause_all_sigstops_agent_shell_job_and_sigconts_on_resume() {
+        let (fx, journal) = journaled(Duration::ZERO, Duration::from_secs(60)).await;
+        let reply = fx
+            .jobs
+            .ask(Start {
+                session: fx.session,
+                command: "sleep 60".into(),
+                call_id: "c_pause_job".into(),
+                quiet: false,
+                shell: ShellTool::build_shell(false).await.unwrap(),
+                put_back: Arc::new(|_| {}),
+                root: fx.dir.clone(),
+                activity: None,
+                timeout: None,
+            })
+            .await
+            .unwrap();
+        let job_id = match reply {
+            StartReply::Running { id, .. } => id,
+            other => panic!("expected Running, got {other:?}"),
+        };
+        // Wait for the spawned process group id to be recorded in the journal.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let pgid = loop {
+            if let Some(p) = lock(&journal.jobs)
+                .iter()
+                .rev()
+                .find_map(|(j, _)| (j.id == job_id).then_some(j.pgid).flatten())
+            {
+                break p as u32;
+            }
+            assert!(Instant::now() < deadline, "pgid was not recorded in time");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+
+        // Pause: agent job's process group must enter stopped state ('T').
+        let stopped = fx.jobs.ask(PauseAllJobs { paused: true }).await.unwrap();
+        assert!(
+            stopped.contains(&pgid),
+            "expected pgid {pgid} in stopped list: {stopped:?}"
+        );
+        let stop_deadline = Instant::now() + Duration::from_secs(3);
+        let stat_paused = loop {
+            let st = ps_stat(pgid);
+            if st.starts_with('T') {
+                break st;
+            }
+            assert!(
+                Instant::now() < stop_deadline,
+                "expected process {pgid} to enter state T while paused, got {st:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+        assert!(stat_paused.starts_with('T'), "got {stat_paused:?}");
+
+        // Resume: agent job's process group must leave stopped state ('T').
+        let resumed = fx.jobs.ask(PauseAllJobs { paused: false }).await.unwrap();
+        assert!(
+            resumed.contains(&pgid),
+            "expected pgid {pgid} in resumed list: {resumed:?}"
+        );
+        let cont_deadline = Instant::now() + Duration::from_secs(3);
+        let stat_resumed = loop {
+            let st = ps_stat(pgid);
+            if !st.is_empty() && !st.starts_with('T') {
+                break st;
+            }
+            assert!(
+                Instant::now() < cont_deadline,
+                "expected process {pgid} to resume from state T, got {st:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+        assert!(
+            !stat_resumed.starts_with('T') && !stat_resumed.is_empty(),
+            "got {stat_resumed:?}"
+        );
+
+        // Clean up the test job we spawned.
+        let _ = fx
+            .jobs
+            .ask(CancelJob {
+                session: fx.session,
+                id: job_id,
+                origin: CancelOrigin::Ui,
+            })
+            .await;
+    }
+
+    /// Item 6: an owner-opened PTY is NOT stopped by `pause_all` and keeps running
+    /// through pause and resume.
+    #[cfg(all(unix, not(target_os = "ios")))]
+    #[tokio::test]
+    async fn pause_all_does_not_stop_owner_pty() {
+        let fx = fixture(Duration::ZERO, Duration::from_secs(60)).await;
+        let term_id = fx
+            .jobs
+            .ask(crate::OpenOwnerTerminal {
+                id: Some("owner-test".into()),
+                program: Some(PathBuf::from("/bin/sh")),
+                argv: Some(Vec::new()),
+                cwd: Some(fx.dir.clone()),
+                cols: 80,
+                rows: 24,
+                name: Some("owner-test".into()),
+            })
+            .await
+            .unwrap();
+        let pid = fx
+            .jobs
+            .ask(crate::pty::OwnerTerminalPid(term_id.clone()))
+            .await
+            .unwrap()
+            .expect("owner terminal pid");
+
+        let stopped = fx.jobs.ask(PauseAllJobs { paused: true }).await.unwrap();
+        assert!(
+            !stopped.contains(&pid),
+            "owner PTY pid {pid} must never be SIGSTOPped: {stopped:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let stat_during_pause = ps_stat(pid);
+        assert!(
+            !stat_during_pause.is_empty() && !stat_during_pause.starts_with('T'),
+            "owner PTY pid {pid} must stay running during pause_all, got stat={stat_during_pause:?}"
+        );
+
+        // Owner terminal remains interactive while paused.
+        let marker = fx.dir.join("owner_alive_while_paused");
+        let cmd = format!("touch {}\n", marker.display());
+        fx.jobs
+            .ask(crate::OwnerTerminalInput {
+                id: term_id.clone(),
+                text: Some(cmd),
+                keys: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !marker.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "owner PTY did not execute command while engine was paused"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        let _ = fx.jobs.ask(PauseAllJobs { paused: false }).await.unwrap();
+        let stat_after_resume = ps_stat(pid);
+        assert!(
+            !stat_after_resume.is_empty() && !stat_after_resume.starts_with('T'),
+            "owner PTY pid {pid} must remain running after resume, got stat={stat_after_resume:?}"
+        );
+
+        let _ = fx
+            .jobs
+            .ask(crate::CloseOwnerTerminal {
+                id: term_id,
+                origin: CancelOrigin::Ui,
+                by_session: None,
+            })
+            .await;
     }
 }

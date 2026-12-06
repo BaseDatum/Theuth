@@ -549,6 +549,16 @@ pub struct SetClass(pub Option<EngineClass>);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ForceHub(pub EngineId);
 
+/// `ask` → `Result<Option<runtime::PauseAll>, String>`: read the replicated
+/// `mesh_meta["pause_all"]` state (`None` until any engine writes it).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct GetPauseAll;
+
+/// `ask` → `Result<runtime::PauseAll, String>`: write `mesh_meta["pause_all"]`
+/// (replicated LWW by HLC) and flush the replica outbox immediately.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetPauseAll(pub runtime::PauseAll);
+
 /// `ask` → `Result<String, String>`: a pairing string another engine can
 /// `t mesh add` (`t mesh pair`).
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
@@ -1473,6 +1483,41 @@ impl Message<ForceHub> for Mesh {
 }
 
 #[cfg(not(target_os = "ios"))]
+impl Message<GetPauseAll> for Mesh {
+    type Reply = Result<Option<runtime::PauseAll>, String>;
+
+    async fn handle(&mut self, _: GetPauseAll, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.ctx
+            .store
+            .pause_all_get()
+            .await
+            .map_err(|e| format!("{e:#}"))
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<SetPauseAll> for Mesh {
+    type Reply = Result<runtime::PauseAll, String>;
+
+    async fn handle(&mut self, m: SetPauseAll, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let state = m.0.normalized();
+        self.ctx
+            .store
+            .pause_all_set(&state)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        let _ = self.ctx.rt.pause_all_gate().set(state.clone());
+        self.ctx.flush_replica().await;
+        self.ctx
+            .emit(MeshEvent::Changed {
+                reason: "pause_all".into(),
+            })
+            .await;
+        Ok(state)
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
 impl Message<PairingString> for Mesh {
     type Reply = Result<String, String>;
 
@@ -1961,6 +2006,26 @@ impl runtime::Plugin for MeshPlugin {
             if alone && let Err(e) = c.store.meta_default("name", &name, c.first_seen_ms).await {
                 tracing::warn!("mesh: mesh_meta name: {e:#}");
             }
+            // Reconcile replicated `mesh_meta["pause_all"]` with local persisted gate at startup.
+            match c.store.pause_all_get().await {
+                Ok(Some(state)) => {
+                    if state != c.rt.pause_all_state() {
+                        let _ = c.rt.pause_all_gate().set(state);
+                        c.emit(MeshEvent::Changed {
+                            reason: "pause_all".into(),
+                        })
+                        .await;
+                    }
+                }
+                Ok(None) if c.rt.is_paused_all() => {
+                    let local = c.rt.pause_all_state();
+                    if let Err(e) = c.store.pause_all_set(&local).await {
+                        tracing::warn!("mesh: seed pause_all from local gate: {e:#}");
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => tracing::warn!("mesh: pause_all_get at startup: {e:#}"),
+            }
             let class_changed = stats.class != initial_class;
             c.write_stats(stats).await;
             if class_changed {
@@ -1995,6 +2060,21 @@ impl runtime::Plugin for MeshPlugin {
                                         invalidate_replicated_availability(&c2.store, &batch.changes);
                                         let (need_recompute, reason) =
                                             replica_change_effect(&batch.changes);
+                                        let pause_all_changed = batch.changes.iter().any(|ch| {
+                                            ch.table == "mesh_meta" && ch.pk == "pause_all"
+                                        });
+                                        if pause_all_changed
+                                            && let Ok(Some(state)) =
+                                                c2.store.pause_all_get().await
+                                        {
+                                            let _ = c2.rt.pause_all_gate().set(state);
+                                            if reason != Some("pause_all") {
+                                                c2.emit(MeshEvent::Changed {
+                                                    reason: "pause_all".into(),
+                                                })
+                                                .await;
+                                            }
+                                        }
                                         if need_recompute {
                                             c2.recompute("replica").await;
                                         }
@@ -2007,6 +2087,16 @@ impl runtime::Plugin for MeshPlugin {
                                     }
                                     Err(broadcast::error::RecvError::Lagged(_)) => {
                                         c2.store.invalidate_availability_cache();
+                                        if let Ok(Some(state)) =
+                                            c2.store.pause_all_get().await
+                                            && state != c2.rt.pause_all_state()
+                                        {
+                                            let _ = c2.rt.pause_all_gate().set(state);
+                                            c2.emit(MeshEvent::Changed {
+                                                reason: "pause_all".into(),
+                                            })
+                                            .await;
+                                        }
                                         c2.recompute("replica").await;
                                         c2.emit(MeshEvent::Changed {
                                             reason: "replica".into(),
@@ -2214,6 +2304,9 @@ fn replica_change_effect(changes: &[replica::Change]) -> (bool, Option<&'static 
                 "hub_force" => {
                     need_recompute = true;
                     reason = Some("hub_force");
+                }
+                "pause_all" => {
+                    reason = Some("pause_all");
                 }
                 "name" => {
                     reason = Some("mesh_name");

@@ -2463,3 +2463,155 @@ use std::time::Duration;
             "moved to C; it has not taken the note yet"
         );
     }
+
+    /// Item 11: `pause_all_get` / `pause_all_set` round-trip over JSON-RPC, and
+    /// `PauseAllChanged` reaches a subscribed connection with an unrelated session filter.
+    #[tokio::test]
+    async fn pause_all_rpc_roundtrip_and_event_reaches_unrelated_session_filter() {
+        use std::time::Duration;
+        let _actor_guard = crate::ACTOR_TEST_LOCK.lock().await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        agent::declare_wire(&rt).await.unwrap();
+        let agents = agent::spawn_test_agents(rt.clone(), |_| false)
+            .await
+            .unwrap();
+
+        let server = crate::new_server(rt.clone());
+
+        let mut methods: jsonrpsee::Methods = test_rpc_module(server).into();
+        let (peer, _guard) = rpc_core::RpcPeer::open();
+        methods.extensions_mut().insert(peer);
+
+        // Subscribe filtered to UNRELATED real session ids (both single-session and descendants-tree).
+        let unrelated: SessionId = methods
+            .call::<_, SessionId>("new_session", [(); 0])
+            .await
+            .unwrap();
+        let mut sub_single = methods
+            .subscribe(
+                "subscribe_events",
+                [serde_json::json!(unrelated), serde_json::json!(false)],
+                64,
+            )
+            .await
+            .unwrap();
+        let first = tokio::time::timeout(
+            Duration::from_secs(5),
+            sub_single.next::<serde_json::Value>(),
+        )
+        .await
+        .expect("snapshot in time")
+        .expect("stream open")
+        .expect("json")
+        .0;
+        assert_eq!(first["type"], "PendingPrompts");
+
+        let unrelated_tree_session: SessionId = methods
+            .call::<_, SessionId>("new_session", [(); 0])
+            .await
+            .unwrap();
+        let mut sub_tree = methods
+            .subscribe(
+                "subscribe_events",
+                [
+                    serde_json::json!(unrelated_tree_session),
+                    serde_json::json!(true),
+                ],
+                64,
+            )
+            .await
+            .unwrap();
+        let first_tree = tokio::time::timeout(
+            Duration::from_secs(5),
+            sub_tree.next::<serde_json::Value>(),
+        )
+        .await
+        .expect("tree snapshot in time")
+        .expect("stream open")
+        .expect("json")
+        .0;
+        assert_eq!(first_tree["type"], "PendingPrompts");
+
+        async fn next_pause_all(
+            sub: &mut jsonrpsee::Subscription,
+            label: &str,
+        ) -> serde_json::Value {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let ev = sub
+                        .next::<serde_json::Value>()
+                        .await
+                        .expect("stream open")
+                        .expect("json")
+                        .0;
+                    if ev["type"] == "PauseAllChanged" {
+                        return ev;
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{label}: PauseAllChanged in time"))
+        }
+
+        // 1. Initial `pause_all_get []` -> inactive.
+        let initial: runtime::PauseAll = methods
+            .call::<_, runtime::PauseAll>("pause_all_get", [(); 0])
+            .await
+            .unwrap();
+        assert_eq!(initial, runtime::PauseAll::inactive());
+
+        // 2. `pause_all_set [true]` -> returns active PauseAll AND delivers PauseAllChanged
+        //    to both unrelated-session subscriptions.
+        let on: runtime::PauseAll = methods
+            .call::<_, runtime::PauseAll>("pause_all_set", (true,))
+            .await
+            .unwrap();
+        assert!(on.paused);
+        assert!(on.since_ms.is_some());
+        assert!(on.set_by.is_some());
+
+        for (label, sub) in [("single", &mut sub_single), ("tree", &mut sub_tree)] {
+            let ev_on = next_pause_all(sub, label).await;
+            assert_eq!(ev_on["type"], "PauseAllChanged", "{label}: {ev_on}");
+            assert_eq!(ev_on["paused"], true, "{label}: {ev_on}");
+            assert_eq!(ev_on["since_ms"], serde_json::json!(on.since_ms));
+            assert_eq!(ev_on["set_by"], serde_json::json!(on.set_by));
+        }
+
+        // 3. `pause_all_get []` reflects active state; `pause_all_set [true]` is idempotent.
+        let got_on: runtime::PauseAll = methods
+            .call::<_, runtime::PauseAll>("pause_all_get", [(); 0])
+            .await
+            .unwrap();
+        assert_eq!(got_on, on);
+        let on_again: runtime::PauseAll = methods
+            .call::<_, runtime::PauseAll>("pause_all_set", (true,))
+            .await
+            .unwrap();
+        assert_eq!(on_again, on);
+
+        // 4. `pause_all_set [false]` -> inactive, delivers PauseAllChanged(false) to both.
+        let off: runtime::PauseAll = methods
+            .call::<_, runtime::PauseAll>("pause_all_set", (false,))
+            .await
+            .unwrap();
+        assert_eq!(off, runtime::PauseAll::inactive());
+
+        for (label, sub) in [("single", &mut sub_single), ("tree", &mut sub_tree)] {
+            let ev_off = next_pause_all(sub, label).await;
+            assert_eq!(ev_off["type"], "PauseAllChanged", "{label}: {ev_off}");
+            assert_eq!(ev_off["paused"], false, "{label}: {ev_off}");
+            assert!(ev_off["since_ms"].is_null());
+            assert!(ev_off["set_by"].is_null());
+        }
+
+        agents.kill();
+        agents.wait_for_shutdown().await;
+        kameo::registry::ACTOR_REGISTRY
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(agent::AGENT_ACTOR);
+        rt.shutdown.cancel();
+    }

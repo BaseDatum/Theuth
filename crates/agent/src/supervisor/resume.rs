@@ -106,6 +106,13 @@ impl Agents {
         if open.is_empty() {
             return;
         }
+        if self.rt.is_paused_all() {
+            tracing::info!(
+                open = open.len(),
+                "pause_all: engine started paused; open turns stay suspended"
+            );
+            return;
+        }
         let mode = self.cfg.durability.resume;
         tracing::info!(
             "109: {} open turn(s); durability.resume = {mode:?}",
@@ -150,6 +157,13 @@ impl Agents {
         };
         if plan.last == crate::durability::LastStep::Finished {
             return;
+        }
+        if self.rt.is_paused_all() {
+            return tracing::info!(
+                session = %session,
+                %turn,
+                "pause_all: engine is paused; turn stays suspended"
+            );
         }
         // 179 D8: a paused agent's turns resume on its un-pause
         // (`ResumeTree` lifts the hold first), never from the scan, the

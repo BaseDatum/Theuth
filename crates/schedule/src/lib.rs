@@ -1239,6 +1239,10 @@ pub struct Schedule {
     pending_events: HashMap<String, String>,
     /// In-memory per-`(routine, key)` latest-wins debounce slots (231 §3).
     debounced: HashMap<(String, String), DebounceSlot>,
+    /// Inbound `on:` webhook events held while `pause_all` is ON; dispatched once on resume.
+    paused_events: Vec<DispatchEvent>,
+    /// Debounced `on:` slots whose timer elapsed while `pause_all` was ON; fired once on resume.
+    paused_debounced: Vec<(String, String, u64)>,
     /// Monotonic generation counter for debounce timers.
     debounce_seq: u64,
     /// Sliding 1-hour fire timestamps per `on:` routine for `max_per_hour` throttling (231 §3).
@@ -1339,6 +1343,8 @@ impl Schedule {
             pending: HashMap::new(),
             pending_events: HashMap::new(),
             debounced: HashMap::new(),
+            paused_events: Vec::new(),
+            paused_debounced: Vec::new(),
             debounce_seq: 0,
             event_fires: HashMap::new(),
             unvalidated,
@@ -2117,6 +2123,11 @@ impl Schedule {
             self.adopt(now, hub, me).await;
         }
         let mut checks = Vec::new();
+        // Master kill switch (`pause_all`): defer every due routine without advancing
+        // `next`, so after resume a schedule that missed >= 2 fires runs ONCE.
+        if self.rt.is_paused_all() {
+            return checks;
+        }
         // A watcher ticks while its run is in flight: `mode` decides (40 §1.9).
         let due: Vec<(String, bool)> = self
             .entries
@@ -3486,6 +3497,10 @@ impl Schedule {
         now: DateTime<Local>,
         actor: Option<&ActorRef<Self>>,
     ) -> Vec<EventMatch> {
+        if !m.dry_run && self.rt.is_paused_all() {
+            self.paused_events.push(m);
+            return Vec::new();
+        }
         let hub = mesh::is_hub();
         let me = mesh::self_id().or_else(|| self.me.clone());
         let include_no_match = m.dry_run || m.only.is_some();
@@ -3770,6 +3785,11 @@ impl Schedule {
     }
 
     async fn fire_debounced(&mut self, routine: &str, key: &str, r#gen: u64, now: DateTime<Local>) {
+        if self.rt.is_paused_all() {
+            self.paused_debounced
+                .push((routine.to_owned(), key.to_owned(), r#gen));
+            return;
+        }
         let matches = self
             .debounced
             .get(&(routine.to_owned(), key.to_owned()))
@@ -3838,6 +3858,45 @@ impl Message<DebounceFire> for Schedule {
     async fn handle(&mut self, m: DebounceFire, _: &mut Context<Self, Self::Reply>) {
         self.fire_debounced(&m.routine, &m.key, m.r#gen, Local::now())
             .await;
+    }
+}
+
+/// Internal `tell` sent when `pause_all` turns OFF: run one tick immediately
+/// (firing each missed schedule once) and flush held webhook events/debounces.
+struct ResumePauseAll;
+
+impl Message<ResumePauseAll> for Schedule {
+    type Reply = ();
+
+    async fn handle(&mut self, _: ResumePauseAll, ctx: &mut Context<Self, Self::Reply>) {
+        if self.rt.is_paused_all() {
+            return;
+        }
+        let now = Local::now();
+        for check in self.tick(now).await {
+            let me = ctx.actor_ref().clone();
+            tokio::spawn(async move {
+                let _ = me.tell(check.await).await;
+            });
+        }
+        let debounced = std::mem::take(&mut self.paused_debounced);
+        for (routine, key, r#gen) in debounced {
+            self.fire_debounced(&routine, &key, r#gen, now).await;
+        }
+        let events = std::mem::take(&mut self.paused_events);
+        let mut seen = std::collections::HashSet::new();
+        for ev in events {
+            let dedup = (
+                ev.event.endpoint.clone(),
+                ev.event.delivery_id.clone(),
+                ev.event.event_type.clone(),
+                ev.only.clone(),
+            );
+            if !ev.event.delivery_id.is_empty() && !seen.insert(dedup) {
+                continue;
+            }
+            let _ = self.dispatch_event(ev, now, Some(ctx.actor_ref())).await;
+        }
     }
 }
 
@@ -4266,17 +4325,32 @@ impl runtime::Plugin for SchedulePlugin {
         // most TICK, at least 1 s so a fire that keeps failing does not spin.
         let me = actor.clone();
         let rt2 = rt.clone();
+        let mut pause_watch = rt.pause_all_watch();
         tokio::spawn(async move {
+            let mut was_paused = pause_watch.borrow().paused;
             loop {
                 let Ok(wake) = me.ask(NextWake).await else {
                     break;
                 };
                 let wake = wake.unwrap_or(TICK).clamp(Duration::from_secs(1), TICK);
+                let mut resumed = false;
                 tokio::select! {
                     () = rt2.shutdown.cancelled() => break,
                     () = tokio::time::sleep(wake) => {}
+                    changed = pause_watch.changed() => {
+                        if changed.is_err() { break }
+                        let now_paused = pause_watch.borrow_and_update().paused;
+                        if was_paused && !now_paused {
+                            resumed = true;
+                        }
+                        was_paused = now_paused;
+                    }
                 }
-                if me.tell(Tick).await.is_err() {
+                if resumed {
+                    if me.tell(ResumePauseAll).await.is_err() {
+                        break;
+                    }
+                } else if me.tell(Tick).await.is_err() {
                     break;
                 }
             }
@@ -4411,6 +4485,57 @@ mod fire_tests {
         ] {
             actors.remove(name);
         }
+    }
+
+    /// Item 3 (schedule half): a schedule that misses >= 2 fires while
+    /// `pause_all` is ON does not fire while paused and runs exactly ONCE after resume.
+    #[tokio::test]
+    async fn pause_all_schedule_missed_fires_once_after_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, rec) = actor(
+            dir.path(),
+            &[(
+                "minute_job",
+                "---\nevery: 1m\nagent: ops\n---\ncheck status\n",
+            )],
+        )
+        .await;
+        let t0 = Local::now();
+        // Arm next fire at t0 + 1m.
+        s.entries.get_mut("minute_job").unwrap().next = Some(t0 + chrono::Duration::minutes(1));
+
+        // Engage pause_all before the first scheduled fire.
+        s.rt.pause_all_gate()
+            .set(runtime::PauseAll::active(1_000, "test-engine"))
+            .unwrap();
+
+        // Advance through 3 missed fires (t0+1m, t0+2m, t0+3m) while paused: zero fires!
+        for mins in [1, 2, 3] {
+            let checks = s.tick(t0 + chrono::Duration::minutes(mins)).await;
+            assert!(checks.is_empty());
+            assert_eq!(
+                rec.calls.lock().unwrap().len(),
+                0,
+                "schedule must not fire while pause_all is ON (at +{mins}m)"
+            );
+        }
+
+        // Resume at t0 + 3m30s: first tick fires ONCE; second tick at t0 + 3m40s does NOT fire again.
+        s.rt.pause_all_gate()
+            .set(runtime::PauseAll::inactive())
+            .unwrap();
+        s.tick(t0 + chrono::Duration::seconds(210)).await;
+        assert_eq!(
+            rec.calls.lock().unwrap().len(),
+            1,
+            "schedule that missed >= 2 fires while paused must fire exactly ONCE after resume"
+        );
+        s.tick(t0 + chrono::Duration::seconds(220)).await;
+        assert_eq!(
+            rec.calls.lock().unwrap().len(),
+            1,
+            "schedule must not replay extra missed fires on subsequent ticks"
+        );
     }
 
     #[tokio::test]

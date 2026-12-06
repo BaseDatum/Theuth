@@ -64,6 +64,7 @@ pub(crate) enum Backend {
     Cursor {
         oauth: oauth::Store,
         login: oauth::Provider,
+        pause_all: Option<runtime::PauseAllGate>,
     },
 }
 
@@ -495,6 +496,7 @@ impl Backend {
             Backend::Cursor {
                 oauth: auth.oauth.clone(),
                 login,
+                pause_all: auth.pause_all.clone(),
             }
         } else {
             Backend::Genai {
@@ -560,6 +562,18 @@ impl Backend {
         opts: &ChatOptions,
         session: SessionId,
     ) -> Result<EventStream, String> {
+        let paused = match self {
+            Backend::Genai { auth, .. } => auth
+                .pause_all
+                .as_ref()
+                .is_some_and(runtime::PauseAllGate::is_paused),
+            Backend::Cursor { pause_all, .. } => pause_all
+                .as_ref()
+                .is_some_and(runtime::PauseAllGate::is_paused),
+        };
+        if paused {
+            return Err(runtime::PAUSED_ERROR.to_owned());
+        }
         let reply = opts
             .max_tokens
             .or_else(|| resolved.model.as_ref().map(|m| m.limit.output))
@@ -572,6 +586,7 @@ impl Backend {
             Backend::Cursor {
                 oauth: store,
                 login,
+                pause_all: _,
             } => {
                 let t = store.access(login).await?;
                 // 194: the request's explicit effort (no default is set for

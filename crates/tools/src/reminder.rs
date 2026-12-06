@@ -202,7 +202,9 @@ pub(crate) struct Reminder {
     seconds: u64,
     /// Re-armed past due: fires at once, `late="true"`.
     late: bool,
-    task: AbortHandle,
+    /// Held while engine-wide `pause_all` is engaged (timer aborted, row + activity kept).
+    paused_held: bool,
+    task: Option<AbortHandle>,
 }
 
 #[derive(Default)]
@@ -265,11 +267,53 @@ impl Jobs {
         sr.pending
             .into_iter()
             .map(|r| {
-                r.task.abort();
+                if let Some(task) = r.task {
+                    task.abort();
+                }
                 self.live.remove(&r.op);
                 r.id
             })
             .collect()
+    }
+
+    /// Hold every pending reminder across all sessions while `pause_all` is ON:
+    /// abort timer tasks without cancelling rows or settling activity guards.
+    pub(crate) fn pause_all_reminders(&mut self) {
+        for sr in self.reminders.values_mut() {
+            for r in &mut sr.pending {
+                if let Some(task) = r.task.take() {
+                    task.abort();
+                }
+                r.paused_held = true;
+            }
+        }
+    }
+
+    /// Re-arm every reminder held by `pause_all`: due reminders fire once
+    /// immediately (`late="true"`), future ones wait for their remaining delay.
+    pub(crate) fn resume_all_reminders(&mut self, me: ActorRef<Jobs>) {
+        let now_s = now();
+        for (&session, sr) in &mut self.reminders {
+            for r in &mut sr.pending {
+                if !r.paused_held {
+                    continue;
+                }
+                r.paused_held = false;
+                r.late = r.fires_at <= now_s;
+                let delay = Duration::from_secs(u64::try_from(r.fires_at - now_s).unwrap_or(0));
+                let me = me.clone();
+                let id = r.id.clone();
+                r.task = Some(
+                    tokio::spawn(async move {
+                        if !delay.is_zero() {
+                            tokio::time::sleep(delay).await;
+                        }
+                        let _ = me.tell(Fired { session, id }).await;
+                    })
+                    .abort_handle(),
+                );
+            }
+        }
     }
 }
 
@@ -365,15 +409,22 @@ impl Message<Arm> for Jobs {
         let delay = Duration::from_secs(u64::try_from(m.fires_at - now()).unwrap_or(0));
         self.track(&m.activity);
         let op = m.activity.id();
-        let me = ctx.actor_ref().clone();
-        let (session, id, activity) = (m.session, m.id.clone(), m.activity);
-        let task = tokio::spawn(async move {
-            tokio::time::sleep(delay).await;
-            let _ = me.tell(Fired { session, id }).await;
-            // The task's clone outlives the tell: the actor's settles it.
-            drop(activity);
-        })
-        .abort_handle();
+        let paused_held = self.rt.is_paused_all();
+        let task = if paused_held {
+            None
+        } else {
+            let me = ctx.actor_ref().clone();
+            let (session, id, activity) = (m.session, m.id.clone(), m.activity);
+            Some(
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    let _ = me.tell(Fired { session, id }).await;
+                    // The task's clone outlives the tell: the actor's settles it.
+                    drop(activity);
+                })
+                .abort_handle(),
+            )
+        };
         self.reminders
             .entry(m.session)
             .or_default()
@@ -386,6 +437,7 @@ impl Message<Arm> for Jobs {
                 fires_at: m.fires_at,
                 seconds: m.seconds,
                 late,
+                paused_held,
                 task,
             });
         if m.fresh {
@@ -418,6 +470,12 @@ impl Message<Fired> for Jobs {
         let Some(i) = sr.pending.iter().position(|r| r.id == m.id) else {
             return;
         };
+        if self.rt.is_paused_all() {
+            // Race: timer elapsed just as `pause_all` engaged; hold until resume.
+            sr.pending[i].paused_held = true;
+            sr.pending[i].task = None;
+            return;
+        }
         let r = sr.pending.remove(i);
         // The actor's clone carries the payload; whichever clone drops last
         // settles `Settle::Reminder` (47 §4.1).
@@ -451,7 +509,9 @@ impl Message<CancelReminder> for Jobs {
             .position(|r| r.id == m.id)
             .ok_or_else(|| format!("no such reminder {}", m.id))?;
         let r = sr.pending.remove(i);
-        r.task.abort();
+        if let Some(task) = r.task {
+            task.abort();
+        }
         // Both clones go (the task's with the abort): bare `Finished`.
         self.live.remove(&r.op);
         self.rt
@@ -887,5 +947,53 @@ mod tests {
             "{seen:?}"
         );
         assert_eq!(set(&fx, 600, "next").await.unwrap().id, "r5");
+    }
+
+    /// Item 3 (reminder half): a reminder due while `pause_all` is ON does not
+    /// fire while paused, and fires exactly once after resume.
+    #[tokio::test]
+    async fn pause_all_reminder_fires_once_after_resume() {
+        let fx = fixture(Duration::ZERO, Duration::from_secs(30)).await;
+        let (ledger, sink, seen) = spawn(None);
+        fx.jobs.ask(InstallActivity(sink)).await.unwrap();
+
+        // Set a 1-second reminder, then immediately engage pause_all.
+        let v = set(&fx, 1, "check build").await.unwrap();
+        assert_eq!(v.id, "r1");
+        fx.jobs
+            .ask(crate::PauseAllJobs { paused: true })
+            .await
+            .unwrap();
+
+        // Wait well past its 1s due time while paused: must NOT fire.
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let while_paused = drained(&ledger, &seen).await;
+        assert!(
+            !while_paused.iter().any(|s| matches!(s, Seen::Reminder(..))),
+            "reminder fired while paused: {while_paused:?}"
+        );
+
+        // Resume: the overdue reminder must fire exactly once.
+        fx.jobs
+            .ask(crate::PauseAllJobs { paused: false })
+            .await
+            .unwrap();
+        // Calling resume again idempotently must NOT cause a second fire.
+        fx.jobs
+            .ask(crate::PauseAllJobs { paused: false })
+            .await
+            .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let after_resume = drained(&ledger, &seen).await;
+        let fired: Vec<_> = after_resume
+            .iter()
+            .filter(|s| matches!(s, Seen::Reminder(_, id, msg, _) if id == "r1" && msg == "check build"))
+            .collect();
+        assert_eq!(
+            fired.len(),
+            1,
+            "expected reminder r1 to fire exactly once after resume, got: {after_resume:?}"
+        );
     }
 }

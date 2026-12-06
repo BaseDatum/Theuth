@@ -5383,6 +5383,57 @@ impl Default for SubagentsConfig {
     }
 }
 
+/// Event: engine-wide master kill switch (`pause_all`) changed, here or via mesh replication.
+/// Delivered to every `subscribe_events` connection regardless of its session filter.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[schemars(transform = wire::serde_type_tag::<Self>)]
+#[serde(tag = "type")]
+pub struct PauseAllChanged {
+    /// Whether the master kill switch is active.
+    pub paused: bool,
+    /// Unix epoch milliseconds when `pause_all` was turned on; `None` while not paused.
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub since_ms: Option<u64>,
+    /// Display name of the engine where `pause_all` was flipped; `None` while not paused.
+    pub set_by: Option<String>,
+}
+
+impl From<runtime::PauseAll> for PauseAllChanged {
+    fn from(p: runtime::PauseAll) -> Self {
+        let p = p.normalized();
+        Self {
+            paused: p.paused,
+            since_ms: p.since_ms,
+            set_by: p.set_by,
+        }
+    }
+}
+
+impl wire::WireEvent for PauseAllChanged {
+    const TOPIC: &'static str = "agent.pause-all";
+
+    fn policy(json: &serde_json::Value) -> wire::EventPolicy {
+        wire::EventPolicy {
+            always_wanted: true,
+            ..wire::EventPolicy::legacy_fields(json)
+        }
+    }
+}
+
+/// `ask` → [`runtime::PauseAll`]: read the engine's current `pause_all` state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PauseAllGet;
+
+/// `ask` → `Result<runtime::PauseAll, String>`: flip the mesh-wide master kill
+/// switch (`pause_all`), applying immediately on this engine and replicating
+/// across the mesh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PauseAllSet {
+    /// Target state (`true` = pause everything, `false` = resume).
+    pub paused: bool,
+}
+
 /// Declare the agent's wire contracts before starting any producers.
 pub async fn declare_wire(rt: &runtime::Runtime) -> anyhow::Result<()> {
     use wire::RuntimeWire as _;
@@ -5401,6 +5452,7 @@ pub async fn declare_wire(rt: &runtime::Runtime) -> anyhow::Result<()> {
         .await?;
     rt.register_wire_event::<workspaces::WorkspacesChanged>()
         .await?;
+    rt.register_wire_event::<PauseAllChanged>().await?;
     Ok(())
 }
 

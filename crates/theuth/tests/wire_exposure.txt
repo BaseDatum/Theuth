@@ -62,6 +62,7 @@ agent.events conditional: router: in a meeting session, for its whole life, Turn
 agent.graph#AgentGraphChanged public
 agent.login#LoginFinished public
 agent.notebook-ask#NotebookAsk public
+agent.pause-all#PauseAllChanged public
 agent.peer-delivered#PeerDelivered public
 agent.peer-delivered conditional: text and files removed when origin.contact_mode is set (b: a contact's message, 186)
 agent.peer-message#PeerMessageChanged public

@@ -3758,7 +3758,9 @@ impl Message<DeliverWake> for Roster {
             .shared
             .file(&m.agent)
             .ok_or_else(|| "no such agent".to_owned())?;
-        let gate = if file.paused {
+        let gate = if self.rt.is_paused_all() {
+            Some(runtime::PAUSED_ERROR.to_owned())
+        } else if file.paused {
             Some("agent is paused".to_owned())
         } else if root_budget_held {
             Some("theuth reached its monthly budget cap".to_owned())
