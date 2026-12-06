@@ -288,6 +288,225 @@ async fn suggestions_only_for_interactive_root_chats() {
     .await;
 }
 
+/// Desk "What's next?" suggestions:
+/// - `attended_chat()` itself is true for a person-typed desk turn; `maybe_suggest`
+///   gates desk sessions on `desk_suggestions && user_opened`.
+/// - Publishes `Suggestions` iff the desk's agent has `suggestions` on, the turn was
+///   opened by a direct user message (not a wake/harness notice), and global
+///   `agent.suggestions` is on.
+/// - Desk with `suggestions` off, wake-opened turns, global off, children, streams,
+///   channel turns, and talks publish none.
+#[test]
+fn desk_suggestions_gate() {
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("desk-suggestions-reg");
+        let reg_rt = Runtime::new(figment::Figment::new(), scratch.path().to_path_buf());
+        tools::registry::start(&reg_rt).await.unwrap();
+
+        #[derive(Clone, Copy)]
+        struct DeskCase {
+            desk_suggestions: bool,
+            global_off: bool,
+            child: bool,
+            stream_kind: bool,
+            channel: bool,
+            talking: bool,
+            input: &'static str,
+        }
+        impl Default for DeskCase {
+            fn default() -> Self {
+                Self {
+                    desk_suggestions: true,
+                    global_off: false,
+                    child: false,
+                    stream_kind: false,
+                    channel: false,
+                    talking: false,
+                    input: "Check the deploy logs",
+                }
+            }
+        }
+
+        let run = |c: DeskCase| async move {
+            let mut h = Harness::new(Fake::harvest_held(Duration::ZERO)).await;
+            h.store.set_desk(h.id, Some("ops")).await.unwrap();
+            let cfg = AgentConfig {
+                suggestions: !c.global_off,
+                ..AgentConfig::default()
+            };
+            let (mut turn, tid) = h
+                .turn_with("openai/textonly", CancellationToken::new(), cfg)
+                .await;
+            turn.shared
+                .desk_suggestions
+                .store(c.desk_suggestions, Relaxed);
+            if c.child {
+                turn.shared.depth = 1;
+            }
+            if c.stream_kind {
+                turn.shared.kind = SessionKind::Stream;
+            }
+            turn.channel_opened = c.channel;
+            turn.shared.talking.store(c.talking, Relaxed);
+
+            // Prove attended_chat() itself does not exclude a normal desk turn
+            // (it was `row.desk.is_none()` in `maybe_suggest` that excluded desks).
+            if !c.child && !c.stream_kind && !c.channel && !c.talking {
+                assert!(
+                    turn.attended_chat().await,
+                    "desk session passes attended_chat()"
+                );
+            }
+
+            let mut state = turn.run(tid, vec![h.input(c.input, false)]).await;
+            let events = h.drain().await;
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, AgentEvent::Suggestions { .. })),
+                "never before TurnFinished"
+            );
+            if let Some(t) = state.title_task.take() {
+                let _ = t.await;
+            }
+            state.suggest_task.take()?.await.unwrap();
+            let late = h
+                .drain_until(|e| matches!(e, AgentEvent::Suggestions { .. }))
+                .await;
+            match late.last() {
+                Some(AgentEvent::Suggestions {
+                    session,
+                    turn,
+                    items,
+                }) => {
+                    assert_eq!((*session, *turn), (h.id, tid));
+                    Some(items.clone())
+                }
+                other => panic!("{other:?}"),
+            }
+        };
+
+        // 1) Suggestions on + person-typed desk turn -> publishes Suggestions.
+        assert_eq!(
+            run(DeskCase::default()).await,
+            Some(vec![super::vision_fallback_tests::FINAL.to_owned()]),
+            "desk with suggestions on and person-typed input"
+        );
+
+        // 2) Same desk with suggestions off -> none.
+        assert_eq!(
+            run(DeskCase {
+                desk_suggestions: false,
+                ..DeskCase::default()
+            })
+            .await,
+            None,
+            "desk with suggestions off"
+        );
+
+        // 3) Global agent.suggestions off -> none.
+        assert_eq!(
+            run(DeskCase {
+                global_off: true,
+                ..DeskCase::default()
+            })
+            .await,
+            None,
+            "global agent.suggestions off"
+        );
+
+        // 4) Wake-opened desk turns with suggestions on -> none.
+        for (why, input) in [
+            (
+                "task assigned wake",
+                "Wake: task t-1 — Fix CI. Reason: assigned. Do not switch to another task until this wake is handled.",
+            ),
+            (
+                "task review wake",
+                "Wake: task t-1 — Fix CI. Reason: review. Do not switch to another task until this wake is handled.",
+            ),
+            (
+                "task comment wake",
+                "Wake: task t-1 — Fix CI. Reason: comment. Do not switch to another task until this wake is handled.",
+            ),
+            (
+                "task answer wake",
+                "Wake: task t-1 — Fix CI. Reason: answer. Do not switch to another task until this wake is handled.",
+            ),
+            (
+                "reminder wake",
+                "<reminder id=\"r1\" after=\"60\" set_at=\"2026-12-06T10:00:00Z\" late=\"false\" at=\"10:01\">\ncheck deploy\n</reminder>",
+            ),
+            (
+                "peer message wake",
+                "<message from=\"agent:qa\" id=\"m1\">\nstatus?\n</message>",
+            ),
+            (
+                "job_result wake",
+                "<job_result id=\"j1\" command=\"ls\" exit=\"0\" secs=\"1\" at=\"10:01\">\nok\n</job_result>",
+            ),
+            (
+                "schedule wake",
+                "<schedule name=\"daily\" at=\"2026-12-06T10:00:00Z\" quiet=\"false\">\ncheck metrics\n</schedule>",
+            ),
+            (
+                "stream-done notice",
+                "<stream s1 done> checked CI, 2 turns, $0.05",
+            ),
+            ("desk nudge", "<nudge>\nmove the task\n</nudge>"),
+            ("desk journal", "<journal>\nWrite your journal.\n</journal>"),
+        ] {
+            assert_eq!(
+                run(DeskCase {
+                    input,
+                    ..DeskCase::default()
+                })
+                .await,
+                None,
+                "{why}"
+            );
+        }
+
+        // 5) Children, parallel streams, channel turns and talks stay excluded.
+        assert_eq!(
+            run(DeskCase {
+                child: true,
+                ..DeskCase::default()
+            })
+            .await,
+            None,
+            "child session"
+        );
+        assert_eq!(
+            run(DeskCase {
+                stream_kind: true,
+                ..DeskCase::default()
+            })
+            .await,
+            None,
+            "stream session"
+        );
+        assert_eq!(
+            run(DeskCase {
+                channel: true,
+                ..DeskCase::default()
+            })
+            .await,
+            None,
+            "channel turn"
+        );
+        assert_eq!(
+            run(DeskCase {
+                talking: true,
+                ..DeskCase::default()
+            })
+            .await,
+            None,
+            "talk turn"
+        );
+    });
+}
+
 /// The main model's script, by tool results so far: `steps[n]` is the call after `n`
 /// results (`None` = the final reply). Every request's messages are kept.
 struct Script {

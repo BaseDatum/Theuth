@@ -73,6 +73,9 @@ pub struct AgentProposeArgs {
     /// Separate local knowledge bundle.
     #[serde(default)]
     pub isolated_memory: bool,
+    /// Whether person-typed turns in this agent's desk publish "What's next?" reply suggestions.
+    #[serde(default)]
+    pub suggestions: bool,
 }
 
 /// The file `a` describes, active and unproposed (the caller sets `paused` /
@@ -123,6 +126,7 @@ fn file_of(
         memory_model: a.memory_model,
         memory_effort: a.memory_effort,
         streams: 1,
+        suggestions: a.suggestions,
         body: a.charter,
     })
 }
@@ -361,6 +365,7 @@ mod tests {
             memory_model: Some("anthropic/claude-haiku-5-5".into()),
             memory_effort: Some("low".into()),
             isolated_memory: true,
+            suggestions: false,
         }
     }
 

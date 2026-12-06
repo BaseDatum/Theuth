@@ -3702,6 +3702,7 @@ mod tests {
                 memory_model: None,
                 memory_effort: None,
                 streams: 1,
+                suggestions: false,
                 body: "x".into(),
             },
             status,

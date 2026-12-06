@@ -599,6 +599,7 @@ impl Roster {
         // 137G: the same for `memory_model:` (the desk's compactor default)
         // and (194) its `memory_effort:`.
         let mut rememory = Vec::new();
+        let mut resuggest = Vec::new();
         let mut reroute = Vec::new();
         for (stem, parsed) in file::load_dir(&self.dir) {
             if let Err(e) = AgentName::new(&stem) {
@@ -641,6 +642,9 @@ impl Roster {
                                 f.memory_effort.clone(),
                             ));
                         }
+                        if old.is_some_and(|o| o.suggestions != f.suggestions) {
+                            resuggest.push((stem.clone(), f.suggestions));
+                        }
                         push_charter(old.map(|f| f.body.as_str()), f);
                     }
                     Err(e) => tracing::warn!("{}/{stem}.md: {e}", self.dir.display()),
@@ -672,6 +676,9 @@ impl Roster {
         }
         for (name, model, effort) in rememory {
             self.apply_desk_memory_model(&name, model, effort).await;
+        }
+        for (name, enabled) in resuggest {
+            self.apply_desk_suggestions(&name, enabled).await;
         }
     }
 
@@ -1314,6 +1321,15 @@ impl Roster {
         {
             tracing::warn!(agent = %name, "desk model not recorded: {e}");
         }
+        if let Err(e) = agents
+            .ask(agent::SetDeskSuggestions {
+                session,
+                enabled: f.suggestions,
+            })
+            .await
+        {
+            tracing::warn!(agent = %name, "desk suggestions not recorded: {e}");
+        }
         let mut model = configured.clone();
         let mut desk_working = false;
         let mut desk_primed = false;
@@ -1732,6 +1748,11 @@ impl Roster {
             old.tail_high_share.is_some(),
         )?;
         write("profile", next.profile.clone(), old.profile.is_some())?;
+        write(
+            "suggestions",
+            next.suggestions.map(|b| b.to_string()),
+            old.suggestions.is_some(),
+        )?;
         self.cfg.theuth = next.clone();
         Ok(())
     }
@@ -1893,6 +1914,10 @@ impl Roster {
             }
             self.apply_pending_memory(AgentName::DEFAULT).await;
         }
+        if updated.suggestions != current.suggestions {
+            self.apply_desk_suggestions(AgentName::DEFAULT, updated.suggestions)
+                .await;
+        }
         Ok(())
     }
 
@@ -1960,6 +1985,22 @@ impl Roster {
             .await
         {
             tracing::warn!(agent = %name, "desk memory_model not applied: {e}");
+        }
+    }
+
+    /// Push the agent's `suggestions` setting to its open desk session, live.
+    async fn apply_desk_suggestions(&self, name: &str, enabled: bool) {
+        let Some(session) = self.desks.get(name).map(|d| d.session) else {
+            return;
+        };
+        let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) else {
+            return;
+        };
+        if let Err(e) = agents
+            .ask(agent::SetDeskSuggestions { session, enabled })
+            .await
+        {
+            tracing::warn!(agent = %name, "desk suggestions not applied: {e}");
         }
     }
 
@@ -4706,6 +4747,7 @@ impl Message<ListAgents> for Roster {
                             memory_model: None,
                             memory_effort: None,
                             streams: 1,
+                            suggestions: false,
                             body: String::new(),
                         },
                         status: AgentStatus::Invalid,
@@ -4893,6 +4935,7 @@ impl Message<PutAgent> for Roster {
         if isolation_changed {
             self.retire_memory_context(m.0.name.as_str()).await?;
         }
+        let old_suggestions = old.as_ref().map(|f| f.suggestions);
         let old_memory = old.map(|f| (f.memory_model, f.memory_effort));
         self.write_file(&m.0).await?;
         if old_model != Some((m.0.model.clone(), m.0.effort.clone())) {
@@ -4902,6 +4945,10 @@ impl Message<PutAgent> for Roster {
         let memory = (m.0.memory_model.clone(), m.0.memory_effort.clone());
         if old_memory.unwrap_or_default() != memory {
             self.apply_desk_memory_model(m.0.name.as_str(), memory.0, memory.1)
+                .await;
+        }
+        if old_suggestions != Some(m.0.suggestions) {
+            self.apply_desk_suggestions(m.0.name.as_str(), m.0.suggestions)
                 .await;
         }
         let _ = ctx.actor_ref().tell(Reconcile).await;
@@ -5526,6 +5573,10 @@ impl agent::IdentitySource for Identities {
                 .as_deref()
                 .and_then(|t| t.parse::<::tools::Risk>().ok()),
         })
+    }
+
+    fn desk_suggestions(&self, agent: &str) -> bool {
+        self.shared.file(agent).is_some_and(|f| f.suggestions)
     }
 }
 
@@ -10232,6 +10283,113 @@ mod tests {
                 "refused puts must not modify config.yaml"
             );
             assert!(!actor.ask(GetAgent("theuth".into())).await.unwrap().paused);
+
+            actor.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    #[test]
+    fn suggestions_setting_defaults_overrides_and_put_agent() {
+        with_engine_lock(async {
+            use figment::providers::Format;
+            let data = tmp("suggestions-setting");
+            std::fs::write(data.join("prompt.md"), "Root charter.\n").unwrap();
+            std::fs::create_dir_all(data.join(file::DIR)).unwrap();
+            std::fs::write(data.join(file::DIR).join("ops.md"), "You are Ops.\n").unwrap();
+
+            let r = roster(&data).await;
+            let actor = Roster::spawn(r);
+
+            // Root `theuth` with no config key reads `suggestions == true`.
+            let root = actor.ask(GetAgent("theuth".into())).await.unwrap();
+            assert!(root.suggestions, "theuth defaults to suggestions: true");
+
+            // Hired agent with no key reads `suggestions == false`.
+            let ops = actor.ask(GetAgent("ops".into())).await.unwrap();
+            assert!(
+                !ops.suggestions,
+                "hired agent defaults to suggestions: false"
+            );
+
+            // `ListAgents` reflects both.
+            let list = actor.ask(ListAgents).await.unwrap();
+            assert!(
+                list.iter()
+                    .find(|a| a.file.name.as_str() == "theuth")
+                    .unwrap()
+                    .file
+                    .suggestions
+            );
+            assert!(
+                !list
+                    .iter()
+                    .find(|a| a.file.name.as_str() == "ops")
+                    .unwrap()
+                    .file
+                    .suggestions
+            );
+
+            // `PutAgent` for `theuth` with `suggestions: false` persists to config.yaml and reads back.
+            let mut root_off = root.clone();
+            root_off.suggestions = false;
+            actor.ask(PutAgent(root_off)).await.unwrap();
+            let yaml = std::fs::read_to_string(data.join("config.yaml")).unwrap();
+            assert!(yaml.contains("suggestions: false"), "{yaml}");
+            assert!(
+                !actor
+                    .ask(GetAgent("theuth".into()))
+                    .await
+                    .unwrap()
+                    .suggestions
+            );
+
+            // Reloading from `config.yaml` with `roster.theuth: {suggestions: false}` keeps `theuth` false.
+            let fig = figment::Figment::new()
+                .merge(figment::providers::Yaml::file(data.join("config.yaml")));
+            let cfg: RosterConfig = fig.extract_inner("roster").unwrap();
+            assert_eq!(cfg.theuth.suggestions, Some(false));
+            let store2 = store::Store::open(&data.join(DB)).await.unwrap();
+            let reloaded = Roster::load(
+                Runtime::new(fig, data.clone()),
+                cfg,
+                data.join(file::DIR),
+                store2,
+                Arc::new(Shared::default()),
+            )
+            .await;
+            assert!(
+                !reloaded.shared.file("theuth").unwrap().suggestions,
+                "roster.theuth.suggestions: false persists across reload"
+            );
+
+            // Turning `theuth` back on clears the override and reads back true.
+            let mut root_on = actor.ask(GetAgent("theuth".into())).await.unwrap();
+            root_on.suggestions = true;
+            actor.ask(PutAgent(root_on)).await.unwrap();
+            assert!(
+                actor
+                    .ask(GetAgent("theuth".into()))
+                    .await
+                    .unwrap()
+                    .suggestions
+            );
+
+            // `PutAgent` for a hired agent with `suggestions: true` persists in front matter and reads back.
+            let mut ops_on = ops.clone();
+            ops_on.suggestions = true;
+            actor.ask(PutAgent(ops_on)).await.unwrap();
+            let on_disk = std::fs::read_to_string(data.join(file::DIR).join("ops.md")).unwrap();
+            assert!(on_disk.contains("suggestions: true\n"), "{on_disk}");
+            assert!(actor.ask(GetAgent("ops".into())).await.unwrap().suggestions);
+
+            // Turning hired agent back off omits `suggestions:` from front matter.
+            let mut ops_off = actor.ask(GetAgent("ops".into())).await.unwrap();
+            ops_off.suggestions = false;
+            actor.ask(PutAgent(ops_off)).await.unwrap();
+            let on_disk_off = std::fs::read_to_string(data.join(file::DIR).join("ops.md")).unwrap();
+            assert!(!on_disk_off.contains("suggestions:"), "{on_disk_off}");
+            assert!(!actor.ask(GetAgent("ops".into())).await.unwrap().suggestions);
 
             actor.kill();
             let _ = std::fs::remove_dir_all(&data);

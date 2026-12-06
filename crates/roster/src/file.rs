@@ -41,6 +41,7 @@ struct FrontMatter {
     /// 238 S8: maximum concurrent streams (`1..=8`, default `1`); read as f64
     /// so fractional values return a clear validation error.
     streams: Option<f64>,
+    suggestions: Option<bool>,
 }
 
 /// Parse one file's text as the agent `name`. `Err` is the user-facing reason
@@ -174,6 +175,7 @@ pub fn parse(name: &str, text: &str) -> Result<AgentFile, String> {
         memory_model: trimmed(fm.memory_model),
         memory_effort: trimmed(fm.memory_effort),
         streams,
+        suggestions: fm.suggestions.unwrap_or(false),
         body: body.to_owned(),
     })
 }
@@ -256,6 +258,9 @@ pub fn render(f: &AgentFile) -> String {
     }
     if f.streams > 1 {
         s.push_str(&format!("streams: {}\n", f.streams));
+    }
+    if f.suggestions {
+        s.push_str("suggestions: true\n");
     }
     if !s.is_empty() {
         s.insert_str(0, "---\n");
@@ -358,6 +363,7 @@ pub fn default_agent(data_dir: &Path, model: Option<String>) -> AgentFile {
         memory_model: None,
         memory_effort: None,
         streams: 1,
+        suggestions: true,
         body: body.to_owned(),
     }
 }
@@ -518,6 +524,9 @@ pub fn apply_theuth_overrides(f: &mut AgentFile, o: &crate::config::TheuthOverri
             ),
         }
     }
+    if let Some(s) = o.suggestions {
+        f.suggestions = s;
+    }
 }
 
 /// Validate the runtime fields of a `theuth` [`AgentFile`] (same rules as
@@ -622,6 +631,7 @@ pub fn validate_theuth_runtime(f: &AgentFile) -> Result<crate::config::TheuthOve
         tail_low_share: f.tail_low_share,
         tail_high_share: f.tail_high_share,
         profile: f.profile.map(|p| p.to_string()),
+        suggestions: (!f.suggestions).then_some(false),
     })
 }
 
@@ -888,6 +898,7 @@ mod tests {
             memory_model: Some("anthropic/claude-haiku-5-5".into()),
             memory_effort: Some("8000".into()),
             streams: 3,
+            suggestions: true,
             body: "You are Ops.\n\nYour charter is production.".into(),
         };
         assert_eq!(parse("ops", &render(&f)).unwrap(), f);
@@ -984,5 +995,53 @@ mod tests {
                 "{bad} -> {e}"
             );
         }
+    }
+
+    #[test]
+    fn suggestions_frontmatter_and_defaults() {
+        // Hired agent: absent or false defaults to false and is omitted on render.
+        let def = parse("ops", "Ops.").unwrap();
+        assert!(!def.suggestions);
+        assert!(!render(&def).contains("suggestions:"));
+
+        let off = parse("ops", "---\nsuggestions: false\n---\nOps.").unwrap();
+        assert!(!off.suggestions);
+        assert_eq!(render(&off), "Ops.\n");
+
+        // Hired agent with suggestions: true renders and round-trips.
+        let on = parse("ops", "---\nsuggestions: true\n---\nOps.").unwrap();
+        assert!(on.suggestions);
+        assert_eq!(render(&on), "---\nsuggestions: true\n---\n\nOps.\n");
+        assert_eq!(parse("ops", &render(&on)).unwrap(), on);
+
+        // Built-in root `theuth` defaults to suggestions: true; config override can turn it off.
+        let dir = std::env::temp_dir().join(format!("roster-suggest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut root = default_agent(&dir, None);
+        assert!(root.suggestions);
+        apply_theuth_overrides(
+            &mut root,
+            &crate::config::TheuthOverrides {
+                suggestions: Some(false),
+                ..Default::default()
+            },
+        );
+        assert!(!root.suggestions);
+        let ov = validate_theuth_runtime(&root).unwrap();
+        assert_eq!(ov.suggestions, Some(false));
+        root.suggestions = true;
+        assert_eq!(validate_theuth_runtime(&root).unwrap().suggestions, None);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Deserializing JSON without `suggestions` leaves hired agents off and `theuth` on.
+        let mut hired_json = serde_json::to_value(&def).unwrap();
+        hired_json.as_object_mut().unwrap().remove("suggestions");
+        let hired_de: AgentFile = serde_json::from_value(hired_json).unwrap();
+        assert!(!hired_de.suggestions);
+
+        let mut root_json = serde_json::to_value(&root).unwrap();
+        root_json.as_object_mut().unwrap().remove("suggestions");
+        let root_de: AgentFile = serde_json::from_value(root_json).unwrap();
+        assert!(root_de.suggestions);
     }
 }

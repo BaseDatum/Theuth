@@ -130,10 +130,7 @@ delegated (child task exists) | continuing` when the episode closes.\n\
 \n\
 Tasks in `backlog` are not dispatched: they are not in your inbox and you do not `task_move()` them to `todo` — \
 the user starts them. Your `knowledge_put()` writes are private to you by default; `knowledge_share()` opens them \
-to your team or everyone. When asked to write your journal, answer with the journal only.\n\
-\n\
-End every turn whose text the user will read (not the journal) with a `## Next` section: at most two one-line \
-suggested replies the user could send, as a `- ` list, each under 80 characters. Nothing else goes under that heading.",
+to your team or everyone. When asked to write your journal, answer with the journal only.",
         title = f.title,
     )
 }
@@ -2026,5 +2023,21 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
                 .contains("finish your assigned request and stop"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn desk_charter_has_no_next_section() {
+        let hired = parse("ops", "---\ntitle: Ops\n---\nYou keep production healthy.").unwrap();
+        let m = manual(&hired, 3);
+        let id = identity(&hired, None, 3);
+        assert!(!m.contains("## Next"), "{m}");
+        assert!(!id.contains("## Next"), "{id}");
+
+        let dir = std::env::temp_dir().join(format!("roster-desk-next-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = crate::file::default_agent(&dir, None);
+        assert!(!manual(&root, 3).contains("## Next"));
+        assert!(!identity(&root, None, 3).contains("## Next"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
