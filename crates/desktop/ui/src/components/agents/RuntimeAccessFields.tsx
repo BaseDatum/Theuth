@@ -2,6 +2,7 @@ import { Link } from '@tanstack/react-router'
 import { useState } from 'react'
 import { ModelCombobox } from '@/components/chat/ModelCombobox'
 import { useSandboxes } from '@/components/settings/sandbox-queries'
+import { THEUTH } from '@/components/tasks/helpers'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -36,6 +37,12 @@ const INVALID_PARAMS = -32602
 /** The engine's own words when it refused a root `agent_put` (nothing was written), else `undefined`. */
 export function rootRefusal(error: unknown): string | undefined {
   return error instanceof RpcError && error.code === INVALID_PARAMS ? error.message : undefined
+}
+
+/** Build the `agent_put` payload. For the built-in root (`theuth`), send an empty `body` so saving runtime
+ * or budget changes does not fail if `prompt.md` changed after the tab loaded; hired agents stay untouched. */
+export function agentPutPayload<T extends { name: string; body: string }>(file: T): T {
+  return file.name === THEUTH ? { ...file, body: '' } : file
 }
 
 /** Paperclip's "Harness / Runtime" section for a theuth file: model, effort, tools ceiling. Harness is per task, not per agent.

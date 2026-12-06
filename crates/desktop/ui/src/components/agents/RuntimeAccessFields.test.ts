@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
-import { RuntimeFields, tailWire } from './RuntimeAccessFields'
+import { RuntimeFields, agentPutPayload, tailWire } from './RuntimeAccessFields'
 import { type Draft, emptyDraft, toFile, validate } from './wizard'
 
 type Effort = { levels: string[]; current?: string | null; onSelect(level: string | null): void }
@@ -139,4 +139,14 @@ test('238: Parallel streams (1–8) is disabled with a Log-mode hint unless memo
 
   const badHtml = paint({ ...base, memory: 'log', streams: 9 })
   expect(badHtml).toContain('Parallel streams must be a whole number from 1 to 8.')
+})
+
+test('agentPutPayload clears body for the built-in root and preserves it for hired agents', () => {
+  const root: Draft = { ...emptyDraft(), name: 'theuth', title: 'theuth', body: 'Standing instructions (prompt.md).', streams: 2 }
+  const sentRoot = agentPutPayload(root)
+  expect(sentRoot).toEqual({ ...root, body: '' })
+  expect(root.body).toBe('Standing instructions (prompt.md).')
+
+  const hired: Draft = { ...emptyDraft(), name: 'ops', title: 'Ops', body: 'On-call charter.', streams: 2 }
+  expect(agentPutPayload(hired)).toEqual(hired)
 })
