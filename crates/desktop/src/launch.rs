@@ -911,7 +911,7 @@ fn shell(log: &Mutex<Vec<u8>>) -> PathBuf {
 
 /// `$THEUTH_BIN`, else the bundled sidecar beside this executable (25 §5), else
 /// `t` on the shell's PATH.
-fn cli_bin() -> PathBuf {
+pub(crate) fn cli_bin() -> PathBuf {
     if let Some(p) = std::env::var_os("THEUTH_BIN") {
         return PathBuf::from(p);
     }

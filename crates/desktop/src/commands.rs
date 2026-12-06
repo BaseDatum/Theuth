@@ -206,6 +206,15 @@ pub fn launch_log(launch: State<'_, Launch>) -> String {
     launch.log()
 }
 
+/// "Open in CLI" (`ui/src/components/sidebar/OpenInCli.ts`): the absolute path of the CLI this app launches
+/// (`$THEUTH_BIN`, else the bundled `t` beside this executable) when it is a file, else `None` (the UI types bare `t`).
+#[cfg(desktop)]
+#[tauri::command]
+pub fn cli_path() -> Option<String> {
+    let bin = crate::launch::cli_bin().canonicalize().ok()?;
+    bin.is_file().then(|| bin.to_string_lossy().into_owned())
+}
+
 /// 221 D22/B10: the files the bundle carries in its resources (`tauri.conf.json` › `bundle.resources`).
 #[cfg(desktop)]
 const LEGAL_FILES: [&str; 3] = ["LICENSE", "NOTICE", "THIRD-PARTY-NOTICES"];

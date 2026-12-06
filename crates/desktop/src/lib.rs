@@ -434,6 +434,7 @@ mod desktop {
         let builder = builder.invoke_handler(tauri::generate_handler![
             commands::connection,
             commands::launch_log,
+            commands::cli_path,
             commands::relaunch,
             commands::startup_status,
             commands::quit_ack,

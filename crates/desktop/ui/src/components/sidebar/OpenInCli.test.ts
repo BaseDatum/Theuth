@@ -1,11 +1,16 @@
 import '@/lib/panes.testing'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
-const { notifyMock, desktop } = vi.hoisted(() => ({ notifyMock: Object.assign(vi.fn(), { error: vi.fn() }), desktop: { on: true } }))
+const { notifyMock, desktop, invokeMock } = vi.hoisted(() => ({
+  notifyMock: Object.assign(vi.fn(), { error: vi.fn() }),
+  desktop: { on: true, container: 'macos' },
+  invokeMock: vi.fn(async (_cmd: string): Promise<unknown> => null),
+}))
 
 vi.mock('@/lib/notify', () => ({ notify: notifyMock }))
 vi.mock('@/lib/popout', () => ({ POPOUT: false, canPopout: () => false, isPopout: () => false, openPopout: vi.fn(), routeWindow: (href: string) => ({ kind: 'page', path: href }) }))
-vi.mock('@/lib/platform', async (original) => ({ ...(await original<object>()), isDesktop: () => desktop.on }))
+vi.mock('@/lib/platform', async (original) => ({ ...(await original<object>()), isDesktop: () => desktop.on, container: () => desktop.container }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }))
 
 import { LOCAL, useEngines } from '@/link/engines'
 import { tileLeaf, usePanes } from '@/lib/panes'
@@ -47,13 +52,28 @@ describe('cliCommand', () => {
   })
 })
 
+describe('cliCommand with the bundled CLI path', () => {
+  test('the path is single-quoted for a POSIX shell: spaces kept, an embedded quote closed, escaped and reopened', () => {
+    const bin = "/Applications/My Apps/it's/theuth.app/Contents/MacOS/t"
+    const quoted = "'/Applications/My Apps/it'\\''s/theuth.app/Contents/MacOS/t'"
+    expect(cliCommand(SESSION, bin)).toBe(`${quoted} --resume ${SESSION}`)
+    expect(cliCommand(undefined, bin)).toBe(quoted)
+  })
+  test('the id is still checked when a path is given', () => {
+    expect(cliCommand('x; id', '/a/t')).toBeNull()
+  })
+})
+
 describe('openInCli', () => {
   beforeEach(() => {
     untile()
     localStorage.clear()
     useUserTerminals.getState().clear()
     notifyMock.error.mockReset()
+    invokeMock.mockReset()
+    invokeMock.mockResolvedValue(null)
     desktop.on = true
+    desktop.container = 'macos'
     useEngines.setState({ active: LOCAL })
   })
   afterEach(() => {
@@ -79,6 +99,38 @@ describe('openInCli', () => {
     expect(usePanes.getState().leaves).toContain(leaf)
     expect(usePanes.getState().selected).toBe(leaf)
     expect(notifyMock.error).not.toHaveBeenCalled()
+  })
+
+  test('the bundled CLI from `cli_path` is what is typed: its quoted absolute path, not the PATH’s `t`', async () => {
+    invokeMock.mockResolvedValue('/Applications/My Apps/theuth.app/Contents/MacOS/t')
+    tiling(['chat'])
+    const { api, client } = fakes()
+    await openInCli({ api, client: client as never, sessionId: 'B' })
+    expect(invokeMock).toHaveBeenCalledWith('cli_path')
+    expect(api.shell_input).toHaveBeenCalledWith(expect.any(String), "'/Applications/My Apps/theuth.app/Contents/MacOS/t' --resume B\r", null, 'self-1')
+  })
+
+  test.each([
+    ['returns null (no bundled file)', () => invokeMock.mockResolvedValue(null)],
+    ['rejects (an older shell without the command)', () => invokeMock.mockRejectedValue(new Error('command cli_path not found'))],
+    ['returns an empty string', () => invokeMock.mockResolvedValue('')],
+  ])('`cli_path` %s: bare `t --resume B`, no error toast', async (_name, setup) => {
+    setup()
+    tiling(['chat'])
+    const { api, client } = fakes()
+    await openInCli({ api, client: client as never, sessionId: 'B' })
+    expect(api.shell_input).toHaveBeenCalledWith(expect.any(String), 't --resume B\r', null, 'self-1')
+    expect(notifyMock.error).not.toHaveBeenCalled()
+  })
+
+  test('Windows keeps bare `t` (the shell, PowerShell or cmd, is unknown): `cli_path` is not even asked', async () => {
+    desktop.container = 'windows'
+    invokeMock.mockResolvedValue('C:\\Program Files\\Theuth\\t.exe')
+    tiling(['chat'])
+    const { api, client } = fakes()
+    await openInCli({ api, client: client as never, sessionId: 'B' })
+    expect(invokeMock).not.toHaveBeenCalled()
+    expect(api.shell_input).toHaveBeenCalledWith(expect.any(String), 't --resume B\r', null, 'self-1')
   })
 
   test('new session: plain `t`', async () => {
