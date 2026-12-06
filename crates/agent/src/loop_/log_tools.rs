@@ -543,33 +543,7 @@ mod tests {
         let sessions_path = dir.path().join("sessions.sqlite");
         let log_path = dir.path().join("log.sqlite");
 
-        let sconn = rusqlite::Connection::open(&sessions_path).unwrap();
-        sconn
-            .execute_batch(
-                "PRAGMA journal_mode = WAL;
-                 CREATE TABLE sessions (
-                     id TEXT PRIMARY KEY,
-                     created_at TEXT NOT NULL,
-                     title TEXT NOT NULL DEFAULT '',
-                     kind TEXT NOT NULL DEFAULT 'chat'
-                 );
-                 CREATE TABLE messages (
-                     session_id TEXT NOT NULL,
-                     seq INTEGER NOT NULL,
-                     body TEXT NOT NULL,
-                     at TEXT NULL,
-                     excluded TEXT NULL,
-                     PRIMARY KEY (session_id, seq)
-                 );
-                 CREATE TABLE tool_calls (
-                     session_id TEXT NOT NULL,
-                     call_id TEXT NOT NULL,
-                     name TEXT NOT NULL,
-                     is_error INTEGER NOT NULL DEFAULT 0,
-                     PRIMARY KEY (session_id, call_id)
-                 );",
-            )
-            .unwrap();
+        let sconn = crate::log_index::tests::create_test_sessions_db(&sessions_path);
 
         let png = b"\x89PNG\r\n\x1a\n1234";
         let png_b64 = base64::engine::general_purpose::STANDARD.encode(png);
@@ -581,13 +555,13 @@ mod tests {
 
         sconn
             .execute(
-                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T08:00:00Z', 'S1', 'chat')",
+                "INSERT INTO sessions(id, created_at, title, model, kind) VALUES (?1, '2026-12-03T08:00:00Z', 'S1', 'test-model', 'chat')",
                 [s1.to_string()],
             )
             .unwrap();
         sconn
             .execute(
-                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T08:05:00Z', 'S2', 'chat')",
+                "INSERT INTO sessions(id, created_at, title, model, kind) VALUES (?1, '2026-12-03T08:05:00Z', 'S2', 'test-model', 'chat')",
                 [s2.to_string()],
             )
             .unwrap();
