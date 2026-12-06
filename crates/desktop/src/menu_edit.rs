@@ -109,7 +109,7 @@ pub fn is_edit_target(label: &str) -> bool {
     !label.starts_with(crate::point::OVERLAY_PREFIX)
 }
 
-fn focused_window(app: &AppHandle) -> Option<WebviewWindow> {
+pub(crate) fn focused_window(app: &AppHandle) -> Option<WebviewWindow> {
     app.webview_windows()
         .into_values()
         .find(|w| is_edit_target(w.label()) && w.is_focused().unwrap_or(false))

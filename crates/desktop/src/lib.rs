@@ -41,6 +41,8 @@ mod island;
 mod launch;
 #[cfg(target_os = "macos")]
 mod menu_edit;
+#[cfg(target_os = "macos")]
+mod menu_tile;
 #[cfg(desktop)]
 mod models;
 mod pages;
@@ -550,6 +552,7 @@ mod desktop {
             .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
             .on_window_event(|window, event| match event {
                 // Main and island hide on close (tray app); a popout is just a window and goes away.
+                // AppKit's Close All (`closeAll:`) lands here too, one CloseRequested per window; it has no key (see `menu_tile`).
                 WindowEvent::CloseRequested { api, .. } => {
                     if window.label().starts_with(commands::POPOUT_PREFIX) {
                         return;
@@ -802,6 +805,14 @@ mod desktop {
                         &PredefinedMenuItem::minimize(app, None)?,
                         &PredefinedMenuItem::maximize(app, None)?,
                         &PredefinedMenuItem::separator(app)?,
+                        // ⌥⌘W closes the focused tile (`menu_tile`), so AppKit's auto-inserted Close All alternate (⌥⌘W, `closeAll:`) loses its key; Close Window stays ⌘W.
+                        &MenuItem::with_id(
+                            app,
+                            crate::menu_tile::ID_CLOSE_TILE,
+                            "Close Tile",
+                            true,
+                            Some(crate::menu_tile::ACCEL_CLOSE_TILE),
+                        )?,
                         &PredefinedMenuItem::close_window(app, None)?,
                     ],
                 )?,
@@ -832,6 +843,8 @@ mod desktop {
             "settings" => navigate(app, "/settings/general"),
             "quit" => quit::request(app),
             SHARE_STOP_ALL => crate::share::stop_all(app),
+            #[cfg(target_os = "macos")]
+            crate::menu_tile::ID_CLOSE_TILE => crate::menu_tile::dispatch(app),
             #[cfg(target_os = "macos")]
             ZOOM_IN => crate::desktop_zoom::apply_action_on_focused(app, crate::desktop_zoom::Action::In),
             #[cfg(target_os = "macos")]

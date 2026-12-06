@@ -19,6 +19,7 @@ import {
   CHAT,
   chatLeaves,
   clearPendingDrop,
+  closeFocusedView,
   DRAFT_TYPE,
   type DragPayload,
   type DropPlacement,
@@ -52,6 +53,7 @@ import { isApple, label, matches } from '@/lib/chord'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { useShortcuts } from '@/lib/shortcuts'
 import { closeAllTiles } from '@/lib/tiles'
+import { onMenuCloseTile } from '@/lib/tauri'
 // Registers the close hook that ends an Open in CLI terminal's shell with its tile (restored layouts included).
 import '@/lib/tile-shell'
 import { cn } from '@/lib/utils'
@@ -382,7 +384,8 @@ const panelMenu = (entries: MenuEntry[]): MenuEntry[] => {
  * menu's Maximize or ⌘⌥↩; ⌘⌥↑ shows everything again, ⌘⌥← / ⌘⌥→ go back and forth, Escape steps out while focus is
  * on the workspace itself (a tab, or the workspace after a double-click), never from inside a view (the composer, a
  * terminal) nor from a dialog (portalled outside the workspace, whose key listener never sees it). The other keymap
- * entries (F6, ⌘⌥[ / ⌘⌥], ⌘⌥W) were already live and clash with nothing in the app. `free` mode (pinch, ⌘⌥-drag)
+ * entries (F6, ⌘⌥[ / ⌘⌥], ⌘⌥W) were already live and clash with nothing in the app; on macOS the native menu takes ⌘⌥W
+ * before the page sees it (`menu_tile.rs`), so it arrives as `onMenuCloseTile`. `free` mode (pinch, ⌘⌥-drag)
  * stays off: it would leave panes live at any size (a PTY, a VM session, a native web view resized with every
  * pinch) and its ⌘⇧ / ⌘⌃ drag chords take presses from the content.
  * Trellis's ⌘⇧↩ for framing collides with a notebook's Run all, hence ⌘⌥↩.
@@ -440,6 +443,11 @@ function Prepared(p: { session: string | null; types: string[]; icons: Icons; se
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [reopen])
+  // ⌥⌘W on macOS arrives from the native menu (`menu_tile.rs`); elsewhere Trellis's own keymap handles the key.
+  useEffect(() => {
+    const off = onMenuCloseTile(closeFocusedView)
+    return () => void off.then((f) => f())
+  }, [])
   const detach = useRef<(() => void) | null>(null)
   const ref = useCallback((ws: WorkspaceHandle | null) => {
     detach.current?.()

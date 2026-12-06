@@ -1,9 +1,10 @@
 import { notify as toast } from '@/lib/notify'
 import { ChordInput, Empty, Row, Section } from '@/components/settings/shared'
+import { Input } from '@/components/ui/input'
 import { touch } from '@/lib/hotkeys'
 import { label } from '@/lib/chord'
 import { DEFAULT_EYE, DEFAULT_PTT, useMeetingSettings } from '@/lib/meeting-settings'
-import { DEFS, IDS, type ShortcutId, fallback, probeShortcut, useShortcuts } from '@/lib/shortcuts'
+import { CLOSE_TILE, DEFS, IDS, type ShortcutId, closeTileChord, fallback, probeShortcut, useShortcuts } from '@/lib/shortcuts'
 import { voiceKeyBind } from '@/lib/tauri'
 import { useVoiceKeySettings } from '@/lib/voice-key'
 
@@ -36,6 +37,7 @@ export function Shortcuts() {
   const commit = async (id: ShortcutId, chord: string) => {
     const taken = IDS.find((o) => o !== id && chords[o] === chord && DEFS[o].scope === DEFS[id].scope)
     if (taken) throw new Error(`${label(chord)} is already bound to ${DEFS[taken].label}`)
+    if (DEFS[id].scope === 'window' && chord === closeTileChord()) throw new Error(`${label(chord)} is already bound to ${CLOSE_TILE.label}`)
     // 96 §4.3: the voice key is the shell's registration — it binds (or rejects, keeping the old chord) before the store moves.
     if (id === 'voice-key') {
       if (useVoiceKeySettings.getState().enabled) await voiceKeyBind(chord)
@@ -62,6 +64,11 @@ export function Shortcuts() {
               />
             </Row>
           ))}
+          {title === GROUPS[0]![0] && (
+            <Row label={CLOSE_TILE.label} description="Fixed: the native menu carries it on macOS">
+              <Input readOnly className="w-40 text-center font-mono" value={label(closeTileChord())} />
+            </Row>
+          )}
         </Section>
       ))}
       {/* 188: the meeting hotkeys, moved from Settings › Meetings; they live in `lib/meeting-settings.ts`, not `lib/shortcuts.ts`. */}
