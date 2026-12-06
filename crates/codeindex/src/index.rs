@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use runtime::Runtime;
@@ -271,6 +271,9 @@ impl Codeindex {
         ri.truncated.store(d.truncated, Ordering::Release);
         let mut wrote = None;
         if d.changed.is_empty() && d.delete.is_empty() {
+            if let Some(ts) = d.advance_verified_at {
+                store::set_meta(&ri.pool, "racy_verified_at", &ts.to_string()).await?;
+            }
             out.stale = ri.background.load(Ordering::Acquire);
             out.pending = ri.pending.load(Ordering::Acquire);
         } else if !force && d.suspect() {
@@ -398,26 +401,72 @@ impl Codeindex {
     async fn diff(&self, ri: &RootIndex) -> anyhow::Result<Diff> {
         let (root, max) = (ri.root.clone(), self.cfg.max_file_bytes);
         let w = tokio::task::spawn_blocking(move || walk::walk(&root, max)).await?;
-        let known = store::known_files(&ri.pool).await?;
+        let known = store::known_file_states(&ri.pool).await?;
+        let last_reconcile_secs = store::meta(&ri.pool, "last_reconcile_at")
+            .await?
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        let verified_secs = store::meta(&ri.pool, "racy_verified_at")
+            .await?
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        let baseline_secs = last_reconcile_secs.max(verified_secs);
+        let racy_floor_secs = baseline_secs.saturating_sub(1);
         let mut d = Diff {
             known: known.len(),
             truncated: w.truncated,
             ..Default::default()
         };
         let mut seen = HashSet::with_capacity(w.entries.len());
+        let mut racy: Vec<(Entry, i64, String)> = Vec::new();
         for e in w.entries {
             seen.insert(e.path.clone());
             match known.get(&e.path) {
-                Some(&(_, m, s)) if m == e.mtime_ns && s == e.size => {}
-                Some(&(id, _, _)) => {
-                    d.delete.push(id);
+                Some(k) if k.mtime_ns == e.mtime_ns && k.size == e.size => {
+                    if !k.content_hash.is_empty()
+                        && e.mtime_ns.div_euclid(1_000_000_000) >= racy_floor_secs
+                    {
+                        racy.push((e, k.id, k.content_hash.clone()));
+                    }
+                }
+                Some(k) => {
+                    d.delete.push(k.id);
                     d.changed.push(e);
                 }
                 None => d.changed.push(e),
             }
         }
-        for (p, &(id, _, _)) in known.iter().filter(|(p, _)| !seen.contains(p.as_str())) {
-            d.delete.push(id);
+        if !racy.is_empty() {
+            let root = ri.root.clone();
+            let (racy_changed, racy_delete) = tokio::task::spawn_blocking(move || {
+                let mut changed = Vec::new();
+                let mut delete = Vec::new();
+                for (e, id, expected_hash) in racy {
+                    match std::fs::read(root.join(&e.path)) {
+                        Ok(bytes) if platform::sha256::hex(&bytes) == expected_hash => {}
+                        _ => {
+                            delete.push(id);
+                            changed.push(e);
+                        }
+                    }
+                }
+                (changed, delete)
+            })
+            .await?;
+            if racy_changed.is_empty() {
+                let now_secs = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |dur| i64::try_from(dur.as_secs()).unwrap_or(i64::MAX));
+                if now_secs > baseline_secs.saturating_add(1) {
+                    d.advance_verified_at = Some(now_secs);
+                }
+            } else {
+                d.delete.extend(racy_delete);
+                d.changed.extend(racy_changed);
+            }
+        }
+        for (p, k) in known.iter().filter(|(p, _)| !seen.contains(p.as_str())) {
+            d.delete.push(k.id);
             d.gone.push(p.clone());
         }
         Ok(d)
@@ -426,7 +475,7 @@ impl Codeindex {
     /// 73 §5.2 `codemap_touch(root, paths)`: stat and re-parse only `paths`
     /// (root-relative or absolute under the root) — no walk. A path that
     /// escapes the root fails the whole call; a known path that is gone is
-    /// removed; an unchanged `(mtime_ns, size)` is a no-op. Publishes
+    /// removed; an unchanged `(mtime_ns, size, content_hash)` is a no-op. Publishes
     /// `CodeReconciled` when anything was written. More than [`BURST_FILES`]
     /// files touched inside [`BURST_WINDOW`] is a burst (147 §5.8 item 5):
     /// the rank persist and the skeleton pass wait for one trailing run after
@@ -437,7 +486,7 @@ impl Codeindex {
         paths: &[String],
     ) -> anyhow::Result<Reconciled> {
         let _g = ri.write.lock().await;
-        let known = store::known_files(&ri.pool).await?;
+        let known = store::known_file_states(&ri.pool).await?;
         let mut d = Diff::default();
         for p in paths {
             let raw = Path::new(p);
@@ -457,8 +506,8 @@ impl Codeindex {
                             .all(|c| matches!(c, std::path::Component::Normal(_))) =>
                 {
                     let rel = root::rel_str(raw);
-                    if let Some(&(id, _, _)) = known.get(&rel) {
-                        d.delete.push(id);
+                    if let Some(k) = known.get(&rel) {
+                        d.delete.push(k.id);
                         d.gone.push(rel);
                     }
                     continue;
@@ -469,9 +518,24 @@ impl Codeindex {
                 continue;
             };
             match known.get(&rel) {
-                Some(&(_, m, s)) if m == e.mtime_ns && s == e.size => {}
-                Some(&(id, _, _)) => {
-                    d.delete.push(id);
+                Some(k) if k.mtime_ns == e.mtime_ns && k.size == e.size => {
+                    if !k.content_hash.is_empty() {
+                        let check_path = ri.root.join(&rel);
+                        let expected = k.content_hash.clone();
+                        let same = tokio::task::spawn_blocking(move || {
+                            std::fs::read(&check_path)
+                                .ok()
+                                .is_some_and(|b| platform::sha256::hex(&b) == expected)
+                        })
+                        .await?;
+                        if !same {
+                            d.delete.push(k.id);
+                            d.changed.push(e);
+                        }
+                    }
+                }
+                Some(k) => {
+                    d.delete.push(k.id);
                     d.changed.push(e);
                 }
                 None => d.changed.push(e),
@@ -657,6 +721,7 @@ impl Codeindex {
                 path: &p.entry.path,
                 mtime_ns: p.entry.mtime_ns,
                 size: p.entry.size,
+                content_hash: &p.content_hash,
                 language: p.entry.language.as_str(),
                 is_test: walk::is_test_path(&p.entry.path),
                 package: ws.package(&p.entry.path, p.entry.language),
@@ -805,6 +870,9 @@ struct Diff {
     known: usize,
     /// The walk hit [`walk::MAX_FILES`].
     truncated: bool,
+    /// When racy-window files all matched their stored hashes after the window
+    /// closed, advance `meta.racy_verified_at` to this unix second.
+    advance_verified_at: Option<i64>,
 }
 
 impl Diff {
@@ -816,6 +884,7 @@ impl Diff {
 
 struct Parsed {
     entry: Entry,
+    content_hash: String,
     file: Option<ParsedFile<'static>>,
 }
 
@@ -826,19 +895,29 @@ fn parse_chunk(root: &Path, entries: Vec<(Entry, bool)>) -> anyhow::Result<Vec<P
     let mut out = Vec::with_capacity(entries.len());
     for (entry, parse_it) in entries {
         if !parse_it {
-            out.push(Parsed { entry, file: None });
+            out.push(Parsed {
+                entry,
+                content_hash: String::new(),
+                file: None,
+            });
             continue;
         }
         let Some(cfg) = entry.language.tags() else {
-            out.push(Parsed { entry, file: None });
+            out.push(Parsed {
+                entry,
+                content_hash: String::new(),
+                file: None,
+            });
             continue;
         };
         let Ok(src) = std::fs::read(root.join(&entry.path)) else {
             continue;
         };
+        let content_hash = platform::sha256::hex(&src);
         match parse(&mut parsers, cfg, entry.language, &src) {
             Some(file) => out.push(Parsed {
                 entry,
+                content_hash,
                 file: Some(file),
             }),
             None => tracing::debug!(path = %entry.path, "skipped: binary or not UTF-8"),

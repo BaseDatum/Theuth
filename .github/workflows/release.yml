@@ -7,6 +7,7 @@
 #   4. Windows x86_64      (x86_64-pc-windows-msvc) on windows-latest
 #   5. Windows ARM64       (aarch64-pc-windows-msvc) on windows-11-arm
 #   6. iOS/iPadOS          (aarch64-apple-ios signed IPA) on macos-15 (`build-ios`)
+# Every native build and the Docker image build wait on `ui-chunk-sweep` (imports each built UI chunk in a fresh Chrome page).
 # Once all builds succeed, two publish jobs run in parallel:
 #   - `publish`     (sign, S3, Wasabi, Homebrew tap, GitHub Release)
 #   - `publish-ios` (upload prebuilt `ios-ipa` artifact to App Store Connect / TestFlight)
@@ -379,9 +380,61 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  ui-chunk-sweep:
+    name: UI chunk sweep (fresh-page import of every built chunk)
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Cache Bun packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-linux-x86_64-${{ hashFiles('crates/desktop/ui/bun.lock') }}
+          restore-keys: bun-linux-x86_64-
+
+      - name: Download TypeScript bindings
+        uses: actions/download-artifact@v8
+        with:
+          name: ts-bindings
+          path: crates/desktop/ui/src/rpc/bindings
+
+      - name: Install JS workspace dependencies
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile --cwd packages/apps
+          bun install --frozen-lockfile --cwd packages/documents
+          bun install --frozen-lockfile --cwd crates/desktop/ui
+
+      # Rolldown vendor chunks can import each other in a cycle; the release bundle then crashes on whichever chunk
+      # loads first (BaseDatum/Theuth#22). Each chunk is imported alone in a fresh Chrome page; any error other than
+      # the entry bundle's "#root missing" fails the release before the native builds.
+      - name: Build UI and import every chunk in a fresh page
+        working-directory: crates/desktop/ui
+        run: bun scripts/chunk-sweep.ts --build --json "$GITHUB_WORKSPACE/chunk-sweep.json"
+
+      - name: Upload chunk sweep result
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: chunk-sweep
+          path: chunk-sweep.json
+          if-no-files-found: warn
+          retention-days: 5
+
   build-macos-arm64:
     name: Build macOS (aarch64)
-    needs: prepare
+    needs: [prepare, ui-chunk-sweep]
     if: inputs.ios_only != true
     runs-on: macos-15
     steps:
@@ -607,7 +660,7 @@ jobs:
   build-linux:
     name: Build Linux (${{ matrix.arch }})
     if: inputs.ios_only != true
-    needs: prepare
+    needs: [prepare, ui-chunk-sweep]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -798,7 +851,7 @@ jobs:
   build-windows:
     name: Build Windows (${{ matrix.arch }})
     if: inputs.ios_only != true
-    needs: prepare
+    needs: [prepare, ui-chunk-sweep]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -1261,7 +1314,7 @@ jobs:
 
   build-ios:
     name: Build iOS (aarch64)
-    needs: prepare
+    needs: [prepare, ui-chunk-sweep]
     if: inputs.skip_ios != true
     runs-on: macos-15
     steps:
@@ -1529,7 +1582,7 @@ jobs:
 
   docker-images:
     name: Docker (${{ matrix.name }})
-    needs: prepare
+    needs: [prepare, ui-chunk-sweep]
     if: inputs.skip_docker != true && inputs.ios_only != true
     runs-on: ubuntu-24.04
     strategy:

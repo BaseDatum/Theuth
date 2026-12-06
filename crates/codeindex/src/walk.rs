@@ -78,6 +78,46 @@ pub fn entry(root: &Path, rel: &str, max_bytes: u64) -> Option<Entry> {
     (meta.is_file() && meta.len() <= max_bytes).then(|| entry_of(Path::new(rel), &meta))
 }
 
+/// Check whether one root-relative file would be included by [`walk`] (respects
+/// `.gitignore`/`.ignore`/`.codeindexignore`/hidden rules, `node_modules`/
+/// `target`/`vendor`, generated-file skips and `max_bytes`), without walking
+/// unrelated subtrees.
+pub fn walk_one(root: &Path, rel: &str, max_bytes: u64) -> Option<Entry> {
+    let target = root.join(rel);
+    let skip_vendor = root.join("Cargo.toml").is_file() || root.join("go.mod").is_file();
+    let mut b = ignore::WalkBuilder::new(root);
+    b.add_custom_ignore_filename(".codeindexignore");
+    let target_filter = target.clone();
+    b.filter_entry(move |e| {
+        if e.depth() == 0 {
+            return true;
+        }
+        let p = e.path();
+        let name = e.file_name().to_string_lossy();
+        let is_dir = e.file_type().is_some_and(|t| t.is_dir());
+        if is_dir {
+            target_filter.starts_with(p)
+                && !(name == "node_modules"
+                    || name == "target"
+                    || (skip_vendor && name == "vendor" && e.depth() == 1))
+        } else {
+            p == target_filter && !generated_file(&name)
+        }
+    });
+    for entry in b.build() {
+        let Ok(entry) = entry else { continue };
+        if entry.path() != target || !entry.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.len() > max_bytes {
+            return None;
+        }
+        return Some(entry_of(Path::new(rel), &meta));
+    }
+    None
+}
+
 fn entry_of(rel: &Path, meta: &std::fs::Metadata) -> Entry {
     let path = rel
         .components()

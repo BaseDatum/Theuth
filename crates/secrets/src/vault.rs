@@ -74,6 +74,39 @@ pub fn placeholder_re() -> &'static Regex {
     &RE
 }
 
+/// Whether byte offset `start` in `s` is immediately preceded by an ASCII `\`.
+/// Since `b'\\'` (`0x5C`) cannot appear inside a multi-byte UTF-8 sequence,
+/// `start - 1` is always a valid char boundary whenever this returns `true`.
+pub(crate) fn is_escaped(s: &str, start: usize) -> bool {
+    start > 0 && s.as_bytes()[start - 1] == b'\\'
+}
+
+/// Strip the single escape backslash before every `\{{secret:...}}` placeholder
+/// in `args` without resolving any secret or requiring an unsealed vault.
+pub(crate) fn unescape_placeholders(args: &mut serde_json::Value) {
+    let _ = strings(args, &mut |s| {
+        if !s.contains(r"\{{secret:") {
+            return Ok(());
+        }
+        let mut out = String::new();
+        let mut last = 0;
+        let mut changed = false;
+        for m in placeholder_re().find_iter(s) {
+            if is_escaped(s, m.start()) {
+                out.push_str(&s[last..m.start() - 1]);
+                out.push_str(m.as_str());
+                last = m.end();
+                changed = true;
+            }
+        }
+        if changed {
+            out.push_str(&s[last..]);
+            *s = out;
+        }
+        Ok(())
+    });
+}
+
 /// Header of the pre-67 single-file vault, still read once for migration.
 const MAGIC: &[u8] = b"theuth-secrets-1\n";
 /// The pre-67 file; renamed to `secrets.vault.migrated` once its rows are in.
@@ -1217,11 +1250,15 @@ impl Vault {
         Ok(Some(versions))
     }
 
-    /// Replace every `{{secret:NAME}}` / `{{secret:NAME:-N}}` in every string
-    /// leaf of `args` (keys untouched); returns the count. Err on the first
-    /// unknown name or version — `args` may then be partially expanded, so
-    /// the caller must not dispatch it. An external reference is an error here
-    /// ([`Vault::expand_with`] takes the fetched values).
+    /// Replace every unescaped `{{secret:NAME}}` / `{{secret:NAME:-N}}` in every
+    /// string leaf of `args` (keys untouched); returns the count of expanded
+    /// placeholders. A single backslash immediately before a placeholder
+    /// (`\{{secret:NAME}}`) escapes it: the backslash is stripped and the
+    /// literal placeholder text is kept without resolution (double-backslash
+    /// escaping is not supported). Err on the first unknown name or version —
+    /// `args` may then be partially expanded, so the caller must not dispatch
+    /// it. An external reference is an error here ([`Vault::expand_with`] takes
+    /// the fetched values).
     pub fn expand(&self, args: &mut serde_json::Value) -> Result<usize, String> {
         self.expand_with(args, &Fetched::default())
     }
@@ -1242,39 +1279,43 @@ impl Vault {
             if !s.contains("{{secret:") {
                 return Ok(());
             }
-            if let Some(msg) = &sealed {
-                return Err(msg.clone());
-            }
-            let mut err = None;
-            let out = placeholder_re().replace_all(s, |c: &regex::Captures| -> String {
+            let mut out = String::new();
+            let mut last = 0;
+            let mut changed = false;
+            for c in placeholder_re().captures_iter(s) {
+                let m = c.get(0).expect("group 0 always exists");
+                if is_escaped(s, m.start()) {
+                    out.push_str(&s[last..m.start() - 1]);
+                    out.push_str(m.as_str());
+                    last = m.end();
+                    changed = true;
+                    continue;
+                }
+                if let Some(msg) = &sealed {
+                    return Err(msg.clone());
+                }
                 let found = match c.get(4) {
                     Some(name) => {
                         let back = c.get(5).map_or(0, |m| m.as_str().parse().unwrap_or(0));
                         lookup(&g.entries, name.as_str(), back, now)
                     }
-                    None => fetched.get(&c[0]).ok_or_else(|| {
+                    None => fetched.get(m.as_str()).ok_or_else(|| {
                         format!(
                             "{} was not resolved: external secrets expand only in a tool call",
-                            &c[0]
+                            m.as_str()
                         )
                     }),
                 };
-                match found {
-                    Ok(value) => {
-                        n += 1;
-                        value.to_owned()
-                    }
-                    Err(e) => {
-                        err.get_or_insert(e);
-                        String::new()
-                    }
-                }
-            });
-            if let Some(e) = err {
-                return Err(e);
+                let value = found?;
+                out.push_str(&s[last..m.start()]);
+                out.push_str(value);
+                last = m.end();
+                n += 1;
+                changed = true;
             }
-            if let Cow::Owned(o) = out {
-                *s = o;
+            if changed {
+                out.push_str(&s[last..]);
+                *s = out;
             }
             Ok(())
         })?;
@@ -2585,6 +2626,93 @@ mod tests {
         );
         let mut none = serde_json::json!({"a": "{{secret:}}", "b": 1});
         assert_eq!(v.expand(&mut none).unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn expand_backslash_escape_unknown_and_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = open(dir.path()).await;
+        v.set("tok", "super-secret-token-value", None, "user")
+            .await
+            .unwrap();
+
+        // Escaped unknown placeholder passes through literally (backslash removed, no error).
+        let mut unknown_esc = serde_json::json!({
+            "doc": r"quote \{{secret:MISSING}} literally"
+        });
+        assert_eq!(v.expand(&mut unknown_esc).unwrap(), 0);
+        assert_eq!(unknown_esc["doc"], "quote {{secret:MISSING}} literally");
+
+        // Escaped known placeholder passes through literally and never leaks the value.
+        let mut known_esc = serde_json::json!({
+            "cur": r"example: \{{secret:tok}}",
+            "prev": r"older: \{{secret:tok:-1}}",
+            "ext": r"ext: \{{secret:aws/prod/db#pw}}"
+        });
+        assert_eq!(v.expand(&mut known_esc).unwrap(), 0);
+        assert_eq!(known_esc["cur"], "example: {{secret:tok}}");
+        assert_eq!(known_esc["prev"], "older: {{secret:tok:-1}}");
+        assert_eq!(known_esc["ext"], "ext: {{secret:aws/prod/db#pw}}");
+        assert!(!known_esc.to_string().contains("super-secret-token-value"));
+
+        // Mixed escaped + unescaped and adjacent placeholders in one string.
+        let mut mixed = serde_json::json!({
+            "a": r"doc \{{secret:tok}} live {{secret:tok}} end",
+            "b": r"{{secret:tok}}\{{secret:MISSING}}\{{secret:tok}}"
+        });
+        assert_eq!(v.expand(&mut mixed).unwrap(), 2);
+        assert_eq!(
+            mixed["a"],
+            "doc {{secret:tok}} live super-secret-token-value end"
+        );
+        assert_eq!(
+            mixed["b"],
+            "super-secret-token-value{{secret:MISSING}}{{secret:tok}}"
+        );
+
+        // Unescaped behaviour and output scrubbing are unchanged.
+        let mut unescaped_err = serde_json::json!({"a": "{{secret:MISSING}}"});
+        assert_eq!(
+            v.expand(&mut unescaped_err).unwrap_err(),
+            "unknown secret MISSING; secret_list shows the names"
+        );
+        assert_eq!(
+            v.redact("leaked super-secret-token-value here"),
+            "leaked {{secret:tok}} here"
+        );
+    }
+
+    #[tokio::test]
+    async fn expand_utf8_boundaries_and_edge_cases() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = open(dir.path()).await;
+        v.set("X", "val-of-x-1234", None, "user").await.unwrap();
+
+        let mut args = serde_json::json!({
+            "mb_unescaped": "é{{secret:X}}→",
+            "mb_escaped_known": r"é\{{secret:X}}→",
+            "mb_escaped_unknown": r"é\{{secret:NOPE}}→",
+            "emoji_escaped": r"🦀\{{secret:X}}🎉",
+            "start_escaped": r"\{{secret:NOPE}}",
+            "end_escaped": r"é\{{secret:NOPE}}",
+            "end_unescaped": "é{{secret:X}}",
+            "lone_backslash_end": r"abc\",
+            "mb_backslash_end": r"é\",
+            "only_backslash": r"\",
+            "backslash_non_placeholder": r"é\{{notsecret}}"
+        });
+        assert_eq!(v.expand(&mut args).unwrap(), 2);
+        assert_eq!(args["mb_unescaped"], "éval-of-x-1234→");
+        assert_eq!(args["mb_escaped_known"], "é{{secret:X}}→");
+        assert_eq!(args["mb_escaped_unknown"], "é{{secret:NOPE}}→");
+        assert_eq!(args["emoji_escaped"], "🦀{{secret:X}}🎉");
+        assert_eq!(args["start_escaped"], "{{secret:NOPE}}");
+        assert_eq!(args["end_escaped"], "é{{secret:NOPE}}");
+        assert_eq!(args["end_unescaped"], "éval-of-x-1234");
+        assert_eq!(args["lone_backslash_end"], r"abc\");
+        assert_eq!(args["mb_backslash_end"], r"é\");
+        assert_eq!(args["only_backslash"], r"\");
+        assert_eq!(args["backslash_non_placeholder"], r"é\{{notsecret}}");
     }
 
     #[tokio::test]

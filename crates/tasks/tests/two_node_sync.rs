@@ -1,0 +1,759 @@
+//! Two-node convergence tests for the replicated task board over an in-process
+//! loopback [`replica::Transport`].
+//!
+//! Exercises live create/move replication, home-engine checkout enforcement,
+//! post-partition convergence with zero duplicates, and the `tasks.state`
+//! terminal-wins merge rule (`done` / `cancelled` beat concurrent non-terminal
+//! writes with newer HLCs, while explicit user reopens still propagate).
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use replica::{ByteStream, Engine, Hlc, PeerEvent, PeerId, ReplicaHandle, Transport};
+use sqlx::Row as _;
+use tasks::config::TasksConfig;
+use tasks::ledger::Ledger;
+use tasks::store::Store;
+use tasks::thread::Thread;
+use tasks::types::{Owner, TaskCreate, TaskId, TaskPatch, TaskState, WakeReason};
+use tokio::sync::{broadcast, mpsc};
+
+type Inbound = (PeerId, Box<dyn ByteStream>);
+
+/// In-process loopback switch connecting simulated mesh peers.
+#[derive(Default)]
+struct Switch {
+    inboxes: Mutex<HashMap<(PeerId, String), mpsc::UnboundedSender<Inbound>>>,
+    peers: Mutex<Vec<PeerId>>,
+    links: Mutex<Vec<(PeerId, PeerId)>>,
+}
+
+impl Switch {
+    fn linked(&self, a: &PeerId, b: &PeerId) -> bool {
+        self.links
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(x, y)| (x == a && y == b) || (x == b && y == a))
+    }
+}
+
+struct Loop {
+    me: PeerId,
+    switch: Arc<Switch>,
+    inboxes: Mutex<HashMap<String, Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Inbound>>>>>,
+    events: broadcast::Sender<PeerEvent>,
+}
+
+impl Loop {
+    fn new(name: &str, switch: &Arc<Switch>) -> Arc<Self> {
+        let me = PeerId(name.to_owned());
+        let mut rxs = HashMap::new();
+        for &alpn in &[replica::ALPN_RECORDS, replica::ALPN_RECORDS2] {
+            let (tx, rx) = mpsc::unbounded_channel();
+            switch
+                .inboxes
+                .lock()
+                .unwrap()
+                .insert((me.clone(), alpn.to_owned()), tx);
+            rxs.insert(alpn.to_owned(), Arc::new(tokio::sync::Mutex::new(rx)));
+        }
+        switch.peers.lock().unwrap().push(me.clone());
+        Arc::new(Self {
+            me,
+            switch: switch.clone(),
+            inboxes: Mutex::new(rxs),
+            events: broadcast::channel(64).0,
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl Transport for Loop {
+    fn peers(&self) -> Vec<PeerId> {
+        let peers = self.switch.peers.lock().unwrap();
+        peers
+            .iter()
+            .filter(|p| **p != self.me && self.switch.linked(&self.me, p))
+            .cloned()
+            .collect()
+    }
+
+    async fn open(&self, peer: &PeerId, alpn: &str) -> anyhow::Result<Box<dyn ByteStream>> {
+        anyhow::ensure!(
+            self.switch.linked(&self.me, peer),
+            "{} is unreachable",
+            peer
+        );
+        let (mine, theirs) = tokio::io::duplex(1 << 20);
+        let inboxes = self.switch.inboxes.lock().unwrap();
+        let to = inboxes
+            .get(&(peer.clone(), alpn.to_owned()))
+            .ok_or_else(|| anyhow::anyhow!("no such peer/alpn {peer} {alpn}"))?;
+        to.send((self.me.clone(), Box::new(theirs)))
+            .map_err(|_| anyhow::anyhow!("peer gone"))?;
+        Ok(Box::new(mine))
+    }
+
+    async fn accept(&self, alpn: &str) -> anyhow::Result<Inbound> {
+        let rx = self
+            .inboxes
+            .lock()
+            .unwrap()
+            .get(alpn)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("unsupported alpn {alpn}"))?;
+        rx.lock()
+            .await
+            .recv()
+            .await
+            .ok_or_else(|| anyhow::anyhow!("switch closed"))
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<PeerEvent> {
+        self.events.subscribe()
+    }
+}
+
+/// Connect or partition `a` and `b` and emit peer events to both transports.
+fn link(switch: &Switch, a: &Loop, b: &Loop, up: bool) {
+    let mut links = switch.links.lock().unwrap();
+    links.retain(|(x, y)| !((x == &a.me && y == &b.me) || (x == &b.me && y == &a.me)));
+    if up {
+        links.push((a.me.clone(), b.me.clone()));
+    }
+    drop(links);
+    let ev = |p: &PeerId| {
+        if up {
+            PeerEvent::Connected(p.clone())
+        } else {
+            PeerEvent::Disconnected(p.clone())
+        }
+    };
+    let _ = a.events.send(ev(&b.me));
+    let _ = b.events.send(ev(&a.me));
+}
+
+struct NoopThread;
+
+#[async_trait::async_trait]
+impl Thread for NoopThread {
+    async fn create(
+        &self,
+        _task: &str,
+        _title: &str,
+        _body: &str,
+        _home: Option<&str>,
+    ) -> Option<String> {
+        None
+    }
+
+    async fn set_home(&self, _doc: &str, _home: &str) {}
+
+    async fn append(&self, _doc: &str, _markdown: &str) {}
+
+    async fn read(&self, _doc: &str) -> Option<String> {
+        None
+    }
+
+    async fn headings(&self, _doc: &str) -> Result<Option<document::DocHeadings>, String> {
+        Ok(None)
+    }
+}
+
+struct Node {
+    engine_id: String,
+    _engine: Arc<Engine>,
+    store: Store,
+    ledger: Ledger,
+    handle: ReplicaHandle,
+    transport: Arc<Loop>,
+    clock_ms: Arc<AtomicU64>,
+    _dir: tempfile::TempDir,
+}
+
+impl Node {
+    async fn new(engine_id: &str, switch: &Arc<Switch>, start_ms: u64) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(&dir.path().join("replica.sqlite"))
+            .await
+            .unwrap();
+        let store = Store::open(&dir.path().join("tasks.sqlite"))
+            .await
+            .unwrap()
+            .with_hlc_origin(engine_id);
+        let handle = tasks::attach_replica(&engine, &store).await.unwrap();
+        let transport = Loop::new(engine_id, switch);
+        engine.register_transport(transport.clone());
+
+        let clock_ms = Arc::new(AtomicU64::new(start_ms));
+        let clk = clock_ms.clone();
+        let mut ledger = Ledger::new(
+            store.clone(),
+            TasksConfig::default(),
+            Arc::new(NoopThread),
+            Arc::new(move || clk.load(Ordering::SeqCst)),
+            engine_id.to_owned(),
+        );
+        ledger.homed = true;
+        ledger.synced = Arc::new(|| true);
+        ledger.lease = Arc::new(|| false);
+
+        Self {
+            engine_id: engine_id.to_owned(),
+            _engine: engine,
+            store,
+            ledger,
+            handle,
+            transport,
+            clock_ms,
+            _dir: dir,
+        }
+    }
+
+    fn set_time(&self, ms: u64) {
+        self.clock_ms.store(ms, Ordering::SeqCst);
+    }
+
+    async fn flush(&self) {
+        self.handle.flush().await.unwrap();
+    }
+
+    async fn state_hlc(&self, id: &TaskId) -> Option<Hlc> {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(self._dir.path().join("replica.sqlite")),
+            )
+            .await
+            .unwrap();
+        let text: Option<String> = sqlx::query_scalar(
+            "SELECT hlc FROM col_clock WHERE table_name = 'tasks' AND pk = ? AND column_name = 'state'",
+        )
+        .bind(&id.0)
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+        text.as_deref().and_then(Hlc::parse)
+    }
+}
+
+fn base_time_ms() -> u64 {
+    // Keep synthetic timestamps within `replica::MAX_SKEW` of wall clock.
+    platform::time::now_ms().saturating_sub(60_000)
+}
+
+fn new_task(title: &str, owner: Owner) -> TaskCreate {
+    TaskCreate {
+        title: title.to_owned(),
+        brief: "two-node sync test".to_owned(),
+        owner,
+        state: TaskState::Todo,
+        reviewer: None,
+        parent: None,
+        project: None,
+        where_: None,
+        harness: None,
+        external: vec![],
+        done_when: None,
+        attachments: vec![],
+        priority: None,
+        blockers: vec![],
+        accent: None,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct BoardRow {
+    id: String,
+    title: String,
+    owner: String,
+    state: String,
+    home: Option<String>,
+}
+
+async fn board_rows(store: &Store) -> Vec<BoardRow> {
+    sqlx::query("SELECT id, title, owner, state, home FROM tasks ORDER BY id")
+        .fetch_all(store.pool())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| BoardRow {
+            id: r.get(0),
+            title: r.get(1),
+            owner: r.get(2),
+            state: r.get(3),
+            home: r.get(4),
+        })
+        .collect()
+}
+
+async fn row_counts(store: &Store) -> (i64, i64) {
+    let row = sqlx::query("SELECT COUNT(*), COUNT(DISTINCT id) FROM tasks")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    (row.get(0), row.get(1))
+}
+
+async fn wait_for<F, Fut>(label: &str, mut cond: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if cond().await {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for: {label}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Cases (a), (b), (c):
+/// - create on A replicates to B with identical id, owner, state and home;
+/// - move on B replicates back to A;
+/// - B is refused checkout of a task homed on A with the specific home error.
+#[tokio::test]
+async fn create_move_and_home_checkout_refusal() {
+    let t0 = base_time_ms();
+    let switch = Arc::new(Switch::default());
+    let a = Node::new("engine-a", &switch, t0).await;
+    let mut b = Node::new("engine-b", &switch, t0).await;
+    b.ledger
+        .names
+        .insert(a.engine_id.clone(), "node-a".to_owned());
+    link(&switch, &a.transport, &b.transport, true);
+
+    // (a) Create a task on A -> appears on B with the same id, owner, and state.
+    let created = a
+        .ledger
+        .create(
+            new_task("replicated task", Owner::Agent("ops".into())),
+            "user",
+            None,
+            WakeReason::Assigned,
+        )
+        .await
+        .unwrap();
+    a.flush().await;
+
+    wait_for("task appears on B", || async {
+        b.store.get(&created.id).await.unwrap().is_some()
+    })
+    .await;
+    let on_b = b.store.get(&created.id).await.unwrap().unwrap();
+    assert_eq!(on_b.id, created.id);
+    assert_eq!(on_b.owner, Owner::Agent("ops".into()));
+    assert_eq!(on_b.state, TaskState::Todo);
+    assert_eq!(on_b.home.as_deref(), Some("engine-a"));
+
+    // (b) Move that task on B -> A sees the new state.
+    b.set_time(t0 + 1_000);
+    b.ledger
+        .move_to(
+            &created.id,
+            TaskState::Backlog,
+            None,
+            None,
+            None,
+            "user",
+            None,
+        )
+        .await
+        .unwrap();
+    b.flush().await;
+
+    wait_for("A sees B's move to backlog", || async {
+        a.store
+            .get(&created.id)
+            .await
+            .unwrap()
+            .is_some_and(|t| t.state == TaskState::Backlog)
+    })
+    .await;
+
+    // Move back to todo so checkout is state-eligible, then test home refusal.
+    b.set_time(t0 + 2_000);
+    b.ledger
+        .move_to(&created.id, TaskState::Todo, None, None, None, "user", None)
+        .await
+        .unwrap();
+    b.flush().await;
+    wait_for("A sees B's move back to todo", || async {
+        a.store
+            .get(&created.id)
+            .await
+            .unwrap()
+            .is_some_and(|t| t.state == TaskState::Todo)
+    })
+    .await;
+
+    // (c) B is refused a checkout of a task homed on A.
+    let err = b
+        .ledger
+        .checkout(&created.id, "sess-b", "agent:ops")
+        .await
+        .unwrap_err();
+    let short_id = &created.id.0[..8];
+    assert_eq!(
+        err,
+        format!("task {short_id} lives on node-a — move it here first"),
+        "unexpected checkout refusal: {err}"
+    );
+
+    // Home node A can check out the same task.
+    a.set_time(t0 + 3_000);
+    let checked = a
+        .ledger
+        .checkout(&created.id, "sess-a", "agent:ops")
+        .await
+        .unwrap();
+    assert_eq!(checked.state, TaskState::Doing);
+}
+
+/// Case (d): partition, perform divergent moves and creates on both sides,
+/// reconnect, and verify identical board rows with zero duplicates.
+#[tokio::test]
+async fn partition_divergent_moves_converge_without_duplicates() {
+    let t0 = base_time_ms();
+    let switch = Arc::new(Switch::default());
+    let mut a = Node::new("engine-a", &switch, t0).await;
+    let mut b = Node::new("engine-b", &switch, t0).await;
+    link(&switch, &a.transport, &b.transport, true);
+
+    let t1 = a
+        .ledger
+        .create(
+            new_task("shared one", Owner::Agent("ops".into())),
+            "user",
+            None,
+            WakeReason::Assigned,
+        )
+        .await
+        .unwrap();
+    let t2 = a
+        .ledger
+        .create(
+            new_task("shared two", Owner::User),
+            "user",
+            None,
+            WakeReason::Assigned,
+        )
+        .await
+        .unwrap();
+    a.flush().await;
+
+    wait_for("initial tasks synced to B", || async {
+        board_rows(&b.store).await == board_rows(&a.store).await
+            && board_rows(&b.store).await.len() == 2
+    })
+    .await;
+
+    // Partition the two nodes.
+    link(&switch, &a.transport, &b.transport, false);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Divergent moves and creates on A.
+    a.set_time(t0 + 1_000);
+    a.ledger
+        .update(
+            &t1.id,
+            TaskPatch {
+                state: Some(TaskState::Blocked),
+                blockers: Some(vec!["person:alice".into()]),
+                ..Default::default()
+            },
+            "user",
+            None,
+        )
+        .await
+        .unwrap();
+    a.ledger
+        .update(
+            &t2.id,
+            TaskPatch {
+                title: Some("shared two (renamed on A)".into()),
+                ..Default::default()
+            },
+            "user",
+            None,
+        )
+        .await
+        .unwrap();
+    let t3 = a
+        .ledger
+        .create(
+            new_task("created on A", Owner::User),
+            "user",
+            None,
+            WakeReason::Assigned,
+        )
+        .await
+        .unwrap();
+    a.flush().await;
+
+    // Divergent moves and creates on B (with later timestamp on t1).
+    b.set_time(t0 + 3_000);
+    b.ledger
+        .move_to(&t1.id, TaskState::Review, None, None, None, "user", None)
+        .await
+        .unwrap();
+    b.ledger
+        .move_to(&t2.id, TaskState::Backlog, None, None, None, "user", None)
+        .await
+        .unwrap();
+    let t4 = b
+        .ledger
+        .create(
+            new_task("created on B", Owner::User),
+            "user",
+            None,
+            WakeReason::Assigned,
+        )
+        .await
+        .unwrap();
+    b.flush().await;
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_ne!(
+        board_rows(&a.store).await,
+        board_rows(&b.store).await,
+        "partitioned nodes should diverge before reconnect"
+    );
+
+    // Reconnect and wait for convergence.
+    link(&switch, &a.transport, &b.transport, true);
+    wait_for("nodes converge after partition", || async {
+        let ra = board_rows(&a.store).await;
+        let rb = board_rows(&b.store).await;
+        ra.len() == 4 && ra == rb
+    })
+    .await;
+
+    let rows_a = board_rows(&a.store).await;
+    let rows_b = board_rows(&b.store).await;
+    assert_eq!(rows_a, rows_b);
+    assert_eq!(row_counts(&a.store).await, (4, 4));
+    assert_eq!(row_counts(&b.store).await, (4, 4));
+
+    // Verify per-column merge results across all four tasks.
+    let by_id: HashMap<&str, &BoardRow> = rows_a.iter().map(|r| (r.id.as_str(), r)).collect();
+    assert_eq!(by_id[t1.id.0.as_str()].state, "review");
+    assert_eq!(by_id[t2.id.0.as_str()].state, "backlog");
+    assert_eq!(
+        by_id[t2.id.0.as_str()].title,
+        "shared two (renamed on A)"
+    );
+    assert_eq!(by_id[t3.id.0.as_str()].title, "created on A");
+    assert_eq!(by_id[t4.id.0.as_str()].title, "created on B");
+}
+
+/// Case (e) — `done`:
+/// Partition; user marks `done` on B; home node A writes `doing` with a LATER
+/// timestamp/HLC; reconnect -> both converge to `done`. Then an explicit user
+/// reopen out of `done` while connected propagates to both nodes.
+#[tokio::test]
+async fn terminal_done_wins_over_later_concurrent_doing_and_reopen_propagates() {
+    let t0 = base_time_ms();
+    let switch = Arc::new(Switch::default());
+    let a = Node::new("engine-a", &switch, t0).await;
+    let mut b = Node::new("engine-b", &switch, t0).await;
+    link(&switch, &a.transport, &b.transport, true);
+
+    let task = a
+        .ledger
+        .create(
+            new_task("close vs doing", Owner::Agent("ops".into())),
+            "user",
+            None,
+            WakeReason::Assigned,
+        )
+        .await
+        .unwrap();
+    a.flush().await;
+
+    wait_for("task synced to B", || async {
+        b.store.get(&task.id).await.unwrap().is_some()
+    })
+    .await;
+
+    // Partition.
+    link(&switch, &a.transport, &b.transport, false);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // B marks task `done` at t0 + 1s.
+    b.set_time(t0 + 1_000);
+    b.ledger
+        .move_to(&task.id, TaskState::Done, None, None, None, "user", None)
+        .await
+        .unwrap();
+    b.flush().await;
+
+    // Home node A writes `doing` at t0 + 5s (strictly LATER timestamp/HLC).
+    a.set_time(t0 + 5_000);
+    a.ledger
+        .checkout(&task.id, "sess-a", "agent:ops")
+        .await
+        .unwrap();
+    a.flush().await;
+
+    let hlc_a = a.state_hlc(&task.id).await.expect("A state clock");
+    let hlc_b = b.state_hlc(&task.id).await.expect("B state clock");
+    assert!(
+        hlc_a > hlc_b,
+        "home node A's doing HLC ({hlc_a}) must be strictly newer than B's done HLC ({hlc_b})"
+    );
+
+    // Reconnect: terminal `done` wins over concurrent later `doing`.
+    link(&switch, &a.transport, &b.transport, true);
+    wait_for("both converge to done", || async {
+        let sa = a.store.get(&task.id).await.unwrap().map(|t| t.state);
+        let sb = b.store.get(&task.id).await.unwrap().map(|t| t.state);
+        sa == Some(TaskState::Done) && sb == Some(TaskState::Done)
+    })
+    .await;
+
+    assert_eq!(a.state_hlc(&task.id).await, Some(hlc_b.clone()));
+    assert_eq!(b.state_hlc(&task.id).await, Some(hlc_b));
+
+    // Explicit reopen while connected: user moves `done -> todo` on B.
+    b.set_time(t0 + 10_000);
+    b.ledger
+        .move_to(&task.id, TaskState::Todo, None, None, None, "user", None)
+        .await
+        .unwrap();
+    b.flush().await;
+
+    wait_for("explicit reopen propagates to A", || async {
+        let sa = a.store.get(&task.id).await.unwrap().map(|t| t.state);
+        let sb = b.store.get(&task.id).await.unwrap().map(|t| t.state);
+        sa == Some(TaskState::Todo) && sb == Some(TaskState::Todo)
+    })
+    .await;
+    assert_eq!(board_rows(&a.store).await, board_rows(&b.store).await);
+}
+
+/// Case (e) — `cancelled`:
+/// Partition; user marks `cancelled` on B; home node A writes `doing` with a
+/// LATER timestamp/HLC; reconnect -> both converge to `cancelled`. Then an
+/// explicit reopen on A propagates to B, and a second partitioned close beats
+/// a subsequent concurrent `doing`.
+#[tokio::test]
+async fn terminal_cancelled_wins_over_later_concurrent_doing_and_reopen_propagates() {
+    let t0 = base_time_ms();
+    let switch = Arc::new(Switch::default());
+    let mut a = Node::new("engine-a", &switch, t0).await;
+    let mut b = Node::new("engine-b", &switch, t0).await;
+    link(&switch, &a.transport, &b.transport, true);
+
+    let task = a
+        .ledger
+        .create(
+            new_task("cancel vs doing", Owner::Agent("ops".into())),
+            "user",
+            None,
+            WakeReason::Assigned,
+        )
+        .await
+        .unwrap();
+    a.flush().await;
+
+    wait_for("task synced to B", || async {
+        b.store.get(&task.id).await.unwrap().is_some()
+    })
+    .await;
+
+    // Partition.
+    link(&switch, &a.transport, &b.transport, false);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // B marks task `cancelled` at t0 + 1s.
+    b.set_time(t0 + 1_000);
+    b.ledger
+        .move_to(
+            &task.id,
+            TaskState::Cancelled,
+            None,
+            None,
+            None,
+            "user",
+            None,
+        )
+        .await
+        .unwrap();
+    b.flush().await;
+
+    // Home node A writes `doing` at t0 + 5s (strictly LATER timestamp/HLC).
+    a.set_time(t0 + 5_000);
+    a.ledger
+        .checkout(&task.id, "sess-a", "agent:ops")
+        .await
+        .unwrap();
+    a.flush().await;
+
+    let hlc_a = a.state_hlc(&task.id).await.expect("A state clock");
+    let hlc_b = b.state_hlc(&task.id).await.expect("B state clock");
+    assert!(
+        hlc_a > hlc_b,
+        "home node A's doing HLC ({hlc_a}) must be strictly newer than B's cancelled HLC ({hlc_b})"
+    );
+
+    // Reconnect: terminal `cancelled` wins over concurrent later `doing`.
+    link(&switch, &a.transport, &b.transport, true);
+    wait_for("both converge to cancelled", || async {
+        let sa = a.store.get(&task.id).await.unwrap().map(|t| t.state);
+        let sb = b.store.get(&task.id).await.unwrap().map(|t| t.state);
+        sa == Some(TaskState::Cancelled) && sb == Some(TaskState::Cancelled)
+    })
+    .await;
+
+    // Explicit reopen on home node A while connected propagates to B.
+    a.set_time(t0 + 10_000);
+    a.ledger
+        .move_to(&task.id, TaskState::Todo, None, None, None, "user", None)
+        .await
+        .unwrap();
+    a.flush().await;
+
+    wait_for("explicit reopen from A propagates to B", || async {
+        let sa = a.store.get(&task.id).await.unwrap().map(|t| t.state);
+        let sb = b.store.get(&task.id).await.unwrap().map(|t| t.state);
+        sa == Some(TaskState::Todo) && sb == Some(TaskState::Todo)
+    })
+    .await;
+
+    // A second cycle after reopen: partition again, close on B, newer `doing` on A -> `done` wins.
+    link(&switch, &a.transport, &b.transport, false);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    b.set_time(t0 + 12_000);
+    b.ledger
+        .move_to(&task.id, TaskState::Done, None, None, None, "user", None)
+        .await
+        .unwrap();
+    b.flush().await;
+
+    a.set_time(t0 + 16_000);
+    a.ledger
+        .checkout(&task.id, "sess-a-2", "agent:ops")
+        .await
+        .unwrap();
+    a.flush().await;
+
+    link(&switch, &a.transport, &b.transport, true);
+    wait_for("second close beats later concurrent doing", || async {
+        let sa = a.store.get(&task.id).await.unwrap().map(|t| t.state);
+        let sb = b.store.get(&task.id).await.unwrap().map(|t| t.state);
+        sa == Some(TaskState::Done) && sb == Some(TaskState::Done)
+    })
+    .await;
+    assert_eq!(board_rows(&a.store).await, board_rows(&b.store).await);
+}

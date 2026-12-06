@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::frame::{CodecKind, Frame};
+use crate::frame::{CodecKind, Frame, PointerTarget};
 use crate::restore::SavedWindowFrame;
 
 /// Default maximum pixel edge for local loopback window streams.
@@ -334,6 +334,35 @@ pub struct WindowBounds {
     pub width: f64,
     /// Height in logical display points.
     pub height: f64,
+}
+
+/// Distance in logical points kept between a warped pointer and the window edge.
+const POINTER_EDGE_MARGIN: f64 = 1.0;
+
+/// Global logical-point position for warping the pointer to `target` inside `bounds`.
+///
+/// Fractions are clamped to `0.0..=1.0` (NaN becomes `0.5`), then the point is kept at least
+/// [`POINTER_EDGE_MARGIN`] inside every edge. A window too small to hold the margin on an axis
+/// gets its centre on that axis.
+pub fn pointer_target_point(bounds: WindowBounds, target: &PointerTarget) -> (f64, f64) {
+    fn axis(origin: f64, len: f64, fraction: f64) -> f64 {
+        let fraction = if fraction.is_nan() {
+            0.5
+        } else {
+            fraction.clamp(0.0, 1.0)
+        };
+        if len <= 2.0 * POINTER_EDGE_MARGIN {
+            return origin + len / 2.0;
+        }
+        (origin + fraction * len).clamp(
+            origin + POINTER_EDGE_MARGIN,
+            origin + len - POINTER_EDGE_MARGIN,
+        )
+    }
+    (
+        axis(bounds.x, bounds.width, target.x),
+        axis(bounds.y, bounds.height, target.y),
+    )
 }
 
 /// Wire summary of a discoverable native window returned by `window_list` (§3.2).
@@ -1032,6 +1061,20 @@ pub trait Host: Send + Sync {
     /// Focus/raise `window_id`; if `pop_out` is true, move it back to the primary display first.
     async fn focus_window(&self, window_id: &WindowId, pop_out: bool) -> Result<(), HostError>;
 
+    /// Warp the real pointer to `target` inside `window_id`, using the window's current bounds.
+    ///
+    /// Called by the hub after [`Host::focus_window`] when the client asked for a warp. Best
+    /// effort: only the macOS host implements it; Windows, X11 and Wayland keep this no-op
+    /// default (not implemented there yet).
+    async fn warp_pointer(
+        &self,
+        window_id: &WindowId,
+        target: PointerTarget,
+    ) -> Result<(), HostError> {
+        let _ = (window_id, target);
+        Ok(())
+    }
+
     /// Switch input control mode (`Pid` vs `Hid`) for `window_id`, returning the effective clamped mode.
     async fn set_control_mode(
         &self,
@@ -1201,6 +1244,81 @@ fn check_normalized_chord(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wb(x: f64, y: f64, width: f64, height: f64) -> WindowBounds {
+        WindowBounds {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn pointer_point_centre_and_corners() {
+        let b = wb(100.0, 200.0, 400.0, 300.0);
+        assert_eq!(
+            pointer_target_point(b, &PointerTarget { x: 0.5, y: 0.5 }),
+            (300.0, 350.0)
+        );
+        // Corners stay 1pt strictly inside.
+        assert_eq!(
+            pointer_target_point(b, &PointerTarget { x: 0.0, y: 0.0 }),
+            (101.0, 201.0)
+        );
+        assert_eq!(
+            pointer_target_point(b, &PointerTarget { x: 1.0, y: 1.0 }),
+            (499.0, 499.0)
+        );
+    }
+
+    #[test]
+    fn pointer_point_handles_negative_origin() {
+        let b = wb(-1920.0, -100.0, 1000.0, 500.0);
+        assert_eq!(
+            pointer_target_point(b, &PointerTarget { x: 0.25, y: 0.5 }),
+            (-1670.0, 150.0)
+        );
+    }
+
+    #[test]
+    fn pointer_point_clamps_out_of_range_and_nan() {
+        let b = wb(0.0, 0.0, 100.0, 100.0);
+        assert_eq!(
+            pointer_target_point(b, &PointerTarget { x: -3.0, y: 9.0 }),
+            (1.0, 99.0)
+        );
+        assert_eq!(
+            pointer_target_point(
+                b,
+                &PointerTarget {
+                    x: f64::INFINITY,
+                    y: f64::NEG_INFINITY
+                }
+            ),
+            (99.0, 1.0)
+        );
+        assert_eq!(
+            pointer_target_point(
+                b,
+                &PointerTarget {
+                    x: f64::NAN,
+                    y: f64::NAN
+                }
+            ),
+            (50.0, 50.0)
+        );
+    }
+
+    #[test]
+    fn pointer_point_tiny_window_uses_centre() {
+        // 2pt wide cannot hold a 1pt margin on both sides: centre on that axis.
+        let b = wb(10.0, 20.0, 2.0, 1.0);
+        assert_eq!(
+            pointer_target_point(b, &PointerTarget { x: 0.0, y: 1.0 }),
+            (11.0, 20.5)
+        );
+    }
 
     #[test]
     fn window_id_round_trip_all_grammars() {

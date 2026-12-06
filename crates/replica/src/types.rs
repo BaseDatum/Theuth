@@ -140,3 +140,39 @@ pub trait Transport: Send + Sync {
     /// Connect/disconnect events; a lagging receiver sees `Lagged`, never a stop.
     fn subscribe(&self) -> broadcast::Receiver<PeerEvent>;
 }
+
+/// Inputs passed to a custom [`ColumnMerge`] policy when an incoming column
+/// write competes with an existing clocked local value for the same
+/// `(table, pk, column)`.
+pub struct ColumnMergeContext<'a> {
+    /// Current local value of the column.
+    pub local_value: &'a crate::value::ColumnValue,
+    /// Current local shadow clock of the column.
+    pub local_hlc: &'a Hlc,
+    /// Incoming peer value of the column.
+    pub incoming_value: &'a crate::value::ColumnValue,
+    /// Incoming peer clock of the column.
+    pub incoming_hlc: &'a Hlc,
+    /// Effective (post-LWW) values of any companion columns listed in
+    /// [`ColumnMerge::context_columns`] for this row.
+    pub context: &'a std::collections::HashMap<&'a str, crate::value::ColumnValue>,
+}
+
+/// Per-`(table, column)` merge policy overriding default HLC last-writer-wins
+/// in [`crate::Engine::apply`] and [`crate::Engine::apply_repair`].
+///
+/// Implementations must be deterministic and symmetric so two replicas
+/// receiving the same pair of writes in opposite orders converge to the same
+/// winning value and shadow clock.
+pub trait ColumnMerge: Send + Sync {
+    /// Companion columns on the same table whose effective row values
+    /// [`Self::wins`] inspects (e.g. a causal marker column).
+    fn context_columns(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Return `true` if `ctx.incoming_value` (at `ctx.incoming_hlc`) should
+    /// replace `ctx.local_value` (at `ctx.local_hlc`), or `false` to keep the
+    /// local value and clock.
+    fn wins(&self, ctx: &ColumnMergeContext<'_>) -> bool;
+}

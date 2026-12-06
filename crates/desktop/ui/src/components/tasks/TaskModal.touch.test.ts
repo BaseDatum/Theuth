@@ -235,3 +235,42 @@ describe('popover rows are touch height on a phone only', () => {
     for (const i of items) expect(classes(i)).not.toContain('min-h-11')
   })
 })
+
+describe('popovers clear the status bar and the search row is touch height on a phone only', () => {
+  const one = (slot: string) => document.querySelector<HTMLElement>(`[data-slot="${slot}"]`)!
+  const SAFE = 'env(safe-area-inset-top)'
+  const openProject = async (props: typeof create | typeof edit, id: string, phone = true) => {
+    await open(props, phone)
+    await act(async () => document.getElementById(id)!.click())
+  }
+
+  test.each([
+    ['create', create, 'tm-project'],
+    ['edit', edit, 'tme-project'],
+  ] as const)('%s: the project popover is capped below the safe-area top and its search row is 44 px', async (_n, props, id) => {
+    await openProject(props, id)
+    expect(one('popover-content').className).toContain(SAFE)
+    expect(one('popover-content').className).toContain('var(--visible-band')
+    expect(classes(one('command-input-wrapper'))).toContain('h-11')
+    expect(classes(one('command-input-wrapper'))).not.toContain('h-9')
+  })
+
+  test('the project popover on a desktop has neither', async () => {
+    await openProject(create, 'tm-project', false)
+    expect(one('popover-content').className).not.toContain('safe-area-inset-top')
+    expect(classes(one('command-input-wrapper'))).toContain('h-9')
+    expect(classes(one('command-input-wrapper'))).not.toContain('h-11')
+  })
+
+  test('a select popover is capped below the safe-area top on a phone, not on a desktop', async () => {
+    for (const phone of [true, false]) {
+      await open(create, phone)
+      await act(async () => {
+        document.querySelector<HTMLElement>('[aria-label="Initial state"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+      expect(one('select-content').className.includes('safe-area-inset-top')).toBe(phone)
+      unmount?.()
+      unmount = null
+    }
+  })
+})

@@ -260,16 +260,18 @@ impl ReceivedClocks {
     }
 
     fn peer_beats_column(&self, table: &str, pk: &str, col: &str, hlc: &Hlc) -> bool {
-        if self
-            .tombs
-            .get(&(table.to_owned(), pk.to_owned()))
-            .is_some_and(|t| t >= hlc)
-        {
+        if self.peer_beats_column_tombstone(table, pk, hlc) {
             return true;
         }
         self.cols
             .get(&(table.to_owned(), pk.to_owned(), col.to_owned()))
             .is_some_and(|c| c >= hlc)
+    }
+
+    fn peer_beats_column_tombstone(&self, table: &str, pk: &str, hlc: &Hlc) -> bool {
+        self.tombs
+            .get(&(table.to_owned(), pk.to_owned()))
+            .is_some_and(|t| t >= hlc)
     }
 }
 
@@ -517,6 +519,7 @@ async fn send_repair_for_ids(
     let mut book_conn = engine.store.pool().acquire().await?;
 
     for (table, pk_map) in by_table {
+        let table_merges = engine.column_merges_for(&table);
         let pks: Vec<String> = pk_map.keys().cloned().collect();
         let total_pk_batches = pks.len().div_ceil(RESOLVE_PK_BATCH);
 
@@ -648,7 +651,12 @@ async fn send_repair_for_ids(
                                     .and_then(|m| m.get(col))
                                     .unwrap_or(&unclocked)
                                     .clone();
-                                if !recv.peer_beats_column(&table, &pk, col, &hlc) {
+                                let beaten = if table_merges.contains_key(col) {
+                                    recv.peer_beats_column_tombstone(&table, &pk, &hlc)
+                                } else {
+                                    recv.peer_beats_column(&table, &pk, col, &hlc)
+                                };
+                                if !beaten {
                                     any_needed = true;
                                 }
                                 let value = Val::from_row(&row, i + 1)?.encode();
@@ -665,15 +673,30 @@ async fn send_repair_for_ids(
                                 row_changes.clear();
                             }
                         } else {
+                            let mut extra_ctx: HashSet<&str> = HashSet::new();
+                            for col in &req.columns {
+                                if let Some(policy) = table_merges.get(col) {
+                                    extra_ctx.extend(policy.context_columns().iter().copied());
+                                }
+                            }
                             for (i, col) in attached.info.columns.iter().enumerate() {
-                                if !req.columns.contains(col) {
+                                let requested = req.columns.contains(col);
+                                let is_ctx = extra_ctx.contains(col.as_str());
+                                if !requested && !is_ctx {
                                     continue;
                                 }
                                 let hlc = cur_clocks
                                     .and_then(|m| m.get(col))
                                     .unwrap_or(&unclocked)
                                     .clone();
-                                if recv.peer_beats_column(&table, &pk, col, &hlc) {
+                                let beaten = if table_merges.contains_key(col) {
+                                    recv.peer_beats_column_tombstone(&table, &pk, &hlc)
+                                } else if is_ctx && !requested {
+                                    false
+                                } else {
+                                    recv.peer_beats_column(&table, &pk, col, &hlc)
+                                };
+                                if beaten {
                                     continue;
                                 }
                                 let value = Val::from_row(&row, i + 1)?.encode();

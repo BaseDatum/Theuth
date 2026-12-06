@@ -105,8 +105,8 @@ test('desktop (no touch): the baseline is not consulted; a window resize while e
 })
 
 /** `trackViewport` with listeners recorded per target, real timers faked; returns the dispatcher and disposer. */
-function tracked(height: number) {
-  setup({ touch: true, width: 1024, height })
+function tracked(height: number, width = 1024) {
+  setup({ touch: true, width, height })
   vi.useFakeTimers()
   const on = new Map<string, () => void>()
   const target = (name: string) => ({ addEventListener: (n: string, f: () => void) => on.set(`${name}:${n}`, f), removeEventListener: (n: string) => on.delete(`${name}:${n}`) })
@@ -172,4 +172,81 @@ test('an unchanged reading writes nothing on <html> (a write restyles the whole 
   applyViewport()
   expect(root.writes).toBe(before + 1)
   expect(root.band).toBe('800px')
+})
+
+// The keyboard's residue (the iPhone 16e task sheet): WebKit hides the keyboard but keeps reporting a short
+// `innerHeight`, with no later resize/scroll event. The band must go back to the pre-keyboard window height.
+for (const layoutShrinks of [false, true]) {
+  test(`phone, keyboard hides but innerHeight stays 150 short (${layoutShrinks ? 'layout' : 'visual'} viewport shrank): band returns to the full height`, () => {
+    const { fire, stop } = tracked(852, 390)
+    focus()
+    win.visualViewport.height = 520
+    if (layoutShrinks) win.innerHeight = 520
+    fire('window:focusin')
+    vi.advanceTimersByTime(SETTLE_MS)
+    expect(state()).toEqual({ open: true, band: '520px' })
+    active = null
+    win.innerHeight = win.visualViewport.height = 700
+    fire('window:focusout')
+    vi.advanceTimersByTime(16)
+    vi.advanceTimersByTime(SETTLE_MS)
+    expect(state()).toEqual({ open: false, band: '852px' })
+    // Still nothing else arrives: the band stays put on later reads (a route change).
+    remeasureViewport()
+    vi.advanceTimersByTime(SETTLE_MS)
+    expect(root.band).toBe('852px')
+    stop()
+  })
+}
+
+test('the residue is dropped by a reading at the full height, a width change, or a return to the app', () => {
+  const { fire, stop } = tracked(852, 390)
+  const session = () => {
+    focus()
+    win.visualViewport.height = 520
+    applyViewport()
+    active = null
+    win.innerHeight = win.visualViewport.height = 700
+    applyViewport()
+    expect(root.band).toBe('852px')
+  }
+  session()
+  win.innerHeight = win.visualViewport.height = 852
+  applyViewport()
+  expect(root.band).toBe('852px')
+  // The full height was seen again: a later shorter window is a window resize, not residue.
+  win.innerHeight = win.visualViewport.height = 700
+  applyViewport()
+  expect(root.band).toBe('700px')
+  win.innerHeight = win.visualViewport.height = 852
+  applyViewport()
+  session()
+  win.innerWidth = 852
+  win.innerHeight = win.visualViewport.height = 390
+  applyViewport()
+  expect(root.band).toBe('390px')
+  win.innerWidth = 390
+  win.innerHeight = win.visualViewport.height = 852
+  applyViewport()
+  session()
+  // The window really was resized while the keyboard session left its residue: coming back to the app re-reads.
+  fire('document:visibilitychange')
+  vi.advanceTimersByTime(SETTLE_MS)
+  expect(root.band).toBe('700px')
+  stop()
+})
+
+test('a height-only window resize with no keyboard session re-bases (band follows)', () => {
+  setup({ touch: true, width: 1024, height: 1000 })
+  win.innerHeight = win.visualViewport.height = 600
+  applyViewport()
+  expect(state()).toEqual({ open: false, band: '600px' })
+  // Focus with a hardware keyboard: no session, so a later shrink is still a window resize.
+  focus()
+  win.visualViewport.height = 531
+  applyViewport()
+  active = null
+  win.innerHeight = win.visualViewport.height = 500
+  applyViewport()
+  expect(state()).toEqual({ open: false, band: '500px' })
 })
