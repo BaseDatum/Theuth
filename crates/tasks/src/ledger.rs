@@ -748,7 +748,22 @@ impl Ledger {
     /// with it (STALE-WAKE-DESKS: every state transition routes through here,
     /// so a `review` wake dies with `review → done`, whoever moved it).
     async fn save(&self, t: &Task) -> R<()> {
-        self.store.put(t).await.map_err(db)?;
+        self.save_inner(t, false).await
+    }
+
+    /// Like [`Self::save`], marking an explicit reopen out of a terminal state
+    /// (`done` / `cancelled`) so replicated merges allow the non-terminal state
+    /// to supersede the terminal write it observed.
+    async fn save_reopen(&self, t: &Task) -> R<()> {
+        self.save_inner(t, true).await
+    }
+
+    async fn save_inner(&self, t: &Task, reopen: bool) -> R<()> {
+        if reopen {
+            self.store.put_reopen(t).await.map_err(db)?;
+        } else {
+            self.store.put(t).await.map_err(db)?;
+        }
         match self.store.drop_stale_wakes(&t.id, t.state).await {
             Ok(0) => {}
             Ok(n) => {
@@ -1793,7 +1808,13 @@ impl Ledger {
             t.next_wake_after_ms = None;
         }
         t.updated_ms = self.now();
-        self.save(&t).await?;
+        let reopened = matches!(before.state, TaskState::Done | TaskState::Cancelled)
+            && !matches!(t.state, TaskState::Done | TaskState::Cancelled);
+        if reopened {
+            self.save_reopen(&t).await?;
+        } else {
+            self.save(&t).await?;
+        }
         for (field, b, a) in changes {
             self.event(&t, actor, session, field, b, a).await;
         }
@@ -3917,7 +3938,7 @@ pub(crate) mod tests {
         pub router: Arc<MemRouter>,
         pub taker: Arc<MemTaker>,
         pub probe: Arc<MemProbe>,
-        _dir: tempfile::TempDir,
+        pub _dir: tempfile::TempDir,
     }
 
     pub async fn rig() -> Rig {

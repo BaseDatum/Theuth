@@ -15,17 +15,20 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{CGDisplayBounds, CGMainDisplayID, CGWindowID};
+use objc2_core_graphics::{
+    CGAssociateMouseAndMouseCursorPosition, CGDisplayBounds, CGError, CGEvent, CGEventSource,
+    CGEventSourceStateID, CGMainDisplayID, CGWarpMouseCursorPosition, CGWindowID,
+};
 use tokio::sync::mpsc;
 
 use crate::frame::{
-    CodecKind, Frame, GeometryPayload, REASON_DRIVER_EXITED,
+    CodecKind, Frame, GeometryPayload, PointerTarget, REASON_DRIVER_EXITED,
 };
 use crate::host::{
     ControlMode, ControlModeReply, DriverHostKind, Host, HostConfig, HostError, HostPlatform,
     OpenedStream, QualityUpdate, StreamConfig, StreamMeta, WindowBounds, WindowCapabilities,
     WindowId, WindowInfo, WindowInputEvent, WindowInputReply, WindowResizeResult,
-    check_input_allowed,
+    check_input_allowed, pointer_target_point,
 };
 use crate::restore::{RestoreJournal, SavedWindowFrame};
 
@@ -1349,6 +1352,45 @@ impl Host for MacOsHost {
         .map_err(|e| HostError::Other(format!("focus_window task failed: {e}")))?
     }
 
+    async fn warp_pointer(
+        &self,
+        window_id: &WindowId,
+        target: PointerTarget,
+    ) -> Result<(), HostError> {
+        let wid = Self::require_mac_wid(window_id)?;
+        let state = Arc::clone(&self.state);
+
+        tokio::task::spawn_blocking(move || {
+            let (pid, tracked_bounds) = {
+                let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                match guard.windows.get(&wid) {
+                    Some(active) => (Some(active.session.pid), Some(active.session.bounds)),
+                    None => (None, None),
+                }
+            };
+            let (pid, listed_bounds) = match pid {
+                Some(pid) => (pid, None),
+                None => {
+                    let info = ax_resize::lookup_cg_window(wid).ok_or_else(|| {
+                        HostError::WindowNotFound(format!("macOS window w-{wid} not found"))
+                    })?;
+                    (info.pid, info.bounds)
+                }
+            };
+            // Re-read the live frame: the raise/pop_out that just ran may have moved the window.
+            let bounds = ax_resize::read_window_bounds(pid, wid)
+                .or(listed_bounds)
+                .or(tracked_bounds)
+                .ok_or_else(|| {
+                    HostError::Other(format!("macOS window w-{wid} has no readable bounds"))
+                })?;
+            let (x, y) = pointer_target_point(bounds, &target);
+            warp_cursor_to(CGPoint { x, y })
+        })
+        .await
+        .map_err(|e| HostError::Other(format!("warp_pointer task failed: {e}")))?
+    }
+
     async fn set_control_mode(
         &self,
         window_id: &WindowId,
@@ -1602,9 +1644,81 @@ fn restore_single_window(
     Ok(())
 }
 
+/// Current global pointer position in logical points (top-left origin), if readable.
+fn pointer_location() -> Option<CGPoint> {
+    let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
+    let event = CGEvent::new(source.as_deref())?;
+    Some(CGEvent::location(Some(&event)))
+}
+
+/// Warp the real pointer to `point` and re-associate mouse and cursor so it keeps following the
+/// physical mouse. Logs the position before and after at `info` (target `winstream::warp`).
+fn warp_cursor_to(point: CGPoint) -> Result<(), HostError> {
+    let before = pointer_location();
+    let err = CGWarpMouseCursorPosition(point);
+    // Warping can leave the cursor detached from the mouse; always re-associate.
+    let assoc = CGAssociateMouseAndMouseCursorPosition(true);
+    let after = pointer_location();
+    tracing::info!(
+        target: "winstream::warp",
+        target_x = point.x,
+        target_y = point.y,
+        before_x = before.map(|p| p.x),
+        before_y = before.map(|p| p.y),
+        after_x = after.map(|p| p.x),
+        after_y = after.map(|p| p.y),
+        warp_err = err.0,
+        associate_err = assoc.0,
+        "pointer warp"
+    );
+    if err != CGError::Success {
+        return Err(HostError::Other(format!(
+            "CGWarpMouseCursorPosition failed: {}",
+            err.0
+        )));
+    }
+    if assoc != CGError::Success {
+        return Err(HostError::Other(format!(
+            "CGAssociateMouseAndMouseCursorPosition failed: {}",
+            assoc.0
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Moves the real pointer for an instant and restores it. Run on a logged-in Mac with:
+    /// `cargo test -p winstream warp_probe -- --ignored --nocapture`
+    #[test]
+    #[ignore = "moves the real mouse pointer; run manually"]
+    fn warp_probe_moves_pointer() {
+        let main = CGDisplayBounds(CGMainDisplayID());
+        let original = pointer_location().expect("read pointer position");
+        let target = CGPoint {
+            x: main.origin.x + main.size.width * 0.5,
+            y: main.origin.y + main.size.height * 0.5,
+        };
+        warp_cursor_to(target).expect("warp");
+        let landed = pointer_location().expect("read pointer position after warp");
+        // Restore before asserting so a failure does not strand the pointer.
+        let _ = CGWarpMouseCursorPosition(original);
+        let _ = CGAssociateMouseAndMouseCursorPosition(true);
+        println!(
+            "warp_probe: original=({:.1},{:.1}) target=({:.1},{:.1}) landed=({:.1},{:.1})",
+            original.x, original.y, target.x, target.y, landed.x, landed.y
+        );
+        assert!(
+            (landed.x - target.x).abs() <= 1.0 && (landed.y - target.y).abs() <= 1.0,
+            "pointer landed at ({}, {}), expected ({}, {})",
+            landed.x,
+            landed.y,
+            target.x,
+            target.y
+        );
+    }
 
     #[test]
     fn vdisplay_slot_offsets_windows_within_bounds() {

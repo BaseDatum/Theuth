@@ -1,9 +1,12 @@
 import { useState } from 'react'
 import { windowRequirements } from '@/components/chat/requirements'
+import { useTileHost } from '@/components/tiles/host'
 import { popOutTile, type WindowProps } from '@/components/tiles/open'
 import { TileFrame } from '@/components/tiles/TileFrame'
 import type { TileKind, TileRender } from '@/components/tiles/types'
 import { WindowViewer } from '@/components/window/WindowViewer'
+import { activePaneOf } from '@/lib/composer-focus'
+import { usePanes } from '@/lib/panes'
 import { Capability } from '@/rpc/capabilities'
 
 /**
@@ -15,6 +18,9 @@ function WindowTile({ tile, first, close }: TileRender) {
   const props = tile.props as WindowProps
   const [liveTitle, setLiveTitle] = useState(props.title)
   const title = liveTitle || props.title || props.app || 'Window'
+  // Pressing the pane selects it (`ViewBody`); the viewer asks the host to focus the window and park its pointer there.
+  const host = useTileHost()
+  const active = usePanes((s) => host === null || activePaneOf(s) === host)
   const meta = props.engine ? `${props.app || 'Window'} · ${props.engine}` : props.app || undefined
 
   return (
@@ -27,6 +33,7 @@ function WindowTile({ tile, first, close }: TileRender) {
           app={props.app}
           engine={props.engine}
           interactive={props.interactive}
+          active={active}
           onTitleChange={setLiveTitle}
         />
       </Capability>

@@ -29,21 +29,37 @@ const editing = (): boolean => {
  */
 let base = { width: 0, height: 0 }
 
+/**
+ * A keyboard session left its residue: an editable had focus with the keyboard up (touch), and no reading at
+ * `base.height` or taller has come since. After the keyboard hides WebKit can keep reporting the keyboard's short
+ * `innerHeight` and send no later event, so a shorter no-editable reading is held back from `base` (and the band
+ * stays at the pre-keyboard height) until a reading at the full height, a width change, or a return to the app /
+ * rotation (`trackViewport` clears it). ponytail: a height-only window resize right after a keyboard session reads
+ * as residue until one of those; without a keyboard session it re-bases at once.
+ */
+let held = false
+
 /** Read the viewports and write the variables; exported for tests. */
 export function applyViewport(): void {
   const layout = window.innerHeight
   const visible = Math.round(window.visualViewport?.height ?? layout)
   const tall = Math.max(layout, visible)
   const edit = editing()
+  const widthChanged = window.innerWidth !== base.width
   // A keyboard never widens the window or grows it: a new width (rotation, window resize) or a taller reading
   // re-bases even mid-edit. ponytail: a height-only window resize while editing still reads as a keyboard
   // until blur; `resize` carries no cause, so there is nothing cheaper to tell them apart.
-  if (!edit || window.innerWidth !== base.width || tall > base.height) base = { width: window.innerWidth, height: tall }
+  const residue = held && !edit && !widthChanged && tall < base.height
+  if (!residue && (!edit || widthChanged || tall > base.height)) {
+    base = { width: window.innerWidth, height: tall }
+    held = false
+  }
   const full = touch() ? base.height : layout
   const open = edit && visible < full - SLACK
+  if (open && touch()) held = true
   // Written only when it changes: a write on `<html>` invalidates style for the whole document, and the visual
   // viewport's scroll and resize events (plus their settle re-read) fire far more often than the band moves.
-  const band = `${open ? visible : layout}px`
+  const band = `${open ? visible : held ? Math.max(layout, base.height) : layout}px`
   if (band !== written.band || open !== written.open) {
     const root = document.documentElement
     root.style.setProperty('--visible-band', band)
@@ -85,11 +101,19 @@ export function trackViewport(): () => void {
     settle = setTimeout(applyViewport, SETTLE_MS)
   }
   const targets: [EventTarget | null | undefined, string[]][] = [
-    [window, ['resize', 'orientationchange', 'focusin', 'focusout', 'pageshow']],
+    [window, ['resize', 'focusin', 'focusout']],
     [window.visualViewport, ['resize', 'scroll']],
+  ]
+  const returning: [EventTarget | null | undefined, string[]][] = [
+    [window, ['orientationchange', 'pageshow']],
     [globalThis.document, ['visibilitychange']],
   ]
+  const release = () => {
+    held = false
+    schedule()
+  }
   for (const [t, names] of targets) for (const n of names) t?.addEventListener(n, schedule)
+  for (const [t, names] of returning) for (const n of names) t?.addEventListener(n, release)
   remeasure = schedule
   applyViewport()
   return () => {
@@ -97,5 +121,6 @@ export function trackViewport(): () => void {
     clearTimeout(settle)
     remeasure = () => {}
     for (const [t, names] of targets) for (const n of names) t?.removeEventListener(n, schedule)
+    for (const [t, names] of returning) for (const n of names) t?.removeEventListener(n, release)
   }
 }

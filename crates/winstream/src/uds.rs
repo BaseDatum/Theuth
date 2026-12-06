@@ -21,7 +21,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Mutex, mpsc, watch};
 
-use crate::frame::{Frame, FrameHeader, HEADER_LEN};
+use crate::frame::{Frame, FrameHeader, HEADER_LEN, PointerTarget};
 use crate::host::{
     ControlMode, ControlModeReply, DriverHostKind, HeldModifiers, Host, HostError, HostPlatform,
     OpenedStream, QualityUpdate, StreamConfig, StreamMeta, WindowId, WindowInfo, WindowInputEvent,
@@ -170,6 +170,10 @@ enum UdsRequest {
     FocusWindow {
         window_id: WindowId,
         pop_out: bool,
+    },
+    WarpPointer {
+        window_id: WindowId,
+        target: PointerTarget,
     },
     SetControlMode {
         window_id: WindowId,
@@ -737,6 +741,12 @@ async fn dispatch_unary(
                 Err(e) => UdsResponse::from_host_error(e),
             }
         }
+        UdsRequest::WarpPointer { window_id, target } => {
+            match host.warp_pointer(&window_id, target).await {
+                Ok(()) => UdsResponse::Ok,
+                Err(e) => UdsResponse::from_host_error(e),
+            }
+        }
         UdsRequest::SetControlMode { window_id, mode } => {
             match host.set_control_mode(&window_id, mode).await {
                 Ok(reply) => UdsResponse::ControlMode { reply },
@@ -1013,6 +1023,24 @@ impl Host for RemoteHost {
             UdsResponse::Ok => Ok(()),
             UdsResponse::Error { code, message } => Err(UdsResponse::into_host_error(code, message)),
             _ => Err(HostError::Protocol("unexpected response to focus_window".to_owned())),
+        }
+    }
+
+    async fn warp_pointer(
+        &self,
+        window_id: &WindowId,
+        target: PointerTarget,
+    ) -> Result<(), HostError> {
+        match self
+            .rpc(&UdsRequest::WarpPointer {
+                window_id: window_id.clone(),
+                target,
+            })
+            .await?
+        {
+            UdsResponse::Ok => Ok(()),
+            UdsResponse::Error { code, message } => Err(UdsResponse::into_host_error(code, message)),
+            _ => Err(HostError::Protocol("unexpected response to warp_pointer".to_owned())),
         }
     }
 
