@@ -100,6 +100,14 @@ changes an existing branch.
    `recipients: Vec<Recipient>` parallel to `sent` (whose items carry only the
    number), read via `sent_recipients()`. Only so `channel` tests can assert
    that outbound sends keep the inbound ACI (§8.5). `mock.rs` only.
+5. **Transport `unlink()` and phone-side deregistration.** `SignalTransport`
+   gains `unlink(&self) -> Result<()>` (default no-op). `PresageTransport`
+   clears its in-memory `RegisteredManager`, aborts its receive pump, closes
+   `SqliteStore`, and deletes `presage.db*` on `unlink()`, and detects HTTP
+   401/403 / `ServiceError::Unauthorized` / `RelinkNecessary` on
+   `receive_messages()` and identified sends to mark the actor unregistered so
+   `SignalChannel` wipes the store and returns to linking. `MockTransport`
+   records `unlink_calls()`, clears `registered` and `account`.
 
 Note: `text.rs` is no longer a frozen copy. Its two functions were
 token-identical to `markdown::plain` / `markdown::chunks` (only comments and

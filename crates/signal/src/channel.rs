@@ -787,11 +787,27 @@ impl Channel {
     }
 
     async fn status(&self) -> SignalStatus {
-        let registered = self.transport.is_registered().await.unwrap_or(false);
-        let number = self.account_number().await;
+        let transport_registered = self.transport.is_registered().await.unwrap_or(false);
+        let state = self.lock().last_event.clone();
+        let registered = match &state {
+            Some(SignalEvent::LinkUrl { .. } | SignalEvent::Unlinked | SignalEvent::DaemonOnly) => {
+                false
+            }
+            Some(
+                SignalEvent::Linked { .. }
+                | SignalEvent::Connected
+                | SignalEvent::Disconnected { .. },
+            )
+            | None => transport_registered,
+        };
+        let number = if registered {
+            self.account_number().await
+        } else {
+            None
+        };
         let s = self.lock();
         SignalStatus {
-            state: s.last_event.clone(),
+            state,
             registered,
             number,
             owner: self.owner.clone(),
@@ -976,8 +992,10 @@ impl Channel {
                 return Some(true);
             }
             if matches!(self.transport.is_registered().await, Ok(false)) {
-                tracing::warn!("signal account no longer registered; back to linking");
-                self.publish(SignalEvent::Unlinked).await;
+                tracing::warn!(
+                    "signal account no longer registered; wiping store and returning to linking"
+                );
+                self.unlink().await;
                 return Some(false);
             }
             if connected_at.elapsed() >= STABLE_CONNECTION {
@@ -1021,16 +1039,16 @@ impl Channel {
         }
     }
 
-    /// Deletes the presage store files and publishes `Unlinked` (09 §11.4).
+    /// Drops the transport registration, deletes the presage store files,
+    /// and publishes `Unlinked` (09 §11.4).
     async fn unlink(&self) {
-        let dir = self.rt.data_dir.join("signal");
-        for name in ["presage.db", "presage.db-wal", "presage.db-shm"] {
-            match tokio::fs::remove_file(dir.join(name)).await {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => tracing::warn!(file = name, error = %e, "failed to delete presage store"),
-            }
+        if let Err(e) = self.transport.unlink().await {
+            tracing::warn!(error = %e, "signal transport unlink failed");
         }
+        if let Err(e) = crate::delete_store(&self.rt.data_dir) {
+            tracing::warn!(error = %e, "failed to delete presage store");
+        }
+        self.lock().link_url = None;
         tracing::info!("signal device unlinked; back to linking");
         self.publish(SignalEvent::Unlinked).await;
     }
@@ -2672,6 +2690,76 @@ mod tests {
                 .state
                 .map(|e| matches!(e, SignalEvent::LinkUrl { .. })),
             Some(true)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn phone_unlink_wipes_store_clears_registered_and_relinks_with_qr() {
+        let f = fixture().await;
+        let signal_dir = f._dir.path().join("signal");
+        std::fs::create_dir_all(&signal_dir).unwrap();
+        let db = signal_dir.join("presage.db");
+        let wal = signal_dir.join("presage.db-wal");
+        let shm = signal_dir.join("presage.db-shm");
+        std::fs::write(&db, b"stale-presage-db").unwrap();
+        std::fs::write(&wal, b"stale-wal").unwrap();
+        std::fs::write(&shm, b"stale-shm").unwrap();
+
+        let live = f.transport.script_live();
+        let _attempt = f
+            .transport
+            .script_link_attempt("sgnl://linkdevice?uuid=fresh-after-unlink");
+        let f = f.start();
+
+        f.until(|f| f.events().contains(&SignalEvent::Connected))
+            .await;
+        let connected = f.handle.status().await;
+        assert!(connected.registered);
+        assert_eq!(connected.number.as_deref(), Some("+15559990000"));
+        assert!(db.exists());
+
+        // Phone-side removal: transport flips unregistered and ends the stream.
+        f.transport.set_registered(false);
+        drop(live);
+
+        f.until(|f| {
+            f.events().iter().any(|e| {
+                matches!(
+                    e,
+                    SignalEvent::LinkUrl { url, .. }
+                        if url == "sgnl://linkdevice?uuid=fresh-after-unlink"
+                )
+            })
+        })
+        .await;
+
+        assert!(f.events().contains(&SignalEvent::Unlinked));
+        assert_eq!(
+            f.transport.unlink_calls(),
+            1,
+            "transport unlink hook must run on phone-side removal"
+        );
+        assert!(
+            !db.exists(),
+            "presage.db must be wiped on phone-side removal"
+        );
+        assert!(!wal.exists());
+        assert!(!shm.exists());
+
+        let pairing = f.handle.status().await;
+        assert!(
+            !pairing.registered,
+            "registered must be false after phone-side removal"
+        );
+        assert_eq!(pairing.number, None);
+        assert!(matches!(
+            pairing.state,
+            Some(SignalEvent::LinkUrl { ref url, .. })
+                if url == "sgnl://linkdevice?uuid=fresh-after-unlink"
+        ));
+        assert_eq!(
+            f.handle.link().await.unwrap(),
+            "sgnl://linkdevice?uuid=fresh-after-unlink"
         );
     }
 

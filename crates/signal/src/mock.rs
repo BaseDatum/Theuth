@@ -101,6 +101,8 @@ struct Inner {
     /// theuth 09 §2.2 edit 4: the full `Recipient` of every successful send,
     /// parallel to `sent` (which keeps only the number).
     recipients: Mutex<Vec<Recipient>>,
+    /// theuth 09 §2.2 edit 5: how many times `unlink()` was called.
+    unlink_calls: AtomicU32,
 }
 
 /// Scriptable in-memory [`SignalTransport`] for tests.
@@ -140,6 +142,7 @@ impl MockTransport {
                 account: Mutex::new(None),
                 uuid_directory: Mutex::new(HashMap::new()),
                 recipients: Mutex::new(Vec::new()),
+                unlink_calls: AtomicU32::new(0),
             }),
         }
     }
@@ -224,6 +227,12 @@ impl MockTransport {
         self.inner.registered.store(registered, Ordering::SeqCst);
     }
 
+    /// Number of times `unlink()` was called (theuth 09 §2.2 edit 5).
+    #[must_use]
+    pub fn unlink_calls(&self) -> u32 {
+        self.inner.unlink_calls.load(Ordering::SeqCst)
+    }
+
     /// Device names passed to `link_device`.
     #[must_use]
     pub fn linked_device_names(&self) -> Vec<String> {
@@ -266,6 +275,13 @@ impl SignalTransport for MockTransport {
 
     async fn is_registered(&self) -> Result<bool> {
         Ok(self.inner.registered.load(Ordering::SeqCst))
+    }
+
+    async fn unlink(&self) -> Result<()> {
+        self.inner.unlink_calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.registered.store(false, Ordering::SeqCst);
+        *lock(&self.inner.account) = None;
+        Ok(())
     }
 
     async fn account(&self) -> Result<Option<Recipient>> {

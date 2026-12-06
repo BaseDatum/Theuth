@@ -20,7 +20,15 @@ import { Button } from '@/components/ui/button'
 import { queryKeys, useApi } from '@/lib/rpc'
 import type { SignalStatus } from "@/rpc/bindings/method.signal.output"
 
-function signalState(s: SignalStatus): string {
+/** Live link: Linked/Connected are linked; LinkUrl/Unlinked are not (even if an old engine says registered). Anything else (no state, Disconnected, DaemonOnly) follows `registered`. */
+export function signalLinked(s: SignalStatus): boolean {
+  const t = s.state?.type
+  if (t === 'LinkUrl' || t === 'Unlinked') return false
+  if (t === 'Linked' || t === 'Connected') return true
+  return s.registered
+}
+
+export function signalState(s: SignalStatus): string {
   const e = s.state
   if (!e) return s.registered ? 'registered' : 'not linked'
   switch (e.type) {
@@ -52,6 +60,7 @@ export function Signal() {
   const remove = useAction((n: string) => api.signal_remove_allowed(n), { keys })
   const s = status.data
   const linkUrl = link.data ?? (s?.state?.type === 'LinkUrl' ? s.state.url : null)
+  const linked = s ? signalLinked(s) : false
 
   return (
     <Section title="Signal">
@@ -67,7 +76,7 @@ export function Signal() {
               </span>
             }
           >
-            {s.registered ? (
+            {linked ? (
               <AlertDialog>
                 <AlertDialogTrigger asChild>
                   <Button variant="outline" size="sm">
@@ -93,7 +102,7 @@ export function Signal() {
               </Button>
             )}
           </Row>
-          {linkUrl && !s.registered && (
+          {linkUrl && (s.state?.type === 'LinkUrl' || !linked) && (
             <Row
               label="Link this device"
               description={
