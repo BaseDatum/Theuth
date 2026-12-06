@@ -12,6 +12,7 @@ import { emptyDocument, type LayoutDocument, type LayoutNode, type PanelNode, ty
 import { useEngines } from '@/link/engines'
 import { usePeek } from '@/lib/peek-store'
 import { openPopout, POPOUT } from '@/lib/popout'
+import { leafLabel, trace, traceVia } from '@/lib/trace'
 import { bgColorFor, PROJECT_COLOR_KEYS, type ProjectColorKey, resolveColorKey } from '@/lib/project-style'
 import { availableViews, normalizeViewPath, parseSessionViewPath, validateViewPath, type ViewCatalogEntry, viewTitle } from '@/lib/view-title'
 import { isWeb, type WebView, useWebViews, webId, webLeaf } from '@/lib/web-views'
@@ -1101,6 +1102,7 @@ let relayout = false
  * through the workspace is remembered (`closed`) unless `remember` is false; `byLayout` marks closes the user did not
  * ask for (the layout stopped tiling), which `onPaneClosed` hooks do not see and which do not wipe persisted tiles. */
 export function closeLeaves(ids: readonly string[], remember = true, byLayout = false): void {
+  trace('panes.closeLeaves', { tiles: ids.map(leafLabel).join(','), byLayout, via: traceVia() })
   const { ws } = usePanes.getState()
   if (!ws) return forget(ids, byLayout)
   if (!remember) for (const id of ids) unrecorded.add(id)
@@ -1501,6 +1503,7 @@ export function onPaneClosed(ws: WorkspaceHandle, leaf: string, closed: () => vo
  * a draft, the URL moves to it. */
 export function picked(id: string): void {
   const { focused, select, focus } = usePanes.getState()
+  trace('panes.activate', { tile: leafLabel(id), via: traceVia(), alreadyFocused: focused === id, frame: isFrame(id) })
   select(id)
   if (focused === id || isFrame(id)) return
   focus(id)
@@ -1621,6 +1624,7 @@ export function attachWorkspace(ws: WorkspaceHandle, navigate?: (session: string
   const tabClick = (e: MouseEvent) => {
     const hit = e.target instanceof Element ? e.target : null
     const id = hit?.closest<HTMLElement>('[data-trellis-part="tab"]')?.dataset.view
+    if (id) trace('panes.tabClick', { tile: leafLabel(id), onClose: !!hit?.closest('[data-trellis-part="tab-close"]'), known: !!ws.getDocument().views[id] })
     if (!id || hit?.closest('[data-trellis-part="tab-close"]') || !ws.getDocument().views[id]) return
     picked(id)
   }
@@ -1641,12 +1645,14 @@ export function attachWorkspace(ws: WorkspaceHandle, navigate?: (session: string
     // Framing a part of the layout moves `first` to its corner.
     ws.on('navigate', sync),
     ws.on('focus', (id) => {
+      trace('panes.focus', { tile: id === null ? null : leafLabel(id), internal, pressedInPane: !!pressing?.closest('[data-pane]'), via: traceVia() })
       if (internal || id === null || !ws.getDocument().views[id]) return
       if (pressing?.closest('[data-pane]')) return
       picked(id)
     }),
     // Trellis emits `close` before its change, so `homes` and `slots` still hold where the view sat.
     ws.on('close', (v: ViewInfo) => {
+      trace('panes.close', { tile: leafLabel(v.id), via: traceVia(), relayout, switching: switchingWorkspace })
       const panel = homes.get(v.id)
       const slot = slots.get(v.id)
       homes.delete(v.id)

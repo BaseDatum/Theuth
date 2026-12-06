@@ -42,6 +42,7 @@ import { isHarnessSession, sessionCaps } from '@/lib/sessionCaps'
 import { alwaysAskEntries, alwaysAskSummary, useAlwaysAsk } from '@/lib/always-ask'
 import { usePanes } from '@/lib/panes'
 import { tileable } from '@/lib/tiles'
+import { trace, traceMenu } from '@/lib/trace'
 import { openJobsTile, openPromptTile, openTasksGraphTile } from '@/components/tiles/open'
 import { canPopout, openPopout } from '@/lib/popout'
 import { engineLabel, ownerUnreachable, parkIfOffline, routed, useOwnerOffline } from '@/lib/owner'
@@ -369,6 +370,7 @@ export function SessionMenu({ session }: { session: string }) {
     <>
       <DropdownMenu
         onOpenChange={(o) => {
+          traceMenu('session', o)
           setOpen(o)
           if (o) void mesh.refetch()
         }}
@@ -477,7 +479,17 @@ export function SessionMenu({ session }: { session: string }) {
           <DropdownMenuItem onSelect={() => void navigator.clipboard.writeText(session)}>
             Copy id
           </DropdownMenuItem>
-          {parent && <DropdownMenuItem onSelect={cmd('/parent')}>Open parent</DropdownMenuItem>}
+          {parent && (
+            <DropdownMenuItem
+              data-trace="open-parent"
+              onSelect={() => {
+                trace('menu.select', { item: 'open-parent' })
+                cmd('/parent')()
+              }}
+            >
+              Open parent
+            </DropdownMenuItem>
+          )}
           {meeting && (
             <>
               <DropdownMenuItem onClick={(e) => openMeeting(meeting, e.altKey, () => void navigate({ to: '/meetings/$id', params: { id: meeting } }))}>
@@ -526,12 +538,24 @@ export function SessionMenu({ session }: { session: string }) {
           {cli && (
             <Capability required={nodeTerminalRequirements} hide>
               {session && here && (
-                <DropdownMenuItem onSelect={() => inCli(session)}>
+                <DropdownMenuItem
+                  data-trace="open-in-cli"
+                  onSelect={() => {
+                    trace('menu.select', { item: 'open-in-cli', session })
+                    inCli(session)
+                  }}
+                >
                   <Terminal className="size-4" aria-hidden="true" />
                   Open in CLI
                 </DropdownMenuItem>
               )}
-              <DropdownMenuItem onSelect={() => inCli()}>
+              <DropdownMenuItem
+                data-trace="new-cli-session"
+                onSelect={() => {
+                  trace('menu.select', { item: 'new-cli-session' })
+                  inCli()
+                }}
+              >
                 <Terminal className="size-4" aria-hidden="true" />
                 New CLI session
               </DropdownMenuItem>

@@ -17,9 +17,11 @@ import { connection, isOverlay, isTauri } from '@/lib/tauri'
 import { initAnimations } from '@/lib/animations'
 import { initLiquidGlass } from '@/lib/liquid-glass'
 import { initTheme } from '@/lib/theme'
+import { installTrace } from '@/lib/trace'
 import { trackViewport } from '@/lib/viewport'
 
 initTheme()
+installTrace()
 initAnimations()
 initLiquidGlass()
 trackViewport()

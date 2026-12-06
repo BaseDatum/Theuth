@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { notify as toast } from '@/lib/notify'
+import { trace } from '@/lib/trace'
 import { isMobileLayout, useIsMobile } from '@/hooks/use-mobile'
 import { LOCAL, useEngines } from '@/link/engines'
 import { clearPendingDrop, hasPendingDrop, openStandalonePayload, payloadLeafAndSpec, usePanes } from '@/lib/panes'
@@ -116,11 +117,14 @@ export async function openInCli(o: {
   machine?: string
   sessionId?: string
 }): Promise<UserTerminal | null> {
+  trace('cli.enter', { session: o.sessionId ?? null, hasClient: o.client !== null })
   if (cliCommand(o.sessionId) === null) {
+    trace('cli.exit', { reason: 'unsafe-id' })
     toast.error('Cannot open this session in the CLI: its id has unexpected characters.')
     return null
   }
   if (!canOpenInCli()) {
+    trace('cli.exit', { reason: 'needs-local-engine', desktop: isDesktop(), mobile: isMobileLayout(), localActive: useEngines.getState().active === LOCAL })
     toast.error('Open in CLI needs this computer’s own engine; switch to This Mac (or PC) first.')
     return null
   }
@@ -133,14 +137,20 @@ export async function openInCli(o: {
       o.navigate,
       { isMobile: false, endsOnClose: true },
     )
+    trace('cli.shell', { shell: term.shell, engine: term.engine })
     if (!(await tileOpened(term))) {
+      trace('cli.exit', { reason: 'tile-not-opened', shell: term.shell })
       toast.error('Could not open the terminal tile.')
       return null
     }
+    trace('cli.tile', { shell: term.shell })
     const command = cliCommand(o.sessionId, await cliPath())
     if (o.client) await firstOutput(o.client, term.shell, term.engine, SHELL_READY_MS)
+    trace('cli.typing', { shell: term.shell, waited: o.client !== null })
     await o.api.shell_input(term.shell, `${command}\r`, null, term.engine)
+    trace('cli.done', { outcome: 'typed', shell: term.shell })
   } catch (e) {
+    trace('cli.exit', { reason: 'exception', error: e instanceof Error ? e.name : typeof e })
     toast.error(e instanceof Error ? e.message : String(e))
     return null
   }
