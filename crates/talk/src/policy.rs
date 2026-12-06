@@ -3168,4 +3168,147 @@ mod tests {
         assert_eq!(p.ledger.heard(Sink::Client, None), 3);
         assert_eq!(timer(&a, Timer::PlaybackTimeout), Some(None));
     }
+
+    /// A sentence fully synthesised but still playing on the phone (no
+    /// `PlayedSeq` yet) must not shield the agent from a real interruption:
+    /// words that are not the sentence still cut it.
+    #[test]
+    fn client_sink_real_interruption_during_playback_still_cuts_the_agent() {
+        let (mut p, t0) = policy(Sink::Client);
+        let ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+        for seq in 0..10 {
+            p.step(
+                Input::Packet {
+                    speech: ids[0],
+                    seq,
+                },
+                ms(t0, 1310 + u64::from(seq) * 10),
+            );
+        }
+        p.step(
+            Input::SpeechFinished {
+                speech: ids[0],
+                done: true,
+            },
+            ms(t0, 1500),
+        );
+        // Still playing on the client: no `PlayedSeq` yet.
+        assert_eq!(p.state, State::Speaking);
+
+        // Stage 1: the gate stays open past `barge_in_min_ms`.
+        let a = p.step(Input::Onset, ms(t0, 1700));
+        assert_eq!(
+            timer(&a, Timer::Hold),
+            Some(Some(Duration::from_millis(400)))
+        );
+        let a = p.step(Input::Timer(Timer::Hold), ms(t0, 2100));
+        assert!(
+            !a.contains(&Action::Pause),
+            "client sink never pauses: {a:?}"
+        );
+        assert!(a.contains(&Action::State(State::Holding)), "{a:?}");
+        // Stage 2: different words from the sentence are a real cut-in.
+        let a = p.step(
+            Input::Text {
+                utterance: 1,
+                text: "wait, stop".into(),
+                is_final: false,
+            },
+            ms(t0, 2200),
+        );
+        assert!(a.contains(&Action::Commit), "{a:?}");
+        let a = p.commit(None);
+        // The same cuts as on the device sink, after the playback fallback is cancelled.
+        assert_eq!(
+            a,
+            vec![
+                Action::Timer(Timer::PlaybackTimeout, None),
+                Action::StopSpeech,
+                Action::Trim {
+                    turn: 7,
+                    keep: String::new()
+                },
+                Action::Interrupted {
+                    heard: 0,
+                    dropped: 1,
+                    text: Some("wait, stop".into()),
+                },
+                Action::State(State::Listening),
+                Action::VadThreshold(voice::vad::Gate::THRESHOLD),
+            ]
+        );
+        assert_eq!(p.ledger.sentences[0].status, Status::Dropped);
+        assert_eq!(p.state, State::Listening);
+        // The final finishes the cut-in and is submitted with the interrupted marker.
+        p.step(Input::Close, ms(t0, 2600));
+        final_text(&mut p, 1, "wait, stop, that's wrong", ms(t0, 2700));
+        let a = p.step(Input::Timer(Timer::EndOfTurn), ms(t0, 3400));
+        match a.first() {
+            Some(Action::Submit { text, interrupted }) => {
+                assert!(*interrupted, "{a:?}");
+                assert!(
+                    text.starts_with("[spoken, ")
+                        && text.ends_with(", interrupted] wait, stop, that's wrong"),
+                    "{text}"
+                );
+            }
+            other => panic!("expected an interrupted Submit, got {other:?} in {a:?}"),
+        }
+        assert_eq!(p.state, State::Thinking);
+    }
+
+    /// Inside the echo tail after the client confirmed the last packet, words
+    /// that do not match the sentence are the user, not echo: submitted.
+    #[test]
+    fn client_sink_real_words_inside_the_echo_tail_are_submitted() {
+        let (mut p, t0) = policy(Sink::Client);
+        let ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+        for seq in 0..10 {
+            p.step(
+                Input::Packet {
+                    speech: ids[0],
+                    seq,
+                },
+                ms(t0, 1310 + u64::from(seq) * 10),
+            );
+        }
+        p.step(
+            Input::SpeechFinished {
+                speech: ids[0],
+                done: true,
+            },
+            ms(t0, 1500),
+        );
+        p.step(
+            Input::PlayedSeq {
+                seq: 9,
+                speech: Some(ids[0]),
+            },
+            ms(t0, 2300),
+        );
+        assert_eq!(p.state, State::Listening);
+        // 600 ms after playback ended: well inside ECHO_TAIL.
+        let mut acts = Vec::new();
+        acts.extend(p.step(Input::Onset, ms(t0, 2500)));
+        acts.extend(p.step(Input::Close, ms(t0, 2800)));
+        acts.extend(final_text(
+            &mut p,
+            1,
+            "wait, stop, that's wrong",
+            ms(t0, 2900),
+        ));
+        assert!(
+            ms(t0, 2900).duration_since(ms(t0, 2300)) < ECHO_TAIL,
+            "the words must arrive inside the echo tail"
+        );
+        acts.extend(p.step(Input::Timer(Timer::EndOfTurn), ms(t0, 3600)));
+        assert!(
+            acts.iter().any(|x| matches!(
+                x,
+                Action::Submit { text, .. } if text.ends_with("] wait, stop, that's wrong")
+            )),
+            "real words inside the echo tail must be submitted, not dropped: {acts:?}"
+        );
+        assert_eq!(p.state, State::Thinking);
+    }
 }
