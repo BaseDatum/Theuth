@@ -349,6 +349,12 @@ impl Agents {
             tracing::warn!("pause_all: Jobs PauseAllJobs(false): {e}");
         }
 
+        // 1b. If this engine booted while paused, close the open turns skipped at boot
+        // without replaying them, respawn ACP children, and deliver spared child results once.
+        if std::mem::take(&mut self.pause_all_boot_pending) {
+            self.pause_all_cleanup_paused_boot().await;
+        }
+
         // 2. Start exactly ONE turn per chat with queued owner input.
         let queued = std::mem::take(&mut self.pause_all_queued);
         self.persist_pause_all_queued();
@@ -553,6 +559,44 @@ impl Agents {
             }
             self.replay(sid, vec![item]).await;
         }
+    }
+
+    /// Clean up leftovers from a paused boot on the first resume:
+    /// - Close skipped native open turns without replaying them so a later unpaused
+    ///   restart never replays interrupted turns on its own;
+    /// - Respawn ACP children skipped at paused boot;
+    /// - Deliver spared child results once.
+    async fn pause_all_cleanup_paused_boot(&mut self) {
+        let open = self.open_here().await;
+        #[cfg(not(target_os = "ios"))]
+        let (acp_open, native) = self.split_acp_turns(&open).await;
+        #[cfg(target_os = "ios")]
+        let (acp_open, native) = (Vec::new(), open.clone());
+        let (acp_open, native) = self.unpaused_turns(acp_open, native).await;
+
+        for (session, turn, _) in &native {
+            if let Err(e) = self
+                .store_for(*session)
+                .finish_turn(*session, *turn, "cancelled")
+                .await
+            {
+                tracing::warn!(
+                    session = %session,
+                    %turn,
+                    "pause_all: failed to close skipped boot turn: {e:#}"
+                );
+            }
+        }
+
+        #[cfg(not(target_os = "ios"))]
+        {
+            self.respawn_acp_children(0, acp_open).await;
+        }
+        #[cfg(target_os = "ios")]
+        let _ = acp_open;
+
+        let remaining_open = self.open_here().await;
+        self.deliver_spared_results(&remaining_open).await;
     }
 
     /// Hold an automatic/peer wake while `pause_all` is ON and persist it to disk

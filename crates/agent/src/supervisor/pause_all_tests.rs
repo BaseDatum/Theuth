@@ -325,8 +325,9 @@ fn pause_all_blocks_provider_and_side_calls() {
     });
 }
 
-/// Item 8: paused state survives an engine restart, and a shutdown-suspended
-/// turn does NOT resume when the engine restarts while paused.
+/// Item 8 + B8: paused state survives an engine restart, a shutdown-suspended turn
+/// does NOT resume while paused, and on resume the skipped turn is closed without
+/// replaying while spared child results are delivered once.
 #[test]
 fn pause_all_survives_restart_and_skips_suspended_turn_resume() {
     crate::with_test_registry(async {
@@ -341,9 +342,11 @@ fn pause_all_survives_restart_and_skips_suspended_turn_resume() {
         let dir = scratch.path().to_path_buf();
 
         // First engine boot: create a session with a shutdown-suspended open turn,
-        // engage pause_all, then drop the engine.
+        // plus a parent/child pair with a spared child result, engage pause_all, then stop.
         let sid = SessionId::new();
         let turn = TurnId::new();
+        let parent = SessionId::new();
+        let child = SessionId::new();
         let persisted_state = {
             let rt = Runtime::new(figment::Figment::new(), dir.clone());
             let mut a = bare_agents(rt, Some("eng-1"), true).await;
@@ -372,6 +375,41 @@ fn pause_all_survives_restart_and_skips_suspended_turn_resume() {
                 )
                 .await
                 .unwrap();
+
+            // Seed a parent/child pair with an accepted spared child result (`result:<turn>`).
+            a.store
+                .create_session(parent, "mockgw/fake-model", None, None, None)
+                .await
+                .unwrap();
+            a.store
+                .create_session(
+                    child,
+                    "mockgw/fake-model",
+                    Some(parent),
+                    Some("worker"),
+                    None,
+                )
+                .await
+                .unwrap();
+            let child_turn = TurnId::new();
+            let from = format!("session:{child}");
+            let to = format!("session:{parent}");
+            let rid = format!("result:{child_turn}");
+            a.store
+                .accept_exchange(&crate::store::communication::AcceptExchange {
+                    sender: &from,
+                    recipient: &to,
+                    sender_session: Some(child),
+                    recipient_session: Some(parent),
+                    request_id: Some(&rid),
+                    reply_to: None,
+                    request_scope: None,
+                    generation: 0,
+                    body: "spared child result body",
+                })
+                .await
+                .unwrap();
+
             let agents = Agents::spawn(a);
             let st = agents.ask(PauseAllSet { paused: true }).await.unwrap();
             assert!(st.paused);
@@ -388,26 +426,91 @@ fn pause_all_survives_restart_and_skips_suspended_turn_resume() {
         );
         assert_eq!(rt2.pause_all_state(), persisted_state);
 
-        let mut a2 = bare_agents(rt2, Some("eng-1"), true).await;
+        tools::registry::start(&rt2).await.unwrap();
+        let mut a2 = bare_agents(rt2.clone(), Some("eng-1"), true).await;
         attach_mock_gateway(&mut a2, &server);
+        let store2 = a2.store.clone();
         let open = a2.open_here().await;
         assert_eq!(open.len(), 1, "open shutdown-suspended turn must exist");
         let plan = a2.store.resume_plan(sid, turn).await.unwrap();
         assert_eq!(plan.kind, ResumeKind::Suspended);
+        assert_eq!(
+            store2.spared_child_results().await.unwrap().len(),
+            1,
+            "spared child result must exist before boot pass"
+        );
 
-        // Run boot scan: must skip resuming while paused.
-        a2.resume_scan(&open).await;
+        let mut rx = tap(&rt2).await;
         let agents2 = Agents::spawn(a2);
+        rt2.subscribe::<Agents, AgentEvent>(&agents2).await;
         assert_eq!(agents2.ask(PauseAllGet).await.unwrap(), persisted_state);
 
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Run the production boot pass while paused: must skip turn resume and spared delivery.
+        agents2.tell(super::ActivityRegistered).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
         assert_eq!(
             server.received_requests().await.unwrap().len(),
             0,
-            "shutdown-suspended turn must NOT resume when engine restarts while paused"
+            "shutdown-suspended turn and spared result must NOT run while paused"
         );
 
-        let _ = agents2.ask(PauseAllSet { paused: false }).await.unwrap();
+        // Drain any non-turn events before resume.
+        while tokio::time::timeout(Duration::from_millis(20), rx.recv())
+            .await
+            .is_ok()
+        {}
+
+        // Resume: skipped suspended turn must be closed WITHOUT replaying, and
+        // spared child result must arrive once on `parent`.
+        let off = agents2.ask(PauseAllSet { paused: false }).await.unwrap();
+        assert_eq!(off, PauseAll::inactive());
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut sid_started = 0usize;
+        let mut parent_finished = 0usize;
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(AgentEvent::TurnStarted { session, .. })) if session == sid => {
+                    sid_started += 1;
+                }
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == parent => {
+                    parent_finished += 1;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) if parent_finished >= 1 => break,
+                Err(_) => {}
+            }
+        }
+        assert_eq!(
+            sid_started, 0,
+            "skipped shutdown-suspended turn must NOT replay on resume"
+        );
+        assert_eq!(
+            parent_finished, 1,
+            "spared child result must be delivered exactly once after resume"
+        );
+        let open_after = store2
+            .open_turns(crate::store::Scope::Here)
+            .await
+            .unwrap();
+        assert!(
+            open_after.is_empty(),
+            "skipped open turns must be closed on resume so a later restart won't replay them; still open: {open_after:?}"
+        );
+        let plan_after = store2.resume_plan(sid, turn).await.unwrap();
+        assert_eq!(
+            plan_after.last,
+            crate::durability::LastStep::Finished,
+            "skipped turn journal must be closed as Finished"
+        );
+        let parent_msgs = store2.messages(parent).await.unwrap();
+        let got_spared = parent_msgs.iter().any(|(_, m)| {
+            m.content
+                .joined_texts()
+                .is_some_and(|t| t.contains("spared child result body"))
+        });
+        assert!(got_spared, "parent transcript must contain spared child result");
     });
 }
 

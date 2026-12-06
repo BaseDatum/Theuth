@@ -295,6 +295,9 @@ pub struct Agents {
     pause_all_held: Vec<(SessionId, Held)>,
     /// Held automatic / peer wakes loaded from `<data_dir>/pause_all_held.json` across a paused restart.
     pause_all_held_persisted: Vec<pause_all::PersistedHeld>,
+    /// True when this engine booted while `pause_all` was ON, so resume must close
+    /// skipped boot turns, respawn ACP children, and deliver spared child results.
+    pause_all_boot_pending: bool,
     /// The communication policy (50 §2.1, §8), shared read-only with the
     /// tool registry; every mutation and admission happens in this mailbox.
     pub(crate) communication: SharedPolicy,
@@ -4408,8 +4411,9 @@ impl Message<ActivityRegistered> for Agents {
             tracing::info!(
                 native_open = native.len(),
                 acp_open = _acp_open.len(),
-                "pause_all: engine booted paused; skipping turn resume, ACP respawn, and spared result delivery"
+                "pause_all: engine booted paused; deferring boot cleanup (turn close, ACP respawn, spared results) until resume"
             );
+            self.pause_all_boot_pending = true;
             self.mark_observed_lost().await;
             return;
         }
@@ -16302,6 +16306,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             pause_all_queued: pause_all::load_queued(&rt.data_dir),
             pause_all_held: Vec::new(),
             pause_all_held_persisted: pause_all::load_held(&rt.data_dir),
+            pause_all_boot_pending: rt.is_paused_all(),
             communication: communication.clone(),
             network: network::NetworkState::default(),
             waits: HashMap::new(),
@@ -17644,6 +17649,7 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
             .collect(),
         pausing: HashMap::new(),
         acp_cut: HashSet::new(),
+        pause_all_boot_pending: pause_all_applied.paused,
         pause_all_applied,
         pause_all_queued: pause_all::load_queued(&dir),
         pause_all_held: Vec::new(),
