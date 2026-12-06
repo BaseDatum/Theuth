@@ -390,7 +390,7 @@ enum Event {
     Resolved(ApprovalResolved),
     AskRequested(AskRequested),
     AskResolved(AskResolved),
-    Artifact(ArtifactShown),
+    Artifact(Box<ArtifactShown>),
     Secret(secrets::SecretsEvent),
     /// 67 §4.7: the hub lease moved; answering follows it.
     Lease(mesh::LeaseState),
@@ -457,7 +457,7 @@ impl Message<AskResolved> for Bus {
 impl Message<ArtifactShown> for Bus {
     type Reply = ();
     async fn handle(&mut self, m: ArtifactShown, _: &mut Context<Self, ()>) {
-        let _ = self.tx.send(Event::Artifact(m));
+        let _ = self.tx.send(Event::Artifact(Box::new(m)));
     }
 }
 
@@ -3580,7 +3580,10 @@ mod tests {
             .threads
             .bind(&Recipient::new(FRIEND), f.stub.session);
         f.chan
-            .handle_event(Event::Artifact(artifact(f.stub.session, f._dir.path())))
+            .handle_event(Event::Artifact(Box::new(artifact(
+                f.stub.session,
+                f._dir.path(),
+            ))))
             .await;
         let sent = f.transport.sent();
         assert_eq!(sent.len(), 1);
@@ -3610,7 +3613,7 @@ mod tests {
         ev.artifact.title = "Panel".into();
         ev.artifact.mime = "text/plain".into();
         ev.artifact.path = path;
-        f.chan.handle_event(Event::Artifact(ev)).await;
+        f.chan.handle_event(Event::Artifact(Box::new(ev))).await;
         let sent = f.transport.sent();
         // One attachment, no text, no pretend controls.
         assert_eq!(sent.len(), 1);
@@ -3634,7 +3637,7 @@ mod tests {
         let child = SessionId::new();
         f.stub.parents.lock().unwrap().insert(child, f.stub.session);
         f.chan
-            .handle_event(Event::Artifact(artifact(child, f._dir.path())))
+            .handle_event(Event::Artifact(Box::new(artifact(child, f._dir.path()))))
             .await;
         let sent = f.transport.sent();
         assert!(matches!(
@@ -3648,7 +3651,10 @@ mod tests {
     async fn artifact_for_an_unbound_session_sends_nothing() {
         let f = fixture().await;
         f.chan
-            .handle_event(Event::Artifact(artifact(SessionId::new(), f._dir.path())))
+            .handle_event(Event::Artifact(Box::new(artifact(
+                SessionId::new(),
+                f._dir.path(),
+            ))))
             .await;
         assert!(f.transport.sent().is_empty());
     }
@@ -3666,7 +3672,7 @@ mod tests {
             "meshes": meshes,
         }))
         .unwrap();
-        while body.len() % 4 != 0 {
+        while !body.len().is_multiple_of(4) {
             body.push(b' ');
         }
         let total = (12 + 8 + body.len()) as u32;
@@ -3732,7 +3738,9 @@ mod tests {
         model_ev.artifact.bytes = 36_700;
         model_ev.artifact.path = glb_path;
         model_ev.artifact.preview = Some(preview_path);
-        f.chan.handle_event(Event::Artifact(model_ev)).await;
+        f.chan
+            .handle_event(Event::Artifact(Box::new(model_ev)))
+            .await;
 
         // 2. Scene without preview sidecar → rendered on demand via theuth-3d.
         let scene_path = dir.join("plot.scene3d");
@@ -3747,7 +3755,9 @@ mod tests {
         scene_ev.artifact.bytes = scene_bytes.len() as u64;
         scene_ev.artifact.path = scene_path;
         scene_ev.artifact.preview = None;
-        f.chan.handle_event(Event::Artifact(scene_ev)).await;
+        f.chan
+            .handle_event(Event::Artifact(Box::new(scene_ev)))
+            .await;
 
         let sent = f.transport.sent();
         assert_eq!(sent.len(), 2);

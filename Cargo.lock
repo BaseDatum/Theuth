@@ -22923,6 +22923,7 @@ dependencies = [
  "platform",
  "presage",
  "presage-store-sqlite",
+ "qrcode",
  "roster",
  "rpc-core",
  "rpc-core-macros",

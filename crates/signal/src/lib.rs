@@ -718,11 +718,36 @@ mod tests {
 
     #[test]
     fn qr_fits_a_tool_card() {
-        let s = qr(
-            "sgnl://linkdevice?uuid=AAAAAAAAAAAAAAAAAAAAAA&pub_key=BQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        let url = "sgnl://linkdevice?uuid=AAAAAAAAAAAAAAAAAAAAAA&pub_key=BQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        // Payload must fit a real QR symbol at the same EC level link::qr uses (`EcLevel::L`).
+        let code = qrcode::QrCode::with_error_correction_level(url, qrcode::EcLevel::L)
+            .expect("Signal link URL must fit a QR code at EcLevel::L");
+        let width = code.width();
+        // link::qr renders Dense1x2 (2 module rows per line) with quiet_zone(false).
+        let expected_lines = width.div_ceil(2);
+
+        let s = qr(url);
+        let lines: Vec<&str> = s.lines().collect();
+
+        // (a) Fits a tool card (display columns / scalar values, not bytes).
+        assert!(s.chars().count() < 2000, "chars={}", s.chars().count());
+        assert!(lines.len() <= 40, "lines={}", lines.len());
+        assert!(
+            lines.iter().all(|l| l.chars().count() <= 80),
+            "max line width={}",
+            lines.iter().map(|l| l.chars().count()).max().unwrap_or(0),
         );
-        assert!(s.chars().count() < 2000, "{}", s.chars().count());
-        assert!(s.lines().count() >= 20, "{}", s.lines().count());
+
+        // (b) Matches the expected QR geometry and only uses Dense1x2 half-block glyphs.
+        assert_eq!(lines.len(), expected_lines, "width={width}");
+        assert!(
+            lines.iter().all(|l| l.chars().count() == width),
+            "every QR row must be {width} columns wide",
+        );
+        assert!(
+            s.chars().all(|c| matches!(c, '\n' | ' ' | '▀' | '▄' | '█')),
+            "rendered QR must contain only half-block characters and newlines",
+        );
     }
 
     #[test]

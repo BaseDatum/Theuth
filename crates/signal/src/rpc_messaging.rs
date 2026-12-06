@@ -1,8 +1,8 @@
 use crate as signal;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
+use rpc_core::{Server, ask};
 use signal::{Allow, Link, RemoveAllowed, SIGNAL_ACTOR, Signal, SignalStatus, Status, Unlink};
-use rpc_core::{ask, Server};
 
 /// Messaging RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "signal", descriptors = rpc_descriptors, audience = "owner")]
@@ -28,7 +28,6 @@ pub trait SignalMessagingApi {
 
 #[async_trait]
 impl SignalMessagingApiServer for Server {
-
     async fn signal_link(&self) -> RpcResult<String> {
         ask::<Signal, _>(SIGNAL_ACTOR, Link).await
     }
@@ -51,6 +50,9 @@ impl SignalMessagingApiServer for Server {
 }
 
 pub(super) fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
-    rpc_core::DescribedModule::new(SignalMessagingApiServer::into_rpc(server), rpc_descriptors())
-        .expect("signal RPC descriptors")
+    rpc_core::DescribedModule::new(
+        SignalMessagingApiServer::into_rpc(server),
+        rpc_descriptors(),
+    )
+    .expect("signal RPC descriptors")
 }
