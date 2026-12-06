@@ -257,6 +257,7 @@ pub(crate) async fn fetch(
     auth: &Auth,
     http: &reqwest::Client,
     now_ms: u64,
+    #[cfg(test)] base_url: Option<&str>,
 ) -> Result<Option<PollData>, PollError> {
     let bearer = |t: &str| ("authorization", format!("Bearer {t}"));
     match source {
@@ -311,13 +312,11 @@ pub(crate) async fn fetch(
             let Some(k) = auth.openrouter_key() else {
                 return Ok(None);
             };
-            let v = get_json(
-                http,
-                "https://openrouter.ai/api/v1/key",
-                &[bearer(&k)],
-                None,
-            )
-            .await?;
+            #[cfg(test)]
+            let url = format!("{}/api/v1/key", base_url.unwrap_or("https://openrouter.ai"));
+            #[cfg(not(test))]
+            let url = "https://openrouter.ai/api/v1/key";
+            let v = get_json(http, &url, &[bearer(&k)], None).await?;
             parse_openrouter(&v).map(Some).map_err(PollError::Hard)
         }
         Source::OpencodeGo => {
@@ -378,6 +377,7 @@ pub(crate) async fn fetch(
 pub(crate) async fn probe(
     key: &str,
     http: &reqwest::Client,
+    #[cfg(test)] base_url: Option<&str>,
 ) -> Result<(u16, Vec<(String, String)>), PollError> {
     let body = serde_json::json!({
         "model": PROBE_MODEL,
@@ -385,8 +385,15 @@ pub(crate) async fn probe(
         "thinking": {"type": "disabled"},
         "messages": [{"role": "user", "content": "hi"}],
     });
+    #[cfg(test)]
+    let url = format!(
+        "{}/v1/messages",
+        base_url.unwrap_or("https://api.anthropic.com")
+    );
+    #[cfg(not(test))]
+    let url = "https://api.anthropic.com/v1/messages";
     let resp = http
-        .post("https://api.anthropic.com/v1/messages")
+        .post(url)
         .timeout(TIMEOUT)
         .header("x-api-key", key)
         .header("anthropic-version", "2023-06-01")
