@@ -618,39 +618,41 @@ fn serialize_markers(items: &[markers::Marker]) -> Result<Vec<MarkerRow>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::{Duration, Instant};
 
     use rusqlite::{Connection, params};
 
     use super::*;
 
-    fn create_test_sessions_db(path: &std::path::Path) -> Connection {
-        let conn = Connection::open(path).expect("open temp sessions.sqlite");
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL;\n\
-             CREATE TABLE sessions (\n\
-                 id TEXT PRIMARY KEY,\n\
-                 created_at TEXT NOT NULL,\n\
-                 title TEXT NOT NULL DEFAULT '',\n\
-                 kind TEXT NOT NULL DEFAULT 'chat'\n\
-             );\n\
-             CREATE TABLE messages (\n\
-                 session_id TEXT NOT NULL,\n\
-                 seq INTEGER NOT NULL,\n\
-                 body TEXT NOT NULL,\n\
-                 at TEXT NULL,\n\
-                 PRIMARY KEY (session_id, seq)\n\
-             );\n\
-             CREATE TABLE tool_calls (\n\
-                 session_id TEXT NOT NULL,\n\
-                 call_id TEXT NOT NULL,\n\
-                 name TEXT NOT NULL,\n\
-                 is_error INTEGER NOT NULL DEFAULT 0,\n\
-                 PRIMARY KEY (session_id, call_id)\n\
-             );",
+    pub(crate) fn apply_test_sessions_migrations(conn: &Connection) {
+        // Apply the real agent SQLite migrations (`crates/agent/migrations`,
+        // including `0091_desk_streams.sql` for `stream_of`) so test fixtures
+        // stay in lockstep with the product schema.
+        for migration in sqlx::migrate!("./migrations").iter() {
+            if !migration.migration_type.is_down_migration() {
+                conn.execute_batch(migration.sql.as_str()).unwrap_or_else(|e| {
+                    panic!(
+                        "apply agent migration {} ({}): {e}",
+                        migration.version, migration.description
+                    )
+                });
+            }
+        }
+        // Guard against schema drift with `writer.rs`'s session metadata queries.
+        conn.prepare(
+            "SELECT title, kind, created_at, stream_of, name, desk FROM sessions WHERE id = ?1",
         )
-        .expect("create minimal sessions schema");
+        .expect("migrated sessions table must satisfy lookup_session_meta");
+        conn.prepare("SELECT id, title, stream_of, name, desk FROM sessions")
+            .expect("migrated sessions table must satisfy reconcile_sessions");
+    }
+
+    pub(crate) fn create_test_sessions_db(path: &std::path::Path) -> Connection {
+        let conn = Connection::open(path).expect("open temp sessions.sqlite");
+        conn.execute_batch("PRAGMA journal_mode = WAL;")
+            .expect("enable WAL on temp sessions.sqlite");
+        apply_test_sessions_migrations(&conn);
         conn
     }
 
@@ -706,13 +708,13 @@ mod tests {
 
         sconn
             .execute(
-                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, ?2, ?3, 'chat')",
+                "INSERT INTO sessions(id, created_at, title, model, kind) VALUES (?1, ?2, ?3, 'test-model', 'chat')",
                 params![s1.to_string(), "2026-12-03T08:00:00+00:00", "Alpha"],
             )
             .unwrap();
         sconn
             .execute(
-                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, ?2, ?3, 'chat')",
+                "INSERT INTO sessions(id, created_at, title, model, kind) VALUES (?1, ?2, ?3, 'test-model', 'chat')",
                 params![s2.to_string(), "2026-12-03T08:05:00+00:00", "Beta"],
             )
             .unwrap();
@@ -740,7 +742,7 @@ mod tests {
             .unwrap();
         sconn
             .execute(
-                "INSERT INTO tool_calls(session_id, call_id, name, is_error) VALUES (?1, 'tc-1', 'read_file', 1)",
+                "INSERT INTO tool_calls(session_id, call_id, turn_id, at_seq, name, args, risk, state, is_error) VALUES (?1, 'tc-1', 'turn-1', 1, 'read_file', '{}', 'read_only', 'finished', 1)",
                 params![s1.to_string()],
             )
             .unwrap();
@@ -1101,7 +1103,7 @@ mod tests {
 
         sconn
             .execute(
-                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T08:00:00Z', 'S1', 'chat')",
+                "INSERT INTO sessions(id, created_at, title, model, kind) VALUES (?1, '2026-12-03T08:00:00Z', 'S1', 'test-model', 'chat')",
                 [s1.to_string()],
             )
             .unwrap();
@@ -1139,7 +1141,7 @@ mod tests {
             .unwrap();
         sconn
             .execute(
-                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T09:00:00Z', 'S2', 'chat')",
+                "INSERT INTO sessions(id, created_at, title, model, kind) VALUES (?1, '2026-12-03T09:00:00Z', 'S2', 'test-model', 'chat')",
                 [s2.to_string()],
             )
             .unwrap();
@@ -1211,7 +1213,7 @@ mod tests {
             .unwrap();
         sconn
             .execute(
-                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T10:00:00Z', 'S3', 'chat')",
+                "INSERT INTO sessions(id, created_at, title, model, kind) VALUES (?1, '2026-12-03T10:00:00Z', 'S3', 'test-model', 'chat')",
                 [s3.to_string()],
             )
             .unwrap();
@@ -1258,13 +1260,13 @@ mod tests {
         // Start s1 with empty title (simulating brand-new session before auto-titling).
         sconn
             .execute(
-                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T08:00:00Z', '', 'chat')",
+                "INSERT INTO sessions(id, created_at, title, model, kind) VALUES (?1, '2026-12-03T08:00:00Z', '', 'test-model', 'chat')",
                 [s1.to_string()],
             )
             .unwrap();
         sconn
             .execute(
-                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T08:05:00Z', 'RemoteDeleted', 'chat')",
+                "INSERT INTO sessions(id, created_at, title, model, kind) VALUES (?1, '2026-12-03T08:05:00Z', 'RemoteDeleted', 'test-model', 'chat')",
                 [s2.to_string()],
             )
             .unwrap();
@@ -1369,7 +1371,7 @@ mod tests {
         let s1 = runtime::SessionId::new();
         sconn
             .execute(
-                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T08:00:00Z', 'Hold', 'chat')",
+                "INSERT INTO sessions(id, created_at, title, model, kind) VALUES (?1, '2026-12-03T08:00:00Z', 'Hold', 'test-model', 'chat')",
                 [s1.to_string()],
             )
             .unwrap();
@@ -1439,35 +1441,14 @@ mod tests {
         // Use DELETE journal mode so BEGIN EXCLUSIVE reliably triggers SQLITE_BUSY for readers.
         let sconn = Connection::open(&sessions_path).expect("open sessions");
         sconn
-            .execute_batch(
-                "PRAGMA journal_mode = DELETE;\n\
-                 CREATE TABLE sessions (\n\
-                     id TEXT PRIMARY KEY,\n\
-                     created_at TEXT NOT NULL,\n\
-                     title TEXT NOT NULL DEFAULT '',\n\
-                     kind TEXT NOT NULL DEFAULT 'chat'\n\
-                 );\n\
-                 CREATE TABLE messages (\n\
-                     session_id TEXT NOT NULL,\n\
-                     seq INTEGER NOT NULL,\n\
-                     body TEXT NOT NULL,\n\
-                     at TEXT NULL,\n\
-                     PRIMARY KEY (session_id, seq)\n\
-                 );\n\
-                 CREATE TABLE tool_calls (\n\
-                     session_id TEXT NOT NULL,\n\
-                     call_id TEXT NOT NULL,\n\
-                     name TEXT NOT NULL,\n\
-                     is_error INTEGER NOT NULL DEFAULT 0,\n\
-                     PRIMARY KEY (session_id, call_id)\n\
-                 );",
-            )
+            .execute_batch("PRAGMA journal_mode = DELETE;")
             .unwrap();
+        apply_test_sessions_migrations(&sconn);
 
         let s1 = runtime::SessionId::new();
         sconn
             .execute(
-                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T08:00:00Z', 'Busy', 'chat')",
+                "INSERT INTO sessions(id, created_at, title, model, kind) VALUES (?1, '2026-12-03T08:00:00Z', 'Busy', 'test-model', 'chat')",
                 [s1.to_string()],
             )
             .unwrap();
@@ -1533,7 +1514,7 @@ mod tests {
         let s1 = runtime::SessionId::new();
         sconn
             .execute(
-                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T08:00:00Z', 'OffOn', 'chat')",
+                "INSERT INTO sessions(id, created_at, title, model, kind) VALUES (?1, '2026-12-03T08:00:00Z', 'OffOn', 'test-model', 'chat')",
                 [s1.to_string()],
             )
             .unwrap();
@@ -1644,7 +1625,7 @@ mod tests {
         let s1 = runtime::SessionId::new();
         sconn
             .execute(
-                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T08:00:00Z', 'Tri', 'chat')",
+                "INSERT INTO sessions(id, created_at, title, model, kind) VALUES (?1, '2026-12-03T08:00:00Z', 'Tri', 'test-model', 'chat')",
                 [s1.to_string()],
             )
             .unwrap();
@@ -1725,7 +1706,7 @@ mod tests {
         for (id, title) in [(src, "Src"), (dst, "Fork")] {
             sconn
                 .execute(
-                    "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T08:00:00Z', ?2, 'chat')",
+                    "INSERT INTO sessions(id, created_at, title, model, kind) VALUES (?1, '2026-12-03T08:00:00Z', ?2, 'test-model', 'chat')",
                     params![id.to_string(), title],
                 )
                 .unwrap();

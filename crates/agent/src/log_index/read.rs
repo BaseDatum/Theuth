@@ -294,18 +294,7 @@ mod tests {
 
     fn open_test_sessions() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE sessions (id TEXT PRIMARY KEY);
-             CREATE TABLE messages (
-               session_id TEXT NOT NULL,
-               seq INTEGER NOT NULL,
-               body TEXT NOT NULL,
-               at TEXT NULL,
-               excluded TEXT NULL,
-               PRIMARY KEY (session_id, seq)
-             );",
-        )
-        .unwrap();
+        crate::log_index::tests::apply_test_sessions_migrations(&conn);
         conn
     }
 
@@ -329,8 +318,11 @@ mod tests {
     fn renders_roles_tools_binaries_and_pages_with_next_seq() {
         let conn = open_test_sessions();
         let s = SessionId::new();
-        conn.execute("INSERT INTO sessions(id) VALUES (?1)", [s.to_string()])
-            .unwrap();
+        conn.execute(
+            "INSERT INTO sessions(id, created_at, model) VALUES (?1, '2026-12-03T08:00:00Z', 'test-model')",
+            [s.to_string()],
+        )
+        .unwrap();
 
         let png_bytes = b"\x89PNG\r\n\x1a\nfake";
         let png_b64 = BASE64.encode(png_bytes);
@@ -408,8 +400,11 @@ mod tests {
     fn oversized_single_row_pages_with_offset_bytes_then_advances_seq() {
         let conn = open_test_sessions();
         let s = SessionId::new();
-        conn.execute("INSERT INTO sessions(id) VALUES (?1)", [s.to_string()])
-            .unwrap();
+        conn.execute(
+            "INSERT INTO sessions(id, created_at, model) VALUES (?1, '2026-12-03T08:00:00Z', 'test-model')",
+            [s.to_string()],
+        )
+        .unwrap();
 
         let big_payload = format!("START-{}END-MARKER", "é".repeat(400));
         insert_msg(
