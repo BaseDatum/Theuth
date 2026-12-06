@@ -97,7 +97,12 @@ fn file_of(
         .map(|r| r.trim().to_owned())
         .filter(|r| !r.is_empty())
         .unwrap_or_else(|| default_reports_to.to_owned());
-    let reports_to = shared.validate_reports_to(a.name.as_str(), &reports_to)?;
+    let stored = shared.file(a.name.as_str());
+    let reports_to = shared.validate_reports_to(
+        a.name.as_str(),
+        &reports_to,
+        stored.as_ref().map(|o| o.reports_to.as_str()),
+    )?;
     Ok(AgentFile {
         name: a.name,
         title: a.title.trim().to_owned(),

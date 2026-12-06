@@ -1111,18 +1111,37 @@ impl Shared {
         self.write().desk_memories.insert(agent.to_owned(), mode);
     }
 
+    /// Normalize a raw `reports_to` string: trimmed, with empty/blank defaulting to `theuth`.
+    pub fn normalize_reports_to(raw: &str) -> String {
+        let manager = raw.trim();
+        if manager.is_empty() {
+            AgentName::DEFAULT.to_owned()
+        } else {
+            manager.to_owned()
+        }
+    }
+
     /// Validate and normalize `reports_to` for agent `name`.
     ///
-    /// Empty or whitespace `reports_to` defaults to `theuth`. Otherwise it must
-    /// name `theuth` or an existing valid agent on the roster and must not form
-    /// a reporting cycle (`name` reporting to itself or any descendant).
-    pub fn validate_reports_to(&self, name: &str, raw_reports_to: &str) -> Result<String, String> {
-        let manager = raw_reports_to.trim();
-        let manager = if manager.is_empty() {
-            AgentName::DEFAULT
-        } else {
-            manager
-        };
+    /// Empty or whitespace `reports_to` defaults to `theuth`. When `stored` is
+    /// `Some(current)` (editing an existing agent) and the normalized value is
+    /// unchanged, existence and cycle checks are skipped so unrelated saves
+    /// (title/charter/paused) on an orphan or pre-existing cyclic agent succeed.
+    /// Otherwise `reports_to` must name `theuth` or an existing valid agent on
+    /// the roster and must not form a reporting cycle (`name` reporting to
+    /// itself or any descendant).
+    pub fn validate_reports_to(
+        &self,
+        name: &str,
+        raw_reports_to: &str,
+        stored: Option<&str>,
+    ) -> Result<String, String> {
+        let manager = Self::normalize_reports_to(raw_reports_to);
+        if let Some(current) = stored
+            && manager == Self::normalize_reports_to(current)
+        {
+            return Ok(manager);
+        }
         if manager == name {
             return Err(format!(
                 "reports_to cycle: {name} → {name} (an agent cannot report to itself)"
@@ -1132,16 +1151,16 @@ impl Shared {
             return Ok(AgentName::DEFAULT.to_owned());
         }
         let s = self.read();
-        if !s.files.get(manager).is_some_and(Result::is_ok) {
+        if !s.files.get(manager.as_str()).is_some_and(Result::is_ok) {
             return Err(format!(
                 "reports_to {manager:?}: no such agent (see agents_list); use `theuth` or an existing name"
             ));
         }
-        let mut chain = vec![name.to_owned(), manager.to_owned()];
+        let mut chain = vec![name.to_owned(), manager.clone()];
         let mut visited = HashSet::new();
         visited.insert(name.to_owned());
-        visited.insert(manager.to_owned());
-        let mut cur = manager.to_owned();
+        visited.insert(manager.clone());
+        let mut cur = manager.clone();
         while let Some(next) = s
             .files
             .get(&cur)
@@ -1158,7 +1177,7 @@ impl Shared {
             }
             cur = next.to_owned();
         }
-        Ok(manager.to_owned())
+        Ok(manager)
     }
 
     /// The agent's reporting line, up and down (67 §9): its managers to the

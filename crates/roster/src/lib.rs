@@ -4897,13 +4897,15 @@ impl Message<PutAgent> for Roster {
         if m.0.name.is_default() {
             return self.put_theuth(m.0).await;
         }
-        m.0.reports_to = self
-            .shared
-            .validate_reports_to(m.0.name.as_str(), &m.0.reports_to)?;
         // 179 D7: `paused` and `proposed_by` of an existing file are the
         // switch's and the approval's — a stale copy (the budget card, a
         // second window) never flips them. A new file ("Hire paused") sets them.
         let old = self.shared.file(m.0.name.as_str());
+        m.0.reports_to = self.shared.validate_reports_to(
+            m.0.name.as_str(),
+            &m.0.reports_to,
+            old.as_ref().map(|o| o.reports_to.as_str()),
+        )?;
         if let Some(o) = &old {
             m.0.paused = o.paused;
             m.0.proposed_by.clone_from(&o.proposed_by);
@@ -5251,9 +5253,12 @@ impl Message<ProposeAgent> for Roster {
                 f.name
             ));
         }
-        f.reports_to = self
-            .shared
-            .validate_reports_to(f.name.as_str(), &f.reports_to)?;
+        let old = self.shared.file(f.name.as_str());
+        f.reports_to = self.shared.validate_reports_to(
+            f.name.as_str(),
+            &f.reports_to,
+            old.as_ref().map(|o| o.reports_to.as_str()),
+        )?;
         f.paused = true;
         f.proposed_by = Some(m.proposed_by.clone());
         // 194 R1: the same `memory_effort` rules as `PutAgent` (a new file).
