@@ -3853,12 +3853,7 @@ pub struct TaskEventsPage {
 }
 
 fn snippet_80(text: &str) -> String {
-    text.lines()
-        .next()
-        .unwrap_or("")
-        .chars()
-        .take(80)
-        .collect()
+    text.lines().next().unwrap_or("").chars().take(80).collect()
 }
 
 fn format_event_diff(before: Option<&str>, after: Option<&str>) -> String {
@@ -3884,10 +3879,7 @@ impl Ledger {
         let Some(agent) = actor.strip_prefix("agent:") else {
             return false;
         };
-        self.in_line(agent, &t.owner)
-            || t.reviewer
-                .as_ref()
-                .is_some_and(|r| self.in_line(agent, r))
+        self.in_line(agent, &t.owner) || t.reviewer.as_ref().is_some_and(|r| self.in_line(agent, r))
     }
 
     /// Visibility-filtered `task_list` query ordered by `updated_ms` descending.
@@ -3942,7 +3934,10 @@ impl Ledger {
             (Some(id), None) => {
                 let t = self.load(id).await?;
                 if !self.can_see(actor, &t) {
-                    return Err(format!("task {} is outside your reporting line", short(&t.id)));
+                    return Err(format!(
+                        "task {} is outside your reporting line",
+                        short(&t.id)
+                    ));
                 }
                 vec![t.id]
             }
@@ -9918,7 +9913,9 @@ pub(crate) mod tests {
         router.managers.insert("frontend".into(), "lead".into());
         router.sessions.insert("s-ops".into(), "ops".into());
         router.sessions.insert("s-lead".into(), "lead".into());
-        router.sessions.insert("s-frontend".into(), "frontend".into());
+        router
+            .sessions
+            .insert("s-frontend".into(), "frontend".into());
         router.sessions.insert("s-desk-ops".into(), "ops".into());
         let router = Arc::new(router);
         r.ledger.router = Some(router.clone());

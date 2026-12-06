@@ -153,7 +153,10 @@ fn plain_name(name: &str) -> &str {
 /// dropped (`path: justfile` → `justfile`); a shell call is its command.
 fn arg_summary(name: &str, args: &[String]) -> String {
     if plain_name(name) == "shell" {
-        return args.first().map(|l| l.strip_prefix("$ ").unwrap_or(l).to_owned()).unwrap_or_default();
+        return args
+            .first()
+            .map(|l| l.strip_prefix("$ ").unwrap_or(l).to_owned())
+            .unwrap_or_default();
     }
     let values: Vec<&str> = args
         .iter()
@@ -170,25 +173,36 @@ fn flat(line: &markdown::Line) -> String {
 /// Lines of an opened call's output, as drawn.
 pub(crate) fn output_len(e: &Entry) -> usize {
     match e {
-        Entry::Tool { expanded: Some(t), .. } => t.view().lines().count(),
+        Entry::Tool {
+            expanded: Some(t), ..
+        } => t.view().lines().count(),
         _ => 0,
     }
 }
 fn output_lines(e: &Entry) -> Vec<String> {
     match e {
-        Entry::Tool { expanded: Some(t), .. } => t.view().lines().map(flat).collect(),
+        Entry::Tool {
+            expanded: Some(t), ..
+        } => t.view().lines().map(flat).collect(),
         _ => Vec::new(),
     }
 }
 
 /// First non-empty line of a failed call's output.
 fn first_error_line(output: &str) -> &str {
-    output.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("error")
+    output
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("error")
 }
 
 /// Fold `entries` by the deliverable rule alone.
 pub fn fold_runs(entries: &[Entry]) -> Vec<Item> {
-    fold_with(entries, &|e| matches!(e, Entry::Tool { name, args, .. } if !is_deliverable(name, args)))
+    fold_with(
+        entries,
+        &|e| matches!(e, Entry::Tool { name, args, .. } if !is_deliverable(name, args)),
+    )
 }
 
 fn fold_with(entries: &[Entry], foldable: &dyn Fn(&Entry) -> bool) -> Vec<Item> {
@@ -222,11 +236,19 @@ impl Run {
         for i in range.clone() {
             match &entries[i] {
                 Entry::Tool { result: None, .. } => running = Some(i),
-                Entry::Tool { result: Some((_, true)), .. } if failed.is_none() => failed = Some(i),
+                Entry::Tool {
+                    result: Some((_, true)),
+                    ..
+                } if failed.is_none() => failed = Some(i),
                 _ => {}
             }
         }
-        Self { range, key, running, failed }
+        Self {
+            range,
+            key,
+            running,
+            failed,
+        }
     }
 }
 
@@ -238,7 +260,12 @@ impl Model {
             return (0..self.entries.len()).map(Item::Entry).collect();
         }
         fold_with(&self.entries, &|e| match e {
-            Entry::Tool { call_id, name, args, .. } => {
+            Entry::Tool {
+                call_id,
+                name,
+                args,
+                ..
+            } => {
                 if is_deliverable(name, args) {
                     return false;
                 }
@@ -284,7 +311,11 @@ impl Model {
 
     fn run_height(&self, run: &Run) -> usize {
         if self.expanded_runs.contains(&run.key) {
-            2 + run.range.len() + self.entries[run.range.clone()].iter().map(output_len).sum::<usize>()
+            2 + run.range.len()
+                + self.entries[run.range.clone()]
+                    .iter()
+                    .map(output_len)
+                    .sum::<usize>()
         } else {
             1 + usize::from(run.failed.is_some())
         }
@@ -307,7 +338,8 @@ impl Model {
                 names.push(name);
             }
         }
-        let listed = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ") + if names.len() > 3 { ", …" } else { "" };
+        let listed = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+            + if names.len() > 3 { ", …" } else { "" };
         let count = format!("{n} tools");
         let mut rows = Vec::new();
         let mark = match (run.running, run.failed) {
@@ -317,15 +349,22 @@ impl Model {
         };
         let head = if expanded { "▾ " } else { "▸ " };
         if let (Some(at), false) = (run.running, expanded) {
-            let Entry::Tool { name, args, .. } = &self.entries[at] else { unreachable!("runs hold tool calls") };
-            let detail = self.entry_summary(&self.entries[at]).unwrap_or_else(|| arg_summary(name, args));
+            let Entry::Tool { name, args, .. } = &self.entries[at] else {
+                unreachable!("runs hold tool calls")
+            };
+            let detail = self
+                .entry_summary(&self.entries[at])
+                .unwrap_or_else(|| arg_summary(name, args));
             let now = format!("{} {detail}", plain_name(name));
             let lead = format!("{spinner} {count} · now: ");
             rows.push(
                 Row::new()
                     .push(format!("{spinner} "), Tone::Busy)
                     .push(format!("{count} · now: "), Tone::Dim)
-                    .push(fit(now.trim_end(), width.saturating_sub(lead.width())), Tone::Plain),
+                    .push(
+                        fit(now.trim_end(), width.saturating_sub(lead.width())),
+                        Tone::Plain,
+                    ),
             );
         } else {
             let fixed = head.width() + count.width() + 3 + 1 + mark.0.width();
@@ -341,18 +380,40 @@ impl Model {
         }
         if !expanded {
             if let Some(at) = run.failed
-                && let Entry::Tool { name, result: Some((output, _)), .. } = &self.entries[at]
+                && let Entry::Tool {
+                    name,
+                    result: Some((output, _)),
+                    ..
+                } = &self.entries[at]
             {
                 let line = format!("  {}: {}", plain_name(name), first_error_line(output));
                 rows.push(Row::new().push(fit(&line, width), Tone::Err));
             }
             return rows.into_iter().map(|r| r.clamp(width)).collect();
         }
-        let pad = calls.iter().enumerate().map(|(k, e)| self.call_label(calls, k, e).width()).max().unwrap_or(0).min(16);
+        let pad = calls
+            .iter()
+            .enumerate()
+            .map(|(k, e)| self.call_label(calls, k, e).width())
+            .max()
+            .unwrap_or(0)
+            .min(16);
         for (k, e) in calls.iter().enumerate() {
-            let Entry::Tool { call_id, args, result, .. } = e else { unreachable!("runs hold tool calls") };
+            let Entry::Tool {
+                call_id,
+                args,
+                result,
+                ..
+            } = e
+            else {
+                unreachable!("runs hold tool calls")
+            };
             let label = self.call_label(calls, k, e);
-            let lead = if self.call_cursor.as_deref() == Some(call_id) { "› ├ " } else { "  ├ " };
+            let lead = if self.call_cursor.as_deref() == Some(call_id) {
+                "› ├ "
+            } else {
+                "  ├ "
+            };
             let name_cols = label.width().max(pad);
             let left = lead.width() + name_cols;
             let (mark, tone, text) = match result {
@@ -364,8 +425,14 @@ impl Model {
                 Entry::Tool { name, .. } => arg_summary(name, args),
                 _ => String::new(),
             };
-            let (args_f, right_f) = split_columns(&summary, &format!("{mark} {}", fit(&text, usize::MAX)), width.saturating_sub(left));
-            let mut row = Row::new().push(lead, Tone::Dim).push(format!("{label:<name_cols$}"), Tone::Tool);
+            let (args_f, right_f) = split_columns(
+                &summary,
+                &format!("{mark} {}", fit(&text, usize::MAX)),
+                width.saturating_sub(left),
+            );
+            let mut row = Row::new()
+                .push(lead, Tone::Dim)
+                .push(format!("{label:<name_cols$}"), Tone::Tool);
             if !args_f.is_empty() {
                 row = row.push(format!("  {args_f}"), Tone::Plain);
             }
@@ -374,7 +441,12 @@ impl Model {
             }
             rows.push(row.clamp(width));
             for line in output_lines(e) {
-                rows.push(Row::new().push("  │   ", Tone::Dim).push(fit(&line, width.saturating_sub(6)), Tone::Plain).clamp(width));
+                rows.push(
+                    Row::new()
+                        .push("  │   ", Tone::Dim)
+                        .push(fit(&line, width.saturating_sub(6)), Tone::Plain)
+                        .clamp(width),
+                );
             }
         }
         rows.push(Row::new().push("  ╰", Tone::Dim));
@@ -384,25 +456,51 @@ impl Model {
     /// A call's name in an open run: the python call heading its cell calls
     /// is the group's `code` row.
     fn call_label(&self, calls: &[Entry], k: usize, e: &Entry) -> String {
-        let Entry::Tool { call_id, name, .. } = e else { return String::new() };
+        let Entry::Tool { call_id, name, .. } = e else {
+            return String::new();
+        };
         let heads_cells = name == "python"
             && calls.get(k + 1).is_some_and(|n| matches!(n, Entry::Tool { call_id: c, .. } if c.starts_with(&format!("{call_id}."))));
-        if heads_cells { "code".to_owned() } else { name.clone() }
+        if heads_cells {
+            "code".to_owned()
+        } else {
+            name.clone()
+        }
     }
 
     /// Rows of a lone tool call: `▸ name  args  ✓ result`, then the opened
     /// output. No border, no margins; the arguments are one summary.
-    pub(crate) fn tool_rows(e: &Entry, spinner: &str, summary: Option<String>, width: usize) -> Vec<Row> {
-        let Entry::Tool { name, args, result, .. } = e else { return Vec::new() };
+    pub(crate) fn tool_rows(
+        e: &Entry,
+        spinner: &str,
+        summary: Option<String>,
+        width: usize,
+    ) -> Vec<Row> {
+        let Entry::Tool {
+            name, args, result, ..
+        } = e
+        else {
+            return Vec::new();
+        };
         let (mark, tone, text) = match result {
-            None => (spinner.to_owned(), Tone::Busy, summary.unwrap_or_else(|| "running…".to_owned())),
+            None => (
+                spinner.to_owned(),
+                Tone::Busy,
+                summary.unwrap_or_else(|| "running…".to_owned()),
+            ),
             Some((output, true)) => ("✗".to_owned(), Tone::Err, result_line(output)),
             Some((output, false)) => ("✓".to_owned(), Tone::Ok, result_line(output)),
         };
         let lead = "▸ ";
         let left = lead.width() + name.width();
-        let (args_f, right_f) = split_columns(&arg_summary(name, args), &format!("{mark} {}", fit(&text, usize::MAX)), width.saturating_sub(left));
-        let mut row = Row::new().push(lead, Tone::Tool).push(name.clone(), Tone::Tool);
+        let (args_f, right_f) = split_columns(
+            &arg_summary(name, args),
+            &format!("{mark} {}", fit(&text, usize::MAX)),
+            width.saturating_sub(left),
+        );
+        let mut row = Row::new()
+            .push(lead, Tone::Tool)
+            .push(name.clone(), Tone::Tool);
         if !args_f.is_empty() {
             row = row.push(format!("  {args_f}"), Tone::Plain);
         }
@@ -411,16 +509,29 @@ impl Model {
         }
         let mut rows = vec![row.clamp(width)];
         for line in output_lines(e) {
-            rows.push(Row::new().push("  ", Tone::Dim).push(fit(&line, width.saturating_sub(2)), Tone::Plain).clamp(width));
+            rows.push(
+                Row::new()
+                    .push("  ", Tone::Dim)
+                    .push(fit(&line, width.saturating_sub(2)), Tone::Plain)
+                    .clamp(width),
+            );
         }
         rows
     }
 
     /// Select the next (`delta > 0`) or previous call of the newest expanded run.
     pub fn select_call(&mut self, delta: isize) -> bool {
-        let Some(run) = self.latest_open_run() else { return false };
-        let ids: Vec<String> = self.entries[run.range.clone()].iter().filter_map(|e| e.key().map(str::to_owned)).collect();
-        let at = self.call_cursor.as_ref().and_then(|c| ids.iter().position(|id| id == c));
+        let Some(run) = self.latest_open_run() else {
+            return false;
+        };
+        let ids: Vec<String> = self.entries[run.range.clone()]
+            .iter()
+            .filter_map(|e| e.key().map(str::to_owned))
+            .collect();
+        let at = self
+            .call_cursor
+            .as_ref()
+            .and_then(|c| ids.iter().position(|id| id == c));
         let n = ids.len() as isize;
         let next = match at {
             None if delta > 0 => 0,
@@ -433,10 +544,27 @@ impl Model {
 
     /// Show or hide the output of the selected call (Enter).
     pub fn toggle_call_output(&mut self) -> bool {
-        let Some(run) = self.latest_open_run() else { return false };
-        let Some(cursor) = self.call_cursor.clone() else { return false };
-        let Some(index) = run.range.clone().find(|&i| self.entries[i].key() == Some(cursor.as_str())) else { return false };
-        let Entry::Tool { result: Some((output, _)), expanded, .. } = &mut self.entries[index] else { return false };
+        let Some(run) = self.latest_open_run() else {
+            return false;
+        };
+        let Some(cursor) = self.call_cursor.clone() else {
+            return false;
+        };
+        let Some(index) = run
+            .range
+            .clone()
+            .find(|&i| self.entries[i].key() == Some(cursor.as_str()))
+        else {
+            return false;
+        };
+        let Entry::Tool {
+            result: Some((output, _)),
+            expanded,
+            ..
+        } = &mut self.entries[index]
+        else {
+            return false;
+        };
         *expanded = match expanded.take() {
             Some(_) => None,
             None => Some(Box::new(markdown::Text::complete(&output_markdown(output)))),
@@ -468,7 +596,9 @@ impl Model {
             return;
         }
         let roles = self.roles();
-        let h = roles.get(i).map_or(1, |role| self.role_height(role, i, self.width));
+        let h = roles
+            .get(i)
+            .map_or(1, |role| self.role_height(role, i, self.width));
         self.anchor = Some((i, r.min(h.saturating_sub(1))));
     }
 }
@@ -478,7 +608,11 @@ impl Model {
 /// arguments the rest. Two columns of gap before each part.
 fn split_columns(args: &str, result: &str, cols: usize) -> (String, String) {
     let cols = cols.saturating_sub(2);
-    let result_cols = if args.is_empty() { result.width().min(cols) } else { result.width().min(cols / 2) };
+    let result_cols = if args.is_empty() {
+        result.width().min(cols)
+    } else {
+        result.width().min(cols / 2)
+    };
     let result_f = fit(result, result_cols);
     let args_cols = cols.saturating_sub(result_f.width() + if result_f.is_empty() { 0 } else { 2 });
     (fit(args, args_cols), result_f)
@@ -525,20 +659,30 @@ mod tests {
         let mut m = model(reads(10));
         let items = m.items();
         assert_eq!(items.len(), 1);
-        let Item::Run(run) = &items[0] else { panic!("{items:?}") };
+        let Item::Run(run) = &items[0] else {
+            panic!("{items:?}")
+        };
         assert_eq!(run.range, 0..10);
         assert_eq!(run.key, "c0");
         assert_eq!(heights(&m, 80), [1]);
         let rows = m.run_rows(run, "⠋", 80);
         assert_eq!(rows.len(), 1);
-        assert!(rows[0].text().starts_with("▸ 10 tools · read_file, grep"), "{}", rows[0].text());
+        assert!(
+            rows[0].text().starts_with("▸ 10 tools · read_file, grep"),
+            "{}",
+            rows[0].text()
+        );
         assert!(rows[0].text().ends_with('✓'));
         m.toggle_card();
         assert_eq!(heights(&m, 80), [1 + 10 + 1]);
         let rows = m.run_rows(run, "⠋", 80);
         assert_eq!(rows.len(), 12);
         assert!(rows[0].text().starts_with("▾ 10 tools"));
-        assert!(rows[1].text().starts_with("  ├ read_file"), "{}", rows[1].text());
+        assert!(
+            rows[1].text().starts_with("  ├ read_file"),
+            "{}",
+            rows[1].text()
+        );
         assert_eq!(rows[11].text(), "  ╰");
         m.toggle_card();
         assert_eq!(heights(&m, 80), [1]);
@@ -553,8 +697,14 @@ mod tests {
         m.toggle_card();
         assert_eq!(heights(&m, 80), [6]);
         m.entries.push(done("c4", "shell", &["$ pwd"]));
-        assert_eq!(heights(&m, 80), [7], "expanded state keyed by the first call survives re-folding");
-        let Item::Run(run) = &m.items()[0] else { panic!() };
+        assert_eq!(
+            heights(&m, 80),
+            [7],
+            "expanded state keyed by the first call survives re-folding"
+        );
+        let Item::Run(run) = &m.items()[0] else {
+            panic!()
+        };
         assert_eq!(run.range, 0..5);
     }
 
@@ -591,7 +741,9 @@ mod tests {
         let mut entries = reads(3);
         entries.push(call("r", "shell", &["$ cargo test -p tui"], None));
         let m = model(entries);
-        let Item::Run(run) = &m.items()[0] else { panic!() };
+        let Item::Run(run) = &m.items()[0] else {
+            panic!()
+        };
         assert_eq!(run.running, Some(3));
         let rows = m.run_rows(run, "⠹", 80);
         assert_eq!(rows.len(), 1);
@@ -603,9 +755,16 @@ mod tests {
     fn a_failed_call_turns_the_run_red_with_its_first_error_line() {
         let mut entries = reads(2);
         entries.push(done("e", "edit", &["path: a.rs"]));
-        entries.push(call("f", "shell", &["$ cargo build"], Some(("error[E0599]: no method named `x`\n  --> src/a.rs:1", true))));
+        entries.push(call(
+            "f",
+            "shell",
+            &["$ cargo build"],
+            Some(("error[E0599]: no method named `x`\n  --> src/a.rs:1", true)),
+        ));
         let m = model(entries);
-        let Item::Run(run) = &m.items()[0] else { panic!() };
+        let Item::Run(run) = &m.items()[0] else {
+            panic!()
+        };
         assert_eq!(run.failed, Some(3));
         assert_eq!(m.item_height(&m.items()[0], 80), 2);
         let rows = m.run_rows(run, "⠹", 80);
@@ -627,7 +786,9 @@ mod tests {
             m
         };
         let items = m.items();
-        let [Item::Run(run)] = items.as_slice() else { panic!("{items:?}") };
+        let [Item::Run(run)] = items.as_slice() else {
+            panic!("{items:?}")
+        };
         assert_eq!(run.range, 0..3);
         let rows = m.run_rows(run, "⠋", 80);
         assert_eq!(rows.len(), 5);
@@ -638,7 +799,12 @@ mod tests {
     #[test]
     fn enter_on_a_selected_call_shows_its_output_rows() {
         let mut m = model(reads(3));
-        m.entries[1] = call("c1", "grep", &["pattern: x"], Some(("one\ntwo\nthree", false)));
+        m.entries[1] = call(
+            "c1",
+            "grep",
+            &["pattern: x"],
+            Some(("one\ntwo\nthree", false)),
+        );
         assert!(!m.select_call(1), "collapsed: nothing to select");
         m.toggle_card();
         assert_eq!(heights(&m, 80), [5]);
@@ -647,7 +813,9 @@ mod tests {
         assert!(m.toggle_call_output());
         let h = heights(&m, 80)[0];
         assert!(h > 5, "{h}");
-        let Item::Run(run) = &m.items()[0] else { panic!() };
+        let Item::Run(run) = &m.items()[0] else {
+            panic!()
+        };
         let rows = m.run_rows(run, "⠋", 80);
         assert_eq!(rows.len(), h);
         assert!(rows.iter().any(|r| r.text().contains("two")));
@@ -658,17 +826,27 @@ mod tests {
     #[test]
     fn rows_fit_the_width_with_wide_characters() {
         let long = "路径/很长很长很长很长很长很长很长很长的文件名.rs ".repeat(6);
-        let mut entries = vec![call("a", "read_file", &[&format!("path: {long}")], Some(("十四行十四行十四行十四行十四行 214 lines", false)))];
+        let mut entries = vec![call(
+            "a",
+            "read_file",
+            &[&format!("path: {long}")],
+            Some(("十四行十四行十四行十四行十四行 214 lines", false)),
+        )];
         entries.extend(reads(2));
         let mut m = model(entries);
         m.toggle_card();
         for width in [20, 40, 80] {
-            let Item::Run(run) = &m.items()[0] else { panic!() };
+            let Item::Run(run) = &m.items()[0] else {
+                panic!()
+            };
             for row in m.run_rows(run, "⠋", width) {
                 let w = unicode_width::UnicodeWidthStr::width(row.text().as_str());
                 assert!(w <= width, "{w} > {width}: {}", row.text());
             }
-            assert_eq!(m.run_rows(run, "⠋", width).len(), m.item_height(&m.items()[0], width));
+            assert_eq!(
+                m.run_rows(run, "⠋", width).len(),
+                m.item_height(&m.items()[0], width)
+            );
         }
     }
 
@@ -676,6 +854,14 @@ mod tests {
     fn the_setting_turns_folding_off() {
         let mut m = model(reads(4));
         m.tool_runs_unfolded = true;
-        assert_eq!(m.items(), [Item::Entry(0), Item::Entry(1), Item::Entry(2), Item::Entry(3)]);
+        assert_eq!(
+            m.items(),
+            [
+                Item::Entry(0),
+                Item::Entry(1),
+                Item::Entry(2),
+                Item::Entry(3)
+            ]
+        );
     }
 }

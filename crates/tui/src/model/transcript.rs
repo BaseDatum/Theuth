@@ -2,7 +2,6 @@ use super::*;
 use crate::components::{Wrapper, WrapperView};
 
 impl Model {
-
     /// Add an entry that did not come from the model's stream (a peer message,
     /// a spawn notice). It goes above a still-streaming tail so the text keeps
     /// accumulating in one `markdown::Text`: pushing it last would split the
@@ -29,7 +28,9 @@ impl Model {
             Some(Err(run)) => return self.toggle_run(&run),
             None => return,
         };
-        if self.component_entry_action(index, crate::components::EntryOperation::Toggle) { return; }
+        if self.component_entry_action(index, crate::components::EntryOperation::Toggle) {
+            return;
+        }
         let e = &mut self.entries[index];
         match e {
             Entry::Card { expanded, .. } | Entry::Compacted { expanded, .. } => {
@@ -52,12 +53,23 @@ impl Model {
     /// Ctrl+O has something to open on entry `i`.
     fn toggleable(&self, i: usize) -> bool {
         let e = &self.entries[i];
-        if let Some(toggleable) = e.key().and_then(|key| self.components.entry_toggleable(key)) {
+        if let Some(toggleable) = e
+            .key()
+            .and_then(|key| self.components.entry_toggleable(key))
+        {
             return toggleable;
         }
         matches!(
             e,
-            Entry::Card { .. } | Entry::Tool { result: Some(_), .. } | Entry::Compacted { summary: Some(_), .. }
+            Entry::Card { .. }
+                | Entry::Tool {
+                    result: Some(_),
+                    ..
+                }
+                | Entry::Compacted {
+                    summary: Some(_),
+                    ..
+                }
         )
     }
 }
@@ -178,7 +190,9 @@ pub enum CardKind {
 
 impl CardKind {
     /// Whether this owner card requests literal text presentation.
-    pub fn plain(self) -> bool { matches!(self, Self::Component { plain: true, .. }) }
+    pub fn plain(self) -> bool {
+        matches!(self, Self::Component { plain: true, .. })
+    }
     /// Header glyph.
     pub fn glyph(self) -> &'static str {
         match self {
@@ -232,10 +246,13 @@ pub(super) fn split_engine_restart(output: &str) -> Option<(Entry, &str)> {
 
 /// A collapsed [`Entry::Card`] over `text`.
 pub(super) fn card(kind: CardKind, title: String, text: &str) -> Entry {
-    Entry::Card { entry_key: None, kind,
-    title,
-    text: Box::new(markdown::Text::complete(text)),
-    expanded: false, }
+    Entry::Card {
+        entry_key: None,
+        kind,
+        title,
+        text: Box::new(markdown::Text::complete(text)),
+        expanded: false,
+    }
 }
 
 /// Rows a string of `chars` occupies at `width` columns (at least one).
@@ -296,7 +313,12 @@ impl Entry {
             Entry::Pending { .. } => 2,
             // A deliverable keeps its bordered card; every other call is one row
             // (`fold::tool_rows`) plus its opened output.
-            Entry::Tool { name, args, expanded, .. } if crate::deliverable::is_deliverable(name, args) => {
+            Entry::Tool {
+                name,
+                args,
+                expanded,
+                ..
+            } if crate::deliverable::is_deliverable(name, args) => {
                 5 + args.len() + expanded.as_ref().map_or(0, |t| md(t, inner))
             }
             Entry::Tool { .. } => 1 + super::fold::output_len(self),
@@ -321,7 +343,10 @@ impl Entry {
 /// `<context_pressure>`, `<runtime>`, `<knowledge>`; design docs 07 §8.7,
 /// 10 §4) are wrappers too but yield no card. `None` for human text
 /// (or anything not entirely made of wrappers).
-pub fn injected<'a>(text: &'a str, mut project: impl FnMut(Wrapper<'a>) -> Option<WrapperView>) -> Option<Vec<(CardKind, String, String)>> {
+pub fn injected<'a>(
+    text: &'a str,
+    mut project: impl FnMut(Wrapper<'a>) -> Option<WrapperView>,
+) -> Option<Vec<(CardKind, String, String)>> {
     let mut out = Vec::new();
     let mut rest = text.trim_start();
     while !rest.is_empty() {
@@ -358,13 +383,28 @@ pub fn injected<'a>(text: &'a str, mut project: impl FnMut(Wrapper<'a>) -> Optio
         };
         let (body, tail) = after.split_once(close)?;
         // 199: a message's `<message_file …/>` placeholders and hint are its own tail.
-        let tail = if name == "message" { crate::components::files::skip(tail) } else { tail };
-        let row = Wrapper { tag: name, open, body: body.strip_prefix('\n').unwrap_or(body).trim_end(),
-            sender: None, origin: None, live: false };
+        let tail = if name == "message" {
+            crate::components::files::skip(tail)
+        } else {
+            tail
+        };
+        let row = Wrapper {
+            tag: name,
+            open,
+            body: body.strip_prefix('\n').unwrap_or(body).trim_end(),
+            sender: None,
+            origin: None,
+            live: false,
+        };
         match project(row) {
-            Some(WrapperView::Hidden) => { rest = tail.trim_start(); continue; }
+            Some(WrapperView::Hidden) => {
+                rest = tail.trim_start();
+                continue;
+            }
             Some(WrapperView::Card { kind, title, body }) => {
-                out.push((kind, title, body)); rest = tail.trim_start(); continue;
+                out.push((kind, title, body));
+                rest = tail.trim_start();
+                continue;
             }
             Some(WrapperView::Fallback) | None => {}
         }
@@ -563,11 +603,12 @@ pub struct Window {
 impl Model {
     /// Core measurement plus registered owners' exact decoration rows.
     pub(crate) fn entry_height(&self, entry: &Entry, width: usize) -> usize {
-        let Some(key) = entry.key() else { return entry.height(width) };
+        let Some(key) = entry.key() else {
+            return entry.height(width);
+        };
         let (replacement, appended) = self.components.entry_layout(key, width);
         replacement.unwrap_or_else(|| entry.height(width)) + appended
     }
-
 
     /// The slice of the transcript worth building this frame. Every frame
     /// lays out and paints every child it is given, so building the whole
@@ -757,11 +798,13 @@ pub fn attachment_label(a: &ContextAttachment) -> String {
     }
 }
 
-
 /// Rows occupied by the existing markdown view at a terminal width.
 pub(crate) fn markdown_rows(text: &markdown::Text, width: usize) -> usize {
     let view = text.view();
-    view.lines().map(|line| line_rows(line, width)).sum::<usize>() + text_rows(view.plain, width)
+    view.lines()
+        .map(|line| line_rows(line, width))
+        .sum::<usize>()
+        + text_rows(view.plain, width)
 }
 /// `s` without control characters (an ESC would reach the terminal: iocraft
 /// draws text verbatim), keeping line breaks and tabs. For remote text.
@@ -772,6 +815,11 @@ pub(crate) fn clean(s: &str) -> String {
 }
 
 pub(super) fn wrapper_kind(from: &str) -> CardKind {
-    CardKind::Component { group: "wrapper", key: Uuid::nil(), glyph: "⟵", color: crate::ui::FAIENCE,
-        plain: from.starts_with("contact:") || from.starts_with("peer:") }
+    CardKind::Component {
+        group: "wrapper",
+        key: Uuid::nil(),
+        glyph: "⟵",
+        color: crate::ui::FAIENCE,
+        plain: from.starts_with("contact:") || from.starts_with("peer:"),
+    }
 }

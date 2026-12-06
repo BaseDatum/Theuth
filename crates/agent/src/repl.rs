@@ -5075,7 +5075,8 @@ arr[0] = 2
                         " MB saved (above {} MB it is set aside at the next turn); largest: a ",
                         DUMP_HARD_BYTES >> 20
                     ))
-                    && footer.contains(" — free them with unbind(\"a\") or write them to a file first")
+                    && footer
+                        .contains(" — free them with unbind(\"a\") or write them to a file first")
                     && !footer.contains("del the large bindings"),
                 "{}",
                 out.content
@@ -5104,7 +5105,10 @@ arr[0] = 2
             let out = repl.run("c1", "big = 'x' * 100000\nsmall = 1").await;
             assert!(!out.is_error, "{}", out.content);
             let dump_before = std::fs::metadata(&dump_path).unwrap().len();
-            assert!(dump_before >= 100_000, "dump before unbind was {dump_before} bytes");
+            assert!(
+                dump_before >= 100_000,
+                "dump before unbind was {dump_before} bytes"
+            );
 
             let out = repl.run("c2", "unbind('big', 'missing')").await;
             assert!(!out.is_error, "{}", out.content);
@@ -5197,7 +5201,10 @@ arr[0] = 2
                 Repl::open_with(&pool, cx.session, &dir, cx.clone(), MAX_MEMORY, 1).await;
 
             let out = repl
-                .run("c1", "café = 'é→ü' * 2000\nnaïve_rows = ['é→ü' * 50] * 10\nz = 1")
+                .run(
+                    "c1",
+                    "café = 'é→ü' * 2000\nnaïve_rows = ['é→ü' * 50] * 10\nz = 1",
+                )
                 .await;
             assert!(!out.is_error, "{}", out.content);
             let footer = out.content.lines().last().unwrap();

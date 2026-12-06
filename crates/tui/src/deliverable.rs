@@ -53,17 +53,44 @@ mod tests {
         assert_eq!(
             DELIVERABLE_TOOLS,
             [
-                "show", "show_web", "show_view", "show_deck", "show_time", "show_pty",
-                "show_note", "show_whiteboard", "wb_create", "show_file", "show_diff", "app",
-                "agent_draft", "task_draft", "routine_draft", "env_draft", "env_login",
-                "env_request_access", "ask_user", "desktop_handoff", "send_message",
-                "browser_show_element", "share_publish", "secret_show",
+                "show",
+                "show_web",
+                "show_view",
+                "show_deck",
+                "show_time",
+                "show_pty",
+                "show_note",
+                "show_whiteboard",
+                "wb_create",
+                "show_file",
+                "show_diff",
+                "app",
+                "agent_draft",
+                "task_draft",
+                "routine_draft",
+                "env_draft",
+                "env_login",
+                "env_request_access",
+                "ask_user",
+                "desktop_handoff",
+                "send_message",
+                "browser_show_element",
+                "share_publish",
+                "secret_show",
             ]
         );
         for name in DELIVERABLE_TOOLS {
             assert!(is_deliverable(name, &[]), "{name}");
         }
-        for name in ["read_file", "grep", "shell", "edit", "python", "doc_create", "set_status"] {
+        for name in [
+            "read_file",
+            "grep",
+            "shell",
+            "edit",
+            "python",
+            "doc_create",
+            "set_status",
+        ] {
             assert!(!is_deliverable(name, &[]), "{name}");
         }
     }
@@ -93,12 +120,19 @@ mod tests {
             .lines()
             .find(|l| l.starts_with("const DELIVERABLE_TOOLS"))
             .expect("DELIVERABLE_TOOLS line in ToolRunCard.tsx");
-        let body = line.split_once('{').and_then(|(_, r)| r.rsplit_once('}')).expect("object literal").0;
+        let body = line
+            .split_once('{')
+            .and_then(|(_, r)| r.rsplit_once('}'))
+            .expect("object literal")
+            .0;
         let ts: Vec<&str> = body
             .split(',')
             .map(|entry| entry.split(':').next().unwrap_or_default().trim())
             .filter(|name| !name.is_empty())
             .collect();
-        assert_eq!(ts, DELIVERABLE_TOOLS, "ToolRunCard.tsx and deliverable.rs drifted");
+        assert_eq!(
+            ts, DELIVERABLE_TOOLS,
+            "ToolRunCard.tsx and deliverable.rs drifted"
+        );
     }
 }

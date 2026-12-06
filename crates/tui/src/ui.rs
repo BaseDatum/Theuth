@@ -12,13 +12,10 @@ use tools::{Decision, Risk};
 use crate::clip;
 use crate::components::{FocusClass, Lifecycle, Surface};
 use crate::model::{
-    Grouped, session_row,
+    CardKind, Command, Entry, Level, Menu, MenuKey, Model, TurnAction, UiEvent, describe, now_ms,
+    result_line, window,
 };
-use crate::model::{
-    CardKind, Command, Entry, Level, Menu, MenuKey, Model,
-    TurnAction, UiEvent, describe,
-    now_ms, result_line, window,
-};
+use crate::model::{Grouped, session_row};
 use crate::model::{Role, Row, Tone};
 use crate::pathac;
 
@@ -116,15 +113,18 @@ fn App(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
         let catalog = catalog.clone();
         let components = links.components.take();
         move || {
-            let mut m = Model::with_components(default_model, approvals, components.expect("first render owns the registry"));
+            let mut m = Model::with_components(
+                default_model,
+                approvals,
+                components.expect("first render owns the registry"),
+            );
             m.tool_runs_unfolded = !fold_tools;
             m.effort = default_effort.clone();
             m.default_effort = default_effort;
             m.catalog = Some(catalog);
             m.mount_components(&component_commands);
-            m.entries.push(Entry::Info(
-                format!("theuth {}", platform::version::get()),
-            ));
+            m.entries
+                .push(Entry::Info(format!("theuth {}", platform::version::get())));
             m
         }
     });
@@ -242,7 +242,9 @@ fn App(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
                     m.component_notify(crate::components::Lifecycle::SessionRefreshRequested);
                 }
                 // Root metadata moved while a grouped picker is open (51 §3): re-list it.
-                if std::mem::take(&mut m.refresh_grouping) && matches!(m.menu, Some(Menu::Sessions { .. })) {
+                if std::mem::take(&mut m.refresh_grouping)
+                    && matches!(m.menu, Some(Menu::Sessions { .. }))
+                {
                     let _ = commands.send(Command::ListSessions);
                 }
             }
@@ -269,11 +271,14 @@ fn App(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
             if let TerminalEvent::Key(key) = &event
                 && key.kind != KeyEventKind::Release
                 && m.component_key(FocusClass::Interactive, key)
-            { return; }
-            let TerminalEvent::Key(key) = event
-            else {
+            {
+                return;
+            }
+            let TerminalEvent::Key(key) = event else {
                 if let TerminalEvent::BracketedPaste(text) = event {
-                    if m.component_paste(&text, separate_handle.read().cursor_offset()) { return; }
+                    if m.component_paste(&text, separate_handle.read().cursor_offset()) {
+                        return;
+                    }
                     if m.input_focused() {
                         // A dropped image path attaches the file (17 §4.2).
                         let s = match clip::dropped_file(&text) {
@@ -285,7 +290,12 @@ fn App(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
                 }
                 return;
             };
-            let KeyEvent { code, kind, modifiers, .. } = key;
+            let KeyEvent {
+                code,
+                kind,
+                modifiers,
+                ..
+            } = key;
             if kind == KeyEventKind::Release {
                 return;
             }
@@ -293,7 +303,14 @@ fn App(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
                 m.quit = true;
                 return;
             }
-            if m.component_key_with_editor(FocusClass::Spoken, &key, &input.read(), handle.read().cursor_offset()) { return; }
+            if m.component_key_with_editor(
+                FocusClass::Spoken,
+                &key,
+                &input.read(),
+                handle.read().cursor_offset(),
+            ) {
+                return;
+            }
             // Chat-only: a search menu on top must not toggle transcript cards.
             if code == KeyCode::Char('o')
                 && modifiers.contains(KeyModifiers::CONTROL)
@@ -329,8 +346,12 @@ fn App(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
                 }
                 return;
             }
-            if m.component_key(FocusClass::Secret, &key) { return; }
-            if m.component_key(FocusClass::Suggestion, &key) { return; }
+            if m.component_key(FocusClass::Secret, &key) {
+                return;
+            }
+            if m.component_key(FocusClass::Suggestion, &key) {
+                return;
+            }
             if m.ask().is_some() {
                 let text = input.read().to_string();
                 if let Some(text) = m.ask_key(code, &text, &commands) {
@@ -339,9 +360,12 @@ fn App(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
                 return;
             }
             let captured = m.components.captures(FocusClass::Pinned);
-            if m.component_key(FocusClass::Pinned, &key) { return; }
+            if m.component_key(FocusClass::Pinned, &key) {
+                return;
+            }
             // TextInput saw this key unfocused; a yielding capture returns typing to it.
-            if captured && !m.components.captures(FocusClass::Pinned)
+            if captured
+                && !m.components.captures(FocusClass::Pinned)
                 && let KeyCode::Char(c) = code
                 && !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
             {
@@ -354,7 +378,10 @@ fn App(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
                 return;
             }
             // Alt+Up: pull the newest queued steer back into the editor (not through search).
-            if code == KeyCode::Up && modifiers.contains(KeyModifiers::ALT) && !m.components.separate_editor() {
+            if code == KeyCode::Up
+                && modifiers.contains(KeyModifiers::ALT)
+                && !m.components.separate_editor()
+            {
                 m.withdraw(input.read().is_empty(), &commands);
                 return;
             }
@@ -405,7 +432,9 @@ fn App(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
                     }
                 }
             }
-            if m.component_key(FocusClass::Modal, &key) { return; }
+            if m.component_key(FocusClass::Modal, &key) {
+                return;
+            }
             if m.menu.is_some() {
                 let text = input.read().to_string();
                 if let MenuKey::Input(text) = m.menu_key(code, &text, &commands) {
@@ -413,7 +442,9 @@ fn App(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
                 }
                 return;
             }
-            if m.component_key(FocusClass::Content, &key) { return; }
+            if m.component_key(FocusClass::Content, &key) {
+                return;
+            }
             // 141 §10.1: a watch-only child has no editor. `/` opens it for one
             // slash command (`/parent`, `/agents`, … — the way out); anything
             // else that would have been typed gets the read-only hint instead.
@@ -490,7 +521,9 @@ fn App(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
         }
     });
 
-    if model.read().quit { model.write().component_notify(Lifecycle::Shutdown); }
+    if model.read().quit {
+        model.write().component_notify(Lifecycle::Shutdown);
+    }
     let m = model.read();
     if m.quit {
         let _ = crossterm::execute!(
@@ -532,20 +565,25 @@ fn App(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
     let extra_rows = before_pinned.rows + pinned.rows + badge.rows;
     *component_rows.write() = extra_rows;
     let modal = modal
-        .or_else(|| component_slot(&m, Surface::Prompt(FocusClass::Secret), width, height, None).element())
-
+        .or_else(|| {
+            component_slot(&m, Surface::Prompt(FocusClass::Secret), width, height, None).element()
+        })
         .or_else(|| ask_box(&m))
-
         .or_else(|| menu(&m, &input.read(), width, height))
         .or_else(|| {
             let budget = if m.components.separate_editor() {
                 u16::try_from(view_rows(&m, height, &input.read(), extra_rows)).unwrap_or(u16::MAX)
-            } else { height };
+            } else {
+                height
+            };
             component_slot(&m, Surface::Modal, width, budget, Some(separate_handle)).element()
         });
     // A secret's value (or a provider's key) shows as dots.
     let component_editor = m.components.editor();
-    let mask = component_editor.as_ref().is_some_and(|(_, editor)| editor.masked).then_some('•');
+    let mask = component_editor
+        .as_ref()
+        .is_some_and(|(_, editor)| editor.masked)
+        .then_some('•');
     let has_focus = m.input_focused();
     let (header, level) = m.header(&catalog);
     let header_color = match level {
@@ -555,12 +593,7 @@ fn App(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
     };
 
     // Only the slice that can reach the screen is built; see `Model::window`.
-    let view = view_rows(
-        &m,
-        height,
-        &input.read(),
-        extra_rows,
-    );
+    let view = view_rows(&m, height, &input.read(), extra_rows);
     let win = m.window(view, usize::from(width));
     let roles = m.roles();
     let entries = m.entries[win.from..win.to]
@@ -569,11 +602,30 @@ fn App(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
         .filter_map(|(i, e)| match &roles[win.from + i] {
             // A folded run is drawn by its first entry.
             Role::Member => None,
-            Role::Head(run) => Some(rows_element(m.run_rows(run, m.spinner(), usize::from(width)))),
+            Role::Head(run) => Some(rows_element(m.run_rows(
+                run,
+                m.spinner(),
+                usize::from(width),
+            ))),
             Role::Own => {
-                let decorations = e.key().map(|key| m.component_views(Surface::Entry { key, skipped: 0 },
-                    usize::from(width), m.entry_height(e, usize::from(width)))).unwrap_or_default();
-                Some(entry(e, m.spinner(), if i == 0 { win.skip } else { 0 }, width, decorations, m.entry_summary(e)))
+                let decorations = e
+                    .key()
+                    .map(|key| {
+                        m.component_views(
+                            Surface::Entry { key, skipped: 0 },
+                            usize::from(width),
+                            m.entry_height(e, usize::from(width)),
+                        )
+                    })
+                    .unwrap_or_default();
+                Some(entry(
+                    e,
+                    m.spinner(),
+                    if i == 0 { win.skip } else { 0 },
+                    width,
+                    decorations,
+                    m.entry_summary(e),
+                ))
             }
         });
     let transcript = if m.anchor.is_some() {
@@ -595,15 +647,24 @@ fn App(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
         }
         .into_any()
     };
-    let content = component_slot(&m, Surface::Content, width, u16::try_from(view).unwrap_or(u16::MAX), None);
+    let content = component_slot(
+        &m,
+        Surface::Content,
+        width,
+        u16::try_from(view).unwrap_or(u16::MAX),
+        None,
+    );
     let transcript = if content.replace {
         content.element().unwrap_or(transcript)
     } else if let Some(extra) = content.element() {
         element!(View(flex_direction: FlexDirection::Column, height: 100pct) {
             #(transcript)
             #(extra)
-        }).into_any()
-    } else { transcript };
+        })
+        .into_any()
+    } else {
+        transcript
+    };
     element! {
         View(flex_direction: FlexDirection::Column, width, height) {
             View(flex_grow: 1.0_f32, min_height: 0, flex_direction: FlexDirection::Column) {
@@ -686,12 +747,19 @@ struct ComponentSlot {
 }
 impl ComponentSlot {
     fn element(mut self) -> Option<AnyElement<'static>> {
-        if self.elements.is_empty() { return None; }
+        if self.elements.is_empty() {
+            return None;
+        }
         if self.intrinsic {
-            if self.elements.len() == 1 { return self.elements.pop(); }
-            return Some(element!(View(flex_direction: FlexDirection::Column) {
-                #(self.elements)
-            }).into_any());
+            if self.elements.len() == 1 {
+                return self.elements.pop();
+            }
+            return Some(
+                element!(View(flex_direction: FlexDirection::Column) {
+                    #(self.elements)
+                })
+                .into_any(),
+            );
         }
         Some(element!(View(flex_direction: FlexDirection::Column, height: self.rows as u32, flex_shrink: 0.0) {
             #(self.elements)
@@ -701,44 +769,82 @@ impl ComponentSlot {
 fn prepend_editor(m: &mut Model, mut input: State<String>) {
     for prefix in std::mem::take(&mut m.editor_prefixes) {
         let value = input.read().to_string();
-        let value = if value.is_empty() { prefix } else { format!("{prefix} {value}") };
+        let value = if value.is_empty() {
+            prefix
+        } else {
+            format!("{prefix} {value}")
+        };
         m.sync_slash(&value);
         input.set(value);
     }
 }
-fn component_slot(m: &Model, at: Surface<'_>, width: u16, height: u16, handle: Option<Ref<TextInputHandle>>) -> ComponentSlot {
-    let mut slot = ComponentSlot { elements: Vec::new(), rows: 0, replace: false, intrinsic: false };
+fn component_slot(
+    m: &Model,
+    at: Surface<'_>,
+    width: u16,
+    height: u16,
+    handle: Option<Ref<TextInputHandle>>,
+) -> ComponentSlot {
+    let mut slot = ComponentSlot {
+        elements: Vec::new(),
+        rows: 0,
+        replace: false,
+        intrinsic: false,
+    };
     for view in m.component_views(at, usize::from(width), usize::from(height)) {
         let (element, rows, replace, intrinsic) = match view {
             // Text badges are projected inside the active approval/question, not a second row.
             crate::components::View::Text(_) if matches!(at, Surface::PromptBadge) => continue,
             crate::components::View::Text(text) => {
                 let rows = text.lines().count();
-                (element!(Text(content: text, wrap: TextWrap::NoWrap)).into_any(), rows, false, false)
+                (
+                    element!(Text(content: text, wrap: TextWrap::NoWrap)).into_any(),
+                    rows,
+                    false,
+                    false,
+                )
             }
-            crate::components::View::Element { element, rows, replace } => (element, rows, replace, false),
-            crate::components::View::IntrinsicElement { element, rows, replace } => (element, rows, replace, true),
-            crate::components::View::Editor { editor, render, rows, replace } => {
+            crate::components::View::Element {
+                element,
+                rows,
+                replace,
+            } => (element, rows, replace, false),
+            crate::components::View::IntrinsicElement {
+                element,
+                rows,
+                replace,
+            } => (element, rows, replace, true),
+            crate::components::View::Editor {
+                editor,
+                render,
+                rows,
+                replace,
+            } => {
                 let handle = handle.expect("separate editor must render in its shell slot");
                 let input = element!(TextInput(
                     handle, has_focus: editor.focused, value: editor.value, ignore_paste: true,
                     on_change: editor.on_change,
-                )).into_any();
+                ))
+                .into_any();
                 (render(input), rows, replace, true)
             }
         };
-        if replace { slot.elements.clear(); slot.rows = 0; slot.replace = true; slot.intrinsic = false; }
+        if replace {
+            slot.elements.clear();
+            slot.rows = 0;
+            slot.replace = true;
+            slot.intrinsic = false;
+        }
         slot.rows += rows;
         slot.intrinsic |= intrinsic;
-        slot.elements.push(if intrinsic { element } else {
+        slot.elements.push(if intrinsic {
+            element
+        } else {
             element!(View(height: rows as u32, flex_shrink: 0.0) { #(element) }).into_any()
         });
     }
     slot
 }
-
-
-
 
 /// The shown `ask_user` question: options with the cursor, a "type your own"
 /// row, and the keys. `None` without one.
@@ -884,7 +990,7 @@ pub(crate) fn menu_view(
     let shown = window(rows.len(), cursor, max);
     // border 2 + padding 2 + cursor glyph 2, then one less.
     let fit = usize::from(width).saturating_sub(7);
-        element! {
+    element! {
             View(border_style: BorderStyle::Round, border_color: SAND, flex_direction: FlexDirection::Column, padding_left: 1, padding_right: 1) {
                 Text(content: title, color: SAND)
                 #(rows[shown.clone()].iter().enumerate().map(|(i, row)| {
@@ -903,7 +1009,6 @@ pub(crate) fn menu_view(
         }
         .into_any()
 }
-
 
 /// The path completion list under the editor (PATH-AC): a window of rows
 /// around the highlighted one, `…` when the engine cut the listing.
@@ -933,7 +1038,6 @@ fn path_box(m: &Model, width: u16) -> Option<AnyElement<'static>> {
     )
 }
 
-
 /// Rows the transcript pane gets: the terminal minus everything drawn
 /// around it (header, status, editor box, prompt line, activity row, queued
 /// chips, board, the todo card's `todo` rows). An estimate by the same
@@ -948,16 +1052,9 @@ fn view_rows(m: &Model, height: u16, input: &str, fixed: usize) -> usize {
         .map(|q| 4 + queued_text(&q.text).lines().count())
         .sum();
     usize::from(height)
-        .saturating_sub(
-            2 + editor
-                + activity
-                + queued
-                + fixed,
-        )
+        .saturating_sub(2 + editor + activity + queued + fixed)
         .max(1)
 }
-
-
 
 /// A queued input's chip text: a skill injection (04 §2.4) reads
 /// `◇ <name>  <words>` rather than the whole body.
@@ -1005,8 +1102,18 @@ fn rows_element(rows: Vec<Row>) -> AnyElement<'static> {
 
 /// One transcript entry. `skip` drops that many leading rendered lines of a
 /// reply (`Model::window`): the part that cannot reach the screen.
-fn entry(e: &Entry, spinner: &str, skip: usize, width: u16, decorations: Vec<crate::components::View>, summary: Option<String>) -> AnyElement<'static> {
-    if let Some(index) = decorations.iter().rposition(|view| matches!(view, crate::components::View::Element { replace: true, .. })) {
+fn entry(
+    e: &Entry,
+    spinner: &str,
+    skip: usize,
+    width: u16,
+    decorations: Vec<crate::components::View>,
+    summary: Option<String>,
+) -> AnyElement<'static> {
+    if let Some(index) = decorations
+        .iter()
+        .rposition(|view| matches!(view, crate::components::View::Element { replace: true, .. }))
+    {
         return element!(View(flex_direction: FlexDirection::Column) {
             #(decorations.into_iter().skip(index).filter_map(|view| match view { crate::components::View::Element { element, .. } => Some(element), _ => None }))
         }).into_any();
@@ -1186,7 +1293,6 @@ fn entry(e: &Entry, spinner: &str, skip: usize, width: u16, decorations: Vec<cra
     }
 }
 
-
 /// Plain text as one `MixedText`; `paint` styles every run, and any bare
 /// `http(s)://` URL is also underlined and an OSC 8 link (clickable in
 /// terminals that support it).
@@ -1262,7 +1368,12 @@ pub(crate) fn line(l: &markdown::Line) -> AnyElement<'static> {
             if s.style.code {
                 c = c.color(FAIENCE);
             }
-            if let Some(url) = s.style.link.as_ref().filter(|u| !u.contains(char::is_control)) {
+            if let Some(url) = s
+                .style
+                .link
+                .as_ref()
+                .filter(|u| !u.contains(char::is_control))
+            {
                 c = c.decoration(TextDecoration::Underline).hyperlink(url);
             }
             c
@@ -1283,42 +1394,99 @@ pub(crate) fn risk_name(r: Risk) -> &'static str {
 mod tests {
     use super::*;
     use crate::components::models::Picker;
-    use crate::model::tests::{models_mut, models_reply, models_selection, models_key, harness_reply};
+    use crate::model::tests::{
+        harness_reply, models_key, models_mut, models_reply, models_selection,
+    };
     fn models_menu(m: &Model, width: u16, height: u16) -> Option<AnyElement<'static>> {
         component_slot(m, Surface::Modal, width, height, None).element()
     }
+    use crate::components::search_attach::{
+        Msg as SearchMsg, SearchAttach,
+        state::{self as search, Focus},
+    };
     use agent::ModelInfo;
     use runtime::SessionId;
-    use crate::components::search_attach::{SearchAttach, Msg as SearchMsg, state::{self as search, Focus}};
 
     /// A turn as the owner mock shows it: 12 reads and greps, a shell that
     /// failed run apart, a `show` card, a run still going, an `ask_user`, the answer.
     fn fold_fixture() -> Model {
-        let call = |id: &str, name: &str, args: &[&str], result: Option<(&str, bool)>| Entry::Tool {
-            call_id: id.into(),
-            name: name.into(),
-            args: args.iter().map(|s| (*s).to_owned()).collect(),
-            result: result.map(|(o, e)| (o.to_owned(), e)),
-            expanded: None,
-        };
+        let call =
+            |id: &str, name: &str, args: &[&str], result: Option<(&str, bool)>| Entry::Tool {
+                call_id: id.into(),
+                name: name.into(),
+                args: args.iter().map(|s| (*s).to_owned()).collect(),
+                result: result.map(|(o, e)| (o.to_owned(), e)),
+                expanded: None,
+            };
         let mut m = Model::new(String::new(), false);
-        m.entries.push(Entry::User { text: "why is the build slow?".into(), turn: None });
+        m.entries.push(Entry::User {
+            text: "why is the build slow?".into(),
+            turn: None,
+        });
         for i in 0..12 {
             m.entries.push(match i % 3 {
-                0 => call(&format!("r{i}"), "read_file", &["path: justfile", "numbers: false"], Some(("214 lines", false))),
-                1 => call(&format!("g{i}"), "grep", &["pattern: CARGO_BUILD_JOBS", "path: .github"], Some(("6 matches", false))),
-                _ => call(&format!("s{i}"), "shell", &["$ cargo build -p tui"], Some(("Finished dev in 42 s", false))),
+                0 => call(
+                    &format!("r{i}"),
+                    "read_file",
+                    &["path: justfile", "numbers: false"],
+                    Some(("214 lines", false)),
+                ),
+                1 => call(
+                    &format!("g{i}"),
+                    "grep",
+                    &["pattern: CARGO_BUILD_JOBS", "path: .github"],
+                    Some(("6 matches", false)),
+                ),
+                _ => call(
+                    &format!("s{i}"),
+                    "shell",
+                    &["$ cargo build -p tui"],
+                    Some(("Finished dev in 42 s", false)),
+                ),
             });
         }
-        m.entries.push(call("show1", "show", &["name: report.md", "title: Report", "content: (3 lines, 40 bytes)"], Some(("shown report.md", false))));
-        m.entries.push(call("e1", "read_file", &["path: a.rs"], Some(("10 lines", false))));
-        m.entries.push(call("e2", "edit", &["path: a.rs"], Some(("edited", false))));
-        m.entries.push(call("e3", "shell", &["$ cargo build"], Some(("error[E0599]: no method named `x`\n  --> src/a.rs:1", true))));
-        m.entries.push(Entry::Assistant(Box::new(markdown::Text::complete("Building failed; retrying."))));
-        m.entries.push(call("p1", "read_file", &["path: b.rs"], Some(("9 lines", false))));
-        m.entries.push(call("p2", "shell", &["$ cargo test -p tui"], None));
-        m.entries.push(call("ask1", "ask_user", &["question: Merge now?"], None));
-        m.entries.push(Entry::Assistant(Box::new(markdown::Text::complete("The slowest step is the cold cache…"))));
+        m.entries.push(call(
+            "show1",
+            "show",
+            &[
+                "name: report.md",
+                "title: Report",
+                "content: (3 lines, 40 bytes)",
+            ],
+            Some(("shown report.md", false)),
+        ));
+        m.entries.push(call(
+            "e1",
+            "read_file",
+            &["path: a.rs"],
+            Some(("10 lines", false)),
+        ));
+        m.entries
+            .push(call("e2", "edit", &["path: a.rs"], Some(("edited", false))));
+        m.entries.push(call(
+            "e3",
+            "shell",
+            &["$ cargo build"],
+            Some(("error[E0599]: no method named `x`\n  --> src/a.rs:1", true)),
+        ));
+        m.entries
+            .push(Entry::Assistant(Box::new(markdown::Text::complete(
+                "Building failed; retrying.",
+            ))));
+        m.entries.push(call(
+            "p1",
+            "read_file",
+            &["path: b.rs"],
+            Some(("9 lines", false)),
+        ));
+        m.entries
+            .push(call("p2", "shell", &["$ cargo test -p tui"], None));
+        m.entries
+            .push(call("ask1", "ask_user", &["question: Merge now?"], None));
+        m.entries
+            .push(Entry::Assistant(Box::new(markdown::Text::complete(
+                "The slowest step is the cold cache…",
+            ))));
         m
     }
 
@@ -1337,11 +1505,16 @@ mod tests {
             // Only the folded kinds are exact; the bordered cards are the older estimate.
             let folded = match (&roles[i], e) {
                 (Role::Head(_), _) => true,
-                (_, Entry::Tool { name, args, .. }) => !crate::deliverable::is_deliverable(name, args),
+                (_, Entry::Tool { name, args, .. }) => {
+                    !crate::deliverable::is_deliverable(name, args)
+                }
                 _ => false,
             };
             if folded {
-                rows.push((canvas.height(), m.role_height(&roles[i], i, usize::from(width))));
+                rows.push((
+                    canvas.height(),
+                    m.role_height(&roles[i], i, usize::from(width)),
+                ));
             }
             for line in canvas.to_string().lines() {
                 text.push_str(line.trim_end());
@@ -1357,7 +1530,14 @@ mod tests {
             for open in [false, true] {
                 let mut m = fold_fixture();
                 if open {
-                    let keys: Vec<String> = m.items().iter().filter_map(|i| match i { crate::model::Item::Run(r) => Some(r.key.clone()), _ => None }).collect();
+                    let keys: Vec<String> = m
+                        .items()
+                        .iter()
+                        .filter_map(|i| match i {
+                            crate::model::Item::Run(r) => Some(r.key.clone()),
+                            _ => None,
+                        })
+                        .collect();
                     m.expanded_runs.extend(keys);
                     m.select_call(1);
                     m.toggle_call_output();
@@ -1375,28 +1555,68 @@ mod tests {
         let mut m = fold_fixture();
         m.tool_runs_unfolded = true;
         let (before, rows) = render_fold(&m, 72);
-        println!("---- unfolded (folded-kind rows: {})\n{before}", rows.iter().map(|r| r.0).sum::<usize>());
+        println!(
+            "---- unfolded (folded-kind rows: {})\n{before}",
+            rows.iter().map(|r| r.0).sum::<usize>()
+        );
         let mut m = fold_fixture();
         let (after, rows) = render_fold(&m, 72);
-        println!("---- folded (folded-kind rows: {})\n{after}", rows.iter().map(|r| r.0).sum::<usize>());
+        println!(
+            "---- folded (folded-kind rows: {})\n{after}",
+            rows.iter().map(|r| r.0).sum::<usize>()
+        );
         m.toggle_card();
         m.expanded_runs.insert("r0".into());
         m.select_call(1);
         m.toggle_call_output();
         let (open, rows) = render_fold(&m, 72);
-        println!("---- first run open (folded-kind rows: {})\n{open}", rows.iter().map(|r| r.0).sum::<usize>());
-        assert!(after.contains("▸ 12 tools · read_file, grep, shell ✓"), "{after}");
-        assert!(after.contains("⠹ 2 tools · now: shell cargo test -p tui"), "{after}");
-        assert!(after.contains("▸ 3 tools · read_file, edit, shell ✗\n  shell: error[E0599]: no method named `x`"), "{after}");
-        assert!(after.contains("╭") && after.contains("show"), "deliverables stay cards: {after}");
+        println!(
+            "---- first run open (folded-kind rows: {})\n{open}",
+            rows.iter().map(|r| r.0).sum::<usize>()
+        );
+        assert!(
+            after.contains("▸ 12 tools · read_file, grep, shell ✓"),
+            "{after}"
+        );
+        assert!(
+            after.contains("⠹ 2 tools · now: shell cargo test -p tui"),
+            "{after}"
+        );
+        assert!(
+            after.contains(
+                "▸ 3 tools · read_file, edit, shell ✗\n  shell: error[E0599]: no method named `x`"
+            ),
+            "{after}"
+        );
+        assert!(
+            after.contains("╭") && after.contains("show"),
+            "deliverables stay cards: {after}"
+        );
     }
 
     #[test]
     fn entry_summary_replaces_the_spinner_text_without_adding_rows() {
         use crate::components::web_progress::WebProgress;
         for (raw, rows, fallback) in [
-            (Entry::Pending { call_id: "crawl".into(), name: "crawl".into() }, 2, "preparing crawl…"),
-            (Entry::Tool { call_id: "crawl".into(), name: "crawl".into(), args: vec!["https://example.com".into()], result: None, expanded: None }, 1, "running…"),
+            (
+                Entry::Pending {
+                    call_id: "crawl".into(),
+                    name: "crawl".into(),
+                },
+                2,
+                "preparing crawl…",
+            ),
+            (
+                Entry::Tool {
+                    call_id: "crawl".into(),
+                    name: "crawl".into(),
+                    args: vec!["https://example.com".into()],
+                    result: None,
+                    expanded: None,
+                },
+                1,
+                "running…",
+            ),
         ] {
             let mut model = Model::new(String::new(), false);
             model.streaming = true;
@@ -1408,7 +1628,12 @@ mod tests {
             assert_eq!(render(&model).render(Some(80)).height(), rows);
             assert!(render(&model).to_string().contains(fallback));
             let allocated = model.entry_height(&model.entries[0], 80);
-            model.components.get_mut::<WebProgress>().unwrap().progress.insert("crawl".into(), "crawling… 2/50 · example.com".into());
+            model
+                .components
+                .get_mut::<WebProgress>()
+                .unwrap()
+                .progress
+                .insert("crawl".into(), "crawling… 2/50 · example.com".into());
             let mut frame = render(&model);
             assert_eq!(frame.render(Some(80)).height(), rows);
             assert_eq!(model.entry_height(&model.entries[0], 80), allocated);
@@ -1416,21 +1641,27 @@ mod tests {
             assert!(text.contains("· crawling… 2/50 · example.com"), "{text}");
             assert_eq!(text.matches("crawling…").count(), 1);
             assert!(!text.contains(fallback), "{text}");
-            assert_eq!(model.activity().as_deref(), Some("crawling… 2/50 · example.com"));
+            assert_eq!(
+                model.activity().as_deref(),
+                Some("crawling… 2/50 · example.com")
+            );
         }
     }
 
     #[test]
     fn missing_and_late_artifact_hydration_keeps_raw_fallback_heights_and_links() {
-        use crate::components::{LocalReply, Surface, View as OwnerView};
         use crate::components::artifacts_apps::{ArtifactsApps, Msg};
+        use crate::components::{LocalReply, Surface, View as OwnerView};
         use agent::{HistoryEntry, Loaded};
         let session = SessionId::new();
         let loaded = || Loaded {
             history: vec![HistoryEntry::Tool {
-                call_id: "hydrated".into(), name: "show".into(),
+                call_id: "hydrated".into(),
+                name: "show".into(),
                 args: serde_json::json!({"name":"note.md", "title":"Note", "content":"hello"}),
-                result: Some(("shown note.md".into(), false)), files: Vec::new(), context: None,
+                result: Some(("shown note.md".into(), false)),
+                files: Vec::new(),
+                context: None,
             }],
             ..Loaded::default()
         };
@@ -1441,31 +1672,70 @@ mod tests {
         model.apply(UiEvent::History(session, loaded()));
         let current_generation = model.components.get::<ArtifactsApps>().unwrap().generation;
         let artifact = artifact::Artifact {
-            id: "late".into(), session, call_id: "hydrated".into(),
-            name: "note.md".into(), title: "Note".into(), kind: artifact::Kind::Markdown,
-            mime: "text/markdown".into(), bytes: 5, version: 1,
+            id: "late".into(),
+            session,
+            call_id: "hydrated".into(),
+            name: "note.md".into(),
+            title: "Note".into(),
+            kind: artifact::Kind::Markdown,
+            mime: "text/markdown".into(),
+            bytes: 5,
+            version: 1,
             path: PathBuf::from("/missing-theuth-wire-artifact.md"),
-            source: None, preview: None, pages: None, origin: None, media: None, created_at: 0,
-            rowid: None, project: None,
+            source: None,
+            preview: None,
+            pages: None,
+            origin: None,
+            media: None,
+            created_at: 0,
+            rowid: None,
+            project: None,
         };
         let hydrate = |model: &mut Model, generation| {
             model.apply(UiEvent::Component(LocalReply {
-                to: model.components.token("artifacts-apps"), engine_epoch: 0,
-                body: Box::new(Msg::Listed { session, generation, pick: false, apps: false,
-                    result: Ok((vec![artifact.clone()], Vec::new())) }),
+                to: model.components.token("artifacts-apps"),
+                engine_epoch: 0,
+                body: Box::new(Msg::Listed {
+                    session,
+                    generation,
+                    pick: false,
+                    apps: false,
+                    result: Ok((vec![artifact.clone()], Vec::new())),
+                }),
             }));
         };
-        let surface = Surface::Entry { key: "hydrated", skipped: 0 };
+        let surface = Surface::Entry {
+            key: "hydrated",
+            skipped: 0,
+        };
         assert_eq!(model.entry_height(&model.entries[0], 80), 8);
         assert!(model.component_views(surface, 80, 24).is_empty());
         hydrate(&mut model, old_generation);
         assert_eq!(model.entry_height(&model.entries[0], 80), 8);
-        let raw = entry(&model.entries[0], "·", 0, 80, model.component_views(surface, 80, 24), None).to_string();
-        assert!(raw.contains("▸ show") && raw.contains("✓ shown note.md"), "{raw}");
+        let raw = entry(
+            &model.entries[0],
+            "·",
+            0,
+            80,
+            model.component_views(surface, 80, 24),
+            None,
+        )
+        .to_string();
+        assert!(
+            raw.contains("▸ show") && raw.contains("✓ shown note.md"),
+            "{raw}"
+        );
         assert!(!raw.contains("file://"));
         hydrate(&mut model, current_generation);
         let decorations = model.component_views(surface, 80, 24);
-        assert!(matches!(decorations.as_slice(), [OwnerView::Element { rows: 7, replace: true, .. }]));
+        assert!(matches!(
+            decorations.as_slice(),
+            [OwnerView::Element {
+                rows: 7,
+                replace: true,
+                ..
+            }]
+        ));
         assert_eq!(model.entry_height(&model.entries[0], 80), 7);
         let canvas = entry(&model.entries[0], "·", 0, 80, decorations, None).render(Some(80));
         assert_eq!(canvas.height(), 7);
@@ -1473,7 +1743,10 @@ mod tests {
         canvas.write_ansi(&mut bytes).unwrap();
         let rendered = String::from_utf8(bytes).unwrap();
         assert!(rendered.contains("▣ note.md"), "{rendered}");
-        assert!(rendered.contains("\x1b]8;;file:///missing-theuth-wire-artifact.md\x1b\\"), "{rendered}");
+        assert!(
+            rendered.contains("\x1b]8;;file:///missing-theuth-wire-artifact.md\x1b\\"),
+            "{rendered}"
+        );
         // The deliberately absent source was not read to join, measure or draw the card.
     }
 
@@ -1529,25 +1802,26 @@ mod tests {
             },
         };
         let reply = search::Reply::Results {
-                categories: ::search::SearchCategory::ALL.to_vec(),
-                limit: 10,
-                result: Ok(SearchResponse {
-                    groups: vec![
-                        SearchGroup::Sessions { page },
-                        SearchGroup::Artifacts {
-                            page: SearchPage::unavailable("artifact is disabled"),
-                        },
-                        SearchGroup::Knowledge {
-                            page: SearchPage::ready(vec![knowledge], 10),
-                        },
-                        SearchGroup::KnowledgeHistory {
-                            page: SearchPage::indexing(),
-                        },
-                    ],
-                }),
+            categories: ::search::SearchCategory::ALL.to_vec(),
+            limit: 10,
+            result: Ok(SearchResponse {
+                groups: vec![
+                    SearchGroup::Sessions { page },
+                    SearchGroup::Artifacts {
+                        page: SearchPage::unavailable("artifact is disabled"),
+                    },
+                    SearchGroup::Knowledge {
+                        page: SearchPage::ready(vec![knowledge], 10),
+                    },
+                    SearchGroup::KnowledgeHistory {
+                        page: SearchPage::indexing(),
+                    },
+                ],
+            }),
         };
         m.apply(UiEvent::Component(crate::components::LocalReply {
-            to: m.components.token("search-attach"), engine_epoch: 0,
+            to: m.components.token("search-attach"),
+            engine_epoch: 0,
             body: Box::new(SearchMsg::Reply { generation, reply }),
         }));
         m
@@ -1574,15 +1848,31 @@ mod tests {
         let handle = hooks.use_ref_default::<TextInputHandle>();
         let m = model.read();
         if props.unwrapped {
-            let crate::components::View::Editor { editor, render, .. } = m.component_views(
-                Surface::Modal, usize::from(props.width), props.budget,
-            ).into_iter().next().expect("search view") else { panic!("query editor") };
-            render(element!(TextInput(
-                handle, has_focus: editor.focused, value: editor.value, ignore_paste: true,
-                on_change: editor.on_change,
-            )).into_any())
+            let crate::components::View::Editor { editor, render, .. } = m
+                .component_views(Surface::Modal, usize::from(props.width), props.budget)
+                .into_iter()
+                .next()
+                .expect("search view")
+            else {
+                panic!("query editor")
+            };
+            render(
+                element!(TextInput(
+                    handle, has_focus: editor.focused, value: editor.value, ignore_paste: true,
+                    on_change: editor.on_change,
+                ))
+                .into_any(),
+            )
         } else {
-            component_slot(&m, Surface::Modal, props.width, props.budget as u16, Some(handle)).element().expect("search view")
+            component_slot(
+                &m,
+                Surface::Modal,
+                props.width,
+                props.budget as u16,
+                Some(handle),
+            )
+            .element()
+            .expect("search view")
         }
     }
 
@@ -1625,18 +1915,25 @@ mod tests {
     fn search_editor_keeps_historical_short_terminal_allocation() {
         for height in [8u16, 10, 12] {
             for focus in [Focus::Query, Focus::Filters(6), Focus::Footer(1)] {
-                let frame = |unwrapped| element! {
-                    View(width: 100u16, height, flex_direction: FlexDirection::Column) {
-                        View(flex_grow: 1.0_f32, min_height: 0) { Text(content: "transcript") }
-                        SearchProbe(width: 100u16, budget: 6usize, focus, unwrapped)
-                        View(height: 1) { Text(content: "header") }
-                        View(height: 3, flex_shrink: 0.0) { Text(content: "composer") }
-                        View(height: 1) { Text(content: "status") }
+                let frame = |unwrapped| {
+                    element! {
+                        View(width: 100u16, height, flex_direction: FlexDirection::Column) {
+                            View(flex_grow: 1.0_f32, min_height: 0) { Text(content: "transcript") }
+                            SearchProbe(width: 100u16, budget: 6usize, focus, unwrapped)
+                            View(height: 1) { Text(content: "header") }
+                            View(height: 3, flex_shrink: 0.0) { Text(content: "composer") }
+                            View(height: 1) { Text(content: "status") }
+                        }
                     }
-                }.to_string();
+                    .to_string()
+                };
                 let expected = frame(true);
                 assert_eq!(expected.lines().count(), usize::from(height));
-                assert_eq!(frame(false), expected, "terminal height {height}, focus {focus:?}");
+                assert_eq!(
+                    frame(false),
+                    expected,
+                    "terminal height {height}, focus {focus:?}"
+                );
             }
         }
     }
@@ -1646,36 +1943,60 @@ mod tests {
         use crate::components::double::{Double, Msg};
         let session = SessionId::new();
         let id = tools::AskId(uuid::Uuid::new_v4());
-        let mut model = Model::with_components(String::new(), true, crate::components::Registry::empty());
+        let mut model =
+            Model::with_components(String::new(), true, crate::components::Registry::empty());
         model.session = Some(session);
         model.components.register(Double::default()).unwrap();
         model.apply(UiEvent::Ask(tools::AskRequested {
-            id, session, questions: vec![tools::Question {
-                id: "q".into(), question: "Which?".into(), options: vec![], recommended: None,
+            id,
+            session,
+            questions: vec![tools::Question {
+                id: "q".into(),
+                question: "Which?".into(),
+                options: vec![],
+                recommended: None,
             }],
         }));
         model.apply(UiEvent::Component(crate::components::LocalReply {
-            to: model.components.token("double"), engine_epoch: 0,
+            to: model.components.token("double"),
+            engine_epoch: 0,
             body: Box::new(Msg::Predicted(::double::DoublePredicted {
-                question_id: id.0.to_string(), session: Some(session), kind: ::double::CardKind::Ask,
-                class: "test".into(), choice: "Wait".into(), index: None, p: 0.9,
-                probs: vec![], rung: 1, will_act_at: None, version: "baseline".into(),
-                explain: Default::default(), group_id: None, member_ids: Vec::new(), member_choices: Vec::new(),
+                question_id: id.0.to_string(),
+                session: Some(session),
+                kind: ::double::CardKind::Ask,
+                class: "test".into(),
+                choice: "Wait".into(),
+                index: None,
+                p: 0.9,
+                probs: vec![],
+                rung: 1,
+                will_act_at: None,
+                version: "baseline".into(),
+                explain: Default::default(),
+                group_id: None,
+                member_ids: Vec::new(),
+                member_choices: Vec::new(),
             })),
         }));
         let chip = model.components.get::<Double>().unwrap().chip().unwrap();
-        let frame = |badge: Option<AnyElement<'static>>, height| element! {
-            View(width: 100u16, height, flex_direction: FlexDirection::Column) {
-                #(ask_box(&model))
-                #(badge)
-                View(height: 3, flex_shrink: 0.0) { Text(content: "composer") }
+        let frame = |badge: Option<AnyElement<'static>>, height| {
+            element! {
+                View(width: 100u16, height, flex_direction: FlexDirection::Column) {
+                    #(ask_box(&model))
+                    #(badge)
+                    View(height: 3, flex_shrink: 0.0) { Text(content: "composer") }
+                }
             }
-        }.to_string();
+            .to_string()
+        };
         for height in [8u16, 10, 12] {
             let expected = frame(None, height);
             assert_eq!(expected.lines().count(), usize::from(height));
             assert_eq!(expected.matches(chip.as_str()).count(), 1, "{expected}");
-            let actual = frame(component_slot(&model, Surface::PromptBadge, 100, height, None).element(), height);
+            let actual = frame(
+                component_slot(&model, Surface::PromptBadge, 100, height, None).element(),
+                height,
+            );
             assert_eq!(actual, expected, "terminal height {height}");
         }
     }
@@ -1684,33 +2005,56 @@ mod tests {
     fn owner_modal_keeps_historical_short_terminal_allocation() {
         use crate::components::aws::Aws;
         let mut model = Model::default();
-        model.components.register(Aws {
-            picker: Some((agent::AwsProfiles {
-                profiles: (0..5).map(|i| format!("profile-{i}")).collect(),
-                selected: None, default_profile: "default".into(),
-            }, 0)),
-        }).unwrap();
-        model.components.focus_fixture("aws", crate::components::FocusClass::Modal);
-        let frame = |modal, height| element! {
-            View(width: 100u16, height, flex_direction: FlexDirection::Column) {
-                View(height: 2, flex_shrink: 0.0) { Text(content: "transcript") }
-                #(Some(modal))
-                View(height: 3, flex_shrink: 0.0) { Text(content: "composer") }
+        model
+            .components
+            .register(Aws {
+                picker: Some((
+                    agent::AwsProfiles {
+                        profiles: (0..5).map(|i| format!("profile-{i}")).collect(),
+                        selected: None,
+                        default_profile: "default".into(),
+                    },
+                    0,
+                )),
+            })
+            .unwrap();
+        model
+            .components
+            .focus_fixture("aws", crate::components::FocusClass::Modal);
+        let frame = |modal, height| {
+            element! {
+                View(width: 100u16, height, flex_direction: FlexDirection::Column) {
+                    View(height: 2, flex_shrink: 0.0) { Text(content: "transcript") }
+                    #(Some(modal))
+                    View(height: 3, flex_shrink: 0.0) { Text(content: "composer") }
+                }
             }
-        }.to_string();
+            .to_string()
+        };
         for height in [8u16, 10, 12] {
             // The historical shared menu root has no height or flex_shrink.
-            let original = model.component_views(Surface::Modal, 100, usize::from(height))
-                .into_iter().find_map(|view| match view {
+            let original = model
+                .component_views(Surface::Modal, 100, usize::from(height))
+                .into_iter()
+                .find_map(|view| match view {
                     crate::components::View::Element { element, .. }
                     | crate::components::View::IntrinsicElement { element, .. } => Some(element),
                     _ => None,
-                }).unwrap();
+                })
+                .unwrap();
             let expected = frame(original, height);
             assert_eq!(expected.lines().count(), usize::from(height));
-            assert!(expected.lines().nth(2).unwrap().starts_with('╭'), "{expected}");
+            assert!(
+                expected.lines().nth(2).unwrap().starts_with('╭'),
+                "{expected}"
+            );
             assert!(expected.contains("profile-1"), "{expected}");
-            let actual = frame(component_slot(&model, Surface::Modal, 100, height, None).element().unwrap(), height);
+            let actual = frame(
+                component_slot(&model, Surface::Modal, 100, height, None)
+                    .element()
+                    .unwrap(),
+                height,
+            );
             assert_eq!(actual, expected, "terminal height {height}");
         }
     }
@@ -1746,7 +2090,8 @@ mod tests {
             selection,
             chip: 0,
         });
-        m.components.focus_fixture("models", crate::components::FocusClass::Modal);
+        m.components
+            .focus_fixture("models", crate::components::FocusClass::Modal);
         for width in 60..=120u16 {
             let modal = models_menu(&m, width, 30).unwrap();
             let frame = element! {
@@ -1786,8 +2131,8 @@ mod tests {
     /// the terminal (`Entry::height` counts the same rows; `model.rs` tests it).
     #[test]
     fn advisory_card_is_tight_at_any_width() {
-        use agent::{Advisory, AdvisoryNote, AdvisorSeverity};
         use crate::components::advisor::{Card as AdvisoryCard, render_card};
+        use agent::{AdvisorSeverity, Advisory, AdvisoryNote};
         let notes = |n: usize| -> Vec<AdvisoryNote> {
             (0..n)
                 .map(|i| AdvisoryNote {
@@ -1847,8 +2192,8 @@ mod tests {
     /// SAND, and never exceeds the terminal width.
     #[test]
     fn consultation_card_is_tight_at_any_width() {
-        use agent::{Advisory, AdvisoryNote, AdvisorSeverity, AdvisoryKind};
         use crate::components::advisor::{Card as AdvisoryCard, render_card, severity_color};
+        use agent::{AdvisorSeverity, Advisory, AdvisoryKind, AdvisoryNote};
         let answer = (0..5)
             .map(|i| format!("answer line {i} stays short"))
             .collect::<Vec<_>>()
@@ -1925,7 +2270,8 @@ mod tests {
             model("openai/gpt-5.4-mini", "GPT-5.4 mini", "openai"),
         ];
         let mut m = Model::new("openai/gpt-5.4".into(), false);
-        models_mut(&mut m).favorite_models = vec!["openai/gpt-5.4".into(), "google/gemini-2.5-pro".into()];
+        models_mut(&mut m).favorite_models =
+            vec!["openai/gpt-5.4".into(), "google/gemini-2.5-pro".into()];
         let render = |m: &Model| models_menu(m, 120, 30).unwrap().to_string();
         // Providers level: favorites with their markers, the current one `●★`; the current provider `● `.
         let selection = models_selection(&m);
@@ -1937,7 +2283,8 @@ mod tests {
             selection,
             chip: 0,
         });
-        m.components.focus_fixture("models", crate::components::FocusClass::Modal);
+        m.components
+            .focus_fixture("models", crate::components::FocusClass::Modal);
         let frame = render(&m);
         assert!(frame.contains("⏎ open provider  ⇥ ★ favorite"), "{frame}");
         assert!(frame.contains("●★ openai/gpt-5.4 "), "{frame}");
@@ -1953,7 +2300,8 @@ mod tests {
             selection,
             chip: 0,
         });
-        m.components.focus_fixture("models", crate::components::FocusClass::Modal);
+        m.components
+            .focus_fixture("models", crate::components::FocusClass::Modal);
         let frame = render(&m);
         assert!(frame.contains("⏎ set  ⇥ ★ favorite  ←/⌫ back"), "{frame}");
         assert!(frame.contains("●★ openai/gpt-5.4 "), "{frame}");
@@ -1968,7 +2316,8 @@ mod tests {
             selection,
             chip: 0,
         });
-        m.components.focus_fixture("models", crate::components::FocusClass::Modal);
+        m.components
+            .focus_fixture("models", crate::components::FocusClass::Modal);
         let frame = render(&m);
         assert!(frame.contains("⏎ set  ⇥ ★ favorite  esc close"), "{frame}");
         assert!(frame.contains("●★ openai/gpt-5.4 "), "{frame}");
@@ -1997,10 +2346,13 @@ mod tests {
         let mut m = Model::new("openai/gpt-5.4".into(), false);
         m.session = Some(SessionId::new());
         m.effort = Some("high".into());
-        models_reply(&mut m, vec![
-            model("openai/gpt-5.4", &["low", "high"]),
-            model("openai/o3-pro", &["low", "medium", "high"]),
-        ]);
+        models_reply(
+            &mut m,
+            vec![
+                model("openai/gpt-5.4", &["low", "high"]),
+                model("openai/o3-pro", &["low", "medium", "high"]),
+            ],
+        );
         let frame = models_menu(&m, 120, 30).unwrap().to_string();
         let lines: Vec<&str> = frame.lines().collect();
         let row = lines
@@ -2055,20 +2407,23 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let mut m = Model::new("openai/gpt-5.4".into(), false);
         m.session = Some(SessionId::new());
-        models_reply(&mut m, vec![ModelInfo {
-            id: "openai/gpt-5.4".into(),
-            name: "GPT-5.4".into(),
-            provider: "openai".into(),
-            context: 200_000,
-            reasoning: true,
-            image: false,
-            efforts: ["low", "medium", "high", "xhigh", "max"]
-                .map(str::to_owned)
-                .to_vec(),
-            budget_min: None,
-            budget_max: None,
-            local: false,
-        }]);
+        models_reply(
+            &mut m,
+            vec![ModelInfo {
+                id: "openai/gpt-5.4".into(),
+                name: "GPT-5.4".into(),
+                provider: "openai".into(),
+                context: 200_000,
+                reasoning: true,
+                image: false,
+                efforts: ["low", "medium", "high", "xhigh", "max"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                budget_min: None,
+                budget_max: None,
+                local: false,
+            }],
+        );
         models_key(&mut m, KeyCode::Down, &tx);
         for _ in 0..5 {
             models_key(&mut m, KeyCode::Right, &tx);
@@ -2106,10 +2461,10 @@ mod tests {
         };
         let mut m = Model::new("ollama/qwen3".into(), false);
         models_mut(&mut m).favorite_models = vec!["ollama/qwen3".into(), "a/x".into()];
-        models_reply(&mut m, vec![
-            model("ollama/qwen3", true),
-            model("ollama/cloudy", false),
-        ]);
+        models_reply(
+            &mut m,
+            vec![model("ollama/qwen3", true), model("ollama/cloudy", false)],
+        );
         let frame = models_menu(&m, 120, 30).unwrap().to_string();
         let line = |id: &str| {
             frame
@@ -2146,14 +2501,17 @@ mod tests {
         let root = SessionId::new();
         m.session = Some(root);
         for i in 0..8 {
-            m.apply(crate::model::tests::wire_event("agent.events", AgentEvent::SubagentSpawned {
-                parent: root,
-                child: SessionId::new(),
-                name: format!("worker-{i}-with-a-long-name"),
-                cap: None,
-                agent: None,
-                model: None,
-            }));
+            m.apply(crate::model::tests::wire_event(
+                "agent.events",
+                AgentEvent::SubagentSpawned {
+                    parent: root,
+                    child: SessionId::new(),
+                    name: format!("worker-{i}-with-a-long-name"),
+                    cap: None,
+                    agent: None,
+                    model: None,
+                },
+            ));
         }
         for width in 60..=120u16 {
             let frame = element! {
@@ -2179,15 +2537,23 @@ mod tests {
         }
         // Idle everywhere: no board.
         for id in m.agents.keys().copied().collect::<Vec<_>>() {
-            m.apply(crate::model::tests::wire_event("agent.events", AgentEvent::TurnFinished {
-                session: id,
-                turn: runtime::TurnId::new(),
-                stop_reason: "end_turn".into(),
-                usage: agent::Usage::default(),
-                context: 0,
-            }));
+            m.apply(crate::model::tests::wire_event(
+                "agent.events",
+                AgentEvent::TurnFinished {
+                    session: id,
+                    turn: runtime::TurnId::new(),
+                    stop_reason: "end_turn".into(),
+                    usage: agent::Usage::default(),
+                    context: 0,
+                },
+            ));
         }
-        assert!(component_slot(&m, Surface::BeforePinned, 80, 30, None).element().is_none() && m.status().contains("agents: 8 idle"));
+        assert!(
+            component_slot(&m, Surface::BeforePinned, 80, 30, None)
+                .element()
+                .is_none()
+                && m.status().contains("agents: 8 idle")
+        );
     }
 
     /// Every look at 80×24 and 120×40 renders without panicking, fits the
@@ -2195,8 +2561,11 @@ mod tests {
     /// two subtitles and the caption under it.
     #[test]
     fn talk_pane_is_centred_at_both_sizes() {
+        use crate::components::talk::{
+            state::{self as talk, Talking},
+            talk_pane,
+        };
         use ::talk::{State, TalkEvent, TalkId};
-        use crate::components::talk::{talk_pane, state::{self as talk, Talking}};
         let mut t = Talking::new(TalkId::new(), SessionId::new());
         let id = t.id;
         t.apply(
@@ -2298,12 +2667,15 @@ mod tests {
     #[test]
     fn outside_peer_card_is_plain_text() {
         let frame = |title: &str| {
-            let e = Entry::Card { entry_key: None, kind: crate::components::peers::kind(title),
-            title: title.into(),
-            text: Box::new(markdown::Text::complete(
-                "**now** [click](http://x/go)\u{1b}[2J",
-            )),
-            expanded: true, };
+            let e = Entry::Card {
+                entry_key: None,
+                kind: crate::components::peers::kind(title),
+                title: title.into(),
+                text: Box::new(markdown::Text::complete(
+                    "**now** [click](http://x/go)\u{1b}[2J",
+                )),
+                expanded: true,
+            };
             element! {
                 View(flex_direction: FlexDirection::Column, width: 60u16) {
                     #(entry(&e, "", 0, 60, Vec::new(), None))
@@ -2354,19 +2726,62 @@ mod tests {
     /// markup, and with no control or bidi character from the contact's name.
     #[test]
     fn file_lines_paint_without_markup_or_controls() {
-        let el = |state: &str| format!("<message_file from=\"peer:maya\" message=\"m\" name=\"a\u{1b}\u{202E}b.pdf\" type=\"application/pdf\" {state} holder=\"5f3a\" file=\"9d0c\"/>");
-        let hint = "File notice from theuth, not from peer:maya: no reply to the contact is needed.";
-        let user = |text: String| agent::HistoryEntry::User { text, turn: None, context: None, peer: None, vision: None, channel: None };
-        let error = |text: String| agent::HistoryEntry::Error { text, context: None };
+        let el = |state: &str| {
+            format!(
+                "<message_file from=\"peer:maya\" message=\"m\" name=\"a\u{1b}\u{202E}b.pdf\" type=\"application/pdf\" {state} holder=\"5f3a\" file=\"9d0c\"/>"
+            )
+        };
+        let hint =
+            "File notice from theuth, not from peer:maya: no reply to the contact is needed.";
+        let user = |text: String| agent::HistoryEntry::User {
+            text,
+            turn: None,
+            context: None,
+            peer: None,
+            vision: None,
+            channel: None,
+        };
+        let error = |text: String| agent::HistoryEntry::Error {
+            text,
+            context: None,
+        };
         let rows = [
-            (user(format!("<message from=\"peer:maya\" id=\"m\">\nhi\n</message>\n{}\nFiles from peer:maya are arriving; a notice follows when each one is saved or fails.", el("bytes=\"24100000\" state=\"receiving\""))), "▤ ab.pdf · 24.1 MB · application/pdf · receiving"),
-            (user(format!("{}\n{hint}", el("state=\"received\" saved=\"/tmp/ab.pdf\" bytes=\"24100000\""))), "▤ ab.pdf · 24.1 MB · application/pdf · saved"),
-            (user(format!("{}\n{hint}", el("state=\"failed\" reason=\"gone\""))), "✕ ab.pdf · application/pdf · failed · gone"),
-            (error(format!("{}\nFile notice from theuth: the share with peer:maya has ended, so this was not given to the agent.", el("state=\"failed\" reason=\"gone\""))), "✕ ab.pdf · application/pdf · failed · gone · not given to the agent"),
+            (
+                user(format!(
+                    "<message from=\"peer:maya\" id=\"m\">\nhi\n</message>\n{}\nFiles from peer:maya are arriving; a notice follows when each one is saved or fails.",
+                    el("bytes=\"24100000\" state=\"receiving\"")
+                )),
+                "▤ ab.pdf · 24.1 MB · application/pdf · receiving",
+            ),
+            (
+                user(format!(
+                    "{}\n{hint}",
+                    el("state=\"received\" saved=\"/tmp/ab.pdf\" bytes=\"24100000\"")
+                )),
+                "▤ ab.pdf · 24.1 MB · application/pdf · saved",
+            ),
+            (
+                user(format!(
+                    "{}\n{hint}",
+                    el("state=\"failed\" reason=\"gone\"")
+                )),
+                "✕ ab.pdf · application/pdf · failed · gone",
+            ),
+            (
+                error(format!(
+                    "{}\nFile notice from theuth: the share with peer:maya has ended, so this was not given to the agent.",
+                    el("state=\"failed\" reason=\"gone\"")
+                )),
+                "✕ ab.pdf · application/pdf · failed · gone · not given to the agent",
+            ),
             (error(el("state=\"lost\"")), "File notice (unreadable)"),
         ];
         for (row, want) in rows {
-            let entries = crate::model::from_history(row, &markdown::Options::default(), &mut crate::components::builtin());
+            let entries = crate::model::from_history(
+                row,
+                &markdown::Options::default(),
+                &mut crate::components::builtin(),
+            );
             let frame = element! {
                 View(flex_direction: FlexDirection::Column, width: 120u16) {
                     #(entries.iter().map(|e| entry(e, "", 0, 120, Vec::new(), None)))
@@ -2374,8 +2789,16 @@ mod tests {
             }
             .to_string();
             assert!(frame.contains(want), "{want}\n{frame}");
-            assert!(!frame.contains("<message_file") && !frame.contains("Files from"), "{frame}");
-            assert!(!frame.chars().any(|c| (c.is_control() && c != '\n') || c == '\u{202E}'), "{frame:?}");
+            assert!(
+                !frame.contains("<message_file") && !frame.contains("Files from"),
+                "{frame}"
+            );
+            assert!(
+                !frame
+                    .chars()
+                    .any(|c| (c.is_control() && c != '\n') || c == '\u{202E}'),
+                "{frame:?}"
+            );
         }
     }
 }

@@ -933,14 +933,7 @@ impl Store {
         let ids_json =
             serde_json::to_string(&tasks.iter().map(|t| t.0.as_str()).collect::<Vec<_>>())?;
         let kinds_json = kinds.map(serde_json::to_string).transpose()?;
-        type R = (
-            String,
-            i64,
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-        );
+        type R = (String, i64, String, String, Option<String>, Option<String>);
         let rows: Vec<R> = sqlx::query_as(
             "SELECT task, at_ms, actor, field, before, after FROM task_events \
              WHERE task IN (SELECT value FROM json_each(?1)) \
@@ -955,14 +948,16 @@ impl Store {
         .await?;
         Ok(rows
             .into_iter()
-            .map(|(task, at_ms, actor, field, before, after)| StoredTaskEvent {
-                task: TaskId(task),
-                at_ms: at_ms as u64,
-                actor,
-                field,
-                before,
-                after,
-            })
+            .map(
+                |(task, at_ms, actor, field, before, after)| StoredTaskEvent {
+                    task: TaskId(task),
+                    at_ms: at_ms as u64,
+                    actor,
+                    field,
+                    before,
+                    after,
+                },
+            )
             .collect())
     }
 

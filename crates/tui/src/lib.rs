@@ -134,7 +134,9 @@ impl runtime::Plugin for TuiPlugin {
         let approvals = rt
             .section::<tools::ToolsConfig>("tools")
             .map_or(true, |c| c.approvals);
-        let fold_tools = rt.section::<TuiConfig>("tui").map_or(true, |c| c.fold_tools);
+        let fold_tools = rt
+            .section::<TuiConfig>("tui")
+            .map_or(true, |c| c.fold_tools);
         let catalog = Arc::new(models::Catalog::load(&rt.data_dir));
         let shutdown = rt.shutdown.clone();
         let data_dir = rt.data_dir.clone();

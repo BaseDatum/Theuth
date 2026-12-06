@@ -3077,13 +3077,14 @@ mod task_list_events_tests {
         let serialized = serde_json::to_string(&structured).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&serialized).unwrap();
         let rows = parsed["tasks"].as_array().expect("tasks array");
-        let ids: Vec<&str> = rows
-            .iter()
-            .map(|row| row["id"].as_str().unwrap())
-            .collect();
+        let ids: Vec<&str> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
         assert_eq!(
             ids,
-            vec![child.id.0.as_str(), blocker.id.0.as_str(), epic.id.0.as_str()],
+            vec![
+                child.id.0.as_str(),
+                blocker.id.0.as_str(),
+                epic.id.0.as_str()
+            ],
             "ordered by updated_ms desc and filtered by project+state list; got {ids:?}"
         );
         assert!(!ids.contains(&alpha_backlog.id.0.as_str()));
@@ -3156,8 +3157,14 @@ mod task_list_events_tests {
             .as_object()
             .unwrap()
             .clone();
-        assert_eq!(obj.get("id").and_then(|v| v.as_str()), Some(child.id.0.as_str()));
-        assert_eq!(obj.get("title").and_then(|v| v.as_str()), Some("Alpha Child"));
+        assert_eq!(
+            obj.get("id").and_then(|v| v.as_str()),
+            Some(child.id.0.as_str())
+        );
+        assert_eq!(
+            obj.get("title").and_then(|v| v.as_str()),
+            Some("Alpha Child")
+        );
         assert_eq!(obj.get("state").and_then(|v| v.as_str()), Some("blocked"));
         assert!(!obj.contains_key("brief"));
         assert!(!obj.contains_key("done_when"));
@@ -3356,7 +3363,11 @@ mod task_list_events_tests {
             user_session,
         )
         .await;
-        assert!(!out_task.is_error, "task_events failed: {}", out_task.content);
+        assert!(
+            !out_task.is_error,
+            "task_events failed: {}",
+            out_task.content
+        );
         let s = out_task
             .structured
             .expect("task_events must return structured JSON");
@@ -3418,7 +3429,10 @@ mod task_list_events_tests {
             .iter()
             .map(|e| e["at_ms"].as_u64().unwrap())
             .collect();
-        assert!(times.windows(2).all(|w| w[0] <= w[1]), "must be ordered by at_ms asc: {times:?}");
+        assert!(
+            times.windows(2).all(|w| w[0] <= w[1]),
+            "must be ordered by at_ms asc: {times:?}"
+        );
         let legacy_ev = proj_events
             .iter()
             .find(|e| e["text"] == "legacy 80-char snippet without thread entry")
@@ -3426,7 +3440,14 @@ mod task_list_events_tests {
         assert_eq!(legacy_ev["truncated"], true);
 
         // Exactly one of task/project required.
-        let err_neither = invoke(&reg, "te3", "task_events", serde_json::json!({}), user_session).await;
+        let err_neither = invoke(
+            &reg,
+            "te3",
+            "task_events",
+            serde_json::json!({}),
+            user_session,
+        )
+        .await;
         assert!(err_neither.is_error);
         let err_both = invoke(
             &reg,
@@ -3560,7 +3581,11 @@ mod task_list_events_tests {
 
         let list_ids = async |call_id: &str, session: runtime::SessionId| -> HashSet<String> {
             let out = invoke(&reg, call_id, "task_list", serde_json::json!({}), session).await;
-            assert!(!out.is_error, "task_list failed for {call_id}: {}", out.content);
+            assert!(
+                !out.is_error,
+                "task_list failed for {call_id}: {}",
+                out.content
+            );
             out.structured.unwrap()["tasks"]
                 .as_array()
                 .unwrap()
@@ -3580,7 +3605,11 @@ mod task_list_events_tests {
         .collect();
 
         assert_eq!(list_ids("v_user", sess_user).await, all, "user sees all");
-        assert_eq!(list_ids("v_theuth", sess_theuth).await, all, "theuth sees all");
+        assert_eq!(
+            list_ids("v_theuth", sess_theuth).await,
+            all,
+            "theuth sees all"
+        );
 
         // eng_mgr sees direct report (alice), transitive report (bob), and task reviewed by bob; not charlie or user.
         let eng_expected: HashSet<String> = [
@@ -3615,7 +3644,10 @@ mod task_list_events_tests {
             sess_charlie,
         )
         .await;
-        assert!(ev_denied.is_error, "charlie must not read bob's task events");
+        assert!(
+            ev_denied.is_error,
+            "charlie must not read bob's task events"
+        );
 
         let ev_mgr = invoke(
             &reg,
@@ -3625,7 +3657,11 @@ mod task_list_events_tests {
             sess_eng_mgr,
         )
         .await;
-        assert!(!ev_mgr.is_error, "eng_mgr must read transitive report bob's task events: {}", ev_mgr.content);
+        assert!(
+            !ev_mgr.is_error,
+            "eng_mgr must read transitive report bob's task events: {}",
+            ev_mgr.content
+        );
 
         tasks_actor.kill();
         reg.kill();
