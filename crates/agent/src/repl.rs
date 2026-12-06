@@ -3972,6 +3972,167 @@ mod tests {
         });
     }
 
+    /// Regression (a): `for` loop target across cells, then rebinding to str and dict.
+    #[test]
+    fn persisted_for_target_can_be_rebound_across_cells() {
+        crate::with_test_registry(async {
+            let Some(pool) = monty_pool().await else {
+                return;
+            };
+            let scratch = tempdir();
+            let dir = scratch.path().to_path_buf();
+            let cx = run_cx(&dir).await;
+            let mut repl = Repl::open(&pool, cx.session, &dir, cx.clone()).await;
+
+            let out = repl.run("a1", "for o in (1, 2):\n    pass").await;
+            assert!(!out.is_error, "a1: {}", out.content);
+            let out = repl.run("a2", "for o in [4525, 4810]:\n    pass\no").await;
+            assert!(
+                !out.is_error && out.content.starts_with("→ 4810"),
+                "a2: {}",
+                out.content
+            );
+            let out = repl.run("a3", "o = 'x'\no").await;
+            assert!(
+                !out.is_error && out.content.starts_with("→ 'x'"),
+                "a3: {}",
+                out.content
+            );
+            let out = repl.run("a4", "o = {}\no").await;
+            assert!(
+                !out.is_error && out.content.starts_with("→ {}"),
+                "a4: {}",
+                out.content
+            );
+            repl.close().await;
+            pool.close().await;
+        });
+    }
+
+    /// Regression (b): string-literal globals (including ALL-CAPS and multi-byte UTF-8)
+    /// can be reassigned across cells without pinning to their first `Literal[...]` type.
+    #[test]
+    fn persisted_string_literal_global_can_be_reassigned_with_utf8() {
+        crate::with_test_registry(async {
+            let Some(pool) = monty_pool().await else {
+                return;
+            };
+            let scratch = tempdir();
+            let dir = scratch.path().to_path_buf();
+            let cx = run_cx(&dir).await;
+            let mut repl = Repl::open(&pool, cx.session, &dir, cx.clone()).await;
+
+            let out = repl.run("b1", "T = \"a\"").await;
+            assert!(!out.is_error, "b1: {}", out.content);
+            let out = repl.run("b2", "T = \"b\"\nT").await;
+            assert!(
+                !out.is_error && out.content.starts_with("→ 'b'"),
+                "b2: {}",
+                out.content
+            );
+            let out = repl.run("b3", "U = \"café→ü\"").await;
+            assert!(!out.is_error, "b3: {}", out.content);
+            let out = repl.run("b4", "U = \"/Users/sky/café→ü\"\nU").await;
+            assert!(
+                !out.is_error && out.content.starts_with("→ '/Users/sky/café→ü'"),
+                "b4: {}",
+                out.content
+            );
+            // Also verify lowercase literal reassignment and multi-cell rebinding to int.
+            let out = repl.run("b5", "T = 42\nT + 1").await;
+            assert!(
+                !out.is_error && out.content.starts_with("→ 43"),
+                "b5: {}",
+                out.content
+            );
+            repl.close().await;
+            pool.close().await;
+        });
+    }
+
+    /// Regression (c): reads of persisted globals stay typed (`n = 5` rejects `n.upper()`,
+    /// allows `n + 1`).
+    #[test]
+    fn persisted_global_reads_stay_typed() {
+        crate::with_test_registry(async {
+            let Some(pool) = monty_pool().await else {
+                return;
+            };
+            let scratch = tempdir();
+            let dir = scratch.path().to_path_buf();
+            let cx = run_cx(&dir).await;
+            let mut repl = Repl::open(&pool, cx.session, &dir, cx.clone()).await;
+
+            let out = repl.run("c1", "n = 5").await;
+            assert!(!out.is_error, "c1: {}", out.content);
+            let out = repl.run("c2", "n.upper()").await;
+            assert!(
+                out.is_error && out.content.starts_with("type check failed"),
+                "c2 expected type check error, got: {}",
+                out.content
+            );
+            let out = repl.run("c3", "n + 1").await;
+            assert_eq!(out.content, "→ 6", "c3: {}", out.content);
+            // After rebinding `n = 'hi'`, reads should still stay typed as `str`:
+            let out = repl.run("c4", "n = 'hi'").await;
+            assert!(!out.is_error, "c4: {}", out.content);
+            let out = repl.run("c5", "n.upper()").await;
+            assert_eq!(out.content, "→ 'HI'", "c5: {}", out.content);
+            let out = repl.run("c6", "n + 1").await;
+            assert!(
+                out.is_error && out.content.starts_with("type check failed"),
+                "c6 expected type check error after rebind to str, got: {}",
+                out.content
+            );
+            repl.close().await;
+            pool.close().await;
+        });
+    }
+
+    /// Regression (d): rebinding and typed reads survive `.monty` dump/warm-restore.
+    #[test]
+    fn persisted_global_rebind_and_typing_survive_warm_restore() {
+        crate::with_test_registry(async {
+            let Some(pool) = monty_pool().await else {
+                return;
+            };
+            let scratch = tempdir();
+            let dir = scratch.path().to_path_buf();
+            let cx = run_cx(&dir).await;
+            let mut repl = Repl::open(&pool, cx.session, &dir, cx.clone()).await;
+
+            let out = repl
+                .run("d0", "for p in (10, 20):\n    pass\nS = \"café→ü\"\nn = 5")
+                .await;
+            assert!(!out.is_error, "d0: {}", out.content);
+            repl.close().await;
+
+            let mut repl = Repl::open(&pool, cx.session, &dir, cx.clone()).await;
+            let out = repl.run("d1", "p = 'rebound'\np").await;
+            assert!(
+                !out.is_error && out.content.starts_with("→ 'rebound'"),
+                "d1 after restore: {}",
+                out.content
+            );
+            let out = repl.run("d2", "S = \"updated→✓\"\nS").await;
+            assert!(
+                !out.is_error && out.content.starts_with("→ 'updated→✓'"),
+                "d2 after restore: {}",
+                out.content
+            );
+            let out = repl.run("d3", "n.upper()").await;
+            assert!(
+                out.is_error && out.content.starts_with("type check failed"),
+                "d3 after restore expected type check error, got: {}",
+                out.content
+            );
+            let out = repl.run("d4", "n + 1").await;
+            assert_eq!(out.content, "→ 6", "d4 after restore: {}", out.content);
+            repl.close().await;
+            pool.close().await;
+        });
+    }
+
     /// `time.sleep`/`asyncio.sleep` reach the host as `system_sleep` and are
     /// waited out (beta.2 raised `RuntimeError: 'system.sleep' is not
     /// supported` while `drive` answered `NotHandled`); skipped without `monty`.
