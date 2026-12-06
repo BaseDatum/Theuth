@@ -50648,8 +50648,8 @@
         ],
         "type": "object"
       },
-      "method.agent.input.MemoryDefaultsInput": {
-        "description": "Input to `memory_defaults_set`: updates `chat`, `desk`, `meeting`, and\noptionally `subagent`. Omitting `subagent` (or passing `null`) leaves the\nstored `agent.memory_default.subagent` value unchanged.",
+      "method.agent.input.MemoryDefaults": {
+        "description": "Resolved per-kind context mode defaults (`memory_defaults_get/set` and\n[`crate::MemoryDefaultsChanged`]).",
         "properties": {
           "chat": {
             "allOf": [
@@ -50684,8 +50684,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "description": "Default context mode for native subagents; omitted or `null` leaves the stored value unchanged."
+            "description": "Default context mode for native subagents. Absent when unset (effective\ndefault is `epochs`); omitting or passing `null` to `memory_defaults_set`\nleaves the stored value unchanged."
           }
         },
         "required": [
@@ -58466,20 +58465,21 @@
             "description": "Default context mode for new meetings."
           },
           "subagent": {
-            "allOf": [
+            "anyOf": [
               {
                 "$ref": "#/components/schemas/method.agent.output.MemoryMode"
+              },
+              {
+                "type": "null"
               }
             ],
-            "default": "epochs",
-            "description": "Default context mode for native subagents."
+            "description": "Default context mode for native subagents. Absent when unset (effective\ndefault is `epochs`); omitting or passing `null` to `memory_defaults_set`\nleaves the stored value unchanged."
           }
         },
         "required": [
           "chat",
           "desk",
-          "meeting",
-          "subagent"
+          "meeting"
         ],
         "type": "object"
       },
@@ -71788,13 +71788,15 @@
             "description": "Default context mode for new meetings."
           },
           "subagent": {
-            "allOf": [
+            "anyOf": [
               {
                 "$ref": "#/components/schemas/method.agent.receiver.MemoryMode"
+              },
+              {
+                "type": "null"
               }
             ],
-            "default": "epochs",
-            "description": "Default context mode for native subagents."
+            "description": "Default context mode for native subagents. Absent when unset (effective\ndefault is `epochs`); omitting or passing `null` to `memory_defaults_set`\nleaves the stored value unchanged."
           }
         },
         "required": [
@@ -190492,7 +190494,7 @@
           "name": "defaults",
           "required": true,
           "schema": {
-            "$ref": "#/components/schemas/method.agent.input.MemoryDefaultsInput"
+            "$ref": "#/components/schemas/method.agent.input.MemoryDefaults"
           },
           "x-theuth-aliases": []
         }

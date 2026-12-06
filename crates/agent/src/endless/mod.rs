@@ -739,7 +739,7 @@ impl MemoryDefaultConfig {
     /// booleans. Chats and meetings default to `Epochs` (or `Endless` when their
     /// legacy boolean is `true`); desks default to `Log` (or `Endless` when
     /// `default_desk` is explicitly `true`, unless `memory_default.desk` is set);
-    /// native subagents default to `Epochs`.
+    /// native subagents report `None` when unset (effective default is `Epochs`).
     pub fn resolve(&self, e: &EndlessConfig) -> MemoryDefaults {
         let legacy = |b: bool| {
             if b {
@@ -756,7 +756,7 @@ impl MemoryDefaultConfig {
                 MemoryMode::Log
             }),
             meeting: self.meeting.unwrap_or_else(|| legacy(e.default_meeting)),
-            subagent: self.subagent.unwrap_or(MemoryMode::Epochs),
+            subagent: self.subagent,
         }
     }
 }
@@ -772,43 +772,17 @@ pub struct MemoryDefaults {
     pub desk: MemoryMode,
     /// Default context mode for new meetings.
     pub meeting: MemoryMode,
-    /// Default context mode for native subagents.
-    #[serde(default)]
-    pub subagent: MemoryMode,
+    /// Default context mode for native subagents. Absent when unset (effective
+    /// default is `epochs`); omitting or passing `null` to `memory_defaults_set`
+    /// leaves the stored value unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub subagent: Option<MemoryMode>,
 }
 
 impl Default for MemoryDefaults {
     fn default() -> Self {
         MemoryDefaultConfig::default().resolve(&EndlessConfig::default())
-    }
-}
-
-/// Input to `memory_defaults_set`: updates `chat`, `desk`, `meeting`, and
-/// optionally `subagent`. Omitting `subagent` (or passing `null`) leaves the
-/// stored `agent.memory_default.subagent` value unchanged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-pub struct MemoryDefaultsInput {
-    /// Default context mode for new chats.
-    pub chat: MemoryMode,
-    /// Default context mode for agent desks without a `memory:` key.
-    pub desk: MemoryMode,
-    /// Default context mode for new meetings.
-    pub meeting: MemoryMode,
-    /// Default context mode for native subagents; omitted or `null` leaves the stored value unchanged.
-    #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional = nullable))]
-    pub subagent: Option<MemoryMode>,
-}
-
-impl From<MemoryDefaults> for MemoryDefaultsInput {
-    fn from(d: MemoryDefaults) -> Self {
-        Self {
-            chat: d.chat,
-            desk: d.desk,
-            meeting: d.meeting,
-            subagent: Some(d.subagent),
-        }
     }
 }
 

@@ -280,9 +280,9 @@ pub use dreaming_ledger::{
 };
 pub use endless::{
     AgentTail, Backfill, Backlog, DESK_LOG_LONG_TAIL, DescribeImages, Endless, EndlessConfig,
-    EndlessProgress, EndlessStats, GuardTrips, MemoryDefaultConfig, MemoryDefaults,
-    MemoryDefaultsInput, MemoryMode, Profile, SessionMemory, SetMode, Stalled, TailMode,
-    TailOverride, UnitFilter, ViewLine, resolved_compactor_model,
+    EndlessProgress, EndlessStats, GuardTrips, MemoryDefaultConfig, MemoryDefaults, MemoryMode,
+    Profile, SessionMemory, SetMode, Stalled, TailMode, TailOverride, UnitFilter, ViewLine,
+    resolved_compactor_model,
 };
 pub use loop_::SUBAGENT_COMPACT_AT;
 pub use graph::{
@@ -1732,7 +1732,7 @@ pub struct GetMemoryDefaults;
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct SetMemoryDefaults {
     /// Per-kind defaults to store.
-    pub defaults: MemoryDefaultsInput,
+    pub defaults: MemoryDefaults,
 }
 
 /// Bus event: per-kind context mode defaults changed; the roster and the

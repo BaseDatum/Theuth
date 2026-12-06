@@ -6147,7 +6147,7 @@ mod tests {
                 chat: agent::MemoryMode::Epochs,
                 desk: agent::MemoryMode::Endless,
                 meeting: agent::MemoryMode::Log,
-                subagent: agent::MemoryMode::Epochs,
+                subagent: None,
             }))
             .await
             .unwrap();
