@@ -4897,6 +4897,9 @@ impl Message<PutAgent> for Roster {
         if m.0.name.is_default() {
             return self.put_theuth(m.0).await;
         }
+        m.0.reports_to = self
+            .shared
+            .validate_reports_to(m.0.name.as_str(), &m.0.reports_to)?;
         // 179 D7: `paused` and `proposed_by` of an existing file are the
         // switch's and the approval's — a stale copy (the budget card, a
         // second window) never flips them. A new file ("Hire paused") sets them.
@@ -5248,6 +5251,9 @@ impl Message<ProposeAgent> for Roster {
                 f.name
             ));
         }
+        f.reports_to = self
+            .shared
+            .validate_reports_to(f.name.as_str(), &f.reports_to)?;
         f.paused = true;
         f.proposed_by = Some(m.proposed_by.clone());
         // 194 R1: the same `memory_effort` rules as `PutAgent` (a new file).

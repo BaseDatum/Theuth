@@ -10,7 +10,7 @@ use tools::{RegisterTool, Risk, Tool, ToolCx, ToolOutput, ToolRegistry};
 
 use crate::desk::Shared;
 use crate::types::{AgentFile, AgentName, AgentStatus, Budget};
-use crate::{GetAgent, ListAgents, ProposeAgent, PutAgent};
+use crate::{GetAgent, ListAgents, PauseAgent, ProposeAgent, PutAgent};
 
 /// The roster's system-prompt paragraph (`RegisterPrompt { plugin: "roster" }`,
 /// 70 AGENTS-CHAT): hires are proposed in chat as cards; the user approves.
@@ -22,8 +22,9 @@ agent, charter a fresh model can act on alone, plus model / effort / tools / mcp
 needed) and wait: the user's press arrives as their next message (`[app agent-drafts …]` naming a draft id and \
 `hire | hire paused | replace | discard`). Then `agent_put()` with that draft's fields — `paused: false` for hire \
 or replace, `paused: true` for hire paused — and nothing for discard. Never tell the user to write or edit a \
-file. Desks (agent sessions) do not `agent_put()`: they `agent_propose()`, which lands the agent paused and files a \
-`hire_agent` approval up their line; the user decides in the Agents view.";
+file. Desks (agent sessions) do not `agent_put()` new agents: they `agent_propose()`, which lands the agent paused \
+and files a `hire_agent` approval up their line; the user decides in the Agents view. On the owner's request, the \
+root `theuth` desk may edit existing agents directly with `agent_put()`; other desks may not call `agent_put()`.";
 
 /// Register the roster tools on `reg`.
 pub async fn register(reg: &ActorRef<ToolRegistry>, shared: Arc<Shared>) {
@@ -96,11 +97,7 @@ fn file_of(
         .map(|r| r.trim().to_owned())
         .filter(|r| !r.is_empty())
         .unwrap_or_else(|| default_reports_to.to_owned());
-    if reports_to != AgentName::DEFAULT && !shared.files().contains_key(&reports_to) {
-        return Err(format!(
-            "reports_to {reports_to:?}: no such agent (see agents_list); use `theuth` or an existing name"
-        ));
-    }
+    let reports_to = shared.validate_reports_to(a.name.as_str(), &reports_to)?;
     Ok(AgentFile {
         name: a.name,
         title: a.title.trim().to_owned(),
@@ -192,8 +189,9 @@ pub struct AgentPutArgs {
 }
 
 /// `agent_put`: write `agents/<name>.md` on the user's approval (create or
-/// replace). Only the user's own sessions and theuth's desk may call it;
-/// a desk proposes with `agent_propose`.
+/// replace). The owner's own chat may create or edit any agent; the root
+/// `theuth` desk may edit existing agents directly (new hires still go through
+/// `agent_propose`); other desks are refused and must use `agent_propose`.
 pub struct AgentPutTool(pub Arc<Shared>);
 
 #[async_trait::async_trait]
@@ -203,11 +201,13 @@ impl Tool for AgentPutTool {
     type Args = AgentPutArgs;
 
     fn description(&self) -> String {
-        "Hire (or replace) an agent the user approved: writes `agents/<name>.md` with the given fields and \
-         `paused: false | true`, active at once (the press on an `agent_draft` card is the approval, so no \
-         `proposed_by`). Call it only after the user chose Hire / Hire paused / Replace on a draft card, with \
-         that draft's fields; an existing name is overwritten. Desks may not call it: they `agent_propose` and \
-         the user decides. `reports_to` must be `theuth` or an agent on the roster."
+        "Hire (or replace) an agent the user approved, or edit an existing agent on the owner's request from the \
+         root `theuth` desk: writes `agents/<name>.md` with the given fields and `paused: false | true`, active at \
+         once (the press on an `agent_draft` card is the approval, so no `proposed_by`). From the owner's chat, call \
+         it after the user chose Hire / Hire paused / Replace on a draft card, or to update an existing agent. From \
+         the root `theuth` desk, it may edit existing agents directly with no approval, while new agent names are \
+         refused (use `agent_propose`). Other desks may not call it: they `agent_propose` and the user decides. \
+         `reports_to` must be `theuth` or an existing agent on the roster and cannot form a cycle."
             .into()
     }
 
@@ -215,32 +215,74 @@ impl Tool for AgentPutTool {
         let Some(roster) = crate::actor() else {
             return Ok(ToolOutput::err("roster is not running"));
         };
-        if let Some(desk) = self
-            .0
-            .agent_of(cx.session)
-            .filter(|d| d != AgentName::DEFAULT)
+        let caller = self.0.agent_of(cx.session);
+        if let Some(desk) = caller.as_deref()
+            && desk != AgentName::DEFAULT
         {
             return Ok(ToolOutput::err(format!(
                 "agent_put is the user's approval; as agent {desk}'s desk, propose with agent_propose"
+            )));
+        }
+        let name = a.agent.name.clone();
+        let old = roster.ask(GetAgent(name.to_string())).await.ok();
+        let existed = old.is_some();
+        if caller.as_deref() == Some(AgentName::DEFAULT) && !existed {
+            return Ok(ToolOutput::err(format!(
+                "agent_put from theuth's desk can only edit existing agents; to hire new agent `{name}`, propose with agent_propose"
             )));
         }
         let mut file = match file_of(a.agent, AgentName::DEFAULT, &self.0) {
             Ok(f) => f,
             Err(e) => return Ok(ToolOutput::err(e)),
         };
+        if let Some(prev) = &old {
+            file.runs_in = prev.runs_in.clone();
+            file.memory = prev.memory;
+            file.view_bytes = prev.view_bytes;
+            file.tail_mode = prev.tail_mode;
+            file.tail_low_bytes = prev.tail_low_bytes;
+            file.tail_high_bytes = prev.tail_high_bytes;
+            file.tail_low_share = prev.tail_low_share;
+            file.tail_high_share = prev.tail_high_share;
+            file.profile = prev.profile;
+            file.streams = prev.streams;
+        }
         file.paused = a.paused;
-        let name = file.name.clone();
-        let existed = roster.ask(GetAgent(name.to_string())).await.is_ok();
         match roster.ask(PutAgent(file)).await {
-            Ok(()) => Ok(ToolOutput::ok(format!(
-                "{} agents/{name}.md ({})",
-                if existed { "replaced" } else { "hired" },
-                if a.paused {
-                    "paused: un-pause from the Agents view when ready"
-                } else {
-                    "active"
+            Ok(()) => {
+                let final_paused = match &old {
+                    Some(prev) if prev.proposed_by.is_some() => prev.paused,
+                    _ => a.paused,
+                };
+                if let Some(prev) = old
+                    && !name.is_default()
+                    && prev.proposed_by.is_none()
+                    && prev.paused != a.paused
+                {
+                    match roster
+                        .ask(PauseAgent {
+                            name: name.to_string(),
+                            paused: a.paused,
+                        })
+                        .await
+                    {
+                        Ok(()) => {}
+                        Err(kameo::error::SendError::HandlerError(e)) => {
+                            return Ok(ToolOutput::err(e));
+                        }
+                        Err(e) => return Ok(ToolOutput::err(e.to_string())),
+                    }
                 }
-            ))),
+                Ok(ToolOutput::ok(format!(
+                    "{} agents/{name}.md ({})",
+                    if existed { "replaced" } else { "hired" },
+                    if final_paused {
+                        "paused: un-pause from the Agents view when ready"
+                    } else {
+                        "active"
+                    }
+                )))
+            }
             Err(kameo::error::SendError::HandlerError(e)) => Ok(ToolOutput::err(e)),
             Err(e) => Ok(ToolOutput::err(e.to_string())),
         }
@@ -463,7 +505,17 @@ mod tests {
                     && p.contains("Never tell the user to write or edit a file")
             );
         }
-        let manual = crate::desk::manual(&file::default_agent(&dir, None), 3);
-        assert!(manual.contains("`agent_propose()`") && !manual.contains("agent_put"));
+        let theuth_manual = crate::desk::manual(&file::default_agent(&dir, None), 3);
+        assert!(
+            theuth_manual.contains("`agent_propose()`")
+                && theuth_manual.contains("edit existing agents directly with `agent_put()`"),
+            "{theuth_manual}"
+        );
+        let ops_manual = crate::desk::manual(&file::parse("ops", "Ops.").unwrap(), 3);
+        assert!(
+            ops_manual.contains("`agent_propose()`")
+                && ops_manual.contains("You may not call `agent_put()`"),
+            "{ops_manual}"
+        );
     }
 }
