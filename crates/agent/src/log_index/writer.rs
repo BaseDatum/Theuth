@@ -2537,4 +2537,262 @@ mod tests {
         );
         assert!(drained.shutdown);
     }
+
+    #[tokio::test]
+    async fn schema_drift_missing_stream_of_degrades_to_ready_with_title_and_kind() {
+        use crate::log_index::{LogIndex, tests::create_test_sessions_db};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let log_path = dir.path().join("log.sqlite");
+
+        let sconn = create_test_sessions_db(&sessions_path);
+        sconn
+            .execute_batch(
+                "DROP INDEX IF EXISTS sessions_stream_of; \
+                 ALTER TABLE sessions DROP COLUMN stream_of;",
+            )
+            .expect("drop stream_of column to simulate older sessions schema");
+        assert!(
+            sconn.prepare("SELECT stream_of FROM sessions").is_err(),
+            "stream_of column must be absent"
+        );
+
+        let sid = runtime::SessionId::new();
+        sconn
+            .execute(
+                "INSERT INTO sessions(id, created_at, title, model, kind) VALUES (?1, ?2, ?3, 'test-model', 'chat')",
+                params![sid.to_string(), "2026-12-03T08:00:00+00:00", "Legacy Alpha"],
+            )
+            .unwrap();
+        sconn
+            .execute(
+                "INSERT INTO messages(session_id, seq, body, at) VALUES (?1, 0, ?2, ?3)",
+                params![
+                    sid.to_string(),
+                    r#"{"role":"User","content":[{"Text":"hello from pre-stream schema"}]}"#,
+                    "2026-12-03T08:01:00+00:00"
+                ],
+            )
+            .unwrap();
+
+        let idx = LogIndex::open(log_path, sessions_path, LogConfig::default())
+            .await
+            .expect("open log index");
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let st = idx.status();
+            assert_ne!(
+                st.state,
+                LogIndexState::Error,
+                "log index entered Error state on missing stream_of: {st:?}"
+            );
+            if st.state == LogIndexState::Ready && st.rows >= 1 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for Ready; status={st:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        {
+            let r = idx.reader().expect("reader");
+            let (title, kind, stream_of, stream_label): (
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            ) = r
+                .query_row(
+                    "SELECT title, kind, stream_of, stream_label FROM sessions WHERE uuid = ?1",
+                    [sid.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .expect("indexed session row");
+            assert_eq!(title.as_deref(), Some("Legacy Alpha"));
+            assert_eq!(kind.as_deref(), Some("chat"));
+            assert_eq!(stream_of, None);
+            assert_eq!(stream_label, None);
+        }
+
+        // Exercise reconcile_sessions' no-such-column fallback by renaming the session
+        // and waking the writer.
+        sconn
+            .execute(
+                "UPDATE sessions SET title = 'Legacy Alpha Renamed' WHERE id = ?1",
+                params![sid.to_string()],
+            )
+            .unwrap();
+        idx.sink().send(LogNotice::Wake);
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let st = idx.status();
+            assert_ne!(
+                st.state,
+                LogIndexState::Error,
+                "log index entered Error during reconcile on missing stream_of: {st:?}"
+            );
+            let title: Option<String> = idx
+                .reader()
+                .expect("reader")
+                .query_row(
+                    "SELECT title FROM sessions WHERE uuid = ?1",
+                    [sid.to_string()],
+                    |row| row.get(0),
+                )
+                .expect("indexed session title");
+            if title.as_deref() == Some("Legacy Alpha Renamed") && st.state == LogIndexState::Ready
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for reconciled title; title={title:?}, status={st:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        let st = idx.status();
+        assert_eq!(st.state, LogIndexState::Ready);
+        assert_eq!(st.error, None);
+    }
+
+    #[tokio::test]
+    async fn schema_drift_missing_tool_calls_table_degrades_to_ready() {
+        use crate::log_index::{LogIndex, tests::create_test_sessions_db};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let log_path = dir.path().join("log.sqlite");
+
+        let sconn = create_test_sessions_db(&sessions_path);
+        sconn
+            .execute_batch("DROP TABLE tool_calls;")
+            .expect("drop tool_calls table");
+
+        let sid = runtime::SessionId::new();
+        sconn
+            .execute(
+                "INSERT INTO sessions(id, created_at, title, model, kind) VALUES (?1, ?2, ?3, 'test-model', 'chat')",
+                params![sid.to_string(), "2026-12-03T08:00:00+00:00", "No Tool Calls"],
+            )
+            .unwrap();
+        sconn
+            .execute(
+                "INSERT INTO messages(session_id, seq, body, at) VALUES (?1, 0, ?2, ?3)",
+                params![
+                    sid.to_string(),
+                    r#"{"role":"Assistant","content":[{"ToolCall":{"call_id":"tc-1","fn_name":"read_file","fn_arguments":{"path":"README.md"}}}]}"#,
+                    "2026-12-03T08:01:00+00:00"
+                ],
+            )
+            .unwrap();
+        sconn
+            .execute(
+                "INSERT INTO messages(session_id, seq, body, at) VALUES (?1, 1, ?2, ?3)",
+                params![
+                    sid.to_string(),
+                    r#"{"role":"Tool","content":[{"ToolResponse":{"call_id":"tc-1","content":"ok"}}]}"#,
+                    "2026-12-03T08:01:01+00:00"
+                ],
+            )
+            .unwrap();
+
+        let idx = LogIndex::open(log_path, sessions_path, LogConfig::default())
+            .await
+            .expect("open log index");
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let st = idx.status();
+            assert_ne!(
+                st.state,
+                LogIndexState::Error,
+                "log index entered Error state on missing tool_calls table: {st:?}"
+            );
+            if st.state == LogIndexState::Ready && st.rows >= 2 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for Ready; status={st:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        let r = idx.reader().expect("reader");
+        let tool: Option<String> = r
+            .query_row(
+                "SELECT tool FROM events WHERE kind = 'result' AND call_id = 'tc-1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("tool result row");
+        assert_eq!(tool.as_deref(), Some("read_file"));
+        assert_eq!(idx.status().error, None);
+    }
+
+    #[tokio::test]
+    async fn schema_drift_missing_messages_table_stays_ready() {
+        use crate::log_index::LogIndex;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let log_path = dir.path().join("log.sqlite");
+
+        // Empty sessions DB with no tables exercises step_follower + reconcile_sessions
+        // no-such-table fallbacks.
+        let sconn = Connection::open(&sessions_path).expect("open empty sessions.sqlite");
+        sconn
+            .execute_batch("PRAGMA journal_mode = WAL;")
+            .expect("enable WAL");
+        drop(sconn);
+
+        let idx = LogIndex::open(log_path, sessions_path, LogConfig::default())
+            .await
+            .expect("open log index");
+
+        // Wait for the initial step_follower + reconcile_sessions cycle to finish.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let st = idx.status();
+            assert_ne!(
+                st.state,
+                LogIndexState::Error,
+                "log index entered Error on empty sessions DB: {st:?}"
+            );
+            if st.state == LogIndexState::Ready {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for Ready on empty sessions DB; status={st:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        // Flush another wake + writer-thread round-trip so step_follower,
+        // lookup_session_meta, and reconcile_sessions all run against the empty DB.
+        idx.sink().send(LogNotice::Wake);
+        let probe = runtime::SessionId::new();
+        idx.set_previous_mode(probe, "endless")
+            .await
+            .expect("set_previous_mode on empty sessions DB");
+        idx.set_previous_mode(probe, "endless")
+            .await
+            .expect("second writer round-trip");
+
+        let st = idx.status();
+        assert_eq!(
+            st.state,
+            LogIndexState::Ready,
+            "expected Ready on empty sessions DB; status={st:?}"
+        );
+        assert_eq!(st.rows, 0);
+        assert_eq!(st.error, None);
+    }
 }
