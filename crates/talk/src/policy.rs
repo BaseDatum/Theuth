@@ -11,6 +11,15 @@ use voice::out::Played;
 
 use crate::{ResumeReason, Sink, State, TalkConfig};
 
+/// One Opus/Mimi packet on the client sink: 80 ms = 1920 samples at `voice::out::RATE` (24 kHz).
+const CLIENT_PACKET_SAMPLES: u64 = 1920;
+/// Grace added to a sentence's audio duration on the client sink before assuming
+/// a lost `played_seq` report so the talk cannot wedge in `Speaking`.
+const PLAYBACK_TIMEOUT_GRACE: Duration = Duration::from_secs(2);
+/// Client sink: window after a sentence is confirmed played during which late
+/// room echo of that sentence is still rejected.
+const ECHO_TAIL: Duration = Duration::from_millis(1500);
+
 /// The actor's timers; each fires as [`Input::Timer`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Timer {
@@ -20,6 +29,9 @@ pub enum Timer {
     Hold,
     /// `talk.decide_ms` after onset without a partial (stage 2 fallback).
     Decide,
+    /// Client sink: fallback deadline when no `played_seq` report arrives for
+    /// a finished sentence (audio duration + [`PLAYBACK_TIMEOUT_GRACE`]).
+    PlaybackTimeout,
 }
 
 /// What happened.
@@ -66,7 +78,13 @@ pub enum Input {
         seq: u32,
     },
     /// Client sink: the highest `seq` the client finished playing (76 §4.6).
-    PlayedSeq(u32),
+    /// `speech: None` keeps the legacy meaning (the current utterance).
+    PlayedSeq {
+        /// Highest `seq` the client finished playing.
+        seq: u32,
+        /// The utterance `seq` belongs to, when reported by the client.
+        speech: Option<SpeechId>,
+    },
     /// Agent `ToolCallStarted` / `ToolCallFinished`: outstanding calls of the turn (145 §0.2).
     Tools(u32),
     /// `ApprovalRequested` on the talk's session: a one-line, pre-redacted summary (145 §0.6).
@@ -186,6 +204,10 @@ pub struct Sentence {
     pub harness: bool,
     /// Client sink: highest packet published.
     last_seq: Option<u32>,
+    /// Client sink: highest `played_seq` reported for this utterance.
+    remote_played_seq: Option<u32>,
+    /// Client sink: client confirmed the last packet was played (or fallback timed out).
+    remote_played: bool,
 }
 
 /// The turn ledger (76 §4.6): what was generated and what was heard.
@@ -193,9 +215,8 @@ pub struct Sentence {
 pub struct Ledger {
     /// In speaking order.
     pub sentences: Vec<Sentence>,
-    /// Client sink: sentences the client finished playing (a prefix).
-    remote_heard: usize,
-    /// Client sink: the last `played_seq` reported.
+    /// Client sink: the last `played_seq` reported (used by legacy reports
+    /// without `played_speech`).
     last_played_seq: Option<u32>,
     /// `TurnFinished` arrived; nothing more will be enqueued.
     turn_done: bool,
@@ -209,18 +230,25 @@ impl Ledger {
     }
 
     /// Anything still to be heard.
-    fn busy(&self) -> bool {
-        self.sentences
-            .iter()
-            .any(|s| matches!(s.status, Status::Queued | Status::Playing))
+    fn busy(&self, sink: Sink) -> bool {
+        self.sentences.iter().any(|s| match s.status {
+            Status::Queued | Status::Playing => true,
+            Status::Played => sink == Sink::Client && !s.remote_played,
+            Status::Dropped => false,
+        })
     }
 
     /// Sentences the user heard in full (76 §4.6). Device: the leading run of
     /// `Played` sentences, cut at the one the player was inside when it
-    /// paused or flushed (`played.id`). Client: what `played_seq` advanced.
+    /// paused or flushed (`played.id`). Client: the leading run of sentences
+    /// confirmed played by `played_seq` (or fallback timeout).
     pub fn heard(&self, sink: Sink, played: Option<Played>) -> usize {
         match sink {
-            Sink::Client => self.remote_heard,
+            Sink::Client => self
+                .sentences
+                .iter()
+                .take_while(|s| s.status == Status::Played && s.remote_played)
+                .count(),
             Sink::Device => {
                 let cut = played
                     .and_then(|p| p.id)
@@ -238,34 +266,62 @@ impl Ledger {
         }
     }
 
-    /// Client sink: the client finished playing packet `seq`. A sentence
-    /// counts as heard when its last packet ended, or when the client's seq
-    /// dropped (it moved on to the next utterance).
-    fn played_seq(&mut self, seq: u32) {
+    /// Client sink: the client finished playing packet `seq` (for `speech` when
+    /// reported; `None` keeps the legacy cursor meaning). Returns the texts of
+    /// sentences newly confirmed as played, in order.
+    fn played_seq(&mut self, seq: u32, speech: Option<SpeechId>) -> Vec<String> {
+        let mut finished = Vec::new();
+        if let Some(id) = speech {
+            let Some(idx) = self.index_of(id) else {
+                return finished;
+            };
+            self.last_played_seq = Some(seq);
+            // FIFO playback: reaching `idx` means every earlier finished
+            // sentence has already finished playing on the client.
+            for s in &mut self.sentences[..idx] {
+                if s.status == Status::Played && !s.remote_played {
+                    s.remote_played = true;
+                    finished.push(s.text.clone());
+                }
+            }
+            let s = &mut self.sentences[idx];
+            s.remote_played_seq = Some(s.remote_played_seq.map_or(seq, |prev| prev.max(seq)));
+            if s.status == Status::Played
+                && !s.remote_played
+                && s.last_seq.is_some_and(|last| seq >= last)
+            {
+                s.remote_played = true;
+                finished.push(s.text.clone());
+            }
+            return finished;
+        }
+
         let moved_on = self.last_played_seq.is_some_and(|prev| seq < prev);
         self.last_played_seq = Some(seq);
-        let advance = |s: &Sentence, by_seq: bool| {
-            s.status == Status::Played && (!by_seq || s.last_seq.is_some_and(|l| seq >= l))
+        let next_unplayed = |sentences: &[Sentence]| {
+            sentences
+                .iter()
+                .position(|s| s.status != Status::Dropped && !s.remote_played)
         };
         if moved_on
-            && self
-                .sentences
-                .get(self.remote_heard)
-                .is_some_and(|s| advance(s, false))
+            && let Some(i) = next_unplayed(&self.sentences)
+            && self.sentences[i].status == Status::Played
         {
-            self.remote_heard += 1;
+            self.sentences[i].remote_played = true;
+            finished.push(self.sentences[i].text.clone());
         }
-        if self
-            .sentences
-            .get(self.remote_heard)
-            .is_some_and(|s| advance(s, true))
-        {
-            self.remote_heard += 1;
+        if let Some(i) = next_unplayed(&self.sentences) {
+            let s = &mut self.sentences[i];
+            if s.status == Status::Played && s.last_seq.is_some_and(|last| seq >= last) {
+                s.remote_played = true;
+                finished.push(s.text.clone());
+            }
         }
+        finished
     }
 
-    /// The last ~2 s of the agent's speech: the sentence playing and the one
-    /// before it (76 §4.4 step 3).
+    /// The last ~2 s of the agent's speech on the device sink: the sentence
+    /// playing and the one before it (76 §4.4 step 3).
     fn recent(&self) -> String {
         let end = self
             .sentences
@@ -278,6 +334,15 @@ impl Ledger {
             .collect::<Vec<_>>()
             .join(" ")
     }
+}
+
+/// Client sink fallback timeout for one sentence: published audio duration +
+/// [`PLAYBACK_TIMEOUT_GRACE`].
+fn playback_timeout(s: &Sentence) -> Duration {
+    let packets = s.last_seq.map_or(0, |last| u64::from(last) + 1);
+    let samples = packets.saturating_mul(CLIENT_PACKET_SAMPLES);
+    let audio_ms = samples.saturating_mul(1000) / u64::from(voice::out::RATE);
+    Duration::from_millis(audio_ms) + PLAYBACK_TIMEOUT_GRACE
 }
 
 /// The candidate utterance while the agent speaks (76 §0.6).
@@ -334,6 +399,12 @@ pub struct Policy {
     /// The spoken window as last told to the agent (145 §0.3); `true` is the
     /// predicate's value for a fresh `Listening` policy, `start` tells the agent.
     window: bool,
+    /// Client sink: sentences recently confirmed played (or timed out), paired
+    /// with the instant playback ended, for the post-playback echo tail.
+    echo_tail: Vec<(String, Instant)>,
+    /// Client sink: ledger index of the sentence `Timer::PlaybackTimeout` is
+    /// currently armed for.
+    playback_timeout_for: Option<usize>,
 }
 
 impl Policy {
@@ -359,6 +430,8 @@ impl Policy {
             cut_text: None,
             tools: 0,
             window: true,
+            echo_tail: Vec::new(),
+            playback_timeout_for: None,
         }
     }
 
@@ -379,11 +452,75 @@ impl Policy {
         let open = self.state == State::Listening
             && self.candidate.is_none()
             && self.turn_start.is_none()
-            && !self.ledger.busy();
+            && !self.ledger.busy(self.sink);
         if open != self.window {
             self.window = open;
             out.push(Action::Window(open));
         }
+    }
+
+    /// Client sink: keep `Timer::PlaybackTimeout` armed for the head unplayed
+    /// finished sentence, or cancel it when none is waiting for a `played_seq`.
+    fn sync_playback_timeout(&mut self, out: &mut Vec<Action>) {
+        if self.sink != Sink::Client {
+            return;
+        }
+        let head = self.ledger.sentences.iter().position(|s| match s.status {
+            Status::Queued | Status::Playing => true,
+            Status::Played => !s.remote_played,
+            Status::Dropped => false,
+        });
+        let target = head.filter(|&i| {
+            let s = &self.ledger.sentences[i];
+            s.status == Status::Played && !s.remote_played
+        });
+        match target {
+            Some(i) if self.playback_timeout_for != Some(i) => {
+                self.playback_timeout_for = Some(i);
+                let after = playback_timeout(&self.ledger.sentences[i]);
+                out.push(Action::Timer(Timer::PlaybackTimeout, Some(after)));
+            }
+            Some(_) => {}
+            None => self.cancel_playback_timeout(out),
+        }
+    }
+
+    fn cancel_playback_timeout(&mut self, out: &mut Vec<Action>) {
+        if self.playback_timeout_for.take().is_some() {
+            out.push(Action::Timer(Timer::PlaybackTimeout, None));
+        }
+    }
+
+    fn record_echo_tail(&mut self, text: String, now: Instant) {
+        self.echo_tail
+            .retain(|(_, at)| now.saturating_duration_since(*at) <= ECHO_TAIL);
+        self.echo_tail.push((text, now));
+    }
+
+    fn playback_timeout(&mut self, now: Instant, out: &mut Vec<Action>) {
+        if self.sink != Sink::Client {
+            return;
+        }
+        let Some(i) = self.playback_timeout_for.take() else {
+            return;
+        };
+        if let Some(s) = self.ledger.sentences.get_mut(i)
+            && s.status == Status::Played
+            && !s.remote_played
+        {
+            tracing::debug!(
+                index = i,
+                speech = ?s.speech,
+                last_seq = ?s.last_seq,
+                "talk: client playback timeout expired; treating sentence as played"
+            );
+            s.remote_played = true;
+            let text = s.text.clone();
+            self.record_echo_tail(text, now);
+        }
+        self.sync_playback_timeout(out);
+        self.maybe_listen(out);
+        self.maybe_work(out);
     }
 
     /// `Speak` replied for ledger sentence `index`.
@@ -403,6 +540,7 @@ impl Policy {
         let mut out = Vec::new();
         if let Some(s) = self.ledger.sentences.get_mut(index) {
             s.status = Status::Dropped;
+            self.sync_playback_timeout(&mut out);
             self.maybe_listen(&mut out);
             self.maybe_work(&mut out);
             self.sync_window(&mut out);
@@ -424,6 +562,7 @@ impl Policy {
             Input::Timer(Timer::EndOfTurn) => self.submit(now, &mut out),
             Input::Timer(Timer::Hold) => self.hold(now, &mut out),
             Input::Timer(Timer::Decide) => self.decide(now, &mut out),
+            Input::Timer(Timer::PlaybackTimeout) => self.playback_timeout(now, &mut out),
             // A turn we cancelled may still stream a few deltas: not ours to speak.
             Input::Delta(text) if !self.cancelled => {
                 self.md.get_or_insert_with(markdown::Text::new).push(&text);
@@ -436,6 +575,7 @@ impl Policy {
             Input::TurnStarted(turn) => {
                 if self.state == State::Listening {
                     self.ledger = Ledger::default();
+                    self.cancel_playback_timeout(&mut out);
                     self.reset_md();
                     self.speech_start = None;
                     self.tools = 0;
@@ -460,24 +600,52 @@ impl Policy {
             }
             Input::SpeechFinished { speech, done } => {
                 if let Some(i) = self.ledger.index_of(speech) {
-                    let s = &mut self.ledger.sentences[i];
-                    if s.status != Status::Dropped {
-                        s.status = if done {
-                            Status::Played
-                        } else {
-                            Status::Dropped
-                        };
+                    let mut newly_played = None;
+                    {
+                        let s = &mut self.ledger.sentences[i];
+                        if s.status != Status::Dropped {
+                            s.status = if done {
+                                Status::Played
+                            } else {
+                                Status::Dropped
+                            };
+                            if done && self.sink == Sink::Client && !s.remote_played {
+                                let already_played = match (s.last_seq, s.remote_played_seq) {
+                                    // Nothing was published to the client to play.
+                                    (None, _) => true,
+                                    (Some(last), Some(played)) => played >= last,
+                                    (Some(_), None) => false,
+                                };
+                                if already_played {
+                                    s.remote_played = true;
+                                    newly_played = Some(s.text.clone());
+                                }
+                            }
+                        }
                     }
+                    if let Some(text) = newly_played {
+                        self.record_echo_tail(text, now);
+                    }
+                    self.sync_playback_timeout(&mut out);
                     self.maybe_listen(&mut out);
                     self.maybe_work(&mut out);
                 }
             }
             Input::Packet { speech, seq } => {
                 if let Some(i) = self.ledger.index_of(speech) {
-                    self.ledger.sentences[i].last_seq = Some(seq);
+                    let last = &mut self.ledger.sentences[i].last_seq;
+                    *last = Some(last.map_or(seq, |prev| prev.max(seq)));
                 }
             }
-            Input::PlayedSeq(seq) => self.ledger.played_seq(seq),
+            Input::PlayedSeq { seq, speech } => {
+                let finished = self.ledger.played_seq(seq, speech);
+                for text in finished {
+                    self.record_echo_tail(text, now);
+                }
+                self.sync_playback_timeout(&mut out);
+                self.maybe_listen(&mut out);
+                self.maybe_work(&mut out);
+            }
             // 145 §0.2: a tool batch runs with nothing to hear → `Working`;
             // the batch returned → `Thinking` until the next block.
             Input::Tools(n) => {
@@ -592,7 +760,7 @@ impl Policy {
                 if is_final {
                     let onset = c.onset;
                     self.candidate = None;
-                    if !text.is_empty() && self.classify(&text).is_none() {
+                    if !text.is_empty() && self.classify_at(&text, now).is_none() {
                         let secs = now.duration_since(onset).as_millis().div_ceil(1000).max(1);
                         out.push(Action::Steer(format!("[spoken, {secs} s] {text}")));
                     }
@@ -605,7 +773,7 @@ impl Policy {
         let wordless = self.candidate.is_some()
             && !is_final
             && !text.is_empty()
-            && self.classify(&text) == Some(ResumeReason::Noise);
+            && self.classify_at(&text, now) == Some(ResumeReason::Noise);
         if let Some(c) = self.candidate.as_mut().filter(|_| !discarded) {
             c.utterance.get_or_insert(utterance);
             if c.utterance == Some(utterance) && c.text.is_none() {
@@ -630,6 +798,14 @@ impl Policy {
             // Nothing said yet: the turn's clock restarts at the next onset.
             if self.pending.is_empty() {
                 self.turn_start = None;
+            }
+            return;
+        }
+        if self.sink == Sink::Client && self.is_echo_at(&text, now) {
+            tracing::debug!(candidate = text, "talk: dropped echo in listening");
+            if self.pending.is_empty() {
+                self.turn_start = None;
+                self.turn_end = None;
             }
             return;
         }
@@ -669,6 +845,7 @@ impl Policy {
             format!("[spoken, {secs} s] ")
         };
         self.ledger = Ledger::default();
+        self.cancel_playback_timeout(out);
         self.reset_md();
         self.speech_start = None;
         self.played = None;
@@ -758,7 +935,7 @@ impl Policy {
             // Nothing said — closed, or still open at the deadline (steady
             // noise holds the gate and never yields a word): never a cut-in.
             None => Some(ResumeReason::Noise),
-            Some(t) => self.classify(t),
+            Some(t) => self.classify_at(t, now),
         };
         match resume {
             Some(reason) => {
@@ -772,6 +949,8 @@ impl Policy {
                 // `onset` is the only place one is created.
                 self.discard = c.utterance.filter(|_| !c.closed);
                 self.set(State::Speaking, out);
+                self.maybe_listen(out);
+                self.maybe_work(out);
             }
             None => {
                 // The candidate is the first utterance of the next turn.
@@ -804,6 +983,7 @@ impl Policy {
         for s in &mut self.ledger.sentences[heard..] {
             s.status = Status::Dropped;
         }
+        self.cancel_playback_timeout(&mut out);
         out.push(Action::StopSpeech);
         // 76 §7: a finished turn has its reply persisted in full — the heard
         // prefix is written over it; a running one is cut with `keep` and
@@ -837,10 +1017,19 @@ impl Policy {
         let Some(c) = self.candidate.take() else {
             return;
         };
+        if self.sink == Sink::Client && c.text.as_deref().is_some_and(|t| self.is_echo_at(t, now)) {
+            tracing::debug!(
+                candidate = c.text.as_deref().unwrap_or(""),
+                "talk: dropped echo while thinking"
+            );
+            self.discard = c.utterance.filter(|_| !c.closed);
+            return;
+        }
         out.push(Action::StopSpeech);
         out.push(Action::Cancel(None));
         self.cancelled = true;
         self.ledger = Ledger::default();
+        self.cancel_playback_timeout(out);
         self.reset_md();
         self.turn_start = Some(c.onset);
         if let Some(t) = c.text.filter(|t| !t.is_empty() && c.closed) {
@@ -854,7 +1043,7 @@ impl Policy {
     /// Why the candidate's text is not a cut-in; `None` = real (76 §4.4 steps 2–4).
     /// Real needs a word: a token outside `talk.backchannels` of two or more
     /// characters once punctuation is stripped — "I", "a" and a lone "." are noise.
-    fn classify(&self, text: &str) -> Option<ResumeReason> {
+    fn classify_at(&self, text: &str, now: Instant) -> Option<ResumeReason> {
         let words: Vec<String> = normalize(text);
         let list: Vec<Vec<String>> = self.cfg.backchannels.iter().map(|b| normalize(b)).collect();
         // Tokens outside the list (a listed multi-word phrase counts as one hit).
@@ -876,7 +1065,7 @@ impl Policy {
         }
         if !words.is_empty() && strangers.is_empty() {
             Some(ResumeReason::Backchannel)
-        } else if self.is_echo(text) {
+        } else if self.is_echo_at(text, now) {
             Some(ResumeReason::Echo)
         } else if strangers.iter().any(|w| w.chars().count() >= 2) {
             None
@@ -885,13 +1074,45 @@ impl Policy {
         }
     }
 
-    fn is_echo(&self, text: &str) -> bool {
-        let recent = self.ledger.recent();
+    /// Sentences currently being heard (or recently finished within [`ECHO_TAIL`]
+    /// on the client sink).
+    fn recent_at(&self, now: Instant) -> String {
+        match self.sink {
+            Sink::Device => self.ledger.recent(),
+            Sink::Client => {
+                let mut parts: Vec<&str> = self
+                    .echo_tail
+                    .iter()
+                    .filter(|(_, at)| now.saturating_duration_since(*at) <= ECHO_TAIL)
+                    .map(|(text, _)| text.as_str())
+                    .collect();
+                for s in &self.ledger.sentences {
+                    if matches!(s.status, Status::Playing | Status::Played) && !s.remote_played {
+                        parts.push(s.text.as_str());
+                    }
+                }
+                parts.join(" ")
+            }
+        }
+    }
+
+    fn is_echo_at(&self, text: &str, now: Instant) -> bool {
+        let recent = self.recent_at(now);
         let echo = is_echo(text, &recent, self.cfg.echo_ratio);
         if echo {
             tracing::debug!(candidate = text, recent, "talk: barge-in rejected as echo");
         }
         echo
+    }
+
+    #[cfg(test)]
+    fn classify(&self, text: &str) -> Option<ResumeReason> {
+        self.classify_at(text, Instant::now())
+    }
+
+    #[cfg(test)]
+    fn is_echo(&self, text: &str) -> bool {
+        self.is_echo_at(text, Instant::now())
     }
 
     // ---- the agent's side --------------------------------------------------
@@ -953,6 +1174,8 @@ impl Policy {
             status: Status::Queued,
             harness,
             last_seq: None,
+            remote_played_seq: None,
+            remote_played: false,
         });
         out.push(Action::Speak {
             index: self.ledger.sentences.len() - 1,
@@ -986,14 +1209,19 @@ impl Policy {
             // Someone else cut the turn (Esc in the TUI): nothing more to say.
             "cancelled" | "interrupted" | "error" => {
                 self.reset_md();
-                if self.ledger.busy() {
+                if self.ledger.busy(self.sink) {
                     out.push(Action::StopSpeech);
                 }
                 for s in &mut self.ledger.sentences {
-                    if matches!(s.status, Status::Queued | Status::Playing) {
+                    if matches!(s.status, Status::Queued | Status::Playing)
+                        || (self.sink == Sink::Client
+                            && s.status == Status::Played
+                            && !s.remote_played)
+                    {
                         s.status = Status::Dropped;
                     }
                 }
+                self.cancel_playback_timeout(out);
                 self.ledger.turn_done = true;
                 self.candidate = None;
                 out.push(Action::Timer(Timer::Hold, None));
@@ -1017,7 +1245,7 @@ impl Policy {
     /// still held under the finished turn is ordinary speech now.
     fn maybe_listen(&mut self, out: &mut Vec<Action>) {
         if self.ledger.turn_done
-            && !self.ledger.busy()
+            && !self.ledger.busy(self.sink)
             && matches!(
                 self.state,
                 State::Thinking | State::Working | State::Speaking
@@ -1036,7 +1264,7 @@ impl Policy {
     /// so a remark then steers instead of cutting the work.
     fn maybe_work(&mut self, out: &mut Vec<Action>) {
         if self.tools > 0
-            && !self.ledger.busy()
+            && !self.ledger.busy(self.sink)
             && !self.ledger.turn_done
             && matches!(self.state, State::Thinking | State::Speaking)
         {
@@ -1316,6 +1544,8 @@ mod tests {
             status: Status::Played,
             harness: false,
             last_seq: None,
+            remote_played_seq: None,
+            remote_played: false,
         });
         p.ledger.sentences.push(Sentence {
             text: "Two tests were skipped on the way.".into(),
@@ -1323,6 +1553,8 @@ mod tests {
             status: Status::Playing,
             harness: false,
             last_seq: None,
+            remote_played_seq: None,
+            remote_played: false,
         });
         use ResumeReason::*;
         assert_eq!(p.classify("Yeah."), Some(Backchannel));
@@ -1362,6 +1594,8 @@ mod tests {
                 },
                 harness: false,
                 last_seq: None,
+                remote_played_seq: None,
+                remote_played: false,
             });
         }
         let at = |id: Option<SpeechId>| {
@@ -1392,20 +1626,52 @@ mod tests {
                 },
                 harness: false,
                 last_seq: Some([4, 9, 2, 7][i]),
+                remote_played_seq: None,
+                remote_played: false,
             });
         }
-        p.step(Input::PlayedSeq(3), Instant::now());
+        p.step(
+            Input::PlayedSeq {
+                seq: 3,
+                speech: None,
+            },
+            Instant::now(),
+        );
         assert_eq!(p.ledger.heard(Sink::Client, None), 0);
-        p.step(Input::PlayedSeq(4), Instant::now());
+        p.step(
+            Input::PlayedSeq {
+                seq: 4,
+                speech: None,
+            },
+            Instant::now(),
+        );
         assert_eq!(p.ledger.heard(Sink::Client, None), 1);
-        p.step(Input::PlayedSeq(6), Instant::now());
+        p.step(
+            Input::PlayedSeq {
+                seq: 6,
+                speech: None,
+            },
+            Instant::now(),
+        );
         assert_eq!(p.ledger.heard(Sink::Client, None), 1);
         // The seq dropped: the client moved on past sentence 1 (its tail packet
         // ended between two reports); sentence 2's seq 2 ends it too.
-        p.step(Input::PlayedSeq(2), Instant::now());
+        p.step(
+            Input::PlayedSeq {
+                seq: 2,
+                speech: None,
+            },
+            Instant::now(),
+        );
         assert_eq!(p.ledger.heard(Sink::Client, None), 3);
         // The one still playing never counts.
-        p.step(Input::PlayedSeq(7), Instant::now());
+        p.step(
+            Input::PlayedSeq {
+                seq: 7,
+                speech: None,
+            },
+            Instant::now(),
+        );
         assert_eq!(p.ledger.heard(Sink::Client, None), 3);
     }
 
@@ -2559,5 +2825,347 @@ mod tests {
             }]
         );
         assert_eq!(p.ledger.sentences.len(), 1);
+    }
+
+    #[test]
+    fn client_sink_stays_speaking_until_the_client_played_the_last_packet() {
+        let (mut p, t0) = policy(Sink::Client);
+        assert_eq!(p.start(), vec![Action::Window(false), Action::Window(true)]);
+        let ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+        for seq in 0..10 {
+            p.step(
+                Input::Packet {
+                    speech: ids[0],
+                    seq,
+                },
+                ms(t0, 1310 + u64::from(seq) * 10),
+            );
+        }
+        // Synthesis finished publishing every sample and TurnFinished already ran,
+        // but the client speaker has not yet confirmed playing packet 9.
+        let a = p.step(
+            Input::SpeechFinished {
+                speech: ids[0],
+                done: true,
+            },
+            ms(t0, 1500),
+        );
+        assert_eq!(p.state, State::Speaking);
+        assert_eq!(p.threshold(), p.cfg.barge_in_vad);
+        assert!(
+            !p.window,
+            "harness window must stay closed while client plays"
+        );
+        assert_eq!(
+            timer(&a, Timer::PlaybackTimeout),
+            Some(Some(Duration::from_millis(2800)))
+        );
+
+        // Partial playback report does not end Speaking.
+        let a = p.step(
+            Input::PlayedSeq {
+                seq: 4,
+                speech: Some(ids[0]),
+            },
+            ms(t0, 1900),
+        );
+        assert_eq!(p.state, State::Speaking);
+        assert!(a.is_empty(), "{a:?}");
+
+        // A report for an unknown / stale utterance does not end Speaking.
+        let a = p.step(
+            Input::PlayedSeq {
+                seq: 9,
+                speech: Some(SpeechId::new()),
+            },
+            ms(t0, 2000),
+        );
+        assert_eq!(p.state, State::Speaking);
+        assert!(a.is_empty(), "{a:?}");
+
+        // Last packet confirmed played for this speech: leave Speaking, restore
+        // VAD threshold, cancel timeout, and reopen the harness window.
+        let a = p.step(
+            Input::PlayedSeq {
+                seq: 9,
+                speech: Some(ids[0]),
+            },
+            ms(t0, 2200),
+        );
+        assert_eq!(p.state, State::Listening);
+        assert_eq!(p.ledger.heard(Sink::Client, None), 1);
+        assert_eq!(timer(&a, Timer::PlaybackTimeout), Some(None));
+        assert!(a.contains(&Action::State(State::Listening)), "{a:?}");
+        assert!(
+            a.contains(&Action::VadThreshold(voice::vad::Gate::THRESHOLD)),
+            "{a:?}"
+        );
+        assert!(a.contains(&Action::Window(true)), "{a:?}");
+    }
+
+    #[test]
+    fn echo_of_a_sentence_still_playing_is_not_submitted() {
+        let (mut p, t0) = policy(Sink::Client);
+        let sentence = "Let me check the release build quickly.";
+        let ids = speaking(&mut p, t0, &[sentence]);
+        for seq in 0..10 {
+            p.step(
+                Input::Packet {
+                    speech: ids[0],
+                    seq,
+                },
+                ms(t0, 1310 + u64::from(seq) * 10),
+            );
+        }
+        p.step(
+            Input::SpeechFinished {
+                speech: ids[0],
+                done: true,
+            },
+            ms(t0, 1500),
+        );
+        assert_eq!(p.state, State::Speaking);
+
+        // Echo heard while the sentence is still playing on the client.
+        let mut actions = Vec::new();
+        actions.extend(p.step(Input::Onset, ms(t0, 1700)));
+        actions.extend(final_text(&mut p, 1, sentence, ms(t0, 1900)));
+        actions.extend(p.step(Input::Timer(Timer::EndOfTurn), ms(t0, 2200)));
+        assert!(
+            !actions.iter().any(|a| matches!(a, Action::Submit { .. })),
+            "echo while playing must not submit: {actions:?}"
+        );
+        assert_eq!(p.state, State::Speaking);
+
+        // Client finishes playback -> Listening, but room echo within ECHO_TAIL
+        // (even slightly misheard by STT) is still dropped before Submit.
+        p.step(Input::Close, ms(t0, 2250));
+        p.step(
+            Input::PlayedSeq {
+                seq: 9,
+                speech: Some(ids[0]),
+            },
+            ms(t0, 2300),
+        );
+        assert_eq!(p.state, State::Listening);
+
+        let mut tail_actions = Vec::new();
+        tail_actions.extend(p.step(Input::Onset, ms(t0, 2500)));
+        tail_actions.extend(p.step(Input::Close, ms(t0, 2800)));
+        tail_actions.extend(final_text(
+            &mut p,
+            2,
+            "Let me check the release bill quickly.",
+            ms(t0, 2900),
+        ));
+        tail_actions.extend(p.step(Input::Timer(Timer::EndOfTurn), ms(t0, 3200)));
+        assert!(
+            !tail_actions
+                .iter()
+                .any(|a| matches!(a, Action::Submit { .. })),
+            "echo within tail window must not submit: {tail_actions:?}"
+        );
+        assert_eq!(p.state, State::Listening);
+
+        // Once ECHO_TAIL has elapsed, the user repeating the same phrase submits normally.
+        p.step(Input::Onset, ms(t0, 4000));
+        p.step(Input::Close, ms(t0, 4500));
+        final_text(&mut p, 3, sentence, ms(t0, 4600));
+        let a = p.step(Input::Timer(Timer::EndOfTurn), ms(t0, 4900));
+        assert!(
+            a.iter().any(|a| matches!(a, Action::Submit { .. })),
+            "speech after echo tail should submit: {a:?}"
+        );
+    }
+
+    #[test]
+    fn echo_while_thinking_does_not_cancel() {
+        let (mut p, t0) = policy(Sink::Client);
+        p.step(Input::Onset, t0);
+        final_text(&mut p, 0, "Check the release build.", ms(t0, 500));
+        p.step(Input::Timer(Timer::EndOfTurn), ms(t0, 750));
+        p.step(Input::TurnStarted(7), ms(t0, 800));
+        let a = p.step(
+            Input::Delta("Let me check the release build quickly. ".into()),
+            ms(t0, 1000),
+        );
+        let id = SpeechId::new();
+        assert!(matches!(a[0], Action::Speak { index: 0, .. }));
+        p.spoken(0, id);
+        p.step(Input::SpeechStarted(id), ms(t0, 1100));
+        for seq in 0..10 {
+            p.step(
+                Input::Packet { speech: id, seq },
+                ms(t0, 1110 + u64::from(seq) * 10),
+            );
+        }
+        p.step(
+            Input::SpeechFinished {
+                speech: id,
+                done: true,
+            },
+            ms(t0, 1300),
+        );
+        // Tool starts while client still plays -> stays Speaking until PlayedSeq.
+        p.step(Input::Tools(1), ms(t0, 1350));
+        assert_eq!(p.state, State::Speaking);
+        p.step(
+            Input::PlayedSeq {
+                seq: 9,
+                speech: Some(id),
+            },
+            ms(t0, 2000),
+        );
+        assert_eq!(p.state, State::Working);
+        // Tool finishes -> Thinking, still inside ECHO_TAIL.
+        p.step(Input::Tools(0), ms(t0, 2200));
+        assert_eq!(p.state, State::Thinking);
+
+        // Room echo arrives while Thinking: must not send StopSpeech or Cancel.
+        let mut actions = Vec::new();
+        actions.extend(p.step(Input::Onset, ms(t0, 2400)));
+        actions.extend(p.step(Input::Timer(Timer::Hold), ms(t0, 2800)));
+        actions.extend(p.step(
+            Input::Text {
+                utterance: 1,
+                text: "Let me check the release bill quickly.".into(),
+                is_final: false,
+            },
+            ms(t0, 2900),
+        ));
+        actions.extend(p.step(Input::Close, ms(t0, 3000)));
+        actions.extend(final_text(
+            &mut p,
+            1,
+            "Let me check the release bill quickly.",
+            ms(t0, 3050),
+        ));
+        assert!(
+            !actions
+                .iter()
+                .any(|a| matches!(a, Action::StopSpeech | Action::Cancel(_))),
+            "echo while thinking must not cancel: {actions:?}"
+        );
+        assert_eq!(p.state, State::Thinking);
+
+        // Real user speech while Thinking still cancels normally.
+        p.step(Input::Onset, ms(t0, 3100));
+        p.step(Input::Timer(Timer::Hold), ms(t0, 3500));
+        let a = p.step(
+            Input::Text {
+                utterance: 2,
+                text: "actually check staging instead".into(),
+                is_final: false,
+            },
+            ms(t0, 3600),
+        );
+        assert!(a.contains(&Action::StopSpeech), "{a:?}");
+        assert!(a.contains(&Action::Cancel(None)), "{a:?}");
+        assert_eq!(p.state, State::Listening);
+    }
+
+    #[test]
+    fn client_sink_speaking_times_out_without_a_played_report() {
+        let (mut p, t0) = policy(Sink::Client);
+        assert_eq!(p.start(), vec![Action::Window(false), Action::Window(true)]);
+        let ids = speaking(&mut p, t0, &["One two three."]);
+        // 10 packets * 1920 samples / 24_000 Hz = 800 ms audio + 2000 ms grace = 2800 ms.
+        for seq in 0..10 {
+            p.step(
+                Input::Packet {
+                    speech: ids[0],
+                    seq,
+                },
+                ms(t0, 1310 + u64::from(seq) * 10),
+            );
+        }
+        let a = p.step(
+            Input::SpeechFinished {
+                speech: ids[0],
+                done: true,
+            },
+            ms(t0, 1500),
+        );
+        assert_eq!(p.state, State::Speaking);
+        assert_eq!(
+            timer(&a, Timer::PlaybackTimeout),
+            Some(Some(Duration::from_millis(2800)))
+        );
+
+        // No PlayedSeq arrives; when PlaybackTimeout fires, Speaking releases to Listening.
+        let a = p.step(Input::Timer(Timer::PlaybackTimeout), ms(t0, 4300));
+        assert_eq!(p.state, State::Listening);
+        assert_eq!(p.ledger.heard(Sink::Client, None), 1);
+        assert!(a.contains(&Action::State(State::Listening)), "{a:?}");
+        assert!(
+            a.contains(&Action::VadThreshold(voice::vad::Gate::THRESHOLD)),
+            "{a:?}"
+        );
+        assert!(a.contains(&Action::Window(true)), "{a:?}");
+    }
+
+    #[test]
+    fn client_sink_echo_tracks_sentence_being_heard_when_synthesis_runs_ahead() {
+        let (mut p, t0) = policy(Sink::Client);
+        let ids = speaking(
+            &mut p,
+            t0,
+            &[
+                "Alpha release build looks clean.",
+                "Beta staging checks passed.",
+                "Gamma deploy is ready.",
+            ],
+        );
+        // Synthesis races ahead and publishes all three sentences before the
+        // client finishes playing the first one.
+        for (idx, (id, packets)) in ids.iter().zip([10u32, 5, 4]).enumerate() {
+            if idx > 0 {
+                p.step(Input::SpeechStarted(*id), ms(t0, 1400 + idx as u64 * 100));
+            }
+            for seq in 0..packets {
+                p.step(
+                    Input::Packet { speech: *id, seq },
+                    ms(t0, 1410 + idx as u64 * 100 + u64::from(seq)),
+                );
+            }
+            p.step(
+                Input::SpeechFinished {
+                    speech: *id,
+                    done: true,
+                },
+                ms(t0, 1450 + idx as u64 * 100),
+            );
+        }
+        assert_eq!(p.state, State::Speaking);
+        // Even though sentences 1 and 2 are already synthesised, sentence 0 is
+        // still being heard on the client, so its echo is still recognised.
+        assert_eq!(
+            p.classify_at("Alpha release build looks clean", ms(t0, 1800)),
+            Some(ResumeReason::Echo)
+        );
+        // Client finishes sentence 0 -> PlaybackTimeout re-arms for sentence 1 (5 * 80 ms + 2000 ms).
+        let a = p.step(
+            Input::PlayedSeq {
+                seq: 9,
+                speech: Some(ids[0]),
+            },
+            ms(t0, 2200),
+        );
+        assert_eq!(p.state, State::Speaking);
+        assert_eq!(
+            timer(&a, Timer::PlaybackTimeout),
+            Some(Some(Duration::from_millis(2400)))
+        );
+        // Client jumps straight to the last packet of sentence 2: FIFO marks 1 & 2 played.
+        let a = p.step(
+            Input::PlayedSeq {
+                seq: 3,
+                speech: Some(ids[2]),
+            },
+            ms(t0, 3000),
+        );
+        assert_eq!(p.state, State::Listening);
+        assert_eq!(p.ledger.heard(Sink::Client, None), 3);
+        assert_eq!(timer(&a, Timer::PlaybackTimeout), Some(None));
     }
 }

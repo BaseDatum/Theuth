@@ -201379,6 +201379,23 @@
           "x-theuth-aliases": [
             "playedSeq"
           ]
+        },
+        {
+          "name": "played_speech",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.input.SpeechId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": [
+            "playedSpeech"
+          ]
         }
       ],
       "result": {
