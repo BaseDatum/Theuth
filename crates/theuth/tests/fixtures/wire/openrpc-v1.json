@@ -64485,6 +64485,22 @@
         ],
         "type": "object"
       },
+      "method.agent.output.TimezonesResponse": {
+        "description": "Wire response for `timezones_get` and `timezones_set`.",
+        "properties": {
+          "zones": {
+            "description": "Ordered list of preferred IANA time zone names (1..=6, default `[\"UTC\"]`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "zones"
+        ],
+        "type": "object"
+      },
       "method.agent.output.Todo": {
         "description": "One item; identified by its exact text.",
         "properties": {
@@ -77612,6 +77628,22 @@
           "rows",
           "cols",
           "revision"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.TimezonesResponse": {
+        "description": "Wire response for `timezones_get` and `timezones_set`.",
+        "properties": {
+          "zones": {
+            "description": "Ordered list of preferred IANA time zone names (1..=6, default `[\"UTC\"]`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "zones"
         ],
         "type": "object"
       },
@@ -202718,6 +202750,52 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "roster"
+    },
+    {
+      "name": "timezones_get",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.TimezonesResponse"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.TimezonesResponse"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "timezones_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "zones",
+          "required": true,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.TimezonesResponse"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.TimezonesResponse"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
     },
     {
       "name": "title_effort",

@@ -90,6 +90,6 @@ mod tests {
             .expect("timezones_set descriptor");
         assert_eq!(set.params.len(), 1);
         assert_eq!(set.params[0].name, "zones");
-        assert!(set.params[0].required);
+        assert!(!set.params[0].optional);
     }
 }
