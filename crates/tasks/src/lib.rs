@@ -1812,6 +1812,73 @@ pub async fn declare_wire(rt: &runtime::Runtime) -> anyhow::Result<()> {
     rt.register_wire_event::<TaskChanged>().await
 }
 
+/// Tables of `tasks.sqlite` replicated across the mesh.
+pub const REPLICATED_TABLES: &[&str] = &["tasks", "wakes", "answered", "packets"];
+
+/// Replicated merge policy for `tasks.state`:
+///
+/// - Terminal states (`done`, `cancelled`) win over concurrent non-terminal
+///   writes (`backlog`, `todo`, `doing`, `review`, `blocked`) even when the
+///   non-terminal write carries a newer HLC.
+/// - Reopening is an explicit user action that observes the terminal row and
+///   atomically records that prior row HLC in `tasks.reopened_after`. A
+///   non-terminal write beats a terminal write at `terminal_hlc` if and only
+///   if `reopened_after >= terminal_hlc` and the non-terminal write's own HLC
+///   is strictly greater than `terminal_hlc`.
+/// - Writes in the same class (both non-terminal, or both terminal such as
+///   `done` vs `cancelled`) fall back to standard HLC last-writer-wins.
+struct StateMergePolicy;
+
+fn is_terminal_state(val: &replica::ColumnValue) -> bool {
+    matches!(val.as_str(), Some("done" | "cancelled"))
+}
+
+impl replica::ColumnMerge for StateMergePolicy {
+    fn context_columns(&self) -> &'static [&'static str] {
+        &["reopened_after"]
+    }
+
+    fn wins(&self, ctx: &replica::ColumnMergeContext<'_>) -> bool {
+        let local_term = is_terminal_state(ctx.local_value);
+        let incoming_term = is_terminal_state(ctx.incoming_value);
+        if local_term == incoming_term {
+            return ctx.incoming_hlc > ctx.local_hlc;
+        }
+        let reopened_after = ctx
+            .context
+            .get("reopened_after")
+            .and_then(replica::ColumnValue::as_str)
+            .and_then(replica::Hlc::parse);
+        if incoming_term {
+            let local_reopened = reopened_after
+                .as_ref()
+                .is_some_and(|ra| ra >= ctx.incoming_hlc && ctx.local_hlc > ctx.incoming_hlc);
+            !local_reopened
+        } else {
+            reopened_after
+                .as_ref()
+                .is_some_and(|ra| ra >= ctx.local_hlc && ctx.incoming_hlc > ctx.local_hlc)
+        }
+    }
+}
+
+/// Custom [`replica::ColumnMerge`] policy for `tasks.state` (terminal states win
+/// over concurrent non-terminal writes; explicit reopens still propagate).
+pub fn state_merge_policy() -> Arc<dyn replica::ColumnMerge> {
+    Arc::new(StateMergePolicy)
+}
+
+/// Attach `store` to a [`replica::Engine`] with the tasks merge policies
+/// installed. Used by multi-node tests; [`TasksPlugin`] registers the same
+/// policy on the process-wide replica actor before calling [`replica::attach`].
+pub async fn attach_replica(
+    engine: &Arc<replica::Engine>,
+    store: &store::Store,
+) -> anyhow::Result<replica::ReplicaHandle> {
+    engine.set_column_merge("tasks", "state", state_merge_policy());
+    engine.attach(store.pool(), REPLICATED_TABLES).await
+}
+
 /// The plugin: reads `tasks`, opens the store, spawns [`Tasks`] as
 /// [`TASKS_ACTOR`], starts the dispatch and sweep ticks, registers
 /// [`ScheduleTasks`] with the schedule actor and the seven tools with the
@@ -1842,7 +1909,10 @@ impl runtime::Plugin for TasksPlugin {
             }
         };
         let actor_store = store.clone();
-        match replica::attach(store.pool(), &["tasks", "wakes", "answered", "packets"]).await {
+        if let Err(e) = replica::set_column_merge("tasks", "state", state_merge_policy()).await {
+            tracing::debug!("tasks: state merge policy not registered ({e})");
+        }
+        match replica::attach(store.pool(), REPLICATED_TABLES).await {
             Ok(handle) => {
                 tracing::info!("tasks: tasks, wakes, answered and packets replicate");
                 // 182 M1: homes of open tasks reach a peer that attached the
@@ -2253,7 +2323,7 @@ mod tests {
     }
 
     /// A stale `doing` checkout with a probe that asks back into the actor.
-    async fn asking_rig() -> (ActorRef<Tasks>, Arc<AskingProbe>, TaskId) {
+    async fn asking_rig() -> (ActorRef<Tasks>, Arc<AskingProbe>, TaskId, tempfile::TempDir) {
         let mut r = ledger::tests::rig().await;
         let t = r.task("agent:ops").await;
         r.ledger
@@ -2272,7 +2342,7 @@ mod tests {
             escalations: Default::default(),
         });
         probe.tasks.set(actor.clone()).ok().unwrap();
-        (actor, probe, t.id)
+        (actor, probe, t.id, r._dir)
     }
 
     async fn orphaned(actor: &ActorRef<Tasks>, id: &TaskId) -> bool {
@@ -2291,7 +2361,7 @@ mod tests {
     /// the probe runs off it, the inbound ask answers and the sweep applies.
     #[tokio::test]
     async fn sweep_probe_may_ask_tasks_back() {
-        let (actor, probe, id) = asking_rig().await;
+        let (actor, probe, id, _dir) = asking_rig().await;
         probe.gate.notify_one();
         actor.tell(Sweep).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), probe.asked.notified())
@@ -2311,7 +2381,7 @@ mod tests {
     /// probe is still out (its ask into tasks pending behind the gate).
     #[tokio::test]
     async fn episode_closing_answers_while_probe_is_out() {
-        let (actor, probe, id) = asking_rig().await;
+        let (actor, probe, id, _dir) = asking_rig().await;
         actor.tell(Sweep).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), probe.asked.notified())
             .await

@@ -3,8 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Mutex;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -54,10 +53,18 @@ pub struct WriteCharge {
     pub used: u32,
 }
 
+struct LocalClock {
+    origin: String,
+    state: Mutex<(u64, u32)>,
+}
+
 /// Handle to `<data_dir>/tasks.sqlite`. Cheap to clone.
 #[derive(Clone)]
 pub struct Store {
     pool: SqlitePool,
+    /// Optional per-store HLC origin and clock state (used in multi-node tests
+    /// so in-process stores stamp distinct origins with independent clocks).
+    local_clock: Option<Arc<LocalClock>>,
 }
 
 /// One `tasks` row as sqlite hands it back.
@@ -189,7 +196,57 @@ impl Store {
         {
             tracing::warn!("tasks: auto_vacuum migration failed: {e:#}; continuing");
         }
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            local_clock: None,
+        })
+    }
+
+    /// Return a handle to the same pool that stamps `hlc` with an independent
+    /// per-store clock and `origin` instead of the process-wide static.
+    pub fn with_hlc_origin(mut self, origin: impl Into<String>) -> Self {
+        self.local_clock = Some(Arc::new(LocalClock {
+            origin: origin.into(),
+            state: Mutex::new((0, 0)),
+        }));
+        self
+    }
+
+    fn stamp_hlc(&self, now_ms: u64, observed: Option<&replica::Hlc>) -> String {
+        let tick = |g: &mut (u64, u32)| {
+            if let Some(seen) = observed
+                && (seen.wall_ms, seen.counter) > *g
+            {
+                *g = (seen.wall_ms, seen.counter);
+            }
+            if now_ms > g.0 {
+                *g = (now_ms, 0);
+            } else {
+                g.1 += 1;
+            }
+            *g
+        };
+        if let Some(clk) = &self.local_clock {
+            let mut g = clk.state.lock().unwrap_or_else(|e| e.into_inner());
+            let (wall_ms, counter) = tick(&mut g);
+            replica::Hlc {
+                wall_ms,
+                counter,
+                origin: replica::PeerId(clk.origin.clone()),
+            }
+            .to_text()
+        } else {
+            let mut g = HLC.lock().unwrap_or_else(|e| e.into_inner());
+            let (wall_ms, counter) = tick(&mut g);
+            replica::Hlc {
+                wall_ms,
+                counter,
+                origin: replica::PeerId(
+                    HLC_ORIGIN.get().map_or("local", String::as_str).to_owned(),
+                ),
+            }
+            .to_text()
+        }
     }
 
     /// The underlying pool (`replica::attach` takes it).
@@ -202,6 +259,17 @@ impl Store {
     /// so an unrelated write never re-announces a `home` or `checkout` this
     /// engine merely holds (possibly stale) under a fresh clock.
     pub async fn put(&self, t: &Task) -> anyhow::Result<()> {
+        self.put_inner(t, false).await
+    }
+
+    /// Like [`Self::put`], recording the row's previously observed `hlc` in
+    /// `reopened_after` atomically with the new `state` so the `tasks.state`
+    /// merge policy recognizes an explicit reopen out of `done`/`cancelled`.
+    pub async fn put_reopen(&self, t: &Task) -> anyhow::Result<()> {
+        self.put_inner(t, true).await
+    }
+
+    async fn put_inner(&self, t: &Task, reopen: bool) -> anyhow::Result<()> {
         static SET: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
             COLS.split(',')
                 .map(str::trim)
@@ -211,42 +279,66 @@ impl Store {
                 .collect::<Vec<_>>()
                 .join(", ")
         });
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO tasks ({COLS}, hlc) VALUES \
-             (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28) \
-             ON CONFLICT(id) DO UPDATE SET {}",
-            *SET
-        )))
-        .bind(&t.id.0)
-        .bind(&t.title)
-        .bind(&t.brief)
-        .bind(t.owner.to_string())
-        .bind(t.state.as_str())
-        .bind(t.reviewer.as_ref().map(ToString::to_string))
-        .bind(serde_json::to_string(&t.blockers)?)
-        .bind(t.parent.as_ref().map(|p| p.0.as_str()))
-        .bind(&t.project)
-        .bind(&t.where_)
-        .bind(&t.harness)
-        .bind(serde_json::to_string(&t.external)?)
-        .bind(&t.thread)
-        .bind(t.checkout.as_ref().map(serde_json::to_string).transpose()?)
-        .bind(t.schedule.as_ref().map(|s| s.0.as_str()))
-        .bind(t.schedule.as_ref().map(|s| s.1 as i64))
-        .bind(&t.created_by)
-        .bind(t.created_ms as i64)
-        .bind(t.updated_ms as i64)
-        .bind(t.no_progress_count as i64)
-        .bind(t.next_wake_after_ms.map(|v| v as i64))
-        .bind(&t.done_when)
-        .bind(serde_json::to_string(&t.attachments)?)
-        .bind(t.priority.as_str())
-        .bind(&t.home)
-        .bind(serde_json::to_string(&t.resolved_blockers)?)
-        .bind(&t.accent)
-        .bind(hlc(t.updated_ms))
-        .execute(&self.pool)
-        .await?;
+        let mut conn = self.pool.acquire().await?;
+        let prev_hlc_text: Option<String> =
+            sqlx::query_scalar("SELECT hlc FROM tasks WHERE id = ?")
+                .bind(&t.id.0)
+                .fetch_optional(&mut *conn)
+                .await?
+                .flatten();
+        let prev_hlc = prev_hlc_text.as_deref().and_then(replica::Hlc::parse);
+        let next_hlc = self.stamp_hlc(t.updated_ms, prev_hlc.as_ref());
+        let sql = if reopen {
+            format!(
+                "INSERT INTO tasks ({COLS}, hlc) VALUES \
+                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28) \
+                 ON CONFLICT(id) DO UPDATE SET {}, \
+                 reopened_after = CASE \
+                     WHEN ?29 IS NOT NULL AND (tasks.reopened_after IS NULL OR ?29 > tasks.reopened_after) \
+                     THEN ?29 ELSE tasks.reopened_after END",
+                *SET
+            )
+        } else {
+            format!(
+                "INSERT INTO tasks ({COLS}, hlc) VALUES \
+                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28) \
+                 ON CONFLICT(id) DO UPDATE SET {}",
+                *SET
+            )
+        };
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(&t.id.0)
+            .bind(&t.title)
+            .bind(&t.brief)
+            .bind(t.owner.to_string())
+            .bind(t.state.as_str())
+            .bind(t.reviewer.as_ref().map(ToString::to_string))
+            .bind(serde_json::to_string(&t.blockers)?)
+            .bind(t.parent.as_ref().map(|p| p.0.as_str()))
+            .bind(&t.project)
+            .bind(&t.where_)
+            .bind(&t.harness)
+            .bind(serde_json::to_string(&t.external)?)
+            .bind(&t.thread)
+            .bind(t.checkout.as_ref().map(serde_json::to_string).transpose()?)
+            .bind(t.schedule.as_ref().map(|s| s.0.as_str()))
+            .bind(t.schedule.as_ref().map(|s| s.1 as i64))
+            .bind(&t.created_by)
+            .bind(t.created_ms as i64)
+            .bind(t.updated_ms as i64)
+            .bind(t.no_progress_count as i64)
+            .bind(t.next_wake_after_ms.map(|v| v as i64))
+            .bind(&t.done_when)
+            .bind(serde_json::to_string(&t.attachments)?)
+            .bind(t.priority.as_str())
+            .bind(&t.home)
+            .bind(serde_json::to_string(&t.resolved_blockers)?)
+            .bind(&t.accent)
+            .bind(&next_hlc);
+        if reopen {
+            q = q.bind(prev_hlc_text.as_deref());
+        }
+        q.execute(&mut *conn).await?;
         Ok(())
     }
 

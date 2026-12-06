@@ -31,7 +31,11 @@ use sqlx::SqlitePool;
 
 pub use engine::{Clock, Engine, ReplicaHandle, Stats, stats};
 pub use sync::{caught_up_with, plugins_started};
-pub use types::{ByteStream, Change, ChangeBatch, Hlc, PeerEvent, PeerId, Transport};
+pub use types::{
+    ByteStream, Change, ChangeBatch, ColumnMerge, ColumnMergeContext, Hlc, PeerEvent, PeerId,
+    Transport,
+};
+pub use value::ColumnValue;
 
 /// Registry name of the [`Replica`] actor.
 pub const REPLICA_ACTOR: &str = "replica";
@@ -100,6 +104,16 @@ pub struct Attach {
     pub tables: Vec<String>,
 }
 
+/// `ask` → `()`: register a custom [`ColumnMerge`] policy on the actor's engine.
+pub struct RegisterColumnMerge {
+    /// Replicated table name.
+    pub table: String,
+    /// Replicated column name.
+    pub column: String,
+    /// Merge policy overriding default HLC LWW for `(table, column)`.
+    pub policy: Arc<dyn ColumnMerge>,
+}
+
 /// `ask` → the handle: what [`files::mirror`] sends the actor.
 pub struct Mirror {
     /// The plugin's pool.
@@ -110,6 +124,25 @@ pub struct Mirror {
     pub table: String,
     /// 185: local names and same-name clashes ([`files::Policy`]).
     pub policy: Option<std::sync::Arc<dyn files::Policy>>,
+}
+
+/// Register a custom [`ColumnMerge`] policy for `(table, column)` on the
+/// running replica actor. Call before [`attach`] so parked changes replayed
+/// on attach observe the policy.
+pub async fn set_column_merge(
+    table: &str,
+    column: &str,
+    policy: Arc<dyn ColumnMerge>,
+) -> anyhow::Result<()> {
+    let actor = actor().ok_or_else(|| anyhow::anyhow!("replica plugin is not running"))?;
+    actor
+        .ask(RegisterColumnMerge {
+            table: table.to_owned(),
+            column: column.to_owned(),
+            policy,
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("replica actor: {e}"))
 }
 
 /// Mark `tables` of `pool` as replicated: install the change capture and
@@ -161,6 +194,18 @@ impl Message<GetTransport> for Replica {
 
     async fn handle(&mut self, _: GetTransport, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         self.engine.transport()
+    }
+}
+
+impl Message<RegisterColumnMerge> for Replica {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: RegisterColumnMerge,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.engine.set_column_merge(m.table, m.column, m.policy);
     }
 }
 
