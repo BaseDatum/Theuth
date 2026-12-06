@@ -13,6 +13,8 @@ use crate::{ResumeReason, Sink, State, TalkConfig};
 
 /// One Opus/Mimi packet on the client sink: 80 ms = 1920 samples at `voice::out::RATE` (24 kHz).
 const CLIENT_PACKET_SAMPLES: u64 = 1920;
+/// Duration of one client-sink packet in milliseconds (80 ms).
+const CLIENT_PACKET_MS: u64 = CLIENT_PACKET_SAMPLES * 1000 / voice::out::RATE as u64;
 /// Grace added to a sentence's audio duration on the client sink before assuming
 /// a lost `played_seq` report so the talk cannot wedge in `Speaking`.
 const PLAYBACK_TIMEOUT_GRACE: Duration = Duration::from_secs(2);
@@ -208,6 +210,8 @@ pub struct Sentence {
     remote_played_seq: Option<u32>,
     /// Client sink: client confirmed the last packet was played (or fallback timed out).
     remote_played: bool,
+    /// Instant `SpeechStarted` arrived for this sentence (client-sink playback estimate).
+    started_at: Option<Instant>,
 }
 
 /// The turn ledger (76 §4.6): what was generated and what was heard.
@@ -312,6 +316,7 @@ impl Ledger {
         }
         if let Some(i) = next_unplayed(&self.sentences) {
             let s = &mut self.sentences[i];
+            s.remote_played_seq = Some(s.remote_played_seq.map_or(seq, |prev| prev.max(seq)));
             if s.status == Status::Played && s.last_seq.is_some_and(|last| seq >= last) {
                 s.remote_played = true;
                 finished.push(s.text.clone());
@@ -345,6 +350,56 @@ fn playback_timeout(s: &Sentence) -> Duration {
     Duration::from_millis(audio_ms) + PLAYBACK_TIMEOUT_GRACE
 }
 
+/// Client sink: `(heard_packets, total_packets)` for a sentence not yet
+/// confirmed fully played. Uses the last reported `PlayedSeq` (+ 1) when
+/// present; otherwise estimates from elapsed time since `SpeechStarted` at
+/// [`CLIENT_PACKET_MS`] (80 ms) per packet, clamped to published packets.
+fn client_heard_packets(s: &Sentence, now: Option<Instant>) -> (u64, u64) {
+    if !matches!(s.status, Status::Playing | Status::Played) {
+        return (0, 0);
+    }
+    let Some(last) = s.last_seq else {
+        return (0, 0);
+    };
+    let total = u64::from(last) + 1;
+    let heard = if let Some(seq) = s.remote_played_seq {
+        (u64::from(seq) + 1).min(total)
+    } else if let (Some(started), Some(now)) = (s.started_at, now) {
+        let elapsed_ms = now.saturating_duration_since(started).as_millis() as u64;
+        (elapsed_ms / CLIENT_PACKET_MS).min(total)
+    } else {
+        0
+    };
+    (heard, total)
+}
+
+/// Map `heard_packets` out of `total_packets` to a word-boundary prefix of
+/// `text`, never slicing inside a word or UTF-8 code point.
+fn heard_prefix(text: &str, heard_packets: u64, total_packets: u64) -> &str {
+    let trimmed = text.trim();
+    if heard_packets == 0 || total_packets == 0 || trimmed.is_empty() {
+        return "";
+    }
+    if heard_packets >= total_packets {
+        return trimmed;
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.is_empty() {
+        return "";
+    }
+    let keep_words = ((words.len() as u64)
+        .saturating_mul(heard_packets)
+        .saturating_add(total_packets / 2)
+        / total_packets)
+        .clamp(1, words.len() as u64) as usize;
+    if keep_words >= words.len() {
+        return trimmed;
+    }
+    let last = words[keep_words - 1];
+    let end = (last.as_ptr() as usize - trimmed.as_ptr() as usize) + last.len();
+    &trimmed[..end]
+}
+
 /// The candidate utterance while the agent speaks (76 §0.6).
 #[derive(Debug)]
 struct Candidate {
@@ -354,6 +409,8 @@ struct Candidate {
     utterance: Option<u32>,
     /// First partial (or final) text.
     text: Option<String>,
+    /// Whether `text` came from a final transcript (no later final will arrive).
+    is_final: bool,
     /// Stage 1 reached: the player is paused (or `hold: none` let it run).
     holding: bool,
     /// The gate closed already.
@@ -405,6 +462,9 @@ pub struct Policy {
     /// Client sink: ledger index of the sentence `Timer::PlaybackTimeout` is
     /// currently armed for.
     playback_timeout_for: Option<usize>,
+    /// Last `now` passed to [`Policy::step`] (used by [`Policy::commit`] for
+    /// client-sink elapsed playback estimation without wall clock).
+    last_now: Option<Instant>,
 }
 
 impl Policy {
@@ -432,6 +492,7 @@ impl Policy {
             window: true,
             echo_tail: Vec::new(),
             playback_timeout_for: None,
+            last_now: None,
         }
     }
 
@@ -550,6 +611,7 @@ impl Policy {
 
     /// One input in; the actions out, in order.
     pub fn step(&mut self, input: Input, now: Instant) -> Vec<Action> {
+        self.last_now = Some(now);
         let mut out = Vec::new();
         match input {
             Input::Onset => self.onset(now, &mut out),
@@ -588,6 +650,7 @@ impl Policy {
                 if let Some(i) = self.ledger.index_of(speech) {
                     let s = &mut self.ledger.sentences[i];
                     s.status = Status::Playing;
+                    s.started_at.get_or_insert(now);
                     out.push(Action::Saying {
                         speech,
                         text: s.text.clone(),
@@ -699,6 +762,7 @@ impl Policy {
                     onset: now,
                     utterance: None,
                     text: None,
+                    is_final: false,
                     holding: false,
                     closed: false,
                 });
@@ -776,16 +840,22 @@ impl Policy {
             && self.classify_at(&text, now) == Some(ResumeReason::Noise);
         if let Some(c) = self.candidate.as_mut().filter(|_| !discarded) {
             c.utterance.get_or_insert(utterance);
-            if c.utterance == Some(utterance) && c.text.is_none() {
-                if !text.is_empty() && !wordless {
+            if c.utterance == Some(utterance) {
+                if is_final {
+                    c.is_final = true;
+                    if !text.is_empty() {
+                        c.text = Some(text.clone());
+                    }
+                    if c.holding {
+                        self.settle(now, out);
+                        return;
+                    }
+                } else if c.text.is_none() && !text.is_empty() && !wordless {
                     c.text = Some(text.clone());
                     if c.holding {
                         self.settle(now, out);
                         return;
                     }
-                } else if is_final && c.holding {
-                    self.settle(now, out);
-                    return;
                 }
             }
         }
@@ -947,7 +1017,7 @@ impl Policy {
                 // The dismissed utterance's later text is not a turn. The gate
                 // must close and reopen before another candidate is held —
                 // `onset` is the only place one is created.
-                self.discard = c.utterance.filter(|_| !c.closed);
+                self.discard = c.utterance.filter(|_| !c.is_final);
                 self.set(State::Speaking, out);
                 self.maybe_listen(out);
                 self.maybe_work(out);
@@ -955,11 +1025,11 @@ impl Policy {
             None => {
                 // The candidate is the first utterance of the next turn.
                 self.turn_start = Some(c.onset);
-                if c.closed {
+                if c.closed || c.is_final {
                     self.turn_end = Some(now);
                 }
                 self.cut_text = c.text.clone();
-                if let Some(t) = c.text.filter(|t| !t.is_empty() && c.closed) {
+                if let Some(t) = c.text.filter(|t| !t.is_empty() && c.is_final) {
                     self.pending.push(t);
                 }
                 out.push(Action::Commit);
@@ -971,16 +1041,31 @@ impl Policy {
     pub fn commit(&mut self, played: Option<Played>) -> Vec<Action> {
         let mut out = Vec::new();
         let played = self.played.take().or(played);
-        let heard = self.ledger.heard(self.sink, played);
+        let full_heard = self.ledger.heard(self.sink, played);
         // 145 §0.6: harness speech was never the model's words.
-        let kept = self.ledger.sentences[..heard]
+        let mut kept_parts: Vec<&str> = self.ledger.sentences[..full_heard]
             .iter()
             .filter(|s| !s.harness)
             .map(|s| s.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
+            .collect();
+        let mut heard = full_heard;
+        if self.sink == Sink::Client
+            && let Some(s) = self.ledger.sentences.get(full_heard)
+        {
+            let (heard_packets, total_packets) = client_heard_packets(s, self.last_now);
+            if heard_packets > 0 {
+                heard += 1;
+                if !s.harness {
+                    let prefix = heard_prefix(&s.text, heard_packets, total_packets);
+                    if !prefix.is_empty() {
+                        kept_parts.push(prefix);
+                    }
+                }
+            }
+        }
+        let kept = kept_parts.join(" ");
         let dropped = self.ledger.sentences.len() - heard;
-        for s in &mut self.ledger.sentences[heard..] {
+        for s in &mut self.ledger.sentences[full_heard..] {
             s.status = Status::Dropped;
         }
         self.cancel_playback_timeout(&mut out);
@@ -1022,7 +1107,7 @@ impl Policy {
                 candidate = c.text.as_deref().unwrap_or(""),
                 "talk: dropped echo while thinking"
             );
-            self.discard = c.utterance.filter(|_| !c.closed);
+            self.discard = c.utterance.filter(|_| !c.is_final);
             return;
         }
         out.push(Action::StopSpeech);
@@ -1032,7 +1117,7 @@ impl Policy {
         self.cancel_playback_timeout(out);
         self.reset_md();
         self.turn_start = Some(c.onset);
-        if let Some(t) = c.text.filter(|t| !t.is_empty() && c.closed) {
+        if let Some(t) = c.text.filter(|t| !t.is_empty() && c.is_final) {
             self.turn_end = Some(now);
             self.pending.push(t);
         }
@@ -1176,6 +1261,7 @@ impl Policy {
             last_seq: None,
             remote_played_seq: None,
             remote_played: false,
+            started_at: None,
         });
         out.push(Action::Speak {
             index: self.ledger.sentences.len() - 1,
@@ -1546,6 +1632,7 @@ mod tests {
             last_seq: None,
             remote_played_seq: None,
             remote_played: false,
+            started_at: None,
         });
         p.ledger.sentences.push(Sentence {
             text: "Two tests were skipped on the way.".into(),
@@ -1555,6 +1642,7 @@ mod tests {
             last_seq: None,
             remote_played_seq: None,
             remote_played: false,
+            started_at: None,
         });
         use ResumeReason::*;
         assert_eq!(p.classify("Yeah."), Some(Backchannel));
@@ -1596,6 +1684,7 @@ mod tests {
                 last_seq: None,
                 remote_played_seq: None,
                 remote_played: false,
+                started_at: None,
             });
         }
         let at = |id: Option<SpeechId>| {
@@ -1628,6 +1717,7 @@ mod tests {
                 last_seq: Some([4, 9, 2, 7][i]),
                 remote_played_seq: None,
                 remote_played: false,
+                started_at: None,
             });
         }
         p.step(
@@ -2926,20 +3016,39 @@ mod tests {
         );
         assert_eq!(p.state, State::Speaking);
 
-        // Echo heard while the sentence is still playing on the client.
+        // Echo heard while the sentence is still playing on the client: fire Hold so
+        // the candidate reaches stage 2 (decide -> is_echo_at) instead of being
+        // dropped as shorter than barge_in_min_ms.
         let mut actions = Vec::new();
         actions.extend(p.step(Input::Onset, ms(t0, 1700)));
-        actions.extend(final_text(&mut p, 1, sentence, ms(t0, 1900)));
-        actions.extend(p.step(Input::Timer(Timer::EndOfTurn), ms(t0, 2200)));
+        actions.extend(p.step(Input::Timer(Timer::Hold), ms(t0, 2100)));
+        assert_eq!(p.state, State::Holding);
+        let text_actions = final_text(&mut p, 1, sentence, ms(t0, 2150));
+        if text_actions.contains(&Action::Commit) {
+            actions.extend(text_actions);
+            actions.extend(p.commit(None));
+        } else {
+            actions.extend(text_actions);
+        }
+        actions.extend(p.step(Input::Close, ms(t0, 2200)));
+        actions.extend(p.step(Input::Timer(Timer::EndOfTurn), ms(t0, 2250)));
         assert!(
-            !actions.iter().any(|a| matches!(a, Action::Submit { .. })),
-            "echo while playing must not submit: {actions:?}"
+            actions.contains(&Action::Resume {
+                reason: ResumeReason::Echo,
+                text: Some(sentence.into()),
+            }),
+            "echo while playing must be rejected by the echo check: {actions:?}"
+        );
+        assert!(
+            !actions
+                .iter()
+                .any(|a| matches!(a, Action::Commit | Action::Submit { .. })),
+            "echo while playing must not commit or submit: {actions:?}"
         );
         assert_eq!(p.state, State::Speaking);
 
         // Client finishes playback -> Listening, but room echo within ECHO_TAIL
         // (even slightly misheard by STT) is still dropped before Submit.
-        p.step(Input::Close, ms(t0, 2250));
         p.step(
             Input::PlayedSeq {
                 seq: 9,
@@ -3218,7 +3327,9 @@ mod tests {
         );
         assert!(a.contains(&Action::Commit), "{a:?}");
         let a = p.commit(None);
-        // The same cuts as on the device sink, after the playback fallback is cancelled.
+        // 900 ms elapsed since SpeechStarted (1300 -> 2200) across 10 packets (800 ms):
+        // the elapsed-time estimate clamps to all 10 published packets, so the full
+        // sentence is kept in history rather than erased.
         assert_eq!(
             a,
             vec![
@@ -3226,11 +3337,11 @@ mod tests {
                 Action::StopSpeech,
                 Action::Trim {
                     turn: 7,
-                    keep: String::new()
+                    keep: "Let me check the release build quickly.".into()
                 },
                 Action::Interrupted {
-                    heard: 0,
-                    dropped: 1,
+                    heard: 1,
+                    dropped: 0,
                     text: Some("wait, stop".into()),
                 },
                 Action::State(State::Listening),
@@ -3310,5 +3421,266 @@ mod tests {
             "real words inside the echo tail must be submitted, not dropped: {acts:?}"
         );
         assert_eq!(p.state, State::Thinking);
+    }
+
+    #[test]
+    fn barge_in_final_before_close_is_not_lost() {
+        for sink in [Sink::Device, Sink::Client] {
+            let (mut p, t0) = policy(sink);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            p.step(Input::Onset, ms(t0, 1700));
+            p.step(Input::Timer(Timer::Hold), ms(t0, 2100));
+            assert_eq!(p.state, State::Holding);
+            // STT final arrives BEFORE the VAD gate closes.
+            let a = final_text(&mut p, 1, "stop, wrong one", ms(t0, 2200));
+            assert!(a.contains(&Action::Commit), "{sink:?}: {a:?}");
+            let commit_actions = p.commit(None);
+            p.step(Input::Close, ms(t0, 2300));
+            let a = p.step(Input::Timer(Timer::EndOfTurn), ms(t0, 3000));
+            assert!(
+                a.iter().any(|x| matches!(
+                    x,
+                    Action::Submit { text, interrupted: true }
+                        if text.ends_with(", interrupted] stop, wrong one")
+                )),
+                "{sink:?}: cut-in final before Close must submit as interrupted: {a:?}"
+            );
+            assert!(
+                timer(&commit_actions, Timer::EndOfTurn).is_some(),
+                "{sink:?}: commit must arm EndOfTurn when cut-in is already final: {commit_actions:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn client_sink_cut_keeps_reported_played_packets() {
+        let (mut p, t0) = policy(Sink::Client);
+        let sentence = "One two three four five six seven eight nine ten.";
+        let ids = speaking(&mut p, t0, &[sentence]);
+        for seq in 0..10 {
+            p.step(
+                Input::Packet {
+                    speech: ids[0],
+                    seq,
+                },
+                ms(t0, 1310 + u64::from(seq) * 10),
+            );
+        }
+        p.step(
+            Input::SpeechFinished {
+                speech: ids[0],
+                done: true,
+            },
+            ms(t0, 1500),
+        );
+        // Client reports packets 0..=5 (6 of 10) played.
+        p.step(
+            Input::PlayedSeq {
+                seq: 5,
+                speech: Some(ids[0]),
+            },
+            ms(t0, 1800),
+        );
+        p.step(Input::Onset, ms(t0, 1850));
+        p.step(Input::Timer(Timer::Hold), ms(t0, 2250));
+        let a = p.step(
+            Input::Text {
+                utterance: 1,
+                text: "wait, stop".into(),
+                is_final: false,
+            },
+            ms(t0, 2300),
+        );
+        assert!(a.contains(&Action::Commit), "{a:?}");
+        let a = p.commit(None);
+        let kept = a
+            .iter()
+            .find_map(|x| match x {
+                Action::Trim { keep, .. } => Some(keep.as_str()),
+                _ => None,
+            })
+            .expect("expected Trim action");
+        assert_eq!(kept, "One two three four five six");
+        let heard = a
+            .iter()
+            .find_map(|x| match x {
+                Action::Interrupted { heard, .. } => Some(*heard),
+                _ => None,
+            })
+            .expect("expected Interrupted action");
+        assert!(
+            heard > 0,
+            "expected Interrupted.heard > 0, got {heard}: {a:?}"
+        );
+    }
+
+    #[test]
+    fn client_sink_cut_without_played_report_estimates_from_elapsed_time() {
+        let (mut p, t0) = policy(Sink::Client);
+        let sentence = "One two three four five six seven eight nine ten.";
+        let ids = speaking(&mut p, t0, &[sentence]);
+        // SpeechStarted happened at ms(t0, 1300). 10 packets = 800 ms audio.
+        for seq in 0..10 {
+            p.step(
+                Input::Packet {
+                    speech: ids[0],
+                    seq,
+                },
+                ms(t0, 1310 + u64::from(seq) * 10),
+            );
+        }
+        p.step(
+            Input::SpeechFinished {
+                speech: ids[0],
+                done: true,
+            },
+            ms(t0, 1450),
+        );
+        // No PlayedSeq arrives; user cuts in 480 ms after SpeechStarted (6 of 10 packets).
+        p.step(Input::Onset, ms(t0, 1350));
+        p.step(Input::Timer(Timer::Hold), ms(t0, 1750));
+        let a = p.step(
+            Input::Text {
+                utterance: 1,
+                text: "wait, stop".into(),
+                is_final: false,
+            },
+            ms(t0, 1780),
+        );
+        assert!(a.contains(&Action::Commit), "{a:?}");
+        let a = p.commit(None);
+        let kept = a
+            .iter()
+            .find_map(|x| match x {
+                Action::Trim { keep, .. } => Some(keep.as_str()),
+                _ => None,
+            })
+            .expect("expected Trim action");
+        assert_eq!(kept, "One two three four five six");
+        let heard = a
+            .iter()
+            .find_map(|x| match x {
+                Action::Interrupted { heard, .. } => Some(*heard),
+                _ => None,
+            })
+            .expect("expected Interrupted action");
+        assert!(
+            heard > 0,
+            "expected Interrupted.heard > 0, got {heard}: {a:?}"
+        );
+    }
+
+    #[test]
+    fn client_sink_heard_prefix_word_boundaries_and_multi_sentence() {
+        // Word-boundary and UTF-8 safety (never slices mid-char or mid-word).
+        assert_eq!(heard_prefix("café résumé naïve über", 1, 2), "café résumé");
+        assert_eq!(heard_prefix("café résumé naïve über", 0, 4), "");
+        assert_eq!(
+            heard_prefix("café résumé naïve über", 10, 4),
+            "café résumé naïve über"
+        );
+        assert_eq!(heard_prefix("こんにちは世界", 1, 10), "こんにちは世界");
+
+        // Multi-sentence: sentence 0 confirmed played, sentence 1 partially played, sentence 2 queued.
+        let (mut p, t0) = policy(Sink::Client);
+        let ids = speaking(
+            &mut p,
+            t0,
+            &[
+                "First sentence complete.",
+                "One two three four five six seven eight nine ten.",
+                "Third never heard.",
+            ],
+        );
+        for seq in 0..4 {
+            p.step(
+                Input::Packet {
+                    speech: ids[0],
+                    seq,
+                },
+                ms(t0, 1310 + u64::from(seq) * 10),
+            );
+        }
+        p.step(
+            Input::SpeechFinished {
+                speech: ids[0],
+                done: true,
+            },
+            ms(t0, 1400),
+        );
+        p.step(
+            Input::PlayedSeq {
+                seq: 3,
+                speech: Some(ids[0]),
+            },
+            ms(t0, 1650),
+        );
+        p.step(Input::SpeechStarted(ids[1]), ms(t0, 1700));
+        for seq in 0..10 {
+            p.step(
+                Input::Packet {
+                    speech: ids[1],
+                    seq,
+                },
+                ms(t0, 1710 + u64::from(seq) * 10),
+            );
+        }
+        p.step(
+            Input::SpeechFinished {
+                speech: ids[1],
+                done: true,
+            },
+            ms(t0, 1850),
+        );
+        p.step(
+            Input::PlayedSeq {
+                seq: 4,
+                speech: Some(ids[1]),
+            },
+            ms(t0, 2100),
+        );
+        let a = p.commit(None);
+        assert!(
+            a.contains(&Action::Trim {
+                turn: 7,
+                keep: "First sentence complete. One two three four five".into(),
+            }),
+            "{a:?}"
+        );
+        assert!(
+            a.contains(&Action::Interrupted {
+                heard: 2,
+                dropped: 1,
+                text: None,
+            }),
+            "{a:?}"
+        );
+
+        // Zero elapsed time and no PlayedSeq keeps nothing (heard == 0).
+        let (mut p, t0) = policy(Sink::Client);
+        let ids = speaking(&mut p, t0, &["One two three four."]);
+        p.step(
+            Input::Packet {
+                speech: ids[0],
+                seq: 0,
+            },
+            ms(t0, 1300),
+        );
+        let a = p.commit(None);
+        assert!(
+            a.contains(&Action::Trim {
+                turn: 7,
+                keep: String::new(),
+            }),
+            "{a:?}"
+        );
+        assert!(
+            a.contains(&Action::Interrupted {
+                heard: 0,
+                dropped: 1,
+                text: None,
+            }),
+            "{a:?}"
+        );
     }
 }
