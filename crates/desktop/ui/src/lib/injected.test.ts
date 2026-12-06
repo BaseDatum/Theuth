@@ -168,6 +168,59 @@ test('an assigned wake carries the roster fit check, with or without a task reco
   expect(classify(`${head}\n\n${WAKE_TASK}`)?.[0]).not.toHaveProperty('roster')
 })
 
+const COMMENTS = '**user** (2023-11-14 22:13): Please also rotate the staging cert.\n\n**agent:cto** (2023-11-14 22:14): Agreed, ok to proceed.'
+const comments = (block: string) => `\n\n<comments>\n${block}\n</comments>`
+const WAKE_BODY = 'The wildcard cert expires Friday.\nRenew and reload.\n\nExternal: https://jira/SRE-1'
+
+test('a comment wake carries the <comments> block beside the task body', () => {
+  const out = classify(`${WAKE_HEAD}\n\n${WAKE_TASK}${comments(COMMENTS)}`)
+  expect(out).toHaveLength(1)
+  expect(out![0]).toMatchObject({ kind: 'wake', task: '12', reason: 'comment', count: 2, state: 'todo', body: WAKE_BODY, comments: COMMENTS })
+  expect(out![0]).not.toHaveProperty('roster')
+})
+
+test('a wake with roster and comments carries both', () => {
+  const head = 'Wake: task 12 — Rotate the relay certificate. Reason: assigned. Do not switch to another task until this wake is handled.'
+  const roster = ROSTER.slice('<roster>\n'.length, -'\n</roster>'.length)
+  const out = classify(`${head}\n\n${WAKE_TASK}\n\n${ROSTER}${comments(COMMENTS)}`)
+  expect(out).toHaveLength(1)
+  expect(out![0]).toMatchObject({ kind: 'wake', reason: 'assigned', body: WAKE_BODY, roster, comments: COMMENTS })
+})
+
+test('comment text that looks like wake markup stays inside the one comments group', () => {
+  const wake = (block: string, head = WAKE_HEAD, mid = '') => classify(`${head}\n\n${WAKE_TASK}${mid}${comments(block)}`)
+  const expectOne = (out: ReturnType<typeof classify>, block: string, extra: object = {}) => {
+    expect(out).toHaveLength(1)
+    expect(out![0]).toMatchObject({ kind: 'wake', body: WAKE_BODY, comments: block, ...extra })
+  }
+  // `</roster>` inline and on its own line, with no roster block in the wake.
+  const roster = '**user** (2023-11-14 22:13): the old fit check ended with </roster> here\n</roster>\nand went on'
+  expectOne(wake(roster), roster)
+  // A line `</task>` and a line `</comments>` inside the comment text.
+  const task = '**user** (2023-11-14 22:13): quoting the record:\n</task>\nand the block end:\n</comments>\nthe rest'
+  expectOne(wake(task), task)
+  // A whole quoted wake, `\n\n<comments>` opener included: the first `</task>` that leaves a valid tail is the real one.
+  const pasted = `**agent:cto** (2023-11-14 22:14): the last wake read:\n\n${WAKE_TASK}${comments('inner')}\n\nthat is all`
+  expectOne(wake(pasted), pasted)
+  // With a real roster block ahead of the comments, a `</roster>` line in the comments does not end the roster early.
+  const head = 'Wake: task 12 — Rotate the relay certificate. Reason: assigned. Do not switch to another task until this wake is handled.'
+  const realRoster = ROSTER.slice('<roster>\n'.length, -'\n</roster>'.length)
+  expectOne(wake(roster, head, `\n\n${ROSTER}`), roster, { roster: realRoster })
+})
+
+test('a comments block keeps its omission line', () => {
+  const block = '(3 earlier comments omitted; call task_get to read the full thread)\n\n**user** (2023-11-14 22:13): latest'
+  const out = classify(`${WAKE_HEAD}\n\n${WAKE_TASK}${comments(block)}`)
+  expect(out![0]).toMatchObject({ kind: 'wake', comments: block })
+  expect((out![0] as { comments: string }).comments.startsWith('(3 earlier comments omitted')).toBe(true)
+})
+
+test('a wake without comments has no comments field, and a task body quoting </task> still parses', () => {
+  expect(classify(`${WAKE_HEAD}\n\n${WAKE_TASK}`)![0]).not.toHaveProperty('comments')
+  const body = 'Quote:\n</task>\nthen more.'
+  expect(classify(`${WAKE_HEAD}\n\n<task id="12" state="todo" owner="user">\n${body}\n</task>`)).toMatchObject([{ kind: 'wake', body }])
+})
+
 test('desk nudges and the journal prompt are engine notices, so they use the nudge card and its setting', () => {
   const nudge = 'Task 12 needs a disposition before this turn can end. Move it — exactly one of: `task_update disposition: done` … One attempt: if the task is unchanged when this turn ends it is set `blocked: "no continuation"` and your manager is woken.'
   expect(classify(`<nudge>\n${nudge}\n</nudge>`)).toEqual([{ kind: 'engine', notice: 'nudge', text: nudge }])

@@ -55,7 +55,7 @@ public struct TranscriptChip: Equatable, Sendable {
 }
 
 /// One display-ready transcript row for the companion's chat panel.
-/// Mirrors the desktop app's `injected.ts`, `time.ts`, `reduce.ts`, `Message.tsx`, and `MessageUser.tsx`.
+/// Mirrors the desktop app's `injected.ts` (the wake regex `reWake` must stay textually identical to its `WAKE`), `time.ts`, `reduce.ts`, `Message.tsx`, and `MessageUser.tsx`.
 public enum TranscriptRow: Equatable, Sendable {
     case user(text: String, chips: [TranscriptChip] = [], caption: String? = nil)
     case assistant(text: String)
@@ -426,7 +426,7 @@ public enum TranscriptFilter {
                     rows.append(.card(kind: .reminder, title: "Reminder \(id)", subtitle: nonEmpty(sub), body: nonEmpty(body)))
                 case .desk(let agent, _, _, _):
                     rows.append(.card(kind: .desk, title: "Desk · \(agent)", subtitle: "Charter & journal", body: nil))
-                case .wake(let task, let title, let reason, let count, let state, let body):
+                case .wake(let task, let title, let reason, let count, let state, let body, let comments):
                     var titleParts = ["Wake"]
                     if let title, !title.isEmpty { titleParts.append(title) }
                     else if let task, !task.isEmpty { titleParts.append("task \(task)") }
@@ -436,11 +436,16 @@ public enum TranscriptFilter {
                         count.map { "×\($0)" },
                         state.flatMap { nonEmpty($0) },
                     ].compactMap { $0 }
+                    // The comment block (`format_wake_comments`) follows the task body, as the desktop card's Comments section does.
+                    let shown = [
+                        body.flatMap { nonEmpty(trim($0)) },
+                        comments.flatMap { nonEmpty(trim($0)) }.map { "Comments\n\($0)" },
+                    ].compactMap { $0 }
                     rows.append(.card(
                         kind: .wake,
                         title: titleParts.joined(separator: " · "),
                         subtitle: nonEmpty(subParts.joined(separator: " · ")),
-                        body: body.flatMap { nonEmpty(trim($0)) }
+                        body: nonEmpty(shown.joined(separator: "\n\n"))
                     ))
                 case .resume(let restored, let clock, let working, let previous, let summary):
                     let title = restored ? "Resumed after restart" : "Restarted fresh"
@@ -730,7 +735,7 @@ public enum TranscriptFilter {
         case schedule(name: String, at: String, quiet: Bool, text: String)
         case reminder(id: String, after: String, late: Bool, text: String)
         case desk(agent: String, charter: String, journal: String, manual: String)
-        case wake(task: String?, title: String?, reason: String, count: Int?, state: String?, body: String?)
+        case wake(task: String?, title: String?, reason: String, count: Int?, state: String?, body: String?, comments: String?)
         case advisory(severity: String, text: String)
         case engineNotice(notice: String, text: String)
         case resume(restored: Bool, clock: String, working: String?, previous: String?, summary: String)
@@ -1178,8 +1183,9 @@ public enum TranscriptFilter {
         let count = m[4].flatMap(Int.init)
         let open = m[5] ?? ""
         let body = m[6]
+        let comments = m[8]
         let state = body != nil ? attr(open, "state=\"") : nil
-        return .wake(task: id, title: title, reason: reason, count: count, state: state, body: body)
+        return .wake(task: id, title: title, reason: reason, count: count, state: state, body: body, comments: comments)
     }
 
     private static func parseResume(_ text: String) -> ClassifiedBlock {
@@ -2040,7 +2046,7 @@ public enum TranscriptFilter {
     private static let reFileEnded = regex(#"^File notice from theuth: the share with [^\n]* has ended, so this was not given to the agent\."#)
     private static let reInboxNote = regex(#"^Messages in this session come from [^\n]*(?:\n|$)"#)
     private static let reMessageNote = regex(#"^This message comes from [^\n]*(?:\n|$)"#)
-    private static let reWake = regex(#"^Wake: (?:task (\S+)(?: — (.*?))?|no task)\. Reason: ([a-z_]+)\.(?: \(Raised (\d+) times\.\))? Do not switch to another task until this wake is handled\.(?:\n\n<task ([^\n]*?)>\n([\s\S]*)\n<\/task>)?(?:\n\n<roster>\n([\s\S]*?)\n<\/roster>)?$"#)
+    private static let reWake = regex(#"^Wake: (?:task (\S+)(?: — (.*?))?|no task)\. Reason: ([a-z_]+)\.(?: \(Raised (\d+) times\.\))? Do not switch to another task until this wake is handled\.(?:\n\n<task ([^\n]*?)>\n([\s\S]*?)\n<\/task>)?(?:\n\n<roster>\n([\s\S]*?)\n<\/roster>)?(?:\n\n<comments>\n([\s\S]*?)\n<\/comments>)?$"#)
     private static let reResumeRestored = regex(#"^The theuth engine restarted at (\d{2}:\d{2}:\d{2})(?: while you were working on: "([\s\S]*?)")?\. Your session with this harness has been restored"#)
     private static let reResumeFresh = regex(#"^The theuth engine restarted at (\d{2}:\d{2}:\d{2}) and your previous harness session(?: (\S+))? could not be loaded,[^\n]*\n"#)
     private static let reParentViewLine = regex(#"^(\d+)\+(\d+)\|[\s\S]*$"#)

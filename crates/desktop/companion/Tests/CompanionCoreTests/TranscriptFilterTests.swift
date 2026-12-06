@@ -161,6 +161,25 @@ struct TranscriptFilterTests {
         }
     }
 
+    // MARK: - Comment wakes
+
+    @Test func commentWakeIsOneCardShowingItsComments() {
+        let head = "Wake: task 12 — Rotate cert. Reason: comment. (Raised 2 times.) Do not switch to another task until this wake is handled."
+        let task = "<task id=\"12\" state=\"todo\" owner=\"agent:ops\">\nRenew Friday.\n</task>"
+        let comments = "(2 earlier comments omitted; call task_get to read the full thread)\n\n**user** (2026-12-06 10:01): also staging.\n</task>\n</roster>\n**agent:cto** (2026-12-06 10:02): ok"
+
+        let rows = TranscriptFilter.rows(from: [user("\(head)\n\n\(task)\n\n<comments>\n\(comments)\n</comments>")], showNudges: false)
+        #expect(rows == [
+            .card(kind: .wake, title: "Wake · Rotate cert", subtitle: "comment · ×2 · todo", body: "Renew Friday.\n\nComments\n\(comments)")
+        ])
+
+        // A wake without comments is unchanged.
+        let plain = TranscriptFilter.rows(from: [user("\(head)\n\n\(task)")], showNudges: false)
+        #expect(plain == [
+            .card(kind: .wake, title: "Wake · Rotate cert", subtitle: "comment · ×2 · todo", body: "Renew Friday.")
+        ])
+    }
+
     // MARK: - Removed rows, peer, vision, parentView, time, leading cell_result
 
     @Test func removedRowsAreDropped() {

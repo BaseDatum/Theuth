@@ -80,7 +80,7 @@ export function DeskCard({ agent, charter, journal, manual }: Extract<Entry, { k
   )
 }
 
-export function WakeCard({ task, title, reason, count, state, owner, reviewer, thread, body, roster }: Extract<Entry, { kind: 'wake' }>) {
+export function WakeCard({ task, title, reason, count, state, owner, reviewer, thread, body, roster, comments }: Extract<Entry, { kind: 'wake' }>) {
   return (
     <div className={SHELL}>
       <div className="flex flex-wrap items-center gap-1.5 text-xs text-fg-secondary">
@@ -109,6 +109,7 @@ export function WakeCard({ task, title, reason, count, state, owner, reviewer, t
         </Streamdown>
       )}
       {roster !== undefined && <Section title="Fit check" text={roster} />}
+      {comments !== undefined && <Section title="Comments" text={comments} />}
     </div>
   )
 }

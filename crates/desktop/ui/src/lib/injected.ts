@@ -35,8 +35,9 @@ export type Injected =
   | { kind: 'desk'; agent: string; charter: string; journal: string; manual: string }
   /** A scoped wake (roster 67 §7.3). `task`/`title` name the task when there is one; `state`…`body` come from the
    * `<task>` record that follows when the task was loaded; `count` when the wake was raised more than once;
-   * `roster` is the fit-check block an assigned/reassigned wake carries (70 DESK-PROTOCOL). */
-  | { kind: 'wake'; task?: string; title?: string; reason: string; count?: number; state?: string; owner?: string; reviewer?: string; thread?: string; body?: string; roster?: string }
+   * `roster` is the fit-check block an assigned/reassigned wake carries (70 DESK-PROTOCOL); `comments` the markdown
+   * block of new comments a comment wake carries (`format_wake_comments`, an omission line first when older ones were cut). */
+  | { kind: 'wake'; task?: string; title?: string; reason: string; count?: number; state?: string; owner?: string; reviewer?: string; thread?: string; body?: string; roster?: string; comments?: string }
   /** 125 §5.4: one `<advisory severity="…">` element of an advisor row — a card, never a `you` bubble. */
   | { kind: 'advisory'; severity: AdvisorSeverity; text: string }
   | { kind: 'engine'; notice: keyof typeof ENGINE_NOTICES; text: string }
@@ -299,14 +300,20 @@ function inner(s: string, tag: string): string {
   return a < 0 || b < 0 ? '' : s.slice(a + tag.length + 2, b).trim()
 }
 
-/** `roster::desk::wake_text`: the header line, then the task record when the task was loaded, then the `<roster>` fit check on assigned/reassigned. */
+/** `roster::desk::wake_text_with_comments`: the header line, then the task record when the task was loaded, then the
+ * `<roster>` fit check on assigned/reassigned, and last the `<comments>` block of a comment wake. Comment text is free
+ * markdown and may hold `</task>`, `</roster>` or `</comments>`, so the groups are pinned by what follows them: the task
+ * body is lazy and must be followed by a valid tail (roster?, comments?, end), so the first `</task>` that leaves one wins
+ * and a quoted record inside a comment is never taken for the task; the roster is lazy for the same reason; the comments
+ * group is lazy up to the final `\n</comments>` at the end of the input. A task body that itself quotes `</task>` still
+ * parses, unless it also quotes a full roster/comments tail. Mirrored in `TranscriptFilter.swift` `reWake`. */
 const WAKE =
-  /^Wake: (?:task (\S+)(?: — (.*?))?|no task)\. Reason: ([a-z_]+)\.(?: \(Raised (\d+) times\.\))? Do not switch to another task until this wake is handled\.(?:\n\n<task ([^\n]*?)>\n([\s\S]*)\n<\/task>)?(?:\n\n<roster>\n([\s\S]*?)\n<\/roster>)?$/
+  /^Wake: (?:task (\S+)(?: — (.*?))?|no task)\. Reason: ([a-z_]+)\.(?: \(Raised (\d+) times\.\))? Do not switch to another task until this wake is handled\.(?:\n\n<task ([^\n]*?)>\n([\s\S]*?)\n<\/task>)?(?:\n\n<roster>\n([\s\S]*?)\n<\/roster>)?(?:\n\n<comments>\n([\s\S]*?)\n<\/comments>)?$/
 
 function wake(text: string): Extract<Injected, { kind: 'wake' }> | null {
   const m = WAKE.exec(text)
   if (!m) return null
-  const [, id, title, reason = '', count, open = '', body, roster] = m
+  const [, id, title, reason = '', count, open = '', body, roster, comments] = m
   const w: Extract<Injected, { kind: 'wake' }> = { kind: 'wake', reason }
   if (id !== undefined) w.task = id
   if (title !== undefined) w.title = title
@@ -321,6 +328,7 @@ function wake(text: string): Extract<Injected, { kind: 'wake' }> | null {
     w.body = body
   }
   if (roster !== undefined) w.roster = roster
+  if (comments !== undefined) w.comments = comments
   return w
 }
 

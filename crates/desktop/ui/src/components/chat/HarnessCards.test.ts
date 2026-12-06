@@ -9,7 +9,7 @@ import type * as Rpc from '@/lib/rpc'
 import { useToolRuns } from '@/lib/tool-runs'
 import type { ContextEntry } from '@/rpc/bindings/method.agent.output'
 import { DisclosureScope } from './disclosure'
-import { BroadcastCard, ContactInboxCard, ContactMessageCard, EngineRestartCard, MovedCard, restartLine } from './HarnessCards'
+import { BroadcastCard, ContactInboxCard, ContactMessageCard, EngineRestartCard, MovedCard, restartLine, WakeCard } from './HarnessCards'
 
 // As `disclosure.test.ts`: the cards' module graph (MessageAssistant) reaches the router and the theme listener.
 vi.mock('@tanstack/react-router', () => ({ Link: ({ children }: { children: unknown }) => children, useNavigate: () => () => {} }))
@@ -108,4 +108,18 @@ test('BroadcastCard renders attachments from stored context or optimistic files,
   const fileOnly = wrap(createElement(BroadcastCard, { id: '01a0', count: 3, text: '', files: ['/data/attachments/report.pdf'], session: 's1' }))
   expect(fileOnly).toContain('report.pdf')
   expect(fileOnly).toContain('3 sessions')
+})
+
+test('WakeCard shows the comments of a comment wake as a Comments section, markdown rendered', () => {
+  const w = classify(`Wake: task 12 — Rotate the relay certificate. Reason: comment. Do not switch to another task until this wake is handled.\n\n<task id="12" state="todo" owner="agent:ops">\nRenew and reload.\n</task>\n\n<comments>\n**agent:cto** (2023-11-14 22:14): Agreed, ok to proceed.\n</comments>`)![0] as Extract<Injected, { kind: 'wake' }>
+  const closed = render(createElement(WakeCard, { id: 'w1', ...w }))
+  expect(closed).toContain('Comments')
+  useToolRuns.setState({ disclosed: { 's|section|Comments': true } })
+  const open = render(createElement(WakeCard, { id: 'w1', ...w }))
+  expect(open).toContain('Agreed, ok to proceed.')
+  expect(open).toMatch(/data-streamdown="strong">agent:cto<\/span>/)
+  expect(open).not.toContain('&lt;comments')
+  useToolRuns.setState({ disclosed: {} })
+  // No comments, no section.
+  expect(render(createElement(WakeCard, { id: 'w2', kind: 'wake', reason: 'manual' }))).not.toContain('Comments')
 })
