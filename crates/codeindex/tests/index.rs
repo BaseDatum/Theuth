@@ -1418,7 +1418,23 @@ async fn indexes_this_repository() {
         refs_by.iter().any(|(k, n)| k == "import" && *n > 1000),
         "{refs_by:?}"
     );
-    assert!(c.ambiguous > 0 && c.resolved > c.ambiguous);
+    // Content drift: `c.resolved > c.ambiguous` held on the smaller repo
+    // (2026-09-29: 40,114 / 34,384 = 53.9%; 2026-11-23: 128,791 / 122,391 = 51.3%),
+    // but as the tree grew, defining workspace symbols with ubiquitous stdlib
+    // method names (e.g. `crates/secrets/src/envelope.rs::unwrap` on 2026-11-27)
+    // moved tens of thousands of stoplisted receiver calls (`.unwrap()`,
+    // `.clone()`, `.map()`, ...) from `none` into `ambiguous`. Measured on
+    // 2026-12-06 (`2d28db703`): resolved 194,789, ambiguous 236,537 (45.2% share).
+    // Assert a solid resolved share of candidate-bearing refs (≥ 30%) plus
+    // targeted symbol resolutions below so broken resolution still fails loudly.
+    let candidate_refs = c.resolved + c.ambiguous;
+    assert!(
+        c.ambiguous > 0 && c.resolved * 100 >= candidate_refs * 30,
+        "resolved share too low: resolved={}, ambiguous={} ({:.1}%)",
+        c.resolved,
+        c.ambiguous,
+        c.resolved as f64 * 100.0 / candidate_refs.max(1) as f64
+    );
     // `SessionId::new()` across crates: many `new`s, the one under `impl SessionId` wins (60 §20).
     let owned: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM refs r JOIN symbols s ON s.id = r.to_symbol JOIN symbols p ON p.id = s.parent_id \
@@ -1428,6 +1444,33 @@ async fn indexes_this_repository() {
     .await
     .unwrap();
     assert!(owned > 10, "SessionId::new resolved by owner: {owned}");
+    // Cross-crate constructor ref via `import`: `RegisterTool` in `crates/tools/src/registry.rs`.
+    let register_tool_refs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM refs r JOIN symbols s ON s.id = r.to_symbol JOIN files f ON f.id = s.file_id \
+         WHERE r.name = 'RegisterTool' AND s.name = 'RegisterTool' \
+           AND f.path = 'crates/tools/src/registry.rs' AND r.provenance = 'import'",
+    )
+    .fetch_one(&ri.pool)
+    .await
+    .unwrap();
+    assert!(
+        register_tool_refs > 50,
+        "RegisterTool resolved by import: {register_tool_refs}"
+    );
+    // Re-exported type + qualified constructor: `Codeindex::new` → `crates/codeindex/src/index.rs`.
+    let codeindex_new_refs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM refs r JOIN symbols s ON s.id = r.to_symbol JOIN symbols p ON p.id = s.parent_id \
+         JOIN files f ON f.id = s.file_id \
+         WHERE r.qualifier = 'Codeindex' AND r.name = 'new' AND p.name = 'Codeindex' \
+           AND f.path = 'crates/codeindex/src/index.rs' AND r.provenance = 'import'",
+    )
+    .fetch_one(&ri.pool)
+    .await
+    .unwrap();
+    assert!(
+        codeindex_new_refs > 5,
+        "Codeindex::new resolved by owner+import: {codeindex_new_refs}"
+    );
 
     let hits = store::find(&ri.pool, "ToolRegistry", None, true, 50)
         .await
