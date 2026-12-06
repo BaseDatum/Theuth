@@ -745,6 +745,104 @@ impl Ctx {
         }
     }
 
+    /// Reconcile replicated `mesh_meta["pause_all"]` with the local persisted gate at startup.
+    ///
+    /// Called by both `MeshPlugin::start` and `start_pause_all_test_node` so startup reconcile
+    /// is tested directly through production code.
+    async fn reconcile_pause_all(&self) {
+        match self.store.pause_all_get().await {
+            Ok(Some(state)) => {
+                if state != self.rt.pause_all_state() {
+                    let _ = self.rt.pause_all_gate().set(state);
+                    self.emit(MeshEvent::Changed {
+                        reason: "pause_all".into(),
+                    })
+                    .await;
+                }
+            }
+            Ok(None) if self.rt.is_paused_all() => {
+                let local = self.rt.pause_all_state();
+                if let Err(e) = self.store.pause_all_set(&local).await {
+                    tracing::warn!("mesh: seed pause_all from local gate: {e:#}");
+                }
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!("mesh: pause_all_get at startup: {e:#}"),
+        }
+    }
+
+    /// Spawn the production replica watcher that consumes incoming `replica::ChangeBatch`es,
+    /// invalidates availability cache, updates `PauseAllGate` on replicated `mesh_meta["pause_all"]`,
+    /// recomputes leases, and emits `MeshEvent::Changed`.
+    fn spawn_replica_watcher(
+        self: Arc<Self>,
+        handle: &replica::ReplicaHandle,
+        mut feed: broadcast::Receiver<replica::ChangeBatch>,
+    ) {
+        let own_origin = handle.origin().clone();
+        let stop = self.rt.shutdown.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = stop.cancelled() => break,
+                    ev = feed.recv() => match ev {
+                        Ok(batch) => {
+                            if batch.origin == own_origin {
+                                continue;
+                            }
+                            invalidate_replicated_availability(&self.store, &batch.changes);
+                            let (need_recompute, reason) =
+                                replica_change_effect(&batch.changes);
+                            let pause_all_changed = batch.changes.iter().any(|ch| {
+                                ch.table == "mesh_meta" && ch.pk == "pause_all"
+                            });
+                            if pause_all_changed
+                                && let Ok(Some(state)) =
+                                    self.store.pause_all_get().await
+                            {
+                                let _ = self.rt.pause_all_gate().set(state);
+                                if reason != Some("pause_all") {
+                                    self.emit(MeshEvent::Changed {
+                                        reason: "pause_all".into(),
+                                    })
+                                    .await;
+                                }
+                            }
+                            if need_recompute {
+                                self.recompute("replica").await;
+                            }
+                            if let Some(reason) = reason {
+                                self.emit(MeshEvent::Changed {
+                                    reason: reason.into(),
+                                })
+                                .await;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            self.store.invalidate_availability_cache();
+                            if let Ok(Some(state)) =
+                                self.store.pause_all_get().await
+                                && state != self.rt.pause_all_state()
+                            {
+                                let _ = self.rt.pause_all_gate().set(state);
+                                self.emit(MeshEvent::Changed {
+                                    reason: "pause_all".into(),
+                                })
+                                .await;
+                            }
+                            self.recompute("replica").await;
+                            self.emit(MeshEvent::Changed {
+                                reason: "replica".into(),
+                            })
+                            .await;
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+        });
+    }
+
     fn lease(&self) -> LeaseState {
         Self::lock(&self.live).lease.clone()
     }
@@ -1235,6 +1333,116 @@ impl Ctx {
 #[derive(kameo::Actor)]
 pub struct Mesh {
     ctx: Arc<Ctx>,
+}
+
+/// Isolated production `Mesh` actor harness for integration tests: runs the exact
+/// production `SetPauseAll` handler, startup `reconcile_pause_all`, and
+/// `spawn_replica_watcher` without touching global mesh singletons or external relays.
+#[cfg(not(target_os = "ios"))]
+#[doc(hidden)]
+pub struct PauseAllTestMesh {
+    /// Live production [`Mesh`] actor handling [`SetPauseAll`] / [`GetPauseAll`].
+    pub actor: ActorRef<Mesh>,
+    /// Broadcast receiver subscribed to `MeshEvent` before startup reconcile ran.
+    pub events: broadcast::Receiver<MeshEvent>,
+    net: Arc<Net>,
+}
+
+#[cfg(not(target_os = "ios"))]
+impl PauseAllTestMesh {
+    /// Stop the actor and shut down its loopback transport cleanly.
+    pub async fn shutdown(self) {
+        self.actor.kill();
+        let _ = self.actor.wait_for_shutdown().await;
+        self.net.shutdown().await;
+    }
+}
+
+/// Spawn an isolated production [`Mesh`] actor backed by `rt`, `store`, and an optional
+/// `replica_handle`, running startup `reconcile_pause_all` and `spawn_replica_watcher`.
+#[cfg(not(target_os = "ios"))]
+#[doc(hidden)]
+pub async fn start_pause_all_test_mesh(
+    rt: Runtime,
+    store: store::Store,
+    replica_handle: Option<replica::ReplicaHandle>,
+    name: &str,
+) -> anyhow::Result<PauseAllTestMesh> {
+    let id = identity::Identity::load_or_create(&rt.data_dir.join(DIR))?;
+    let net = Net::bind_with_pq(
+        net::BindOpts {
+            secret: id.secret,
+            relay: String::new(),
+            discovery: false,
+            bind_addr: Some(std::net::SocketAddr::from(([127, 0, 0, 1], 0))),
+            storm_frames_per_sec: 100,
+            first_seen_ms: id.first_seen_ms,
+            vault: None,
+            mdns: None,
+        },
+        id.pq_secret,
+        store.clone(),
+        name.to_owned(),
+        HubPref::Eligible,
+    )
+    .await?;
+    let now = now_ms();
+    let (events_tx, events_rx) = broadcast::channel(64);
+    let (gossip_tx, _) = broadcast::channel(16);
+    let replica_cell = std::sync::OnceLock::new();
+    if let Some(ref h) = replica_handle {
+        let _ = replica_cell.set(h.clone());
+    }
+    let ctx = Arc::new(Ctx {
+        config_path: rt.data_dir.join("config.yaml"),
+        rt,
+        cfg: Mutex::new(MeshConfig::default()),
+        store,
+        net: net.clone(),
+        events: events_tx,
+        gossip_tx,
+        replica_handle: replica_cell,
+        first_seen_ms: id.first_seen_ms,
+        started_ms: now,
+        live: Mutex::new(Live {
+            lease: LeaseState {
+                holder: Some(net.id.clone()),
+                since_ms: now,
+                reason: "test".into(),
+            },
+            seen: HashMap::new(),
+            self_stats: EngineStats {
+                id: net.id.clone(),
+                uptime_since_ms: now,
+                class: EngineClass::Server,
+                availability_30d: 1.0,
+                harnesses: vec!["native".into()],
+                repos: vec![],
+                display: false,
+                gpu: false,
+                accelerator: None,
+                os: "linux".into(),
+                os_name: "Linux".into(),
+                arch: "x86_64".into(),
+                host: name.to_owned(),
+                hub_pref: HubPref::Eligible,
+                class_pinned: false,
+            },
+            stats_hlc: String::new(),
+            touches: store::Touches::new(600_000),
+        }),
+    });
+    ctx.reconcile_pause_all().await;
+    if let Some(h) = replica_handle {
+        let feed = h.subscribe();
+        ctx.clone().spawn_replica_watcher(&h, feed);
+    }
+    let actor = Mesh::spawn(Mesh { ctx });
+    Ok(PauseAllTestMesh {
+        actor,
+        events: events_rx,
+        net,
+    })
 }
 
 /// The [`MESH_ACTOR`] actor (standalone stub on iOS where mesh networking is disabled).
@@ -2007,25 +2215,7 @@ impl runtime::Plugin for MeshPlugin {
                 tracing::warn!("mesh: mesh_meta name: {e:#}");
             }
             // Reconcile replicated `mesh_meta["pause_all"]` with local persisted gate at startup.
-            match c.store.pause_all_get().await {
-                Ok(Some(state)) => {
-                    if state != c.rt.pause_all_state() {
-                        let _ = c.rt.pause_all_gate().set(state);
-                        c.emit(MeshEvent::Changed {
-                            reason: "pause_all".into(),
-                        })
-                        .await;
-                    }
-                }
-                Ok(None) if c.rt.is_paused_all() => {
-                    let local = c.rt.pause_all_state();
-                    if let Err(e) = c.store.pause_all_set(&local).await {
-                        tracing::warn!("mesh: seed pause_all from local gate: {e:#}");
-                    }
-                }
-                Ok(None) => {}
-                Err(e) => tracing::warn!("mesh: pause_all_get at startup: {e:#}"),
-            }
+            c.reconcile_pause_all().await;
             let class_changed = stats.class != initial_class;
             c.write_stats(stats).await;
             if class_changed {
@@ -2044,70 +2234,8 @@ impl runtime::Plugin for MeshPlugin {
                 // Consume incoming replicated updates so mesh_meta / engine_stats /
                 // peers / availability changes trigger immediate cache invalidation,
                 // lease recomputation, and MeshEvent::Changed.
-                if let Some(mut feed) = feed {
-                    let own_origin = h.origin().clone();
-                    let c2 = c.clone();
-                    let stop = c.rt.shutdown.clone();
-                    tokio::spawn(async move {
-                        loop {
-                            tokio::select! {
-                                () = stop.cancelled() => break,
-                                ev = feed.recv() => match ev {
-                                    Ok(batch) => {
-                                        if batch.origin == own_origin {
-                                            continue;
-                                        }
-                                        invalidate_replicated_availability(&c2.store, &batch.changes);
-                                        let (need_recompute, reason) =
-                                            replica_change_effect(&batch.changes);
-                                        let pause_all_changed = batch.changes.iter().any(|ch| {
-                                            ch.table == "mesh_meta" && ch.pk == "pause_all"
-                                        });
-                                        if pause_all_changed
-                                            && let Ok(Some(state)) =
-                                                c2.store.pause_all_get().await
-                                        {
-                                            let _ = c2.rt.pause_all_gate().set(state);
-                                            if reason != Some("pause_all") {
-                                                c2.emit(MeshEvent::Changed {
-                                                    reason: "pause_all".into(),
-                                                })
-                                                .await;
-                                            }
-                                        }
-                                        if need_recompute {
-                                            c2.recompute("replica").await;
-                                        }
-                                        if let Some(reason) = reason {
-                                            c2.emit(MeshEvent::Changed {
-                                                reason: reason.into(),
-                                            })
-                                            .await;
-                                        }
-                                    }
-                                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                                        c2.store.invalidate_availability_cache();
-                                        if let Ok(Some(state)) =
-                                            c2.store.pause_all_get().await
-                                            && state != c2.rt.pause_all_state()
-                                        {
-                                            let _ = c2.rt.pause_all_gate().set(state);
-                                            c2.emit(MeshEvent::Changed {
-                                                reason: "pause_all".into(),
-                                            })
-                                            .await;
-                                        }
-                                        c2.recompute("replica").await;
-                                        c2.emit(MeshEvent::Changed {
-                                            reason: "replica".into(),
-                                        })
-                                        .await;
-                                    }
-                                    Err(broadcast::error::RecvError::Closed) => break,
-                                }
-                            }
-                        }
-                    });
+                if let Some(feed) = feed {
+                    c.clone().spawn_replica_watcher(&h, feed);
                 }
                 reannounce_on_connect_with(&c.rt, h, "engine_stats", "id = ?", id, None);
             }
