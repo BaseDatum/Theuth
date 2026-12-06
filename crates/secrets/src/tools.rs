@@ -37,8 +37,9 @@ Need a \
 secret that does not exist? `secret_request` asks the user to type it into a masked field — or several at once \
 (username, password, one-time code) on one card with `title` + `fields`; the user may give them an expiry, after \
 which they are deleted. `secret_capture()` runs a tool and stores its output (a fresh token from a login command, \
-a key from a file) without showing it to you — `replace: true` to update one that exists; `secret_restore()` undoes \
-a bad update. `secret_show(ref, reason)` displays a secret card to the user in the desktop or mobile app so they can \
+a key from a file) without showing it to you — optional `expires` (`30m`, `2h`, `3d` or an ISO-8601 date) deletes \
+it when it expires; `replace: true` updates one that exists (without `expires`, it clears any earlier expiry); \
+`secret_restore()` undoes a bad update. `secret_show(ref, reason)` displays a secret card to the user in the desktop or mobile app so they can \
 reveal or copy it directly without the value or its length ever entering the chat or being returned to you. \
 `secret_delete` removes a secret and all its versions for good; the user is asked first. Never ask \
 the user to paste a secret into the chat, and never try to print one.";
@@ -625,6 +626,9 @@ pub struct CaptureArgs {
     /// Required to add a version to a name that exists (guards against a typo landing on the wrong name).
     #[serde(default)]
     pub replace: bool,
+    /// `30m`, `2h`, `3d` or an ISO-8601 date: the local copy is deleted then.
+    #[serde(default)]
+    pub expires: Option<String>,
 }
 
 /// The `secret_capture` tool.
@@ -648,8 +652,10 @@ impl Tool for SecretCaptureTool {
         "Run one tool and store its output as a secret without it entering the conversation: a fresh \
          token from a login command, a key from a file or a URL. The whole output, trimmed, is the \
          value, or the first capture group of `pattern`. The inner tool takes its own approval. \
-         Returns a receipt with a byte count, never the value. `replace: true` is required to add a \
-         version to a name that exists; `secret_restore` undoes it."
+         Returns a receipt with a byte count, never the value. Optional `expires` (`30m`, `2h`, `3d` \
+         or an ISO-8601 date) deletes the secret when it expires. `replace: true` is required to add \
+         a version to a name that exists (without `expires`, it clears any earlier expiry); \
+         `secret_restore` undoes it."
             .into()
     }
 
@@ -670,6 +676,14 @@ impl Tool for SecretCaptureTool {
         let pattern = match a.pattern.as_deref().map(regex::Regex::new) {
             Some(Err(e)) => return Ok(ToolOutput::err(format!("pattern: {e}"))),
             Some(Ok(re)) => Some(re),
+            None => None,
+        };
+        let now = crate::now_ms();
+        let expires_ms = match a.expires.as_deref().filter(|e| !e.trim().is_empty()) {
+            Some(e) => match expiry::parse(e, now) {
+                Ok(exp) => Some(exp.at(now)),
+                Err(e) => return Ok(ToolOutput::err(e)),
+            },
             None => None,
         };
         let Ok(Some(reg)) = ActorRef::<ToolRegistry>::lookup(REGISTRY_ACTOR) else {
@@ -712,7 +726,10 @@ impl Tool for SecretCaptureTool {
         if value.is_empty() {
             return Ok(ToolOutput::err("empty output"));
         }
-        let info = match vault.set(&a.name, value, a.note.as_deref(), &a.tool).await {
+        let info = match vault
+            .set_expiring(&a.name, value, a.note.as_deref(), &a.tool, expires_ms)
+            .await
+        {
             Ok(i) => i,
             Err(e) => return Ok(ToolOutput::err(e)),
         };
@@ -728,6 +745,9 @@ impl Tool for SecretCaptureTool {
                 "; v{} is {{{{secret:{}:-1}}}}, secret_restore undoes",
                 prev.v, a.name
             ));
+        }
+        if let Some(t) = expires_ms {
+            receipt.push_str(&format!("; {}", expiry::describe(t, crate::now_ms())));
         }
         if value.chars().count() < MIN_REDACT {
             receipt.push_str(&format!(
@@ -1283,6 +1303,185 @@ mod delete_tests {
                 PolicyAction::Allow,
                 "a removed entry stays removed"
             );
+        });
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use runtime::{Runtime, SessionId};
+    use tools::SessionResources;
+
+    use super::*;
+    use crate::KeyStore;
+
+    #[derive(Debug, Deserialize, JsonSchema)]
+    struct StubArgs {}
+
+    struct StubTool {
+        calls: Arc<AtomicUsize>,
+        output: String,
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for StubTool {
+        const NAME: &'static str = "stub_capture_source";
+        const RISK: Risk = Risk::ReadOnly;
+        type Args = StubArgs;
+
+        fn description(&self) -> String {
+            "stub tool for secret_capture tests".into()
+        }
+
+        async fn call(&self, _a: StubArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolOutput::ok(self.output.clone()))
+        }
+    }
+
+    fn cx() -> ToolCx {
+        ToolCx {
+            session: SessionId::new(),
+            call_id: "cap-1".into(),
+            quiet: false,
+            resources: SessionResources::durable_arc(std::path::Path::new("/tmp")),
+            cancel: Default::default(),
+            promote_after: None,
+        }
+    }
+
+    fn capture_args(v: serde_json::Value) -> CaptureArgs {
+        serde_json::from_value(v).unwrap()
+    }
+
+    async fn setup(
+        dir: &std::path::Path,
+        output: &str,
+    ) -> (
+        SecretCaptureTool,
+        Arc<Vault>,
+        Arc<AtomicUsize>,
+        ActorRef<ToolRegistry>,
+        Runtime,
+    ) {
+        let rt = Runtime::new(
+            figment::Figment::from(figment::providers::Serialized::defaults(
+                serde_json::json!({
+                    "tools": {"approvals": false, "policy": {"read_only": "allow"}}
+                }),
+            )),
+            dir.to_path_buf(),
+        );
+        let reg = ::tools::registry::start(&rt).await.unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        reg.ask(RegisterTool(Arc::new(StubTool {
+            calls: calls.clone(),
+            output: output.to_owned(),
+        })))
+        .await
+        .unwrap();
+        let vault = Arc::new(Vault::open(dir, KeyStore::File).await.unwrap());
+        (SecretCaptureTool(vault.clone()), vault, calls, reg, rt)
+    }
+
+    #[test]
+    fn secret_capture_with_expires_sets_expiry_and_receipt() {
+        crate::connections::tests::serial(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (tool, vault, calls, _reg, _rt) = setup(dir.path(), "captured-secret-token").await;
+            let before = crate::now_ms();
+            let out = tool
+                .call(
+                    capture_args(serde_json::json!({
+                        "name": "CAPTURED",
+                        "tool": StubTool::NAME,
+                        "args": {},
+                        "expires": "2h",
+                    })),
+                    cx(),
+                )
+                .await
+                .unwrap();
+            let after = crate::now_ms();
+            assert!(!out.is_error, "expected ok, got: {}", out.content);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            let exp = vault
+                .expires_ms("CAPTURED")
+                .expect("CAPTURED should have an expiry");
+            let two_hours = 2 * 3_600_000;
+            assert!(
+                exp >= before + two_hours - 5_000 && exp <= after + two_hours + 5_000,
+                "expires_ms {exp} not within 5s of now + 2h ({}..={})",
+                before + two_hours,
+                after + two_hours
+            );
+            assert!(
+                out.content.contains("expires in 2 h"),
+                "receipt should describe expiry, got: {}",
+                out.content
+            );
+
+            // replace: true without expires clears any earlier expiry.
+            let out2 = tool
+                .call(
+                    capture_args(serde_json::json!({
+                        "name": "CAPTURED",
+                        "tool": StubTool::NAME,
+                        "args": {},
+                        "replace": true,
+                    })),
+                    cx(),
+                )
+                .await
+                .unwrap();
+            assert!(
+                !out2.is_error,
+                "expected ok on replace, got: {}",
+                out2.content
+            );
+            assert_eq!(vault.expires_ms("CAPTURED"), None);
+            assert!(
+                !out2.content.contains("expires"),
+                "cleared expiry should not appear in receipt: {}",
+                out2.content
+            );
+        });
+    }
+
+    #[test]
+    fn secret_capture_rejects_bad_expires_without_invoking_inner_tool() {
+        crate::connections::tests::serial(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (tool, vault, calls, _reg, _rt) = setup(dir.path(), "captured-secret-token").await;
+            for bad in ["0m", "junk"] {
+                let expected = expiry::parse(bad, crate::now_ms()).unwrap_err();
+                let out = tool
+                    .call(
+                        capture_args(serde_json::json!({
+                            "name": "CAPTURED",
+                            "tool": StubTool::NAME,
+                            "args": {},
+                            "expires": bad,
+                        })),
+                        cx(),
+                    )
+                    .await
+                    .unwrap();
+                assert!(
+                    out.is_error,
+                    "expires {bad:?} should fail, got ok: {}",
+                    out.content
+                );
+                assert_eq!(out.content, expected);
+                assert_eq!(
+                    calls.load(Ordering::SeqCst),
+                    0,
+                    "inner tool must not run on bad expires {bad:?}"
+                );
+                assert!(vault.get("CAPTURED", 0).is_none());
+            }
         });
     }
 }
