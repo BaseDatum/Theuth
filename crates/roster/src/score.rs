@@ -203,7 +203,8 @@ pub fn score(item: &AttentionItem, w: &ScoreWeights, now_ms: u64) -> (u32, Vec<A
     )];
     // D3: a double's session approval is its own item; a stopped session is not live. 205: a web
     // page waits on nobody, so a running session does not lift it above the asks.
-    if item.session_live && !matches!(item.kind, K::Double | K::Finished | K::WebView) && w.live > 0 {
+    if item.session_live && !matches!(item.kind, K::Double | K::Finished | K::WebView) && w.live > 0
+    {
         let text = if class == BaseClass::StopsAgent {
             "agent waiting on you"
         } else {

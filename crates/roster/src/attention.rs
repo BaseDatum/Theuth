@@ -2648,7 +2648,11 @@ impl Message<GatherTick> for Attention {
 impl Message<ApplyGather> for Attention {
     type Reply = ();
 
-    async fn handle(&mut self, ApplyGather(res): ApplyGather, ctx: &mut Context<Self, Self::Reply>) {
+    async fn handle(
+        &mut self,
+        ApplyGather(res): ApplyGather,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) {
         self.gather_in_flight = false;
         let outcome = match res {
             Ok(out) => {
@@ -2688,7 +2692,11 @@ impl Message<ApplyGather> for Attention {
 impl Message<ForceRecheck> for Attention {
     type Reply = kameo::reply::DelegatedReply<Result<Vec<AttentionItem>, String>>;
 
-    async fn handle(&mut self, _: ForceRecheck, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        _: ForceRecheck,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let (wait_tx, wait_rx) = tokio::sync::oneshot::channel();
         self.recheck_waiters.push(wait_tx);
@@ -3570,9 +3578,8 @@ impl Message<RescoreTick> for Attention {
                         .into_iter()
                         .map(|f| format!("finished:{}:{}", f.session, f.turn))
                         .collect();
-                    self.cached.retain(|i| {
-                        i.kind != AttentionKind::Finished || live_ids.contains(&i.id)
-                    });
+                    self.cached
+                        .retain(|i| i.kind != AttentionKind::Finished || live_ids.contains(&i.id));
                 }
             }
             Ok(false) => {}
@@ -6030,24 +6037,34 @@ mod tests {
     #[test]
     fn web_view_items_are_quiet_and_keyed_by_tile() {
         let s = runtime::SessionId::new();
-        let tile = |id: &str, url: &str, host: &str, title: &str, at: u64| artifact::webview::OpenTile {
-            session: s,
-            id: id.into(),
-            url: url.into(),
-            title: title.into(),
-            host: host.into(),
-            opened_ms: at,
-        };
+        let tile =
+            |id: &str, url: &str, host: &str, title: &str, at: u64| artifact::webview::OpenTile {
+                session: s,
+                id: id.into(),
+                url: url.into(),
+                title: title.into(),
+                host: host.into(),
+                opened_ms: at,
+            };
         let mut inputs = Inputs {
             web_views: vec![
-                tile("00000000000000aa", "http://localhost:3000/orders", "localhost:3000", "Orders", 10),
+                tile(
+                    "00000000000000aa",
+                    "http://localhost:3000/orders",
+                    "localhost:3000",
+                    "Orders",
+                    10,
+                ),
                 tile("00000000000000bb", "https://docs.rs/", "docs.rs", "", 20),
             ],
             live: [s.to_string()].into_iter().collect(),
             ..Default::default()
         };
         let items = derive(&inputs, &HashMap::new(), 60_010);
-        let a = items.iter().find(|i| i.id == "web_view:00000000000000aa").unwrap();
+        let a = items
+            .iter()
+            .find(|i| i.id == "web_view:00000000000000aa")
+            .unwrap();
         assert_eq!(a.kind, AttentionKind::WebView);
         assert_eq!(a.title, "Orders");
         assert_eq!(a.detail.as_deref(), Some("http://localhost:3000/orders"));
@@ -6058,17 +6075,31 @@ mod tests {
         assert_eq!(a.score, 121, "{:?}", a.reasons);
         assert!(a.reasons.iter().all(|r| r.signal != AttentionSignal::Live));
         assert_eq!(a.reasons[0].text, "web page");
-        let b = items.iter().find(|i| i.id == "web_view:00000000000000bb").unwrap();
+        let b = items
+            .iter()
+            .find(|i| i.id == "web_view:00000000000000bb")
+            .unwrap();
         assert_eq!(b.title, "docs.rs", "an untitled page is named by its host");
 
         let states = HashMap::from([(
             "web_view:00000000000000aa".to_owned(),
-            State { dismissed_ms: Some(50), snoozed_until_ms: None },
+            State {
+                dismissed_ms: Some(50),
+                snoozed_until_ms: None,
+            },
         )]);
-        assert!(derive(&inputs, &states, 60_010).iter().all(|i| i.id != "web_view:00000000000000aa"));
+        assert!(
+            derive(&inputs, &states, 60_010)
+                .iter()
+                .all(|i| i.id != "web_view:00000000000000aa")
+        );
         // A later `show_web` for the same origin re-targets the tile: the item is back.
         inputs.web_views[0].opened_ms = 70;
-        assert!(derive(&inputs, &states, 60_010).iter().any(|i| i.id == "web_view:00000000000000aa"));
+        assert!(
+            derive(&inputs, &states, 60_010)
+                .iter()
+                .any(|i| i.id == "web_view:00000000000000aa")
+        );
         // The tile closed: no item.
         inputs.web_views.clear();
         assert!(derive(&inputs, &HashMap::new(), 60_010).is_empty());
@@ -6114,7 +6145,9 @@ mod tests {
     async fn secrets_event_wakes_attention_immediately() {
         let dir = tempfile::tempdir().unwrap();
         let rt = Runtime::new(Default::default(), dir.path().to_path_buf());
-        let store = Store::open(&dir.path().join("roster.sqlite")).await.unwrap();
+        let store = Store::open(&dir.path().join("roster.sqlite"))
+            .await
+            .unwrap();
         let actor = Attention::start(&rt, &store).await.unwrap();
         // Wait for initial boot gather to finish.
         let _ = actor.ask(ForceRecheck).await.unwrap();

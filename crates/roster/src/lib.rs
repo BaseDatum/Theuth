@@ -1817,9 +1817,13 @@ impl Roster {
                     .await;
             }
         }
-        if (updated.memory_model.as_deref(), updated.memory_effort.as_deref())
-            != (current.memory_model.as_deref(), current.memory_effort.as_deref())
-        {
+        if (
+            updated.memory_model.as_deref(),
+            updated.memory_effort.as_deref(),
+        ) != (
+            current.memory_model.as_deref(),
+            current.memory_effort.as_deref(),
+        ) {
             self.apply_desk_memory_model(
                 AgentName::DEFAULT,
                 updated.memory_model.clone(),
@@ -1836,7 +1840,11 @@ impl Roster {
                     .ask(agent::SetSessionViewBytes { session, bytes })
                     .await
             {
-                tracing::warn!(agent = AgentName::DEFAULT, bytes, "desk view_bytes not applied: {e}");
+                tracing::warn!(
+                    agent = AgentName::DEFAULT,
+                    bytes,
+                    "desk view_bytes not applied: {e}"
+                );
             }
             if (
                 updated.tail_mode,
@@ -1865,7 +1873,10 @@ impl Roster {
                     .ask(agent::SetSessionAgentTail { session, tail })
                     .await
                 {
-                    tracing::warn!(agent = AgentName::DEFAULT, "desk tail keys not applied: {e}");
+                    tracing::warn!(
+                        agent = AgentName::DEFAULT,
+                        "desk tail keys not applied: {e}"
+                    );
                 }
             }
         }
@@ -3446,12 +3457,7 @@ impl Roster {
                 .await;
             }
             Some(budget::Threshold::Cap) => {
-                if self
-                    .store
-                    .has_override(name, &month)
-                    .await
-                    .unwrap_or(false)
-                {
+                if self.store.has_override(name, &month).await.unwrap_or(false) {
                     return;
                 }
                 if is_root {
@@ -10062,8 +10068,8 @@ mod tests {
             "roster:\n  theuth_model: testvis/eyes\n  theuth_effort: high\n  theuth:\n    tools: mutating\n    mcp: [grafana]\n",
         )
         .unwrap();
-        let fig = figment::Figment::new()
-            .merge(figment::providers::Yaml::file(data.join("config.yaml")));
+        let fig =
+            figment::Figment::new().merge(figment::providers::Yaml::file(data.join("config.yaml")));
         let cfg: RosterConfig = fig.extract_inner("roster").unwrap();
         let rt = Runtime::new(fig, data.clone());
         let store = store::Store::open(&data.join(DB)).await.unwrap();
@@ -10190,7 +10196,10 @@ mod tests {
             bad_body.body = "Modified charter.".into();
             bad_body.tools = Some("read_only".into());
             let err = actor.ask(PutAgent(bad_body)).await.unwrap_err().to_string();
-            assert!(err.contains("prompt.md") || err.contains("charter"), "{err}");
+            assert!(
+                err.contains("prompt.md") || err.contains("charter"),
+                "{err}"
+            );
 
             let mut bad_paused = got.clone();
             bad_paused.paused = true;
@@ -10278,10 +10287,7 @@ mod tests {
                 "detail: {:?}",
                 budget_items[0].detail
             );
-            assert_eq!(
-                score::base_class(budget_items[0]),
-                score::BaseClass::Yours
-            );
+            assert_eq!(score::base_class(budget_items[0]), score::BaseClass::Yours);
 
             // DeliverWake to theuth is held while at the cap.
             let actor = Roster::spawn(r);

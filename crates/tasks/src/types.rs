@@ -399,6 +399,41 @@ impl WakeReason {
             Self::Comment | Self::Mention | Self::Schedule | Self::Answer | Self::Manual => true,
         }
     }
+
+    /// Coalescing priority when multiple unclaimed wakes arrive for the same
+    /// `(agent, task)`. Higher wins:
+    /// `assigned / reassigned / review / blockers_resolved / children_completed`
+    /// (and `resume / resumed / schedule / manual`) > `answer` > `mention` > `comment`.
+    pub const fn priority(self) -> u8 {
+        match self {
+            Self::Assigned
+            | Self::Reassigned
+            | Self::Review
+            | Self::BlockersResolved
+            | Self::ChildrenCompleted
+            | Self::Resume
+            | Self::Resumed
+            | Self::Schedule
+            | Self::Manual => 4,
+            Self::Answer => 3,
+            Self::Mention => 2,
+            Self::Comment => 1,
+        }
+    }
+
+    /// Whether this wake is a thread-activity chatter wake (`comment` or
+    /// `mention`) whose payload is carried by `<comments>` on any co-occurring
+    /// wake and may therefore be absorbed into an unclaimed wake for the same
+    /// `(agent, task)`.
+    ///
+    /// Distinct lifecycle wakes (`assigned`, `reassigned`, `review`,
+    /// `blockers_resolved`, `children_completed`, `resume`, `resumed`,
+    /// `schedule`, `manual`, `answer`) carry distinct protocol semantics
+    /// (`applies_to`, blocked-gate bypass, taken-session resume, nudge row,
+    /// answer-class priority) and must never absorb each other.
+    pub const fn is_absorbable(self) -> bool {
+        matches!(self, Self::Comment | Self::Mention)
+    }
 }
 
 /// One row of `wakes` (67 §7.3): coalesced on `key`.

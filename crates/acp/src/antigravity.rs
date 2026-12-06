@@ -12,8 +12,7 @@
 //!   native mid-turn steering via concurrent `session/prompt`.
 
 use agent_client_protocol::v1::schema::{
-    SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
-    SessionConfigSelectOptions,
+    SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOptions,
 };
 
 use crate::agents::{Entry, Reports, SteerMode};
@@ -454,7 +453,10 @@ mod tests {
             variant_for_agent_info("agy_acp_server", None),
             Some(Variant::Legacy)
         );
-        assert_eq!(variant_for_agent_info("Claude Agent", Some("0.113.0")), None);
+        assert_eq!(
+            variant_for_agent_info("Claude Agent", Some("0.113.0")),
+            None
+        );
         assert_eq!(variant_for_agent_info("Codex", Some("2.12.1")), None);
 
         // Precedence: explicit command overrides key
@@ -532,7 +534,10 @@ mod tests {
         assert_eq!(normalize_model_id("gemini-4-neon-minimal"), "gemini-4-neon");
         assert_eq!(normalize_model_id("gemini-4-neon-max"), "gemini-4-neon");
         assert_eq!(normalize_model_id("gemini-4-neon"), "gemini-4-neon");
-        assert_eq!(normalize_model_id("claude-opus-5-5-high"), "claude-opus-5-5");
+        assert_eq!(
+            normalize_model_id("claude-opus-5-5-high"),
+            "claude-opus-5-5"
+        );
         assert_eq!(
             normalize_model_id("gemini-pro-orchestrator-neon"),
             "gemini-pro-orchestrator-neon"

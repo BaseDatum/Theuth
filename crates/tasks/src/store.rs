@@ -498,9 +498,18 @@ impl Store {
             .find(|e| e.field == field))
     }
 
-    /// Raise a wake: a new row, or `count + 1` on the row with the same key
-    /// (67 §7.3 coalescing). A row already claimed by a desk is re-queued so
-    /// the new raise is delivered again. Returns the row as it now is.
+    /// Raise a wake inside a single `BEGIN IMMEDIATE` transaction:
+    /// - Thread-chatter wakes (`Comment` / `Mention`, [`WakeReason::is_absorbable`])
+    ///   coalesce into any existing unclaimed wake for the same `(agent, task)`
+    ///   (keeping the highest-priority reason, including while paused), and any
+    ///   stronger wake absorbs existing unclaimed `Comment` / `Mention` rows.
+    /// - Distinct non-absorbable lifecycle wakes (`Assigned`, `Reassigned`,
+    ///   `Review`, `BlockersResolved`, `ChildrenCompleted`, `Resume`, `Resumed`,
+    ///   `Schedule`, `Manual`, `Answer`) never absorb each other; they only
+    ///   coalesce with identical reasons (via `key`) or absorb `Comment`/`Mention`.
+    /// - When no eligible unclaimed row exists (or `task` is `None`), inserts a
+    ///   new row or increments and re-queues a claimed row with the same `key`
+    ///   (67 §7.3).
     pub async fn raise(
         &self,
         agent: &str,
@@ -508,23 +517,196 @@ impl Store {
         reason: WakeReason,
         now_ms: u64,
     ) -> anyhow::Result<Wake> {
-        let key = Wake::key_of(agent, task, reason);
-        sqlx::query(
-            "INSERT INTO wakes (id, agent, task, reason, key, count, claimed_by, created_ms, hlc) \
-             VALUES (?, ?, ?, ?, ?, 1, NULL, ?, ?) \
-             ON CONFLICT(key) DO UPDATE SET count = count + 1, claimed_by = NULL, hlc = excluded.hlc",
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let coalesced_key = if let Some(tid) = task {
+            let unclaimed: Vec<(String, String, i64)> = sqlx::query_as(
+                "SELECT id, reason, count FROM wakes \
+                 WHERE agent = ? AND task = ? AND claimed_by IS NULL \
+                 ORDER BY created_ms, id",
+            )
+            .bind(agent)
+            .bind(&tid.0)
+            .fetch_all(&mut *tx)
+            .await?;
+            let target: Option<(String, WakeReason, Vec<String>, i64)> = if reason.is_absorbable() {
+                let anchor = unclaimed
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, r_str, _))| !reason_of(r_str).is_absorbable())
+                    .max_by(|(i_a, (_, r_a, _)), (i_b, (_, r_b, _))| {
+                        reason_of(r_a)
+                            .priority()
+                            .cmp(&reason_of(r_b).priority())
+                            .then_with(|| i_b.cmp(i_a))
+                    })
+                    .map(|(idx, _)| idx);
+                if let Some(anchor_idx) = anchor {
+                    let (keep_id, winner_str, anchor_cnt) = &unclaimed[anchor_idx];
+                    let winner = reason_of(winner_str);
+                    let mut total_count = *anchor_cnt + 1;
+                    let mut extras = Vec::new();
+                    for (idx, (id, r_str, cnt)) in unclaimed.iter().enumerate() {
+                        if idx != anchor_idx && reason_of(r_str).is_absorbable() {
+                            extras.push(id.clone());
+                            total_count += *cnt;
+                        }
+                    }
+                    Some((keep_id.clone(), winner, extras, total_count))
+                } else if !unclaimed.is_empty() {
+                    let mut winner = reason;
+                    let mut total_count: i64 = 1;
+                    for (_, r_str, cnt) in &unclaimed {
+                        let r = reason_of(r_str);
+                        if r.priority() > winner.priority() {
+                            winner = r;
+                        }
+                        total_count += *cnt;
+                    }
+                    let keep_idx = unclaimed
+                        .iter()
+                        .position(|(_, r_str, _)| reason_of(r_str) == winner)
+                        .unwrap_or(0);
+                    let keep_id = unclaimed[keep_idx].0.clone();
+                    let extras = unclaimed
+                        .iter()
+                        .enumerate()
+                        .filter(|(idx, _)| *idx != keep_idx)
+                        .map(|(_, (id, _, _))| id.clone())
+                        .collect();
+                    Some((keep_id, winner, extras, total_count))
+                } else {
+                    None
+                }
+            } else {
+                let participating: Vec<usize> = unclaimed
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, r_str, _))| {
+                        let r = reason_of(r_str);
+                        r == reason || r.is_absorbable()
+                    })
+                    .map(|(idx, _)| idx)
+                    .collect();
+                if !participating.is_empty() {
+                    let keep_idx = participating
+                        .iter()
+                        .copied()
+                        .find(|&idx| reason_of(&unclaimed[idx].1) == reason)
+                        .unwrap_or(participating[0]);
+                    let keep_id = unclaimed[keep_idx].0.clone();
+                    let mut total_count: i64 = 1;
+                    let mut extras = Vec::new();
+                    for idx in participating {
+                        let (id, _, cnt) = &unclaimed[idx];
+                        total_count += *cnt;
+                        if idx != keep_idx {
+                            extras.push(id.clone());
+                        }
+                    }
+                    Some((keep_id, reason, extras, total_count))
+                } else {
+                    None
+                }
+            };
+            if let Some((keep_id, winner, extras, new_count)) = target {
+                let new_key = Wake::key_of(agent, Some(tid), winner);
+                let stamp = hlc(now_ms);
+                for extra_id in &extras {
+                    sqlx::query("DELETE FROM wakes WHERE id = ?")
+                        .bind(extra_id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                let conflict: Option<(String, i64)> =
+                    sqlx::query_as("SELECT id, count FROM wakes WHERE key = ? AND id != ?")
+                        .bind(&new_key)
+                        .bind(&keep_id)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                if let Some((claimed_id, claimed_count)) = conflict {
+                    sqlx::query("DELETE FROM wakes WHERE id = ?")
+                        .bind(&keep_id)
+                        .execute(&mut *tx)
+                        .await?;
+                    sqlx::query(
+                        "UPDATE wakes SET count = ?, claimed_by = NULL, hlc = ? WHERE id = ?",
+                    )
+                    .bind(claimed_count + new_count)
+                    .bind(&stamp)
+                    .bind(&claimed_id)
+                    .execute(&mut *tx)
+                    .await?;
+                } else {
+                    sqlx::query(
+                        "UPDATE wakes SET reason = ?, key = ?, count = ?, hlc = ? WHERE id = ?",
+                    )
+                    .bind(winner.as_str())
+                    .bind(&new_key)
+                    .bind(new_count)
+                    .bind(&stamp)
+                    .bind(&keep_id)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                Some(new_key)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let key = match coalesced_key {
+            Some(k) => k,
+            None => {
+                let key = Wake::key_of(agent, task, reason);
+                sqlx::query(
+                    "INSERT INTO wakes (id, agent, task, reason, key, count, claimed_by, created_ms, hlc) \
+                     VALUES (?, ?, ?, ?, ?, 1, NULL, ?, ?) \
+                     ON CONFLICT(key) DO UPDATE SET count = count + 1, claimed_by = NULL, hlc = excluded.hlc",
+                )
+                .bind(uuid::Uuid::now_v7().to_string())
+                .bind(agent)
+                .bind(task.map(|t| t.0.as_str()))
+                .bind(reason.as_str())
+                .bind(&key)
+                .bind(now_ms as i64)
+                .bind(hlc(now_ms))
+                .execute(&mut *tx)
+                .await?;
+                key
+            }
+        };
+        type R = (
+            String,
+            String,
+            Option<String>,
+            String,
+            String,
+            i64,
+            Option<String>,
+            i64,
+        );
+        let row: Option<R> = sqlx::query_as(
+            "SELECT id, agent, task, reason, key, count, claimed_by, created_ms FROM wakes \
+             WHERE key = ? ORDER BY created_ms, id LIMIT 1",
         )
-        .bind(uuid::Uuid::now_v7().to_string())
-        .bind(agent)
-        .bind(task.map(|t| t.0.as_str()))
-        .bind(reason.as_str())
         .bind(&key)
-        .bind(now_ms as i64)
-        .bind(hlc(now_ms))
-        .execute(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
-        let mut w = self.wakes_where("key = ?", &key).await?;
-        w.pop().ok_or_else(|| anyhow::anyhow!("wake vanished"))
+        tx.commit().await?;
+        row.map(
+            |(id, agent, task, reason, key, count, claimed_by, created_ms)| Wake {
+                id,
+                agent,
+                task: task.map(TaskId),
+                reason: reason_of(&reason),
+                key,
+                count: count as u32,
+                claimed_by,
+                created_ms: created_ms as u64,
+            },
+        )
+        .ok_or_else(|| anyhow::anyhow!("wake vanished"))
     }
 
     /// Wakes satisfying `cond` (one `?` bound to `arg`), oldest first.
@@ -1307,5 +1489,112 @@ mod tests {
         let created = store.created_here(0, "engine-a").await.unwrap();
         assert!(created.contains(&legacy_task.0));
         assert!(!created.contains(&peer_task.0));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn raise_coalescing_is_atomic_under_concurrency() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = super::Store::open(&dir.path().join("tasks.sqlite"))
+            .await
+            .unwrap();
+        // 1. Absorbable chatter (`Comment`, `Mention`) + one lifecycle wake (`Assigned`)
+        //    coalesce atomically into a single `Assigned` row with summed count 16.
+        let tid = super::TaskId("t-concurrent".into());
+        let reasons = [
+            super::WakeReason::Comment,
+            super::WakeReason::Mention,
+            super::WakeReason::Comment,
+            super::WakeReason::Assigned,
+        ];
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(16));
+        let mut handles = Vec::with_capacity(16);
+        for i in 0..16u64 {
+            let store = s.clone();
+            let tid = tid.clone();
+            let barrier = barrier.clone();
+            let reason = reasons[(i as usize) % reasons.len()];
+            handles.push(tokio::spawn(async move {
+                barrier.wait().await;
+                store.raise("ops", Some(&tid), reason, 1_000 + i).await
+            }));
+        }
+        for h in handles {
+            h.await.unwrap().expect("concurrent raise must succeed");
+        }
+        let matching: Vec<_> = s
+            .wakes()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|w| w.agent == "ops" && w.task.as_ref() == Some(&tid))
+            .collect();
+        assert_eq!(
+            matching.len(),
+            1,
+            "expected exactly one coalesced wake row, got: {matching:?}"
+        );
+        assert_eq!(
+            matching[0].count, 16,
+            "expected summed count == 16, got: {:?}",
+            matching[0]
+        );
+        assert_eq!(
+            matching[0].reason,
+            super::WakeReason::Assigned,
+            "expected highest-priority reason Assigned, got: {:?}",
+            matching[0]
+        );
+
+        // 2. Distinct lifecycle wakes (`Answer`, `Assigned`) are preserved separately
+        //    while absorbing concurrent `Comment` / `Mention` raises with no lost counts.
+        let tid2 = super::TaskId("t-concurrent-distinct".into());
+        let distinct_reasons = [
+            super::WakeReason::Comment,
+            super::WakeReason::Mention,
+            super::WakeReason::Answer,
+            super::WakeReason::Assigned,
+        ];
+        let barrier2 = std::sync::Arc::new(tokio::sync::Barrier::new(16));
+        let mut handles2 = Vec::with_capacity(16);
+        for i in 0..16u64 {
+            let store = s.clone();
+            let tid = tid2.clone();
+            let barrier = barrier2.clone();
+            let reason = distinct_reasons[(i as usize) % distinct_reasons.len()];
+            handles2.push(tokio::spawn(async move {
+                barrier.wait().await;
+                store.raise("ops", Some(&tid), reason, 2_000 + i).await
+            }));
+        }
+        for h in handles2 {
+            h.await.unwrap().expect("concurrent raise must succeed");
+        }
+        let matching2: Vec<_> = s
+            .wakes()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|w| w.agent == "ops" && w.task.as_ref() == Some(&tid2))
+            .collect();
+        assert_eq!(
+            matching2.len(),
+            2,
+            "distinct lifecycle wakes Answer and Assigned must both survive: {matching2:?}"
+        );
+        assert!(
+            matching2
+                .iter()
+                .any(|w| w.reason == super::WakeReason::Assigned)
+        );
+        assert!(
+            matching2
+                .iter()
+                .any(|w| w.reason == super::WakeReason::Answer)
+        );
+        assert_eq!(
+            matching2.iter().map(|w| w.count).sum::<u32>(),
+            16,
+            "expected total summed count == 16, got: {matching2:?}"
+        );
     }
 }
