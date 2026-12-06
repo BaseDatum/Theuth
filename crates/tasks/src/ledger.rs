@@ -9593,4 +9593,137 @@ pub(crate) mod tests {
             "{err}"
         );
     }
+
+    async fn rig_with_frontend() -> Rig {
+        let mut r = rig().await;
+        let mut router = MemRouter::default();
+        router.managers.insert("ops".into(), "lead".into());
+        router.managers.insert("frontend".into(), "lead".into());
+        router.sessions.insert("s-ops".into(), "ops".into());
+        router.sessions.insert("s-lead".into(), "lead".into());
+        router.sessions.insert("s-frontend".into(), "frontend".into());
+        router.sessions.insert("s-desk-ops".into(), "ops".into());
+        let router = Arc::new(router);
+        r.ledger.router = Some(router.clone());
+        r.router = router;
+        r
+    }
+
+    #[tokio::test]
+    async fn comment_with_bare_agent_name_does_not_wake_it() {
+        let mut r = rig_with_frontend().await;
+        let t = r.task("agent:ops").await;
+        r.ledger
+            .comment(
+                &t.id,
+                "frontend `anthropic/claude-sonnet-5-5`, backends look fine",
+                false,
+                "agent:ops",
+                Some("s-ops"),
+            )
+            .await
+            .unwrap();
+        let wakes: Vec<_> = r
+            .ledger
+            .wakes()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| (w.agent, w.reason))
+            .collect();
+        assert!(
+            !wakes
+                .iter()
+                .any(|(a, reason)| a == "frontend" && *reason == WakeReason::Mention),
+            "bare word 'frontend' must not create a Mention wake: {wakes:?}"
+        );
+        let doc = t.thread.clone().unwrap();
+        let blocks = r.thread.0.lock().unwrap().get(&doc).cloned().unwrap();
+        assert!(
+            !blocks.iter().any(|b| b.contains("woke frontend")),
+            "bare word 'frontend' must not record a wake line: {blocks:?}"
+        );
+
+        // User comment with bare agent name still wakes the owner (Comment), never frontend (Mention).
+        r.ledger
+            .comment(&t.id, "plain note about frontend", false, "user", None)
+            .await
+            .unwrap();
+        let wakes: Vec<_> = r
+            .ledger
+            .wakes()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| (w.agent, w.reason))
+            .collect();
+        assert!(wakes.contains(&("ops".into(), WakeReason::Comment)));
+        assert!(
+            !wakes
+                .iter()
+                .any(|(a, reason)| a == "frontend" && *reason == WakeReason::Mention),
+            "user comment with bare 'frontend' must not wake frontend: {wakes:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn comment_with_at_mention_wakes_agent() {
+        let mut r = rig_with_frontend().await;
+        let t = r.task("agent:ops").await;
+
+        // Email-like `@` preceded by alphanumeric, Unicode alphanumeric before `@`,
+        // and non-matching prefix `@frontend_x` must not wake frontend.
+        r.ledger
+            .comment(
+                &t.id,
+                "email user@frontend.example, é@frontend, and @frontend_x",
+                false,
+                "agent:ops",
+                Some("s-ops"),
+            )
+            .await
+            .unwrap();
+        let wakes_before: Vec<_> = r
+            .ledger
+            .wakes()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| (w.agent, w.reason))
+            .collect();
+        assert!(
+            !wakes_before
+                .iter()
+                .any(|(a, reason)| a == "frontend" && *reason == WakeReason::Mention),
+            "non-mention @ forms must not wake frontend: {wakes_before:?}"
+        );
+
+        // Explicit `@frontend` wakes frontend with WakeReason::Mention; self-mention `@ops` does not wake ops.
+        r.ledger
+            .comment(
+                &t.id,
+                "@frontend please look (cc @ops)",
+                false,
+                "agent:ops",
+                Some("s-ops"),
+            )
+            .await
+            .unwrap();
+        let wakes_after: Vec<_> = r
+            .ledger
+            .wakes()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| (w.agent, w.reason))
+            .collect();
+        assert!(
+            wakes_after.contains(&("frontend".into(), WakeReason::Mention)),
+            "explicit @frontend must wake frontend with Mention: {wakes_after:?}"
+        );
+        assert!(
+            !wakes_after.contains(&("ops".into(), WakeReason::Mention)),
+            "actor self-mention must not wake actor: {wakes_after:?}"
+        );
+    }
 }
