@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{CGDisplayBounds, CGMainDisplayID};
+use objc2_core_graphics::{CGDisplayBounds, CGMainDisplayID, CGWindowID};
 use tokio::sync::mpsc;
 
 use crate::frame::{
@@ -147,7 +147,7 @@ impl Drop for OpenRollbackGuard<'_> {
         }
         let vdisp = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.windows.values().all(|w| w.degraded_inplace) {
+            if guard.windows.values().all(|w| w.session.degraded_inplace) {
                 guard.vdisplay.take()
             } else {
                 None
@@ -159,8 +159,53 @@ impl Drop for OpenRollbackGuard<'_> {
     }
 }
 
-struct ActiveWindow {
+/// Seam for reading a macOS window's current global logical bounds.
+pub trait WindowBoundsReader: Send + Sync {
+    /// Read the live logical bounds of `(pid, wid)` in global Quartz screen coordinates.
+    fn bounds(&self, pid: u32, wid: CGWindowID) -> Option<WindowBounds>;
+}
+
+/// Real macOS [`WindowBoundsReader`] querying `CGWindowListCopyWindowInfo` (`kCGWindowBounds`),
+/// falling back to `AXUIElement` bounds if Quartz lookup returns `None`.
+pub struct SystemWindowBoundsReader;
+
+impl WindowBoundsReader for SystemWindowBoundsReader {
+    fn bounds(&self, pid: u32, wid: CGWindowID) -> Option<WindowBounds> {
+        ax_resize::lookup_cg_window(wid)
+            .and_then(|w| w.bounds)
+            .or_else(|| ax_resize::read_window_bounds(pid, wid))
+    }
+}
+
+/// Returns `true` when the center of `bounds` lies within the virtual display rect `vdisp`.
+#[must_use]
+pub fn bounds_on_virtual_display(bounds: WindowBounds, vdisp: WindowBounds) -> bool {
+    if vdisp.width <= 0.0 || vdisp.height <= 0.0 {
+        return false;
+    }
+    let cx = bounds.x + bounds.width * 0.5;
+    let cy = bounds.y + bounds.height * 0.5;
+    cx >= vdisp.x
+        && cx < vdisp.x + vdisp.width
+        && cy >= vdisp.y
+        && cy < vdisp.y + vdisp.height
+}
+
+/// Outcome of refreshing bounds and checking virtual-display containment before posting HID input.
+#[derive(Clone, Copy, Debug)]
+enum HidPrepOutcome {
+    /// Bounds refreshed; proceed to post the HID event using `target`.
+    Dispatch(skylight::InputTarget),
+    /// Window left the virtual display; switched to background (`ControlMode::Pid`) and emitted
+    /// `Geometry`. Caller must NOT post any HID event.
+    DroppedToBackground,
+}
+
+/// Pure session state for an active macOS streamed window (separated from `SCStream` capture so
+/// eject and HID bounds/mode transitions are unit-testable without WindowServer or SkyLight).
+struct WindowSessionState {
     pid: u32,
+    wid: CGWindowID,
     title: String,
     app: String,
     codec: CodecKind,
@@ -172,8 +217,103 @@ struct ActiveWindow {
     saved_frame: Option<SavedWindowFrame>,
     /// True once AppKit background activation + `(-1,-1)` decoy has been sent in PID mode.
     pid_activated: bool,
-    capture: capture::WindowCapture,
     subscribers: Arc<Mutex<Vec<Subscriber>>>,
+}
+
+impl WindowSessionState {
+    /// Apply the eject (`pop_out = true`) transition when a parked window is restored onto a
+    /// physical display: marks the stream in-place, records `restored_bounds`, drops Take Control
+    /// (`ControlMode::Hid`) back to background (`ControlMode::Pid`) if supported, and broadcasts
+    /// a `Geometry (0x05)` frame so the UI updates its control mode.
+    fn apply_pop_out(&mut self, restored_bounds: WindowBounds, restored_scale: f32) -> bool {
+        self.degraded_inplace = true;
+        self.capabilities.virtual_display = false;
+        self.saved_frame = None;
+        self.bounds = restored_bounds;
+        self.scale = self.scale.min(restored_scale.max(1.0));
+        let dropped_to_bg = if self.control_mode == ControlMode::Hid
+            && self.capabilities.clamp_control_mode(ControlMode::Pid) == ControlMode::Pid
+        {
+            self.control_mode = ControlMode::Pid;
+            true
+        } else {
+            false
+        };
+        emit_session_geometry(self, false);
+        dropped_to_bg
+    }
+
+    /// Apply freshly read bounds before posting a HID event.
+    ///
+    /// - Updates `self.bounds` whenever `fresh_bounds` is `Some`.
+    /// - If this session was parked on the virtual display (`!self.degraded_inplace`) and the
+    ///   window's center has left `vdisp_bounds` (or no virtual display exists), switches
+    ///   `self.control_mode` to `ControlMode::Pid` (when `background_input` is supported),
+    ///   broadcasts `Geometry (0x05)`, and returns [`HidPrepOutcome::DroppedToBackground`].
+    /// - Otherwise returns [`HidPrepOutcome::Dispatch`] carrying the freshly updated bounds.
+    fn apply_hid_bounds_check(
+        &mut self,
+        fresh_bounds: Option<WindowBounds>,
+        vdisp_bounds: Option<WindowBounds>,
+    ) -> HidPrepOutcome {
+        if let Some(fresh) = fresh_bounds {
+            self.bounds = fresh;
+        }
+
+        let left_vdisplay = !self.degraded_inplace
+            && !vdisp_bounds.is_some_and(|vd| bounds_on_virtual_display(self.bounds, vd));
+
+        if left_vdisplay
+            && self.capabilities.clamp_control_mode(ControlMode::Pid) == ControlMode::Pid
+        {
+            self.control_mode = ControlMode::Pid;
+            emit_session_geometry(self, false);
+            return HidPrepOutcome::DroppedToBackground;
+        }
+
+        HidPrepOutcome::Dispatch(skylight::InputTarget {
+            pid: self.pid,
+            wid: self.wid,
+            bounds: self.bounds,
+            mode: ControlMode::Hid,
+            degraded_inplace: self.degraded_inplace,
+            needs_activation: false,
+        })
+    }
+}
+
+/// Refresh window bounds via `bounds_reader`, apply the virtual-display drop-to-background check,
+/// and dispatch a HID event through `hid_poster`.
+#[cfg_attr(not(test), allow(dead_code))]
+fn dispatch_hid_for_session(
+    session: &mut WindowSessionState,
+    vdisp_bounds: Option<WindowBounds>,
+    bounds_reader: &dyn WindowBoundsReader,
+    hid_poster: &dyn skylight::HidEventPoster,
+    occlusion_probe: impl FnOnce(CGWindowID, CGPoint) -> bool,
+    event: &WindowInputEvent,
+) -> Result<(HidPrepOutcome, WindowInputReply), HostError> {
+    check_input_allowed(event, HostPlatform::Macos)?;
+    let fresh_bounds = bounds_reader.bounds(session.pid, session.wid);
+    match session.apply_hid_bounds_check(fresh_bounds, vdisp_bounds) {
+        HidPrepOutcome::DroppedToBackground => Ok((
+            HidPrepOutcome::DroppedToBackground,
+            WindowInputReply {
+                ok: false,
+                occluded_by_self: None,
+            },
+        )),
+        HidPrepOutcome::Dispatch(target) => {
+            let reply =
+                skylight::dispatch_hid_with_poster(target, event, hid_poster, occlusion_probe)?;
+            Ok((HidPrepOutcome::Dispatch(target), reply))
+        }
+    }
+}
+
+struct ActiveWindow {
+    session: WindowSessionState,
+    capture: capture::WindowCapture,
 }
 
 #[derive(Default)]
@@ -191,6 +331,8 @@ pub struct MacOsHost {
     journal: RestoreJournal,
     focus_guard: Arc<skylight::FocusGuard>,
     state: Arc<Mutex<DriverState>>,
+    bounds_reader: Arc<dyn WindowBoundsReader>,
+    hid_poster: Arc<dyn skylight::HidEventPoster>,
 }
 
 impl MacOsHost {
@@ -203,6 +345,8 @@ impl MacOsHost {
             journal,
             focus_guard,
             state: Arc::new(Mutex::new(DriverState::default())),
+            bounds_reader: Arc::new(SystemWindowBoundsReader),
+            hid_poster: Arc::new(skylight::SystemHidPoster),
         })
     }
 
@@ -216,22 +360,26 @@ impl MacOsHost {
     }
 
     fn emit_geometry(active: &ActiveWindow, clamped: bool) {
-        let payload = GeometryPayload {
-            logical_w: active.bounds.width,
-            logical_h: active.bounds.height,
-            window_x: active.bounds.x,
-            window_y: active.bounds.y,
-            scale: active.scale,
-            clamped,
-            title: active.title.clone(),
-            focused: false,
-            control_mode: active.control_mode,
-            degraded_inplace: active.degraded_inplace,
-            capabilities: active.capabilities,
-        };
-        if let Ok(frame) = Frame::geometry(&payload) {
-            broadcast_frame(&active.subscribers, frame);
-        }
+        emit_session_geometry(&active.session, clamped);
+    }
+}
+
+fn emit_session_geometry(session: &WindowSessionState, clamped: bool) {
+    let payload = GeometryPayload {
+        logical_w: session.bounds.width,
+        logical_h: session.bounds.height,
+        window_x: session.bounds.x,
+        window_y: session.bounds.y,
+        scale: session.scale,
+        clamped,
+        title: session.title.clone(),
+        focused: false,
+        control_mode: session.control_mode,
+        degraded_inplace: session.degraded_inplace,
+        capabilities: session.capabilities,
+    };
+    if let Ok(frame) = Frame::geometry(&payload) {
+        broadcast_frame(&session.subscribers, frame);
     }
 }
 
@@ -337,10 +485,10 @@ impl Host for MacOsHost {
                 if let Some(active) = guard.windows.get_mut(&wid) {
                     // Respect `config.codecs` (contract #1): if the active stream's codec is not
                     // accepted by the incoming subscriber, try negotiating a shared codec or reject.
-                    if !codec_allowed_by_config(active.codec, &config, allow_hevc_host) {
+                    if !codec_allowed_by_config(active.session.codec, &config, allow_hevc_host) {
                         let existing_codecs: Vec<Vec<CodecKind>> = {
                             let mut subs =
-                                active.subscribers.lock().unwrap_or_else(|e| e.into_inner());
+                                active.session.subscribers.lock().unwrap_or_else(|e| e.into_inner());
                             subs.retain(|s| !s.tx.is_closed());
                             subs.iter().map(|s| s.codecs.clone()).collect()
                         };
@@ -349,30 +497,30 @@ impl Host for MacOsHost {
                         else {
                             return Err(HostError::Unavailable(format!(
                                 "window w-{wid} is already streaming with codec {:?}, which is incompatible with requested codecs {:?}",
-                                active.codec, config.codecs
+                                active.session.codec, config.codecs
                             )));
                         };
                         let (next_codec, next_backend) =
                             active.capture.switch_codec(shared_codec)?;
-                        active.codec = next_codec;
-                        active.capabilities.encoder = next_backend;
+                        active.session.codec = next_codec;
+                        active.session.capabilities.encoder = next_backend;
                         Self::emit_geometry(active, false);
                     }
 
                     let stream_id = alloc_stream_id(wid);
                     let (tx, rx) = mpsc::channel(SUBSCRIBER_CHANNEL_CAP);
                     let geom = GeometryPayload {
-                        logical_w: active.bounds.width,
-                        logical_h: active.bounds.height,
-                        window_x: active.bounds.x,
-                        window_y: active.bounds.y,
-                        scale: active.scale,
+                        logical_w: active.session.bounds.width,
+                        logical_h: active.session.bounds.height,
+                        window_x: active.session.bounds.x,
+                        window_y: active.session.bounds.y,
+                        scale: active.session.scale,
                         clamped: false,
-                        title: active.title.clone(),
+                        title: active.session.title.clone(),
                         focused: false,
-                        control_mode: active.control_mode,
-                        degraded_inplace: active.degraded_inplace,
-                        capabilities: active.capabilities,
+                        control_mode: active.session.control_mode,
+                        degraded_inplace: active.session.degraded_inplace,
+                        capabilities: active.session.capabilities,
                     };
                     if let Ok(frame) = Frame::geometry(&geom) {
                         let _ = tx.try_send(frame);
@@ -383,7 +531,7 @@ impl Host for MacOsHost {
                         let _ = tx.try_send(cfg_frame);
                     }
                     {
-                        let mut subs = active.subscribers.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut subs = active.session.subscribers.lock().unwrap_or_else(|e| e.into_inner());
                         subs.push(Subscriber {
                             stream_id: stream_id.clone(),
                             codecs: effective_subscriber_codecs(&config),
@@ -397,17 +545,17 @@ impl Host for MacOsHost {
                     let meta = StreamMeta {
                         stream_id: stream_id.clone(),
                         window_id: WindowId::MacOs(wid),
-                        codec: active.codec,
+                        codec: active.session.codec,
                         width_px: params.width_px,
                         height_px: params.height_px,
-                        logical_w: active.bounds.width,
-                        logical_h: active.bounds.height,
-                        scale: active.scale,
-                        title: active.title.clone(),
-                        app: active.app.clone(),
-                        control_mode: active.control_mode,
-                        degraded_inplace: active.degraded_inplace,
-                        capabilities: active.capabilities,
+                        logical_w: active.session.bounds.width,
+                        logical_h: active.session.bounds.height,
+                        scale: active.session.scale,
+                        title: active.session.title.clone(),
+                        app: active.session.app.clone(),
+                        control_mode: active.session.control_mode,
+                        degraded_inplace: active.session.degraded_inplace,
+                        capabilities: active.session.capabilities,
                     };
                     guard.stream_to_wid.insert(stream_id, wid);
                     return Ok(OpenedStream { meta, frames: rx });
@@ -469,12 +617,12 @@ impl Host for MacOsHost {
                     existing_on_vdisp = guard
                         .windows
                         .values()
-                        .filter(|w| !w.degraded_inplace)
+                        .filter(|w| !w.session.degraded_inplace)
                         .count();
                     same_pid_on_vdisp = guard
                         .windows
                         .values()
-                        .any(|w| !w.degraded_inplace && w.pid == pid);
+                        .any(|w| !w.session.degraded_inplace && w.session.pid == pid);
                     vdisp_info = Some(vd.info());
                 }
             } else {
@@ -625,8 +773,8 @@ impl Host for MacOsHost {
             enc.set_on_codec_change(Arc::new(move |new_codec, new_backend| {
                 let mut guard = cb_state.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(active) = guard.windows.get_mut(&wid) {
-                    active.codec = new_codec;
-                    active.capabilities.encoder = new_backend;
+                    active.session.codec = new_codec;
+                    active.session.capabilities.encoder = new_backend;
                     Self::emit_geometry(active, false);
                 }
             }));
@@ -685,7 +833,7 @@ impl Host for MacOsHost {
             if degraded_inplace {
                 let unused_vdisp = {
                     let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                    if guard.windows.values().all(|w| w.degraded_inplace) {
+                    if guard.windows.values().all(|w| w.session.degraded_inplace) {
                         guard.vdisplay.take()
                     } else {
                         None
@@ -701,19 +849,22 @@ impl Host for MacOsHost {
             }
 
             let active = ActiveWindow {
-                pid,
-                title: win_info.title.clone(),
-                app: win_info.app.clone(),
-                codec: active_codec,
-                capabilities,
-                control_mode,
-                degraded_inplace,
-                bounds: live_bounds,
-                scale: effective_scale,
-                saved_frame,
-                pid_activated: false,
+                session: WindowSessionState {
+                    pid,
+                    wid,
+                    title: win_info.title.clone(),
+                    app: win_info.app.clone(),
+                    codec: active_codec,
+                    capabilities,
+                    control_mode,
+                    degraded_inplace,
+                    bounds: live_bounds,
+                    scale: effective_scale,
+                    saved_frame,
+                    pid_activated: false,
+                    subscribers,
+                },
                 capture: capture_handle,
-                subscribers,
             };
 
             Self::emit_geometry(&active, false);
@@ -759,7 +910,11 @@ impl Host for MacOsHost {
                     return Ok(());
                 };
                 let last_sub = if let Some(active) = guard.windows.get(&wid) {
-                    let mut subs = active.subscribers.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut subs = active
+                        .session
+                        .subscribers
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
                     subs.retain(|s| s.stream_id != stream_id);
                     subs.is_empty()
                 } else {
@@ -769,8 +924,8 @@ impl Host for MacOsHost {
                     let removed = guard.windows.remove(&wid);
                     let pid_still_active = removed
                         .as_ref()
-                        .is_some_and(|r| guard.windows.values().any(|w| w.pid == r.pid));
-                    let any_on_vdisp = guard.windows.values().any(|w| !w.degraded_inplace);
+                        .is_some_and(|r| guard.windows.values().any(|w| w.session.pid == r.session.pid));
+                    let any_on_vdisp = guard.windows.values().any(|w| !w.session.degraded_inplace);
                     removed.map(|w| (w, pid_still_active, any_on_vdisp))
                 } else {
                     None
@@ -778,8 +933,8 @@ impl Host for MacOsHost {
             };
 
             if let Some((active, pid_still_active, any_on_vdisp)) = removed_window {
-                let active_pid = active.pid;
-                let saved_frame = active.saved_frame.clone();
+                let active_pid = active.session.pid;
+                let saved_frame = active.session.saved_frame.clone();
                 // Stop and fully release `WindowCapture` / `SCStream` (and its display content
                 // filter) BEFORE restoring the window and destroying the virtual display.
                 active.capture.stop();
@@ -795,7 +950,7 @@ impl Host for MacOsHost {
                 if !any_on_vdisp {
                     let vdisp = {
                         let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                        if guard.windows.values().all(|w| w.degraded_inplace) {
+                        if guard.windows.values().all(|w| w.session.degraded_inplace) {
                             guard.vdisplay.take()
                         } else {
                             None
@@ -821,6 +976,8 @@ impl Host for MacOsHost {
         let wid = Self::require_mac_wid(window_id)?;
         let state = Arc::clone(&self.state);
         let focus_guard = Arc::clone(&self.focus_guard);
+        let bounds_reader = Arc::clone(&self.bounds_reader);
+        let hid_poster = Arc::clone(&self.hid_poster);
 
         tokio::task::spawn_blocking(move || {
             if !ax_resize::accessibility_trusted() {
@@ -835,47 +992,121 @@ impl Host for MacOsHost {
                     | WindowInputEvent::TypeText { .. }
                     | WindowInputEvent::Chord { .. }
             );
+            let pid_available = skylight::SkyLight::global().pid_input_available();
 
-            let (pid, bounds, mode, degraded_inplace, needs_activation) = {
+            let active_snapshot = {
                 let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(active) = guard.windows.get_mut(&wid) {
-                    let needs_act = is_key_event && !active.pid_activated;
+                    let effective_mode =
+                        if active.session.control_mode == ControlMode::Pid && !pid_available {
+                            ControlMode::Hid
+                        } else {
+                            active.session.control_mode
+                        };
+                    let needs_act = effective_mode == ControlMode::Pid
+                        && is_key_event
+                        && !active.session.pid_activated;
                     if needs_act {
-                        active.pid_activated = true;
+                        active.session.pid_activated = true;
                     }
-                    (
-                        active.pid,
-                        active.bounds,
-                        active.control_mode,
-                        active.degraded_inplace,
+                    Some((
+                        active.session.pid,
+                        active.session.bounds,
+                        effective_mode,
+                        active.session.degraded_inplace,
                         needs_act,
-                    )
+                    ))
                 } else {
-                    let info = ax_resize::lookup_cg_window(wid).ok_or_else(|| {
-                        HostError::WindowNotFound(format!("macOS window w-{wid} not found"))
-                    })?;
-                    let bounds = info.bounds.ok_or_else(|| {
-                        HostError::WindowNotFound(format!("macOS window w-{wid} has no bounds"))
-                    })?;
-                    let mode = if skylight::SkyLight::global().pid_input_available() {
-                        ControlMode::Pid
-                    } else {
-                        ControlMode::Hid
-                    };
-                    (info.pid, bounds, mode, true, is_key_event)
+                    None
                 }
             };
 
-            if mode == ControlMode::Pid {
-                focus_guard.note_background_input();
+            let Some((pid, bounds, effective_mode, degraded_inplace, needs_activation)) =
+                active_snapshot
+            else {
+                let info = ax_resize::lookup_cg_window(wid).ok_or_else(|| {
+                    HostError::WindowNotFound(format!("macOS window w-{wid} not found"))
+                })?;
+                let bounds = info.bounds.ok_or_else(|| {
+                    HostError::WindowNotFound(format!("macOS window w-{wid} has no bounds"))
+                })?;
+                let mode = if pid_available {
+                    ControlMode::Pid
+                } else {
+                    ControlMode::Hid
+                };
+                if mode == ControlMode::Pid {
+                    focus_guard.note_background_input();
+                }
+                return skylight::SkyLight::global().dispatch_input(
+                    skylight::InputTarget {
+                        pid: info.pid,
+                        wid,
+                        bounds,
+                        mode,
+                        degraded_inplace: true,
+                        needs_activation: is_key_event,
+                    },
+                    &event,
+                );
+            };
+
+            if effective_mode == ControlMode::Hid {
+                // Re-read live bounds through the bounds-reader seam before every HID event.
+                let fresh_bounds = bounds_reader.bounds(pid, wid);
+                let prep = {
+                    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                    let vdisp_bounds = guard
+                        .vdisplay
+                        .as_ref()
+                        .map(|vd| vd.info().as_window_bounds());
+                    if let Some(active) = guard.windows.get_mut(&wid) {
+                        let outcome = active
+                            .session
+                            .apply_hid_bounds_check(fresh_bounds, vdisp_bounds);
+                        if matches!(outcome, HidPrepOutcome::DroppedToBackground) {
+                            tracing::info!(
+                                wid,
+                                "window left virtual display; dropping Take Control to background mode"
+                            );
+                            focus_guard.watch_pid(active.session.pid);
+                            let mut next = active.capture.params();
+                            next.control_mode = active.session.control_mode;
+                            let _ = active.capture.update_params(next);
+                        }
+                        outcome
+                    } else {
+                        HidPrepOutcome::Dispatch(skylight::InputTarget {
+                            pid,
+                            wid,
+                            bounds: fresh_bounds.unwrap_or(bounds),
+                            mode: ControlMode::Hid,
+                            degraded_inplace,
+                            needs_activation: false,
+                        })
+                    }
+                };
+                return match prep {
+                    HidPrepOutcome::DroppedToBackground => Ok(WindowInputReply {
+                        ok: false,
+                        occluded_by_self: None,
+                    }),
+                    HidPrepOutcome::Dispatch(target) => skylight::dispatch_hid_with_poster(
+                        target,
+                        &event,
+                        hid_poster.as_ref(),
+                        |w, pt| skylight::SkyLight::global().is_point_occluded_by_self(w, pt),
+                    ),
+                };
             }
 
+            focus_guard.note_background_input();
             skylight::SkyLight::global().dispatch_input(
                 skylight::InputTarget {
                     pid,
                     wid,
                     bounds,
-                    mode,
+                    mode: ControlMode::Pid,
                     degraded_inplace,
                     needs_activation,
                 },
@@ -899,7 +1130,11 @@ impl Host for MacOsHost {
             let (pid, cur_bounds, on_vdisp) = {
                 let guard = state.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(active) = guard.windows.get(&wid) {
-                    (active.pid, active.bounds, !active.degraded_inplace)
+                    (
+                        active.session.pid,
+                        active.session.bounds,
+                        !active.session.degraded_inplace,
+                    )
                 } else {
                     let info = ax_resize::lookup_cg_window(wid).ok_or_else(|| {
                         HostError::WindowNotFound(format!("macOS window w-{wid} not found"))
@@ -960,10 +1195,10 @@ impl Host for MacOsHost {
                 })
             });
             if let Some(active) = guard.windows.get_mut(&wid) {
-                active.bounds = new_bounds;
+                active.session.bounds = new_bounds;
                 let mut next = active.capture.params();
                 next.bounds = new_bounds;
-                if !active.degraded_inplace
+                if !active.session.degraded_inplace
                     && let Some(origin) = refreshed_origin
                 {
                     next.vdisp_origin = Some(origin);
@@ -981,11 +1216,13 @@ impl Host for MacOsHost {
             // Also refresh any sibling windows sharing the same virtual display if its origin shifted.
             if let Some(origin) = refreshed_origin {
                 for (&other_wid, other) in guard.windows.iter_mut() {
-                    if other_wid != wid && !other.degraded_inplace {
+                    if other_wid != wid && !other.session.degraded_inplace {
                         let mut other_params = other.capture.params();
                         if other_params.vdisp_origin != Some(origin) {
-                            if let Some(b) = ax_resize::read_window_bounds(other.pid, other_wid) {
-                                other.bounds = b;
+                            if let Some(b) =
+                                ax_resize::read_window_bounds(other.session.pid, other_wid)
+                            {
+                                other.session.bounds = b;
                                 other_params.bounds = b;
                             }
                             other_params.vdisp_origin = Some(origin);
@@ -1012,14 +1249,14 @@ impl Host for MacOsHost {
                 let guard = state.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(active) = guard.windows.get(&wid) {
                     (
-                        active.pid,
-                        active.bounds,
-                        if pop_out && !active.degraded_inplace {
-                            active.saved_frame.clone()
+                        active.session.pid,
+                        active.session.bounds,
+                        if pop_out && !active.session.degraded_inplace {
+                            active.session.saved_frame.clone()
                         } else {
                             None
                         },
-                        active.control_mode,
+                        active.session.control_mode,
                     )
                 } else {
                     let info = ax_resize::lookup_cg_window(wid).ok_or_else(|| {
@@ -1054,16 +1291,20 @@ impl Host for MacOsHost {
                     let vdisp_to_destroy = {
                         let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(active) = guard.windows.get_mut(&wid) {
-                            active.degraded_inplace = true;
-                            active.capabilities.virtual_display = false;
-                            active.saved_frame = None;
-                            active.bounds = restored_bounds;
+                            let dropped_to_bg =
+                                active.session.apply_pop_out(restored_bounds, restored_scale);
+                            if dropped_to_bg {
+                                tracing::info!(
+                                    wid,
+                                    "dropped Take Control back to background mode on pop_out"
+                                );
+                            }
                             let mut next = active.capture.params();
-                            next.bounds = active.bounds;
+                            next.bounds = active.session.bounds;
                             next.vdisp_origin = None;
                             next.degraded_inplace = true;
-                            next.scale = next.scale.min(restored_scale.max(1.0));
-                            active.scale = next.scale;
+                            next.control_mode = active.session.control_mode;
+                            next.scale = active.session.scale;
                             let (w_px, h_px) = capture::CaptureParams::compute_pixel_dims(
                                 next.bounds,
                                 next.scale,
@@ -1080,9 +1321,8 @@ impl Host for MacOsHost {
                                     "failed to switch SCStream to desktopIndependentWindow on pop_out"
                                 );
                             }
-                            Self::emit_geometry(active, false);
                         }
-                        if guard.windows.values().all(|w| w.degraded_inplace) {
+                        if guard.windows.values().all(|w| w.session.degraded_inplace) {
                             guard.vdisplay.take()
                         } else {
                             None
@@ -1124,12 +1364,12 @@ impl Host for MacOsHost {
                 HostError::WindowNotFound(format!("no active macOS stream for w-{wid}"))
             })?;
 
-            let effective = active.capabilities.clamp_control_mode(mode);
-            active.control_mode = effective;
+            let effective = active.session.capabilities.clamp_control_mode(mode);
+            active.session.control_mode = effective;
             if effective == ControlMode::Pid {
-                focus_guard.watch_pid(active.pid);
+                focus_guard.watch_pid(active.session.pid);
             } else {
-                focus_guard.unwatch_pid(active.pid);
+                focus_guard.unwatch_pid(active.session.pid);
             }
 
             let mut next = active.capture.params();
@@ -1139,8 +1379,8 @@ impl Host for MacOsHost {
 
             Ok(ControlModeReply {
                 mode: effective,
-                degraded_inplace: active.degraded_inplace,
-                capabilities: active.capabilities,
+                degraded_inplace: active.session.degraded_inplace,
+                capabilities: active.session.capabilities,
             })
         })
         .await
@@ -1194,7 +1434,7 @@ impl Host for MacOsHost {
                 let s = scale.clamp(1, 2) as f32;
                 if (next.scale - s).abs() > 0.01 {
                     next.scale = s;
-                    active.scale = s;
+                    active.session.scale = s;
                     changed = true;
                 }
             }
@@ -1242,11 +1482,11 @@ impl Host for MacOsHost {
 
             for active in windows {
                 if let Ok(frame) = Frame::closed(REASON_DRIVER_EXITED) {
-                    broadcast_frame(&active.subscribers, frame);
+                    broadcast_frame(&active.session.subscribers, frame);
                 }
                 active.capture.stop();
-                focus_guard.unwatch_pid(active.pid);
-                if let Some(ref saved) = active.saved_frame {
+                focus_guard.unwatch_pid(active.session.pid);
+                if let Some(ref saved) = active.session.saved_frame {
                     let _ = restore_single_window(saved, true);
                 }
             }
@@ -1626,6 +1866,242 @@ mod tests {
             assert!(taken.is_some());
         }
         assert!(journal.load().unwrap().is_some());
+    }
+
+    struct MockBoundsReader {
+        bounds: Mutex<Option<WindowBounds>>,
+    }
+
+    impl MockBoundsReader {
+        fn new(bounds: Option<WindowBounds>) -> Self {
+            Self {
+                bounds: Mutex::new(bounds),
+            }
+        }
+
+        fn set(&self, bounds: Option<WindowBounds>) {
+            *self.bounds.lock().unwrap() = bounds;
+        }
+    }
+
+    impl WindowBoundsReader for MockBoundsReader {
+        fn bounds(&self, _pid: u32, _wid: CGWindowID) -> Option<WindowBounds> {
+            *self.bounds.lock().unwrap()
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingHidPoster {
+        actions: Mutex<Vec<skylight::HidAction>>,
+    }
+
+    impl RecordingHidPoster {
+        fn actions(&self) -> Vec<skylight::HidAction> {
+            self.actions.lock().unwrap().clone()
+        }
+    }
+
+    impl skylight::HidEventPoster for RecordingHidPoster {
+        fn post_hid(&self, action: skylight::HidAction) -> Result<(), HostError> {
+            self.actions.lock().unwrap().push(action);
+            Ok(())
+        }
+    }
+
+    fn make_test_session(
+        bounds: WindowBounds,
+        control_mode: ControlMode,
+        degraded_inplace: bool,
+    ) -> (WindowSessionState, mpsc::Receiver<Frame>) {
+        let (tx, rx) = mpsc::channel(SUBSCRIBER_CHANNEL_CAP);
+        let subscribers = Arc::new(Mutex::new(vec![Subscriber {
+            stream_id: "test-stream".to_owned(),
+            codecs: vec![CodecKind::Avc1],
+            tx,
+        }]));
+        let session = WindowSessionState {
+            pid: 4242,
+            wid: 77,
+            title: "Test Window".to_owned(),
+            app: "TestApp".to_owned(),
+            codec: CodecKind::Avc1,
+            capabilities: WindowCapabilities {
+                background_input: true,
+                resize: true,
+                virtual_display: !degraded_inplace,
+                take_control: true,
+                encoder: crate::host::EncoderBackend::Videotoolbox,
+                platform: HostPlatform::Macos,
+            },
+            control_mode,
+            degraded_inplace,
+            bounds,
+            scale: 2.0,
+            saved_frame: None,
+            pid_activated: false,
+            subscribers,
+        };
+        (session, rx)
+    }
+
+    #[test]
+    fn hid_move_follows_window_after_eject_and_move() {
+        let initial_vd_bounds = WindowBounds {
+            x: 1940.0,
+            y: 1100.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        let restored_bounds = WindowBounds {
+            x: 100.0,
+            y: 100.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        let moved_bounds = WindowBounds {
+            x: 2560.0,
+            y: 200.0,
+            width: 1000.0,
+            height: 700.0,
+        };
+
+        let (mut session, mut rx) = make_test_session(initial_vd_bounds, ControlMode::Hid, false);
+
+        // Eject (pop_out=true): records restored_bounds, marks in-place, and drops Hid -> Pid.
+        let dropped_on_eject = session.apply_pop_out(restored_bounds, 2.0);
+        assert!(dropped_on_eject);
+        assert!(session.degraded_inplace);
+        assert_eq!(session.bounds, restored_bounds);
+        assert_eq!(session.control_mode, ControlMode::Pid);
+        let eject_frame = rx.try_recv().expect("eject must emit Geometry frame");
+        assert_eq!(eject_frame.header.frame_type, crate::frame::FrameType::Geometry);
+        let eject_geom: GeometryPayload = serde_json::from_slice(&eject_frame.payload).unwrap();
+        assert_eq!(eject_geom.control_mode, ControlMode::Pid);
+
+        // User explicitly re-enables Take Control on the ejected window, then moves the window
+        // to another display.
+        session.control_mode = ControlMode::Hid;
+        let reader = MockBoundsReader::new(Some(moved_bounds));
+        let poster = RecordingHidPoster::default();
+
+        let (outcome, reply) = dispatch_hid_for_session(
+            &mut session,
+            None,
+            &reader,
+            &poster,
+            |_, _| false,
+            &WindowInputEvent::Move { x: 120.0, y: 80.0 },
+        )
+        .unwrap();
+
+        assert!(matches!(outcome, HidPrepOutcome::Dispatch(_)));
+        assert!(reply.ok);
+        assert_eq!(session.bounds, moved_bounds);
+
+        let posted = poster.actions();
+        assert_eq!(posted.len(), 1);
+        let skylight::HidAction::MouseMove { global } = posted[0] else {
+            panic!("expected MouseMove, got {:?}", posted[0]);
+        };
+        assert_eq!(
+            global,
+            skylight::window_local_to_global_point(120.0, 80.0, moved_bounds)
+        );
+        // Must land strictly inside the window's new bounds, NOT the stale restored_bounds.
+        assert!(
+            global.x >= moved_bounds.x
+                && global.x < moved_bounds.x + moved_bounds.width
+                && global.y >= moved_bounds.y
+                && global.y < moved_bounds.y + moved_bounds.height,
+            "HID move {global:?} did not land inside new bounds {moved_bounds:?}"
+        );
+        assert!(
+            !(global.x >= restored_bounds.x
+                && global.x < restored_bounds.x + restored_bounds.width
+                && global.y >= restored_bounds.y
+                && global.y < restored_bounds.y + restored_bounds.height),
+            "HID move {global:?} landed inside stale restored_bounds {restored_bounds:?}"
+        );
+
+        // Subsequent move also tracks further window relocation.
+        let fullscreen_bounds = WindowBounds {
+            x: 0.0,
+            y: 0.0,
+            width: 1728.0,
+            height: 1117.0,
+        };
+        reader.set(Some(fullscreen_bounds));
+        let (_, reply2) = dispatch_hid_for_session(
+            &mut session,
+            None,
+            &reader,
+            &poster,
+            |_, _| false,
+            &WindowInputEvent::Move { x: 40.0, y: 25.0 },
+        )
+        .unwrap();
+        assert!(reply2.ok);
+        assert_eq!(
+            poster.actions()[1],
+            skylight::HidAction::MouseMove {
+                global: CGPoint::new(40.0, 25.0)
+            }
+        );
+    }
+
+    #[test]
+    fn take_control_drops_to_background_when_window_leaves_virtual_display() {
+        let vdisp_bounds = WindowBounds {
+            x: 1920.0,
+            y: 1080.0,
+            width: 3840.0,
+            height: 2160.0,
+        };
+        let on_vdisp_bounds = WindowBounds {
+            x: 1940.0,
+            y: 1100.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        let off_vdisp_bounds = WindowBounds {
+            x: 100.0,
+            y: 100.0,
+            width: 800.0,
+            height: 600.0,
+        };
+
+        let (mut session, mut rx) = make_test_session(on_vdisp_bounds, ControlMode::Hid, false);
+        let reader = MockBoundsReader::new(Some(off_vdisp_bounds));
+        let poster = RecordingHidPoster::default();
+
+        let (outcome, reply) = dispatch_hid_for_session(
+            &mut session,
+            Some(vdisp_bounds),
+            &reader,
+            &poster,
+            |_, _| false,
+            &WindowInputEvent::Move { x: 50.0, y: 60.0 },
+        )
+        .unwrap();
+
+        assert!(matches!(outcome, HidPrepOutcome::DroppedToBackground));
+        assert!(!reply.ok);
+        assert!(
+            poster.actions().is_empty(),
+            "no HID event or cursor warp may be posted once the window leaves the virtual display"
+        );
+        assert_eq!(session.control_mode, ControlMode::Pid);
+        assert_eq!(session.bounds, off_vdisp_bounds);
+
+        let frame = rx
+            .try_recv()
+            .expect("dropping to background must emit a Geometry frame to update the UI");
+        assert_eq!(frame.header.frame_type, crate::frame::FrameType::Geometry);
+        assert!(!frame.header.flags.is_control_hid());
+        let geom: GeometryPayload = serde_json::from_slice(&frame.payload).unwrap();
+        assert_eq!(geom.control_mode, ControlMode::Pid);
+        assert_eq!(geom.window_x, off_vdisp_bounds.x);
+        assert_eq!(geom.window_y, off_vdisp_bounds.y);
     }
 
     /// Hardware regression test covering headless teardown and recreation after AppKit

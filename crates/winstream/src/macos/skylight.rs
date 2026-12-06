@@ -395,7 +395,7 @@ impl SkyLight {
         match event {
             WindowInputEvent::Move { x, y } => {
                 let local = window_local_to_appkit_point(*x, *y, bounds);
-                let global = CGPoint::new(bounds.x + *x, bounds.y + *y);
+                let global = window_local_to_global_point(*x, *y, bounds);
                 let ev = CGEvent::new_mouse_event(
                     source,
                     CGEventType::MouseMoved,
@@ -414,7 +414,7 @@ impl SkyLight {
                 modifiers,
             } => {
                 let local = window_local_to_appkit_point(*x, *y, bounds);
-                let global = CGPoint::new(bounds.x + *x, bounds.y + *y);
+                let global = window_local_to_global_point(*x, *y, bounds);
                 if degraded_inplace {
                     occluded_by_self = Some(self.is_point_occluded_by_self(wid, global));
                 }
@@ -443,7 +443,7 @@ impl SkyLight {
                 modifiers,
             } => {
                 let local = window_local_to_appkit_point(*x, *y, bounds);
-                let global = CGPoint::new(bounds.x + *x, bounds.y + *y);
+                let global = window_local_to_global_point(*x, *y, bounds);
                 let (ev_type, cg_btn) = mouse_up_types(*button);
                 let ev = CGEvent::new_mouse_event(source, ev_type, global, cg_btn)
                     .ok_or_else(|| HostError::Other("CGEventCreateMouseEvent failed".to_owned()))?;
@@ -460,7 +460,7 @@ impl SkyLight {
                 modifiers,
             } => {
                 let local = window_local_to_appkit_point(*x, *y, bounds);
-                let global = CGPoint::new(bounds.x + *x, bounds.y + *y);
+                let global = window_local_to_global_point(*x, *y, bounds);
                 // `MouseMoved` primer before `ScrollWheel` (§2.1).
                 if let Some(primer) = CGEvent::new_mouse_event(
                     source,
@@ -571,25 +571,127 @@ impl SkyLight {
 
     fn dispatch_hid(
         &self,
-        source: Option<&CGEventSource>,
+        _source: Option<&CGEventSource>,
         target: InputTarget,
         event: &WindowInputEvent,
     ) -> Result<WindowInputReply, HostError> {
-        let InputTarget {
-            pid,
-            wid,
-            bounds,
-            degraded_inplace,
-            ..
-        } = target;
-        let mut occluded_by_self = None;
+        dispatch_hid_with_poster(target, event, &SystemHidPoster, |wid, global| {
+            self.is_point_occluded_by_self(wid, global)
+        })
+    }
+}
 
-        match event {
-            WindowInputEvent::Move { x, y } => {
-                let global = CGPoint::new(bounds.x + *x, bounds.y + *y);
+/// Resolved HID action ready to post to macOS `HIDEventTap`.
+///
+/// Pointer and scroll actions carry global Quartz screen coordinates already
+/// converted via [`window_local_to_global_point`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum HidAction {
+    /// Post a `MouseMoved` HID event at `global`.
+    MouseMove {
+        /// Global Quartz screen point.
+        global: CGPoint,
+    },
+    /// Post a mouse-down HID event at `global`.
+    MouseDown {
+        /// Global Quartz screen point.
+        global: CGPoint,
+        /// Mouse button pressed.
+        button: MouseButton,
+        /// Click multiplicity (1 = single, 2 = double, ...).
+        click_count: u32,
+        /// Active keyboard modifiers.
+        modifiers: KeyModifiers,
+    },
+    /// Post a mouse-up HID event at `global`.
+    MouseUp {
+        /// Global Quartz screen point.
+        global: CGPoint,
+        /// Mouse button released.
+        button: MouseButton,
+        /// Click multiplicity.
+        click_count: u32,
+        /// Active keyboard modifiers.
+        modifiers: KeyModifiers,
+    },
+    /// Warp hardware cursor to `global` and post a HID scroll-wheel event.
+    Scroll {
+        /// Global Quartz screen point.
+        global: CGPoint,
+        /// Horizontal scroll delta.
+        dx: f64,
+        /// Vertical scroll delta.
+        dy: f64,
+        /// True when deltas are pixel-precision.
+        pixel_delta: bool,
+        /// Active keyboard modifiers.
+        modifiers: KeyModifiers,
+    },
+    /// Activate target window and post a HID key-down event.
+    KeyDown {
+        /// Target process ID.
+        pid: u32,
+        /// Target `CGWindowID`.
+        wid: CGWindowID,
+        /// W3C DOM physical key code.
+        dom_code: String,
+        /// Optional UTF-8 character text produced by the key.
+        text: Option<String>,
+        /// Active keyboard modifiers.
+        modifiers: KeyModifiers,
+        /// True when this event is an OS auto-repeat.
+        repeat: bool,
+    },
+    /// Activate target window and post a HID key-up event.
+    KeyUp {
+        /// Target process ID.
+        pid: u32,
+        /// Target `CGWindowID`.
+        wid: CGWindowID,
+        /// W3C DOM physical key code.
+        dom_code: String,
+        /// Active keyboard modifiers.
+        modifiers: KeyModifiers,
+    },
+    /// Activate target window and type UTF-8 text as HID unicode keyboard events.
+    TypeText {
+        /// Target process ID.
+        pid: u32,
+        /// Target `CGWindowID`.
+        wid: CGWindowID,
+        /// UTF-8 text to type.
+        text: String,
+    },
+    /// Activate target window and post a HID keyboard chord.
+    Chord {
+        /// Target process ID.
+        pid: u32,
+        /// Target `CGWindowID`.
+        wid: CGWindowID,
+        /// Named chord specification string.
+        chord: String,
+    },
+}
+
+/// Seam for posting resolved HID actions to macOS `HIDEventTap` (mocked in unit tests).
+pub trait HidEventPoster: Send + Sync {
+    /// Post a single resolved [`HidAction`].
+    fn post_hid(&self, action: HidAction) -> Result<(), HostError>;
+}
+
+/// Real macOS HID poster writing events to `CGEventTapLocation::HIDEventTap`.
+pub struct SystemHidPoster;
+
+impl HidEventPoster for SystemHidPoster {
+    fn post_hid(&self, action: HidAction) -> Result<(), HostError> {
+        let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
+        let source_ref = source.as_deref();
+
+        match action {
+            HidAction::MouseMove { global } => {
                 let _ = CGAssociateMouseAndMouseCursorPosition(true);
                 let ev = CGEvent::new_mouse_event(
-                    source,
+                    source_ref,
                     CGEventType::MouseMoved,
                     global,
                     CGMouseButton::Left,
@@ -597,77 +699,71 @@ impl SkyLight {
                 .ok_or_else(|| HostError::Other("CGEventCreateMouseEvent failed".to_owned()))?;
                 CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&ev));
             }
-            WindowInputEvent::MouseDown {
-                x,
-                y,
+            HidAction::MouseDown {
+                global,
                 button,
                 click_count,
                 modifiers,
             } => {
-                let global = CGPoint::new(bounds.x + *x, bounds.y + *y);
-                if degraded_inplace {
-                    occluded_by_self = Some(self.is_point_occluded_by_self(wid, global));
-                }
                 let _ = CGAssociateMouseAndMouseCursorPosition(true);
-                let (ev_type, cg_btn) = mouse_down_types(*button);
-                let ev = CGEvent::new_mouse_event(source, ev_type, global, cg_btn)
+                let (ev_type, cg_btn) = mouse_down_types(button);
+                let ev = CGEvent::new_mouse_event(source_ref, ev_type, global, cg_btn)
                     .ok_or_else(|| HostError::Other("CGEventCreateMouseEvent failed".to_owned()))?;
-                CGEvent::set_flags(Some(&ev), modifiers_to_cg_flags(*modifiers));
+                CGEvent::set_flags(Some(&ev), modifiers_to_cg_flags(modifiers));
                 CGEvent::set_integer_value_field(
                     Some(&ev),
                     CGEventField(FIELD_MOUSE_CLICK_STATE as u32),
-                    i64::from((*click_count).max(1)),
+                    i64::from(click_count.max(1)),
                 );
                 CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&ev));
             }
-            WindowInputEvent::MouseUp {
-                x,
-                y,
+            HidAction::MouseUp {
+                global,
                 button,
                 click_count,
                 modifiers,
             } => {
-                let global = CGPoint::new(bounds.x + *x, bounds.y + *y);
                 let _ = CGAssociateMouseAndMouseCursorPosition(true);
-                let (ev_type, cg_btn) = mouse_up_types(*button);
-                let ev = CGEvent::new_mouse_event(source, ev_type, global, cg_btn)
+                let (ev_type, cg_btn) = mouse_up_types(button);
+                let ev = CGEvent::new_mouse_event(source_ref, ev_type, global, cg_btn)
                     .ok_or_else(|| HostError::Other("CGEventCreateMouseEvent failed".to_owned()))?;
-                CGEvent::set_flags(Some(&ev), modifiers_to_cg_flags(*modifiers));
+                CGEvent::set_flags(Some(&ev), modifiers_to_cg_flags(modifiers));
                 CGEvent::set_integer_value_field(
                     Some(&ev),
                     CGEventField(FIELD_MOUSE_CLICK_STATE as u32),
-                    i64::from((*click_count).max(1)),
+                    i64::from(click_count.max(1)),
                 );
                 CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&ev));
             }
-            WindowInputEvent::Scroll {
-                x,
-                y,
+            HidAction::Scroll {
+                global,
                 dx,
                 dy,
                 pixel_delta,
                 modifiers,
             } => {
-                let global = CGPoint::new(bounds.x + *x, bounds.y + *y);
                 // WindowServer routes HID scroll events to whichever window is under the hardware
                 // cursor (ignoring CGEventSetLocation), so warp the cursor to `global` first.
                 let _ = CGWarpMouseCursorPosition(global);
                 let _ = CGAssociateMouseAndMouseCursorPosition(true);
-                let ev = build_scroll_event(source, global, *dx, *dy, *pixel_delta, *modifiers)?;
+                let ev = build_scroll_event(source_ref, global, dx, dy, pixel_delta, modifiers)?;
                 CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&ev));
             }
-            WindowInputEvent::KeyDown {
+            HidAction::KeyDown {
+                pid,
+                wid,
                 dom_code,
                 text,
                 modifiers,
                 repeat,
             } => {
                 ensure_hid_target_active(pid, wid);
-                let keycode = dom_code_to_cg_keycode(dom_code).unwrap_or(0);
-                let ev = CGEvent::new_keyboard_event(source, keycode, true)
-                    .ok_or_else(|| HostError::Other("CGEventCreateKeyboardEvent failed".to_owned()))?;
-                CGEvent::set_flags(Some(&ev), modifiers_to_cg_flags(*modifiers));
-                if *repeat {
+                let keycode = dom_code_to_cg_keycode(&dom_code).unwrap_or(0);
+                let ev = CGEvent::new_keyboard_event(source_ref, keycode, true).ok_or_else(|| {
+                    HostError::Other("CGEventCreateKeyboardEvent failed".to_owned())
+                })?;
+                CGEvent::set_flags(Some(&ev), modifiers_to_cg_flags(modifiers));
+                if repeat {
                     CGEvent::set_integer_value_field(
                         Some(&ev),
                         CGEventField(FIELD_KEYBOARD_AUTOREPEAT as u32),
@@ -693,25 +789,30 @@ impl SkyLight {
                 }
                 CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&ev));
             }
-            WindowInputEvent::KeyUp {
+            HidAction::KeyUp {
+                pid,
+                wid,
                 dom_code,
                 modifiers,
             } => {
                 ensure_hid_target_active(pid, wid);
-                let keycode = dom_code_to_cg_keycode(dom_code).unwrap_or(0);
-                let ev = CGEvent::new_keyboard_event(source, keycode, false)
-                    .ok_or_else(|| HostError::Other("CGEventCreateKeyboardEvent failed".to_owned()))?;
-                CGEvent::set_flags(Some(&ev), modifiers_to_cg_flags(*modifiers));
+                let keycode = dom_code_to_cg_keycode(&dom_code).unwrap_or(0);
+                let ev =
+                    CGEvent::new_keyboard_event(source_ref, keycode, false).ok_or_else(|| {
+                        HostError::Other("CGEventCreateKeyboardEvent failed".to_owned())
+                    })?;
+                CGEvent::set_flags(Some(&ev), modifiers_to_cg_flags(modifiers));
                 CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&ev));
             }
-            WindowInputEvent::TypeText { text } => {
+            HidAction::TypeText { pid, wid, text } => {
                 ensure_hid_target_active(pid, wid);
                 let utf16: Vec<u16> = text.encode_utf16().collect();
                 for chunk in utf16.chunks(MAX_UNICODE_CHUNK_UTF16) {
                     for down in [true, false] {
-                        let ev = CGEvent::new_keyboard_event(source, 0, down).ok_or_else(|| {
-                            HostError::Other("CGEventCreateKeyboardEvent failed".to_owned())
-                        })?;
+                        let ev =
+                            CGEvent::new_keyboard_event(source_ref, 0, down).ok_or_else(|| {
+                                HostError::Other("CGEventCreateKeyboardEvent failed".to_owned())
+                            })?;
                         // SAFETY: `chunk` is a valid slice of <= 20 UTF-16 code units.
                         unsafe {
                             CGEvent::keyboard_set_unicode_string(
@@ -724,25 +825,134 @@ impl SkyLight {
                     }
                 }
             }
-            WindowInputEvent::Chord { chord } => {
+            HidAction::Chord { pid, wid, chord } => {
                 ensure_hid_target_active(pid, wid);
-                let (keycode, mods) = parse_chord_to_macos(chord)?;
+                let (keycode, mods) = parse_chord_to_macos(&chord)?;
                 let flags = modifiers_to_cg_flags(mods);
                 for down in [true, false] {
-                    let ev = CGEvent::new_keyboard_event(source, keycode, down).ok_or_else(|| {
-                        HostError::Other("CGEventCreateKeyboardEvent failed".to_owned())
-                    })?;
+                    let ev =
+                        CGEvent::new_keyboard_event(source_ref, keycode, down).ok_or_else(|| {
+                            HostError::Other("CGEventCreateKeyboardEvent failed".to_owned())
+                        })?;
                     CGEvent::set_flags(Some(&ev), flags);
                     CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&ev));
                 }
             }
         }
 
-        Ok(WindowInputReply {
-            ok: true,
-            occluded_by_self,
-        })
+        Ok(())
     }
+}
+
+/// Convert window-local logical tile coordinates `(x, y)` into global Quartz screen coordinates.
+#[must_use]
+pub fn window_local_to_global_point(x: f64, y: f64, bounds: WindowBounds) -> CGPoint {
+    CGPoint::new(bounds.x + x, bounds.y + y)
+}
+
+/// Pure translation from a [`WindowInputEvent`] + [`InputTarget`] into a resolved [`HidAction`].
+#[must_use]
+pub fn resolve_hid_action(target: InputTarget, event: &WindowInputEvent) -> HidAction {
+    let InputTarget {
+        pid, wid, bounds, ..
+    } = target;
+    match event {
+        WindowInputEvent::Move { x, y } => HidAction::MouseMove {
+            global: window_local_to_global_point(*x, *y, bounds),
+        },
+        WindowInputEvent::MouseDown {
+            x,
+            y,
+            button,
+            click_count,
+            modifiers,
+        } => HidAction::MouseDown {
+            global: window_local_to_global_point(*x, *y, bounds),
+            button: *button,
+            click_count: *click_count,
+            modifiers: *modifiers,
+        },
+        WindowInputEvent::MouseUp {
+            x,
+            y,
+            button,
+            click_count,
+            modifiers,
+        } => HidAction::MouseUp {
+            global: window_local_to_global_point(*x, *y, bounds),
+            button: *button,
+            click_count: *click_count,
+            modifiers: *modifiers,
+        },
+        WindowInputEvent::Scroll {
+            x,
+            y,
+            dx,
+            dy,
+            pixel_delta,
+            modifiers,
+        } => HidAction::Scroll {
+            global: window_local_to_global_point(*x, *y, bounds),
+            dx: *dx,
+            dy: *dy,
+            pixel_delta: *pixel_delta,
+            modifiers: *modifiers,
+        },
+        WindowInputEvent::KeyDown {
+            dom_code,
+            text,
+            modifiers,
+            repeat,
+        } => HidAction::KeyDown {
+            pid,
+            wid,
+            dom_code: dom_code.clone(),
+            text: text.clone(),
+            modifiers: *modifiers,
+            repeat: *repeat,
+        },
+        WindowInputEvent::KeyUp {
+            dom_code,
+            modifiers,
+        } => HidAction::KeyUp {
+            pid,
+            wid,
+            dom_code: dom_code.clone(),
+            modifiers: *modifiers,
+        },
+        WindowInputEvent::TypeText { text } => HidAction::TypeText {
+            pid,
+            wid,
+            text: text.clone(),
+        },
+        WindowInputEvent::Chord { chord } => HidAction::Chord {
+            pid,
+            wid,
+            chord: chord.clone(),
+        },
+    }
+}
+
+/// Resolve and post a HID input event through `poster` (used by both production and unit tests).
+pub fn dispatch_hid_with_poster(
+    target: InputTarget,
+    event: &WindowInputEvent,
+    poster: &dyn HidEventPoster,
+    occlusion_probe: impl FnOnce(CGWindowID, CGPoint) -> bool,
+) -> Result<WindowInputReply, HostError> {
+    check_input_allowed(event, HostPlatform::Macos)?;
+    let action = resolve_hid_action(target, event);
+    let occluded_by_self = match action {
+        HidAction::MouseDown { global, .. } if target.degraded_inplace => {
+            Some(occlusion_probe(target.wid, global))
+        }
+        _ => None,
+    };
+    poster.post_hid(action)?;
+    Ok(WindowInputReply {
+        ok: true,
+        occluded_by_self,
+    })
 }
 
 /// Convert window-local top-left DOM coordinates `(x, y)` into AppKit bottom-left

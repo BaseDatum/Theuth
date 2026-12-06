@@ -288,6 +288,19 @@ pub struct VirtualDisplayInfo {
     pub scale: f32,
 }
 
+impl VirtualDisplayInfo {
+    /// Convert this virtual display's global logical frame into a [`crate::host::WindowBounds`].
+    #[must_use]
+    pub const fn as_window_bounds(&self) -> crate::host::WindowBounds {
+        crate::host::WindowBounds {
+            x: self.origin_x,
+            y: self.origin_y,
+            width: self.logical_w,
+            height: self.logical_h,
+        }
+    }
+}
+
 /// Live on-demand macOS `CGVirtualDisplay`.
 ///
 /// Dropping this handle releases the `CGVirtualDisplay` on the display thread,

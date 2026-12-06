@@ -524,6 +524,36 @@ impl UdsServer {
         &self.meta
     }
 
+    /// Turn HID ("Take control") off for every active window session tracked by this server,
+    /// switching each back to background [`ControlMode::Pid`] through the existing
+    /// [`Host::set_control_mode`] path.
+    pub async fn release_hid_control(&self) -> usize {
+        let window_ids: Vec<WindowId> = {
+            let tracker = self.tracker.lock().await;
+            let mut ids: Vec<WindowId> = tracker.stream_windows.values().cloned().collect();
+            ids.sort_by_key(ToString::to_string);
+            ids.dedup();
+            ids
+        };
+        let mut released = 0usize;
+        for wid in window_ids {
+            match self.host.set_control_mode(&wid, ControlMode::Pid).await {
+                Ok(reply) if reply.mode == ControlMode::Pid => {
+                    released += 1;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(
+                        window_id = %wid,
+                        error = %e,
+                        "release HID control failed for active window"
+                    );
+                }
+            }
+        }
+        released
+    }
+
     /// Stop accepting new UDS connections, remove socket & metadata files, and shut down the host.
     pub async fn shutdown(&self) -> Result<(), HostError> {
         let _ = self.stop_tx.send(true);
