@@ -437,6 +437,17 @@ impl Wake {
     }
 }
 
+/// One comment carried alongside a `comment` wake delivery (internal, not on the RPC wire).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WakeComment {
+    /// Author (`user`, `agent:<name>`, …).
+    pub actor: String,
+    /// When the comment was posted (ms since epoch).
+    pub at_ms: u64,
+    /// Full markdown text of the comment.
+    pub text: String,
+}
+
 /// How an episode leaves a task it checked out (67 §7.3, decision 12).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]

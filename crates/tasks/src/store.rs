@@ -14,7 +14,8 @@ use sqlx::sqlite::{
 
 use crate::packet::Packet;
 use crate::types::{
-    Checkout, Owner, Priority, Task, TaskEvent, TaskFilter, TaskId, TaskState, Wake, WakeReason,
+    Checkout, Owner, Priority, Task, TaskEvent, TaskFilter, TaskId, TaskState, Wake, WakeComment,
+    WakeReason,
 };
 
 /// Origin stamped into every `hlc`: the mesh engine id once known, else `local`.
@@ -693,6 +694,136 @@ impl Store {
             .bind(now_ms as i64)
             .execute(&self.pool)
             .await?;
+        Ok(())
+    }
+
+    /// Record one thread entry locally (`kind`: `comment` | `note` | `say` | `event`).
+    pub async fn add_thread_entry(
+        &self,
+        task: &TaskId,
+        at_ms: u64,
+        actor: &str,
+        kind: &str,
+        text: &str,
+        rendered: &str,
+    ) -> anyhow::Result<i64> {
+        let res = sqlx::query(
+            "INSERT INTO task_thread_entries (task, at_ms, actor, kind, text, rendered) \
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&task.0)
+        .bind(at_ms as i64)
+        .bind(actor)
+        .bind(kind)
+        .bind(text)
+        .bind(rendered)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.last_insert_rowid())
+    }
+
+    /// Whether `task` has any recorded rows in `task_thread_entries`.
+    pub async fn has_thread_entries(&self, task: &TaskId) -> anyhow::Result<bool> {
+        let row: Option<(i64,)> =
+            sqlx::query_as("SELECT 1 FROM task_thread_entries WHERE task = ? LIMIT 1")
+                .bind(&task.0)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.is_some())
+    }
+
+    /// Rendered thread entries of `task` at or after `since_ms`, oldest first.
+    pub async fn thread_entries_since(
+        &self,
+        task: &TaskId,
+        since_ms: u64,
+    ) -> anyhow::Result<Vec<String>> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT rendered FROM task_thread_entries \
+             WHERE task = ? AND at_ms >= ? ORDER BY id",
+        )
+        .bind(&task.0)
+        .bind(since_ms as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|(r,)| r).collect())
+    }
+
+    /// Latest `task_thread_entries.id` for `task` (`0` when none).
+    pub async fn latest_thread_entry_id(&self, task: &TaskId) -> anyhow::Result<i64> {
+        let (id,): (i64,) =
+            sqlx::query_as("SELECT COALESCE(MAX(id), 0) FROM task_thread_entries WHERE task = ?")
+                .bind(&task.0)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(id)
+    }
+
+    /// Comments (`kind = 'comment'`) on `task` strictly after `after_id`, excluding `exclude_actor`,
+    /// oldest first, returning `(entry_id, WakeComment)`.
+    pub async fn comments_since(
+        &self,
+        task: &TaskId,
+        after_id: i64,
+        exclude_actor: &str,
+    ) -> anyhow::Result<Vec<(i64, WakeComment)>> {
+        let rows: Vec<(i64, String, i64, String)> = sqlx::query_as(
+            "SELECT id, actor, at_ms, text FROM task_thread_entries \
+             WHERE task = ? AND kind = 'comment' AND id > ? AND actor != ? ORDER BY id",
+        )
+        .bind(&task.0)
+        .bind(after_id)
+        .bind(exclude_actor)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, actor, at_ms, text)| {
+                (
+                    id,
+                    WakeComment {
+                        actor,
+                        at_ms: at_ms as u64,
+                        text,
+                    },
+                )
+            })
+            .collect())
+    }
+
+    /// Last delivered `task_thread_entries.id` for `(agent, task)` (`0` when never woken).
+    pub async fn wake_cursor(&self, agent: &str, task: &TaskId) -> anyhow::Result<i64> {
+        let row: Option<(i64,)> = sqlx::query_as(
+            "SELECT last_entry_id FROM task_wake_cursors WHERE agent = ? AND task = ?",
+        )
+        .bind(agent)
+        .bind(&task.0)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map_or(0, |(id,)| id))
+    }
+
+    /// Advance `(agent, task)`'s wake delivery cursor monotonically.
+    pub async fn advance_wake_cursor(
+        &self,
+        agent: &str,
+        task: &TaskId,
+        last_entry_id: i64,
+        now_ms: u64,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO task_wake_cursors (agent, task, last_entry_id, last_wake_ms) \
+             VALUES (?, ?, ?, ?) \
+             ON CONFLICT(agent, task) DO UPDATE SET \
+               last_entry_id = MAX(last_entry_id, excluded.last_entry_id), \
+               last_wake_ms = MAX(last_wake_ms, excluded.last_wake_ms)",
+        )
+        .bind(agent)
+        .bind(&task.0)
+        .bind(last_entry_id)
+        .bind(now_ms as i64)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 }

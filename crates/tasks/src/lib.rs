@@ -54,8 +54,8 @@ use serde::{Deserialize, Serialize};
 pub use config::TasksConfig;
 pub use types::{
     ACCENTS, Checkout, Disposition, DoneBecause, Owner, Priority, Task, TaskChangeKind,
-    TaskChanged, TaskCreate, TaskEvent, TaskFilter, TaskId, TaskPatch, TaskState, Wake, WakeReason,
-    parse_accent,
+    TaskChanged, TaskCreate, TaskEvent, TaskFilter, TaskId, TaskPatch, TaskState, Wake,
+    WakeComment, WakeReason, parse_accent,
 };
 
 /// Registry name of the [`Tasks`] actor.
@@ -159,6 +159,17 @@ pub trait DeskRouter: Send + Sync {
     ) -> anyhow::Result<Option<String>> {
         self.deliver(agent, wake, task).await.map(|()| None)
     }
+    /// Deliver `wake` with any new comments carried by a `comment` wake.
+    async fn deliver_with_comments(
+        &self,
+        agent: &str,
+        wake: &Wake,
+        task: Option<&Task>,
+        comments: &[WakeComment],
+    ) -> anyhow::Result<Option<String>> {
+        let _ = comments;
+        self.deliver_routed(agent, wake, task).await
+    }
 }
 
 /// `ask` → `()`: the roster hands over its router once it is up. Replaces any earlier one.
@@ -171,6 +182,16 @@ pub struct ListTasks(pub TaskFilter);
 /// `ask` → `Result<Task, String>` with `blocks` filled. `Err("no such task")`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GetTask(pub TaskId);
+
+/// `ask` → `Result<Option<String>, String>`: read a task's thread markdown,
+/// optionally limiting to entries at or after `since_ms`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReadTaskThread {
+    /// Which task.
+    pub id: TaskId,
+    /// Optional lower bound (ms since epoch, inclusive).
+    pub since_ms: Option<u64>,
+}
 
 /// `ask` → `Result<Vec<ledger::Waiting>, String>`: 132 D5 — decisions and
 /// reviews addressed to the user on tasks in the actor's reporting line
@@ -771,7 +792,7 @@ impl Tasks {
             let router = router.clone();
             tokio::spawn(async move {
                 let (ok, session) = match router
-                    .deliver_routed(&d.wake.agent, &d.wake, d.task.as_ref())
+                    .deliver_with_comments(&d.wake.agent, &d.wake, d.task.as_ref(), &d.comments)
                     .await
                 {
                     Ok(session) => {
@@ -899,6 +920,18 @@ impl Message<GetTask> for Tasks {
 
     async fn handle(&mut self, m: GetTask, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         self.ledger.get(&m.0).await
+    }
+}
+
+impl Message<ReadTaskThread> for Tasks {
+    type Reply = Result<Option<String>, String>;
+
+    async fn handle(
+        &mut self,
+        m: ReadTaskThread,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.ledger.read_thread(&m.id, m.since_ms).await
     }
 }
 
@@ -1981,11 +2014,15 @@ mod tests {
         );
     }
 
+    /// Serializes `tasks` tests that register global actors (`ASK_ACTOR`, `TASKS_ACTOR`, etc.).
+    pub(crate) static GLOBAL_ACTOR_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     /// 106 F-4: answering a decision through `decide` dismisses its ask card;
     /// a stale card answered afterwards (or any `Err` reply to a `tell`) is
     /// logged and leaves the actor alive.
     #[tokio::test]
     async fn stale_card_and_fallible_tell_leave_the_actor_alive() {
+        let _lock = GLOBAL_ACTOR_LOCK.lock().await;
         let mut r = ledger::tests::rig().await;
         let t = r.task("agent:lead").await; // lead reports to the user
         ledger::tests::board(&r.thread, "b1", &packet::DECISION_SECTIONS);
@@ -2085,6 +2122,11 @@ mod tests {
             .await
             .unwrap();
         assert!(actor.ask(GetTask(t.id)).await.is_ok(), "actor stopped");
+        ask.kill();
+        kameo::registry::ACTOR_REGISTRY
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(::tools::ASK_ACTOR);
     }
 
     /// 207: `LeaveDecision` answers a live `escalate` with [`LEFT_ANSWER`] (`live: true`),

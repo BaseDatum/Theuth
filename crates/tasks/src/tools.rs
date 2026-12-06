@@ -1,5 +1,5 @@
 //! The task tools (67 §7, §8, §11), registered by `TasksPlugin::start` once
-//! the tool registry is up: `task_create`, `task_inbox`, `task_checkout`,
+//! the tool registry is up: `task_create`, `task_inbox`, `task_get`, `task_checkout`,
 //! `task_update`, `task_move`, `task_note`, `task_place`, `escalate`, `decide`.
 //! Each is one message to the [`Tasks`] actor; the caller's identity comes from
 //! the roster through [`CallerOf`].
@@ -17,17 +17,17 @@ use tools::{RegisterTool, Risk, Tool, ToolCx, ToolOutput, ToolRegistry};
 
 use crate::packet::{self, Check, Item, PacketOption, Pointer, Recommendation};
 use crate::place;
-use crate::thread::Thread;
+#[cfg(test)]
+use crate::types::parse_accent;
 use crate::types::{
     Disposition, DoneBecause, Owner, Priority, Task, TaskCreate, TaskFilter, TaskId, TaskPatch,
     TaskState,
 };
-#[cfg(test)]
-use crate::types::parse_accent;
 use crate::{
     AnswerDecision, AwaitDecision, CheckBoard, CheckoutTask, CommentTask, CreateTask,
     EffectiveReviewer, Escalate, GetTask, ListTasks, MoveTask, NoteDisposition, PlaceTask,
-    ReassignTask, ReviewPacket, TaskChildren, Tasks, UpdateTask, WriteBudgetOf, escalate,
+    ReadTaskThread, ReassignTask, ReviewPacket, TaskChildren, Tasks, UpdateTask, WriteBudgetOf,
+    escalate,
 };
 
 /// `ask` → `String`: the actor text of `session`'s caller — `agent:<name>`
@@ -59,14 +59,16 @@ waits on) in the same `task_create()` call; the board's task graph shows those e
 checkable lines from the brief. A task created in `backlog` \
 runs nothing until it is started. When the user asks to start, pull back, drop, approve or send back a task, \
 use `task_move()` (it refuses illegal moves and lists what is allowed from the task's state); a move to `done` \
-says why (`done_because`: criteria met, intent met, or follow-ups filed). Your own work on a \
+says why (`done_because`: criteria met, intent met, or follow-ups filed). Reading a task and its thread without \
+checking it out is `task_get()`. Your own work on a \
 task is `task_checkout()`; finishing it is `task_update()` with a disposition; handing it to the agent whose \
 capabilities fit it better is `task_reassign()`.";
 
-/// Register the twelve tools on `reg`.
+/// Register the thirteen tools on `reg`.
 pub async fn register(reg: &ActorRef<ToolRegistry>) {
     let _ = reg.ask(RegisterTool(Arc::new(TaskCreateTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(TaskInboxTool))).await;
+    let _ = reg.ask(RegisterTool(Arc::new(TaskGetTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(TaskWaitingOnUserTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(TaskCheckoutTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(TaskUpdateTool))).await;
@@ -519,6 +521,82 @@ impl Tool for TaskWaitingOnUserTool {
     }
 }
 
+/// Render a task record (JSON, hierarchy, attachments, thread) for `task_get` and `task_checkout`.
+async fn render_task(
+    actor: &ActorRef<Tasks>,
+    t: &Task,
+    root: &std::path::Path,
+    since_ms: Option<u64>,
+) -> anyhow::Result<String> {
+    let mut text = serde_json::to_string_pretty(t)?;
+    let hierarchy = hierarchy_of(actor, t).await;
+    if !hierarchy.is_empty() {
+        text.push_str(&format!("\n\n--- hierarchy ---\n{hierarchy}"));
+    }
+    if !t.attachments.is_empty() {
+        text.push_str("\n\n--- attachments ---\n");
+        for r in &t.attachments {
+            text.push_str(&agent::attach::marker(r));
+            text.push('\n');
+            if r.kind == agent::attach::Kind::File && r.id.starts_with("attachments/") {
+                text.push_str(&format!("  path: {}\n", root.join(&r.id).display()));
+            }
+        }
+    }
+    if let Ok(Some(md)) = flat(
+        actor
+            .ask(ReadTaskThread {
+                id: t.id.clone(),
+                since_ms,
+            })
+            .await,
+    ) {
+        text.push_str("\n\n--- thread ---\n");
+        text.push_str(&md);
+    }
+    Ok(text)
+}
+
+/// Arguments for [`TaskGetTool`].
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct TaskGetArgs {
+    /// Task id.
+    pub id: TaskId,
+    /// Optional timestamp (ms since epoch): include only thread entries at or after this time.
+    #[serde(default)]
+    pub since_ms: Option<u64>,
+}
+
+/// `task_get`: read a task record and its thread without changing state.
+pub struct TaskGetTool;
+
+#[async_trait::async_trait]
+impl Tool for TaskGetTool {
+    const NAME: &'static str = "task_get";
+    const RISK: Risk = Risk::ReadOnly;
+    const CONSUMES_SECRETS: bool = false;
+    type Args = TaskGetArgs;
+
+    fn description(&self) -> String {
+        "Read a task and its thread without checking it out or changing state (read-only). Returns the same \
+         full record as `task_checkout`: task JSON (brief, blockers, blocks, placement, checkout), hierarchy \
+         (parent, children, accent), attachments, and `--- thread ---`. Pass optional `since_ms` (ms since \
+         epoch) to include only thread entries at or after that time."
+            .into()
+    }
+
+    async fn call(&self, a: TaskGetArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let actor = actor()?;
+        let t = match flat(actor.ask(GetTask(a.id)).await) {
+            Ok(t) => t,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        Ok(ToolOutput::ok(
+            render_task(&actor, &t, &cx.resources.root, a.since_ms).await?,
+        ))
+    }
+}
+
 /// Arguments for [`TaskCheckoutTool`].
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct TaskCheckoutArgs {
@@ -538,11 +616,13 @@ impl Tool for TaskCheckoutTool {
 
     fn description(&self) -> String {
         "Check a task out: moves it `todo`/`blocked` → `doing` with this session as its checkout (session, \
-         engine, epoch), so no other session can move it until you dispose of it. Refused if another live \
-         session holds it or you are not the owner. Returns the full record: brief, attachments as \
-         `[attached <kind> <id> \"<title>\"]` lines (read them with the tool for their kind), thread (comments, \
-         answers, the last progress note), placement (`where`, `harness`) — open the work session exactly \
-         as the placement says."
+         engine, epoch), so no other session can move it until you dispose of it. Idempotent when this same \
+         session already holds the checkout on this engine (returns the current record and thread without \
+         bumping epoch or changing state); refused if another live session holds it or you are not the owner. \
+         For a read-only view without checking out, use `task_get`. Returns the full record: brief, \
+         attachments as `[attached <kind> <id> \"<title>\"]` lines (read them with the tool for their kind), \
+         thread (comments, answers, the last progress note), placement (`where`, `harness`) — open the work \
+         session exactly as the placement says."
             .into()
     }
 
@@ -561,31 +641,9 @@ impl Tool for TaskCheckoutTool {
             Ok(t) => t,
             Err(e) => return Ok(ToolOutput::err(e)),
         };
-        let mut text = serde_json::to_string_pretty(&t)?;
-        let hierarchy = hierarchy_of(&actor, &t).await;
-        if !hierarchy.is_empty() {
-            text.push_str(&format!("\n\n--- hierarchy ---\n{hierarchy}"));
-        }
-        if !t.attachments.is_empty() {
-            text.push_str("\n\n--- attachments ---\n");
-            for r in &t.attachments {
-                text.push_str(&agent::attach::marker(r));
-                text.push('\n');
-                if r.kind == agent::attach::Kind::File && r.id.starts_with("attachments/") {
-                    text.push_str(&format!(
-                        "  path: {}\n",
-                        cx.resources.root.join(&r.id).display()
-                    ));
-                }
-            }
-        }
-        if let Some(doc) = &t.thread
-            && let Some(md) = crate::thread::DocThread.read(doc).await
-        {
-            text.push_str("\n\n--- thread ---\n");
-            text.push_str(&md);
-        }
-        Ok(ToolOutput::ok(text))
+        Ok(ToolOutput::ok(
+            render_task(&actor, &t, &cx.resources.root, None).await?,
+        ))
     }
 }
 
@@ -2182,6 +2240,7 @@ mod review_gate_tests {
 
     #[tokio::test]
     async fn task_get_reads_without_mutating_and_filters_since_ms() {
+        let _lock = crate::tests::GLOBAL_ACTOR_LOCK.lock().await;
         struct UnregisterGuard;
         impl Drop for UnregisterGuard {
             fn drop(&mut self) {
@@ -2230,13 +2289,25 @@ mod review_gate_tests {
         r.tick(1_000);
         let t1_ms = (r.ledger.clock)();
         r.ledger
-            .comment(&child.id, "first comment before cutoff", false, "user", None)
+            .comment(
+                &child.id,
+                "first comment before cutoff",
+                false,
+                "user",
+                None,
+            )
             .await
             .unwrap();
         r.tick(5_000);
         let t2_ms = (r.ledger.clock)();
         r.ledger
-            .comment(&child.id, "second comment after cutoff", false, "user", None)
+            .comment(
+                &child.id,
+                "second comment after cutoff",
+                false,
+                "user",
+                None,
+            )
             .await
             .unwrap();
         let before = r.ledger.get(&child.id).await.unwrap();
@@ -2270,7 +2341,11 @@ mod review_gate_tests {
             .unwrap();
         assert!(!full.is_error, "task_get failed: {}", full.content);
         assert!(full.content.contains("inspect me"), "{}", full.content);
-        assert!(full.content.contains("--- hierarchy ---"), "{}", full.content);
+        assert!(
+            full.content.contains("--- hierarchy ---"),
+            "{}",
+            full.content
+        );
         assert!(full.content.contains(&parent.id.0), "{}", full.content);
         assert!(full.content.contains(&blocker.id.0), "{}", full.content);
         assert!(full.content.contains("--- thread ---"), "{}", full.content);
@@ -2300,7 +2375,11 @@ mod review_gate_tests {
             }))
             .await
             .unwrap();
-        assert!(!filtered.is_error, "task_get(since_ms) failed: {}", filtered.content);
+        assert!(
+            !filtered.is_error,
+            "task_get(since_ms) failed: {}",
+            filtered.content
+        );
         assert!(
             !filtered.content.contains("first comment before cutoff"),
             "older comment (at {t1_ms}) must be excluded by since_ms={t2_ms}: {}",
