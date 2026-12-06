@@ -2,7 +2,7 @@ import { receiveComponent } from '@/rpc/bindings/receive'
 import { expect, test } from 'vitest'
 import type { RemoteAgent } from '@/components/tasks/home'
 import type { AgentSummary } from "@/rpc/bindings/method.roster.output"
-import { type Node, budgetUsed, layout, tree } from './tree'
+import { type Node, budgetUsed, layout, managerChoices, tree } from './tree'
 
 const s = (name: string, reports_to: string, extra: Partial<AgentSummary> = {}): AgentSummary => (receiveComponent("method.roster.output.AgentSummary", {
   file: { name, title: name, reports_to, model: null, effort: null, tools: null, mcp: null, budget: { type: 'none' }, capabilities: null, paused: false, proposed_by: null, runs_in: 'any', body: 'x' },
@@ -61,4 +61,22 @@ test('182: another machine\'s agents are nodes too — its theuth under the root
   expect(new Set(keys).size).toBe(keys.length)
   expect(keys).toContain('theuth')
   expect(keys).toContain('xeus/theuth')
+})
+
+test('managerChoices: theuth first, then the roster by name, without the agent and everyone below it', () => {
+  const roster = [s('theuth', 'user'), s('zed', 'theuth'), s('ops', 'theuth'), s('sre', 'ops'), s('oncall', 'sre'), s('research', 'theuth'), s('writer', 'research')]
+  expect(managerChoices(roster, 'ops')).toEqual(['theuth', 'research', 'writer', 'zed'])
+  expect(managerChoices(roster, 'research')).toEqual(['theuth', 'oncall', 'ops', 'sre', 'zed'])
+  expect(managerChoices(roster, 'oncall')).toEqual(['theuth', 'ops', 'research', 'sre', 'writer', 'zed'])
+})
+
+test('managerChoices terminates on an already cyclic roster and still excludes what reaches the agent', () => {
+  const roster = [s('theuth', 'user'), s('a', 'b'), s('b', 'a'), s('c', 'b'), s('d', 'c'), s('e', 'theuth'), s('f', 'f')]
+  expect(managerChoices(roster, 'a')).toEqual(['theuth', 'e', 'f'])
+  expect(managerChoices(roster, 'f')).toEqual(['theuth', 'a', 'b', 'c', 'd', 'e'])
+})
+
+test('managerChoices for an unknown agent offers every other agent', () => {
+  expect(managerChoices([s('theuth', 'user'), s('b', 'theuth'), s('a', 'b')], 'ghost')).toEqual(['theuth', 'a', 'b'])
+  expect(managerChoices([], 'ghost')).toEqual(['theuth'])
 })

@@ -24,6 +24,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { type AgentFile, type AgentSummary, isIsolated, memoryRefusal } from '@/lib/agent-memory'
 import { queryKeys, useApi } from '@/lib/rpc'
@@ -38,7 +39,7 @@ import { MemoryBadge } from './MemoryBadge'
 import { useAgentActions, useAgentFile } from './queries'
 import { type Draft, STREAMS_DEFAULT, streamsError } from './wizard'
 import { TABS, type Tab } from './tabs'
-import { budgetUsed } from './tree'
+import { budgetUsed, managerChoices } from './tree'
 
 export { TABS, type Tab }
 const TAB_LABEL: Record<Tab, string> = { overview: 'Overview', charter: 'Charter', runtime: 'Runtime & Access', memory: 'Memory', runs: 'Runs', tasks: 'Tasks' }
@@ -136,7 +137,7 @@ export function AgentDetail({ name, tab }: { name: string; tab: Tab }) {
             <div className="min-h-0 flex-1 overflow-y-auto">
               {currentTab === 'overview' && <Overview file={file.data} summary={summary} agents={agents.data ?? []} />}
               {currentTab === 'charter' && <Charter file={file.data} />}
-              {currentTab === 'runtime' && <Runtime key={JSON.stringify(file.data)} file={file.data} />}
+              {currentTab === 'runtime' && <Runtime key={JSON.stringify(file.data)} file={file.data} agents={agents.data} />}
               {currentTab === 'memory' && isolated && <AgentMemory key={name} name={name} />}
               {currentTab === 'runs' && <Runs name={name} desk={summary?.desk ?? null} />}
               {currentTab === 'tasks' && <TasksTab name={name} />}
@@ -201,7 +202,19 @@ function Overview({ file: f, summary: s, agents }: { file: AgentFile; summary: A
         <Rows
           rows={[
             ['Title', f.title],
-            ['Reports to', root ? 'you' : <Link to="/agents/$name/$tab" params={{ name: f.reports_to, tab: 'overview' }} className="text-primary hover:underline">{f.reports_to}</Link>],
+            [
+              'Reports to',
+              root ? (
+                'you'
+              ) : (
+                <span className="flex items-baseline gap-2">
+                  <Link to="/agents/$name/$tab" params={{ name: f.reports_to, tab: 'overview' }} className="min-w-0 truncate text-primary hover:underline">{f.reports_to}</Link>
+                  <Link to="/agents/$name/$tab" params={{ name: f.name, tab: 'runtime' }} aria-label="Change who this agent reports to" className="shrink-0 text-xs text-fg-tertiary hover:text-primary hover:underline">
+                    Change
+                  </Link>
+                </span>
+              ),
+            ],
             [
               'Direct reports',
               reports.length === 0 ? (
@@ -407,11 +420,45 @@ function TheuthModel() {
   )
 }
 
+/** The "Reports to" select: the roster minus this agent and everyone below it (no loop can be made). A current manager the
+ * choices exclude (off the roster, or below this agent in an already cyclic file) stays selectable and says so, so opening
+ * and saving the form never rewrites it. Same options wording as the hire wizard's role step. */
+function ManagerField({ current, saved, self, agents, set }: { current: string; saved: string; self: string; agents: AgentSummary[] | undefined; set: (v: string) => void }) {
+  const names = managerChoices(agents ?? [], self)
+  const byName = (n: string) => agents?.find((a) => a.file.name === n)
+  const label = (n: string) => (n === THEUTH ? 'theuth (built-in root)' : `${byName(n)?.file.title ?? n} · ${n}`)
+  const extra = agents && !names.includes(saved) ? saved : undefined // the saved one, so it stays pickable after choosing another
+  return (
+    <Field label="Reports to" id="rt-manager" hint="Who this agent reports to. Its tasks get reviewed by them.">
+      <Select value={current} onValueChange={set} disabled={!agents}>
+        <SelectTrigger id="rt-manager" size="sm" className="w-full">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {!agents && <SelectItem value={current}>{current}</SelectItem>}
+          {names.map((n) => (
+            <SelectItem key={n} value={n}>
+              {label(n)}
+              {byName(n)?.file.paused && <span className="text-fg-tertiary"> (paused)</span>}
+            </SelectItem>
+          ))}
+          {extra !== undefined && (
+            <SelectItem value={extra}>
+              {byName(extra) ? label(extra) : extra}
+              <span className="text-fg-tertiary"> {byName(extra) ? '(reports to this agent)' : '(not on the roster)'}</span>
+            </SelectItem>
+          )}
+        </SelectContent>
+      </Select>
+    </Field>
+  )
+}
+
 /** The one editable form of the Runtime & Access tab. The built-in root shows it too, minus what the engine refuses for it
  * (model and effort have the picker above, isolated memory and identity are not editable) plus its budget; it saves the
  * fetched file (with an empty `body` for the root so a `prompt.md` edit never blocks a runtime save), and a refused
  * `agent_put` (-32602, nothing written) reads inline with the draft kept. */
-function Runtime({ file: f }: { file: AgentFile }) {
+function Runtime({ file: f, agents }: { file: AgentFile; agents: AgentSummary[] | undefined }) {
   const { put } = useAgentActions()
   const root = f.name === THEUTH
   const [d, setD] = useState<Draft & Pick<AgentFile, 'paused' | 'proposed_by'>>(f)
@@ -429,6 +476,12 @@ function Runtime({ file: f }: { file: AgentFile }) {
         {root && (
           <section>
             <TheuthModel />
+          </section>
+        )}
+        {!root && (
+          <section>
+            <h4 className="mb-3 text-sm font-semibold">Reporting line</h4>
+            <ManagerField current={d.reports_to} saved={f.reports_to} self={f.name} agents={agents} set={(v) => edit('reports_to', v)} />
           </section>
         )}
         <section>
@@ -461,12 +514,13 @@ function Runtime({ file: f }: { file: AgentFile }) {
         </Button>
         <Button size="sm" disabled={!dirty || invalid || put.isPending} onClick={() => put.mutate(agentPutPayload(d), {
           onError: (error) => {
-            const rejected = root ? rootRefusal(error) : undefined
-            if (rejected) {
+            const rejected = rootRefusal(error)
+            const message = memoryRefusal(error)
+            // A refusal reads inline with the draft kept; an isolated-memory one belongs to its own field (the root has none).
+            if (rejected && (root || !message)) {
               setRefusal(rejected)
               return
             }
-            const message = memoryRefusal(error)
             if (!message) return
             setMemoryError(message)
             setD((x) => ({ ...x, isolated_memory: f.isolated_memory }))
