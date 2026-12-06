@@ -39,6 +39,11 @@ pub fn lock(webview: *mut c_void) {
         let _: () = msg_send![scroll_ref, setMinimumZoomScale: 1.0_f64];
         let _: () = msg_send![scroll_ref, setMaximumZoomScale: 1.0_f64];
         let _: () = msg_send![scroll_ref, setBouncesZoom: Bool::new(false)];
+        // The web view must fill the screen: with the default `.automatic` WebKit insets the layout by the safe
+        // area (idle `innerHeight` 763 on an 844 pt iPhone), so `env(safe-area-inset-*)` reads 0 and the shell
+        // stops short. `viewport-fit=cover` is already set; `.never` (2) lets the page span the screen and
+        // carry the insets in `env()`.
+        let _: () = msg_send![scroll_ref, setContentInsetAdjustmentBehavior: 2_isize];
         let pinch: *mut AnyObject = msg_send![scroll_ref, pinchGestureRecognizer];
         if let Some(pinch) = pinch.as_ref() {
             let _: () = msg_send![pinch, setEnabled: Bool::new(false)];
