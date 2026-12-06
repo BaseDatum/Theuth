@@ -53,13 +53,18 @@ impl Message<PauseAllSet> for Agents {
         m: PauseAllSet,
         _: &mut Context<Self, Self::Reply>,
     ) -> Result<PauseAll, String> {
+        let current = self.rt.pause_all_state();
         let target = if m.paused {
-            if self.pause_all_applied.paused {
-                return Ok(self.pause_all_applied.clone());
+            if current.paused && self.pause_all_applied.paused {
+                return Ok(current);
             }
-            PauseAll::active(runtime::pause_all::now_ms(), mesh::self_name())
+            if current.paused {
+                current
+            } else {
+                PauseAll::active(runtime::pause_all::now_ms(), mesh::self_name())
+            }
         } else {
-            if !self.pause_all_applied.paused {
+            if !current.paused && !self.pause_all_applied.paused {
                 return Ok(PauseAll::inactive());
             }
             PauseAll::inactive()
@@ -86,8 +91,11 @@ impl Agents {
         replicate: bool,
     ) -> Result<PauseAll, String> {
         let state = state.normalized();
-        let was_paused = self.pause_all_applied.paused;
-        let metadata_changed = state != self.pause_all_applied;
+        let gate_before = self.rt.pause_all_state();
+        let applied_was_paused = self.pause_all_applied.paused;
+        let should_engage = state.paused && !applied_was_paused;
+        let should_release = !state.paused && (applied_was_paused || gate_before.paused);
+        let metadata_changed = state != self.pause_all_applied || state != gate_before;
 
         self.rt
             .pause_all_gate()
@@ -102,12 +110,12 @@ impl Agents {
             tracing::warn!("pause_all: mesh replicate failed (applied locally): {e}");
         }
 
-        if state.paused && !was_paused {
+        if should_engage {
             self.pause_all_engage().await;
             self.rt
                 .publish(AgentEvent::pause_all_changed(state.clone()))
                 .await;
-        } else if !state.paused && was_paused {
+        } else if should_release {
             self.pause_all_release().await;
             self.rt
                 .publish(AgentEvent::pause_all_changed(state.clone()))

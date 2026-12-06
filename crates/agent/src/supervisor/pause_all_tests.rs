@@ -795,3 +795,95 @@ fn pause_all_refuses_restart_compact_and_steer_advisory() {
         let _ = agents.ask(PauseAllSet { paused: false }).await.unwrap();
     });
 }
+
+/// B6: When the gate is paused (e.g. by MeshPlugin startup reconcile) while
+/// `Agents.pause_all_applied.paused == false`, `PauseAllSet { paused: false }`
+/// must still unpause the gate, emit `PauseAllChanged`, and release held work.
+#[test]
+fn pause_all_resume_works_when_gate_paused_without_agents_applied() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let (_scratch, mut a) = agents_with(true).await;
+        tools::registry::start(&a.rt).await.unwrap();
+        attach_mock_gateway(&mut a, &server);
+        let rt = a.rt.clone();
+        let mut rx = tap(&rt).await;
+        let (agents, root) = rooted(a).await;
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+
+        // Simulate startup reconcile pausing the gate before Agents applied it.
+        rt.pause_all_gate()
+            .set(PauseAll::active(1_700_000_000_123, "remote-hub"))
+            .unwrap();
+        assert!(rt.is_paused_all());
+        let applied_paused = agents
+            .ask(With(|a: &mut Agents| a.pause_all_applied.paused))
+            .await
+            .unwrap();
+        assert!(
+            !applied_paused,
+            "precondition: Agents.pause_all_applied.paused must be false"
+        );
+
+        // Queue owner input while the gate is paused.
+        agents
+            .ask(SendInput {
+                session: Some(root),
+                text: "held while gate-only paused".into(),
+                files: Vec::new(),
+                delivery: Delivery::default(),
+                id: None,
+                channel: None,
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(server.received_requests().await.unwrap().len(), 0);
+
+        // Drain prior events before resuming.
+        while tokio::time::timeout(Duration::from_millis(20), rx.recv())
+            .await
+            .is_ok()
+        {}
+
+        // Resume via PauseAllSet { paused: false }.
+        let off = agents.ask(PauseAllSet { paused: false }).await.unwrap();
+        assert_eq!(off, PauseAll::inactive());
+        assert!(
+            !rt.is_paused_all(),
+            "gate must be unpaused after PauseAllSet(false) even when pause_all_applied was false"
+        );
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut saw_pause_changed = false;
+        let mut saw_turn_finished = false;
+        while tokio::time::Instant::now() < deadline && !(saw_pause_changed && saw_turn_finished) {
+            if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(50), rx.recv()).await {
+                match ev {
+                    AgentEvent::PauseAllChanged { paused: false, .. } => {
+                        saw_pause_changed = true;
+                    }
+                    AgentEvent::TurnFinished { session, .. } if session == root => {
+                        saw_turn_finished = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            saw_pause_changed,
+            "PauseAllSet(false) must emit AgentEvent::PauseAllChanged {{ paused: false }}"
+        );
+        assert!(
+            saw_turn_finished,
+            "PauseAllSet(false) must release held queued input and finish a turn"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    });
+}
