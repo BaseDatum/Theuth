@@ -277,6 +277,10 @@ pub fn plugin_meta(plugin: &str) -> (String, String) {
             "Slack channel",
             "Formatting, length, and thread rules for Slack direct messages and channels.",
         ),
+        "spaces" => (
+            "Spaces",
+            "Listing Spaces with space_list and filing chat sessions with session_move.",
+        ),
         "surface" => (
             "Visual presentation",
             "Show-first visual rules, json-render diagrams, and rich output formatting.",

@@ -16472,6 +16472,12 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             .ask(RegisterTool(Arc::new(crate::session_read::SessionReadTool)))
             .await;
         let _ = reg
+            .ask(RegisterPrompt {
+                plugin: "spaces",
+                text: crate::space_tools::PROMPT.to_owned(),
+            })
+            .await;
+        let _ = reg
             .ask(RegisterTool(Arc::new(crate::space_tools::SpaceListTool)))
             .await;
         let _ = reg

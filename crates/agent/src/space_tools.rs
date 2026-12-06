@@ -32,6 +32,10 @@ pub const SESSION_MOVE_NAME: &str = "session_move";
 /// Display name of the synthesized built-in Main lens.
 pub const MAIN_SPACE_NAME: &str = "Main";
 
+/// System-prompt block registered with `space_list` and `session_move`.
+pub const PROMPT: &str =
+    "`space_list()` and `session_move()` list Spaces and file chat sessions into them.";
+
 /// How a Space selects projects: `"all"` for Main, or a sorted list of project names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpaceProjects {
@@ -123,8 +127,10 @@ impl Tool for SpaceListTool {
         "List every Space (saved lens over a set of projects). Returns a list of dicts with Main \
          first (`{id: \"main\", name: \"Main\", archived: false, projects: \"all\", includes_unfiled: true}`), \
          followed by each saved Space (`{id, name, archived, projects: [...], includes_unfiled: false}`). \
-         Archived Spaces are hidden unless `include_archived=true`. Pass a Space's id or name (and a \
-         project from `projects` when the Space has multiple) to `session_move`."
+         Archived Spaces are hidden unless `include_archived=true` (when shown, `archived: true`); \
+         `session_move` refuses archived Spaces until unarchived. Pass a Space's `id` (or an \
+         unambiguous active name, plus a `project` from `projects` when the Space has multiple) \
+         to `session_move`."
             .into()
     }
 
@@ -191,10 +197,15 @@ pub(crate) async fn spaces_for_project(store: &Store, project: Option<&str>) -> 
 /// Arguments for [`SessionMoveTool`].
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct SessionMoveArgs {
-    /// Session ids to move (e.g. from `search()` or `session_read()`).
+    /// Session ids to move — bare UUIDs or `session:<uuid>` addresses (e.g. from `search()`,
+    /// `session_read()`, `discover_peers()`, or session links). Passing a child session id
+    /// re-files its root session.
     pub sessions: Vec<String>,
-    /// Target Space id or case-insensitive name (from `space_list()`). If `project` is omitted,
-    /// the Space must contain exactly one project; multi-project or empty Spaces are refused.
+    /// Target Space id or case-insensitive active Space name (from `space_list()`). Exact id
+    /// matches first (including `"main"` for built-in Main), then active Space name; ambiguous
+    /// names (including a user Space named `"Main"` clashing with built-in Main) and archived
+    /// Spaces are refused. If `project` is omitted, the Space must contain exactly one project;
+    /// multi-project or empty Spaces are refused.
     #[serde(default)]
     pub space: Option<String>,
     /// Target project name. If `space` is also given, `project` must belong to that Space.
@@ -209,25 +220,31 @@ pub struct SessionMoveArgs {
 /// One session whose project changed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionMovedItem {
-    /// Session id.
+    /// Session id that moved (always the root session id).
     pub id: String,
-    /// Display title of the session.
+    /// Display title of the session that moved.
     pub title: String,
     /// Previous project label (`null` when previously Unfiled).
     pub old_project: Option<String>,
     /// New project label (`null` when unfiled).
     pub new_project: Option<String>,
+    /// Child session id that was passed when it resolved to its root session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested: Option<String>,
 }
 
 /// One session already in the target project.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionUnchangedItem {
-    /// Session id.
+    /// Session id (always the root session id).
     pub id: String,
     /// Display title of the session.
     pub title: String,
     /// Current (unchanged) project label (`null` when Unfiled).
     pub project: Option<String>,
+    /// Child session id that was passed when it resolved to its root session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested: Option<String>,
 }
 
 /// One session that could not be moved.
@@ -267,16 +284,21 @@ impl Tool for SessionMoveTool {
     type Args = SessionMoveArgs;
 
     fn description(&self) -> String {
-        "Move one or more chat sessions to a Space or project (bulk-capable: pass many session ids \
-         from `search()` in one call). A Space is a lens over projects and a chat carries one project \
-         (or none = Unfiled in Main), so every move resolves to exactly one project: pass `project` \
-         (verified against `space` if both are given), pass a single-project `space` (by id or \
-         case-insensitive name — multi-project or empty Spaces are refused so you can ask the user), \
-         or pass `unfile=true` (required for Main or removing a project; use only if the user \
-         explicitly asked). Refuses moves into archived projects. Target-resolution errors abort the \
+        "Move one or more chat sessions to a Space or project (bulk-capable: pass bare UUIDs or \
+         `session:<uuid>` addresses from `search()`, `discover_peers()`, or session links in one \
+         call). Passing a child session id re-files its root session and reports the root's `id` \
+         and `title` with `requested` naming the child id. A Space is a lens over projects and a \
+         chat carries one project (or none = Unfiled in Main), so every move resolves to exactly \
+         one project: pass `project` (verified against `space` if both are given), pass a \
+         single-project `space` (exact Space `id` from `space_list()` matches first, including \
+         `\"main\"` for built-in Main, then active Space name case-insensitively — ambiguous names \
+         such as a user Space named `\"Main\"` clashing with built-in Main, multi-project Spaces, \
+         and empty Spaces are refused), or pass `unfile=true` (required for Main or removing a \
+         project; use only if the user explicitly asked). Refuses moves into archived Spaces \
+         (unarchive the Space first) and archived projects. Target-resolution errors abort the \
          whole call; per-session failures go into `refused` without aborting other ids. Returns \
-         `{target_project, target_space?, moved: [{id, title, old_project, new_project}], \
-         unchanged: [{id, title, project}], refused: [{id, reason}]}`."
+         `{target_project, target_space?, moved: [{id, title, old_project, new_project, requested?}], \
+         unchanged: [{id, title, project, requested?}], refused: [{id, reason}]}`."
             .into()
     }
 
@@ -312,16 +334,29 @@ struct ResolvedTarget {
     space_name: Option<String>,
 }
 
-/// Resolve a Space argument by `"main"` (case-insensitive), exact/case-insensitive id, or
-/// Unicode case-insensitive name (preferring active Spaces when a name matches both an active
-/// and an archived Space; refusing ambiguous matches with their ids).
+fn archived_space_error(ws: &Workspace) -> String {
+    format!(
+        "Space {:?} (id: {}) is archived — unarchive it first before moving sessions into it",
+        ws.name, ws.id
+    )
+}
+
+fn check_active_space(ws: &Workspace) -> Result<ResolvedSpace, String> {
+    if ws.status == STATUS_ARCHIVED {
+        Err(archived_space_error(ws))
+    } else {
+        Ok(ResolvedSpace::Space(Box::new(ws.clone())))
+    }
+}
+
+/// Resolve a Space argument by exact id first (including `"main"` for built-in Main), then
+/// case-insensitive user Space id, then Unicode case-insensitive active Space name (refusing
+/// clashes — including a user Space named `"Main"` clashing with built-in Main — with their ids,
+/// and refusing archived Spaces with an error telling the caller to unarchive first).
 async fn resolve_space(store: &Store, raw: &str) -> Result<ResolvedSpace, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("space must not be empty".into());
-    }
-    if trimmed.eq_ignore_ascii_case(MAIN_WORKSPACE_ID) {
-        return Ok(ResolvedSpace::Main);
     }
 
     let all = store
@@ -329,33 +364,71 @@ async fn resolve_space(store: &Store, raw: &str) -> Result<ResolvedSpace, String
         .await
         .map_err(|e| format!("failed to list spaces: {e:#}"))?;
 
-    // 1. Exact id match, then case-insensitive id match.
+    // 1. Exact id match first (saved Spaces, then built-in `"main"`).
     if let Some(ws) = all.iter().find(|w| w.id == trimmed) {
-        return Ok(ResolvedSpace::Space(Box::new(ws.clone())));
+        return check_active_space(ws);
     }
-    if let Some(ws) = all.iter().find(|w| w.id.eq_ignore_ascii_case(trimmed)) {
-        return Ok(ResolvedSpace::Space(Box::new(ws.clone())));
+    if trimmed == MAIN_WORKSPACE_ID {
+        return Ok(ResolvedSpace::Main);
+    }
+    if let Some(ws) = all.iter().find(|w| {
+        !trimmed.eq_ignore_ascii_case(MAIN_WORKSPACE_ID) && w.id.eq_ignore_ascii_case(trimmed)
+    }) {
+        return check_active_space(ws);
     }
 
-    // 2. Unicode case-insensitive name match (prefer active Spaces over archived on collision).
+    // 2. Unicode case-insensitive name match against built-in Main and active saved Spaces.
     let needle = trimmed.to_lowercase();
+    let matches_builtin_main = needle == MAIN_SPACE_NAME.to_lowercase();
     let active_matches: Vec<&Workspace> = all
         .iter()
         .filter(|w| w.status != STATUS_ARCHIVED && w.name.to_lowercase() == needle)
         .collect();
-    let matches: Vec<&Workspace> = if !active_matches.is_empty() {
-        active_matches
-    } else {
-        all.iter()
-            .filter(|w| w.name.to_lowercase() == needle)
-            .collect()
-    };
 
-    match matches.as_slice() {
-        [] => Err(format!(
-            "unknown space {trimmed:?} — call space_list() to see available Spaces"
-        )),
+    if matches_builtin_main {
+        if active_matches.is_empty() {
+            return Ok(ResolvedSpace::Main);
+        }
+        let mut parts = vec![format!(
+            "built-in {:?} (id: {})",
+            MAIN_SPACE_NAME, MAIN_WORKSPACE_ID
+        )];
+        parts.extend(
+            active_matches
+                .iter()
+                .map(|w| format!("{:?} (id: {})", w.name, w.id)),
+        );
+        let sep = if parts.len() == 2 { " and " } else { ", " };
+        return Err(format!(
+            "ambiguous space name {trimmed:?} clashes between {} — pass the Space id instead",
+            parts.join(sep)
+        ));
+    }
+
+    match active_matches.as_slice() {
         [only] => Ok(ResolvedSpace::Space(Box::new((*only).clone()))),
+        [] => {
+            let archived_matches: Vec<&Workspace> = all
+                .iter()
+                .filter(|w| w.status == STATUS_ARCHIVED && w.name.to_lowercase() == needle)
+                .collect();
+            match archived_matches.as_slice() {
+                [] => Err(format!(
+                    "unknown space {trimmed:?} — call space_list() to see available Spaces"
+                )),
+                [only] => Err(archived_space_error(only)),
+                many => {
+                    let desc = many
+                        .iter()
+                        .map(|w| format!("{:?} (id: {})", w.name, w.id))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    Err(format!(
+                        "Space name {trimmed:?} only matches archived Spaces ({desc}) — unarchive a Space first before moving sessions into it"
+                    ))
+                }
+            }
+        }
         many => {
             let desc = many
                 .iter()
@@ -489,6 +562,17 @@ async fn set_session_project_routed(
         })
 }
 
+/// Parse a session id for `session_move`: accepts either a bare UUID or a
+/// `session:<uuid>` address (as returned by `discover_peers()`, session links,
+/// and peer addresses).
+fn parse_session_id(raw: &str) -> Result<SessionId, String> {
+    let trimmed = raw.trim();
+    let uuid_part = trimmed.strip_prefix("session:").unwrap_or(trimmed);
+    uuid_part
+        .parse::<SessionId>()
+        .map_err(|_| format!("`{trimmed}` is not a session id"))
+}
+
 /// Core implementation of `session_move`, shared by [`SessionMoveTool`] and tests.
 pub async fn move_sessions(
     agents: &ActorRef<Agents>,
@@ -516,13 +600,14 @@ pub async fn move_sessions(
     };
 
     for raw_id in args.sessions {
-        let trimmed = raw_id.trim();
-        let Ok(sid) = trimmed.parse::<SessionId>() else {
-            let reason = format!("`{trimmed}` is not a session id");
-            result
-                .refused
-                .push(SessionRefusedItem { id: raw_id, reason });
-            continue;
+        let sid = match parse_session_id(&raw_id) {
+            Ok(sid) => sid,
+            Err(reason) => {
+                result
+                    .refused
+                    .push(SessionRefusedItem { id: raw_id, reason });
+                continue;
+            }
         };
 
         let summary = match store.session(sid).await {
@@ -551,36 +636,91 @@ pub async fn move_sessions(
             continue;
         }
 
+        // Projects live on the root session (store::set_project walks up to root),
+        // so when a child session id is passed, resolve its root and report the root's
+        // id and title alongside the requested child id.
+        let (effective_id, effective_summary, requested) = if summary.parent.is_some() {
+            let root_id = match store.root_of(sid).await {
+                Ok(r) => r,
+                Err(e) => {
+                    result.refused.push(SessionRefusedItem {
+                        id: sid.to_string(),
+                        reason: format!("{e:#}"),
+                    });
+                    continue;
+                }
+            };
+            if root_id != sid {
+                let root_summary = match store.session(root_id).await {
+                    Ok(Some(s)) => s,
+                    Ok(None) => {
+                        result.refused.push(SessionRefusedItem {
+                            id: sid.to_string(),
+                            reason: format!("root session {root_id} for child {sid} not found"),
+                        });
+                        continue;
+                    }
+                    Err(e) => {
+                        result.refused.push(SessionRefusedItem {
+                            id: sid.to_string(),
+                            reason: format!("{e:#}"),
+                        });
+                        continue;
+                    }
+                };
+                if root_summary.kind == SessionKind::Advisor {
+                    result.refused.push(SessionRefusedItem {
+                        id: sid.to_string(),
+                        reason: format!(
+                            "root session {root_id} for child {sid} is an advisor session and cannot be moved"
+                        ),
+                    });
+                    continue;
+                }
+                (root_id, root_summary, Some(sid.to_string()))
+            } else {
+                (sid, summary, None)
+            }
+        } else {
+            (sid, summary, None)
+        };
+
         // Check archived target project before `unchanged`, so targeting an archived project
         // is always refused via the shared project archive gate (design 233 §6.2).
         if let Err(reason) = tools::project_gate::check_not_archived(target.project.as_deref()) {
             result.refused.push(SessionRefusedItem {
-                id: sid.to_string(),
+                id: effective_id.to_string(),
                 reason,
             });
             continue;
         }
 
-        let title = attach::session_title(&summary.title, None, Some(summary.created_at));
-        if summary.project == target.project {
+        let title = attach::session_title(
+            &effective_summary.title,
+            None,
+            Some(effective_summary.created_at),
+        );
+        if effective_summary.project == target.project {
             result.unchanged.push(SessionUnchangedItem {
-                id: sid.to_string(),
+                id: effective_id.to_string(),
                 title,
-                project: summary.project,
+                project: effective_summary.project,
+                requested,
             });
             continue;
         }
 
-        let old_project = summary.project;
-        match set_session_project_routed(agents, sid, target.project.clone()).await {
+        let old_project = effective_summary.project;
+        match set_session_project_routed(agents, effective_id, target.project.clone()).await {
             Ok(()) => result.moved.push(SessionMovedItem {
-                id: sid.to_string(),
+                id: effective_id.to_string(),
                 title,
                 old_project,
                 new_project: target.project.clone(),
+                requested,
             }),
             Err(reason) => result.refused.push(SessionRefusedItem {
-                id: sid.to_string(),
+                id: effective_id.to_string(),
                 reason,
             }),
         }
@@ -755,6 +895,7 @@ mod tests {
                 title: "Budget review".into(),
                 old_project: Some("OldProj".into()),
                 new_project: Some("Solo".into()),
+                requested: None,
             }]
         );
         assert_eq!(
@@ -959,6 +1100,7 @@ mod tests {
                 id: s2.to_string(),
                 title: "Chat Two".into(),
                 project: Some("Target".into()),
+                requested: None,
             }]
         );
 
@@ -1243,5 +1385,335 @@ mod tests {
         let cached_hit = page.hits.iter().find(|h| h.session == s1).unwrap();
         assert_eq!(cached_hit.project.as_deref(), Some("4aDay ✓ café"));
         assert_eq!(cached_hit.spaces, vec!["Work", "Focus"]);
+    }
+
+    #[tokio::test]
+    async fn session_move_accepts_session_prefix_and_rejects_garbage() {
+        let _g = crate::workspace_focus::ARCHIVE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        let (_scratch, agents, store) = setup().await;
+        let s1 = new_chat(&agents, &store, "Prefixed Chat", Some("Old")).await;
+        let s2 = new_chat(&agents, &store, "Bare Chat", None).await;
+
+        let res = move_sessions(
+            &agents,
+            &store,
+            SessionMoveArgs {
+                sessions: vec![
+                    format!("session:{s1}"),
+                    s2.to_string(),
+                    "session:not-a-uuid".into(),
+                    "garbage-id".into(),
+                ],
+                space: None,
+                project: Some("NewProj".into()),
+                unfile: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(res.moved.len(), 2);
+        assert_eq!(res.moved[0].id, s1.to_string());
+        assert_eq!(res.moved[0].title, "Prefixed Chat");
+        assert_eq!(res.moved[0].new_project.as_deref(), Some("NewProj"));
+        assert_eq!(res.moved[1].id, s2.to_string());
+        assert_eq!(res.moved[1].new_project.as_deref(), Some("NewProj"));
+
+        assert_eq!(
+            store.session(s1).await.unwrap().unwrap().project.as_deref(),
+            Some("NewProj")
+        );
+        assert_eq!(
+            store.session(s2).await.unwrap().unwrap().project.as_deref(),
+            Some("NewProj")
+        );
+
+        assert_eq!(res.refused.len(), 2);
+        assert_eq!(res.refused[0].id, "session:not-a-uuid");
+        assert!(
+            res.refused[0].reason.contains("not a session id"),
+            "{}",
+            res.refused[0].reason
+        );
+        assert_eq!(res.refused[1].id, "garbage-id");
+        assert!(
+            res.refused[1].reason.contains("not a session id"),
+            "{}",
+            res.refused[1].reason
+        );
+    }
+
+    #[tokio::test]
+    async fn session_move_child_session_moves_root_and_reports_root_with_requested_child() {
+        let _g = crate::workspace_focus::ARCHIVE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        let (_scratch, agents, store) = setup().await;
+        let root_id = new_chat(&agents, &store, "Parent Thread", Some("OldProj")).await;
+        let child_id = SessionId::new();
+        store
+            .create_session(child_id, "test-model", Some(root_id), Some("worker"), None)
+            .await
+            .unwrap();
+        store.set_title(child_id, "Child Worker").await.unwrap();
+
+        let res = move_sessions(
+            &agents,
+            &store,
+            SessionMoveArgs {
+                sessions: vec![format!("session:{child_id}")],
+                space: None,
+                project: Some("TargetProj".into()),
+                unfile: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(res.refused.is_empty(), "{:?}", res.refused);
+        assert!(res.unchanged.is_empty());
+        assert_eq!(
+            res.moved,
+            vec![SessionMovedItem {
+                id: root_id.to_string(),
+                title: "Parent Thread".into(),
+                old_project: Some("OldProj".into()),
+                new_project: Some("TargetProj".into()),
+                requested: Some(child_id.to_string()),
+            }]
+        );
+        assert_eq!(
+            store
+                .session(root_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .project
+                .as_deref(),
+            Some("TargetProj")
+        );
+        assert_eq!(
+            store
+                .session(child_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .project
+                .as_deref(),
+            Some("TargetProj")
+        );
+
+        // Moving the same child again reports `unchanged` for the root with `requested`.
+        let again = move_sessions(
+            &agents,
+            &store,
+            SessionMoveArgs {
+                sessions: vec![child_id.to_string()],
+                space: None,
+                project: Some("TargetProj".into()),
+                unfile: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(again.moved.is_empty());
+        assert_eq!(
+            again.unchanged,
+            vec![SessionUnchangedItem {
+                id: root_id.to_string(),
+                title: "Parent Thread".into(),
+                project: Some("TargetProj".into()),
+                requested: Some(child_id.to_string()),
+            }]
+        );
+
+        // Additive check: moving a root directly omits `requested` in JSON.
+        let root_move = move_sessions(
+            &agents,
+            &store,
+            SessionMoveArgs {
+                sessions: vec![root_id.to_string()],
+                space: None,
+                project: Some("FinalProj".into()),
+                unfile: false,
+            },
+        )
+        .await
+        .unwrap();
+        let json = serde_json::to_value(&root_move).unwrap();
+        assert!(json["moved"][0].get("requested").is_none(), "{json}");
+    }
+
+    #[tokio::test]
+    async fn session_move_refuses_archived_space_and_space_list_marks_archived() {
+        let _g = crate::workspace_focus::ARCHIVE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        let (_scratch, agents, store) = setup().await;
+        store
+            .create_workspace(
+                "ws-archived-target",
+                "Frozen Space",
+                &["ActiveProj".into()],
+                None,
+                None,
+                None,
+                1,
+            )
+            .await
+            .unwrap();
+        store.archive_workspace("ws-archived-target").await.unwrap();
+
+        // space_list hides archived by default, and marks archived: true when include_archived=true.
+        let default_list = list_spaces(&store, false).await.unwrap();
+        assert!(
+            default_list.iter().all(|s| s.id != "ws-archived-target"),
+            "{default_list:?}"
+        );
+        let with_archived = list_spaces(&store, true).await.unwrap();
+        let entry = with_archived
+            .iter()
+            .find(|s| s.id == "ws-archived-target")
+            .expect("archived Space present with include_archived=true");
+        assert!(entry.archived);
+        let entry_json = serde_json::to_value(entry).unwrap();
+        assert_eq!(entry_json["archived"], true);
+
+        let s1 = new_chat(&agents, &store, "Live Chat", Some("Origin")).await;
+
+        // Targeting an archived Space by name is refused.
+        let err_by_name = move_sessions(
+            &agents,
+            &store,
+            SessionMoveArgs {
+                sessions: vec![s1.to_string()],
+                space: Some("Frozen Space".into()),
+                project: None,
+                unfile: false,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err_by_name.contains("Frozen Space"), "{err_by_name}");
+        assert!(err_by_name.contains("archived"), "{err_by_name}");
+        assert!(err_by_name.contains("unarchive"), "{err_by_name}");
+        assert_eq!(
+            store.session(s1).await.unwrap().unwrap().project.as_deref(),
+            Some("Origin")
+        );
+
+        // Targeting an archived Space by id is also refused.
+        let err_by_id = move_sessions(
+            &agents,
+            &store,
+            SessionMoveArgs {
+                sessions: vec![s1.to_string()],
+                space: Some("ws-archived-target".into()),
+                project: None,
+                unfile: false,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err_by_id.contains("ws-archived-target"), "{err_by_id}");
+        assert!(err_by_id.contains("archived"), "{err_by_id}");
+        assert!(err_by_id.contains("unarchive"), "{err_by_id}");
+        assert_eq!(
+            store.session(s1).await.unwrap().unwrap().project.as_deref(),
+            Some("Origin")
+        );
+    }
+
+    #[tokio::test]
+    async fn session_move_user_space_named_main_reachable_by_id_and_clashes_by_name() {
+        let _g = crate::workspace_focus::ARCHIVE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        let (_scratch, agents, store) = setup().await;
+        store
+            .create_workspace(
+                "ws-user-main",
+                "Main",
+                &["UserMainProj".into()],
+                None,
+                None,
+                None,
+                1,
+            )
+            .await
+            .unwrap();
+
+        // space_list exposes ids for both built-in Main and the user Space named "Main".
+        let spaces = list_spaces(&store, false).await.unwrap();
+        assert!(spaces.iter().any(|s| s.id == "main" && s.name == "Main"));
+        assert!(
+            spaces
+                .iter()
+                .any(|s| s.id == "ws-user-main" && s.name == "Main")
+        );
+
+        let s1 = new_chat(&agents, &store, "Routing Check", Some("Origin")).await;
+
+        // Passing the ambiguous name "Main" refuses with the clash and both ids.
+        let err = move_sessions(
+            &agents,
+            &store,
+            SessionMoveArgs {
+                sessions: vec![s1.to_string()],
+                space: Some("Main".into()),
+                project: None,
+                unfile: false,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("clashes"), "{err}");
+        assert!(err.contains("main"), "{err}");
+        assert!(err.contains("ws-user-main"), "{err}");
+        assert_eq!(
+            store.session(s1).await.unwrap().unwrap().project.as_deref(),
+            Some("Origin")
+        );
+
+        // Passing the user Space's exact id reaches it cleanly.
+        let res = move_sessions(
+            &agents,
+            &store,
+            SessionMoveArgs {
+                sessions: vec![s1.to_string()],
+                space: Some("ws-user-main".into()),
+                project: None,
+                unfile: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.target_space.as_deref(), Some("Main"));
+        assert_eq!(res.target_project.as_deref(), Some("UserMainProj"));
+        assert_eq!(res.moved.len(), 1);
+        assert_eq!(
+            store.session(s1).await.unwrap().unwrap().project.as_deref(),
+            Some("UserMainProj")
+        );
+
+        // Passing built-in Main's exact id `"main"` with `unfile=true` reaches built-in Main.
+        let unfiled = move_sessions(
+            &agents,
+            &store,
+            SessionMoveArgs {
+                sessions: vec![s1.to_string()],
+                space: Some("main".into()),
+                project: None,
+                unfile: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(unfiled.target_space.as_deref(), Some("Main"));
+        assert_eq!(unfiled.target_project, None);
+        assert_eq!(unfiled.moved.len(), 1);
+        assert_eq!(store.session(s1).await.unwrap().unwrap().project, None);
     }
 }
