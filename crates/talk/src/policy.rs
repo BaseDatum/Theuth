@@ -21,6 +21,25 @@ const PLAYBACK_TIMEOUT_GRACE: Duration = Duration::from_secs(2);
 /// Client sink: window after a sentence is confirmed played during which late
 /// room echo of that sentence is still rejected.
 const ECHO_TAIL: Duration = Duration::from_millis(1500);
+/// Bounded grace after `EndOfTurn` when a committed, closed barge-in candidate
+/// still holds only a partial transcript, waiting for its STT final before
+/// falling back to the partial.
+///
+/// Justified from the STT finalization path: streaming Nemotron runs two 560 ms
+/// windows on `Gate::Close` (tail + zero lookahead flush; `voice::stt::WINDOW`
+/// in `crates/voice/src/stt.rs` and `Utterer::finish` in `crates/voice/src/live.rs`),
+/// dictation notes the flush may take ~1 s (`crates/voice/src/dictation.rs:1428`),
+/// and client mic audio adds 100 ms batching (`docs/design/76-talk.md`). With
+/// `end_of_turn_ms` (700 ms default) already elapsed before the grace starts,
+/// 1 000 ms gives ~1.7 s total post-commit budget — enough for a late final while
+/// staying well below `voice::mlx::deadline_for` (2.5 s+) when a final is lost.
+const LATE_FINAL_GRACE: Duration = Duration::from_millis(1_000);
+/// Maximum duration an open-gate barge-in hold may wait for `Close`, measured
+/// from the candidate's onset: matches [`voice::vad::Gate::MAX_OPEN`]
+/// (937 × 16 ms frames = 14 992 ms ≈ 15 s, `crates/voice/src/vad.rs`) so a turn
+/// cannot hang in `Listening` if mic frames stop arriving before `Close`.
+const OPEN_GATE_CAP: Duration =
+    Duration::from_millis((voice::vad::Gate::MAX_OPEN * voice::vad::FRAME * 1000 / 16_000) as u64);
 
 /// The actor's timers; each fires as [`Input::Timer`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,6 +231,8 @@ pub struct Sentence {
     remote_played: bool,
     /// Instant `SpeechStarted` arrived for this sentence (client-sink playback estimate).
     started_at: Option<Instant>,
+    /// Instant the first `Packet` arrived for this sentence (client-sink playback estimate).
+    first_packet_at: Option<Instant>,
 }
 
 /// The turn ledger (76 §4.6): what was generated and what was heard.
@@ -274,14 +295,19 @@ impl Ledger {
     }
 
     /// Client sink: lower-bound instant sentence `idx` could have begun playing —
-    /// `max(its SpeechStarted, the previous sentence's estimated playback end)`.
+    /// `max(its SpeechStarted, its first Packet, the previous sentence's estimated
+    /// playback end)`. A sentence with no packet sent has no playback start yet.
     /// Using the previous sentence's estimated end (`playback_start + packets × 80 ms`)
     /// rather than a `PlayedSeq` arrival timestamp keeps this bound never later than
     /// real playback even when completion reports arrive with batching or network lag.
     fn playback_start(&self, idx: usize) -> Option<Instant> {
         let mut prev_end: Option<Instant> = None;
         for (i, s) in self.sentences[..=idx].iter().enumerate() {
-            let start = match (s.started_at, prev_end) {
+            let own_start = match (s.started_at, s.first_packet_at) {
+                (Some(st), Some(fp)) => Some(st.max(fp)),
+                _ => None,
+            };
+            let start = match (own_start, prev_end) {
                 (Some(st), Some(pe)) => Some(st.max(pe)),
                 (Some(st), None) => Some(st),
                 (None, _) => None,
@@ -482,6 +508,17 @@ struct Candidate {
     closed: bool,
 }
 
+/// State of the post-EOT grace window for `pending_fallback`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FallbackGrace {
+    /// Not yet waited a grace for the current `pending_fallback`.
+    Pending,
+    /// EOT fired while holding only a partial; waiting [`LATE_FINAL_GRACE`] for its final.
+    Waiting,
+    /// Grace was superseded by further user speech before it expired.
+    Done,
+}
+
 /// The state machine and everything it decides on. One per talk.
 pub struct Policy {
     cfg: TalkConfig,
@@ -531,11 +568,14 @@ pub struct Policy {
     /// client-sink elapsed playback estimation without wall clock).
     last_now: Option<Instant>,
     /// A committed cut-in (or late addition) entered `Listening` while the VAD
-    /// gate was still open; `EndOfTurn` re-arms until `Close` arrives.
-    gate_open: bool,
+    /// gate was still open; `EndOfTurn` holds until `Close` arrives or this cap
+    /// (`candidate.onset + OPEN_GATE_CAP`) is reached.
+    gate_open_until: Option<Instant>,
     /// Closed-partial fallback pushed into `pending` at commit: `(utterance, index)`.
     /// A later non-empty final for the same utterance replaces that slot in place.
     pending_fallback: Option<(u32, usize)>,
+    /// Whether `EndOfTurn` has already granted [`LATE_FINAL_GRACE`] for `pending_fallback`.
+    fallback_grace: FallbackGrace,
 }
 
 impl Policy {
@@ -564,8 +604,9 @@ impl Policy {
             echo_tail: Vec::new(),
             playback_timeout_for: None,
             last_now: None,
-            gate_open: false,
+            gate_open_until: None,
             pending_fallback: None,
+            fallback_grace: FallbackGrace::Pending,
         }
     }
 
@@ -714,7 +755,9 @@ impl Policy {
                     self.reset_md();
                     self.speech_start = None;
                     self.tools = 0;
-                    self.gate_open = false;
+                    self.gate_open_until = None;
+                    self.pending_fallback = None;
+                    self.fallback_grace = FallbackGrace::Pending;
                     self.set(State::Thinking, &mut out);
                 }
                 self.ledger.turn = Some(turn);
@@ -770,8 +813,9 @@ impl Policy {
             }
             Input::Packet { speech, seq } => {
                 if let Some(i) = self.ledger.index_of(speech) {
-                    let last = &mut self.ledger.sentences[i].last_seq;
-                    *last = Some(last.map_or(seq, |prev| prev.max(seq)));
+                    let s = &mut self.ledger.sentences[i];
+                    s.first_packet_at.get_or_insert(now);
+                    s.last_seq = Some(s.last_seq.map_or(seq, |prev| prev.max(seq)));
                 }
             }
             Input::PlayedSeq { seq, speech } => {
@@ -830,6 +874,9 @@ impl Policy {
             State::Listening => {
                 out.push(Action::Timer(Timer::EndOfTurn, None));
                 self.turn_start.get_or_insert(now);
+                if self.fallback_grace == FallbackGrace::Waiting {
+                    self.fallback_grace = FallbackGrace::Done;
+                }
             }
             State::Thinking | State::Speaking | State::Working => {
                 self.candidate = Some(Candidate {
@@ -854,7 +901,7 @@ impl Policy {
         match self.state {
             State::Listening => {
                 self.turn_end = Some(now);
-                if std::mem::take(&mut self.gate_open) {
+                if self.gate_open_until.take().is_some() {
                     self.arm_end_of_turn(out);
                 }
             }
@@ -948,6 +995,9 @@ impl Policy {
                 && !text.is_empty()
                 && !self.pending.is_empty()
             {
+                if self.fallback_grace == FallbackGrace::Waiting {
+                    self.fallback_grace = FallbackGrace::Done;
+                }
                 self.arm_end_of_turn(out);
             }
             return;
@@ -958,6 +1008,12 @@ impl Policy {
         if text.is_empty() {
             if self.pending_fallback.is_some_and(|(u, _)| u == utterance) {
                 self.pending_fallback = None;
+                if self.fallback_grace == FallbackGrace::Waiting {
+                    self.fallback_grace = FallbackGrace::Pending;
+                    out.push(Action::Timer(Timer::EndOfTurn, None));
+                    self.submit(now, out);
+                    return;
+                }
             }
             // Nothing said yet: the turn's clock restarts at the next onset.
             if self.pending.is_empty() {
@@ -979,7 +1035,16 @@ impl Policy {
         {
             *slot = text;
             self.pending_fallback = None;
+            if self.fallback_grace == FallbackGrace::Waiting {
+                self.fallback_grace = FallbackGrace::Pending;
+                out.push(Action::Timer(Timer::EndOfTurn, None));
+                self.submit(now, out);
+                return;
+            }
         } else {
+            if self.fallback_grace == FallbackGrace::Waiting {
+                self.fallback_grace = FallbackGrace::Done;
+            }
             self.pending.push(text);
         }
         self.arm_end_of_turn(out);
@@ -990,15 +1055,15 @@ impl Policy {
         let Some(last) = self.pending.last() else {
             return;
         };
-        let wait = if last.ends_with(['.', '?', '!']) {
-            self.cfg.end_of_turn_punct_ms
+        let wait = if let Some(cap) = self.gate_open_until {
+            self.last_now
+                .map_or(OPEN_GATE_CAP, |now| cap.saturating_duration_since(now))
+        } else if last.ends_with(['.', '?', '!']) {
+            Duration::from_millis(self.cfg.end_of_turn_punct_ms)
         } else {
-            self.cfg.end_of_turn_ms
+            Duration::from_millis(self.cfg.end_of_turn_ms)
         };
-        out.push(Action::Timer(
-            Timer::EndOfTurn,
-            Some(Duration::from_millis(wait)),
-        ));
+        out.push(Action::Timer(Timer::EndOfTurn, Some(wait)));
     }
 
     /// The end-of-turn timer fired: `[spoken, N s] …` to the session.
@@ -1006,11 +1071,29 @@ impl Policy {
         if self.state != State::Listening || self.pending.is_empty() {
             return;
         }
-        if self.gate_open {
-            self.arm_end_of_turn(out);
+        if let Some(cap) = self.gate_open_until {
+            if now < cap {
+                out.push(Action::Timer(
+                    Timer::EndOfTurn,
+                    Some(cap.saturating_duration_since(now)),
+                ));
+                return;
+            }
+            self.gate_open_until = None;
+        }
+        if self.pending_fallback.is_some() && self.fallback_grace == FallbackGrace::Pending {
+            self.fallback_grace = FallbackGrace::Waiting;
+            out.push(Action::Timer(Timer::EndOfTurn, Some(LATE_FINAL_GRACE)));
             return;
         }
-        self.pending_fallback = None;
+        if let Some((u, _)) = self.pending_fallback.take() {
+            self.discard = Some(u);
+            tracing::debug!(
+                utterance = u,
+                "talk: submitted closed-partial fallback after grace; ignoring later final"
+            );
+        }
+        self.fallback_grace = FallbackGrace::Pending;
         let start = self.turn_start.take().unwrap_or(now);
         let end = self.turn_end.take().unwrap_or(now);
         let secs = end.duration_since(start).as_millis().div_ceil(1000).max(1);
@@ -1135,13 +1218,14 @@ impl Policy {
                 if c.closed || c.is_final {
                     self.turn_end = Some(now);
                 }
-                self.gate_open = !c.closed;
+                self.gate_open_until = (!c.closed).then_some(c.onset + OPEN_GATE_CAP);
                 self.cut_text = c.text.clone();
                 if let Some(t) = c.text.filter(|t| !t.is_empty() && (c.closed || c.is_final)) {
                     let idx = self.pending.len();
                     self.pending.push(t);
                     if !c.is_final {
                         self.pending_fallback = c.utterance.map(|u| (u, idx));
+                        self.fallback_grace = FallbackGrace::Pending;
                     }
                 }
                 out.push(Action::Commit);
@@ -1237,13 +1321,14 @@ impl Policy {
         self.cancel_playback_timeout(out);
         self.reset_md();
         self.turn_start = Some(c.onset);
-        self.gate_open = !c.closed;
+        self.gate_open_until = (!c.closed).then_some(c.onset + OPEN_GATE_CAP);
         if let Some(t) = c.text.filter(|t| !t.is_empty() && (c.closed || c.is_final)) {
             self.turn_end = Some(now);
             let idx = self.pending.len();
             self.pending.push(t);
             if !c.is_final {
                 self.pending_fallback = c.utterance.map(|u| (u, idx));
+                self.fallback_grace = FallbackGrace::Pending;
             }
         }
         self.set(State::Listening, out);
@@ -1387,6 +1472,7 @@ impl Policy {
             remote_played_seq: None,
             remote_played: false,
             started_at: None,
+            first_packet_at: None,
         });
         out.push(Action::Speak {
             index: self.ledger.sentences.len() - 1,
@@ -1435,7 +1521,9 @@ impl Policy {
                 self.cancel_playback_timeout(out);
                 self.ledger.turn_done = true;
                 self.candidate = None;
-                self.gate_open = false;
+                self.gate_open_until = None;
+                self.pending_fallback = None;
+                self.fallback_grace = FallbackGrace::Pending;
                 out.push(Action::Timer(Timer::Hold, None));
                 out.push(Action::Timer(Timer::Decide, None));
                 if matches!(
@@ -1759,6 +1847,7 @@ mod tests {
             remote_played_seq: None,
             remote_played: false,
             started_at: None,
+            first_packet_at: None,
         });
         p.ledger.sentences.push(Sentence {
             text: "Two tests were skipped on the way.".into(),
@@ -1769,6 +1858,7 @@ mod tests {
             remote_played_seq: None,
             remote_played: false,
             started_at: None,
+            first_packet_at: None,
         });
         use ResumeReason::*;
         assert_eq!(p.classify("Yeah."), Some(Backchannel));
@@ -1811,6 +1901,7 @@ mod tests {
                 remote_played_seq: None,
                 remote_played: false,
                 started_at: None,
+                first_packet_at: None,
             });
         }
         let at = |id: Option<SpeechId>| {
@@ -1844,6 +1935,7 @@ mod tests {
                 remote_played_seq: None,
                 remote_played: false,
                 started_at: None,
+                first_packet_at: None,
             });
         }
         p.step(
@@ -3662,7 +3754,7 @@ mod tests {
             },
             ms(t0, 1450),
         );
-        // No PlayedSeq arrives; user cuts in 480 ms after SpeechStarted (6 of 10 packets).
+        // No PlayedSeq arrives; user cuts in 480 ms after the first packet (6 of 10 packets).
         p.step(Input::Onset, ms(t0, 1350));
         p.step(Input::Timer(Timer::Hold), ms(t0, 1750));
         let a = p.step(
@@ -3671,7 +3763,7 @@ mod tests {
                 text: "wait, stop".into(),
                 is_final: false,
             },
-            ms(t0, 1780),
+            ms(t0, 1790),
         );
         assert!(a.contains(&Action::Commit), "{a:?}");
         let a = p.commit(None);
@@ -3763,7 +3855,7 @@ mod tests {
                 seq: 4,
                 speech: Some(ids[1]),
             },
-            ms(t0, 2100),
+            ms(t0, 2110),
         );
         let a = p.commit(None);
         assert!(
@@ -4527,5 +4619,405 @@ mod tests {
                 .expect("expected Interrupted action");
             assert_eq!((heard, dropped), (2, 0), "lag_ms={lag_ms}");
         }
+    }
+
+    #[test]
+    fn closed_partial_late_final_within_grace_is_submitted_once() {
+        for sink in [Sink::Device, Sink::Client] {
+            let (mut p, t0) = policy(sink);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            host.step(Input::Close, ms(t0, 2150));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "wait stop".into(),
+                    is_final: false,
+                },
+                ms(t0, 2200),
+            );
+            // EOT fires at 2900; late final arrives at 3000 (within grace).
+            host.advance_to(ms(t0, 2999));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "wait, stop the build".into(),
+                    is_final: true,
+                },
+                ms(t0, 3000),
+            );
+            host.advance_to(ms(t0, 10_000));
+            let submits = host.submits();
+            assert_eq!(
+                submits.len(),
+                1,
+                "{sink:?}: expected one submit, got: {submits:?}"
+            );
+            assert!(
+                submits[0].0 <= ms(t0, 2900) + LATE_FINAL_GRACE,
+                "{sink:?}: submit must happen no later than 2900 + grace, got: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].1, "[spoken, 1 s, interrupted] wait, stop the build",
+                "{sink:?}: late final within grace must not lose words"
+            );
+            assert!(submits[0].2, "{sink:?}: expected interrupted: true");
+        }
+    }
+
+    #[test]
+    fn closed_partial_late_final_after_grace_falls_back_once_and_ignores_final() {
+        for sink in [Sink::Device, Sink::Client] {
+            // (1) Late final arrives while still in Thinking after grace expires.
+            let (mut p, t0) = policy(sink);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            host.step(Input::Close, ms(t0, 2150));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "wait stop".into(),
+                    is_final: false,
+                },
+                ms(t0, 2200),
+            );
+            host.advance_to(ms(t0, 4899));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "wait, stop the build".into(),
+                    is_final: true,
+                },
+                ms(t0, 4900),
+            );
+            host.advance_to(ms(t0, 10_000));
+            let submits = host.submits();
+            assert_eq!(
+                submits.len(),
+                1,
+                "{sink:?}: late final after grace must never cause a second Submit: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].0,
+                ms(t0, 2900) + LATE_FINAL_GRACE,
+                "{sink:?}: fallback must submit at 2900 + grace: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].1, "[spoken, 1 s, interrupted] wait stop",
+                "{sink:?}: unexpected fallback text"
+            );
+            assert!(submits[0].2, "{sink:?}: expected interrupted: true");
+
+            // (2) Even if the next turn finishes quickly and returns to Listening before
+            // the stale final arrives at 4900, it must still never cause a second Submit.
+            let (mut p, t0) = policy(sink);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            host.step(Input::Close, ms(t0, 2150));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "wait stop".into(),
+                    is_final: false,
+                },
+                ms(t0, 2200),
+            );
+            host.advance_to(ms(t0, 4400));
+            host.step(Input::TurnStarted(8), ms(t0, 4500));
+            host.step(Input::TurnFinished("end_turn".into()), ms(t0, 4600));
+            assert_eq!(host.policy.state, State::Listening);
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "wait, stop the build".into(),
+                    is_final: true,
+                },
+                ms(t0, 4900),
+            );
+            host.advance_to(ms(t0, 10_000));
+            let submits = host.submits();
+            assert_eq!(
+                submits.len(),
+                1,
+                "{sink:?}: stale final arriving in Listening must never cause a second Submit: {submits:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn open_gate_final_without_close_submits_at_cap() {
+        for sink in [Sink::Device, Sink::Client] {
+            let (mut p, t0) = policy(sink);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "stop".into(),
+                    is_final: true,
+                },
+                ms(t0, 2200),
+            );
+            host.advance_to(ms(t0, 30_000));
+            let submits = host.submits();
+            assert_eq!(
+                submits.len(),
+                1,
+                "{sink:?}: open-gate hold without Close must submit at cap: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].0,
+                ms(t0, 1700) + OPEN_GATE_CAP,
+                "{sink:?}: submit must land at onset + cap: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].1, "[spoken, 1 s, interrupted] stop",
+                "{sink:?}: unexpected submit text"
+            );
+            assert!(submits[0].2, "{sink:?}: expected interrupted: true");
+        }
+    }
+
+    #[test]
+    fn open_gate_final_with_close_before_cap_submits_after_close() {
+        for sink in [Sink::Device, Sink::Client] {
+            let (mut p, t0) = policy(sink);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "stop".into(),
+                    is_final: true,
+                },
+                ms(t0, 2200),
+            );
+            host.step(Input::Close, ms(t0, 8000));
+            host.advance_to(ms(t0, 30_000));
+            let submits = host.submits();
+            assert_eq!(
+                submits.len(),
+                1,
+                "{sink:?}: Close before cap must submit once: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].0,
+                ms(t0, 8700),
+                "{sink:?}: submit must land at Close + end_of_turn_ms: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].1, "[spoken, 7 s, interrupted] stop",
+                "{sink:?}: unexpected submit text"
+            );
+            assert!(submits[0].2, "{sink:?}: expected interrupted: true");
+        }
+    }
+
+    #[test]
+    fn client_sink_queued_sentence_gets_no_credit_before_first_packet() {
+        let a_text = "Alpha one two three four five six seven eight nine.";
+        let b_text = "Bravo one two three four five six seven eight nine.";
+
+        // N15a: A has 4 packets (est end 1620, reported at 1620). B's SpeechStarted arrives at
+        // 1420, first packet at 3120 (1500 ms TTS lag after A's end), cut at 3320 (200 ms into B).
+        let (mut p, t0) = policy(Sink::Client);
+        let ids = speaking(&mut p, t0, &[a_text, b_text]);
+        let mut host = Host::new(p);
+        let mut events: Vec<(u64, Input)> = (0..4)
+            .map(|seq| {
+                (
+                    1300 + u64::from(seq) * 10,
+                    Input::Packet {
+                        speech: ids[0],
+                        seq,
+                    },
+                )
+            })
+            .collect();
+        events.push((
+            1340,
+            Input::SpeechFinished {
+                speech: ids[0],
+                done: true,
+            },
+        ));
+        events.push((1420, Input::SpeechStarted(ids[1])));
+        events.push((
+            1620,
+            Input::PlayedSeq {
+                seq: 3,
+                speech: Some(ids[0]),
+            },
+        ));
+        events.extend((0..10).map(|seq| {
+            (
+                3120 + u64::from(seq) * 10,
+                Input::Packet {
+                    speech: ids[1],
+                    seq,
+                },
+            )
+        }));
+        events.push((
+            3220,
+            Input::SpeechFinished {
+                speech: ids[1],
+                done: true,
+            },
+        ));
+        events.push((2920, Input::Onset));
+        events.push((
+            3000,
+            Input::Text {
+                utterance: 1,
+                text: "wait stop".into(),
+                is_final: false,
+            },
+        ));
+        events.sort_by_key(|(at, _)| *at);
+        for (at, input) in events {
+            host.step(input, ms(t0, at));
+        }
+        host.advance_to(ms(t0, 3320));
+        let kept = host
+            .log
+            .iter()
+            .find_map(|(_, a)| match a {
+                Action::Trim { keep, .. } => Some(keep.as_str()),
+                _ => None,
+            })
+            .expect("expected Trim action for N15a");
+        let b_kept = kept
+            .strip_prefix(a_text)
+            .expect("A must be kept in full")
+            .trim();
+        assert!(
+            b_kept.split_whitespace().count() <= 3,
+            "N15a: at most 3 packets of B could have played in 200 ms after first packet, kept={kept:?}"
+        );
+        assert_eq!(kept, format!("{a_text} Bravo one"));
+
+        // N15b: cut at 2620, before B's first packet arrives -> B gets no credit and is dropped.
+        let (mut p, t0) = policy(Sink::Client);
+        let ids = speaking(&mut p, t0, &[a_text, b_text]);
+        let mut host = Host::new(p);
+        let mut events: Vec<(u64, Input)> = (0..4)
+            .map(|seq| {
+                (
+                    1300 + u64::from(seq) * 10,
+                    Input::Packet {
+                        speech: ids[0],
+                        seq,
+                    },
+                )
+            })
+            .collect();
+        events.push((
+            1340,
+            Input::SpeechFinished {
+                speech: ids[0],
+                done: true,
+            },
+        ));
+        events.push((1420, Input::SpeechStarted(ids[1])));
+        events.push((
+            1620,
+            Input::PlayedSeq {
+                seq: 3,
+                speech: Some(ids[0]),
+            },
+        ));
+        events.push((2220, Input::Onset));
+        events.push((
+            2300,
+            Input::Text {
+                utterance: 1,
+                text: "wait stop".into(),
+                is_final: false,
+            },
+        ));
+        events.sort_by_key(|(at, _)| *at);
+        for (at, input) in events {
+            host.step(input, ms(t0, at));
+        }
+        host.advance_to(ms(t0, 2620));
+        let kept = host
+            .log
+            .iter()
+            .find_map(|(_, a)| match a {
+                Action::Trim { keep, .. } => Some(keep.as_str()),
+                _ => None,
+            })
+            .expect("expected Trim action for N15b");
+        assert_eq!(kept, a_text);
+        let (heard, dropped) = host
+            .log
+            .iter()
+            .find_map(|(_, a)| match a {
+                Action::Interrupted { heard, dropped, .. } => Some((*heard, *dropped)),
+                _ => None,
+            })
+            .expect("expected Interrupted action for N15b");
+        assert_eq!((heard, dropped), (1, 1));
+    }
+
+    #[test]
+    fn client_sink_first_sentence_gets_no_credit_before_first_packet() {
+        let a_text = "Alpha one two three four five six seven eight nine.";
+        // N15c: first sentence SpeechStarted at 1300, first packet at 2800 (1500 ms TTS lag),
+        // cut at 3000 (200 ms after first packet), no PlayedSeq reports.
+        let (mut p, t0) = policy(Sink::Client);
+        let ids = speaking(&mut p, t0, &[a_text]);
+        let mut host = Host::new(p);
+        let mut events: Vec<(u64, Input)> = (0..10)
+            .map(|seq| {
+                (
+                    2800 + u64::from(seq) * 10,
+                    Input::Packet {
+                        speech: ids[0],
+                        seq,
+                    },
+                )
+            })
+            .collect();
+        events.push((
+            2900,
+            Input::SpeechFinished {
+                speech: ids[0],
+                done: true,
+            },
+        ));
+        events.push((2600, Input::Onset));
+        events.push((
+            2700,
+            Input::Text {
+                utterance: 1,
+                text: "wait stop".into(),
+                is_final: false,
+            },
+        ));
+        events.sort_by_key(|(at, _)| *at);
+        for (at, input) in events {
+            host.step(input, ms(t0, at));
+        }
+        host.advance_to(ms(t0, 3000));
+        let kept = host
+            .log
+            .iter()
+            .find_map(|(_, a)| match a {
+                Action::Trim { keep, .. } => Some(keep.as_str()),
+                _ => None,
+            })
+            .expect("expected Trim action for N15c");
+        assert!(
+            kept.split_whitespace().count() <= 3,
+            "N15c: at most 3 packets of A could have played in 200 ms after first packet, kept={kept:?}"
+        );
+        assert_eq!(kept, "Alpha one");
     }
 }
