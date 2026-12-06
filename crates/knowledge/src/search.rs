@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ::search::{Coverage, FuzzyMatcher, SearchNotice, SearchPage, SearchText, TextMatch};
 use anyhow::{Context as _, bail};
@@ -36,7 +37,13 @@ use crate::types::{ChangeStatus, Meta};
 /// Characters of context around a matched span.
 const SNIPPET_CHARS: usize = 160;
 
-const BUSY: &str = "knowledge search is busy; retry";
+/// Maximum time a concurrent knowledge search waits for the matching permit
+/// before failing.
+#[cfg(not(test))]
+const MATCH_QUEUE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Short bound under tests so timeout behavior is exercised without a 30 s sleep.
+#[cfg(test)]
+const MATCH_QUEUE_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// One current concept that matched.
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -286,7 +293,8 @@ pub(crate) struct Caches {
     generation: AtomicU64,
     current: Arc<Slot<u64, CurrentIndex>>,
     history: Arc<Slot<ObjectId, HistoryIndex>>,
-    /// One running match per owner; excess work is refused, not queued.
+    /// One running match per owner; concurrent callers wait their turn up to
+    /// [`MATCH_QUEUE_TIMEOUT`] before failing.
     current_permit: Arc<Semaphore>,
     history_permit: Arc<Semaphore>,
 }
@@ -310,6 +318,15 @@ impl Caches {
         self.generation.fetch_add(1, Ordering::Release);
         self.history.retry();
     }
+}
+
+async fn acquire_match_permit(
+    sem: &Arc<Semaphore>,
+) -> Result<tokio::sync::OwnedSemaphorePermit, &'static str> {
+    tokio::time::timeout(MATCH_QUEUE_TIMEOUT, sem.clone().acquire_owned())
+        .await
+        .map_err(|_| "timed out waiting for another knowledge search to finish; retry shortly")?
+        .map_err(|_| "knowledge search semaphore closed")
 }
 
 impl Knowledge {
@@ -343,13 +360,15 @@ impl Knowledge {
                 return SearchPage::indexing();
             }
         };
-        let permit = self.search.current_permit.clone();
+        let permit = match acquire_match_permit(&self.search.current_permit).await {
+            Ok(permit) => permit,
+            Err(e) => return SearchPage::error(e),
+        };
         let query = query.to_owned();
         let matched = tokio::task::spawn_blocking(move || {
-            let Ok(_p) = permit.try_acquire() else {
-                return SearchPage::error(BUSY);
-            };
-            index.search(&query, limit)
+            let page = index.search(&query, limit);
+            drop(permit);
+            page
         })
         .await;
         matched.unwrap_or_else(|e| SearchPage::error(e.to_string()))
@@ -402,13 +421,15 @@ impl Knowledge {
                 return SearchPage::indexing();
             }
         };
-        let permit = self.search.history_permit.clone();
+        let permit = match acquire_match_permit(&self.search.history_permit).await {
+            Ok(permit) => permit,
+            Err(e) => return SearchPage::error(e),
+        };
         let query = query.to_owned();
         let matched = tokio::task::spawn_blocking(move || {
-            let Ok(_p) = permit.try_acquire() else {
-                return SearchPage::error(BUSY);
-            };
-            index.search(&query, limit)
+            let page = index.search(&query, limit);
+            drop(permit);
+            page
         })
         .await;
         matched.unwrap_or_else(|e| SearchPage::error(e.to_string()))

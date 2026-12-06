@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use crate::{Artifact, Kind};
 use ::search::{Coverage, FuzzyMatcher, SearchNotice, SearchPage, SearchText, TextMatch};
@@ -718,6 +719,14 @@ struct Inner {
     pending: Option<PendingSlot>,
 }
 
+/// Maximum time a concurrent artifact search waits for the matching permit
+/// before failing.
+#[cfg(not(test))]
+const MATCH_QUEUE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Short bound under tests so timeout behavior is exercised without a 30 s sleep.
+#[cfg(test)]
+const MATCH_QUEUE_TIMEOUT: Duration = Duration::from_millis(250);
+
 /// The store's derived index: generation counter, one publication, shared
 /// bodies, one build task, one matching permit (49 §4.3).
 pub struct Cache {
@@ -772,17 +781,21 @@ impl Cache {
     }
 
     /// Run `f` on the blocking pool under the single matching permit;
-    /// `Err` when a match is already running.
+    /// concurrent callers wait their turn up to [`MATCH_QUEUE_TIMEOUT`] before
+    /// failing.
     pub async fn matched<T, F>(&self, f: F) -> Result<T, String>
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        let permit = self
-            .matching
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| "artifact search is busy; retry".to_owned())?;
+        let permit =
+            tokio::time::timeout(MATCH_QUEUE_TIMEOUT, self.matching.clone().acquire_owned())
+                .await
+                .map_err(|_| {
+                    "timed out waiting for another artifact search to finish; retry shortly"
+                        .to_owned()
+                })?
+                .map_err(|_| "artifact search semaphore closed".to_owned())?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             f()
