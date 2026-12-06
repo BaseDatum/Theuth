@@ -1223,4 +1223,40 @@ mod tests {
         l.retire_op(o.id);
         assert!(l.operations_of(child).is_empty() && l.op_owner(o.id).is_none());
     }
+
+    /// Configured `agent.peer_chain_limit` bounds the ledger: with 20, the 20th
+    /// continuation passes, the 21st is exhausted, external input resets it;
+    /// with 0 (unlimited), 1000 continuations pass.
+    #[test]
+    fn peer_chain_limit_20_and_unlimited_zero_in_ledger() {
+        let (mut l, s, t) = quiescent();
+        let consume = |l: &mut Ledger, origin: InputOrigin| {
+            let ticket = l.admit(s, origin, None);
+            l.consumed(InputConsumed {
+                session: s,
+                id: ticket.id,
+                turn: t,
+            });
+        };
+        for i in 1..=20 {
+            assert!(!l.chain_exhausted(s, 20), "continuation {i} should pass");
+            consume(&mut l, InputOrigin::Automatic);
+        }
+        assert!(
+            l.chain_exhausted(s, 20),
+            "21st continuation must be refused"
+        );
+        // External input resets the chain so the next continuation passes.
+        consume(&mut l, InputOrigin::External);
+        assert!(!l.chain_exhausted(s, 20));
+        // Limit 0 means unlimited: 1000 continuations pass.
+        for i in 1..=1000 {
+            assert!(
+                !l.chain_exhausted(s, 0),
+                "unlimited continuation {i} should pass"
+            );
+            consume(&mut l, InputOrigin::Automatic);
+        }
+        assert!(!l.chain_exhausted(s, 0));
+    }
 }

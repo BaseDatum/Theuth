@@ -19482,6 +19482,251 @@ pub(crate) mod tests {
         assert_eq!(cleared.approval_effort, None);
     }
 
+    /// `agent.peer_chain_limit` defaults to 256, accepts 0 (unlimited) and >=16,
+    /// clamps 1..15 to 16 on read, and round-trips through YAML.
+    #[test]
+    fn peer_chain_limit_config_defaults_clamping_and_round_trip() {
+        let cfg: AgentConfig = serde_yaml::from_str("model: x/y\n").unwrap();
+        assert_eq!(cfg.peer_chain_limit, 256);
+
+        let zero: AgentConfig = serde_yaml::from_str("peer_chain_limit: 0\n").unwrap();
+        assert_eq!(zero.peer_chain_limit, 0);
+
+        let clamped: AgentConfig = serde_yaml::from_str("peer_chain_limit: 5\n").unwrap();
+        assert_eq!(clamped.peer_chain_limit, 16);
+
+        let custom: AgentConfig = serde_yaml::from_str("peer_chain_limit: 20\n").unwrap();
+        assert_eq!(custom.peer_chain_limit, 20);
+        let back: AgentConfig =
+            serde_yaml::from_str(&serde_yaml::to_string(&custom).unwrap()).unwrap();
+        assert_eq!(back.peer_chain_limit, 20);
+
+        let nulled: AgentConfig = serde_yaml::from_str("peer_chain_limit: ~\n").unwrap();
+        assert_eq!(nulled.peer_chain_limit, 256);
+    }
+
+    /// `set_peer_chain_limit` / `peer_chain_limit` RPC path: returns default 256 when unset,
+    /// rejects 1..15 without writing config.yaml, accepts 0, 16, and 256 with persistence,
+    /// and exposes forwardable RPC descriptors.
+    #[tokio::test]
+    async fn set_peer_chain_limit_validates_persists_and_defaults() {
+        let (_scratch, a) = agents().await;
+        let dir = a.rt.data_dir.clone();
+        let agents = Agents::spawn(a);
+
+        // Default when unset is 256.
+        assert_eq!(agents.ask(GetPeerChainLimit).await.unwrap(), 256);
+
+        // 5 (and bounds 1, 15) are rejected; nothing written to config.yaml.
+        for bad in [1, 5, 15] {
+            let err = agents
+                .ask(SetPeerChainLimit { limit: bad })
+                .await
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("at least 16"),
+                "limit {bad}: {err:?}"
+            );
+        }
+        assert!(!dir.join("config.yaml").exists());
+        assert_eq!(agents.ask(GetPeerChainLimit).await.unwrap(), 256);
+
+        // 0, 16, and 256 are accepted and persisted.
+        for good in [0, 16, 256] {
+            let stored = agents.ask(SetPeerChainLimit { limit: good }).await.unwrap();
+            assert_eq!(stored, good);
+            assert_eq!(agents.ask(GetPeerChainLimit).await.unwrap(), good);
+            let yaml = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+            assert!(
+                yaml.contains(&format!("  peer_chain_limit: {good}\n")),
+                "{yaml}"
+            );
+        }
+
+        // Additive RPC descriptors include both methods owned by `agent`.
+        let descs = crate::rpc_settings::rpc_descriptors();
+        for name in ["peer_chain_limit", "set_peer_chain_limit"] {
+            assert!(
+                descs
+                    .methods
+                    .iter()
+                    .any(|m| m.name == name && m.owner == "agent"),
+                "missing descriptor {name}"
+            );
+        }
+    }
+
+    /// With `peer_chain_limit = 20`, the 20th peer-triggered continuation passes,
+    /// the 21st is refused with a message naming `agent.peer_chain_limit`, an external
+    /// input resets the count so the next one passes, and `0` allows 1000 continuations.
+    #[tokio::test]
+    async fn peer_chain_limit_20_refuses_21st_resets_on_external_and_zero_allows_1000() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let (root, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        let child = SessionId::new();
+        a.session(Some(child), Some((root, "kid")), None, (None, None))
+            .await
+            .unwrap();
+        // Hold peer inputs in parking so no real model turn races our deterministic consumption.
+        a.parking.insert(child, Vec::new());
+        let turn = TurnId::new();
+
+        assert_eq!(a.set_peer_chain_limit(20).unwrap(), 20);
+
+        for n in 1..=20 {
+            let d = a
+                .deliver(
+                    deliver(root, child, &format!("step {n}"), false, None),
+                    None,
+                )
+                .await
+                .unwrap_or_else(|e| panic!("continuation {n} should pass: {e}"));
+            assert_eq!(d.receipt.state, PeerMessageState::Accepted);
+            let held = a.parking.get_mut(&child).unwrap().pop().unwrap();
+            let Held::Peer(input) = held else {
+                panic!("expected Held::Peer");
+            };
+            a.store
+                .consume_exchange_direct(d.receipt.id, child, input.generation.revision() as i64)
+                .await
+                .unwrap();
+            a.ledger.consumed(InputConsumed {
+                session: child,
+                id: input.ticket.id,
+                turn,
+            });
+        }
+        assert_eq!(a.ledger.chain(child), 20);
+
+        // 21st continuation is refused with the settings pointer.
+        let err = a
+            .deliver(deliver(root, child, "step 21", false, None), None)
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("chain limit: 20 peer-triggered continuations"),
+            "{err}"
+        );
+        assert!(err.contains("agent.peer_chain_limit"), "{err}");
+
+        // External input on the recipient resets the chain so the next continuation passes.
+        let ext = a.ledger.admit(child, InputOrigin::External, None);
+        a.ledger.consumed(InputConsumed {
+            session: child,
+            id: ext.id,
+            turn,
+        });
+        assert_eq!(a.ledger.chain(child), 0);
+        let after_reset = a
+            .deliver(deliver(root, child, "after reset", false, None), None)
+            .await
+            .unwrap();
+        assert_eq!(after_reset.receipt.state, PeerMessageState::Accepted);
+        let Held::Peer(input) = a.parking.get_mut(&child).unwrap().pop().unwrap() else {
+            panic!("expected Held::Peer");
+        };
+        a.store
+            .consume_exchange_direct(
+                after_reset.receipt.id,
+                child,
+                input.generation.revision() as i64,
+            )
+            .await
+            .unwrap();
+        a.ledger.consumed(InputConsumed {
+            session: child,
+            id: input.ticket.id,
+            turn,
+        });
+
+        // With 0 (no limit), 1000 peer-triggered continuations pass.
+        assert_eq!(a.set_peer_chain_limit(0).unwrap(), 0);
+        for n in 1..=1000 {
+            let d = a
+                .deliver(
+                    deliver(root, child, &format!("unlimited {n}"), false, None),
+                    None,
+                )
+                .await
+                .unwrap_or_else(|e| panic!("unlimited continuation {n} should pass: {e}"));
+            assert_eq!(d.receipt.state, PeerMessageState::Accepted);
+            let Held::Peer(input) = a.parking.get_mut(&child).unwrap().pop().unwrap() else {
+                panic!("expected Held::Peer");
+            };
+            a.store
+                .consume_exchange_direct(d.receipt.id, child, input.generation.revision() as i64)
+                .await
+                .unwrap();
+            a.ledger.consumed(InputConsumed {
+                session: child,
+                id: input.ticket.id,
+                turn,
+            });
+        }
+    }
+
+    /// Changing `agent.peer_chain_limit` at runtime through `SetPeerChainLimit` (the RPC path
+    /// the Settings UI uses, with no restart) takes effect on the very next peer check.
+    #[tokio::test]
+    async fn peer_chain_limit_live_change_takes_effect_without_restart() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let (root, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        let child = SessionId::new();
+        a.session(Some(child), Some((root, "kid")), None, (None, None))
+            .await
+            .unwrap();
+        a.parking.insert(child, Vec::new());
+        a.ledger.request_for_test(child, Some((0, 20)));
+        let agents = Agents::spawn(a);
+
+        // Lower live limit to 20 -> next delivery is refused immediately.
+        assert_eq!(
+            agents.ask(SetPeerChainLimit { limit: 20 }).await.unwrap(),
+            20
+        );
+        let err = agents
+            .ask(deliver(root, child, "at limit 20", false, None))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("agent.peer_chain_limit"),
+            "{err:?}"
+        );
+
+        // Raise live limit to 64 (no restart) -> very next delivery succeeds.
+        assert_eq!(
+            agents.ask(SetPeerChainLimit { limit: 64 }).await.unwrap(),
+            64
+        );
+        let ok = agents
+            .ask(deliver(root, child, "raised to 64", false, None))
+            .await
+            .unwrap();
+        assert_eq!(ok.receipt.state, PeerMessageState::Accepted);
+
+        // Lower back to 20 -> refused again on the next check.
+        assert_eq!(
+            agents.ask(SetPeerChainLimit { limit: 20 }).await.unwrap(),
+            20
+        );
+        let err = agents
+            .ask(deliver(root, child, "back to 20", false, None))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("agent.peer_chain_limit"),
+            "{err:?}"
+        );
+
+        // Set to 0 (unlimited) -> immediately accepted.
+        assert_eq!(agents.ask(SetPeerChainLimit { limit: 0 }).await.unwrap(), 0);
+        let ok = agents
+            .ask(deliver(root, child, "unlimited now", false, None))
+            .await
+            .unwrap();
+        assert_eq!(ok.receipt.state, PeerMessageState::Accepted);
+    }
+
     /// 153 §9.2: `set_polish_model` validates against the catalog, writes
     /// `voice.polish_model` to config.yaml and swaps the live slot; `None` clears both.
     #[tokio::test]
@@ -26549,6 +26794,63 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(theirs.text, "are you there?");
+    }
+
+    /// Mesh: an incoming envelope carries the sender's chain count, and the receiver
+    /// applies its own live `agent.peer_chain_limit` — count 30 is refused at limit 20
+    /// and accepted once the receiver's limit is raised to 64.
+    #[tokio::test]
+    async fn mesh_peer_chain_limit_enforced_by_receiver() {
+        let TwoEngines {
+            _scratch,
+            mut a,
+            mut b,
+            a_root,
+            b_root,
+            net,
+        } = two_engines().await;
+        // Receiver starts with limit 20; sender stays at default 256.
+        assert_eq!(b.set_peer_chain_limit(20).unwrap(), 20);
+        let b = Arc::new(tokio::sync::Mutex::new(b));
+        serve_peer_deliver(net[1].clone(), b.clone());
+
+        // Advance sender's chain count to 30.
+        a.ledger.register(a_root, None, false);
+        for _ in 0..30 {
+            let t = a.ledger.admit(a_root, InputOrigin::Automatic, None);
+            a.ledger.consumed(InputConsumed {
+                session: a_root,
+                id: t.id,
+                turn: TurnId::new(),
+            });
+        }
+        assert_eq!(a.ledger.chain(a_root), 30);
+
+        // Envelope with count 30 is refused when receiver's limit is 20.
+        let refused = a
+            .deliver(deliver(a_root, b_root, "count 30 at 20", false, None), None)
+            .await
+            .unwrap();
+        assert_eq!(refused.receipt.state, PeerMessageState::Failed);
+        let err = refused.receipt.error.as_deref().unwrap_or_default();
+        assert!(
+            err.contains("chain limit: 20 peer-triggered continuations"),
+            "{err}"
+        );
+        assert!(err.contains("agent.peer_chain_limit"), "{err}");
+
+        // Raise receiver's live limit to 64 -> same count 30 is accepted.
+        assert_eq!(b.lock().await.set_peer_chain_limit(64).unwrap(), 64);
+        let accepted = a
+            .deliver(deliver(a_root, b_root, "count 30 at 64", false, None), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            accepted.receipt.state,
+            PeerMessageState::Accepted,
+            "{:?}",
+            accepted.receipt.error
+        );
     }
 
     /// The owner side of `theuth/rpc/1` through the supervisor actor's mailbox, as
