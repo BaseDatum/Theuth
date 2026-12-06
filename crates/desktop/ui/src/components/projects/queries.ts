@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { isRootChat } from '@/lib/remote-roots'
 import { useEffect } from 'react'
 import { useNotes } from '@/components/notes/useNotes'
 import { errorText } from '@/components/settings/shared'
@@ -21,7 +22,7 @@ const EMPTY: ProjectCounts = { chats: 0, tasks: 0, notes: 0 }
 
 /** Per-label counts over the lists the client already holds (the wire returns rows only). */
 export function projectCounts(
-  sessions: readonly Pick<SessionSummary, 'project' | 'parent'>[],
+  sessions: readonly SessionSummary[],
   tasks: readonly Pick<Task, 'project'>[],
   notes: readonly Pick<DocSummary, 'project'>[],
 ): Record<string, ProjectCounts> {
@@ -29,7 +30,7 @@ export function projectCounts(
   const bump = (p: string | null, k: keyof ProjectCounts) => {
     if (p) (out[p] ??= { ...EMPTY })[k] += 1
   }
-  for (const s of sessions) if (!s.parent) bump(s.project, 'chats')
+  for (const s of sessions) if (isRootChat(s, sessions)) bump(s.project, 'chats')
   for (const t of tasks) bump(t.project, 'tasks')
   for (const n of notes) bump(n.project, 'notes')
   return out

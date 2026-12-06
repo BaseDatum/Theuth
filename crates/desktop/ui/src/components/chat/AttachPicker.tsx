@@ -1,4 +1,5 @@
 import { useQuerySupport } from '@/rpc/capabilities'
+import { isRootChat } from '@/lib/remote-roots'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { Command as CommandPrimitive } from 'cmdk'
 import { Check, type LucideIcon, Search } from 'lucide-react'
@@ -417,7 +418,7 @@ export function AttachPicker({
             rows: (sessions.data ?? [])
               .filter(
                 (s) =>
-                  s.parent === null &&
+                  isRootChat(s, sessions.data!) &&
                   s.id !== session &&
                   (showArchived || !s.archived) &&
                   (s.retention !== 'private' || (session !== null && isPrivate(session))) &&

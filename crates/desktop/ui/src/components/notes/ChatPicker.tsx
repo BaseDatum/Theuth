@@ -1,4 +1,5 @@
 import { useQuerySupport } from '@/rpc/capabilities'
+import { isRootChat } from '@/lib/remote-roots'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { MessageSquare, SquarePen } from 'lucide-react'
@@ -51,7 +52,7 @@ export function ChatPicker({
         <CommandEmpty>{sessions.isPending ? 'Loading…' : 'No matching chat'}</CommandEmpty>
         <CommandGroup>
           {sessions.data
-            ?.filter((s) => s.parent === null)
+            ?.filter((s, _, all) => isRootChat(s, all))
             .map((s) => (
               <CommandItem key={s.id} value={`${s.title} ${s.id}`} onSelect={() => go(s.id)}>
                 <MessageSquare />

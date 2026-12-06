@@ -1,6 +1,7 @@
 import { useQuerySupport } from '@/rpc/capabilities'
 // 144 §12.1: `+ Add ▾` on the Sources column — File… / URL / Meeting… / Paste / Chat… / Confluence / Jira. YouTube and
 // audio/video are detected (the engine routes them; the UI only words the toast).
+import { isRootChat } from '@/lib/remote-roots'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, Plus } from 'lucide-react'
 import { type ReactNode, useRef, useState } from 'react'
@@ -209,7 +210,7 @@ function ChatDialog({ onClose, pending, onAdd }: DialogProps) {
   const api = useApi()
   const q = useQuery({ enabled: canQuery2, queryKey: queryKeys.sessions, queryFn: () => api.list_sessions() })
   const rows = q.data
-    ?.filter((s) => !s.parent && !s.desk)
+    ?.filter((s, _, all) => isRootChat(s, all) && !s.desk)
     .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
     .slice(0, 50)
     .map((s) => ({ id: s.id, label: s.title || 'Untitled chat', sub: formatAt(Date.parse(s.updated_at)) }))

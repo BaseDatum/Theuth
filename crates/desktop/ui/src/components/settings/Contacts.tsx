@@ -1,4 +1,5 @@
 import { useQuerySupport } from '@/rpc/capabilities'
+import { isRootChat } from '@/lib/remote-roots'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { Bot, CircleCheck, Copy, MessageSquare, MoreHorizontal, Plus, ScanLine, ShieldAlert, X } from 'lucide-react'
@@ -858,7 +859,7 @@ function useShareable(enabled: boolean): Pick_[] {
     agent('theuth'),
     ...(agents.data ?? []).filter((a) => a.desk !== null && self).map((a) => agent(`${a.file.name}@${self}`)),
     ...(sessions.data ?? [])
-      .filter((s) => s.parent === null && !s.archived)
+      .filter((s, _, all) => isRootChat(s, all) && !s.archived)
       .map((s): Pick_ => ({ key: `chat|${s.id}`, target: { kind: 'chat', session: s.id }, title: chatName(s), group: 'Chats', detail: s.here ? 'this machine' : engineLabel(s.owner, mesh.data?.peers) })),
   ]
 }
