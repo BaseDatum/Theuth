@@ -314,6 +314,24 @@ pub struct WriteBudget {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskEvents(pub TaskId);
 
+/// `ask` → `Result<ledger::TaskListPage, String>`: visibility-filtered `task_list` query.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QueryTaskList {
+    /// Query filters and limit.
+    pub query: ledger::TaskListQuery,
+    /// Calling actor (`user`, `agent:<name>`, `system`).
+    pub actor: String,
+}
+
+/// `ask` → `Result<ledger::TaskEventsPage, String>`: visibility-filtered `task_events` query.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QueryTaskEvents {
+    /// Query scope, filters and limit.
+    pub query: ledger::TaskEventsQuery,
+    /// Calling actor (`user`, `agent:<name>`, `system`).
+    pub actor: String,
+}
+
 /// `ask` → `Result<Task, String>`: `task_checkout` (67 §7.2, §7.5).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CheckoutTask {
@@ -1076,6 +1094,30 @@ impl Message<TaskEvents> for Tasks {
 
     async fn handle(&mut self, m: TaskEvents, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         self.ledger.events(&m.0).await
+    }
+}
+
+impl Message<QueryTaskList> for Tasks {
+    type Reply = Result<ledger::TaskListPage, String>;
+
+    async fn handle(
+        &mut self,
+        m: QueryTaskList,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.ledger.list_visible(&m.query, &m.actor).await
+    }
+}
+
+impl Message<QueryTaskEvents> for Tasks {
+    type Reply = Result<ledger::TaskEventsPage, String>;
+
+    async fn handle(
+        &mut self,
+        m: QueryTaskEvents,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.ledger.events_visible(&m.query, &m.actor).await
     }
 }
 

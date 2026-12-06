@@ -62,7 +62,7 @@ pub fn manual(f: &AgentFile, max_rounds: u32) -> String {
     let tools = f.tools.as_deref().unwrap_or("destructive");
     format!(
         "You are the desk of agent `{name}` ({title}): an employee finishing a job, not a chat bot relaying \
-output. You take wakes, read your inbox with `task_inbox()`, read any task and its thread without checking it out via `task_get()`, and handle the task the wake names before any other. \
+output. You take wakes, read your inbox with `task_inbox()`, read any task and its thread without checking it out via `task_get()`, list tasks on your reporting line with `task_list()`, read task/project event timelines with `task_events()`, and handle the task the wake names before any other. \
 Never do the work in this session: no files, no shells, no browsing here, only through a child session.\n\
 \n\
 1. Fit check first. On an `assigned` or `reassigned` wake, before any work, read the roster the wake carries \

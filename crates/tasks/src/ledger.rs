@@ -3750,6 +3750,271 @@ impl Ledger {
     }
 }
 
+/// Query parameters for `task_list` (visibility-filtered board query).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TaskListQuery {
+    /// Exact project label filter.
+    pub project: Option<String>,
+    /// Allowed task states.
+    pub state: Option<Vec<TaskState>>,
+    /// Exact owner filter.
+    pub owner: Option<Owner>,
+    /// Exact reviewer filter.
+    pub reviewer: Option<Owner>,
+    /// Exact parent task id filter.
+    pub parent: Option<TaskId>,
+    /// Maximum number of rows to return.
+    pub limit: usize,
+}
+
+/// Result of `task_list`.
+#[derive(Clone, Debug, Serialize, Deserialize, kameo::Reply)]
+pub struct TaskListPage {
+    /// Matching visible tasks, ordered by `updated_ms` descending.
+    pub tasks: Vec<Task>,
+    /// Total matching visible tasks before applying `limit`.
+    pub total: usize,
+    /// `true` when `total > tasks.len()`.
+    pub truncated: bool,
+}
+
+/// Query parameters for `task_events` (visibility-filtered event timeline).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TaskEventsQuery {
+    /// Single task id (mutually exclusive with `project`).
+    pub task: Option<TaskId>,
+    /// Project label (mutually exclusive with `task`).
+    pub project: Option<String>,
+    /// Inclusive lower bound timestamp (ms since epoch).
+    pub since_ms: Option<u64>,
+    /// Allowed event kinds (`task_events.field`).
+    pub kinds: Option<Vec<String>>,
+    /// Maximum number of rows to return.
+    pub limit: usize,
+}
+
+/// One resolved event row returned by `task_events`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskEventRow {
+    /// Full task id.
+    pub task_id: String,
+    /// Event timestamp (ms since epoch).
+    pub at_ms: u64,
+    /// Actor (`user`, `agent:<name>`, `system`).
+    pub actor: String,
+    /// Event kind (`comment`, `note`, `state`, `owner`, `wake`, `checkout`, …).
+    pub kind: String,
+    /// Full comment/note text when present in `task_thread_entries`, else `before`/`after`.
+    pub text: String,
+    /// `true` when a comment/note fell back to the 80-char `task_events.after` snippet.
+    pub truncated: bool,
+}
+
+/// Result of `task_events`.
+#[derive(Clone, Debug, Serialize, Deserialize, kameo::Reply)]
+pub struct TaskEventsPage {
+    /// Matching events, ordered by `at_ms` ascending.
+    pub events: Vec<TaskEventRow>,
+    /// Total matching events before applying `limit`.
+    pub total: usize,
+    /// `true` when `total > events.len()`.
+    pub truncated: bool,
+}
+
+fn snippet_80(text: &str) -> String {
+    text.lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take(80)
+        .collect()
+}
+
+fn format_event_diff(before: Option<&str>, after: Option<&str>) -> String {
+    match (before, after) {
+        (Some(b), Some(a)) => format!("{b} → {a}"),
+        (None, Some(a)) => a.to_owned(),
+        (Some(b), None) => format!("{b} → ∅"),
+        (None, None) => String::new(),
+    }
+}
+
+impl Ledger {
+    /// Whether `actor` may read `t`: the user, `system`, and `agent:theuth` see everything;
+    /// any other agent sees tasks owned by or reviewed by itself or by any agent that reports
+    /// (transitively) to it via `DeskRouter::manager_of`.
+    pub fn can_see(&self, actor: &str, t: &Task) -> bool {
+        if is_user(actor)
+            || actor == "system"
+            || actor.strip_prefix("agent:") == Some(UNCAPPED_AGENT)
+        {
+            return true;
+        }
+        let Some(agent) = actor.strip_prefix("agent:") else {
+            return false;
+        };
+        self.in_line(agent, &t.owner)
+            || t.reviewer
+                .as_ref()
+                .is_some_and(|r| self.in_line(agent, r))
+    }
+
+    /// Visibility-filtered `task_list` query ordered by `updated_ms` descending.
+    pub async fn list_visible(&self, query: &TaskListQuery, actor: &str) -> R<TaskListPage> {
+        let filter = TaskFilter {
+            owner: query.owner.as_ref().map(ToString::to_string),
+            state: query.state.clone(),
+            engine: None,
+            project: query.project.clone(),
+            here: false,
+        };
+        let mut tasks = self.store.list(&filter).await.map_err(db)?;
+        tasks.retain(|t| {
+            if !self.can_see(actor, t) {
+                return false;
+            }
+            if let Some(p) = &query.parent
+                && t.parent.as_ref() != Some(p)
+            {
+                return false;
+            }
+            if let Some(rev) = &query.reviewer {
+                let matches_rev = match &t.reviewer {
+                    Some(r) => r == rev,
+                    None => &self.effective_reviewer(t, None) == rev,
+                };
+                if !matches_rev {
+                    return false;
+                }
+            }
+            true
+        });
+        tasks.sort_by(|a, b| {
+            b.updated_ms
+                .cmp(&a.updated_ms)
+                .then_with(|| b.id.0.cmp(&a.id.0))
+        });
+        let total = tasks.len();
+        let truncated = total > query.limit;
+        tasks.truncate(query.limit);
+        Ok(TaskListPage {
+            tasks,
+            total,
+            truncated,
+        })
+    }
+
+    /// Visibility-filtered `task_events` timeline ordered by `at_ms` ascending, enriching
+    /// `comment` and `note` rows with full text from `task_thread_entries` when present.
+    pub async fn events_visible(&self, query: &TaskEventsQuery, actor: &str) -> R<TaskEventsPage> {
+        let task_ids = match (&query.task, &query.project) {
+            (Some(id), None) => {
+                let t = self.load(id).await?;
+                if !self.can_see(actor, &t) {
+                    return Err(format!("task {} is outside your reporting line", short(&t.id)));
+                }
+                vec![t.id]
+            }
+            (None, Some(project)) => {
+                let filter = TaskFilter {
+                    project: Some(project.clone()),
+                    ..Default::default()
+                };
+                self.store
+                    .list(&filter)
+                    .await
+                    .map_err(db)?
+                    .into_iter()
+                    .filter(|t| self.can_see(actor, t))
+                    .map(|t| t.id)
+                    .collect()
+            }
+            (Some(_), Some(_)) => {
+                return Err("pass exactly one of `task` or `project`, not both".to_owned());
+            }
+            (None, None) => {
+                return Err("pass exactly one of `task` or `project`".to_owned());
+            }
+        };
+        if task_ids.is_empty() {
+            return Ok(TaskEventsPage {
+                events: Vec::new(),
+                total: 0,
+                truncated: false,
+            });
+        }
+        let raw_events = self
+            .store
+            .events_for_tasks(&task_ids, query.since_ms, query.kinds.as_deref())
+            .await
+            .map_err(db)?;
+        let need_entries = raw_events
+            .iter()
+            .any(|e| e.field == "comment" || e.field == "note");
+        let mut entry_map: HashMap<(String, u64, String, String), Vec<String>> = HashMap::new();
+        if need_entries {
+            let entries = self
+                .store
+                .comment_thread_entries_for_tasks(&task_ids, query.since_ms)
+                .await
+                .map_err(db)?;
+            for entry in entries {
+                entry_map
+                    .entry((entry.task.0, entry.at_ms, entry.actor, entry.kind))
+                    .or_default()
+                    .push(entry.text);
+            }
+        }
+        let mut rows = Vec::with_capacity(raw_events.len());
+        for ev in raw_events {
+            let (text, truncated) = if ev.field == "comment" || ev.field == "note" {
+                let key = (
+                    ev.task.0.clone(),
+                    ev.at_ms,
+                    ev.actor.clone(),
+                    ev.field.clone(),
+                );
+                if let Some(bucket) = entry_map.get_mut(&key)
+                    && !bucket.is_empty()
+                {
+                    let idx = ev
+                        .after
+                        .as_deref()
+                        .and_then(|after| bucket.iter().position(|t| snippet_80(t) == after))
+                        .unwrap_or(0);
+                    (bucket.remove(idx), false)
+                } else {
+                    (
+                        format_event_diff(ev.before.as_deref(), ev.after.as_deref()),
+                        true,
+                    )
+                }
+            } else {
+                (
+                    format_event_diff(ev.before.as_deref(), ev.after.as_deref()),
+                    false,
+                )
+            };
+            rows.push(TaskEventRow {
+                task_id: ev.task.0,
+                at_ms: ev.at_ms,
+                actor: ev.actor,
+                kind: ev.field,
+                text,
+                truncated,
+            });
+        }
+        let total = rows.len();
+        let truncated = total > query.limit;
+        rows.truncate(query.limit);
+        Ok(TaskEventsPage {
+            events: rows,
+            total,
+            truncated,
+        })
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::collections::HashMap;

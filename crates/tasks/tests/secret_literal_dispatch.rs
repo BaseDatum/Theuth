@@ -10,9 +10,9 @@ use tasks::project_tools::{
     ProjectCreateTool, ProjectDeleteTool, ProjectListTool, ProjectUpdateTool,
 };
 use tasks::tools::{
-    DecideTool, EscalateTool, TaskCheckoutTool, TaskCreateTool, TaskGetTool, TaskInboxTool,
-    TaskMoveHomeTool, TaskMoveTool, TaskNoteTool, TaskPlaceTool, TaskReassignTool, TaskUpdateTool,
-    TaskWaitingOnUserTool,
+    DecideTool, EscalateTool, TaskCheckoutTool, TaskCreateTool, TaskEventsTool, TaskGetTool,
+    TaskInboxTool, TaskListTool, TaskMoveHomeTool, TaskMoveTool, TaskNoteTool, TaskPlaceTool,
+    TaskReassignTool, TaskUpdateTool, TaskWaitingOnUserTool,
 };
 use tasks::{GetTask, TaskId, TasksPlugin};
 use tools::{Invoke, RegisterTool, Risk, Tool, ToolCall, ToolCx, ToolOutput};
@@ -51,7 +51,9 @@ async fn task_tools_store_placeholders_verbatim_through_registry_dispatch() {
         assert!(!EscalateTool::CONSUMES_SECRETS);
         assert!(!DecideTool::CONSUMES_SECRETS);
         assert!(!TaskInboxTool::CONSUMES_SECRETS);
+        assert!(!TaskListTool::CONSUMES_SECRETS);
         assert!(!TaskGetTool::CONSUMES_SECRETS);
+        assert!(!TaskEventsTool::CONSUMES_SECRETS);
         assert!(!TaskWaitingOnUserTool::CONSUMES_SECRETS);
         assert!(!TaskCheckoutTool::CONSUMES_SECRETS);
         assert!(!TaskMoveHomeTool::CONSUMES_SECRETS);
