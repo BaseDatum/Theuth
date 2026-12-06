@@ -219,6 +219,6 @@ mod tests {
 
     #[test]
     fn ui_settings_does_not_bump_sessions_wire_schema() {
-        assert_eq!(crate::store::SESSIONS_WIRE_SCHEMA, 95);
+        assert_eq!(crate::store::SESSIONS_WIRE_SCHEMA, 96);
     }
 }
