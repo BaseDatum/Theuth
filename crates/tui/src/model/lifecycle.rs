@@ -36,6 +36,7 @@ impl Model {
             model_id: self.default_model.clone(),
             default_model: std::mem::take(&mut self.default_model),
             approvals_global: self.approvals_global,
+            tool_runs_unfolded: self.tool_runs_unfolded,
             ..Self::default()
         };
     }

@@ -451,8 +451,9 @@ pub trait AgentSettingsApi {
     /// falling back to legacy `agent.endless.default_*` booleans).
     #[method(name = "memory_defaults_get")]
     async fn memory_defaults_get(&self) -> RpcResult<MemoryDefaults>;
-    /// Persist `agent.memory_default.{chat,desk,meeting}` (and mirror the
-    /// legacy `agent.endless.default_*` booleans) to config.yaml and apply live.
+    /// Persist `agent.memory_default.{chat,desk,meeting}` (and `subagent` when
+    /// provided; omitting `subagent` preserves its stored value), mirror the
+    /// legacy `agent.endless.default_*` booleans to config.yaml, and apply live.
     #[method(name = "memory_defaults_set")]
     async fn memory_defaults_set(&self, defaults: MemoryDefaults) -> RpcResult<MemoryDefaults>;
     /// Live Epochs compaction settings (`agent.compact_at` and `agent.compaction.*`).

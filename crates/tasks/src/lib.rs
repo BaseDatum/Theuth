@@ -97,7 +97,7 @@ pub trait DeskRouter: Send + Sync {
         let _ = session;
         None
     }
-    /// Every agent name, for `@`-less mentions in comments (67 §7.3).
+    /// Every agent name, for explicit `@name` mentions in comments (67 §7.3; only `@name` wakes an agent).
     fn agents(&self) -> Vec<String> {
         Vec::new()
     }
@@ -313,6 +313,24 @@ pub struct WriteBudget {
 /// `ask` → `Result<Vec<TaskEvent>, String>`: the field-level log, oldest first.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskEvents(pub TaskId);
+
+/// `ask` → `Result<ledger::TaskListPage, String>`: visibility-filtered `task_list` query.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QueryTaskList {
+    /// Query filters and limit.
+    pub query: ledger::TaskListQuery,
+    /// Calling actor (`user`, `agent:<name>`, `system`).
+    pub actor: String,
+}
+
+/// `ask` → `Result<ledger::TaskEventsPage, String>`: visibility-filtered `task_events` query.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QueryTaskEvents {
+    /// Query scope, filters and limit.
+    pub query: ledger::TaskEventsQuery,
+    /// Calling actor (`user`, `agent:<name>`, `system`).
+    pub actor: String,
+}
 
 /// `ask` → `Result<Task, String>`: `task_checkout` (67 §7.2, §7.5).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1076,6 +1094,30 @@ impl Message<TaskEvents> for Tasks {
 
     async fn handle(&mut self, m: TaskEvents, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         self.ledger.events(&m.0).await
+    }
+}
+
+impl Message<QueryTaskList> for Tasks {
+    type Reply = Result<ledger::TaskListPage, String>;
+
+    async fn handle(
+        &mut self,
+        m: QueryTaskList,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.ledger.list_visible(&m.query, &m.actor).await
+    }
+}
+
+impl Message<QueryTaskEvents> for Tasks {
+    type Reply = Result<ledger::TaskEventsPage, String>;
+
+    async fn handle(
+        &mut self,
+        m: QueryTaskEvents,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.ledger.events_visible(&m.query, &m.actor).await
     }
 }
 

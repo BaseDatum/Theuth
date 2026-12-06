@@ -2,7 +2,6 @@ use super::*;
 use crate::components::{Wrapper, WrapperView};
 
 impl Model {
-
     /// Add an entry that did not come from the model's stream (a peer message,
     /// a spawn notice). It goes above a still-streaming tail so the text keeps
     /// accumulating in one `markdown::Text`: pushing it last would split the
@@ -17,26 +16,21 @@ impl Model {
         self.entries.insert(at, e);
     }
 
-    /// Expand or collapse the most recent card or finished tool call (Ctrl+O).
+    /// Expand or collapse the most recent card, finished tool call or run of
+    /// folded calls (Ctrl+O).
     pub fn toggle_card(&mut self) {
-        let Some(index) = self.entries.iter().rposition(|e| {
-            if let Some(toggleable) = e.key().and_then(|key| self.components.entry_toggleable(key)) { return toggleable; }
-            matches!(
-                e,
-                Entry::Card { .. }
-                    | Entry::Tool {
-                        result: Some(_),
-                        ..
-                    }
-                    | Entry::Compacted {
-                        summary: Some(_),
-                        ..
-                    }
-            )
-        }) else {
-            return;
+        let target = self.items().into_iter().rev().find_map(|item| match item {
+            Item::Run(run) => Some(Err(run)),
+            Item::Entry(i) => self.toggleable(i).then_some(Ok(i)),
+        });
+        let index = match target {
+            Some(Ok(index)) => index,
+            Some(Err(run)) => return self.toggle_run(&run),
+            None => return,
         };
-        if self.component_entry_action(index, crate::components::EntryOperation::Toggle) { return; }
+        if self.component_entry_action(index, crate::components::EntryOperation::Toggle) {
+            return;
+        }
         let e = &mut self.entries[index];
         match e {
             Entry::Card { expanded, .. } | Entry::Compacted { expanded, .. } => {
@@ -54,6 +48,29 @@ impl Model {
             }
             _ => {}
         }
+    }
+
+    /// Ctrl+O has something to open on entry `i`.
+    fn toggleable(&self, i: usize) -> bool {
+        let e = &self.entries[i];
+        if let Some(toggleable) = e
+            .key()
+            .and_then(|key| self.components.entry_toggleable(key))
+        {
+            return toggleable;
+        }
+        matches!(
+            e,
+            Entry::Card { .. }
+                | Entry::Tool {
+                    result: Some(_),
+                    ..
+                }
+                | Entry::Compacted {
+                    summary: Some(_),
+                    ..
+                }
+        )
     }
 }
 
@@ -173,7 +190,9 @@ pub enum CardKind {
 
 impl CardKind {
     /// Whether this owner card requests literal text presentation.
-    pub fn plain(self) -> bool { matches!(self, Self::Component { plain: true, .. }) }
+    pub fn plain(self) -> bool {
+        matches!(self, Self::Component { plain: true, .. })
+    }
     /// Header glyph.
     pub fn glyph(self) -> &'static str {
         match self {
@@ -227,10 +246,13 @@ pub(super) fn split_engine_restart(output: &str) -> Option<(Entry, &str)> {
 
 /// A collapsed [`Entry::Card`] over `text`.
 pub(super) fn card(kind: CardKind, title: String, text: &str) -> Entry {
-    Entry::Card { entry_key: None, kind,
-    title,
-    text: Box::new(markdown::Text::complete(text)),
-    expanded: false, }
+    Entry::Card {
+        entry_key: None,
+        kind,
+        title,
+        text: Box::new(markdown::Text::complete(text)),
+        expanded: false,
+    }
 }
 
 /// Rows a string of `chars` occupies at `width` columns (at least one).
@@ -289,14 +311,17 @@ impl Entry {
                 text_rows(text, width)
             }
             Entry::Pending { .. } => 2,
+            // A deliverable keeps its bordered card; every other call is one row
+            // (`fold::tool_rows`) plus its opened output.
             Entry::Tool {
+                name,
                 args,
                 expanded,
                 ..
-            } => {
-                5 + args.len()
-                    + expanded.as_ref().map_or(0, |t| md(t, inner))
+            } if crate::deliverable::is_deliverable(name, args) => {
+                5 + args.len() + expanded.as_ref().map_or(0, |t| md(t, inner))
             }
+            Entry::Tool { .. } => 1 + super::fold::output_len(self),
             Entry::Compacted {
                 summary, expanded, ..
             } => {
@@ -318,7 +343,10 @@ impl Entry {
 /// `<context_pressure>`, `<runtime>`, `<knowledge>`; design docs 07 §8.7,
 /// 10 §4) are wrappers too but yield no card. `None` for human text
 /// (or anything not entirely made of wrappers).
-pub fn injected<'a>(text: &'a str, mut project: impl FnMut(Wrapper<'a>) -> Option<WrapperView>) -> Option<Vec<(CardKind, String, String)>> {
+pub fn injected<'a>(
+    text: &'a str,
+    mut project: impl FnMut(Wrapper<'a>) -> Option<WrapperView>,
+) -> Option<Vec<(CardKind, String, String)>> {
     let mut out = Vec::new();
     let mut rest = text.trim_start();
     while !rest.is_empty() {
@@ -355,13 +383,28 @@ pub fn injected<'a>(text: &'a str, mut project: impl FnMut(Wrapper<'a>) -> Optio
         };
         let (body, tail) = after.split_once(close)?;
         // 199: a message's `<message_file …/>` placeholders and hint are its own tail.
-        let tail = if name == "message" { crate::components::files::skip(tail) } else { tail };
-        let row = Wrapper { tag: name, open, body: body.strip_prefix('\n').unwrap_or(body).trim_end(),
-            sender: None, origin: None, live: false };
+        let tail = if name == "message" {
+            crate::components::files::skip(tail)
+        } else {
+            tail
+        };
+        let row = Wrapper {
+            tag: name,
+            open,
+            body: body.strip_prefix('\n').unwrap_or(body).trim_end(),
+            sender: None,
+            origin: None,
+            live: false,
+        };
         match project(row) {
-            Some(WrapperView::Hidden) => { rest = tail.trim_start(); continue; }
+            Some(WrapperView::Hidden) => {
+                rest = tail.trim_start();
+                continue;
+            }
             Some(WrapperView::Card { kind, title, body }) => {
-                out.push((kind, title, body)); rest = tail.trim_start(); continue;
+                out.push((kind, title, body));
+                rest = tail.trim_start();
+                continue;
             }
             Some(WrapperView::Fallback) | None => {}
         }
@@ -560,11 +603,12 @@ pub struct Window {
 impl Model {
     /// Core measurement plus registered owners' exact decoration rows.
     pub(crate) fn entry_height(&self, entry: &Entry, width: usize) -> usize {
-        let Some(key) = entry.key() else { return entry.height(width) };
+        let Some(key) = entry.key() else {
+            return entry.height(width);
+        };
         let (replacement, appended) = self.components.entry_layout(key, width);
         replacement.unwrap_or_else(|| entry.height(width)) + appended
     }
-
 
     /// The slice of the transcript worth building this frame. Every frame
     /// lays out and paints every child it is given, so building the whole
@@ -576,11 +620,18 @@ impl Model {
     /// from the top with the first `top` rows of `from` above the fold.
     pub fn window(&self, view: usize, width: usize) -> Window {
         let budget = view * 2;
+        let roles = self.roles();
+        let h = |i: usize| self.role_height(&roles[i], i, width);
         if let Some((i, r)) = self.anchor.filter(|(i, _)| *i < self.entries.len()) {
-            let mut total = self.entry_height(&self.entries[i], width).saturating_sub(r);
+            // A run that grew over the anchored entry is drawn from its head.
+            let (mut i, mut r) = (i, r);
+            while i > 0 && matches!(roles[i], Role::Member) {
+                (i, r) = (i - 1, 0);
+            }
+            let mut total = h(i).saturating_sub(r);
             let mut to = i + 1;
             while total < budget && to < self.entries.len() {
-                total += self.entry_height(&self.entries[to], width);
+                total += h(to);
                 to += 1;
             }
             return Window {
@@ -604,8 +655,9 @@ impl Model {
     /// when that entry alone is taller than the window.
     pub(super) fn tail(&self, lines: usize, width: usize) -> (usize, usize) {
         let mut total = 0;
+        let roles = self.roles();
         for (i, e) in self.entries.iter().enumerate().rev() {
-            let h = self.entry_height(e, width);
+            let h = self.role_height(&roles[i], i, width);
             if total + h < lines {
                 total += h;
                 continue;
@@ -635,7 +687,8 @@ impl Model {
     /// window at `width`. Heights are the same estimates `window` draws by.
     /// Reaching the bottom re-pins; the top stops at the first entry.
     pub fn scroll(&mut self, delta: isize, view: usize, width: usize) {
-        let h = |i: usize| self.entry_height(&self.entries[i], width);
+        let roles = self.roles();
+        let h = |i: usize| self.role_height(&roles[i], i, width);
         let len = self.entries.len();
         let (mut i, mut r) = match self.anchor.filter(|(i, _)| *i < len) {
             Some(a) => a,
@@ -745,11 +798,13 @@ pub fn attachment_label(a: &ContextAttachment) -> String {
     }
 }
 
-
 /// Rows occupied by the existing markdown view at a terminal width.
 pub(crate) fn markdown_rows(text: &markdown::Text, width: usize) -> usize {
     let view = text.view();
-    view.lines().map(|line| line_rows(line, width)).sum::<usize>() + text_rows(view.plain, width)
+    view.lines()
+        .map(|line| line_rows(line, width))
+        .sum::<usize>()
+        + text_rows(view.plain, width)
 }
 /// `s` without control characters (an ESC would reach the terminal: iocraft
 /// draws text verbatim), keeping line breaks and tabs. For remote text.
@@ -760,6 +815,11 @@ pub(crate) fn clean(s: &str) -> String {
 }
 
 pub(super) fn wrapper_kind(from: &str) -> CardKind {
-    CardKind::Component { group: "wrapper", key: Uuid::nil(), glyph: "⟵", color: crate::ui::FAIENCE,
-        plain: from.starts_with("contact:") || from.starts_with("peer:") }
+    CardKind::Component {
+        group: "wrapper",
+        key: Uuid::nil(),
+        glyph: "⟵",
+        color: crate::ui::FAIENCE,
+        plain: from.starts_with("contact:") || from.starts_with("peer:"),
+    }
 }

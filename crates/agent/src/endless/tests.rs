@@ -4415,20 +4415,26 @@ async fn meeting_long_units_run_through_the_batch_path() {
 fn memory_defaults_resolve_over_legacy_booleans() {
     use super::{MemoryDefaultConfig, MemoryDefaults};
 
-    // With no `agent.memory_default`, chats & meetings default to Epochs and
-    // hired-agent desks default to Log (NOT Endless).
+    // With no `agent.memory_default`, chats and meetings default to Epochs,
+    // hired-agent desks default to Log (NOT Endless), and subagent is unset (None).
     let endless = EndlessConfig::default();
+    let default_resolved = MemoryDefaultConfig::default().resolve(&endless);
     assert_eq!(
-        MemoryDefaultConfig::default().resolve(&endless),
+        default_resolved,
         MemoryDefaults {
             chat: MemoryMode::Epochs,
             desk: MemoryMode::Log,
             meeting: MemoryMode::Epochs,
+            subagent: None,
         }
+    );
+    assert_eq!(
+        serde_json::to_string(&default_resolved).unwrap(),
+        r#"{"chat":"epochs","desk":"log","meeting":"epochs"}"#
     );
 
     // Explicit legacy `default_desk: true` still resolves to Endless when
-    // `agent.memory_default.desk` is unset.
+    // `agent.memory_default.desk` is unset; subagent remains unset (None).
     let legacy_flipped = EndlessConfig {
         default_chat: true,
         default_desk: true,
@@ -4441,25 +4447,34 @@ fn memory_defaults_resolve_over_legacy_booleans() {
             chat: MemoryMode::Endless,
             desk: MemoryMode::Endless,
             meeting: MemoryMode::Endless,
+            subagent: None,
         }
     );
 
-    // Explicit `memory_default.*` overrides legacy booleans, including Epochs for desk.
+    // Explicit `memory_default.*` overrides legacy booleans, including Epochs for desk
+    // and Log for subagent.
     let overrides = MemoryDefaultConfig {
         chat: Some(MemoryMode::Log),
         desk: Some(MemoryMode::Epochs),
         meeting: Some(MemoryMode::Log),
+        subagent: Some(MemoryMode::Log),
     };
+    let overrides_resolved = overrides.resolve(&legacy_flipped);
     assert_eq!(
-        overrides.resolve(&legacy_flipped),
+        overrides_resolved,
         MemoryDefaults {
             chat: MemoryMode::Log,
             desk: MemoryMode::Epochs,
             meeting: MemoryMode::Log,
+            subagent: Some(MemoryMode::Log),
         }
     );
+    assert_eq!(
+        serde_json::to_string(&overrides_resolved).unwrap(),
+        r#"{"chat":"log","desk":"epochs","meeting":"log","subagent":"log"}"#
+    );
 
-    // YAML deserialization accepts partial overrides while keeping desk=Log default.
+    // YAML deserialization accepts partial overrides while keeping desk=Log and subagent=None.
     let parsed: MemoryDefaultConfig = serde_yaml::from_str("chat: log\n").unwrap();
     assert_eq!(
         parsed.resolve(&endless),
@@ -4467,6 +4482,20 @@ fn memory_defaults_resolve_over_legacy_booleans() {
             chat: MemoryMode::Log,
             desk: MemoryMode::Log,
             meeting: MemoryMode::Epochs,
+            subagent: None,
+        }
+    );
+
+    // Older three-field JSON payload still deserializes into `MemoryDefaults` with subagent=None.
+    let from_three_fields: MemoryDefaults =
+        serde_json::from_str(r#"{"chat":"log","desk":"endless","meeting":"epochs"}"#).unwrap();
+    assert_eq!(
+        from_three_fields,
+        MemoryDefaults {
+            chat: MemoryMode::Log,
+            desk: MemoryMode::Endless,
+            meeting: MemoryMode::Epochs,
+            subagent: None,
         }
     );
 }
