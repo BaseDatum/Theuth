@@ -32,7 +32,7 @@ import { cn } from '@/lib/utils'
 import { AgentMemory } from './AgentMemory'
 import { CharterDoc } from './CharterDoc'
 import { CharterEditor } from './CharterEditor'
-import { AccessFields, BudgetField, Field, RuntimeFields, budgetError, rootRefusal } from './RuntimeAccessFields'
+import { AccessFields, BudgetField, Field, RuntimeFields, agentPutPayload, budgetError, rootRefusal } from './RuntimeAccessFields'
 import { ActiveSwitch, ActivityChip, AgentAvatar, BudgetBar, PausedChip } from './identity'
 import { MemoryBadge } from './MemoryBadge'
 import { useAgentActions, useAgentFile } from './queries'
@@ -329,7 +329,7 @@ function BudgetCard({ file: f, summary: s }: { file: AgentFile; summary: AgentSu
           onSubmit={(e) => {
             e.preventDefault()
             if (!valid) return
-            put.mutate({ ...f, budget: { type: 'monthly', amount: n, currency } }, { onSuccess: () => setEditing(false) })
+            put.mutate(agentPutPayload({ ...f, budget: { type: 'monthly', amount: n, currency } }), { onSuccess: () => setEditing(false) })
           }}
         >
           <Field label="Budget per month" id="bc-amount">
@@ -340,7 +340,7 @@ function BudgetCard({ file: f, summary: s }: { file: AgentFile; summary: AgentSu
             {f.budget.type === 'monthly' ? 'Update budget' : 'Set budget'}
           </Button>
           {f.budget.type === 'monthly' && (
-            <Button type="button" size="sm" variant="ghost" disabled={put.isPending} onClick={() => put.mutate({ ...f, budget: { type: 'none' } }, { onSuccess: () => setEditing(false) })}>
+            <Button type="button" size="sm" variant="ghost" disabled={put.isPending} onClick={() => put.mutate(agentPutPayload({ ...f, budget: { type: 'none' } }), { onSuccess: () => setEditing(false) })}>
               Remove cap
             </Button>
           )}
@@ -409,7 +409,8 @@ function TheuthModel() {
 
 /** The one editable form of the Runtime & Access tab. The built-in root shows it too, minus what the engine refuses for it
  * (model and effort have the picker above, isolated memory and identity are not editable) plus its budget; it saves the
- * whole fetched file, and a refused `agent_put` (-32602, nothing written) reads inline with the draft kept. */
+ * fetched file (with an empty `body` for the root so a `prompt.md` edit never blocks a runtime save), and a refused
+ * `agent_put` (-32602, nothing written) reads inline with the draft kept. */
 function Runtime({ file: f }: { file: AgentFile }) {
   const { put } = useAgentActions()
   const root = f.name === THEUTH
@@ -458,7 +459,7 @@ function Runtime({ file: f }: { file: AgentFile }) {
         <Button variant="ghost" size="sm" disabled={!dirty || put.isPending} onClick={() => { setD(f); setMemoryError(undefined); setRefusal(undefined) }}>
           Discard
         </Button>
-        <Button size="sm" disabled={!dirty || invalid || put.isPending} onClick={() => put.mutate(d, {
+        <Button size="sm" disabled={!dirty || invalid || put.isPending} onClick={() => put.mutate(agentPutPayload(d), {
           onError: (error) => {
             const rejected = root ? rootRefusal(error) : undefined
             if (rejected) {
