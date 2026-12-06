@@ -15,6 +15,7 @@ import {
   setSpaceEnvironment,
   setSpaceProjects,
   soleProjectsOfSpace,
+  spacesOfProject,
   switchSpace,
   syncSpacesForEngine,
   toOrderedLenses,
@@ -282,6 +283,20 @@ test('server sync orders Main first, active by sort_key, archived last; ⌘N ski
   await syncSpacesForEngine('local', caller)
   expect(usePanes.getState().activeWorkspaceId).toBe('main')
   expect(useNotices.getState().history.some((n) => n.text.includes('Alpha') && n.text.includes('Main'))).toBe(true)
+})
+
+test('spacesOfProject names the active custom spaces holding a project, in space order, never Main or an archived one', () => {
+  const spaces: Lens[] = [
+    MAIN_LENS,
+    { id: 'ws-1', name: '4aDay', status: 'active', projects: ['alpha'] },
+    { id: 'ws-2', name: 'Work', status: 'active', projects: ['alpha', 'beta'] },
+    { id: 'ws-3', name: 'Old', status: 'archived', projects: ['alpha', 'beta'] },
+    { id: 'ws-4', name: 'Side', status: 'active', projects: [] },
+  ]
+  expect(spacesOfProject(spaces, 'alpha')).toEqual(['4aDay', 'Work'])
+  expect(spacesOfProject(spaces, 'beta')).toEqual(['Work'])
+  expect(spacesOfProject(spaces, 'unfiled')).toEqual([])
+  expect(spacesOfProject([MAIN_LENS], 'alpha')).toEqual([])
 })
 
 test('otherSpacesForProject, soleProjectsOfSpace, and RPC mutation helpers work cleanly', async () => {
