@@ -1246,6 +1246,10 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
             let pct = (a.spent_month / amount * 100.0).round();
             let detail = if a.file.paused {
                 "paused at the cap; un-pause to override for the month"
+            } else if a.file.name.is_default() && a.spent_month >= *amount {
+                "wakes held at the cap; raise or clear budget to resume"
+            } else if a.file.name.is_default() {
+                "at 80 %: the cap holds new wakes"
             } else {
                 "at 80 %: the cap pauses it"
             };

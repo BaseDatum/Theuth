@@ -58,7 +58,7 @@ use notify::Watcher;
 use runtime::Runtime;
 use serde::{Deserialize, Serialize};
 
-pub use config::RosterConfig;
+pub use config::{RosterConfig, TheuthOverrides};
 pub use desk::Shared;
 pub use types::{
     AgentFile, AgentName, AgentStatus, AgentSummary, Budget, EngineAgent, Episode, RunsIn,
@@ -94,7 +94,10 @@ pub struct GetAgent(pub String);
 /// `ask` → `Result<(), String>`: write `agents/<name>.md` from the file
 /// (create or replace); the watcher reconciles and the record replicates. A
 /// changed `model:` re-points the open desk (and its children) at once.
-/// `theuth` is refused.
+/// For `theuth`, accepts runtime fields only (persisted under `roster.theuth`
+/// in `config.yaml`) and refuses changes to identity fields (`body`, `paused`,
+/// `reports_to`, `title`, `capabilities`, `proposed_by`, `isolated_memory`,
+/// `model`, `effort`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PutAgent(pub AgentFile);
 
@@ -1643,13 +1646,237 @@ impl Roster {
         }
     }
 
-    /// The synthesised `theuth` file: the live `roster.theuth_model` and
-    /// (194) `roster.theuth_effort`.
+    /// The synthesised `theuth` file: `file::default_agent` merged with the live
+    /// `roster.theuth_model`, (194) `roster.theuth_effort`, and `roster.theuth`
+    /// runtime overrides.
     fn theuth_file(&self) -> AgentFile {
-        AgentFile {
+        let mut f = AgentFile {
             effort: self.cfg.theuth_effort.clone(),
             ..file::default_agent(&self.rt.data_dir, self.cfg.theuth_model.clone())
+        };
+        file::apply_theuth_overrides(&mut f, &self.cfg.theuth);
+        f
+    }
+
+    /// Persist `roster.theuth` runtime overrides to `config.yaml` (using the
+    /// same config writer as `theuth_model`/`theuth_effort`), then update
+    /// `self.cfg.theuth`. Only keys that are set in `next` or were set in the
+    /// previous overrides (now cleared with `~`) are written. A write failure
+    /// returns `Err` and leaves `self.cfg.theuth` unchanged.
+    fn store_theuth_overrides(&mut self, next: &TheuthOverrides) -> Result<(), String> {
+        let path = self.rt.data_dir.join("config.yaml");
+        let old = &self.cfg.theuth;
+        let write = |key: &str, val: Option<String>, had: bool| -> Result<(), String> {
+            match val {
+                Some(v) => runtime::write_nested_config_value(&path, "roster", "theuth", key, &v)
+                    .map_err(|e| format!("config.yaml: {e}")),
+                None if had => {
+                    runtime::write_nested_config_value(&path, "roster", "theuth", key, "~")
+                        .map_err(|e| format!("config.yaml: {e}"))
+                }
+                None => Ok(()),
+            }
+        };
+        write("tools", next.tools.clone(), old.tools.is_some())?;
+        write(
+            "mcp",
+            next.mcp
+                .as_ref()
+                .map(|l| serde_json::to_string(l).expect("Vec<String> serialises to JSON")),
+            old.mcp.is_some(),
+        )?;
+        write("budget", next.budget.clone(), old.budget.is_some())?;
+        write("runs_in", next.runs_in.clone(), old.runs_in.is_some())?;
+        write("memory", next.memory.clone(), old.memory.is_some())?;
+        write(
+            "memory_model",
+            next.memory_model.clone(),
+            old.memory_model.is_some(),
+        )?;
+        write(
+            "memory_effort",
+            next.memory_effort
+                .as_ref()
+                .map(|e| serde_json::to_string(e).expect("str serialises to JSON")),
+            old.memory_effort.is_some(),
+        )?;
+        write(
+            "streams",
+            next.streams.map(|n| n.to_string()),
+            old.streams.is_some(),
+        )?;
+        write(
+            "view_bytes",
+            next.view_bytes.map(|b| b.to_string()),
+            old.view_bytes.is_some(),
+        )?;
+        write("tail_mode", next.tail_mode.clone(), old.tail_mode.is_some())?;
+        write(
+            "tail_low_bytes",
+            next.tail_low_bytes.map(|b| b.to_string()),
+            old.tail_low_bytes.is_some(),
+        )?;
+        write(
+            "tail_high_bytes",
+            next.tail_high_bytes.map(|b| b.to_string()),
+            old.tail_high_bytes.is_some(),
+        )?;
+        write(
+            "tail_low_share",
+            next.tail_low_share.map(|v| v.to_string()),
+            old.tail_low_share.is_some(),
+        )?;
+        write(
+            "tail_high_share",
+            next.tail_high_share.map(|v| v.to_string()),
+            old.tail_high_share.is_some(),
+        )?;
+        write("profile", next.profile.clone(), old.profile.is_some())?;
+        self.cfg.theuth = next.clone();
+        Ok(())
+    }
+
+    /// Update the built-in `theuth` root agent's runtime fields via `PutAgent`.
+    /// Refuses any change to identity/non-runtime fields (`body`, `paused`,
+    /// `reports_to`, `title`, `capabilities`, `proposed_by`, `isolated_memory`,
+    /// `model`, `effort`) before writing anything to `config.yaml`.
+    async fn put_theuth(&mut self, mut f: AgentFile) -> Result<(), String> {
+        let current = self.theuth_file();
+        let norm = |s: &Option<String>| {
+            s.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        if f.body.trim() != current.body.trim() {
+            return Err(
+                "theuth is the built-in default agent: edit prompt.md to change its charter".into(),
+            );
         }
+        if f.paused != current.paused {
+            return Err("theuth is the built-in default agent and cannot be paused".into());
+        }
+        if f.reports_to.trim() != current.reports_to {
+            return Err(
+                "theuth is the built-in default agent: reports_to cannot be changed".into(),
+            );
+        }
+        if f.title.trim() != current.title {
+            return Err("theuth is the built-in default agent: title cannot be changed".into());
+        }
+        if norm(&f.capabilities) != current.capabilities {
+            return Err(
+                "theuth is the built-in default agent: capabilities cannot be changed".into(),
+            );
+        }
+        if norm(&f.proposed_by) != current.proposed_by {
+            return Err(
+                "theuth is the built-in default agent: proposed_by cannot be changed".into(),
+            );
+        }
+        if f.isolated_memory != current.isolated_memory {
+            return Err(
+                "theuth is the built-in default agent: isolated_memory cannot be changed".into(),
+            );
+        }
+        if norm(&f.model) != current.model {
+            return Err(
+                "theuth is the built-in default agent: its model is set in Settings".into(),
+            );
+        }
+        if norm(&f.effort) != current.effort {
+            return Err(
+                "theuth is the built-in default agent: its effort is set in Settings".into(),
+            );
+        }
+        settle_memory_effort(&mut f, Some(&current)).await?;
+        let next = file::validate_theuth_runtime(&f)?;
+        self.store_theuth_overrides(&next)?;
+        self.refresh_theuth().await;
+        self.publish_agents().await;
+        let updated = self.theuth_file();
+        if updated.tools != current.tools {
+            if let Some(session) = self.desks.get(AgentName::DEFAULT).map(|d| d.session)
+                && let Some(cap) = updated
+                    .tools
+                    .as_deref()
+                    .and_then(|t| t.parse::<::tools::Risk>().ok())
+                && let Ok(Some(reg)) =
+                    ActorRef::<::tools::ToolRegistry>::lookup(::tools::REGISTRY_ACTOR)
+            {
+                let _ = reg
+                    .tell(::tools::SetCap {
+                        session,
+                        cap: Some(cap),
+                    })
+                    .await;
+            }
+            if let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) {
+                let _ = agents
+                    .tell(agent::communication::network::InboxPersonasChanged)
+                    .await;
+            }
+        }
+        if (updated.memory_model.as_deref(), updated.memory_effort.as_deref())
+            != (current.memory_model.as_deref(), current.memory_effort.as_deref())
+        {
+            self.apply_desk_memory_model(
+                AgentName::DEFAULT,
+                updated.memory_model.clone(),
+                updated.memory_effort.clone(),
+            )
+            .await;
+        }
+        if let Some(session) = self.desks.get(AgentName::DEFAULT).map(|d| d.session)
+            && let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+        {
+            if updated.view_bytes != current.view_bytes
+                && let Some(bytes) = updated.view_bytes
+                && let Err(e) = agents
+                    .ask(agent::SetSessionViewBytes { session, bytes })
+                    .await
+            {
+                tracing::warn!(agent = AgentName::DEFAULT, bytes, "desk view_bytes not applied: {e}");
+            }
+            if (
+                updated.tail_mode,
+                updated.tail_low_bytes,
+                updated.tail_high_bytes,
+                updated.tail_low_share,
+                updated.tail_high_share,
+                updated.profile,
+            ) != (
+                current.tail_mode,
+                current.tail_low_bytes,
+                current.tail_high_bytes,
+                current.tail_low_share,
+                current.tail_high_share,
+                current.profile,
+            ) {
+                let tail = agent::AgentTail {
+                    mode: updated.tail_mode,
+                    low_bytes: updated.tail_low_bytes,
+                    high_bytes: updated.tail_high_bytes,
+                    low_share: updated.tail_low_share,
+                    high_share: updated.tail_high_share,
+                    profile: updated.profile,
+                };
+                if let Err(e) = agents
+                    .ask(agent::SetSessionAgentTail { session, tail })
+                    .await
+                {
+                    tracing::warn!(agent = AgentName::DEFAULT, "desk tail keys not applied: {e}");
+                }
+            }
+        }
+        if updated.memory != current.memory {
+            let wanted = self.desk_mode(&updated);
+            if let Some(d) = self.desks.get_mut(AgentName::DEFAULT) {
+                d.pending_memory = (d.memory != wanted).then_some(wanted);
+            }
+            self.apply_pending_memory(AgentName::DEFAULT).await;
+        }
+        Ok(())
     }
 
     /// theuth's live model or effort changed: mirror both into its file and
@@ -3083,16 +3310,14 @@ impl Roster {
     }
 
     /// 67 §6.4: a session's cost moved. Charge what is new to its agent's
-    /// month on this engine; at 80 % the manager gets a task, at 100 % the
+    /// month on this engine; at 80 % the manager gets a task, at 100 % a hired
     /// agent is paused (unless the month is overridden) and the manager gets
-    /// the override task.
+    /// the override task; the built-in `theuth` root is never paused — new
+    /// wakes to it are held and one attention item / notice is posted.
     async fn charge(&mut self, session: runtime::SessionId) {
         let Some(name) = self.shared.agent_of(session) else {
             return;
         };
-        if name == AgentName::DEFAULT {
-            return;
-        }
         let Some(f) = self.shared.file(&name) else {
             return;
         };
@@ -3120,6 +3345,21 @@ impl Roster {
         if delta <= 0.0 {
             return;
         }
+        self.apply_charge(&name, &f, amount, &currency, delta).await;
+    }
+
+    /// Record `delta` spend for `name` and apply 80 % / 100 % budget threshold
+    /// actions. Hired agents pause at 100 %; the `theuth` root agent is never
+    /// paused — new wakes to it are held ([`Self::root_budget_held`]) and one
+    /// budget attention item / notice is posted.
+    async fn apply_charge(
+        &mut self,
+        name: &str,
+        f: &AgentFile,
+        amount: f64,
+        currency: &str,
+        delta: f64,
+    ) {
         let now = now_ms();
         let month = budget::month(now);
         let engine = self
@@ -3129,13 +3369,13 @@ impl Roster {
             .unwrap_or_else(|| platform::process::hostname().to_owned());
         if let Err(e) = self
             .store
-            .add_spent(&name, &month, &engine, delta, &currency, now)
+            .add_spent(name, &month, &engine, delta, currency, now)
             .await
         {
             tracing::warn!(agent = %name, "spend not recorded: {e:#}");
             return;
         }
-        let after = match self.store.spent_month(&name, &month).await {
+        let after = match self.store.spent_month(name, &month).await {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!(agent = %name, "spend not read: {e:#}");
@@ -3143,7 +3383,8 @@ impl Roster {
             }
         };
         let before = after - delta;
-        let owner = self.manager_owner(&name);
+        let is_root = name == AgentName::DEFAULT;
+        let owner = self.manager_owner(name);
         let task = move |title: String, brief: String| tasks::TaskCreate {
             state: tasks::TaskState::Todo,
             title,
@@ -3161,33 +3402,44 @@ impl Roster {
             blockers: vec![],
             accent: None,
         };
-        if let Some(t) = budget::crossed(&f.budget, before, after) {
-            let pct = if t == budget::Threshold::Warn {
-                "80 %"
-            } else {
-                "100 %, paused"
+        let crossed = budget::crossed(&f.budget, before, after);
+        if let Some(t) = crossed {
+            let pct = match (t, is_root) {
+                (budget::Threshold::Warn, _) => "80 %",
+                (budget::Threshold::Cap, true) => "100 %, wakes held",
+                (budget::Threshold::Cap, false) => "100 %, paused",
             };
             tasks::activity::record(
                 &self.rt,
                 tasks::activity::ActivityKind::BudgetThreshold,
                 "system",
-                &name,
+                name,
                 format!("{name} at {pct} of budget ({after:.2} of {amount:.2} {currency})"),
             )
             .await;
         }
-        match budget::crossed(&f.budget, before, after) {
+        match crossed {
             None => {}
             Some(budget::Threshold::Warn) => {
+                let brief = if is_root {
+                    format!(
+                        "{} (`{name}`) has spent {after:.2} of its {amount:.2} {currency} for {month}. \
+                         At {amount:.2} new wakes to `{name}` are held (the root agent is never paused) \
+                         until its budget is raised or cleared.",
+                        f.title
+                    )
+                } else {
+                    format!(
+                        "{} (`{name}`) has spent {after:.2} of its {amount:.2} {currency} for {month}. \
+                         At {amount:.2} it is paused until you un-pause it (`agent_pause`, Agents view / RPC), \
+                         which lifts the cap for the month.",
+                        f.title
+                    )
+                };
                 self.file_task(
                     task(
                         format!("Budget: {name} at 80 % ({after:.2} of {amount:.2} {currency})"),
-                        format!(
-                            "{} (`{name}`) has spent {after:.2} of its {amount:.2} {currency} for {month}. \
-                             At {amount:.2} it is paused until you un-pause it (`agent_pause`, Agents view / RPC), \
-                             which lifts the cap for the month.",
-                            f.title
-                        ),
+                        brief,
                     ),
                     "system",
                 )
@@ -3196,27 +3448,76 @@ impl Roster {
             Some(budget::Threshold::Cap) => {
                 if self
                     .store
-                    .has_override(&name, &month)
+                    .has_override(name, &month)
                     .await
                     .unwrap_or(false)
                 {
                     return;
                 }
-                self.budget_pause(&name).await;
-                self.file_task(
-                    task(
-                        format!("Budget override: {name} spent {after:.2} of {amount:.2} {currency} in {month}"),
-                        format!(
-                            "{} (`{name}`) reached its {amount:.2} {currency} budget for {month} and is paused. \
-                             Un-pausing it (`agent_pause`, Agents view / RPC) lifts the cap for the rest of the month.",
-                            f.title
+                if is_root {
+                    // Root hard stop (option a): never pause `theuth`; new wakes
+                    // to it are held by `root_budget_held` in `DeliverWake` and
+                    // one `budget:theuth` attention item (plus this notice task)
+                    // is posted.
+                    self.file_task(
+                        task(
+                            format!(
+                                "Budget override: {name} spent {after:.2} of {amount:.2} {currency} in {month}"
+                            ),
+                            format!(
+                                "{} (`{name}`) reached its {amount:.2} {currency} budget for {month}. \
+                                 The root agent is never paused, but new wakes to `{name}` are held until \
+                                 its budget is raised or cleared.",
+                                f.title
+                            ),
                         ),
-                    ),
-                    "system",
-                )
-                .await;
+                        "system",
+                    )
+                    .await;
+                } else {
+                    self.budget_pause(name).await;
+                    self.file_task(
+                        task(
+                            format!(
+                                "Budget override: {name} spent {after:.2} of {amount:.2} {currency} in {month}"
+                            ),
+                            format!(
+                                "{} (`{name}`) reached its {amount:.2} {currency} budget for {month} and is paused. \
+                                 Un-pausing it (`agent_pause`, Agents view / RPC) lifts the cap for the rest of the month.",
+                                f.title
+                            ),
+                        ),
+                        "system",
+                    )
+                    .await;
+                }
             }
         }
+    }
+
+    /// Whether new wakes to the built-in `theuth` root agent are held because
+    /// it reached its monthly budget cap without an override.
+    async fn root_budget_held(&self) -> bool {
+        let Some(f) = self.shared.theuth() else {
+            return false;
+        };
+        let Budget::Monthly { amount, .. } = f.budget else {
+            return false;
+        };
+        let month = budget::month(now_ms());
+        if self
+            .store
+            .has_override(AgentName::DEFAULT, &month)
+            .await
+            .unwrap_or(false)
+        {
+            return false;
+        }
+        self.store
+            .spent_month(AgentName::DEFAULT, &month)
+            .await
+            .unwrap_or(0.0)
+            >= amount
     }
 }
 
@@ -3430,7 +3731,9 @@ impl Message<DeliverWake> for Roster {
                 ));
             }
         }
+        let root_budget_held = m.agent == AgentName::DEFAULT && self.root_budget_held().await;
         if m.agent == AgentName::DEFAULT
+            && !root_budget_held
             && !self.desks.contains_key(&m.agent)
             && !self.is_closing(&m.agent)
             && let Some(t) = self.shared.theuth()
@@ -3445,6 +3748,8 @@ impl Message<DeliverWake> for Roster {
             .ok_or_else(|| "no such agent".to_owned())?;
         let gate = if file.paused {
             Some("agent is paused".to_owned())
+        } else if root_budget_held {
+            Some("theuth reached its monthly budget cap".to_owned())
         } else if let Some(t) = &m.task
             && t.state == tasks::TaskState::Blocked
             && !t.blockers.is_empty()
@@ -4536,11 +4841,7 @@ impl Message<PutAgent> for Roster {
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         if m.0.name.is_default() {
-            return Err(
-                "theuth is the built-in default agent: edit prompt.md, not the roster; \
-                        its model is set in Settings"
-                    .into(),
-            );
+            return self.put_theuth(m.0).await;
         }
         // 179 D7: `paused` and `proposed_by` of an existing file are the
         // switch's and the approval's — a stale copy (the budget card, a
@@ -9748,6 +10049,299 @@ mod tests {
 
             tasks_actor.kill();
             agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    #[tokio::test]
+    async fn theuth_config_overrides_apply_to_file_desk_and_mcp() {
+        use figment::providers::Format;
+        let data = tmp("theuth-overrides");
+        std::fs::write(
+            data.join("config.yaml"),
+            "roster:\n  theuth_model: testvis/eyes\n  theuth_effort: high\n  theuth:\n    tools: mutating\n    mcp: [grafana]\n",
+        )
+        .unwrap();
+        let fig = figment::Figment::new()
+            .merge(figment::providers::Yaml::file(data.join("config.yaml")));
+        let cfg: RosterConfig = fig.extract_inner("roster").unwrap();
+        let rt = Runtime::new(fig, data.clone());
+        let store = store::Store::open(&data.join(DB)).await.unwrap();
+        let r = Roster::load(
+            rt,
+            cfg,
+            data.join(file::DIR),
+            store,
+            Arc::new(Shared::default()),
+        )
+        .await;
+
+        let t = r.shared.file("theuth").expect("theuth file present");
+        assert_eq!(t.tools.as_deref(), Some("mutating"));
+        assert_eq!(t.mcp.as_deref(), Some(&["grafana".to_owned()][..]));
+        // Back-compat: theuth_model and theuth_effort still apply alongside roster.theuth.
+        assert_eq!(t.model.as_deref(), Some("testvis/eyes"));
+        assert_eq!(t.effort.as_deref(), Some("high"));
+
+        let brief = desk::identity(&t, None, r.cfg.max_rounds);
+        assert!(
+            brief.contains("tools mutating"),
+            "desk brief must carry theuth's tool ceiling: {brief}"
+        );
+        assert!(desk::mcp_visible(&t, "grafana", "query"));
+        assert!(!desk::mcp_visible(&t, "linear", "list_issues"));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn theuth_put_agent_persists_runtime_and_refuses_identity_changes() {
+        with_engine_lock(async {
+            use figment::providers::Format;
+            let data = tmp("theuth-put");
+            std::fs::write(data.join("prompt.md"), "Root charter.\n").unwrap();
+            let r = roster(&data).await;
+            let actor = Roster::spawn(r);
+
+            let mut f = actor.ask(GetAgent("theuth".into())).await.unwrap();
+            assert_eq!(f.body, "Root charter.");
+            assert_eq!(f.budget, Budget::None);
+
+            f.budget = "5 USD".parse().unwrap();
+            assert_eq!(
+                f.budget,
+                Budget::Monthly {
+                    amount: 5.0,
+                    currency: "USD".into(),
+                }
+            );
+            f.tools = Some("mutating".into());
+            f.mcp = Some(vec!["grafana".into()]);
+            f.memory = Some(agent::MemoryMode::Log);
+            f.memory_model = Some("test/compactor".into());
+            f.streams = 3;
+            f.view_bytes = Some(64_000);
+            f.tail_mode = Some(agent::TailMode::Scaled);
+            f.tail_low_share = Some(0.10);
+            f.tail_high_share = Some(0.30);
+
+            actor.ask(PutAgent(f.clone())).await.unwrap();
+
+            let yaml = std::fs::read_to_string(data.join("config.yaml")).unwrap();
+            assert!(yaml.contains("theuth:"), "{yaml}");
+            assert!(yaml.contains("budget: 5 USD/month"), "{yaml}");
+            assert!(yaml.contains("tools: mutating"), "{yaml}");
+            assert!(yaml.contains("grafana"), "{yaml}");
+
+            // Reads back live through the roster.
+            let got = actor.ask(GetAgent("theuth".into())).await.unwrap();
+            assert_eq!(
+                got.budget,
+                Budget::Monthly {
+                    amount: 5.0,
+                    currency: "USD".into(),
+                }
+            );
+            assert_eq!(got.tools.as_deref(), Some("mutating"));
+            assert_eq!(got.mcp.as_deref(), Some(&["grafana".to_owned()][..]));
+            assert_eq!(got.memory, Some(agent::MemoryMode::Log));
+            assert_eq!(got.memory_model.as_deref(), Some("test/compactor"));
+            assert_eq!(got.streams, 3);
+            assert_eq!(got.view_bytes, Some(64_000));
+            assert_eq!(got.tail_mode, Some(agent::TailMode::Scaled));
+            assert_eq!(got.tail_low_share, Some(0.10));
+            assert_eq!(got.tail_high_share, Some(0.30));
+
+            // Reads back from config.yaml on a fresh Roster reload.
+            let fig = figment::Figment::new()
+                .merge(figment::providers::Yaml::file(data.join("config.yaml")));
+            let cfg: RosterConfig = fig.extract_inner("roster").unwrap();
+            let store2 = store::Store::open(&data.join(DB)).await.unwrap();
+            let reloaded = Roster::load(
+                Runtime::new(fig, data.clone()),
+                cfg,
+                data.join(file::DIR),
+                store2,
+                Arc::new(Shared::default()),
+            )
+            .await;
+            let reloaded_theuth = reloaded.shared.file("theuth").unwrap();
+            assert_eq!(reloaded_theuth.budget, got.budget);
+            assert_eq!(reloaded_theuth.tools, got.tools);
+            assert_eq!(reloaded_theuth.mcp, got.mcp);
+            assert_eq!(reloaded_theuth.streams, 3);
+
+            // Plain `budget: 5 USD` in config.yaml also reads back as monthly.
+            let plain_yaml = std::fs::read_to_string(data.join("config.yaml"))
+                .unwrap()
+                .replace("budget: 5 USD/month", "budget: 5 USD");
+            assert!(plain_yaml.contains("budget: 5 USD"), "{plain_yaml}");
+            let plain_cfg: RosterConfig = figment::Figment::new()
+                .merge(figment::providers::Yaml::string(&plain_yaml))
+                .extract_inner("roster")
+                .unwrap();
+            let mut plain_theuth = file::default_agent(&data, None);
+            file::apply_theuth_overrides(&mut plain_theuth, &plain_cfg.theuth);
+            assert_eq!(plain_theuth.budget, got.budget);
+
+            // Refusals: changing body, paused, or reports_to must error and write nothing.
+            let yaml_before = std::fs::read_to_string(data.join("config.yaml")).unwrap();
+
+            let mut bad_body = got.clone();
+            bad_body.body = "Modified charter.".into();
+            bad_body.tools = Some("read_only".into());
+            let err = actor.ask(PutAgent(bad_body)).await.unwrap_err().to_string();
+            assert!(err.contains("prompt.md") || err.contains("charter"), "{err}");
+
+            let mut bad_paused = got.clone();
+            bad_paused.paused = true;
+            bad_paused.streams = 7;
+            let err = actor
+                .ask(PutAgent(bad_paused))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("paused"), "{err}");
+
+            let mut bad_reports_to = got.clone();
+            bad_reports_to.reports_to = "ops".into();
+            let err = actor
+                .ask(PutAgent(bad_reports_to))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("reports_to"), "{err}");
+
+            assert_eq!(
+                std::fs::read_to_string(data.join("config.yaml")).unwrap(),
+                yaml_before,
+                "refused puts must not modify config.yaml"
+            );
+            assert!(!actor.ask(GetAgent("theuth".into())).await.unwrap().paused);
+
+            actor.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    #[test]
+    fn theuth_budget_hard_stop_never_pauses_holds_wakes_and_posts_attention() {
+        with_engine_lock(async {
+            let data = tmp("theuth-budget-stop");
+            let mut r = roster(&data).await;
+            let mut f = r.theuth_file();
+            f.budget = Budget::Monthly {
+                amount: 5.0,
+                currency: "USD".into(),
+            };
+            r.put_theuth(f.clone()).await.unwrap();
+
+            let f = r.shared.theuth().unwrap();
+            assert!(!r.root_budget_held().await);
+
+            // Cross 100% of the root's monthly budget.
+            r.apply_charge(AgentName::DEFAULT, &f, 5.0, "USD", 5.0)
+                .await;
+
+            // Root is NEVER paused.
+            let after = r.shared.theuth().unwrap();
+            assert!(!after.paused, "root must never be paused on budget cap");
+            assert!(!r.shared.is_paused(AgentName::DEFAULT));
+            assert!(
+                r.root_budget_held().await,
+                "new wakes to root must be held at budget cap"
+            );
+
+            // Attention inbox posts one budget:theuth item (scored as Yours, not paused).
+            let summary = r.summary(after).await;
+            assert_ne!(summary.status, AgentStatus::Paused);
+            assert!((summary.spent_month - 5.0).abs() < 1e-6);
+            let items = attention::derive(
+                &attention::Inputs {
+                    agents: vec![summary],
+                    ..Default::default()
+                },
+                &HashMap::new(),
+                now_ms(),
+            );
+            let budget_items: Vec<_> = items
+                .iter()
+                .filter(|i| i.kind == attention::AttentionKind::Budget)
+                .collect();
+            assert_eq!(budget_items.len(), 1, "expected one budget attention item");
+            assert_eq!(budget_items[0].id, "budget:theuth");
+            assert_eq!(budget_items[0].agent.as_deref(), Some("theuth"));
+            assert!(
+                budget_items[0]
+                    .detail
+                    .as_deref()
+                    .is_some_and(|d| d.starts_with("wakes held")),
+                "detail: {:?}",
+                budget_items[0].detail
+            );
+            assert_eq!(
+                score::base_class(budget_items[0]),
+                score::BaseClass::Yours
+            );
+
+            // DeliverWake to theuth is held while at the cap.
+            let actor = Roster::spawn(r);
+            let err = actor
+                .ask(DeliverWake {
+                    agent: AgentName::DEFAULT.to_owned(),
+                    wake: tasks::Wake {
+                        id: "w-root-cap".into(),
+                        agent: AgentName::DEFAULT.to_owned(),
+                        task: None,
+                        reason: tasks::WakeReason::Assigned,
+                        key: "k-root-cap".into(),
+                        count: 1,
+                        claimed_by: None,
+                        created_ms: now_ms(),
+                    },
+                    task: None,
+                    comments: vec![],
+                })
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("held") && err.contains("budget"),
+                "expected wake held for budget cap, got: {err}"
+            );
+
+            // Raising the budget lifts the hold.
+            let mut raised = actor.ask(GetAgent("theuth".into())).await.unwrap();
+            raised.budget = Budget::Monthly {
+                amount: 20.0,
+                currency: "USD".into(),
+            };
+            actor.ask(PutAgent(raised)).await.unwrap();
+            // Now DeliverWake is no longer held by budget (fails only because no agent actor runs).
+            let err_after = actor
+                .ask(DeliverWake {
+                    agent: AgentName::DEFAULT.to_owned(),
+                    wake: tasks::Wake {
+                        id: "w-root-after".into(),
+                        agent: AgentName::DEFAULT.to_owned(),
+                        task: None,
+                        reason: tasks::WakeReason::Assigned,
+                        key: "k-root-after".into(),
+                        count: 1,
+                        claimed_by: None,
+                        created_ms: now_ms(),
+                    },
+                    task: None,
+                    comments: vec![],
+                })
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                !err_after.contains("budget"),
+                "raising budget should lift wake hold, got: {err_after}"
+            );
+
+            actor.kill();
             let _ = std::fs::remove_dir_all(&data);
         });
     }
