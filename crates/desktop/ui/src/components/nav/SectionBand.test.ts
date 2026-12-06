@@ -197,6 +197,24 @@ test('inside a tile, SectionBand suppresses SidebarLead, cornerPad, and data-tau
   env.open = true
 })
 
+test('at a phone width on macOS the band clears the traffic lights even with the desktop sidebar state expanded; wide, in a tile and off macOS it does not', () => {
+  const band = (tile = false) => {
+    const el = createElement(TabBand, { tabs: [{ id: 'a', label: 'A', icon: Monitor }], value: 'a', onValueChange: () => {} })
+    return renderToStaticMarkup(tile ? createElement(InsideTileProvider, null, el) : el)
+  }
+  env.mac = true
+  env.open = true
+  env.isMobile = true
+  expect(band()).toContain('pl-20')
+  expect(band(true)).not.toContain('pl-20')
+  env.mac = false
+  expect(band()).not.toContain('pl-20')
+  env.mac = true
+  env.isMobile = false
+  expect(band()).not.toContain('pl-20')
+  env.mac = false
+})
+
 // 695f: a page opened from the full Library (`?from=library`) shows the Library band once, whatever the page.
 const ORIGIN_PAGES = [
   '/decks/d1',
