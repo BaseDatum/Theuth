@@ -14,7 +14,7 @@ import { terminalPath, useUserTerminals } from '@/store/terminals'
 import { SessionMenu } from './SessionMenu'
 
 const { rows, engineShell, shellInput } = vi.hoisted(() => ({
-  rows: { value: [{ id: 's1', here: true, owner: 'me', tags: [] }] as object[] },
+  rows: { value: [{ id: 's1', here: true, owner: 'me', tags: [] }, { id: 's2', here: true, owner: 'me', tags: [] }] as object[] },
   engineShell: vi.fn(async (_engine?: string | null, shell?: string | null) => ({ engine: 'me', shell: shell ?? 'main' })),
   shellInput: vi.fn(async () => null),
 }))
@@ -52,7 +52,7 @@ const mac = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.1
 const iphone = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15'
 
 beforeEach(() => {
-  rows.value = [{ id: 's1', here: true, owner: 'me', tags: [] }]
+  rows.value = [{ id: 's1', here: true, owner: 'me', tags: [] }, { id: 's2', here: true, owner: 'me', tags: [] }]
   Object.assign(window, { __TAURI_INTERNALS__: {} })
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(mac)
   useEngines.setState({ active: LOCAL })
@@ -68,10 +68,10 @@ afterEach(() => {
 })
 
 /** Mounts chat s1's ⋯ menu, opens it, and returns its item labels with a click on any of them. */
-async function menu() {
+async function menu(session = 's1') {
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
-  await act(async () => root.render(h(QueryClientProvider, { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) }, h(SessionMenu, { session: 's1' }))))
+  await act(async () => root.render(h(QueryClientProvider, { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) }, h(SessionMenu, { session }))))
   await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Session menu"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
   const labels = await vi.waitFor(() => {
     const all = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((m) => m.textContent ?? '')
@@ -146,4 +146,25 @@ test('clicking New CLI session types plain `t`', async () => {
   await vi.waitFor(() => expect(shellInput).toHaveBeenCalledTimes(1))
   expect((shellInput.mock.calls[0] as unknown as [string, string])[1]).toBe('t\r')
   await m.close()
+})
+
+test('Open in CLI for chat s2 still opens its tile and types `t --resume s2` after s1 opened in the CLI and a New CLI session tab', async () => {
+  tiling(['s1'])
+  let m = await menu('s1')
+  await m.click('Open in CLI')
+  await vi.waitFor(() => expect(shellInput).toHaveBeenCalledTimes(1))
+  m = await menu('s1')
+  await m.click('New CLI session')
+  await vi.waitFor(() => expect(shellInput).toHaveBeenCalledTimes(2))
+  expect(engineShell).toHaveBeenCalledTimes(2)
+
+  usePanes.getState().show('s2')
+  m = await menu('s2')
+  await m.click('Open in CLI')
+  await vi.waitFor(() => expect(shellInput).toHaveBeenCalledTimes(3))
+  expect(engineShell).toHaveBeenCalledTimes(3)
+  const [shell, text] = shellInput.mock.calls[2] as unknown as [string, string]
+  expect(text).toBe('t --resume s2\r')
+  const term = useUserTerminals.getState().terminals.find((t) => t.shell === shell)!
+  expect(usePanes.getState().leaves).toContain(tileLeaf(tileId('view', '', terminalPath(term))))
 })

@@ -1,25 +1,46 @@
+import { invoke } from '@tauri-apps/api/core'
 import { notify as toast } from '@/lib/notify'
 import { isMobileLayout, useIsMobile } from '@/hooks/use-mobile'
 import { LOCAL, useEngines } from '@/link/engines'
-import { isDesktop } from '@/lib/platform'
+import { clearPendingDrop, hasPendingDrop, openStandalonePayload, payloadLeafAndSpec, usePanes } from '@/lib/panes'
+import { container, isDesktop } from '@/lib/platform'
 import type { RpcClient } from '@/rpc/client'
-import type { UserTerminal } from '@/store/terminals'
+import { terminalPath, type UserTerminal } from '@/store/terminals'
 import { createUserTerminal, type EngineShellApi, type TerminalNavigate } from './CreateTerminal'
 
 /** The longest a fresh shell is waited on for its first output before the command is typed anyway. */
 export const SHELL_READY_MS = 3000
 
+/** The longest a tile queued for a workspace that is not mounted yet (`pendingDrop`) is waited on to be laid out. */
+export const TILE_READY_MS = 2000
+
 /** Ids the engine mints are UUIDs or `[A-Za-z0-9_-]` words; the id is typed into a shell, so nothing else gets through. */
 const SAFE_ID = /^[A-Za-z0-9_-]+$/
 
 /**
- * The line typed into the new terminal: `t --resume <id>` opens that session in the TUI, plain `t` a new one.
- * `null` for an id that could carry shell syntax. `t` is the CLI's own name (`crates/theuth` `#[command(name = "t")]`);
- * no RPC reports the engine's executable path to the UI, so it is looked up on the shell's PATH.
+ * The line typed into the new terminal: `<cli> --resume <id>` opens that session in the TUI, plain `<cli>` a new one.
+ * `null` for an id that could carry shell syntax. `bin` is the CLI the app bundles (`cliPath`), single-quoted for a
+ * POSIX shell (a path may hold spaces or a `'`); without it the CLI's own name `t` (`crates/theuth`
+ * `#[command(name = "t")]`) is looked up on the shell's PATH, which may be an older install.
  */
-export function cliCommand(sessionId?: string): string | null {
-  if (sessionId === undefined) return 't'
-  return SAFE_ID.test(sessionId) ? `t --resume ${sessionId}` : null
+export function cliCommand(sessionId?: string, bin?: string): string | null {
+  if (sessionId !== undefined && !SAFE_ID.test(sessionId)) return null
+  const exe = bin ? `'${bin.replaceAll("'", "'\\''")}'` : 't'
+  return sessionId === undefined ? exe : `${exe} --resume ${sessionId}`
+}
+
+/**
+ * The bundled CLI's absolute path from the desktop shell's `cli_path` command; `undefined` (bare `t`) on Windows (the
+ * shell is PowerShell or cmd, whose quoting differs and is not known here), without the command, or without the file.
+ */
+async function cliPath(): Promise<string | undefined> {
+  if (container() === 'windows') return undefined
+  try {
+    const path = await invoke<string | null>('cli_path')
+    return typeof path === 'string' && path !== '' ? path : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /** This device runs its own engine in a desktop shell and that engine is the one in use: the shell opens beside the app. */
@@ -30,6 +51,26 @@ export function useCanOpenInCli(): boolean {
   const mobile = useIsMobile()
   const active = useEngines((s) => s.active)
   return isDesktop() && !mobile && active === LOCAL
+}
+
+/**
+ * `term`'s tile is laid out, or `term` has its own page: `createUserTerminal` normally did that. A tile still queued for
+ * a workspace that is not mounted gets `TILE_READY_MS` for the route to land; one that is missing from a mounted
+ * workspace is opened directly. `false` when none of that worked (the queue is then dropped, so no tile appears later).
+ */
+async function tileOpened(term: UserTerminal): Promise<boolean> {
+  const payload = { kind: 'view', path: terminalPath(term), title: term.name } as const
+  const { leaf } = payloadLeafAndSpec(payload)
+  const laid = () => usePanes.getState().leaves.includes(leaf)
+  const deadline = Date.now() + TILE_READY_MS
+  while (usePanes.getState().ws === null && hasPendingDrop() && !laid() && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 50))
+  }
+  if (laid()) return true
+  // No workspace and nothing queued: the terminal's own page took over (no chat to tile beside).
+  if (usePanes.getState().ws === null && !hasPendingDrop()) return true
+  clearPendingDrop()
+  return openStandalonePayload(payload, { select: true }) !== null && laid()
 }
 
 /** Resolves on the shell's first output (its prompt), or after `ms`; never rejects. */
@@ -73,8 +114,7 @@ export async function openInCli(o: {
   machine?: string
   sessionId?: string
 }): Promise<UserTerminal | null> {
-  const command = cliCommand(o.sessionId)
-  if (command === null) {
+  if (cliCommand(o.sessionId) === null) {
     toast.error('Cannot open this session in the CLI: its id has unexpected characters.')
     return null
   }
@@ -91,6 +131,11 @@ export async function openInCli(o: {
       o.navigate,
       { isMobile: false },
     )
+    if (!(await tileOpened(term))) {
+      toast.error('Could not open the terminal tile.')
+      return null
+    }
+    const command = cliCommand(o.sessionId, await cliPath())
     if (o.client) await firstOutput(o.client, term.shell, term.engine, SHELL_READY_MS)
     await o.api.shell_input(term.shell, `${command}\r`, null, term.engine)
   } catch (e) {
