@@ -140458,6 +140458,11 @@
             "minimum": 0,
             "type": "integer"
           },
+          "suggestions": {
+            "default": false,
+            "description": "Whether person-typed turns in this agent's desk publish \"What's next?\"\nreply suggestions (`true` by default for `theuth`, `false` for hired agents).",
+            "type": "boolean"
+          },
           "tail_high_bytes": {
             "default": null,
             "description": "201 §4.2: per-agent fixed high mark in bytes (16_000..=512_000), above the low one.",
@@ -141801,6 +141806,11 @@
             "minimum": 0,
             "type": "integer"
           },
+          "suggestions": {
+            "default": false,
+            "description": "Whether person-typed turns in this agent's desk publish \"What's next?\"\nreply suggestions (`true` by default for `theuth`, `false` for hired agents).",
+            "type": "boolean"
+          },
           "tail_high_bytes": {
             "default": null,
             "description": "201 §4.2: per-agent fixed high mark in bytes (16_000..=512_000), above the low one.",
@@ -141898,6 +141908,7 @@
           "memory_model",
           "memory_effort",
           "streams",
+          "suggestions",
           "body"
         ],
         "type": "object"
@@ -144341,6 +144352,11 @@
             "maximum": 255,
             "minimum": 0,
             "type": "integer"
+          },
+          "suggestions": {
+            "default": false,
+            "description": "Whether person-typed turns in this agent's desk publish \"What's next?\"\nreply suggestions (`true` by default for `theuth`, `false` for hired agents).",
+            "type": "boolean"
           },
           "tail_high_bytes": {
             "default": null,
