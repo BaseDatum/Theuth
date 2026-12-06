@@ -158,6 +158,7 @@ pub mod repl;
 pub mod search;
 pub mod sensor;
 pub mod session_read;
+pub mod space_tools;
 pub mod shells;
 pub mod skills;
 pub mod snap;
@@ -1390,6 +1391,9 @@ pub struct SessionRead {
     pub summary: SessionSummary,
     /// Every history entry, oldest first.
     pub history: Vec<HistoryEntry>,
+    /// Active Spaces whose project set contains `summary.project` (Main is implied and omitted).
+    #[serde(default)]
+    pub spaces: Vec<String>,
 }
 
 /// `ask` → `Result<(), String>`: set a session's title by hand and announce it

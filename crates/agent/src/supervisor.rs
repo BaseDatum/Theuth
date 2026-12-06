@@ -11086,9 +11086,11 @@ async fn read_session(
     if let Ok(channels) = store.channels(session).await {
         mark_channels(&mut out, &channels);
     }
+    let spaces = crate::space_tools::spaces_for_project(store, summary.project.as_deref()).await;
     Ok(SessionRead {
         summary,
         history: out.into_iter().map(|(_, e)| e).collect(),
+        spaces,
     })
 }
 
@@ -16468,6 +16470,12 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         let _ = reg.ask(RegisterTool(Arc::new(ListModelsTool))).await;
         let _ = reg
             .ask(RegisterTool(Arc::new(crate::session_read::SessionReadTool)))
+            .await;
+        let _ = reg
+            .ask(RegisterTool(Arc::new(crate::space_tools::SpaceListTool)))
+            .await;
+        let _ = reg
+            .ask(RegisterTool(Arc::new(crate::space_tools::SessionMoveTool)))
             .await;
         let _ = reg
             .ask(RegisterTool(Arc::new(crate::shells::NodeShellTool)))

@@ -86,6 +86,11 @@ pub fn install_forward_hooks(hooks: ForwardHooks) {
     HOOKS.get_or_init(|| hooks);
 }
 
+/// Whether forwarding hooks have been installed (false only in isolated unit tests).
+pub(crate) fn hooks_installed() -> bool {
+    HOOKS.get().is_some()
+}
+
 pub(crate) fn hooks() -> &'static ForwardHooks {
     HOOKS
         .get()

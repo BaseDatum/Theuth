@@ -1622,6 +1622,7 @@
             parent: None,
             root: None,
             project: None,
+            spaces: Vec::new(),
         }
     }
 
