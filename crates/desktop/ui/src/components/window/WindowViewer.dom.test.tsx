@@ -111,7 +111,7 @@ function createFakeClient(reply: WindowOpenReply) {
 
 function dispatchPointer(
   target: EventTarget,
-  type: 'pointerdown' | 'pointerup' | 'pointermove',
+  type: 'pointerdown' | 'pointerup' | 'pointermove' | 'pointerenter' | 'pointerleave' | 'pointercancel',
   init: { clientX: number; clientY: number; button?: number; detail?: number; pointerType?: string },
 ) {
   const ev = new MouseEvent(type, {
@@ -716,5 +716,154 @@ describe('direct touch fixes', () => {
     await act(async () => touch(viewport, 'touchstart', [a(150)], [a(150)]))
     await act(async () => touch(viewport, 'touchend', [], [a(150)]))
     expect(mouseMsgs(ws)).toEqual(['mouse_down:left:1@100,150', 'mouse_up:left:1@100,150'])
+  })
+})
+
+describe('move gate: moves are sent only while theuth has focus and the pointer is over the canvas', () => {
+  const moves = (ws: FakeWebSocket) => mouseMsgs(ws).filter((m) => m.startsWith('move@'))
+  const focusState = (focused: boolean) => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(focused)
+    window.dispatchEvent(new Event(focused ? 'focus' : 'blur'))
+  }
+  const move = (viewport: HTMLElement, x = 100, y = 120) => dispatchPointer(viewport, 'pointermove', { clientX: x, clientY: y })
+
+  async function mountGate() {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const m = await mountViewer()
+    vi.spyOn(m.canvas, 'getBoundingClientRect').mockReturnValue(rect500())
+    return m
+  }
+
+  test('focused with the pointer over the canvas: a mouse move is sent', async () => {
+    const { ws, viewport } = await mountGate()
+    await act(async () => {
+      dispatchPointer(viewport, 'pointerenter', { clientX: 100, clientY: 120 })
+      move(viewport)
+    })
+    await flushRaf()
+    expect(moves(ws)).toEqual(['move@100,120'])
+  })
+
+  test('unfocused window: pointermove sends nothing and schedules no frame', async () => {
+    const { ws, viewport } = await mountGate()
+    await act(async () => focusState(false))
+    rafQueue = []
+    await act(async () => move(viewport))
+    expect(rafQueue).toHaveLength(0)
+    await flushRaf()
+    expect(moves(ws)).toEqual([])
+  })
+
+  test('a hidden document sends nothing even if hasFocus is true', async () => {
+    const { ws, viewport } = await mountGate()
+    const vis = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')))
+    await act(async () => move(viewport))
+    await flushRaf()
+    expect(moves(ws)).toEqual([])
+    vis.mockReturnValue('visible')
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')))
+    await act(async () => move(viewport))
+    await flushRaf()
+    expect(moves(ws)).toEqual(['move@100,120'])
+  })
+
+  test('focus returning resumes on the next real move, with no synthetic move', async () => {
+    const { ws, viewport } = await mountGate()
+    await act(async () => {
+      dispatchPointer(viewport, 'pointerenter', { clientX: 100, clientY: 120 })
+      focusState(false)
+    })
+    await act(async () => focusState(true))
+    await flushRaf()
+    expect(moves(ws)).toEqual([])
+    await act(async () => move(viewport, 30, 40))
+    await flushRaf()
+    expect(moves(ws)).toEqual(['move@30,40'])
+  })
+
+  test('after pointerleave a move is dropped until pointerenter', async () => {
+    const { ws, viewport } = await mountGate()
+    await act(async () => {
+      dispatchPointer(viewport, 'pointerenter', { clientX: 100, clientY: 120 })
+      dispatchPointer(viewport, 'pointerleave', { clientX: 900, clientY: 120 })
+    })
+    rafQueue = []
+    await act(async () => move(viewport))
+    expect(rafQueue).toHaveLength(0)
+    await flushRaf()
+    expect(moves(ws)).toEqual([])
+    await act(async () => {
+      dispatchPointer(viewport, 'pointerenter', { clientX: 100, clientY: 120 })
+      move(viewport)
+    })
+    await flushRaf()
+    expect(moves(ws)).toEqual(['move@100,120'])
+  })
+
+  test('a move whose target is outside the canvas is dropped', async () => {
+    const { ws, viewport } = await mountGate()
+    await act(async () => {
+      dispatchPointer(viewport, 'pointerenter', { clientX: 100, clientY: 120 })
+      dispatchPointer(document.body, 'pointermove', { clientX: 100, clientY: 120 })
+    })
+    await flushRaf()
+    expect(moves(ws)).toEqual([])
+  })
+
+  test('a frame already scheduled when focus is lost sends nothing', async () => {
+    const { ws, viewport } = await mountGate()
+    await act(async () => {
+      dispatchPointer(viewport, 'pointerenter', { clientX: 100, clientY: 120 })
+      move(viewport)
+    })
+    expect(rafQueue).toHaveLength(1)
+    await act(async () => focusState(false))
+    expect(cancelAnimationFrame).toHaveBeenCalled()
+    await flushRaf()
+    expect(moves(ws)).toEqual([])
+  })
+
+  test('a frame already scheduled when the pointer leaves sends nothing', async () => {
+    const { ws, viewport } = await mountGate()
+    await act(async () => {
+      dispatchPointer(viewport, 'pointerenter', { clientX: 100, clientY: 120 })
+      move(viewport)
+      dispatchPointer(viewport, 'pointerleave', { clientX: 900, clientY: 120 })
+    })
+    await flushRaf()
+    expect(moves(ws)).toEqual([])
+  })
+
+  test('a held-button drag keeps moving after the pointer leaves, but not after blur; buttons are never gated', async () => {
+    const { ws, viewport } = await mountGate()
+    await act(async () => {
+      dispatchPointer(viewport, 'pointerenter', { clientX: 100, clientY: 120 })
+      dispatchPointer(viewport, 'pointerdown', { clientX: 100, clientY: 120 })
+      dispatchPointer(viewport, 'pointerleave', { clientX: 900, clientY: 120 })
+    })
+    await act(async () => move(viewport, 200, 220))
+    await flushRaf()
+    expect(moves(ws)).toEqual(['move@200,220'])
+    await act(async () => focusState(false))
+    await act(async () => move(viewport, 300, 320))
+    await flushRaf()
+    expect(moves(ws)).toEqual(['move@200,220'])
+    // Release while unfocused still goes out.
+    await act(async () => dispatchPointer(viewport, 'pointerup', { clientX: 300, clientY: 320 }))
+    expect(mouseMsgs(ws).at(-1)).toBe('mouse_up:left:1@300,320')
+  })
+
+  test('listeners are removed on unmount', async () => {
+    const add = vi.spyOn(window, 'addEventListener')
+    const remove = vi.spyOn(window, 'removeEventListener')
+    await mountGate()
+    const added = add.mock.calls.filter(([t]) => t === 'blur' || t === 'focus').length
+    expect(added).toBeGreaterThan(0)
+    await act(async () => {
+      root!.unmount()
+    })
+    root = null
+    expect(remove.mock.calls.filter(([t]) => t === 'blur' || t === 'focus')).toHaveLength(added)
   })
 })

@@ -37,6 +37,7 @@ import { cn } from '@/lib/utils'
 import { LinkWindowChannel } from '@/link/window-channel'
 import { useConnection } from '@/store/connection'
 import { WindowVideoDecoder, probeCodecs } from './decoder'
+import { useMoveGate } from './useMoveGate'
 import {
   type ClientControlMsg,
   type CodecKind,
@@ -1087,6 +1088,16 @@ export function WindowViewer({
   const pendingWheelRef = useRef<{ x: number; y: number; dx: number; dy: number; pixel_delta: boolean; modifiers: KeyModifiers } | null>(null)
   const wheelRafRef = useRef<number | null>(null)
 
+  // Focus lost / pointer left or cancelled: drop the scheduled move frame and its coordinates.
+  const dropPendingMove = useCallback(() => {
+    pendingMoveRef.current = null
+    if (moveRafRef.current !== null) {
+      cancelAnimationFrame(moveRafRef.current)
+      moveRafRef.current = null
+    }
+  }, [])
+  const moveGate = useMoveGate(containerRef, dropPendingMove)
+
   useEffect(() => {
     return () => {
       if (moveRafRef.current !== null) cancelAnimationFrame(moveRafRef.current)
@@ -1184,6 +1195,7 @@ export function WindowViewer({
   const handlePointerMove = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
       if (!interactive || e.pointerType === 'touch') return
+      if (!moveGate.allowMove(e.target)) return
       const pt = projectPointer(e.clientX, e.clientY)
       if (!pt) return
       pendingMoveRef.current = pt
@@ -1196,7 +1208,7 @@ export function WindowViewer({
         })
       }
     },
-    [interactive, projectPointer, sendInput],
+    [interactive, projectPointer, sendInput, moveGate],
   )
 
   const handlePointerDown = useCallback(
@@ -1205,6 +1217,13 @@ export function WindowViewer({
       const pt = projectPointer(e.clientX, e.clientY)
       if (!pt) return
       containerRef.current?.focus({ preventScroll: true })
+      // Capture keeps a drag's moves (and its release) coming even when the pointer leaves the surface.
+      try {
+        e.currentTarget.setPointerCapture?.(e.pointerId)
+      } catch {
+        /* pointer already gone */
+      }
+      moveGate.beginDrag()
       const button = mouseButtonOf(e.button)
       const clickCount = clickTrackerRef.current.onPointerDown(button, e.clientX, e.clientY, Date.now(), e.detail)
       sendInput({
@@ -1222,6 +1241,7 @@ export function WindowViewer({
   const handlePointerUp = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
       if (!interactive || e.pointerType === 'touch') return
+      moveGate.endDrag()
       const button = mouseButtonOf(e.button)
       const clickCount = clickTrackerRef.current.onPointerUp(button, e.detail)
       const pt = projectPointer(e.clientX, e.clientY)
@@ -1235,7 +1255,7 @@ export function WindowViewer({
         modifiers: modifiersOf(e),
       })
     },
-    [interactive, projectPointer, sendInput],
+    [interactive, projectPointer, sendInput, moveGate],
   )
 
   // Non-passive native wheel listener so `preventDefault()` suppresses host/page scrolling (§4.2).
