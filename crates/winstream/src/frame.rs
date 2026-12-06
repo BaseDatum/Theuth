@@ -519,6 +519,19 @@ pub struct ErrorPayload {
     pub recoverable: bool,
 }
 
+/// Point inside a window, as fractions of its bounds (origin top-left), where the host should
+/// warp the real pointer after a [`ClientControlMsg::Focus`].
+///
+/// Values outside `0.0..=1.0` are clamped by the host; NaN falls back to `0.5`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct PointerTarget {
+    /// Horizontal fraction of the window width (`0.0` = left edge).
+    pub x: f64,
+    /// Vertical fraction of the window height (`0.0` = top edge).
+    pub y: f64,
+}
+
 /// Client-to-server control message sent inside `FrameType::ClientControl (0x10)`
 /// on loopback WS / Link Mode 4 and length-prefixed JSON on iroh `ALPN_WINDOW` (§3.5).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -542,6 +555,10 @@ pub enum ClientControlMsg {
         /// When true, restore the window onto the main display before focusing.
         #[serde(default)]
         pop_out: bool,
+        /// When set, also warp the host's real pointer to this point of the window after the
+        /// raise, so the user's next click lands in it. Best-effort; absent means no movement.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warp_to: Option<PointerTarget>,
     },
     /// Switch between background `pid` and hardware-cursor `hid` control modes.
     ControlMode {
@@ -617,6 +634,54 @@ impl WindowOpenAck {
 mod tests {
     use super::*;
     use crate::host::{EncoderBackend, HostPlatform};
+
+    #[test]
+    fn focus_warp_to_round_trips_and_is_omitted_when_absent() {
+        let with = ClientControlMsg::Focus {
+            pop_out: false,
+            warp_to: Some(PointerTarget { x: 0.5, y: 0.25 }),
+        };
+        let json = serde_json::to_value(&with).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"op":"focus","pop_out":false,"warp_to":{"x":0.5,"y":0.25}})
+        );
+        assert_eq!(serde_json::from_value::<ClientControlMsg>(json).unwrap(), with);
+
+        let without = ClientControlMsg::Focus {
+            pop_out: true,
+            warp_to: None,
+        };
+        let json = serde_json::to_value(&without).unwrap();
+        assert_eq!(json, serde_json::json!({"op":"focus","pop_out":true}));
+        assert_eq!(
+            serde_json::from_value::<ClientControlMsg>(json).unwrap(),
+            without
+        );
+    }
+
+    #[test]
+    fn focus_parses_old_and_future_shapes() {
+        let old: ClientControlMsg = serde_json::from_str(r#"{"op":"focus"}"#).unwrap();
+        assert_eq!(
+            old,
+            ClientControlMsg::Focus {
+                pop_out: false,
+                warp_to: None
+            }
+        );
+        let extra: ClientControlMsg = serde_json::from_str(
+            r#"{"op":"focus","pop_out":true,"warp_to":{"x":1.0,"y":0.0},"future":[1,2]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            extra,
+            ClientControlMsg::Focus {
+                pop_out: true,
+                warp_to: Some(PointerTarget { x: 1.0, y: 0.0 })
+            }
+        );
+    }
 
     #[test]
     fn header_32_byte_big_endian_round_trip() {

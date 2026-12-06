@@ -4086,7 +4086,10 @@ mod tests {
         // Client -> Server control message on Stream 0.
         write_be_json(
             &mut ctrl_send,
-            &winstream::ClientControlMsg::Focus { pop_out: true },
+            &winstream::ClientControlMsg::Focus {
+                pop_out: true,
+                warp_to: Some(winstream::PointerTarget { x: 0.5, y: 0.5 }),
+            },
         )
         .await
         .unwrap();
@@ -4096,7 +4099,13 @@ mod tests {
             .unwrap();
         let got_msg: winstream::ClientControlMsg =
             serde_json::from_slice(&got_in.payload).unwrap();
-        assert_eq!(got_msg, winstream::ClientControlMsg::Focus { pop_out: true });
+        assert_eq!(
+            got_msg,
+            winstream::ClientControlMsg::Focus {
+                pop_out: true,
+                warp_to: Some(winstream::PointerTarget { x: 0.5, y: 0.5 }),
+            }
+        );
 
         // Server -> Client GOP 1 (VideoConfig + VideoKey) on uni stream #1.
         let cfg = winstream::Frame::video_config(
