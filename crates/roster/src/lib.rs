@@ -8500,6 +8500,7 @@ mod tests {
                 chat: agent::MemoryMode::Epochs,
                 desk: agent::MemoryMode::Epochs,
                 meeting: agent::MemoryMode::Epochs,
+                subagent: None,
             }))
             .await
             .unwrap();

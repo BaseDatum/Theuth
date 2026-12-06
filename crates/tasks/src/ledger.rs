@@ -332,6 +332,40 @@ fn agent_name(o: &Owner) -> Option<&str> {
     }
 }
 
+/// Extract roster agent names explicitly mentioned with `@name` in `text`.
+///
+/// Only `@name` wakes an agent: `@` must not be preceded by an alphanumeric
+/// character (so `user@frontend.example` and `é@frontend` do not match), and
+/// the name is the maximal immediately following run of `[A-Za-z0-9_-]`,
+/// matched ASCII case-insensitively against `agents`. All slicing stays on
+/// UTF-8 char boundaries.
+fn mentioned_agents(text: &str, agents: &[String]) -> Vec<String> {
+    if agents.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut prev: Option<char> = None;
+    for (idx, ch) in text.char_indices() {
+        if ch == '@' && !prev.is_some_and(char::is_alphanumeric) {
+            let after = &text[idx + ch.len_utf8()..];
+            let end = after
+                .char_indices()
+                .find(|&(_, c)| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+                .map_or(after.len(), |(i, _)| i);
+            let candidate = &after[..end];
+            if !candidate.is_empty()
+                && let Some(agent) = agents.iter().find(|a| a.eq_ignore_ascii_case(candidate))
+                && seen.insert(agent.as_str())
+            {
+                out.push(agent.clone());
+            }
+        }
+        prev = Some(ch);
+    }
+    out
+}
+
 fn stamp(ms: u64) -> String {
     chrono::DateTime::from_timestamp_millis(ms as i64)
         .map(|t| {
@@ -2358,8 +2392,9 @@ impl Ledger {
 
     /// `task_comment` / `task_note`: a block in the thread. A comment wakes
     /// the owner (and the reviewer under review) unless they wrote it, plus
-    /// every agent named in it; a human comment clears the back-off. A
-    /// progress note bumps `checkout.progress_at` and wakes nobody.
+    /// every agent explicitly mentioned as `@name` (only `@name` wakes an
+    /// agent); a human comment clears the back-off. A progress note bumps
+    /// `checkout.progress_at` and wakes nobody.
     pub async fn comment(
         &self,
         id: &TaskId,
@@ -2447,15 +2482,11 @@ impl Ledger {
         {
             self.wake(&t, r, WakeReason::Comment, actor).await;
         }
-        // `@`-less mentions: a word that is an agent's name.
+        // Explicit `@name` mentions: only `@name` wakes an agent.
         if let Some(router) = &self.router {
             let me = actor.strip_prefix("agent:").unwrap_or("");
-            let words: HashSet<String> = text
-                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-                .map(str::to_ascii_lowercase)
-                .collect();
-            for a in router.agents() {
-                if a != me && words.contains(&a) && woken.insert(a.clone()) {
+            for a in mentioned_agents(text, &router.agents()) {
+                if !a.eq_ignore_ascii_case(me) && woken.insert(a.clone()) {
                     self.wake(&t, &Owner::Agent(a), WakeReason::Mention, actor)
                         .await;
                 }
@@ -3747,6 +3778,266 @@ impl Ledger {
         )
         .await;
         Ok(())
+    }
+}
+
+/// Query parameters for `task_list` (visibility-filtered board query).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TaskListQuery {
+    /// Exact project label filter.
+    pub project: Option<String>,
+    /// Allowed task states.
+    pub state: Option<Vec<TaskState>>,
+    /// Exact owner filter.
+    pub owner: Option<Owner>,
+    /// Exact reviewer filter.
+    pub reviewer: Option<Owner>,
+    /// Exact parent task id filter.
+    pub parent: Option<TaskId>,
+    /// Maximum number of rows to return.
+    pub limit: usize,
+}
+
+/// Result of `task_list`.
+#[derive(Clone, Debug, Serialize, Deserialize, kameo::Reply)]
+pub struct TaskListPage {
+    /// Matching visible tasks, ordered by `updated_ms` descending.
+    pub tasks: Vec<Task>,
+    /// Total matching visible tasks before applying `limit`.
+    pub total: usize,
+    /// `true` when `total > tasks.len()`.
+    pub truncated: bool,
+}
+
+/// Query parameters for `task_events` (visibility-filtered event timeline).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TaskEventsQuery {
+    /// Single task id (mutually exclusive with `project`).
+    pub task: Option<TaskId>,
+    /// Project label (mutually exclusive with `task`).
+    pub project: Option<String>,
+    /// Inclusive lower bound timestamp (ms since epoch).
+    pub since_ms: Option<u64>,
+    /// Allowed event kinds (`task_events.field`).
+    pub kinds: Option<Vec<String>>,
+    /// Maximum number of rows to return.
+    pub limit: usize,
+}
+
+/// One resolved event row returned by `task_events`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskEventRow {
+    /// Full task id.
+    pub task_id: String,
+    /// Event timestamp (ms since epoch).
+    pub at_ms: u64,
+    /// Actor (`user`, `agent:<name>`, `system`).
+    pub actor: String,
+    /// Event kind (`comment`, `note`, `state`, `owner`, `wake`, `checkout`, …).
+    pub kind: String,
+    /// Full comment/note text when present in `task_thread_entries`, else `before`/`after`.
+    pub text: String,
+    /// `true` when a comment/note fell back to the 80-char `task_events.after` snippet.
+    pub truncated: bool,
+}
+
+/// Result of `task_events`.
+#[derive(Clone, Debug, Serialize, Deserialize, kameo::Reply)]
+pub struct TaskEventsPage {
+    /// Matching events, ordered by `at_ms` ascending.
+    pub events: Vec<TaskEventRow>,
+    /// Total matching events before applying `limit`.
+    pub total: usize,
+    /// `true` when `total > events.len()`.
+    pub truncated: bool,
+}
+
+fn snippet_80(text: &str) -> String {
+    text.lines().next().unwrap_or("").chars().take(80).collect()
+}
+
+fn format_event_diff(before: Option<&str>, after: Option<&str>) -> String {
+    match (before, after) {
+        (Some(b), Some(a)) => format!("{b} → {a}"),
+        (None, Some(a)) => a.to_owned(),
+        (Some(b), None) => format!("{b} → ∅"),
+        (None, None) => String::new(),
+    }
+}
+
+impl Ledger {
+    /// Whether `actor` may read `t`: the user, `system`, and `agent:theuth` see everything;
+    /// any other agent sees tasks owned by or reviewed by itself or by any agent that reports
+    /// (transitively) to it via `DeskRouter::manager_of`.
+    pub fn can_see(&self, actor: &str, t: &Task) -> bool {
+        if is_user(actor)
+            || actor == "system"
+            || actor.strip_prefix("agent:") == Some(UNCAPPED_AGENT)
+        {
+            return true;
+        }
+        let Some(agent) = actor.strip_prefix("agent:") else {
+            return false;
+        };
+        self.in_line(agent, &t.owner) || t.reviewer.as_ref().is_some_and(|r| self.in_line(agent, r))
+    }
+
+    /// Visibility-filtered `task_list` query ordered by `updated_ms` descending.
+    pub async fn list_visible(&self, query: &TaskListQuery, actor: &str) -> R<TaskListPage> {
+        let filter = TaskFilter {
+            owner: query.owner.as_ref().map(ToString::to_string),
+            state: query.state.clone(),
+            engine: None,
+            project: query.project.clone(),
+            here: false,
+        };
+        let mut tasks = self.store.list(&filter).await.map_err(db)?;
+        tasks.retain(|t| {
+            if !self.can_see(actor, t) {
+                return false;
+            }
+            if let Some(p) = &query.parent
+                && t.parent.as_ref() != Some(p)
+            {
+                return false;
+            }
+            if let Some(rev) = &query.reviewer {
+                let matches_rev = match &t.reviewer {
+                    Some(r) => r == rev,
+                    None => &self.effective_reviewer(t, None) == rev,
+                };
+                if !matches_rev {
+                    return false;
+                }
+            }
+            true
+        });
+        tasks.sort_by(|a, b| {
+            b.updated_ms
+                .cmp(&a.updated_ms)
+                .then_with(|| b.id.0.cmp(&a.id.0))
+        });
+        let total = tasks.len();
+        let truncated = total > query.limit;
+        tasks.truncate(query.limit);
+        Ok(TaskListPage {
+            tasks,
+            total,
+            truncated,
+        })
+    }
+
+    /// Visibility-filtered `task_events` timeline ordered by `at_ms` ascending, enriching
+    /// `comment` and `note` rows with full text from `task_thread_entries` when present.
+    pub async fn events_visible(&self, query: &TaskEventsQuery, actor: &str) -> R<TaskEventsPage> {
+        let task_ids = match (&query.task, &query.project) {
+            (Some(id), None) => {
+                let t = self.load(id).await?;
+                if !self.can_see(actor, &t) {
+                    return Err(format!(
+                        "task {} is outside your reporting line",
+                        short(&t.id)
+                    ));
+                }
+                vec![t.id]
+            }
+            (None, Some(project)) => {
+                let filter = TaskFilter {
+                    project: Some(project.clone()),
+                    ..Default::default()
+                };
+                self.store
+                    .list(&filter)
+                    .await
+                    .map_err(db)?
+                    .into_iter()
+                    .filter(|t| self.can_see(actor, t))
+                    .map(|t| t.id)
+                    .collect()
+            }
+            (Some(_), Some(_)) => {
+                return Err("pass exactly one of `task` or `project`, not both".to_owned());
+            }
+            (None, None) => {
+                return Err("pass exactly one of `task` or `project`".to_owned());
+            }
+        };
+        if task_ids.is_empty() {
+            return Ok(TaskEventsPage {
+                events: Vec::new(),
+                total: 0,
+                truncated: false,
+            });
+        }
+        let raw_events = self
+            .store
+            .events_for_tasks(&task_ids, query.since_ms, query.kinds.as_deref())
+            .await
+            .map_err(db)?;
+        let need_entries = raw_events
+            .iter()
+            .any(|e| e.field == "comment" || e.field == "note");
+        let mut entry_map: HashMap<(String, u64, String, String), Vec<String>> = HashMap::new();
+        if need_entries {
+            let entries = self
+                .store
+                .comment_thread_entries_for_tasks(&task_ids, query.since_ms)
+                .await
+                .map_err(db)?;
+            for entry in entries {
+                entry_map
+                    .entry((entry.task.0, entry.at_ms, entry.actor, entry.kind))
+                    .or_default()
+                    .push(entry.text);
+            }
+        }
+        let mut rows = Vec::with_capacity(raw_events.len());
+        for ev in raw_events {
+            let (text, truncated) = if ev.field == "comment" || ev.field == "note" {
+                let key = (
+                    ev.task.0.clone(),
+                    ev.at_ms,
+                    ev.actor.clone(),
+                    ev.field.clone(),
+                );
+                if let Some(bucket) = entry_map.get_mut(&key)
+                    && !bucket.is_empty()
+                {
+                    let idx = ev
+                        .after
+                        .as_deref()
+                        .and_then(|after| bucket.iter().position(|t| snippet_80(t) == after))
+                        .unwrap_or(0);
+                    (bucket.remove(idx), false)
+                } else {
+                    (
+                        format_event_diff(ev.before.as_deref(), ev.after.as_deref()),
+                        true,
+                    )
+                }
+            } else {
+                (
+                    format_event_diff(ev.before.as_deref(), ev.after.as_deref()),
+                    false,
+                )
+            };
+            rows.push(TaskEventRow {
+                task_id: ev.task.0,
+                at_ms: ev.at_ms,
+                actor: ev.actor,
+                kind: ev.field,
+                text,
+                truncated,
+            });
+        }
+        let total = rows.len();
+        let truncated = total > query.limit;
+        rows.truncate(query.limit);
+        Ok(TaskEventsPage {
+            events: rows,
+            total,
+            truncated,
+        })
     }
 }
 
@@ -5682,11 +5973,11 @@ pub(crate) mod tests {
     async fn comment_wakes_owner_reviewer_and_mentions() {
         let mut r = rig().await;
         let t = r.task("agent:ops").await;
-        // the owner's own comment wakes nobody; a mention of lead does
+        // the owner's own comment wakes nobody; an explicit @lead mention does
         r.ledger
             .comment(
                 &t.id,
-                "asking lead about this",
+                "asking @lead about this",
                 false,
                 "agent:ops",
                 Some("s-ops"),
@@ -9612,6 +9903,208 @@ pub(crate) mod tests {
         assert!(
             err.contains("conflict: checked out by s-ops on mac (epoch 1)"),
             "{err}"
+        );
+    }
+
+    async fn rig_with_frontend() -> Rig {
+        let mut r = rig().await;
+        let mut router = MemRouter::default();
+        router.managers.insert("ops".into(), "lead".into());
+        router.managers.insert("frontend".into(), "lead".into());
+        router.sessions.insert("s-ops".into(), "ops".into());
+        router.sessions.insert("s-lead".into(), "lead".into());
+        router
+            .sessions
+            .insert("s-frontend".into(), "frontend".into());
+        router.sessions.insert("s-desk-ops".into(), "ops".into());
+        let router = Arc::new(router);
+        r.ledger.router = Some(router.clone());
+        r.router = router;
+        r
+    }
+
+    #[tokio::test]
+    async fn comment_with_bare_agent_name_does_not_wake_it() {
+        let mut r = rig_with_frontend().await;
+        let t = r.task("agent:ops").await;
+        r.ledger
+            .comment(
+                &t.id,
+                "frontend `anthropic/claude-sonnet-5-5`, backends look fine",
+                false,
+                "agent:ops",
+                Some("s-ops"),
+            )
+            .await
+            .unwrap();
+        let wakes: Vec<_> = r
+            .ledger
+            .wakes()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| (w.agent, w.reason))
+            .collect();
+        assert!(
+            !wakes
+                .iter()
+                .any(|(a, reason)| a == "frontend" && *reason == WakeReason::Mention),
+            "bare word 'frontend' must not create a Mention wake: {wakes:?}"
+        );
+        let doc = t.thread.clone().unwrap();
+        let blocks = r.thread.0.lock().unwrap().get(&doc).cloned().unwrap();
+        assert!(
+            !blocks.iter().any(|b| b.contains("woke frontend")),
+            "bare word 'frontend' must not record a wake line: {blocks:?}"
+        );
+
+        // User comment with bare agent name still wakes the owner (Comment), never frontend (Mention).
+        r.ledger
+            .comment(&t.id, "plain note about frontend", false, "user", None)
+            .await
+            .unwrap();
+        let wakes: Vec<_> = r
+            .ledger
+            .wakes()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| (w.agent, w.reason))
+            .collect();
+        assert!(wakes.contains(&("ops".into(), WakeReason::Comment)));
+        assert!(
+            !wakes
+                .iter()
+                .any(|(a, reason)| a == "frontend" && *reason == WakeReason::Mention),
+            "user comment with bare 'frontend' must not wake frontend: {wakes:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn comment_with_at_mention_wakes_agent() {
+        let mut r = rig_with_frontend().await;
+        let t = r.task("agent:ops").await;
+
+        // Email-like `@` preceded by alphanumeric, Unicode alphanumeric before `@`,
+        // and non-matching prefix `@frontend_x` must not wake frontend.
+        r.ledger
+            .comment(
+                &t.id,
+                "email user@frontend.example, é@frontend, and @frontend_x",
+                false,
+                "agent:ops",
+                Some("s-ops"),
+            )
+            .await
+            .unwrap();
+        let wakes_before: Vec<_> = r
+            .ledger
+            .wakes()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| (w.agent, w.reason))
+            .collect();
+        assert!(
+            !wakes_before
+                .iter()
+                .any(|(a, reason)| a == "frontend" && *reason == WakeReason::Mention),
+            "non-mention @ forms must not wake frontend: {wakes_before:?}"
+        );
+
+        // Explicit `@frontend` wakes frontend with WakeReason::Mention; self-mention `@ops` does not wake ops.
+        r.ledger
+            .comment(
+                &t.id,
+                "@frontend please look (cc @ops)",
+                false,
+                "agent:ops",
+                Some("s-ops"),
+            )
+            .await
+            .unwrap();
+        let wakes_after: Vec<_> = r
+            .ledger
+            .wakes()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| (w.agent, w.reason))
+            .collect();
+        assert!(
+            wakes_after.contains(&("frontend".into(), WakeReason::Mention)),
+            "explicit @frontend must wake frontend with Mention: {wakes_after:?}"
+        );
+        assert!(
+            !wakes_after.contains(&("ops".into(), WakeReason::Mention)),
+            "actor self-mention must not wake actor: {wakes_after:?}"
+        );
+    }
+
+    #[test]
+    fn mentioned_agents_utf8_and_edge_cases() {
+        let agents: Vec<String> = vec!["frontend".into(), "ops".into(), "qa_lead".into()];
+        let empty: Vec<String> = Vec::new();
+        let with_hyphen: Vec<String> = vec!["frontend".into(), "frontend-x".into()];
+
+        // Bare words never match.
+        assert_eq!(mentioned_agents("frontend", &agents), empty);
+        assert_eq!(
+            mentioned_agents(
+                "frontend `anthropic/claude-sonnet-5-5`, backends look good",
+                &agents
+            ),
+            empty
+        );
+
+        // Standard explicit `@name` forms and ASCII case-insensitivity.
+        assert_eq!(
+            mentioned_agents("@frontend please look", &agents),
+            vec!["frontend"]
+        );
+        assert_eq!(mentioned_agents("@Frontend", &agents), vec!["frontend"]);
+        assert_eq!(mentioned_agents("(@frontend)", &agents), vec!["frontend"]);
+        assert_eq!(mentioned_agents("@frontend,", &agents), vec!["frontend"]);
+        assert_eq!(mentioned_agents("@@frontend", &agents), vec!["frontend"]);
+        assert_eq!(mentioned_agents("@qa_lead!", &agents), vec!["qa_lead"]);
+        assert_eq!(
+            mentioned_agents("[@frontend](agent:frontend)", &agents),
+            vec!["frontend"]
+        );
+        assert_eq!(mentioned_agents("<@frontend>", &agents), vec!["frontend"]);
+
+        // Trailing `@` and empty inputs do not match or panic.
+        assert_eq!(mentioned_agents("", &agents), empty);
+        assert_eq!(mentioned_agents("@", &agents), empty);
+        assert_eq!(mentioned_agents("trailing @", &agents), empty);
+        assert_eq!(mentioned_agents("@frontend", &empty), empty);
+
+        // Emails and alphanumeric-preceded `@` do not match.
+        assert_eq!(mentioned_agents("email a@frontend.dev", &agents), empty);
+        assert_eq!(mentioned_agents("user@frontend.example", &agents), empty);
+        assert_eq!(mentioned_agents("1@frontend", &agents), empty);
+
+        // Extended `[A-Za-z0-9_-]` tokens must match the whole token, not a prefix.
+        assert_eq!(mentioned_agents("@frontend-x", &agents), empty);
+        assert_eq!(mentioned_agents("@frontend_x", &agents), empty);
+        assert_eq!(
+            mentioned_agents("@frontend-x", &with_hyphen),
+            vec!["frontend-x"]
+        );
+
+        // UTF-8 multi-byte sweep around and directly before/after `@name`.
+        assert_eq!(mentioned_agents("é@frontend", &agents), empty);
+        assert_eq!(mentioned_agents("→@frontend ü", &agents), vec!["frontend"]);
+        assert_eq!(mentioned_agents("@frontendé", &agents), vec!["frontend"]);
+        assert_eq!(mentioned_agents("🔥@frontend", &agents), vec!["frontend"]);
+        assert_eq!(mentioned_agents("@frontend🔥", &agents), vec!["frontend"]);
+        assert_eq!(
+            mentioned_agents("🎉 @frontend 🎉", &agents),
+            vec!["frontend"]
+        );
+        assert_eq!(
+            mentioned_agents("héllo →@Frontend, 👋 @ops & @frontend!", &agents),
+            vec!["frontend", "ops"]
         );
     }
 }

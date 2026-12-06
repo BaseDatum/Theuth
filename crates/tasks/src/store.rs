@@ -918,6 +918,116 @@ impl Store {
         .await?;
         Ok(())
     }
+
+    /// Raw `task_events` rows across `tasks`, optionally bounded by `since_ms` (inclusive) and
+    /// `kinds` (`task_events.field`), ordered by `at_ms ASC, id ASC`.
+    pub async fn events_for_tasks(
+        &self,
+        tasks: &[TaskId],
+        since_ms: Option<u64>,
+        kinds: Option<&[String]>,
+    ) -> anyhow::Result<Vec<StoredTaskEvent>> {
+        if tasks.is_empty() || kinds.is_some_and(|k| k.is_empty()) {
+            return Ok(Vec::new());
+        }
+        let ids_json =
+            serde_json::to_string(&tasks.iter().map(|t| t.0.as_str()).collect::<Vec<_>>())?;
+        let kinds_json = kinds.map(serde_json::to_string).transpose()?;
+        type R = (String, i64, String, String, Option<String>, Option<String>);
+        let rows: Vec<R> = sqlx::query_as(
+            "SELECT task, at_ms, actor, field, before, after FROM task_events \
+             WHERE task IN (SELECT value FROM json_each(?1)) \
+               AND (?2 IS NULL OR at_ms >= ?2) \
+               AND (?3 IS NULL OR field IN (SELECT value FROM json_each(?3))) \
+             ORDER BY at_ms ASC, id ASC",
+        )
+        .bind(ids_json)
+        .bind(since_ms.map(|v| v as i64))
+        .bind(kinds_json)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(task, at_ms, actor, field, before, after)| StoredTaskEvent {
+                    task: TaskId(task),
+                    at_ms: at_ms as u64,
+                    actor,
+                    field,
+                    before,
+                    after,
+                },
+            )
+            .collect())
+    }
+
+    /// Raw `task_thread_entries` rows (`comment` and `note`) across `tasks`, optionally bounded
+    /// by `since_ms` (inclusive), ordered by `at_ms ASC, id ASC`.
+    pub async fn comment_thread_entries_for_tasks(
+        &self,
+        tasks: &[TaskId],
+        since_ms: Option<u64>,
+    ) -> anyhow::Result<Vec<StoredThreadEntry>> {
+        if tasks.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids_json =
+            serde_json::to_string(&tasks.iter().map(|t| t.0.as_str()).collect::<Vec<_>>())?;
+        type R = (String, i64, String, String, String);
+        let rows: Vec<R> = sqlx::query_as(
+            "SELECT task, at_ms, actor, kind, text FROM task_thread_entries \
+             WHERE task IN (SELECT value FROM json_each(?1)) \
+               AND kind IN ('comment', 'note') \
+               AND (?2 IS NULL OR at_ms >= ?2) \
+             ORDER BY at_ms ASC, id ASC",
+        )
+        .bind(ids_json)
+        .bind(since_ms.map(|v| v as i64))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(task, at_ms, actor, kind, text)| StoredThreadEntry {
+                task: TaskId(task),
+                at_ms: at_ms as u64,
+                actor,
+                kind,
+                text,
+            })
+            .collect())
+    }
+}
+
+/// One `task_events` row with its owning task id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredTaskEvent {
+    /// Full task id.
+    pub task: TaskId,
+    /// ms since epoch.
+    pub at_ms: u64,
+    /// Actor (`user`, `agent:<name>`, `system`).
+    pub actor: String,
+    /// Event field (`comment`, `note`, `state`, `owner`, `wake`, `checkout`, …).
+    pub field: String,
+    /// Previous value, if any.
+    pub before: Option<String>,
+    /// New value (or 80-char snippet for comments/notes), if any.
+    pub after: Option<String>,
+}
+
+/// One `task_thread_entries` row carrying full comment/note text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredThreadEntry {
+    /// Full task id.
+    pub task: TaskId,
+    /// ms since epoch.
+    pub at_ms: u64,
+    /// Actor (`user`, `agent:<name>`, `system`).
+    pub actor: String,
+    /// `comment` or `note`.
+    pub kind: String,
+    /// Full unclipped raw markdown text.
+    pub text: String,
 }
 
 #[cfg(test)]
