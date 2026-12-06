@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { RpcClient } from '@/rpc/client'
 import { useConnection } from '@/store/connection'
 import { WindowViewer } from './WindowViewer'
-import { type ClientControlMsg, FrameType, type WindowOpenReply, decodeWindowFrame } from './wire'
+import { type ClientControlMsg, FrameType, type WindowOpenReply, decodeWindowFrame, encodeWindowFrame } from './wire'
 
 class FakeWebSocket {
   static instances: FakeWebSocket[] = []
@@ -157,6 +157,8 @@ afterEach(async () => {
   container?.remove()
   container = null
   useConnection.setState({ client: null })
+  vi.useRealTimers()
+  localStorage.clear()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -168,13 +170,13 @@ async function flushRaf() {
   })
 }
 
-async function mountViewer(opts: { windowId?: string; reply?: WindowOpenReply } = {}) {
+async function mountViewer(opts: { windowId?: string; reply?: WindowOpenReply; active?: boolean } = {}) {
   const reply = opts.reply ?? makeOpenReply()
   const { client, calls } = createFakeClient(reply)
   useConnection.setState({ client })
   root = createRoot(container!)
   await act(async () => {
-    root!.render(createElement(WindowViewer, { windowId: opts.windowId ?? 'w-42', title: 'Editor', app: 'TextEdit' }))
+    root!.render(createElement(WindowViewer, { windowId: opts.windowId ?? 'w-42', title: 'Editor', app: 'TextEdit', active: opts.active }))
   })
   await vi.waitFor(() => expect(FakeWebSocket.last).not.toBeNull())
   const ws = FakeWebSocket.last!
@@ -183,7 +185,12 @@ async function mountViewer(opts: { windowId?: string; reply?: WindowOpenReply } 
   })
   const canvas = container!.querySelector('canvas')!
   const viewport = canvas.parentElement as HTMLDivElement
-  return { ws, calls, canvas, viewport }
+  const rerender = async (props: { active?: boolean }) => {
+    await act(async () => {
+      root!.render(createElement(WindowViewer, { windowId: opts.windowId ?? 'w-42', title: 'Editor', app: 'TextEdit', ...props }))
+    })
+  }
+  return { ws, calls, canvas, viewport, rerender }
 }
 
 describe('WindowViewer mounted DOM regressions', () => {
@@ -421,5 +428,293 @@ describe('WindowViewer mounted DOM regressions', () => {
       r.unmount()
     })
     expect(removeSpy.mock.calls.some(([type]) => type === 'wheel')).toBe(true)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Touch modes: direct touch fixes + trackpad mode, focus/warp on open and activation.
+// ---------------------------------------------------------------------------
+
+const MODE_KEY = 'theuth.window.touchMode'
+type Finger = { id: number; x: number; y: number }
+
+function touch(target: EventTarget, type: 'touchstart' | 'touchmove' | 'touchend' | 'touchcancel', touches: Finger[], changed: Finger[]) {
+  const list = (a: Finger[]) => Object.assign(a.map((t) => ({ identifier: t.id, clientX: t.x, clientY: t.y })), { item: (i: number) => a[i] })
+  const ev = new Event(type, { bubbles: true, cancelable: true })
+  Object.defineProperty(ev, 'touches', { value: list(touches) })
+  Object.defineProperty(ev, 'changedTouches', { value: list(changed) })
+  target.dispatchEvent(ev)
+}
+
+const rect500 = (w = 500, h = 500) => ({ left: 0, top: 0, right: w, bottom: h, width: w, height: h, x: 0, y: 0, toJSON: () => ({}) })
+
+function stubCoarsePointer() {
+  vi.stubGlobal('matchMedia', (q: string) => ({
+    matches: q.includes('pointer: coarse'),
+    media: q,
+    addEventListener() {},
+    removeEventListener() {},
+  }))
+}
+
+/** A virtual clock shared by `Date.now` and fake `setTimeout`s (installed after mount: mounting uses real timers). */
+function installClock() {
+  const clock = { now: 10_000 }
+  vi.spyOn(Date, 'now').mockImplementation(() => clock.now)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const advance = async (ms: number) => {
+    clock.now += ms
+    await act(async () => {
+      vi.advanceTimersByTime(ms)
+    })
+  }
+  return { clock, advance }
+}
+
+const mouseMsgs = (ws: FakeWebSocket) =>
+  ws
+    .decodedControlMsgs()
+    .flatMap((m) =>
+      m.op === 'input' && m.event.kind !== 'scroll'
+        ? [`${m.event.kind}${'button' in m.event ? `:${m.event.button}:${m.event.click_count}` : ''}@${'x' in m.event ? `${m.event.x},${m.event.y}` : ''}`]
+        : [],
+    )
+
+const jpegFrame = () =>
+  encodeWindowFrame({ frameType: FrameType.JpegFrame, flags: 0, gopId: 0, seq: 1, ptsUs: 0, widthPx: 500, heightPx: 500, logicalW: 500, logicalH: 500 }, new Uint8Array([1, 2, 3]))
+
+async function sendFrame(ws: FakeWebSocket) {
+  await act(async () => {
+    const bytes = jpegFrame()
+    ws.onmessage?.({ data: bytes.buffer } as MessageEvent)
+  })
+}
+
+describe('touch mode toggle', () => {
+  test('hidden on mouse devices, shown on touch devices with aria-pressed, persisted and restored', async () => {
+    await mountViewer()
+    expect(container!.querySelector('[data-window-touch-mode]')).toBeNull()
+    await act(async () => {
+      root!.unmount()
+    })
+    root = null
+
+    stubCoarsePointer()
+    await mountViewer()
+    const btn = () => container!.querySelector<HTMLButtonElement>('[data-window-touch-mode]')!
+    expect(btn()).not.toBeNull()
+    expect(btn().getAttribute('aria-label')).toBe('Trackpad mode')
+    expect(btn().getAttribute('title')).toMatch(/drag moves a cursor/i)
+    expect(btn().getAttribute('aria-pressed')).toBe('false')
+    expect(btn().className).toMatch(/size-11|min-h-11/)
+    await act(async () => {
+      btn().click()
+    })
+    expect(btn().getAttribute('aria-pressed')).toBe('true')
+    expect(localStorage.getItem(MODE_KEY)).toBe('trackpad')
+
+    await act(async () => {
+      root!.unmount()
+    })
+    root = null
+    FakeWebSocket.instances = []
+    FakeWebSocket.last = null
+    await mountViewer()
+    expect(btn().getAttribute('aria-pressed')).toBe('true')
+
+    await act(async () => {
+      btn().click()
+    })
+    expect(btn().getAttribute('aria-pressed')).toBe('false')
+    expect(localStorage.getItem(MODE_KEY)).toBe('direct')
+  })
+
+  test('an invalid stored value falls back to direct', async () => {
+    stubCoarsePointer()
+    localStorage.setItem(MODE_KEY, 'bogus')
+    await mountViewer()
+    expect(container!.querySelector('[data-window-touch-mode]')!.getAttribute('aria-pressed')).toBe('false')
+    expect(container!.querySelector('[data-window-trackpad-cursor]')).toBeNull()
+  })
+})
+
+describe('trackpad mode in the viewer', () => {
+  test('a tap clicks at the cursor (window centre), not at the finger; drags move the cursor relatively', async () => {
+    stubCoarsePointer()
+    localStorage.setItem(MODE_KEY, 'trackpad')
+    const { ws, canvas, viewport } = await mountViewer()
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(rect500())
+    const { advance } = installClock()
+
+    const f = (x: number, y: number): Finger => ({ id: 1, x, y })
+    await act(async () => touch(viewport, 'touchstart', [f(10, 10)], [f(10, 10)]))
+    await advance(50)
+    await act(async () => touch(viewport, 'touchend', [], [f(10, 10)]))
+    expect(mouseMsgs(ws)).toEqual(['mouse_down:left:1@250,250', 'mouse_up:left:1@250,250'])
+
+    // Slow 20 px drag (0.1 px/ms, gain 1): cursor 250 -> 270; no jump to the finger.
+    await advance(1000)
+    await act(async () => touch(viewport, 'touchstart', [f(400, 400)], [f(400, 400)]))
+    await advance(200)
+    await act(async () => touch(viewport, 'touchmove', [f(420, 400)], [f(420, 400)]))
+    expect(mouseMsgs(ws).slice(2)).toEqual(['move@270,250'])
+    await act(async () => touch(viewport, 'touchend', [], [f(420, 400)]))
+    await advance(1000)
+    await act(async () => touch(viewport, 'touchstart', [f(5, 5)], [f(5, 5)]))
+    await advance(50)
+    await act(async () => touch(viewport, 'touchend', [], [f(5, 5)]))
+    expect(mouseMsgs(ws).slice(3)).toEqual(['mouse_down:left:1@270,250', 'mouse_up:left:1@270,250'])
+  })
+
+  test('two-finger move scrolls at the cursor', async () => {
+    stubCoarsePointer()
+    localStorage.setItem(MODE_KEY, 'trackpad')
+    const { ws, canvas, viewport } = await mountViewer()
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(rect500())
+    installClock()
+    const a = (y: number): Finger => ({ id: 1, x: 100, y })
+    const b = (y: number): Finger => ({ id: 2, x: 160, y })
+    await act(async () => touch(viewport, 'touchstart', [a(200)], [a(200)]))
+    await act(async () => touch(viewport, 'touchstart', [a(200), b(200)], [b(200)]))
+    await act(async () => touch(viewport, 'touchmove', [a(150), b(150)], [a(150), b(150)]))
+    const scrolls = ws.decodedControlMsgs().flatMap((m) => (m.op === 'input' && m.event.kind === 'scroll' ? [m.event] : []))
+    expect(scrolls.length).toBeGreaterThan(0)
+    expect(scrolls[0]).toMatchObject({ x: 250, y: 250, pixel_delta: true })
+    expect(scrolls.reduce((s, e) => s + e.dy, 0)).toBe(50)
+    await act(async () => touch(viewport, 'touchend', [b(150)], [a(150)]))
+    await act(async () => touch(viewport, 'touchend', [], [b(150)]))
+    expect(mouseMsgs(ws)).toEqual([])
+  })
+
+  test('the cursor is drawn in trackpad mode only, and survives the reconnecting overlay', async () => {
+    await mountViewer()
+    expect(container!.querySelector('[data-window-trackpad-cursor]')).toBeNull()
+    await act(async () => {
+      root!.unmount()
+    })
+    root = null
+
+    stubCoarsePointer()
+    localStorage.setItem(MODE_KEY, 'trackpad')
+    const { ws } = await mountViewer()
+    const cursor = container!.querySelector('[data-window-trackpad-cursor]')
+    expect(cursor).not.toBeNull()
+    expect(cursor!.getAttribute('aria-hidden')).toBe('true')
+    expect(cursor!.getAttribute('class')).toContain('pointer-events-none')
+
+    await act(async () => {
+      ws.readyState = 3
+      ws.onclose?.(new Event('close') as CloseEvent)
+    })
+    expect(container!.querySelector('[data-window-overlay="reconnecting"]')).not.toBeNull()
+    expect(container!.querySelector('[data-window-trackpad-cursor]')).toBe(cursor)
+  })
+})
+
+describe('focus + pointer warp on open and activation', () => {
+  const focusMsgs = (ws: FakeWebSocket) => ws.decodedControlMsgs().filter((m) => m.op === 'focus')
+
+  test('first frame asks the host to focus without popping out and warp to the centre (once)', async () => {
+    const { ws } = await mountViewer()
+    expect(focusMsgs(ws)).toEqual([])
+    await sendFrame(ws)
+    await sendFrame(ws)
+    expect(focusMsgs(ws)).toEqual([{ op: 'focus', pop_out: false, warp_to: { x: 0.5, y: 0.5 } }])
+  })
+
+  test('activating the pane sends one focus per activation, warping to the trackpad cursor', async () => {
+    stubCoarsePointer()
+    localStorage.setItem(MODE_KEY, 'trackpad')
+    const { ws, canvas, viewport, rerender } = await mountViewer()
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(rect500())
+    const { clock, advance } = installClock()
+    await sendFrame(ws)
+    expect(focusMsgs(ws)).toEqual([{ op: 'focus', pop_out: false, warp_to: { x: 0.5, y: 0.5 } }])
+
+    // Move the cursor 20 px right (slow): 250 -> 270 = 0.54.
+    const f = (x: number): Finger => ({ id: 1, x, y: 100 })
+    await act(async () => touch(viewport, 'touchstart', [f(100)], [f(100)]))
+    await advance(200)
+    await act(async () => touch(viewport, 'touchmove', [f(120)], [f(120)]))
+    await act(async () => touch(viewport, 'touchend', [], [f(120)]))
+
+    await advance(1000)
+    await rerender({ active: false })
+    await advance(1000)
+    await rerender({ active: true })
+    expect(focusMsgs(ws)).toHaveLength(2)
+    expect(focusMsgs(ws)[1]).toEqual({ op: 'focus', pop_out: false, warp_to: { x: 0.54, y: 0.5 } })
+
+    // A flurry of activations inside 300 ms sends nothing more.
+    clock.now += 50
+    await rerender({ active: false })
+    await rerender({ active: true })
+    expect(focusMsgs(ws)).toHaveLength(2)
+  })
+
+  test('a window that is not active does not ask for focus on its first frame; it does once activated', async () => {
+    const { ws, rerender } = await mountViewer({ active: false })
+    await sendFrame(ws)
+    expect(focusMsgs(ws)).toEqual([])
+    await rerender({ active: true })
+    expect(focusMsgs(ws)).toEqual([{ op: 'focus', pop_out: false, warp_to: { x: 0.5, y: 0.5 } }])
+  })
+
+  test('the pop-out button still sends pop_out true with no warp_to', async () => {
+    stubCoarsePointer()
+    localStorage.setItem(MODE_KEY, 'trackpad')
+    const { ws } = await mountViewer()
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('[data-window-popout-focus]')!.click()
+    })
+    expect(focusMsgs(ws)).toEqual([{ op: 'focus', pop_out: true }])
+  })
+})
+
+describe('direct touch fixes', () => {
+  test('a long press right-clicks once; lifting the finger does not left-click', async () => {
+    const { ws, canvas, viewport } = await mountViewer()
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(rect500())
+    const { advance } = installClock()
+    const f: Finger = { id: 1, x: 100, y: 120 }
+    await act(async () => touch(viewport, 'touchstart', [f], [f]))
+    await advance(460)
+    expect(mouseMsgs(ws)).toEqual(['mouse_down:right:1@100,120', 'mouse_up:right:1@100,120'])
+    await act(async () => touch(viewport, 'touchend', [], [f]))
+    expect(mouseMsgs(ws)).toEqual(['mouse_down:right:1@100,120', 'mouse_up:right:1@100,120'])
+  })
+
+  test('a tap still left-clicks where the finger lands', async () => {
+    const { ws, canvas, viewport } = await mountViewer()
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(rect500())
+    installClock()
+    const f: Finger = { id: 1, x: 100, y: 120 }
+    await act(async () => touch(viewport, 'touchstart', [f], [f]))
+    await act(async () => touch(viewport, 'touchend', [], [f]))
+    expect(mouseMsgs(ws)).toEqual(['mouse_down:left:1@100,120', 'mouse_up:left:1@100,120'])
+  })
+
+  test('ending a two-finger scroll never clicks, even for a finger that lands right after', async () => {
+    const { ws, canvas, viewport } = await mountViewer()
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(rect500())
+    const { advance } = installClock()
+    const a = (y: number): Finger => ({ id: 1, x: 100, y })
+    const b = (y: number): Finger => ({ id: 2, x: 160, y })
+    await act(async () => touch(viewport, 'touchstart', [a(200)], [a(200)]))
+    await act(async () => touch(viewport, 'touchstart', [a(200), b(200)], [b(200)]))
+    await act(async () => touch(viewport, 'touchmove', [a(150), b(150)], [a(150), b(150)]))
+    await act(async () => touch(viewport, 'touchend', [b(150)], [a(150)]))
+    await act(async () => touch(viewport, 'touchend', [], [b(150)]))
+    expect(mouseMsgs(ws)).toEqual([])
+    // Stray touch 50 ms after the scroll ended.
+    await advance(50)
+    await act(async () => touch(viewport, 'touchstart', [a(150)], [a(150)]))
+    await act(async () => touch(viewport, 'touchend', [], [a(150)]))
+    expect(mouseMsgs(ws)).toEqual([])
+    // A deliberate tap afterwards works.
+    await advance(500)
+    await act(async () => touch(viewport, 'touchstart', [a(150)], [a(150)]))
+    await act(async () => touch(viewport, 'touchend', [], [a(150)]))
+    expect(mouseMsgs(ws)).toEqual(['mouse_down:left:1@100,150', 'mouse_up:left:1@100,150'])
   })
 })
