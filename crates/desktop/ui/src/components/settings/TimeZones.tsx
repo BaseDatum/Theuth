@@ -101,7 +101,7 @@ export function TimeZones() {
           </ul>
         )}
       </div>
-      <p className="text-xs text-fg-secondary">Device-local time is always shown. Stored on this device for now.</p>
+      <p className="text-xs text-fg-secondary">Device-local time is always shown.</p>
     </div>
   )
 }

@@ -41,7 +41,7 @@ test('shows the stored zones as removable chips and the device-local copy line',
   setZones(['UTC', 'Europe/Paris'])
   await mount()
   expect(removers().map((b) => b.getAttribute('aria-label'))).toEqual(['Remove UTC', 'Remove Europe/Paris'])
-  expect(document.body.textContent).toContain('Device-local time is always shown. Stored on this device for now.')
+  expect(document.body.textContent).toContain('Device-local time is always shown.')
 })
 
 test('typing filters the IANA list; Enter adds the first match; a duplicate is ignored', async () => {
