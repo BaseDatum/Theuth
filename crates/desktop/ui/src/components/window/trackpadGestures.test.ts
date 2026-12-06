@@ -245,3 +245,31 @@ describe('reset', () => {
     expect(d.feed(1, 'cancel', 10, 10, 400)).toEqual([{ kind: 'mouse_up', x: 500, y: 250, button: 'left', click_count: 1 }])
   })
 })
+
+describe('cursor fraction -> window point (origin top-left, y never mirrored)', () => {
+  // 1000×500 window: y fraction 0.2 is the point 100, 0.85 is 425 (the mirrors would be 400 and 75).
+  test.each([
+    [0.2, 100],
+    [0.85, 425],
+  ])('a tap with the cursor at y fraction %f clicks at y=%f, wherever the finger lands', (fy, y) => {
+    const { tp, feed } = setup()
+    tp.setCursor(0.3, fy)
+    feed(1, 'down', 900, 480, 0)
+    expect(feed(1, 'up', 900, 480, 50)).toEqual([
+      { kind: 'mouse_down', x: 300, y, button: 'left', click_count: 1 },
+      { kind: 'mouse_up', x: 300, y, button: 'left', click_count: 1 },
+    ])
+  })
+
+  test('a hold-drag (text selection) presses, moves and releases at the cursor row', () => {
+    const { tp, feed } = setup()
+    tp.setCursor(0.3, 0.2)
+    feed(1, 'down', 10, 10, 0)
+    feed(1, 'up', 10, 10, 50)
+    expect(feed(1, 'down', 400, 400, 100)).toEqual([])
+    expect(tp.tick(100 + DRAG_HOLD_MS)).toEqual([{ kind: 'mouse_down', x: 300, y: 100, button: 'left', click_count: 1 }])
+    // 20 px right at 0.1 px/ms: the cursor row stays 100.
+    expect(feed(1, 'move', 420, 400, 300)).toEqual([{ kind: 'move', x: 320, y: 100 }])
+    expect(feed(1, 'up', 420, 400, 320)).toEqual([{ kind: 'mouse_up', x: 320, y: 100, button: 'left', click_count: 1 }])
+  })
+})
