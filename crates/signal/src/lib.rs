@@ -29,9 +29,7 @@ pub mod rpc_messaging;
 
 /// Assemble this plugin's RPC methods.
 pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
-    rpc_core::merge_described([
-        rpc_messaging::rpc_module(server),
-    ]).expect("signal RPC composition")
+    rpc_core::merge_described([rpc_messaging::rpc_module(server)]).expect("signal RPC composition")
 }
 
 pub mod approvals;
@@ -147,6 +145,21 @@ pub struct SignalStatus {
     pub threads: Vec<(String, SessionId)>,
 }
 
+impl SignalStatus {
+    /// Whether this snapshot represents a live linked account rather than a
+    /// stale on-disk store file.
+    #[must_use]
+    pub fn is_live_linked(&self) -> bool {
+        match &self.state {
+            Some(SignalEvent::Linked { .. } | SignalEvent::Connected) => true,
+            Some(SignalEvent::LinkUrl { .. } | SignalEvent::Unlinked | SignalEvent::DaemonOnly) => {
+                false
+            }
+            Some(SignalEvent::Disconnected { .. }) | None => self.registered,
+        }
+    }
+}
+
 /// `ask` → `Result<String, String>`: start linking if not registered and
 /// return the current provisioning URL. Completion arrives as
 /// [`SignalEvent::Linked`]. Terminal mode answers `Err` with the CLI hint.
@@ -218,8 +231,13 @@ fn yaml_list(items: &[String]) -> String {
 }
 
 /// Delete `<data_dir>/signal/presage.db` and its `-wal`/`-shm` siblings.
-fn delete_store(data_dir: &Path) -> std::io::Result<()> {
-    let entries = match std::fs::read_dir(data_dir.join("signal")) {
+pub(crate) fn delete_store(data_dir: &Path) -> std::io::Result<()> {
+    delete_store_in(&data_dir.join("signal"))
+}
+
+/// Delete `presage.db` and its `-wal`/`-shm` siblings inside `signal_dir`.
+pub(crate) fn delete_store_in(signal_dir: &Path) -> std::io::Result<()> {
+    let entries = match std::fs::read_dir(signal_dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
@@ -278,7 +296,7 @@ impl Message<Status> for Signal {
             Some(h) => h.status().await,
             None => SignalStatus {
                 state: Some(SignalEvent::DaemonOnly),
-                registered: self.data_dir.join("signal/presage.db").exists(),
+                registered: false,
                 number: None,
                 owner: self.cfg.owner.clone(),
                 allowed: self.cfg.allowed.clone(),
@@ -674,7 +692,7 @@ pub fn render_status(s: &SignalStatus) -> String {
     };
     let mut out = format!(
         "state: {state}\nregistered: {}\nnumber: {}\nowner: {}\nallowed: {}\n",
-        s.registered,
+        s.is_live_linked(),
         s.number.as_deref().unwrap_or("-"),
         if s.owner.is_empty() { "-" } else { &s.owner },
         if s.allowed.is_empty() {
@@ -729,5 +747,57 @@ mod tests {
         let s = "a \"q\" \\ b\nc";
         let v: String = serde_yaml::from_str(&yaml_str(s)).unwrap();
         assert_eq!(v, s);
+    }
+
+    #[tokio::test]
+    async fn daemon_only_status_does_not_infer_registered_from_store_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("signal/presage.db");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        std::fs::write(&db, b"unpaired-store").unwrap();
+
+        let actor = Signal::spawn(Signal {
+            handle: None,
+            cfg: SignalConfig::default(),
+            data_dir: dir.path().to_path_buf(),
+            config_path: dir.path().join("config.yaml"),
+        });
+        let st = actor.ask(Status).await.unwrap();
+        assert_eq!(st.state, Some(SignalEvent::DaemonOnly));
+        assert!(
+            !st.registered,
+            "daemon-only status must not treat presage.db existence as registered"
+        );
+        assert!(render_status(&st).contains("registered: false\n"));
+    }
+
+    #[test]
+    fn render_status_uses_live_link_state_over_stale_registered_flag() {
+        let pairing = SignalStatus {
+            state: Some(SignalEvent::LinkUrl {
+                url: "sgnl://linkdevice?uuid=u".into(),
+                expires_at_ms: 0,
+            }),
+            registered: true,
+            number: None,
+            owner: String::new(),
+            allowed: Vec::new(),
+            threads: Vec::new(),
+        };
+        assert!(render_status(&pairing).contains("registered: false\n"));
+
+        let unlinked = SignalStatus {
+            state: Some(SignalEvent::Unlinked),
+            registered: true,
+            ..pairing.clone()
+        };
+        assert!(render_status(&unlinked).contains("registered: false\n"));
+
+        let connected = SignalStatus {
+            state: Some(SignalEvent::Connected),
+            registered: false,
+            ..pairing
+        };
+        assert!(render_status(&connected).contains("registered: true\n"));
     }
 }

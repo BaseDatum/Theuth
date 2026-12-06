@@ -53,6 +53,7 @@ use futures::stream::BoxStream;
 use presage::libsignal_service::configuration::SignalServers;
 use presage::libsignal_service::content::{Content, ContentBody};
 use presage::libsignal_service::prelude::phonenumber::{Mode, PhoneNumber};
+use presage::libsignal_service::prelude::{MessageSenderError, ServiceError};
 use presage::libsignal_service::protocol::{Aci, ServiceId};
 use presage::libsignal_service::sender::AttachmentSpec;
 use presage::manager::{Manager, Registered};
@@ -100,6 +101,9 @@ enum Command {
     },
     IsRegistered {
         reply: oneshot::Sender<Result<bool>>,
+    },
+    Unlink {
+        reply: oneshot::Sender<Result<()>>,
     },
     Account {
         reply: oneshot::Sender<Result<Option<Recipient>>>,
@@ -205,6 +209,10 @@ impl SignalTransport for PresageTransport {
 
     async fn is_registered(&self) -> Result<bool> {
         self.request(|reply| Command::IsRegistered { reply }).await
+    }
+
+    async fn unlink(&self) -> Result<()> {
+        self.request(|reply| Command::Unlink { reply }).await
     }
 
     async fn account(&self) -> Result<Option<Recipient>> {
@@ -384,10 +392,14 @@ async fn run_actor(store_dir: PathBuf, mut commands: mpsc::UnboundedReceiver<Com
     };
 
     let (registered_tx, mut registered_rx) = mpsc::unbounded_channel();
+    let (deregistered_tx, mut deregistered_rx) = mpsc::unbounded_channel();
     let mut actor = Actor {
-        store,
+        store_dir,
+        store: Some(store),
         manager,
+        session_gen: 0,
         registered_tx,
+        deregistered_tx,
         pump: None,
         last_forced_sync: None,
     };
@@ -399,16 +411,28 @@ async fn run_actor(store_dir: PathBuf, mut commands: mpsc::UnboundedReceiver<Com
                 actor.handle(cmd).await;
             }
             linked = registered_rx.recv() => {
-                if let Some(manager) = linked {
+                if let Some((session_gen, manager)) = linked
+                    && session_gen == actor.session_gen
+                {
                     tracing::info!("signal device linked; presage transport ready");
                     // Fresh link: the contact store is empty until the
                     // primary device sends a sync — request one now.
-                    tokio::task::spawn_local(request_contact_sync(
-                        actor.store.clone(),
-                        manager.clone(),
-                        true,
-                    ));
+                    if let Some(store) = actor.store.clone() {
+                        tokio::task::spawn_local(request_contact_sync(
+                            store,
+                            manager.clone(),
+                            true,
+                        ));
+                    }
                     actor.manager = Some(manager);
+                }
+            }
+            dereg = deregistered_rx.recv() => {
+                if let Some((session_gen, ack)) = dereg {
+                    if session_gen == actor.session_gen {
+                        actor.mark_deregistered();
+                    }
+                    let _ = ack.send(());
                 }
             }
         }
@@ -451,6 +475,7 @@ fn fail_command(cmd: Command, detail: &str) {
     match cmd {
         Command::LinkDevice { reply, .. } => drop(reply.send(Err(err()))),
         Command::IsRegistered { reply } => drop(reply.send(Err(err()))),
+        Command::Unlink { reply } => drop(reply.send(Err(err()))),
         Command::Account { reply } => drop(reply.send(Err(err()))),
         Command::ResolveUuid { reply, .. } => drop(reply.send(Err(err()))),
         Command::Subscribe { sink } => drop(sink),
@@ -464,10 +489,17 @@ fn fail_command(cmd: Command, detail: &str) {
 
 /// Actor state living on the presage thread.
 struct Actor {
-    store: SqliteStore,
+    store_dir: PathBuf,
+    store: Option<SqliteStore>,
     manager: Option<RegisteredManager>,
+    /// Incremented on unlink / deregistration so stale background tasks from a
+    /// previous session cannot overwrite the current state.
+    session_gen: u64,
     /// Delivers the manager produced by a background linking task.
-    registered_tx: mpsc::UnboundedSender<RegisteredManager>,
+    registered_tx: mpsc::UnboundedSender<(u64, RegisteredManager)>,
+    /// Notifies the actor when a receive pump sees an auth rejection (401/403
+    /// or `RelinkNecessary`), acknowledging before the stream ends.
+    deregistered_tx: mpsc::UnboundedSender<(u64, oneshot::Sender<()>)>,
     /// The active incoming pump, aborted on re-subscription so stale
     /// websockets don't linger.
     pump: Option<tokio::task::JoinHandle<()>>,
@@ -481,6 +513,9 @@ impl Actor {
         match cmd {
             Command::IsRegistered { reply } => {
                 let _ = reply.send(Ok(self.manager.is_some()));
+            }
+            Command::Unlink { reply } => {
+                let _ = reply.send(self.unlink().await);
             }
             Command::Account { reply } => {
                 let account = self.manager.as_ref().map(|manager| {
@@ -499,7 +534,7 @@ impl Actor {
                 device_name,
                 reply,
                 done,
-            } => self.link_device(device_name, reply, done),
+            } => self.link_device(device_name, reply, done).await,
             Command::Subscribe { sink } => self.subscribe(sink),
             Command::SendText { to, text, reply } => {
                 let _ = reply.send(self.send_text(&to, &text).await);
@@ -538,21 +573,77 @@ impl Actor {
         }
     }
 
+    /// Ensures the sqlite store is open (reopening after [`Self::unlink`]).
+    async fn ensure_store(&mut self) -> Result<SqliteStore> {
+        if let Some(store) = &self.store {
+            return Ok(store.clone());
+        }
+        let store = open_store(&self.store_dir).await?;
+        self.store = Some(store.clone());
+        Ok(store)
+    }
+
+    /// Drops the in-memory manager and stops the receive pump (theuth 09 §2.2
+    /// edit 5).
+    fn mark_deregistered(&mut self) {
+        self.session_gen = self.session_gen.wrapping_add(1);
+        self.manager = None;
+        if let Some(pump) = self.pump.take() {
+            pump.abort();
+        }
+    }
+
+    /// Clears in-memory registration, closes the sqlite pool, and wipes
+    /// `presage.db*` on disk so the next link starts fresh (theuth 09 §2.2
+    /// edit 5).
+    async fn unlink(&mut self) -> Result<()> {
+        self.mark_deregistered();
+        if let Some(store) = self.store.take() {
+            store.close().await;
+        }
+        crate::delete_store_in(&self.store_dir)
+            .map_err(|e| transport_err("deleting signal store", e))?;
+        Ok(())
+    }
+
+    /// Maps a presage error, marking the actor unregistered if the server
+    /// rejected our linked device credentials (401/403/`Unauthorized`/
+    /// `RelinkNecessary`).
+    fn map_manager_err<S: std::error::Error>(
+        &mut self,
+        context: &str,
+        err: presage::Error<S>,
+    ) -> SignalError {
+        if is_deregistered_error(&err) {
+            tracing::warn!(%err, context, "signal server rejected device credentials; marking unregistered");
+            self.mark_deregistered();
+            return SignalError::NotRegistered;
+        }
+        transport_err(context, err)
+    }
+
     /// Starts one linked-device provisioning attempt. Replies with the
     /// URL as soon as presage issues it; `done` resolves when the attempt
     /// ends — `Ok(())` once the user scanned the QR and linking completed
     /// (the manager arrives via `registered_tx`), `Err` when the
     /// provisioning websocket timed out or failed (the channel then
     /// chains a fresh attempt, spec 06 linking state machine).
-    fn link_device(
-        &self,
+    async fn link_device(
+        &mut self,
         device_name: String,
         reply: oneshot::Sender<Result<LinkUrl>>,
         done: oneshot::Sender<Result<()>>,
     ) {
+        let store = match self.ensure_store().await {
+            Ok(store) => store,
+            Err(err) => {
+                let _ = reply.send(Err(err));
+                return;
+            }
+        };
         let (url_tx, url_rx) = futures::channel::oneshot::channel();
-        let store = self.store.clone();
         let registered_tx = self.registered_tx.clone();
+        let session_gen = self.session_gen;
         tokio::task::spawn_local(async move {
             match Manager::link_secondary_device(
                 store,
@@ -563,7 +654,7 @@ impl Actor {
             .await
             {
                 Ok(manager) => {
-                    let _ = registered_tx.send(manager);
+                    let _ = registered_tx.send((session_gen, manager));
                     let _ = done.send(Ok(()));
                 }
                 Err(err) => {
@@ -594,7 +685,12 @@ impl Actor {
         if let Some(previous) = self.pump.take() {
             previous.abort();
         }
-        self.pump = Some(tokio::task::spawn_local(pump_incoming(manager, sink)));
+        self.pump = Some(tokio::task::spawn_local(pump_incoming(
+            manager,
+            sink,
+            self.session_gen,
+            self.deregistered_tx.clone(),
+        )));
     }
 
     /// The registered manager, or [`SignalError::NotRegistered`].
@@ -611,10 +707,8 @@ impl Actor {
         };
         // theuth 09 §2.2 edit 2: the sent timestamp is what a reaction targets.
         let timestamp = now_timestamp_millis();
-        manager
-            .send_message(recipient, message, timestamp)
-            .await
-            .map_err(|e| transport_err("sending text", e))?;
+        let res = manager.send_message(recipient, message, timestamp).await;
+        res.map_err(|e| self.map_manager_err("sending text", e))?;
         Ok(timestamp)
     }
 
@@ -640,20 +734,20 @@ impl Actor {
             caption: caption.clone(),
             blur_hash: None,
         };
-        let pointer = manager
-            .upload_attachment(spec, bytes)
-            .await
-            .map_err(|e| transport_err("uploading attachment", e))?
+        let upload_res = manager.upload_attachment(spec, bytes).await;
+        let pointer = upload_res
+            .map_err(|e| self.map_manager_err("uploading attachment", e))?
             .map_err(|e| transport_err("uploading attachment", e))?;
         let message = DataMessage {
             body: caption,
             attachments: vec![pointer],
             ..Default::default()
         };
-        manager
+        let manager = self.manager_mut()?;
+        let res = manager
             .send_message(recipient, message, now_timestamp_millis())
-            .await
-            .map_err(|e| transport_err("sending attachment", e))
+            .await;
+        res.map_err(|e| self.map_manager_err("sending attachment", e))
     }
 
     async fn send_typing(&mut self, to: &Recipient, active: bool) -> Result<()> {
@@ -669,10 +763,10 @@ impl Actor {
             action: Some(action.into()),
             group_id: None,
         };
-        manager
+        let res = manager
             .send_message(recipient, message, now_timestamp_millis())
-            .await
-            .map_err(|e| transport_err("sending typing indicator", e))
+            .await;
+        res.map_err(|e| self.map_manager_err("sending typing indicator", e))
     }
 
     /// Resolves an E.164 number to the account's ACI UUID. Used by the
@@ -697,8 +791,10 @@ impl Actor {
                 return Ok(Some(data.service_ids.aci));
             }
         }
-        let contacts = self
-            .store
+        let Some(store) = &self.store else {
+            return Ok(None);
+        };
+        let contacts = store
             .contacts()
             .await
             .map_err(|e| transport_err("listing contacts", e))?;
@@ -746,10 +842,9 @@ impl Actor {
             return Ok(None);
         };
         tracing::info!(number = %number, "looking up signal number via CDSI contact discovery");
-        let discovered = manager
-            .discover_contacts_by_phone_number([number])
-            .await
-            .map_err(|e| transport_err("cdsi contact discovery", e))?;
+        let discovered_res = manager.discover_contacts_by_phone_number([number]).await;
+        let discovered =
+            discovered_res.map_err(|e| self.map_manager_err("cdsi contact discovery", e))?;
         for (phone, service_id) in discovered {
             let Some(service_id) = service_id else {
                 continue;
@@ -787,11 +882,14 @@ impl Actor {
         {
             return;
         }
+        let Some(store) = self.store.clone() else {
+            return;
+        };
         self.last_forced_sync = Some(Instant::now());
         tracing::info!(
             "allowlisted signal number unresolved; requesting contact re-sync from primary device"
         );
-        tokio::task::spawn_local(request_contact_sync(self.store.clone(), manager, true));
+        tokio::task::spawn_local(request_contact_sync(store, manager, true));
     }
 
     async fn send_receipt(&mut self, to: &Recipient, ts: u64) -> Result<()> {
@@ -801,10 +899,10 @@ impl Actor {
             r#type: Some(receipt_message::Type::Read.into()),
             timestamp: vec![ts],
         };
-        manager
+        let res = manager
             .send_message(recipient, message, now_timestamp_millis())
-            .await
-            .map_err(|e| transport_err("sending read receipt", e))
+            .await;
+        res.map_err(|e| self.map_manager_err("sending read receipt", e))
     }
 
     async fn send_reaction(
@@ -831,10 +929,10 @@ impl Actor {
             }),
             ..Default::default()
         };
-        manager
+        let res = manager
             .send_message(recipient, message, now_timestamp_millis())
-            .await
-            .map_err(|e| transport_err("sending reaction", e))
+            .await;
+        res.map_err(|e| self.map_manager_err("sending reaction", e))
     }
 }
 
@@ -866,15 +964,83 @@ async fn resolve_recipient(manager: &RegisteredManager, to: &Recipient) -> Resul
     )))
 }
 
+/// Whether a `ServiceError` indicates our Signal device credentials were
+/// rejected (device removed on the primary phone or account deregistered).
+fn is_deregistered_service_error(err: &ServiceError) -> bool {
+    match err {
+        ServiceError::Unauthorized => true,
+        ServiceError::UnhandledResponseCode { status, .. } => {
+            matches!(status.as_u16(), 401 | 403)
+        }
+        ServiceError::Http(e) => e.status().is_some_and(|s| matches!(s.as_u16(), 401 | 403)),
+        ServiceError::WsError(ws_err) => is_deregistered_ws_error(ws_err.as_ref()),
+        _ => false,
+    }
+}
+
+/// Walks the `std::error::Error::source` chain of `ServiceError::WsError`
+/// looking for `reqwest_websocket::HandshakeError::UnexpectedStatusCode(401|403)`
+/// without depending directly on the transitive `reqwest-websocket` crate.
+fn is_deregistered_ws_error(err: &(dyn std::error::Error + 'static)) -> bool {
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = cur {
+        if is_auth_handshake_message(&e.to_string()) {
+            return true;
+        }
+        cur = e.source();
+    }
+    false
+}
+
+/// Matches `HandshakeError::UnexpectedStatusCode(401|403)` display strings
+/// (`"unexpected status code: 401 Unauthorized"` / `"403 Forbidden"`).
+fn is_auth_handshake_message(msg: &str) -> bool {
+    let Some(rest) = msg.strip_prefix("unexpected status code: ") else {
+        return false;
+    };
+    let code = rest.split_whitespace().next().unwrap_or("");
+    matches!(code, "401" | "403")
+}
+
+/// Whether a presage [`Error`](presage::Error) indicates our linked device is
+/// no longer registered on Signal's servers (removed from the primary phone).
+fn is_deregistered_error<S: std::error::Error>(err: &presage::Error<S>) -> bool {
+    match err {
+        presage::Error::RelinkNecessary | presage::Error::NotYetRegisteredError => true,
+        presage::Error::ServiceError(se) => is_deregistered_service_error(se),
+        presage::Error::MessageSenderError(mse) => matches!(
+            mse.as_ref(),
+            MessageSenderError::ServiceError(se) if is_deregistered_service_error(se)
+        ),
+        _ => false,
+    }
+}
+
 /// Consumes the presage receive stream, forwarding mapped envelopes into
 /// `sink` until the stream ends (disconnect) or the subscriber goes away.
 /// Dropping `sink` ends the subscriber's stream — reconnect/backoff is
 /// `SignalChannel`'s job.
-async fn pump_incoming(mut manager: RegisteredManager, sink: mpsc::Sender<SignalEnvelope>) {
+async fn pump_incoming(
+    mut manager: RegisteredManager,
+    sink: mpsc::Sender<SignalEnvelope>,
+    session_gen: u64,
+    deregistered_tx: mpsc::UnboundedSender<(u64, oneshot::Sender<()>)>,
+) {
     let messages = match manager.receive_messages().await {
         Ok(messages) => messages,
         Err(err) => {
-            tracing::warn!(%err, "failed to open incoming signal stream");
+            if is_deregistered_error(&err) {
+                tracing::warn!(
+                    %err,
+                    "signal device rejected by server (unlinked on primary phone)"
+                );
+                let (ack_tx, ack_rx) = oneshot::channel();
+                if deregistered_tx.send((session_gen, ack_tx)).is_ok() {
+                    let _ = ack_rx.await;
+                }
+            } else {
+                tracing::warn!(%err, "failed to open incoming signal stream");
+            }
             return;
         }
     };
@@ -1147,5 +1313,58 @@ mod tests {
         assert!(!trusted_contact(&contact("", Vec::new())));
         assert!(trusted_contact(&contact("Alice", Vec::new())));
         assert!(trusted_contact(&contact("", vec![1, 2, 3])));
+    }
+
+    #[test]
+    fn deregistered_error_classifier_matches_auth_failures_only() {
+        type PErr = presage::Error<presage_store_sqlite::SqliteStoreError>;
+
+        assert!(is_deregistered_error(&PErr::RelinkNecessary));
+        assert!(is_deregistered_error(&PErr::NotYetRegisteredError));
+        assert!(is_deregistered_error(&PErr::ServiceError(
+            ServiceError::Unauthorized,
+        )));
+        assert!(is_deregistered_error(&PErr::MessageSenderError(Box::new(
+            MessageSenderError::ServiceError(ServiceError::Unauthorized),
+        ))));
+        assert!(!is_deregistered_error(&PErr::ServiceError(
+            ServiceError::Timeout {
+                reason: "keepalive"
+            },
+        )));
+        assert!(!is_deregistered_error(&PErr::ServiceError(
+            ServiceError::WsClosing { reason: "eof" },
+        )));
+        assert!(!is_deregistered_error(&PErr::ServiceError(
+            ServiceError::RateLimitExceeded { retry_after: None },
+        )));
+
+        assert!(is_auth_handshake_message(
+            "unexpected status code: 401 Unauthorized"
+        ));
+        assert!(is_auth_handshake_message(
+            "unexpected status code: 403 Forbidden"
+        ));
+        assert!(is_auth_handshake_message("unexpected status code: 401"));
+        assert!(!is_auth_handshake_message(
+            "unexpected status code: 502 Bad Gateway"
+        ));
+        assert!(!is_auth_handshake_message(
+            "unexpected status code: 429 Too Many Requests"
+        ));
+        assert!(!is_auth_handshake_message("websocket upgrade failed"));
+    }
+
+    #[tokio::test]
+    async fn unlink_wipes_store_and_clears_registration() {
+        let (_dir, transport) = transport();
+        assert!(!transport.is_registered().await.expect("is_registered"));
+        let db = transport.store_dir().join("presage.db");
+        assert!(db.exists());
+        transport.unlink().await.expect("unlink");
+        assert!(!db.exists(), "presage.db should be removed on unlink");
+        assert!(!transport.store_dir().join("presage.db-wal").exists());
+        assert!(!transport.store_dir().join("presage.db-shm").exists());
+        assert!(!transport.is_registered().await.expect("is_registered"));
     }
 }

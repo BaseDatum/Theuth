@@ -136,6 +136,13 @@ pub trait SignalTransport: Send + Sync {
     /// Whether the account is linked and ready to send/receive.
     async fn is_registered(&self) -> Result<bool>;
 
+    /// Drops the in-memory registration, stops any active receive pump, and
+    /// wipes the protocol store so the transport returns to the unregistered
+    /// state (theuth 09 §2.2 edit 5). Default: no-op.
+    async fn unlink(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// The linked account's identity (E.164 number and/or ACI UUID),
     /// when registered and known. Default: unknown.
     async fn account(&self) -> Result<Option<Recipient>> {
