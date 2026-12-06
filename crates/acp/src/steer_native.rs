@@ -14,9 +14,12 @@
 //!    on `claude-agent-acp` v1 builds that do not advertise `_session/steering`.
 //!    Sends a concurrent `session/prompt` without cancelling the active turn.
 //! 3. **Antigravity CLI concurrent prompt** ([`NativeSteer::AntigravityConcurrentPrompt`]):
-//!    Built-in `agy acp` (≥ 1.5.0, `agentInfo.name == "Antigravity ACP Server"`)
-//!    accepts a second `session/prompt` while a turn runs and steers that turn
-//!    instead of cancelling it.
+//!    Retained as a delivery variant for future servers, but NOT claimed by
+//!    [`detect`] for `agy acp` 1.5.20 because live verification showed a second
+//!    concurrent `session/prompt` prematurely resolves the first turn with
+//!    `stopReason: end_turn` while the first prompt keeps streaming into the
+//!    second turn. Antigravity therefore defaults to `SteerMode::Queue` unless
+//!    it advertises `_meta.steering.supported`.
 
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{ContentBlock, InitializeResponse, Meta, SessionId};
@@ -529,9 +532,9 @@ mod tests {
     }
 
     /// Fake-harness test: Antigravity CLI (`Antigravity ACP Server` 1.5.20)
-    /// detects `AntigravityConcurrentPrompt`, steers via a second
-    /// `session/prompt` without `session/cancel`, and normalises suffixed model
-    /// ids before `session/set_config_option`.
+    /// does not claim native steering (concurrent `session/prompt` resolves the
+    /// first turn early on live 1.5.20), and normalises suffixed model ids
+    /// before `session/set_config_option`.
     #[tokio::test]
     async fn antigravity_cli_concurrent_prompt_steer_and_model_normalisation() {
         let (mut fake, dialer) = FakeAgent::new();

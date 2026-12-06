@@ -1231,13 +1231,21 @@ impl AcpChild {
 
     /// 06 §8.6: a steerable user or peer message waits behind the open turn.
     /// Arm the batching window of an interrupt once; messages arriving inside
-    /// it join it.
+    /// it join it. In [`acp::SteerMode::Queue`], logs that the steer is queued
+    /// until turn end instead of arming an interrupt.
     fn arm_steer(&mut self, me: &ActorRef<Self>) {
-        if self.steer.mode == acp::SteerMode::Queue
-            || self.steer_timer.is_some()
-            || self.harness.is_none()
-            || !self.has_steerable()
-        {
+        if self.steer.mode == acp::SteerMode::Queue {
+            if self.turn.is_some() && self.has_steerable() {
+                tracing::info!(
+                    session = %self.id,
+                    harness = %self.name,
+                    mode = "queue",
+                    "steer: queued until turn end"
+                );
+            }
+            return;
+        }
+        if self.steer_timer.is_some() || self.harness.is_none() || !self.has_steerable() {
             return;
         }
         let Some(t) = &self.turn else { return };
@@ -2863,7 +2871,12 @@ impl Message<SteerNow> for AcpChild {
             let text = self.noted(parts.join("\n\n"));
             let stripped = crate::diff_output::strip(&text).into_owned();
             if let Some(delivery) = harness.steer(stripped) {
-                tracing::info!(session = %self.id, harness = %self.name, "steer: delivering mid-turn via native steering");
+                tracing::info!(
+                    session = %self.id,
+                    harness = %self.name,
+                    mode = "native",
+                    "steer: delivering mid-turn via native steering"
+                );
                 match delivery {
                     acp::SteerDelivery::Extension(fut) => match fut.await {
                         Ok(acp::SteerOutcome::Injected | acp::SteerOutcome::StartedNewTurn) => {
@@ -2898,7 +2911,14 @@ impl Message<SteerNow> for AcpChild {
                 return;
             }
         }
-        tracing::info!(session = %self.id, harness = %self.name, continuation, waiting, "steer: interrupting the turn for a queued input");
+        tracing::info!(
+            session = %self.id,
+            harness = %self.name,
+            mode = "interrupt",
+            continuation,
+            waiting,
+            "steer: interrupting the turn for a queued input"
+        );
         if let Err(e) = self.cancel_prompt() {
             self.closed(e, ctx).await;
             return;

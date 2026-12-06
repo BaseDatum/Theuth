@@ -518,20 +518,26 @@ pub fn describe(entries: &BTreeMap<String, Entry>) -> String {
     }
     let items: Vec<String> = entries
         .iter()
-        .map(|(name, e)| match &e.description {
-            Some(d) if !d.trim().is_empty() => format!("{name} — {}", d.trim()),
-            _ => {
-                let mut line = format!("{name} — {}", e.command);
-                for a in &e.args {
-                    line.push(' ');
-                    line.push_str(a);
+        .map(|(name, e)| {
+            let mut line = match &e.description {
+                Some(d) if !d.trim().is_empty() => format!("{name} — {}", d.trim()),
+                _ => {
+                    let mut l = format!("{name} — {}", e.command);
+                    for a in &e.args {
+                        l.push(' ');
+                        l.push_str(a);
+                    }
+                    l
                 }
-                line
+            };
+            if e.steer_for(Some(name)).mode == SteerMode::Queue {
+                line.push_str(" (send_message delivered at turn end)");
             }
+            line
         })
         .collect();
     format!(
-        "External harnesses: {}. A send_message to a harness busy with a turn interrupts that turn (within ~2 s) and re-prompts it with the message and a note to resume its work; one with `steer: queue` takes it when the turn ends, retried while the harness is still busy.",
+        "External harnesses: {}. A send_message to a busy harness steers it mid-turn (natively when supported, otherwise by interrupting within ~2 s and re-prompting with a note to resume), except queued harnesses (Antigravity/`agy` by default and any entry with `steer: queue`), where send_message is delivered at turn end — use stop_subagent to interrupt.",
         items.join("; ")
     )
 }
@@ -765,7 +771,7 @@ forced:
         .unwrap();
         assert_eq!(
             describe(&entries),
-            "External harnesses: claude — npx -y x; codex — ChatGPT. A send_message to a harness busy with a turn interrupts that turn (within ~2 s) and re-prompts it with the message and a note to resume its work; one with `steer: queue` takes it when the turn ends, retried while the harness is still busy."
+            "External harnesses: claude — npx -y x; codex — ChatGPT. A send_message to a busy harness steers it mid-turn (natively when supported, otherwise by interrupting within ~2 s and re-prompting with a note to resume), except queued harnesses (Antigravity/`agy` by default and any entry with `steer: queue`), where send_message is delivered at turn end — use stop_subagent to interrupt."
         );
     }
 
