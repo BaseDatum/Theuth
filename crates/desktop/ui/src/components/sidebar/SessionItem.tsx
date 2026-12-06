@@ -30,6 +30,7 @@ import { type AttachRef, chatName, toRef } from '@/lib/attach'
 import { backgroundColors } from '@/lib/background-colors'
 import { previewText } from '@/lib/channel-origin'
 import { useProjects } from '@/components/chat/ProjectPicker'
+import { customSpaces, spacesOfProject, useSpaces } from '@/lib/lens'
 import { parseSpoken } from '@/lib/injected'
 import { parseNote } from '@/lib/voice-note'
 import { Input } from '@/components/ui/input'
@@ -178,18 +179,70 @@ export function SessionSubagents({ subagents = NONE }: { subagents: readonly Ses
   return <Network className={cn('size-3.5 shrink-0', waiting ? backgroundColors.approval.text : 'animate-pulse text-success')} aria-label={label} role="img" />
 }
 
-/** Submenu body: the other known projects, then a new one (typed inline). Mounted only while the submenu is open. */
+/** Submenu width: `w-48` on a phone (two nested menus must fit 390 px), up to 16rem where there is room; never wider than the space Radix leaves it. */
+const SUB = 'w-48 max-w-(--radix-dropdown-menu-content-available-width) sm:w-64'
+
+/** Muted right-aligned hint inside a menu row: truncates with an ellipsis (the row's `title` carries the full text). */
+const HINT = 'max-w-[55%] shrink-0 truncate text-xs text-fg-tertiary'
+
+/** Submenu body: the other known projects, each with the custom Spaces that show it (`in 4aDay, Work`), then a new one (typed inline). Mounted only while the submenu is open. */
 function ProjectItems({ current, onPick, onNew }: { current: string | null; onPick(p: string): void; onNew(): void }) {
+  const { spaces } = useSpaces()
   const others = useProjects().filter((p) => p !== current)
   return (
     <>
-      {others.map((p) => (
-        <DropdownMenuItem key={p} onSelect={() => onPick(p)}>
-          {p}
-        </DropdownMenuItem>
-      ))}
+      {others.map((p) => {
+        const inSpaces = spacesOfProject(spaces, p)
+        const hint = inSpaces.length > 0 ? `in ${inSpaces.join(', ')}` : null
+        return (
+          <DropdownMenuItem key={p} onSelect={() => onPick(p)} title={hint ? `${p}, ${hint}` : undefined} aria-label={hint ? `${p}, ${hint}` : undefined}>
+            <span className="min-w-0 flex-1 truncate">{p}</span>
+            {hint && <span className={HINT}>{hint}</span>}
+          </DropdownMenuItem>
+        )
+      })}
       {others.length > 0 && <DropdownMenuSeparator />}
       <DropdownMenuItem onSelect={onNew}>New project…</DropdownMenuItem>
+    </>
+  )
+}
+
+/**
+ * Submenu body of "Move to space": each active custom Space with a muted hint. A one-project Space moves the chat straight to that
+ * project (disabled, "already here", when the chat is in it); a several-project Space opens its projects (the chat's own is disabled,
+ * "current"); an empty Space is disabled. Moving to a project IS how a chat lands in a Space. Mounted only while the submenu is open.
+ */
+function SpaceItems({ current, onPick }: { current: string | null; onPick(p: string): void }) {
+  return (
+    <>
+      {customSpaces(useSpaces().spaces).map((s) => {
+        const projects = s.projects ?? []
+        const only = projects.length === 1 ? projects[0]! : null
+        if (projects.length > 1)
+          return (
+            <DropdownMenuSub key={s.id}>
+              <DropdownMenuSubTrigger title={`${s.name}, ${projects.length} projects`}>
+                <span className="min-w-0 flex-1 truncate">{s.name}</span>
+                <span className={HINT}>{projects.length} projects</span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className={SUB}>
+                {projects.map((p) => (
+                  <DropdownMenuItem key={p} disabled={p === current} onSelect={() => onPick(p)} title={p === current ? `${p}, current` : p}>
+                    <span className="min-w-0 flex-1 truncate">{p}</span>
+                    {p === current && <span className={HINT}>current</span>}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          )
+        const hint = only === null ? 'no projects' : only === current ? 'already here' : only
+        return (
+          <DropdownMenuItem key={s.id} disabled={only === null || only === current} onSelect={() => only !== null && onPick(only)} title={`${s.name}, ${hint}`}>
+            <span className="min-w-0 flex-1 truncate">{s.name}</span>
+            <span className={HINT}>{hint}</span>
+          </DropdownMenuItem>
+        )
+      })}
     </>
   )
 }
@@ -337,7 +390,7 @@ export function SessionEdit({ editing, setEditing, actions, className }: { editi
 
 /**
  * A chat's ⋯ menu (the sidebar row's, the rail popover's): rename, open in a window, its meeting, pin, archive, continue
- * here, move to project (existing or new), remove from project, select (where the list selects), attach, copy id,
+ * here, move to project (existing or new), move to space (when custom Spaces exist), remove from project, select (where the list selects), attach, copy id,
  * delete — with its attach picker and delete confirmation. Controlled (`open`) so a right-click can open it; the
  * confirmation too (`confirming`), so a swipe can ask it. `trigger` is the ⋯ button.
  */
@@ -377,6 +430,7 @@ export function SessionMenu({
   const navigate = useNavigate()
   const [attaching, setAttaching] = useState(false)
   const meeting = useMeetingForSession(id)
+  const hasSpaces = customSpaces(useSpaces().spaces).length > 0
   /** 66 §7.8: this chat as a reference — the list row's record when the sessions query has it. */
   const asRef = (): AttachRef => {
     const row = qc.getQueryData<SessionSummary[]>(queryKeys.sessions)?.find((x) => x.id === id)
@@ -408,10 +462,18 @@ export function SessionMenu({
           </DropdownMenuItem>
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>Move to project</DropdownMenuSubTrigger>
-            <DropdownMenuSubContent className="w-48">
+            <DropdownMenuSubContent className={SUB}>
               <ProjectItems current={project} onPick={(p) => void actions.move(p)} onNew={() => onEdit({ field: 'project', value: '' })} />
             </DropdownMenuSubContent>
           </DropdownMenuSub>
+          {hasSpaces && (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>Move to space</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className={SUB}>
+                <SpaceItems current={project} onPick={(p) => void actions.move(p)} />
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          )}
           {project && <DropdownMenuItem onSelect={() => void actions.move(null)}>Remove from project</DropdownMenuItem>}
           {select && <DropdownMenuItem onSelect={select.toggle}>{select.selected ? 'Deselect' : 'Select'}</DropdownMenuItem>}
           <DropdownMenuItem onSelect={() => setAttaching(true)}>Attach to chat…</DropdownMenuItem>

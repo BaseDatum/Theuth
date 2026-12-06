@@ -193,6 +193,18 @@ export function otherSpacesForProject(
   return out
 }
 
+/** Active custom spaces in space order: Main (it shows everything) and archived spaces are not a place to move a chat to. */
+export function customSpaces<T extends Pick<Lens, 'id' | 'status'>>(spaces: readonly T[]): T[] {
+  return spaces.filter((s) => s.id !== MAIN_ID && s.status !== 'archived')
+}
+
+/** Names of every active custom space (not Main, not archived) that contains `project`, in space order. */
+export function spacesOfProject(spaces: readonly Pick<Lens, 'id' | 'name' | 'status' | 'projects'>[], project: string): string[] {
+  return customSpaces(spaces)
+    .filter((s) => s.projects?.includes(project))
+    .map((s) => s.name)
+}
+
 const inFlightMigration = new Map<string, Promise<Workspace[]>>()
 
 /**

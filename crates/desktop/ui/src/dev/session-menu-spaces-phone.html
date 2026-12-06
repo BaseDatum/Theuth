@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="UTF-8" />
+<!-- The Move to project / Move to space menu fixture at phone width: a headless Chrome window cannot be narrower than ~500 px, an iframe can. Query passes through (?sub=space&light). -->
+<title>Chat row menu fixture, 390 px</title>
+<body style="margin:0;background:#888">
+  <iframe id="f" width="390" height="760" style="border:0;display:block;margin:8px auto"></iframe>
+  <script>
+    const q = new URLSearchParams(location.search)
+    document.getElementById('f').width = q.get('w') || 390
+    document.getElementById('f').height = q.get('h') || 760
+    document.getElementById('f').src = '/src/dev/session-menu-spaces-fixture.html' + location.search
+  </script>
+</body>
