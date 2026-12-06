@@ -93,10 +93,49 @@ pub const PENDING_PER_HARNESS: usize = 1024;
 pub const WAITS_PER_SESSION: usize = 32;
 /// Pending reply waits per harness (§8): ~10 orchestrators × 20 children.
 pub const WAITS_PER_HARNESS: usize = 1024;
-/// Peer-triggered continuations per initiating request (§8). Every consumed
-/// child result counts, so an autonomous orchestrator needs room for all of
-/// its children's results and their follow-ups.
-pub const CHAIN_MAX: u32 = 256;
+/// Default peer-triggered continuations per initiating request (§8). Every
+/// consumed child result counts, so an autonomous orchestrator needs room for
+/// all of its children's results and their follow-ups. Configured live via
+/// `agent.peer_chain_limit` (`0` = no limit; minimum non-zero value is
+/// [`MIN_PEER_CHAIN_LIMIT`]).
+pub const DEFAULT_PEER_CHAIN_LIMIT: u32 = 256;
+/// Smallest non-zero `agent.peer_chain_limit`. `0` disables the limit; values
+/// in `1..MIN_PEER_CHAIN_LIMIT` are rejected on set and clamped to this floor
+/// with a warning on read.
+pub const MIN_PEER_CHAIN_LIMIT: u32 = 16;
+
+/// Validate a caller-supplied `agent.peer_chain_limit`: `0` = no limit,
+/// `1..MIN_PEER_CHAIN_LIMIT` rejected, `>= MIN_PEER_CHAIN_LIMIT` accepted.
+pub fn validate_peer_chain_limit(limit: u32) -> Result<u32, String> {
+    if limit > 0 && limit < MIN_PEER_CHAIN_LIMIT {
+        return Err(format!(
+            "peer_chain_limit must be 0 (no limit) or at least {MIN_PEER_CHAIN_LIMIT} (got {limit})"
+        ));
+    }
+    Ok(limit)
+}
+
+/// Normalize a configured `agent.peer_chain_limit` on read: `0` = no limit,
+/// `1..MIN_PEER_CHAIN_LIMIT` treated as [`MIN_PEER_CHAIN_LIMIT`] with a warning log.
+pub fn effective_peer_chain_limit(limit: u32) -> u32 {
+    if limit > 0 && limit < MIN_PEER_CHAIN_LIMIT {
+        tracing::warn!(
+            configured = limit,
+            effective = MIN_PEER_CHAIN_LIMIT,
+            "agent.peer_chain_limit below minimum; treating as {MIN_PEER_CHAIN_LIMIT}"
+        );
+        MIN_PEER_CHAIN_LIMIT
+    } else {
+        limit
+    }
+}
+
+/// Refusal text when a peer-triggered continuation hits `limit`.
+pub fn chain_limit_error(limit: u32) -> String {
+    format!(
+        "chain limit: {limit} peer-triggered continuations since the last external input; raise Settings › Agent › Peer chain limit (agent.peer_chain_limit)"
+    )
+}
 /// Max chars of an owner-chosen root alias and of a remote `peer:` name.
 pub const ALIAS_MAX: usize = 64;
 
@@ -686,8 +725,8 @@ pub struct PeerEnvelope {
     pub reply_to: Option<Uuid>,
     /// Sender's idempotency key.
     pub request_id: Option<String>,
-    /// 183 §6.5: the sender's chain count, so the 256 limit holds across
-    /// engines; 0 from an older sender.
+    /// 183 §6.5: the sender's chain count, checked against the receiver's
+    /// `agent.peer_chain_limit`; 0 from an older sender.
     #[serde(default)]
     pub chain: u32,
 }

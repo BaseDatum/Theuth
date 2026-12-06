@@ -229,11 +229,9 @@ impl Agents {
         // D17 (199-Z1 SEC-A1): the chain bound peer input has; refused (nothing pending, no
         // turn), the holder's outbox retries on its backoff and the notice is admitted once
         // an external input opened a fresh chain.
-        if self.ledger.chain_exhausted(m.session) {
-            return Err(format!(
-                "chain limit: {} peer-triggered continuations since the last external input",
-                crate::communication::CHAIN_MAX
-            ));
+        let limit = self.peer_chain_limit();
+        if self.ledger.chain_exhausted(m.session, limit) {
+            return Err(crate::communication::chain_limit_error(limit));
         }
         let (id, session, text) = (m.id, m.session, m.text.clone());
         hold(Pending {
@@ -541,11 +539,11 @@ mod tests {
 
     /// 199-Z1 T-1 + SEC-A1: an admitted notice is `InputOrigin::Automatic`: consumed, it
     /// continues the communication chain (one link) and keeps the reminder budget. After
-    /// `CHAIN_MAX` consumed notices the next one is refused (nothing pending, no row, no
+    /// `DEFAULT_PEER_CHAIN_LIMIT` consumed notices the next one is refused (nothing pending, no row, no
     /// turn); once an external input opened a fresh chain, the holder's re-send is admitted.
     #[tokio::test]
     async fn notices_are_automatic_and_stop_at_the_chain_limit() {
-        use crate::communication::CHAIN_MAX;
+        use crate::communication::DEFAULT_PEER_CHAIN_LIMIT;
         use crate::continuation::InputConsumed;
         let (_d, mut a) = crate::supervisor::tests::agents_with(true).await;
         let (s, t) = crate::supervisor::tests::in_turn(&mut a).await;
@@ -570,7 +568,7 @@ mod tests {
                 turn: t,
             });
         };
-        for n in 1..=CHAIN_MAX {
+        for n in 1..=DEFAULT_PEER_CHAIN_LIMIT {
             let id = Uuid::new_v4();
             assert_eq!(
                 a.admit_notice(notice(s, id)).await,

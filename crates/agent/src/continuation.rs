@@ -407,24 +407,28 @@ impl Ledger {
         (e.request.reminders, e.request.chain)
     }
 
-    /// 50 §8: an automatic input from `from` into `to` would exceed
-    /// [`crate::communication::CHAIN_MAX`] links; the supervisor refuses it
-    /// visibly instead of admitting it. `from: None` is a non-session sender
-    /// (remote peer), which contributes no chain of its own; `carried` is the
-    /// count a sender on another engine sent (183 §6.5).
+    /// 50 §8: an automatic input from `from` into `to` would exceed `limit`
+    /// links (`0` = no limit); the supervisor refuses it visibly instead of
+    /// admitting it. `from: None` is a non-session sender (remote peer), which
+    /// contributes no chain of its own; `carried` is the count a sender on
+    /// another engine sent (183 §6.5).
     pub fn chain_exhausted_for(
         &self,
         from: Option<SessionId>,
         to: SessionId,
         carried: u32,
+        limit: u32,
     ) -> bool {
+        if limit == 0 {
+            return false;
+        }
         let inherited = from.map_or(0, |f| self.chain(f)).max(carried);
-        inherited.max(self.chain(to)) >= crate::communication::CHAIN_MAX
+        inherited.max(self.chain(to)) >= limit
     }
 
     /// [`Self::chain_exhausted_for`] for a session's own continuation.
-    pub fn chain_exhausted(&self, session: SessionId) -> bool {
-        self.chain_exhausted_for(None, session, 0)
+    pub fn chain_exhausted(&self, session: SessionId, limit: u32) -> bool {
+        self.chain_exhausted_for(None, session, 0, limit)
     }
 
     /// The model turn owning `session`'s state, or still delivering its result.
@@ -1095,10 +1099,11 @@ mod tests {
     }
 
     /// 50 §8: automatic (peer/result) consumptions lengthen the request's
-    /// chain up to `CHAIN_MAX`; only a consumed external input resets it.
+    /// chain up to `DEFAULT_PEER_CHAIN_LIMIT`; only a consumed external input resets it.
     /// Admission alone counts nothing.
     #[test]
     fn chain_counts_consumed_automatic_inputs_until_external_reset() {
+        let limit = crate::communication::DEFAULT_PEER_CHAIN_LIMIT;
         let (mut l, s, t) = quiescent();
         let consume = |l: &mut Ledger, origin: InputOrigin| {
             let ticket = l.admit(s, origin, None);
@@ -1108,18 +1113,18 @@ mod tests {
                 turn: t,
             });
         };
-        for _ in 0..crate::communication::CHAIN_MAX - 1 {
+        for _ in 0..limit - 1 {
             consume(&mut l, InputOrigin::Automatic);
         }
-        assert!(!l.chain_exhausted(s));
+        assert!(!l.chain_exhausted(s, limit));
         // Pending, not consumed: no effect.
         l.admit(s, InputOrigin::Automatic, None);
-        assert!(!l.chain_exhausted(s));
+        assert!(!l.chain_exhausted(s, limit));
         consume(&mut l, InputOrigin::Automatic);
-        assert!(l.chain_exhausted(s));
+        assert!(l.chain_exhausted(s, limit));
         consume(&mut l, InputOrigin::External);
-        assert!(!l.chain_exhausted(s));
-        assert!(!l.chain_exhausted(SessionId::new()));
+        assert!(!l.chain_exhausted(s, limit));
+        assert!(!l.chain_exhausted(SessionId::new(), limit));
     }
 
     /// 50 §8: the chain belongs to the initiating request, not to one
@@ -1129,7 +1134,7 @@ mod tests {
     /// A fresh external input in the recipient resets only the recipient.
     #[test]
     fn chain_is_inherited_across_sessions() {
-        let max = crate::communication::CHAIN_MAX;
+        let max = crate::communication::DEFAULT_PEER_CHAIN_LIMIT;
         let mut l = Ledger::default();
         let (a, b) = (SessionId::new(), SessionId::new());
         l.register(a, None, false);
@@ -1155,15 +1160,17 @@ mod tests {
         assert_eq!(l.chain(a), max - 2);
         relay(&mut l, a, b);
         assert_eq!(l.chain(b), max - 1);
-        assert!(!l.chain_exhausted_for(Some(b), a, 0));
+        assert!(!l.chain_exhausted_for(Some(b), a, 0, max));
         // b answers a: a is now at the bound; nothing more may be relayed either way.
         relay(&mut l, b, a);
         assert_eq!(l.chain(a), max);
-        assert!(l.chain_exhausted_for(Some(a), b, 0) && l.chain_exhausted_for(Some(b), a, 0));
+        assert!(
+            l.chain_exhausted_for(Some(a), b, 0, max) && l.chain_exhausted_for(Some(b), a, 0, max)
+        );
         // A remote sender contributes nothing, but the exhausted recipient still refuses.
-        assert!(l.chain_exhausted_for(None, a, 0) && !l.chain_exhausted_for(None, b, 0));
+        assert!(l.chain_exhausted_for(None, a, 0, max) && !l.chain_exhausted_for(None, b, 0, max));
         // 183 §6.5: unless it carries its own engine's count.
-        assert!(l.chain_exhausted_for(None, b, max));
+        assert!(l.chain_exhausted_for(None, b, max, max));
         // A human input in a resets a alone; b keeps its inherited depth.
         let fresh = l.admit(a, InputOrigin::External, None);
         l.consumed(InputConsumed {
@@ -1172,7 +1179,7 @@ mod tests {
             turn: t,
         });
         assert_eq!((l.chain(a), l.chain(b)), (0, max - 1));
-        assert!(!l.chain_exhausted_for(Some(a), b, 0));
+        assert!(!l.chain_exhausted_for(Some(a), b, 0, max));
     }
 
     /// The read API the network state binds request scopes with: the owning
@@ -1215,5 +1222,41 @@ mod tests {
         assert!(l.turn_of(child).is_none() && l.is_idle(child));
         l.retire_op(o.id);
         assert!(l.operations_of(child).is_empty() && l.op_owner(o.id).is_none());
+    }
+
+    /// Configured `agent.peer_chain_limit` bounds the ledger: with 20, the 20th
+    /// continuation passes, the 21st is exhausted, external input resets it;
+    /// with 0 (unlimited), 1000 continuations pass.
+    #[test]
+    fn peer_chain_limit_20_and_unlimited_zero_in_ledger() {
+        let (mut l, s, t) = quiescent();
+        let consume = |l: &mut Ledger, origin: InputOrigin| {
+            let ticket = l.admit(s, origin, None);
+            l.consumed(InputConsumed {
+                session: s,
+                id: ticket.id,
+                turn: t,
+            });
+        };
+        for i in 1..=20 {
+            assert!(!l.chain_exhausted(s, 20), "continuation {i} should pass");
+            consume(&mut l, InputOrigin::Automatic);
+        }
+        assert!(
+            l.chain_exhausted(s, 20),
+            "21st continuation must be refused"
+        );
+        // External input resets the chain so the next continuation passes.
+        consume(&mut l, InputOrigin::External);
+        assert!(!l.chain_exhausted(s, 20));
+        // Limit 0 means unlimited: 1000 continuations pass.
+        for i in 1..=1000 {
+            assert!(
+                !l.chain_exhausted(s, 0),
+                "unlimited continuation {i} should pass"
+            );
+            consume(&mut l, InputOrigin::Automatic);
+        }
+        assert!(!l.chain_exhausted(s, 0));
     }
 }

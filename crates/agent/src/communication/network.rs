@@ -7680,7 +7680,7 @@ mod tests {
     /// 186 (D4): in full, a contact's message takes no slot (the chat keeps serving a cautious
     /// task), is delivered unscoped as a mesh peer's, records its conversation (the sender's
     /// `contextId`), and its task completes with `theuth.receipt` once consumed — no reply.
-    /// D9: a chain at `CHAIN_MAX` is refused like a mesh peer's.
+    /// D9: a chain at `DEFAULT_PEER_CHAIN_LIMIT` is refused like a mesh peer's.
     #[tokio::test]
     async fn a_full_contact_message_is_a_peer_message_and_its_task_a_receipt() {
         let (_scratch, mut a) = crate::supervisor::tests::agents_with(true).await;
@@ -7743,7 +7743,7 @@ mod tests {
 
         // D9: a sender at the chain limit is refused.
         let spent = FullWire {
-            chain: super::super::CHAIN_MAX,
+            chain: super::super::DEFAULT_PEER_CHAIN_LIMIT,
             ..FullWire::default()
         };
         let refused = a

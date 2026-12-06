@@ -51,6 +51,14 @@ pub trait AgentSettingsApi {
     /// Persist `agent.max_salvages`; new sessions use it.
     #[method(name = "set_max_salvages")]
     async fn set_max_salvages(&self, count: u32) -> RpcResult<()>;
+    /// The live peer-triggered continuation limit (`agent.peer_chain_limit`);
+    /// default 256, `0` = no limit.
+    #[method(name = "peer_chain_limit")]
+    async fn peer_chain_limit(&self) -> RpcResult<u32>;
+    /// Persist `agent.peer_chain_limit` and apply it live; `0` = no limit,
+    /// values `1..16` are rejected (minimum 16). Returns the stored value.
+    #[method(name = "set_peer_chain_limit")]
+    async fn set_peer_chain_limit(&self, limit: u32) -> RpcResult<u32>;
     /// 212 §15: persist `agent.status_every`; sessions started from now on use it.
     /// `0` turns the status reminder off; `set_status` stays available.
     #[method(name = "set_status_every")]
@@ -516,6 +524,14 @@ impl AgentSettingsApiServer for Server {
 
     async fn set_max_salvages(&self, count: u32) -> RpcResult<()> {
         ask::<Agents, _>(agent::AGENT_ACTOR, SetMaxSalvages { count }).await
+    }
+
+    async fn peer_chain_limit(&self) -> RpcResult<u32> {
+        ask::<Agents, _>(agent::AGENT_ACTOR, agent::GetPeerChainLimit).await
+    }
+
+    async fn set_peer_chain_limit(&self, limit: u32) -> RpcResult<u32> {
+        ask::<Agents, _>(agent::AGENT_ACTOR, agent::SetPeerChainLimit { limit }).await
     }
 
     async fn set_status_every(&self, count: u32) -> RpcResult<()> {
