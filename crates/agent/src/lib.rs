@@ -29,6 +29,8 @@ use serde::{Deserialize, Serialize};
 
 /// `agent.auto_archive`: archive chats inactive for a while.
 pub mod auto_archive;
+/// 232: runtime hooks bridging `agent`/`schedule` to `environments`.
+pub mod env_hooks;
 pub mod pathac;
 /// Artifacts RPC methods and typed clients.
 pub mod rpc_artifacts;
@@ -42,8 +44,6 @@ pub mod rpc_documents;
 pub mod rpc_engine;
 /// Session-owner forwarding and its immutable startup hooks.
 pub mod rpc_forward;
-/// 232: runtime hooks bridging `agent`/`schedule` to `environments`.
-pub mod env_hooks;
 /// 208: Attention graph RPC server and client methods.
 pub mod rpc_graph;
 /// Hub RPC methods and typed clients.
@@ -287,7 +287,6 @@ pub use endless::{
     Profile, SessionMemory, SetMode, Stalled, TailMode, TailOverride, UnitFilter, ViewLine,
     resolved_compactor_model,
 };
-pub use loop_::SUBAGENT_COMPACT_AT;
 pub use graph::{
     AgentGraph, AgentGraphChanged, GRAPH_ACTOR, Graph, GraphCursor, GraphEdge, GraphNode,
     GraphNodeKind, GraphOlder, GraphOutcome, GraphPulse, GraphPulseKind, GraphWait,
@@ -300,6 +299,7 @@ pub use lifecycle::{
     SessionOpen,
 };
 pub use log_index::{LogConfig, LogIndex, LogIndexState, LogIndexStatus, LogNotice, LogSink};
+pub use loop_::SUBAGENT_COMPACT_AT;
 pub use models::LimitSource;
 pub use supervisor::{
     ActivityOf, Agents, Broadcast, Identity, IdentitySource, InboxPersona, InstallIdentitySource,
@@ -923,6 +923,18 @@ pub struct SetMaxSalvages {
 /// `ask` → `u32`: the live `agent.max_salvages`.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct GetMaxSalvages;
+
+/// `ask` → `Result<u32, String>`: persist `agent.peer_chain_limit` and apply it live.
+/// `0` disables the limit; values `1..16` are rejected. Replies the stored value.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct SetPeerChainLimit {
+    /// Peer-triggered continuations per external input (`0` = no limit, or `>= 16`).
+    pub limit: u32,
+}
+
+/// `ask` → `u32`: the live `agent.peer_chain_limit` (`0` = no limit).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct GetPeerChainLimit;
 
 /// `ask` → `Result<(), String>`: persist `agent.status_every` and use it for new sessions (212 §15).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -4936,6 +4948,11 @@ pub struct AgentConfig {
     /// absent is off as before.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub communication: Option<bool>,
+    /// Peer-triggered continuations per external input (`0` = no limit; values
+    /// `1..16` are rejected on set and clamped to `16` with a warning on read).
+    /// Read live by the supervisor on every peer-chain check.
+    #[serde(deserialize_with = "deserialize_peer_chain_limit")]
+    pub peer_chain_limit: u32,
     /// Subagent limits and model.
     pub subagents: SubagentsConfig,
     /// Archive root chats with no event for a while (desks, pinned and busy
@@ -5030,6 +5047,7 @@ impl Default for AgentConfig {
             max_tool_output_chars: 32_000,
             runtime_only: true,
             communication: None,
+            peer_chain_limit: communication::DEFAULT_PEER_CHAIN_LIMIT,
             subagents: SubagentsConfig::default(),
             auto_archive: AutoArchiveConfig::default(),
             compact_at: 0.8,
@@ -5059,6 +5077,17 @@ impl Default for AgentConfig {
             knowledge_peek: true,
         }
     }
+}
+
+fn deserialize_peer_chain_limit<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<u32>::deserialize(deserializer)?;
+    Ok(raw.map_or(
+        communication::DEFAULT_PEER_CHAIN_LIMIT,
+        communication::effective_peer_chain_limit,
+    ))
 }
 
 /// `acp:` (176 A1): external ACP harness children.

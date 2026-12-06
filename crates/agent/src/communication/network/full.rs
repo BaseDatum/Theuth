@@ -39,7 +39,8 @@ pub const KNOWN_CARD: &str = "~card";
 pub struct FullWire {
     /// `metadata.theuth.re`: the A2A `messageId` this message answers.
     pub re: Option<String>,
-    /// `metadata.theuth.chain`: the sender's peer-chain count (bounded at `CHAIN_MAX`).
+    /// `metadata.theuth.chain`: the sender's peer-chain count (checked against the
+    /// receiver's live `agent.peer_chain_limit`; `0` = unbounded).
     pub chain: u32,
     /// `referenceTaskIds`: the task of the message this one answers (return route only).
     pub reference_task: Option<String>,

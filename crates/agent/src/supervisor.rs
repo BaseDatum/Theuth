@@ -93,7 +93,8 @@ use crate::{
     CellPromote, Compact, CompactStyle, ContextItems, DeleteSession, DeliverNote, Delivery,
     DeskSession, EditTurn, EscalateModel, ForkSession, ForkStream, GetCompactStyle,
     GetDefaultEffort, GetDefaultModel, GetEscalateModel, GetMaxSalvages, GetMaxToolRounds,
-    GetStreamIdle, GetSubagentModel, GetSubagentTimeout, GetTitleModel, GetTodos, GetVisionModel,
+    GetPeerChainLimit, GetStreamIdle, GetSubagentModel, GetSubagentTimeout, GetTitleModel,
+    GetTodos, GetVisionModel,
     Harvest, HistoryEntry, ListAgents, ListLogins, ListModels, ListProviders, ListQueued,
     ListSessions, ListSkills, LoadSession, LoadSkill, Loaded, Login, LoginFinished, LoginInfo,
     Logout, MarkDesk, ModelInfo, NewRootSession, NewSession, PinSession, PinTitle, ProviderInfo,
@@ -101,7 +102,8 @@ use crate::{
     RemoveContext, RemoveProvider, RemoveSkill, RenameSession, ResetRuntime, ResolveModel,
     SearchRefresh, SearchSessionPage, SendInput, SessionActivity, SessionContextBreakdown,
     SessionModel, SessionRead, SessionSummary, SetCompactStyle, SetCompaction, SetDeskModel,
-    SetEffort, SetEscalateModel, SetMaxSalvages, SetMaxToolRounds, SetModel, SetStreamIdle,
+    SetEffort, SetEscalateModel, SetMaxSalvages, SetMaxToolRounds, SetModel, SetPeerChainLimit,
+    SetStreamIdle,
     SetSubagentModel, SetSubagentTimeout, SetTalk, SetTitleModel, SetToolset, SetVisionModel,
     ShowPrompt, SideCall, SideCallable, SideReply, SkillBody, SkillMeta, Steer, TALK_COALESCE_MS,
     TALK_PARK_CAP_MS, TalkLive, TrimAssistant, Undo, UseSkill, UserRenameSession, Withdraw,
@@ -3080,11 +3082,9 @@ impl Agents {
             .inbound_chain
             .filter(|(id, _)| *id == record.receipt.id)
             .map_or(0, |(_, n)| n);
-        if self.ledger.chain_exhausted_for(sender, to, carried) {
-            return Err(format!(
-                "chain limit: {} peer-triggered continuations since the last external input",
-                crate::communication::CHAIN_MAX
-            ));
+        let limit = self.peer_chain_limit();
+        if self.ledger.chain_exhausted_for(sender, to, carried, limit) {
+            return Err(crate::communication::chain_limit_error(limit));
         }
         // 179 D6: no actor for a paused agent's tree — the accepted exchange
         // waits for `ResumeTree`.
@@ -6360,6 +6360,44 @@ impl Message<GetMaxSalvages> for Agents {
 
     async fn handle(&mut self, _: GetMaxSalvages, _: &mut Context<Self, Self::Reply>) -> u32 {
         self.cfg.max_salvages
+    }
+}
+
+impl Agents {
+    /// Live `agent.peer_chain_limit` (`0` = no limit; values `1..16` treated as 16 with a warn).
+    pub(crate) fn peer_chain_limit(&self) -> u32 {
+        crate::communication::effective_peer_chain_limit(self.cfg.peer_chain_limit)
+    }
+
+    /// Persist `agent.peer_chain_limit` (`0` = no limit; `1..16` rejected) and apply live.
+    /// A failed config write is an error and changes nothing.
+    pub(crate) fn set_peer_chain_limit(&mut self, limit: u32) -> Result<u32, String> {
+        let limit = crate::communication::validate_peer_chain_limit(limit)?;
+        let path = self.rt.data_dir.join("config.yaml");
+        runtime::write_config_value(&path, "agent", "peer_chain_limit", &limit.to_string())
+            .map_err(|e| format!("config.yaml: {e}"))?;
+        Arc::make_mut(&mut self.cfg).peer_chain_limit = limit;
+        Ok(limit)
+    }
+}
+
+impl Message<SetPeerChainLimit> for Agents {
+    type Reply = Result<u32, String>;
+
+    async fn handle(
+        &mut self,
+        m: SetPeerChainLimit,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Result<u32, String> {
+        self.set_peer_chain_limit(m.limit)
+    }
+}
+
+impl Message<GetPeerChainLimit> for Agents {
+    type Reply = u32;
+
+    async fn handle(&mut self, _: GetPeerChainLimit, _: &mut Context<Self, Self::Reply>) -> u32 {
+        self.peer_chain_limit()
     }
 }
 
@@ -26446,7 +26484,7 @@ pub(crate) mod tests {
         } = two_engines().await;
         serve_peer_deliver(net[1].clone(), Arc::new(tokio::sync::Mutex::new(b)));
         a.ledger.register(a_root, None, false);
-        for _ in 0..crate::communication::CHAIN_MAX {
+        for _ in 0..crate::communication::DEFAULT_PEER_CHAIN_LIMIT {
             let t = a.ledger.admit(a_root, InputOrigin::Automatic, None);
             a.ledger.consumed(InputConsumed {
                 session: a_root,
