@@ -12,6 +12,7 @@ import { tiling, untile } from '@/lib/panes.testing'
 import { tileId } from '@/lib/tiles'
 import { useSessions } from '@/store/sessions'
 import { terminalPath, useUserTerminals } from '@/store/terminals'
+import { resetTrace, setTrace } from '@/lib/trace'
 import { SessionMenu } from './SessionMenu'
 
 const { rows, engineShell, shellInput } = vi.hoisted(() => ({
@@ -178,7 +179,8 @@ const press = async (el: Element) => {
   }
 }
 
-test('a real mouse press opens the menu and the first full press (down, up, click) on Open in CLI runs it', async () => {
+// Regression pin: pins today's behaviour only. qa's release bug did not reproduce in jsdom or real WebKit (01a24c36), so this is not proof of a fix.
+test("regression pin (pins current behaviour; qa's release bug is not reproduced in jsdom or WebKit, see 01a24c36): a real mouse press opens the menu, one full press on Open in CLI runs it", async () => {
   tiling(['s1'])
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
@@ -198,7 +200,8 @@ const child = () => {
   useSessions.setState((s) => ({ sessions: { ...s.sessions, c1: { ...s.sessions.c1, parent: 's1' } as never } }))
 }
 
-test('a subagent’s chat: the first full press on Open in CLI opens its tile and types `t --resume c1`', async () => {
+// Regression pin: pins today's behaviour only. qa's release bug did not reproduce in jsdom or real WebKit (01a24c36), so this is not proof of a fix.
+test("regression pin (pins current behaviour; qa's release bug is not reproduced in jsdom or WebKit, see 01a24c36): a subagent’s chat, one full press on Open in CLI types `t --resume c1`", async () => {
   child()
   tiling(['c1'])
   const host = document.body.appendChild(document.createElement('div'))
@@ -215,4 +218,34 @@ test('a subagent’s chat: the first full press on Open in CLI opens its tile an
   const term = useUserTerminals.getState().terminals[0]!
   expect(usePanes.getState().leaves).toEqual(['c1', tileLeaf(tileId('view', '', terminalPath(term)))])
   await act(async () => root.unmount())
+})
+
+test('with the interaction trace on, opening the menu, choosing Open in CLI and the menu closing are recorded in that order', async () => {
+  setTrace(true, false)
+  try {
+    tiling(['s1'])
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    await act(async () => root.render(h(QueryClientProvider, { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) }, h(SessionMenu, { session: 's1' }))))
+    await press(host.querySelector('[aria-label="Session menu"]')!)
+    await vi.waitFor(() => expect(document.querySelector('[role="menuitem"]')).not.toBeNull())
+    await act(async () => void (await new Promise((r) => setTimeout(r, 50))))
+    await press([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((m) => m.textContent === 'Open in CLI')!)
+    await vi.waitFor(() => expect(shellInput).toHaveBeenCalledTimes(1))
+    const log = (window as unknown as { __theuthTrace: Array<Record<string, unknown>> }).__theuthTrace
+    const at = (pred: (r: Record<string, unknown>) => boolean, from = 0) => log.findIndex((r, i) => i >= from && pred(r))
+    const opened = at((r) => r.k === 'menu.openchange' && r.open === true)
+    const selected = at((r) => r.k === 'menu.select')
+    const closed = at((r) => r.k === 'menu.openchange' && r.open === false, selected)
+    expect(opened).toBeGreaterThanOrEqual(0)
+    expect(selected).toBeGreaterThan(opened)
+    expect(closed).toBeGreaterThan(selected)
+    expect(log[opened]).toMatchObject({ menu: 'session', open: true, cause: 'ptr.down:session-menu' })
+    expect(log[selected]).toMatchObject({ item: 'open-in-cli', session: 's1' })
+    expect(log[closed]).toMatchObject({ menu: 'session', open: false })
+    expect(String(log[closed]!.cause)).toMatch(/^ptr\./)
+    await act(async () => root.unmount())
+  } finally {
+    resetTrace()
+  }
 })

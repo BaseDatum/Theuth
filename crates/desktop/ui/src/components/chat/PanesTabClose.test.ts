@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { hydrateWorkspaces, STORAGE_KEY, tileLeaf, usePanes, WORKSPACE_LAYOUTS_V2_KEY, WORKSPACES_STORAGE_KEY } from '@/lib/panes'
 import { untile } from '@/lib/panes.testing'
+import { leafLabel, resetTrace, setTrace } from '@/lib/trace'
 import { openTile, tileId } from '@/lib/tiles'
 import { Panes } from './Panes'
 
@@ -55,7 +56,8 @@ async function mount() {
 /** A mouse event as the browser makes it; `click` goes to the common ancestor of the press and release targets. */
 const fire = (type: string, el: Node) => el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 1 } as MouseEventInit))
 
-test('the first full press (down, up, click) on an inactive tab’s × in another panel closes that tab: the × stays the same node through the press', async () => {
+// Regression pin: pins today's behaviour only. qa's release bug did not reproduce in jsdom or real WebKit (01a24c36), so this is not proof of a fix.
+test("regression pin (pins current behaviour; qa's release bug is not reproduced in jsdom or WebKit, see 01a24c36): one full press on an inactive tab’s × in another panel closes that tab", async () => {
   const { first, second, tab } = await mount()
   expect(tab(second)!.getAttribute('aria-selected')).toBe('true')
   expect(tab(first)!.getAttribute('aria-selected')).toBe('false')
@@ -75,4 +77,23 @@ test('the first full press (down, up, click) on an inactive tab’s × in anothe
   expect(usePanes.getState().leaves).not.toContain(first)
   expect(tab(first)).toBeUndefined()
   expect(usePanes.getState().leaves).toContain(second)
+})
+
+test('with the interaction trace on, the press on an inactive tab’s × records the × click and the close of that tile', async () => {
+  setTrace(true, false)
+  try {
+    const { first, tab } = await mount()
+    const down = tab(first)!.querySelector('[data-trellis-part="tab-close"]')!
+    for (const type of ['pointerdown', 'mousedown']) await act(async () => void fire(type, down))
+    const up = tab(first)!.querySelector('[data-trellis-part="tab-close"]')!
+    for (const type of ['pointerup', 'mouseup']) await act(async () => void fire(type, up))
+    await act(async () => void fire('click', ancestor(down, up)!))
+    const log = (window as unknown as { __theuthTrace: Array<Record<string, unknown>> }).__theuthTrace
+    expect(log.find((r) => r.k === 'ptr.click')).toMatchObject({ part: 'tab-close', same: true })
+    const close = log.filter((r) => r.k === 'panes.close')
+    expect(close).toHaveLength(1)
+    expect(close[0]).toMatchObject({ tile: leafLabel(first), via: 'ptr.click:tab-close' })
+  } finally {
+    resetTrace()
+  }
 })

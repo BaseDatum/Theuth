@@ -1,7 +1,7 @@
 import '@/components/settings/test-dom'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { active } from '@/store/engine-scope'
-import { FLUSH_MS, TRACE_KEY, TRACE_MAX, installTrace, resetTrace, setTrace, trace, traceMenu, traceOn, traceText } from './trace'
+import { FLUSH_MS, TRACE_KEY, TRACE_MAX, installTrace, resetTrace, setTrace, leafLabel, trace, traceMenu, traceOn, traceText } from './trace'
 
 const log = vi.fn(async (..._a: unknown[]) => null)
 const buffer = () => (window as unknown as { __theuthTrace: Array<Record<string, unknown>> }).__theuthTrace
@@ -49,9 +49,24 @@ test('on: a press on a tab × is recorded in order, naming the part, the target 
   vi.advanceTimersByTime(1)
   expect(kinds()).toEqual(['trace.on', 'ptr.down', 'ptr.up', 'ptr.click'])
   const [, down, up, click] = buffer()
-  expect(down).toMatchObject({ tag: 'svg', part: 'tab-close', role: 'tab', view: 'tile:view::%2Fterminal%2Fme%2Ft1', trusted: false, dp: true })
+  expect(down).toMatchObject({ tag: 'svg', part: 'tab-close', role: 'tab', view: 'tile:view:/terminal/me/t1', trusted: false, dp: true })
   expect(up).toMatchObject({ same: true, down: true, dp: false })
   expect(click).toMatchObject({ same: true, down: true })
+})
+
+test('a view tile’s route never reaches a record: pointer, key and focus records carry the tile kind only', () => {
+  setTrace(true, false)
+  const route = 'tile:view::%2Fsearch%3Fq%3Dmy%20secret%20plan'
+  document.body.innerHTML = `<div data-trellis-part="tab" data-view="${route}" role="tab"><button id="b" data-trellis-part="tab-close">x</button></div>`
+  const b = document.getElementById('b') as HTMLElement
+  fire('pointerdown', b)
+  fire('click', b)
+  b.focus()
+  b.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  const all = JSON.stringify(buffer())
+  expect(all).not.toMatch(/secret|search|%3F|q=/)
+  expect(buffer().find((r) => r.k === 'ptr.down')).toMatchObject({ view: 'tile:view' })
+  expect(leafLabel(route)).toBe('tile:view')
 })
 
 test('a target replaced between the press and the release is visible: same=false, down=false', () => {
