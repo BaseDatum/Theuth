@@ -887,3 +887,289 @@ fn pause_all_resume_works_when_gate_paused_without_agents_applied() {
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     });
 }
+
+#[cfg(not(target_os = "ios"))]
+fn count_acp_prompts(log_path: &std::path::Path) -> usize {
+    let Ok(raw) = std::fs::read_to_string(log_path) else {
+        return 0;
+    };
+    raw.lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|v| v.get("method").and_then(|m| m.as_str()) == Some("session/prompt"))
+        .count()
+}
+
+/// B1 (inject_as): While paused, a `job_result` delivered via `Notice::TerminalResult`
+/// (`inject` -> `inject_as`) to a native root and a stub-ACP root starts NO turn and sends
+/// NO ACP `session/prompt`, then delivers exactly one turn each after resume.
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn pause_all_holds_inject_as_for_native_and_acp_roots_until_resume() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let (_scratch, mut a) = agents_with(true).await;
+        tools::registry::start(&a.rt).await.unwrap();
+        attach_mock_gateway(&mut a, &server);
+        let rt = a.rt.clone();
+        let data_dir = rt.data_dir.clone();
+        let acp_log = super::tests::install_py_fake_harness(&data_dir);
+        let mut rx = tap(&rt).await;
+        let (agents, native_root) = rooted(a).await;
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+
+        let acp_root = agents
+            .ask(crate::CreateSession {
+                options: crate::CreateSessionOptions {
+                    harness: Some("pyfake".into()),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap()
+            .session;
+
+        // Engage pause_all before any job_result arrives.
+        let st = agents.ask(PauseAllSet { paused: true }).await.unwrap();
+        assert!(st.paused);
+
+        while tokio::time::timeout(Duration::from_millis(20), rx.recv())
+            .await
+            .is_ok()
+        {}
+
+        // Deliver job_result wake-ups into both the native root and the stub-ACP root.
+        let mk_result = |session: SessionId, id: &str| {
+            super::Notice::TerminalResult {
+                session,
+                event: tools::JobEvent::Finished {
+                    session,
+                    id: tools::JobId(id.into()),
+                    command: "echo done".into(),
+                    exit: tools::JobExit::Exited(0),
+                    secs: 1,
+                    output: format!("job output for {id}"),
+                    inline: false,
+                    pty: false,
+                    kind: tools::JobKind::Shell,
+                    files: Vec::new(),
+                    structured: None,
+                },
+            }
+        };
+        agents
+            .tell(mk_result(native_root, "j-native"))
+            .await
+            .unwrap();
+        agents.tell(mk_result(acp_root, "j-acp")).await.unwrap();
+
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let mut paused_starts = Vec::new();
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(20), rx.recv()).await {
+            if let AgentEvent::TurnStarted { session, .. } = ev {
+                paused_starts.push(session);
+            }
+        }
+        assert!(
+            paused_starts.is_empty(),
+            "expected NO TurnStarted while paused, saw: {paused_starts:?}"
+        );
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            0,
+            "native provider must see 0 requests while paused"
+        );
+        assert_eq!(
+            count_acp_prompts(&acp_log),
+            0,
+            "stub ACP harness must receive 0 session/prompt calls while paused"
+        );
+
+        // Resume: each root must run EXACTLY ONE turn.
+        let off = agents.ask(PauseAllSet { paused: false }).await.unwrap();
+        assert_eq!(off, PauseAll::inactive());
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut native_started = 0usize;
+        let mut native_finished = 0usize;
+        let mut acp_finished = 0usize;
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(AgentEvent::TurnStarted { session, .. })) if session == native_root => {
+                    native_started += 1;
+                }
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == native_root => {
+                    native_finished += 1;
+                }
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == acp_root => {
+                    acp_finished += 1;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) if native_finished >= 1 && acp_finished >= 1 => break,
+                Err(_) => {}
+            }
+        }
+        assert_eq!(
+            native_started, 1,
+            "expected exactly 1 TurnStarted on native root after resume"
+        );
+        assert_eq!(
+            native_finished, 1,
+            "expected exactly 1 TurnFinished on native root after resume"
+        );
+        let native_assistant = agents
+            .ask(With(move |a: &mut Agents| a.store.clone()))
+            .await
+            .unwrap()
+            .messages(native_root)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|(_, m)| m.role == genai::chat::ChatRole::Assistant)
+            .count();
+        assert_eq!(
+            native_assistant, 1,
+            "expected exactly 1 assistant reply on native root after resume"
+        );
+        assert_eq!(
+            acp_finished, 1,
+            "expected exactly 1 TurnFinished on stub ACP root after resume"
+        );
+        assert_eq!(
+            count_acp_prompts(&acp_log),
+            1,
+            "expected exactly 1 session/prompt on stub ACP root after resume"
+        );
+    });
+}
+
+/// B1 (route_parked): While paused, releasing parked inputs via `ReleaseParked`
+/// (`route_parked`) holds the delivery instead of starting a turn, and delivers it
+/// once on resume.
+#[test]
+fn pause_all_holds_route_parked_until_resume() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let (_scratch, mut a) = agents_with(true).await;
+        tools::registry::start(&a.rt).await.unwrap();
+        attach_mock_gateway(&mut a, &server);
+        let rt = a.rt.clone();
+        let mut rx = tap(&rt).await;
+        let (agents, root) = rooted(a).await;
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+
+        // Seed a parked talk input on `root`.
+        let agents_ref = agents.clone();
+        agents
+            .ask(With(move |a: &mut Agents| {
+                let ticket = a
+                    .ledger
+                    .admit(root, crate::continuation::InputOrigin::Automatic, None);
+                a.talk.insert(
+                    root,
+                    super::Talk {
+                        live: crate::TalkLive {
+                            open: false,
+                            promote_after_ms: None,
+                        },
+                        parked: vec![super::ParkedInput {
+                            text: "parked wake payload".into(),
+                            files: Vec::new(),
+                            ticket,
+                            scope: None,
+                        }],
+                        timer: None,
+                        epoch: 7,
+                        me: agents_ref,
+                    },
+                );
+            }))
+            .await
+            .unwrap();
+
+        // Engage pause_all, then fire ReleaseParked while paused.
+        let st = agents.ask(PauseAllSet { paused: true }).await.unwrap();
+        assert!(st.paused);
+
+        while tokio::time::timeout(Duration::from_millis(20), rx.recv())
+            .await
+            .is_ok()
+        {}
+
+        agents
+            .tell(super::ReleaseParked {
+                session: root,
+                epoch: 7,
+            })
+            .await
+            .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let mut paused_starts = 0usize;
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(20), rx.recv()).await {
+            if matches!(ev, AgentEvent::TurnStarted { session, .. } if session == root) {
+                paused_starts += 1;
+            }
+        }
+        assert_eq!(
+            paused_starts, 0,
+            "route_parked must NOT start a turn while paused"
+        );
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            0,
+            "provider must see 0 requests while paused"
+        );
+
+        // Resume: the held parked wake must run exactly once.
+        let off = agents.ask(PauseAllSet { paused: false }).await.unwrap();
+        assert_eq!(off, PauseAll::inactive());
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut started = 0usize;
+        let mut finished = 0usize;
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(AgentEvent::TurnStarted { session, .. })) if session == root => {
+                    started += 1;
+                }
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == root => {
+                    finished += 1;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) if finished >= 1 => break,
+                Err(_) => {}
+            }
+        }
+        assert_eq!(started, 1, "expected 1 TurnStarted after resume");
+        assert_eq!(finished, 1, "expected 1 TurnFinished after resume");
+        let assistant_count = agents
+            .ask(With(move |a: &mut Agents| a.store.clone()))
+            .await
+            .unwrap()
+            .messages(root)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|(_, m)| m.role == genai::chat::ChatRole::Assistant)
+            .count();
+        assert_eq!(
+            assistant_count, 1,
+            "expected exactly 1 assistant reply for held route_parked wake"
+        );
+    });
+}

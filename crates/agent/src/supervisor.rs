@@ -2604,6 +2604,32 @@ impl Agents {
             }
             return;
         }
+        // Master kill switch (`pause_all`): hold automatic wake-ups (job results,
+        // job_idle, cell results, harness/ACP child results) without touching any
+        // native or external ACP actor, and deliver once on resume.
+        if self.rt.is_paused_all() {
+            let ticket = self.ledger.admit(to, InputOrigin::Automatic, None);
+            if let Some(scope) = scope
+                && !self.network_input_queued(scope, ticket).await
+            {
+                self.ledger.release(to, ticket);
+                tracing::info!(session = %to, "{from}: result dropped, its request scope is closed");
+                return;
+            }
+            self.pause_all_held.push((
+                to,
+                Held::Routed {
+                    id: None,
+                    text: wrapped,
+                    files,
+                    channel: None,
+                    ticket,
+                    scope,
+                    defer: false,
+                },
+            ));
+            return;
+        }
         if !wake && scope.is_none() {
             match self.quiet(to, wrapped).await {
                 Ok(()) => {
@@ -2771,6 +2797,21 @@ impl Agents {
                 files.extend(p.files);
                 self.ledger.release(sid, p.ticket);
                 self.network_input_dropped(p.ticket).await;
+            }
+            if self.rt.is_paused_all() {
+                self.pause_all_held.push((
+                    sid,
+                    Held::Routed {
+                        id: None,
+                        text,
+                        files,
+                        channel: None,
+                        ticket: first.ticket,
+                        scope,
+                        defer: false,
+                    },
+                ));
+                continue;
             }
             // A failure is already an `AgentEvent::Error` on `sid`.
             let _ = self
@@ -31753,7 +31794,7 @@ done
     /// `<data_dir>/acp/agents.yaml` as `pyfake`. Returns the JSONL log path
     /// where every received JSON-RPC frame is appended.
     #[cfg(not(target_os = "ios"))]
-    fn install_py_fake_harness(data_dir: &Path) -> PathBuf {
+    pub(super) fn install_py_fake_harness(data_dir: &Path) -> PathBuf {
         let script = data_dir.join("pyfake_acp.py");
         let log = data_dir.join("pyfake_acp.jsonl");
         std::fs::write(
