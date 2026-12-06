@@ -28,6 +28,7 @@ import type { Artifact } from "@/rpc/bindings/method.artifact.output"
 import type { Loaded as LoadedPage, VisionNote, VisionSource } from "@/rpc/bindings/method.agent.output"
 import type { DocDashKind } from '@/lib/chat-docs-types';
 import { live } from '@/lib/session-tree';
+import { mergeArtifacts } from '@/lib/artifact-merge';
 import {
   adopt,
   empty,
@@ -454,6 +455,8 @@ type SessionsStore = {
   setMoved(id: string, to: string): void;
   /** Replace the artifacts from `list_artifacts` (session load). */
   setArtifacts(id: string, artifacts: Artifact[]): void;
+  /** Upsert by `call_id`, keeping every held row (a `list_artifacts` delta). */
+  mergeArtifacts(id: string, artifacts: Artifact[]): void;
   /** Open the artifact panel on `callId`, or close it with `null`. */
   setArtifactPanel(id: string, callId: string | null): void;
   /** Open the CodeMap pane on `root`, or close it with `null`. */
@@ -1076,6 +1079,13 @@ export const createSessions = (options?: {
               },
             },
           };
+        });
+      },
+      mergeArtifacts(id, artifacts) {
+        if (lru.has(id)) touchLru(id);
+        set((st) => {
+          const cur = st.sessions[id] ?? empty(id);
+          return { sessions: { ...st.sessions, [id]: { ...cur, artifacts: mergeArtifacts(cur.artifacts, artifacts) } } };
         });
       },
       setArtifactPanel(id, callId) {
