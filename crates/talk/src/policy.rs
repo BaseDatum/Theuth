@@ -1072,7 +1072,7 @@ impl Policy {
                 && !text.is_empty()
             {
                 match self.state {
-                    State::Thinking => {
+                    State::Thinking if self.classify_at(&text, now).is_none() => {
                         self.candidate = Some(Candidate {
                             onset,
                             utterance: Some(utterance),
@@ -5646,6 +5646,34 @@ mod tests {
             1,
             "E3b: late u1 final after cap-forced fallback submit must not duplicate: {submits:?}"
         );
+
+        // After E3b discards u1's late final, a short new utterance (< barge_in_min_ms)
+        // must clear any stale post_cap_open on Onset and not cancel the reply (pins N5b).
+        let log_before_short = host.log.len();
+        host.step(Input::Onset, ms(t0, 71_000));
+        host.step(Input::Close, ms(t0, 71_100));
+        host.step(
+            Input::Text {
+                utterance: 2,
+                text: "hello there".into(),
+                is_final: true,
+            },
+            ms(t0, 71_100),
+        );
+        host.advance_to(ms(t0, 75_000));
+        let unexpected: Vec<_> = host.log[log_before_short..]
+            .iter()
+            .filter(|(_, a)| {
+                matches!(
+                    a,
+                    Action::StopSpeech | Action::Cancel(_) | Action::Submit { .. }
+                )
+            })
+            .collect();
+        assert!(
+            unexpected.is_empty(),
+            "short utterance after E3b must not cancel or submit: {unexpected:?}"
+        );
     }
 
     fn run_e1_post_cap(close: u64, partials_after_cap: bool, send_turn_started: bool) {
@@ -5703,6 +5731,20 @@ mod tests {
         assert_eq!(submits[0].0, ms(t0, cap_ms));
         assert_eq!(submits[0].1, "[spoken, 1 s, interrupted] Stop.");
         assert!(submits[0].2);
+        let at_final: Vec<&Action> = host
+            .log
+            .iter()
+            .filter(|(at, _)| *at == ms(t0, close))
+            .map(|(_, a)| a)
+            .collect();
+        assert!(
+            at_final.iter().any(|a| matches!(a, Action::StopSpeech)),
+            "E1 close={close}: expected StopSpeech at post-cap Final in Thinking, got: {at_final:?}"
+        );
+        assert!(
+            at_final.iter().any(|a| matches!(a, Action::Cancel(None))),
+            "E1 close={close}: expected Cancel(None) at post-cap Final in Thinking, got: {at_final:?}"
+        );
         assert_eq!(submits[1].0, ms(t0, close + 700));
         assert!(
             submits[1]
@@ -5788,78 +5830,262 @@ mod tests {
 
     #[test]
     fn post_cap_final_at_cap_plus_3s_reaches_second_submit() {
-        // E1 (iii): Close and Final arrive together at cap + 3 s (30192).
+        // E1 (iii): Close and Final arrive together at cap + 3 s (30192) while Thinking.
         let cap_ms = 1700 + OPEN_GATE_CAP.as_millis() as u64;
         for partials_after_cap in [true, false] {
             for send_turn_started in [false, true] {
                 run_e1_post_cap(cap_ms + 3_000, partials_after_cap, send_turn_started);
             }
         }
+    }
 
+    #[test]
+    fn post_cap_final_during_speaking_reaches_second_submit() {
         // Post-cap final arriving after the agent already started speaking its
         // reply to "Stop." still cuts in and delivers the remaining words once.
-        let (mut p, t0) = policy(Sink::Device);
-        let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
-        let mut host = Host::new(p);
-        host.step(Input::Onset, ms(t0, 1700));
-        host.step(
-            Input::Text {
-                utterance: 1,
-                text: "Stop.".into(),
-                is_final: true,
-            },
-            ms(t0, 2200),
-        );
-        host.advance_to(ms(t0, cap_ms + 100));
-        host.step(Input::TurnStarted(8), ms(t0, cap_ms + 200));
-        host.step(
-            Input::Delta("Okay, stopping now.".into()),
-            ms(t0, cap_ms + 400),
-        );
-        host.step(Input::TurnFinished("end_turn".into()), ms(t0, cap_ms + 500));
-        let reply_id = host
-            .log
-            .iter()
-            .rev()
-            .find_map(|(_, a)| match a {
-                Action::Speak { index, .. } => {
-                    let id = SpeechId::new();
-                    host.policy.spoken(*index, id);
-                    Some(id)
+        let cap_ms = 1700 + OPEN_GATE_CAP.as_millis() as u64;
+        for close in [cap_ms + 200, cap_ms + 3_000] {
+            let (mut p, t0) = policy(Sink::Device);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "Stop.".into(),
+                    is_final: true,
+                },
+                ms(t0, 2200),
+            );
+            host.advance_to(ms(t0, cap_ms + 40));
+            host.step(Input::TurnStarted(8), ms(t0, cap_ms + 50));
+            host.step(
+                Input::Delta("Okay, stopping now.".into()),
+                ms(t0, cap_ms + 100),
+            );
+            host.step(Input::TurnFinished("end_turn".into()), ms(t0, cap_ms + 148));
+            let reply_id = host
+                .log
+                .iter()
+                .rev()
+                .find_map(|(_, a)| match a {
+                    Action::Speak { index, .. } => {
+                        let id = SpeechId::new();
+                        host.policy.spoken(*index, id);
+                        Some(id)
+                    }
+                    _ => None,
+                })
+                .expect("expected Speak for reply to Stop.");
+            host.step(Input::SpeechStarted(reply_id), ms(t0, cap_ms + 168));
+            assert_eq!(host.policy.state, State::Speaking);
+            host.step(Input::Close, ms(t0, close));
+            host.step(
+                Input::Text {
+                    utterance: 2,
+                    text: "and keep going with the build please".into(),
+                    is_final: true,
+                },
+                ms(t0, close),
+            );
+            host.advance_to(ms(t0, 60_000));
+            let submits = host.submits();
+            assert_eq!(
+                submits.len(),
+                2,
+                "post-cap final during Speaking at {close} must submit once: {submits:?}"
+            );
+            assert_eq!(submits[0].0, ms(t0, cap_ms));
+            assert_eq!(submits[0].1, "[spoken, 1 s, interrupted] Stop.");
+            assert_eq!(submits[1].0, ms(t0, close + 700));
+            assert!(
+                submits[1]
+                    .1
+                    .ends_with(", interrupted] and keep going with the build please"),
+                "post-cap final during Speaking at {close}: {:?}",
+                submits[1].1
+            );
+            assert!(submits[1].2);
+        }
+    }
+
+    #[test]
+    fn post_cap_noise_final_does_not_cancel_pause_steer_or_submit() {
+        // B1 / Q3 (also pins N11a): a post-cap Close+Final of "", "." or "I" at
+        // cap+200 ms or cap+3 s while Thinking, Speaking or Working must not
+        // StopSpeech, Cancel, Pause, Steer or produce a second Submit.
+        let cap_ms = 1700 + OPEN_GATE_CAP.as_millis() as u64;
+        for expected in [State::Thinking, State::Speaking, State::Working] {
+            for at in [cap_ms + 200, cap_ms + 3_000] {
+                for noise in ["", ".", "I"] {
+                    let (mut p, t0) = policy(Sink::Device);
+                    let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+                    let mut host = Host::new(p);
+                    host.step(Input::Onset, ms(t0, 1700));
+                    host.step(
+                        Input::Text {
+                            utterance: 1,
+                            text: "Stop.".into(),
+                            is_final: true,
+                        },
+                        ms(t0, 2200),
+                    );
+                    let mut t = 2300u64;
+                    while t < cap_ms {
+                        host.step(
+                            Input::Text {
+                                utterance: 2,
+                                text: "and keep going with the build".into(),
+                                is_final: false,
+                            },
+                            ms(t0, t),
+                        );
+                        t += 500;
+                    }
+                    host.advance_to(ms(t0, cap_ms + 40));
+                    assert_eq!(host.submits().len(), 1);
+                    match expected {
+                        State::Thinking => {}
+                        State::Speaking => {
+                            host.step(Input::TurnStarted(8), ms(t0, cap_ms + 50));
+                            host.step(Input::Delta("Okay, stopping.".into()), ms(t0, cap_ms + 100));
+                            host.step(Input::BlockEnd, ms(t0, cap_ms + 148));
+                            let reply_id = host
+                                .log
+                                .iter()
+                                .rev()
+                                .find_map(|(_, a)| match a {
+                                    Action::Speak { index, .. } => {
+                                        let id = SpeechId::new();
+                                        host.policy.spoken(*index, id);
+                                        Some(id)
+                                    }
+                                    _ => None,
+                                })
+                                .expect("expected Speak for reply to Stop.");
+                            host.step(Input::SpeechStarted(reply_id), ms(t0, cap_ms + 168));
+                        }
+                        State::Working => {
+                            host.step(Input::TurnStarted(8), ms(t0, cap_ms + 50));
+                            host.step(Input::Tools(1), ms(t0, cap_ms + 100));
+                        }
+                        _ => unreachable!(),
+                    }
+                    assert_eq!(host.policy.state, expected);
+                    let log_before = host.log.len();
+                    host.step(Input::Close, ms(t0, at));
+                    host.step(
+                        Input::Text {
+                            utterance: 2,
+                            text: noise.into(),
+                            is_final: true,
+                        },
+                        ms(t0, at),
+                    );
+                    host.advance_to(ms(t0, 60_000));
+                    let forbidden: Vec<_> = host.log[log_before..]
+                        .iter()
+                        .filter(|(_, a)| {
+                            matches!(
+                                a,
+                                Action::StopSpeech
+                                    | Action::Cancel(_)
+                                    | Action::Pause
+                                    | Action::Steer(_)
+                                    | Action::Submit { .. }
+                            )
+                        })
+                        .collect();
+                    assert!(
+                        forbidden.is_empty(),
+                        "post-cap noise {noise:?} in {expected:?} at {at} must not StopSpeech/Cancel/Pause/Steer/Submit: {forbidden:?}"
+                    );
+                    assert_eq!(host.submits().len(), 1);
+                    assert_eq!(host.policy.state, expected);
+                    assert!(host.policy.pending.is_empty());
                 }
-                _ => None,
-            })
-            .expect("expected Speak for reply to Stop.");
-        host.step(Input::SpeechStarted(reply_id), ms(t0, cap_ms + 600));
-        assert_eq!(host.policy.state, State::Speaking);
-        let close = cap_ms + 3_000;
-        host.step(Input::Close, ms(t0, close));
-        host.step(
-            Input::Text {
-                utterance: 2,
-                text: "and keep going with the build please".into(),
-                is_final: true,
-            },
-            ms(t0, close),
-        );
-        host.advance_to(ms(t0, 60_000));
-        let submits = host.submits();
-        assert_eq!(
-            submits.len(),
-            2,
-            "post-cap final during Speaking must still submit once: {submits:?}"
-        );
-        assert_eq!(submits[0].0, ms(t0, cap_ms));
-        assert_eq!(submits[0].1, "[spoken, 1 s, interrupted] Stop.");
-        assert_eq!(submits[1].0, ms(t0, close + 700));
-        assert!(
-            submits[1]
-                .1
-                .ends_with(", interrupted] and keep going with the build please"),
-            "post-cap final during Speaking: {:?}",
-            submits[1].1
-        );
-        assert!(submits[1].2);
+            }
+        }
+    }
+
+    #[test]
+    fn post_cap_final_during_working_steers_once() {
+        // B2 / Q9 (pins N11b): cap Submit -> TurnStarted -> Tools(1) -> Close+Final
+        // at cap+200 ms and cap+3 s yields exactly one Steer with every word, and
+        // no second Submit or Cancel.
+        let cap_ms = 1700 + OPEN_GATE_CAP.as_millis() as u64;
+        for (at, expected_secs) in [(cap_ms + 200, 1u64), (cap_ms + 3_000, 3u64)] {
+            let (mut p, t0) = policy(Sink::Device);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "Stop.".into(),
+                    is_final: true,
+                },
+                ms(t0, 2200),
+            );
+            let mut t = 2300u64;
+            while t < cap_ms {
+                host.step(
+                    Input::Text {
+                        utterance: 2,
+                        text: "and keep going with the build".into(),
+                        is_final: false,
+                    },
+                    ms(t0, t),
+                );
+                t += 500;
+            }
+            host.advance_to(ms(t0, cap_ms + 40));
+            assert_eq!(host.submits().len(), 1);
+            assert_eq!(host.submits()[0].0, ms(t0, cap_ms));
+            assert_eq!(host.submits()[0].1, "[spoken, 1 s, interrupted] Stop.");
+            host.step(Input::TurnStarted(8), ms(t0, cap_ms + 50));
+            host.step(Input::Tools(1), ms(t0, cap_ms + 100));
+            assert_eq!(host.policy.state, State::Working);
+            let log_before = host.log.len();
+            host.step(Input::Close, ms(t0, at));
+            host.step(
+                Input::Text {
+                    utterance: 2,
+                    text: "and keep going with the build please".into(),
+                    is_final: true,
+                },
+                ms(t0, at),
+            );
+            host.advance_to(ms(t0, 60_000));
+            let steers: Vec<(Instant, &str)> = host.log[log_before..]
+                .iter()
+                .filter_map(|(ts, a)| match a {
+                    Action::Steer(s) => Some((*ts, s.as_str())),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                steers.len(),
+                1,
+                "Q9 Working at {at}: expected one Steer, got: {steers:?}"
+            );
+            assert_eq!(steers[0].0, ms(t0, at));
+            assert_eq!(
+                steers[0].1,
+                format!("[spoken, {expected_secs} s] and keep going with the build please")
+            );
+            let bad: Vec<_> = host.log[log_before..]
+                .iter()
+                .filter(|(_, a)| matches!(a, Action::Submit { .. } | Action::Cancel(_)))
+                .collect();
+            assert!(
+                bad.is_empty(),
+                "Q9 Working at {at}: must not Submit or Cancel after cap Submit: {bad:?}"
+            );
+            assert_eq!(host.submits().len(), 1);
+            assert_eq!(host.policy.state, State::Working);
+            assert!(host.policy.pending.is_empty());
+        }
     }
 
     #[test]
