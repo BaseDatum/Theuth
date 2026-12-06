@@ -87,7 +87,8 @@ fn propose_args(
         capabilities: None,
         memory_model: None,
         memory_effort: None,
-        isolated_memory: false,
+        isolated_memory: None,
+        suggestions: false,
     }
 }
 
@@ -110,7 +111,7 @@ fn theuth_desk_agent_put_changes_reports_to_without_approval() {
             .call(
                 AgentPutArgs {
                     agent: propose_args("ops", "Ops", Some("lead"), "You run production."),
-                    paused: false,
+                    paused: Some(false),
                 },
                 h.cx(theuth_desk),
             )
@@ -170,7 +171,7 @@ fn theuth_desk_agent_put_edits_title_and_paused_on_existing_agent() {
                         Some("theuth"),
                         "You own reliability and deployments.",
                     ),
-                    paused: true,
+                    paused: Some(true),
                 },
                 h.cx(theuth_desk),
             )
@@ -196,7 +197,7 @@ fn theuth_desk_agent_put_edits_title_and_paused_on_existing_agent() {
                         Some("theuth"),
                         "You own reliability and deployments.",
                     ),
-                    paused: false,
+                    paused: Some(false),
                 },
                 h.cx(theuth_desk),
             )
@@ -229,7 +230,7 @@ fn non_root_desk_agent_put_is_refused_mentioning_agent_propose() {
             .call(
                 AgentPutArgs {
                     agent: propose_args("lead", "Hijacked", Some("theuth"), "Nope."),
-                    paused: false,
+                    paused: None,
                 },
                 h.cx(ops_desk),
             )
@@ -251,7 +252,7 @@ fn non_root_desk_agent_put_is_refused_mentioning_agent_propose() {
             .call(
                 AgentPutArgs {
                     agent: propose_args("helper", "Helper", Some("ops"), "Help out."),
-                    paused: false,
+                    paused: None,
                 },
                 h.cx(ops_desk),
             )
@@ -283,7 +284,7 @@ fn theuth_desk_agent_put_new_agent_refused_and_propose_files_approval() {
             .call(
                 AgentPutArgs {
                     agent: propose_args("scout", "Scout", Some("theuth"), "Investigate leads."),
-                    paused: false,
+                    paused: None,
                 },
                 h.cx(theuth_desk),
             )
@@ -351,7 +352,7 @@ fn reports_to_cycle_is_refused_for_self_and_descendant() {
             .call(
                 AgentPutArgs {
                     agent: propose_args("a", "A", Some("a"), "Agent A."),
-                    paused: false,
+                    paused: None,
                 },
                 h.cx(theuth_desk),
             )
@@ -379,7 +380,7 @@ fn reports_to_cycle_is_refused_for_self_and_descendant() {
             .call(
                 AgentPutArgs {
                     agent: propose_args("a", "A", Some("b"), "Agent A."),
-                    paused: false,
+                    paused: None,
                 },
                 h.cx(theuth_desk),
             )
@@ -430,7 +431,7 @@ fn reports_to_unknown_agent_is_refused_and_missing_defaults_to_theuth() {
             .call(
                 AgentPutArgs {
                     agent: propose_args("ops", "Ops", Some("ghost"), "Ops."),
-                    paused: false,
+                    paused: None,
                 },
                 h.cx(theuth_desk),
             )
@@ -526,7 +527,7 @@ fn agent_put_handles_utf8_title_and_charter() {
             .call(
                 AgentPutArgs {
                     agent: propose_args("ops", utf8_title, Some("lead"), utf8_charter),
-                    paused: false,
+                    paused: None,
                 },
                 h.cx(theuth_desk),
             )
@@ -598,7 +599,7 @@ fn unchanged_orphan_reports_to_passes_on_unrelated_save() {
             .call(
                 AgentPutArgs {
                     agent: propose_args("x", "X Desk Updated", Some("ghost"), "You are X."),
-                    paused: false,
+                    paused: None,
                 },
                 h.cx(theuth_desk),
             )
@@ -639,7 +640,7 @@ fn unchanged_cyclic_reports_to_passes_on_unrelated_save() {
             .call(
                 AgentPutArgs {
                     agent: propose_args("a", "A", Some("b"), "Desk-updated charter for A."),
-                    paused: false,
+                    paused: None,
                 },
                 h.cx(theuth_desk),
             )
@@ -649,5 +650,161 @@ fn unchanged_cyclic_reports_to_passes_on_unrelated_save() {
         let after_tool = h.actor.ask(GetAgent("a".into())).await.unwrap();
         assert_eq!(after_tool.body, "Desk-updated charter for A.");
         assert_eq!(after_tool.reports_to, "b");
+    });
+}
+
+const RICH_OPS_FILE: &str = "\
+---
+title: Ops
+reports_to: lead
+model: anthropic/claude-opus-5-5
+effort: high
+tools: mutating
+mcp: [grafana, slack]
+budget: 40 USD/month
+capabilities: Production health, incidents, and on-call.
+paused: true
+runs_in: vm:lab
+isolated_memory: true
+memory: endless
+view_bytes: 32000
+tail_mode: fixed
+tail_low_bytes: 16000
+tail_high_bytes: 64000
+tail_low_share: 0.1
+tail_high_share: 0.3
+profile: small
+memory_model: anthropic/claude-haiku-5-5
+memory_effort: low
+streams: 3
+---
+
+You run production.
+";
+
+#[test]
+fn theuth_desk_agent_put_preserves_omitted_fields_on_reports_to_edit() {
+    with_engine_lock(async {
+        let h = Harness::start(
+            "theuth-desk-merge-reports-to",
+            &[
+                ("lead", "---\ntitle: Lead\n---\nLead.\n"),
+                ("lead2", "---\ntitle: Lead 2\n---\nLead 2.\n"),
+                ("ops", RICH_OPS_FILE),
+            ],
+        )
+        .await;
+        let theuth_desk = runtime::SessionId::new();
+        h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
+
+        let before = h.actor.ask(GetAgent("ops".into())).await.unwrap();
+        assert_eq!(before.reports_to, "lead");
+        assert_eq!(before.model.as_deref(), Some("anthropic/claude-opus-5-5"));
+        assert_eq!(before.effort.as_deref(), Some("high"));
+        assert_eq!(before.tools.as_deref(), Some("mutating"));
+        assert_eq!(
+            before.capabilities.as_deref(),
+            Some("Production health, incidents, and on-call.")
+        );
+        assert_eq!(before.streams, 3);
+        assert_eq!(before.runs_in, RunsIn::Vm("lab".into()));
+        assert_eq!(before.memory, Some(agent::MemoryMode::Endless));
+        assert!(before.isolated_memory);
+        assert!(before.paused);
+
+        let args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "ops",
+            "title": "Ops",
+            "charter": "You run production.",
+            "reports_to": "lead2"
+        }))
+        .unwrap();
+        let out = AgentPutTool(h.shared.clone())
+            .call(args, h.cx(theuth_desk))
+            .await
+            .unwrap();
+        assert!(!out.is_error, "expected ok, got: {}", out.content);
+
+        let mut expected = before.clone();
+        expected.reports_to = "lead2".into();
+
+        let after = h.actor.ask(GetAgent("ops".into())).await.unwrap();
+        assert_eq!(after, expected);
+
+        let on_disk = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
+        let reparsed = file::parse("ops", &on_disk).unwrap();
+        assert_eq!(reparsed, expected);
+    });
+}
+
+#[test]
+fn theuth_desk_agent_put_model_only_edit_changes_only_model() {
+    with_engine_lock(async {
+        let h = Harness::start(
+            "theuth-desk-merge-model",
+            &[
+                ("lead", "---\ntitle: Lead\n---\nLead.\n"),
+                ("ops", RICH_OPS_FILE),
+            ],
+        )
+        .await;
+        let theuth_desk = runtime::SessionId::new();
+        h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
+
+        let before = h.actor.ask(GetAgent("ops".into())).await.unwrap();
+
+        let args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "ops",
+            "title": "Ops",
+            "charter": "You run production.",
+            "model": "openai/gpt-5"
+        }))
+        .unwrap();
+        let out = AgentPutTool(h.shared.clone())
+            .call(args, h.cx(theuth_desk))
+            .await
+            .unwrap();
+        assert!(!out.is_error, "expected ok, got: {}", out.content);
+
+        let mut expected = before.clone();
+        expected.model = Some("openai/gpt-5".into());
+
+        let after = h.actor.ask(GetAgent("ops".into())).await.unwrap();
+        assert_eq!(after, expected);
+        assert_eq!(
+            after.reports_to, "lead",
+            "omitted reports_to on edit must keep stored value, not reset to theuth"
+        );
+
+        let on_disk = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
+        let reparsed = file::parse("ops", &on_disk).unwrap();
+        assert_eq!(reparsed, expected);
+    });
+}
+
+#[test]
+fn owner_chat_agent_put_new_agent_defaults_reports_to_theuth() {
+    with_engine_lock(async {
+        let h = Harness::start("owner-chat-new-agent", &[]).await;
+        let owner_chat = runtime::SessionId::new();
+
+        let args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "scout",
+            "title": "Scout",
+            "charter": "Investigate leads."
+        }))
+        .unwrap();
+        let out = AgentPutTool(h.shared.clone())
+            .call(args, h.cx(owner_chat))
+            .await
+            .unwrap();
+        assert!(!out.is_error, "expected ok, got: {}", out.content);
+
+        let scout = h.actor.ask(GetAgent("scout".into())).await.unwrap();
+        assert_eq!(scout.reports_to, "theuth");
+        assert!(!scout.paused);
+        assert!(!scout.isolated_memory);
+        assert_eq!(scout.model, None);
+        assert_eq!(scout.streams, 1);
     });
 }

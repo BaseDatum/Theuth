@@ -73,7 +73,7 @@ pub struct AgentProposeArgs {
     pub memory_effort: Option<String>,
     /// Separate local knowledge bundle.
     #[serde(default)]
-    pub isolated_memory: bool,
+    pub isolated_memory: Option<bool>,
     /// Whether person-typed turns in this agent's desk publish "What's next?" reply suggestions.
     #[serde(default)]
     pub suggestions: bool,
@@ -117,7 +117,7 @@ fn file_of(
         proposed_by: None,
         runs_in: Default::default(),
         memory: None,
-        isolated_memory: a.isolated_memory,
+        isolated_memory: a.isolated_memory.unwrap_or(false),
         view_bytes: None,
         tail_mode: None,
         tail_low_bytes: None,
@@ -130,6 +130,104 @@ fn file_of(
         streams: 1,
         suggestions: a.suggestions,
         body: a.charter,
+    })
+}
+
+/// Merge `a` onto an existing [`AgentFile`]: required args (`name`, `title`,
+/// `charter`) are always taken from `a`; every optional arg takes `Some(...)`
+/// from `a` and otherwise keeps `prev`'s stored value; every non-arg field
+/// keeps `prev`'s stored value (`paused` is handled by the caller's existing
+/// `PauseAgent` flow).
+///
+/// Both `AgentFile` and `AgentProposeArgs` are exhaustively destructured
+/// without `..` so adding any new field to either struct forces an explicit
+/// merge decision here.
+fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<AgentFile, String> {
+    let AgentFile {
+        name: _,
+        title: _,
+        reports_to: prev_reports_to,
+        model: prev_model,
+        effort: prev_effort,
+        tools: prev_tools,
+        mcp: prev_mcp,
+        budget: prev_budget,
+        capabilities: prev_capabilities,
+        paused: prev_paused,
+        proposed_by: prev_proposed_by,
+        runs_in,
+        memory,
+        isolated_memory: prev_isolated_memory,
+        view_bytes,
+        tail_mode,
+        tail_low_bytes,
+        tail_high_bytes,
+        tail_low_share,
+        tail_high_share,
+        profile,
+        memory_model: prev_memory_model,
+        memory_effort: prev_memory_effort,
+        streams,
+        suggestions: _,
+        body: _,
+    } = prev.clone();
+    let AgentProposeArgs {
+        name,
+        title,
+        reports_to,
+        charter,
+        model,
+        effort,
+        budget,
+        tools,
+        mcp,
+        capabilities,
+        memory_model,
+        memory_effort,
+        isolated_memory,
+        suggestions,
+    } = a;
+    let budget: Budget = match budget.as_deref().map(str::parse) {
+        Some(Ok(b)) => b,
+        Some(Err(e)) => return Err(e),
+        None => prev_budget,
+    };
+    let raw_reports_to = reports_to
+        .map(|r| r.trim().to_owned())
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| prev_reports_to.clone());
+    let reports_to = shared.validate_reports_to(
+        name.as_str(),
+        &raw_reports_to,
+        Some(prev_reports_to.as_str()),
+    )?;
+    Ok(AgentFile {
+        name,
+        title: title.trim().to_owned(),
+        reports_to,
+        model: model.or(prev_model),
+        effort: effort.or(prev_effort),
+        tools: tools.or(prev_tools),
+        mcp: mcp.or(prev_mcp),
+        budget,
+        capabilities: capabilities.or(prev_capabilities),
+        paused: prev_paused,
+        proposed_by: prev_proposed_by,
+        runs_in,
+        memory,
+        isolated_memory: isolated_memory.unwrap_or(prev_isolated_memory),
+        view_bytes,
+        tail_mode,
+        tail_low_bytes,
+        tail_high_bytes,
+        tail_low_share,
+        tail_high_share,
+        profile,
+        memory_model: memory_model.or(prev_memory_model),
+        memory_effort: memory_effort.or(prev_memory_effort),
+        streams,
+        suggestions,
+        body: charter,
     })
 }
 
@@ -189,8 +287,9 @@ pub struct AgentPutArgs {
     #[serde(flatten)]
     pub agent: AgentProposeArgs,
     /// `true`: hired on hold — takes no wakes until un-paused (Agents view / `agent_pause`).
+    /// Omit when editing an existing agent to keep its current paused state.
     #[serde(default)]
-    pub paused: bool,
+    pub paused: Option<bool>,
 }
 
 /// `agent_put`: write `agents/<name>.md` on the user's approval (create or
@@ -212,6 +311,7 @@ impl Tool for AgentPutTool {
          it after the user chose Hire / Hire paused / Replace on a draft card, or to update an existing agent. From \
          the root `theuth` desk, it may edit existing agents directly with no approval, while new agent names are \
          refused (use `agent_propose`). Other desks may not call it: they `agent_propose` and the user decides. \
+         When editing an existing agent, omitted optional fields keep their stored values. \
          `reports_to` must be `theuth` or an existing agent on the roster and cannot form a cycle."
             .into()
     }
@@ -236,38 +336,36 @@ impl Tool for AgentPutTool {
                 "agent_put from theuth's desk can only edit existing agents; to hire new agent `{name}`, propose with agent_propose"
             )));
         }
-        let mut file = match file_of(a.agent, AgentName::DEFAULT, &self.0) {
-            Ok(f) => f,
-            Err(e) => return Ok(ToolOutput::err(e)),
+        let target_paused = match &old {
+            Some(prev) => a.paused.unwrap_or(prev.paused),
+            None => a.paused.unwrap_or(false),
         };
-        if let Some(prev) = &old {
-            file.runs_in = prev.runs_in.clone();
-            file.memory = prev.memory;
-            file.view_bytes = prev.view_bytes;
-            file.tail_mode = prev.tail_mode;
-            file.tail_low_bytes = prev.tail_low_bytes;
-            file.tail_high_bytes = prev.tail_high_bytes;
-            file.tail_low_share = prev.tail_low_share;
-            file.tail_high_share = prev.tail_high_share;
-            file.profile = prev.profile;
-            file.streams = prev.streams;
-        }
-        file.paused = a.paused;
+        let mut file = match &old {
+            Some(prev) => match merge_onto(prev, a.agent, &self.0) {
+                Ok(f) => f,
+                Err(e) => return Ok(ToolOutput::err(e)),
+            },
+            None => match file_of(a.agent, AgentName::DEFAULT, &self.0) {
+                Ok(f) => f,
+                Err(e) => return Ok(ToolOutput::err(e)),
+            },
+        };
+        file.paused = target_paused;
         match roster.ask(PutAgent(file)).await {
             Ok(()) => {
                 let final_paused = match &old {
                     Some(prev) if prev.proposed_by.is_some() => prev.paused,
-                    _ => a.paused,
+                    _ => target_paused,
                 };
                 if let Some(prev) = old
                     && !name.is_default()
                     && prev.proposed_by.is_none()
-                    && prev.paused != a.paused
+                    && prev.paused != target_paused
                 {
                     match roster
                         .ask(PauseAgent {
                             name: name.to_string(),
-                            paused: a.paused,
+                            paused: target_paused,
                         })
                         .await
                     {
@@ -411,7 +509,7 @@ mod tests {
             capabilities: None,
             memory_model: Some("anthropic/claude-haiku-5-5".into()),
             memory_effort: Some("low".into()),
-            isolated_memory: true,
+            isolated_memory: Some(true),
             suggestions: false,
         }
     }
@@ -493,6 +591,26 @@ mod tests {
             parse(r#","mcp":["grafana"]"#),
             Some(vec!["grafana".to_owned()])
         );
+    }
+
+    #[test]
+    fn omitted_bool_args_deserialize_as_none() {
+        let base = r#""name":"ops","title":"Ops","charter":"You are Ops.""#;
+        let omitted: AgentPutArgs = serde_json::from_str(&format!("{{{base}}}")).unwrap();
+        assert_eq!(omitted.agent.isolated_memory, None);
+        assert_eq!(omitted.paused, None);
+        let explicit_false: AgentPutArgs = serde_json::from_str(&format!(
+            "{{{base},\"isolated_memory\":false,\"paused\":false}}"
+        ))
+        .unwrap();
+        assert_eq!(explicit_false.agent.isolated_memory, Some(false));
+        assert_eq!(explicit_false.paused, Some(false));
+        let explicit_true: AgentPutArgs = serde_json::from_str(&format!(
+            "{{{base},\"isolated_memory\":true,\"paused\":true}}"
+        ))
+        .unwrap();
+        assert_eq!(explicit_true.agent.isolated_memory, Some(true));
+        assert_eq!(explicit_true.paused, Some(true));
     }
 
     #[test]
