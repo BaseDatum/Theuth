@@ -7,6 +7,7 @@ import * as Layout from '@/lib/panes.testing'
 import * as Tiles from '@/lib/tiles'
 import type { Artifact } from "@/rpc/bindings/method.artifact.output"
 import { type Entry, createSessions, useSessions } from '@/store/sessions'
+import { newestCursor } from '@/lib/artifact-merge'
 import { ArtifactCard, openShow, relistArtifacts } from './ArtifactCard'
 
 // The receipt card renders outside a QueryClient and before any connection; the inbox mark and the api are stubbed.
@@ -132,4 +133,76 @@ test('relistArtifacts installs the list; a rejected list leaves the existing map
   list_artifacts.mockRejectedValueOnce(new Error('not connected'))
   await expect(relistArtifacts({ list_artifacts }, store, S)).resolves.toBeUndefined()
   expect([...store.getState().sessions[S]!.artifacts.keys()]).toEqual(['old', 'c1'])
+})
+
+const row = (call_id: string, created_at: number, rowid: number | null, extra: Partial<Artifact> = {}): Artifact => ({
+  ...artifact,
+  call_id,
+  created_at,
+  rowid,
+  ...extra,
+})
+
+test('relistArtifacts on settle asks only for rows after the newest held cursor and merges them in', async () => {
+  const store = createSessions()
+  store.getState().setArtifacts(S, [row('a', 10, 1), row('b', 20, 2, { title: 'old title' }), row('nocursor', 99, null)])
+  const list_artifacts = vi.fn<Api['list_artifacts']>()
+  list_artifacts.mockResolvedValueOnce([row('c', 30, 3), row('b', 20, 2, { title: 'new title', version: 2 })])
+
+  await relistArtifacts({ list_artifacts }, store, S, 'settle')
+
+  expect(list_artifacts).toHaveBeenCalledTimes(1)
+  expect(list_artifacts).toHaveBeenCalledWith(S, null, null, { created_at: 20, rowid: 2 })
+  const held = store.getState().sessions[S]!.artifacts
+  expect([...held.keys()].sort()).toEqual(['a', 'b', 'c', 'nocursor'])
+  expect(held.get('b')?.title).toBe('new title')
+  expect(held.get('b')?.version).toBe(2)
+})
+
+test('relistArtifacts on load, and on settle with no cursor-bearing row, lists everything and replaces', async () => {
+  const list_artifacts = vi.fn<Api['list_artifacts']>()
+
+  const loaded = createSessions()
+  loaded.getState().setArtifacts(S, [row('stale', 5, 1)])
+  list_artifacts.mockResolvedValueOnce([row('a', 10, 1)])
+  await relistArtifacts({ list_artifacts }, loaded, S, 'load')
+  expect(list_artifacts).toHaveBeenLastCalledWith(S, null)
+  expect([...loaded.getState().sessions[S]!.artifacts.keys()]).toEqual(['a'])
+
+  const legacy = createSessions()
+  legacy.getState().setArtifacts(S, [row('legacy', 5, null)])
+  list_artifacts.mockResolvedValueOnce([row('a', 10, 1)])
+  await relistArtifacts({ list_artifacts }, legacy, S, 'settle')
+  expect(list_artifacts).toHaveBeenLastCalledWith(S, null)
+  expect([...legacy.getState().sessions[S]!.artifacts.keys()]).toEqual(['a'])
+})
+
+test('relistArtifacts on settle: an old engine that ignores `after` and returns everything adds no duplicates', async () => {
+  const store = createSessions()
+  store.getState().setArtifacts(S, [row('a', 10, 1), row('b', 20, 2)])
+  const list_artifacts = vi.fn<Api['list_artifacts']>()
+  list_artifacts.mockResolvedValueOnce([row('b', 20, 2), row('a', 10, 1), row('c', 30, 3)])
+  await relistArtifacts({ list_artifacts }, store, S, 'settle')
+  const held = store.getState().sessions[S]!.artifacts
+  expect(held.size).toBe(3)
+  expect([...held.keys()].sort()).toEqual(['a', 'b', 'c'])
+})
+
+test('relistArtifacts on settle: a failed after-call leaves the held map untouched', async () => {
+  const store = createSessions()
+  store.getState().setArtifacts(S, [row('a', 10, 1), row('b', 20, 2)])
+  const before = store.getState().sessions[S]!.artifacts
+  const list_artifacts = vi.fn<Api['list_artifacts']>()
+  list_artifacts.mockRejectedValueOnce(new Error('not connected'))
+  await expect(relistArtifacts({ list_artifacts }, store, S, 'settle')).resolves.toBeUndefined()
+  expect(list_artifacts).toHaveBeenCalledWith(S, null, null, { created_at: 20, rowid: 2 })
+  expect(store.getState().sessions[S]!.artifacts).toBe(before)
+})
+
+test('newestCursor: newest created_at wins, ties go to the larger rowid, rows without a rowid are ignored, null when none', () => {
+  expect(newestCursor([])).toBeNull()
+  expect(newestCursor([row('a', 99, null), row('b', 50, undefined as never)])).toBeNull()
+  expect(newestCursor([row('a', 10, 5), row('b', 20, 1)])).toEqual({ created_at: 20, rowid: 1 })
+  expect(newestCursor([row('a', 20, 3), row('b', 20, 7), row('c', 20, 5)])).toEqual({ created_at: 20, rowid: 7 })
+  expect(newestCursor([row('a', 20, 3), row('legacy', 30, null)])).toEqual({ created_at: 20, rowid: 3 })
 })

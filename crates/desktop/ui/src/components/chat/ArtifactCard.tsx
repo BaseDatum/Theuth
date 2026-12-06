@@ -4,6 +4,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useQuerySupport } from "@/rpc/capabilities";
 import { queryKeys } from "@/lib/rpc";
+import { newestCursor } from "@/lib/artifact-merge";
 import { SendDialog } from "@/components/library/secrets/SendDialog";
 import {
   AppWindow,
@@ -153,16 +154,29 @@ export async function openShow(
  * `list_artifacts` into the slice (`routes/c.$session` on load and on every settle). The map is otherwise fed by live
  * `ArtifactShown`s only, which a relay client that slept through them never sees (a parked socket loses the gap,
  * 25 §2.1). A failed list (an engine without the artifact plugin, a socket still down) keeps the map as it is — never `[]`.
+ *
+ * `load` (the default) lists everything and replaces the map. `settle` asks only for rows newer than the newest held
+ * row that carries a cursor and merges them by `call_id`; with no such row it falls back to the full list. An engine
+ * that ignores `after` answers with everything, which the merge absorbs.
  */
 export const relistArtifacts = (
   api: Pick<Api, "list_artifacts">,
   store: SessionsApi,
   session: string,
-): Promise<void> =>
-  api.list_artifacts(session, null).then(
-    (a) => store.getState().setArtifacts(session, a),
+  mode: "load" | "settle" = "load",
+): Promise<void> => {
+  const after = mode === "settle" ? newestCursor(store.getState().sessions[session]?.artifacts.values() ?? []) : null;
+  if (!after) {
+    return api.list_artifacts(session, null).then(
+      (a) => store.getState().setArtifacts(session, a),
+      () => undefined,
+    );
+  }
+  return api.list_artifacts(session, null, null, after).then(
+    (a) => store.getState().mergeArtifacts(session, a),
     () => undefined,
   );
+};
 
 /** Text of an engine file, `null` while loading (including the wait for a down socket to reopen), `''` on failure.
  * `session` names a private owner (`privateOwner`, 51 §4.2); durable reads leave it out. */

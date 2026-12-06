@@ -405,7 +405,7 @@ export function useSessionLoad(session: string): void {
         return
       }
       settling.current = true
-      void relistArtifacts(api, store, session)
+      void relistArtifacts(api, store, session, 'settle')
       refreshBackground(signal)
       void (async () => {
         for (let tries = 0; tries < SETTLE_TRIES; tries++) {
